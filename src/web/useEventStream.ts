@@ -1,4 +1,5 @@
 import { invalidateSettingsConfig } from "./lib/settings-config-refresh.ts";
+import { dispatchCopilotSession } from "./copilot/store.ts";
 import type { ReportItem, ReportMute } from "@shared/reports.ts";
 import type { ReplyMute, VoiceReplyItem } from "@shared/voice-replies.ts";
 import { withReportUpserted } from "./lib/report-state.ts";
@@ -534,6 +535,8 @@ export function useEventStream(): MissionState {
       // reconciled, refused, or pruned while the channel is down, and a mounted Archives page
       // would otherwise go on showing the page it had before the gap.
       setArchivesRevision((n) => n + 1);
+      // Copilot's tip rides no snapshot either: a `copilot_tip` sent during the gap is re-read.
+      dispatchCopilotSession({ type: "learner-stale" });
     };
     es.onerror = () => {
       if (esRef.current !== es) return;
@@ -992,6 +995,10 @@ export function useEventStream(): MissionState {
         case "copilot_show":
           // Every dashboard window shows it; the console (`src/web/copilot/`) owns what happens.
           window.dispatchEvent(new CustomEvent("copilot-show", { detail: msg }));
+          break;
+        case "copilot_tip":
+          // The console's tip card and the tab's dot read the pending tip from its store.
+          dispatchCopilotSession({ type: "tip-event", tip: msg.tip });
           break;
         case "voice_answer": {
           const answer = msg.answer;

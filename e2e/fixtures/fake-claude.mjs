@@ -2099,6 +2099,16 @@ async function withMissionMcp(work) {
  */
 const COPILOT_SHOW_TURN = "E2E_COPILOT_SHOW";
 const COPILOT_LINK_TURN = "E2E_COPILOT_LINK";
+/** Copilot's memory specs: a turn that records what the person learned through `copilot_record_learning`. */
+const COPILOT_RECORD_TURN = "E2E_COPILOT_RECORD";
+async function runCopilotRecord(prompt) {
+  const args = JSON.parse(prompt.slice(prompt.indexOf(COPILOT_RECORD_TURN) + COPILOT_RECORD_TURN.length).trim() || "{}");
+  return withMissionMcp(async (request) => {
+    const called = await request("tools/call", { name: "copilot_record_learning", arguments: args });
+    const text = called.result?.content?.map((part) => part.text).join("\n") ?? called.error?.message ?? "no answer";
+    return `copilot_record_learning answered: ${text}`;
+  });
+}
 async function runCopilotShow(prompt) {
   const args = JSON.parse(prompt.slice(prompt.indexOf(COPILOT_SHOW_TURN) + COPILOT_SHOW_TURN.length).trim() || "{}");
   return withMissionMcp(async (request) => {
@@ -2543,6 +2553,10 @@ rl.on("line", (line) => {
     }
     if (prompt.includes(COPILOT_SHOW_TURN)) {
       beginHeldTurn(runCopilotShow(prompt));
+      return;
+    }
+    if (prompt.includes(COPILOT_RECORD_TURN)) {
+      beginHeldTurn(runCopilotRecord(prompt));
       return;
     }
 

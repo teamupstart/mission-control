@@ -183,12 +183,16 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The Copilot console adds POST /api/copilot/restart, which answers 503 with no supervisor, and
   // copilot_show's POST /mcp/copilot/show and POST /api/copilot/show/:requestId, which answer 404
   // with `copilot` off; GET /api/ui/config's default body adds the console's `copilot` layout.
+  // Copilot's memory adds GET /api/copilot/learner, POST /api/copilot/feature-use, POST
+  // /api/copilot/learner/forget, POST /api/copilot/tips/:ruleId and the MCP routes POST
+  // /mcp/copilot/learning, POST /mcp/copilot/learning/read and POST /mcp/copilot/progress, which
+  // answer 404 with `copilot` off.
   // Session-scoped skills Phase 4 adds `globalInstall` and `delivery` (null with the preview off)
   // to GET /api/skills's body (no new route).
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 581);
+  assert.equal(others.length, 588);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "a878c30eb1aa5e9d432e1deaa6bd0ef37188fcdbebd467ea45a11b5b09fe25c5");
+    "9614d4bfde74b3ade1a52dd7159eeb0eeb1e117c539357477a053e9903100441");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -9,6 +9,7 @@ import {
   type CopilotConsoleDock,
   type CopilotConsoleSize,
 } from "@shared/copilot-console.ts";
+import type { CopilotPendingTip } from "@shared/copilot.ts";
 import { uiConfig, updateUiConfig, useUiConfig } from "../lib/uiConfig.ts";
 
 /**
@@ -17,7 +18,7 @@ import { uiConfig, updateUiConfig, useUiConfig } from "../lib/uiConfig.ts";
  * Two halves. The layout - open, size, dock side, the left dock's width and a dragged height - is
  * the persisted `ui.copilot` record and nothing else: `useCopilotLayout` reads it from the UI
  * config and every change writes it back, so a reload, a navigation and another window all read
- * the one record. The rest - the unread count, the pending tip (null until Phase 4) and the
+ * the one record. The rest - the unread count, the pending tip and the
  * not-found line - lives only in this window, in the small external store below.
  */
 
@@ -151,21 +152,29 @@ function currentLayout(): CopilotConsoleConfig {
 export interface CopilotConsoleSession {
   /** Replies that finished while the console was closed. Cleared when it opens. */
   unread: number;
-  /** The tip waiting in the console. Phase 4 fills it from the `copilot_tip` event. */
-  pendingTip: null;
+  /** The tip waiting in the console, from `GET /api/copilot/learner` and the `copilot_tip` event. */
+  pendingTip: CopilotPendingTip | null;
   /** The not-found line from the last `copilot_show`, shown until the next request or a close. */
   notice: string | null;
   /** Bumped to ask the console to put the caret in its composer. */
   focusNonce: number;
+  /** Bumped when the event stream reconnects: a `copilot_tip` sent during the gap was lost, so re-read the learner. */
+  learnerNonce: number;
+  /** Bumped by every `copilot_tip` event, so a learner read that began before one cannot undo it. */
+  tipVersion: number;
 }
 
 export type CopilotSessionAction =
   | { type: "reply-finished"; open: boolean }
   | { type: "read" }
   | { type: "notice"; text: string | null }
-  | { type: "focus-composer" };
+  | { type: "tip"; tip: CopilotPendingTip | null }
+  /** The daemon announced the pending tip (`copilot_tip`): newer than any learner read in flight. */
+  | { type: "tip-event"; tip: CopilotPendingTip | null }
+  | { type: "focus-composer" }
+  | { type: "learner-stale" };
 
-export const COPILOT_SESSION_INITIAL: CopilotConsoleSession = { unread: 0, pendingTip: null, notice: null, focusNonce: 0 };
+export const COPILOT_SESSION_INITIAL: CopilotConsoleSession = { unread: 0, pendingTip: null, notice: null, focusNonce: 0, learnerNonce: 0, tipVersion: 0 };
 
 export function copilotSessionReducer(state: CopilotConsoleSession, action: CopilotSessionAction): CopilotConsoleSession {
   switch (action.type) {
@@ -175,8 +184,14 @@ export function copilotSessionReducer(state: CopilotConsoleSession, action: Copi
       return state.unread === 0 ? state : { ...state, unread: 0 };
     case "notice":
       return state.notice === action.text ? state : { ...state, notice: action.text };
+    case "tip":
+      return state.pendingTip === action.tip ? state : { ...state, pendingTip: action.tip };
+    case "tip-event":
+      return { ...state, pendingTip: action.tip, tipVersion: state.tipVersion + 1 };
     case "focus-composer":
       return { ...state, focusNonce: state.focusNonce + 1 };
+    case "learner-stale":
+      return { ...state, learnerNonce: state.learnerNonce + 1 };
     default: {
       const unhandled: never = action;
       return unhandled;
@@ -197,6 +212,11 @@ export function dispatchCopilotSession(action: CopilotSessionAction): void {
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
+}
+
+/** This window's console session now, outside React (a read completing reads it). */
+export function copilotSessionNow(): CopilotConsoleSession {
+  return session;
 }
 
 export function useCopilotSession(): CopilotConsoleSession {

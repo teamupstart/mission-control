@@ -299,7 +299,10 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   assert.ok(piTool);
 
   const definitions = (await claude.listTools()).tools;
-  assert.deepEqual(definitions.map(tool => tool.name).sort(), [...MISSION_MCP_TOOLS].sort());
+  // An ordinary session's server lists every declared tool but Copilot's restricted-only ones.
+  const { MISSION_MCP_RESTRICTED_ONLY_TOOLS } = await import("../src/shared/mission-mcp-calls.ts");
+  assert.deepEqual(definitions.map(tool => tool.name).sort(),
+    MISSION_MCP_TOOLS.filter(tool => !(MISSION_MCP_RESTRICTED_ONLY_TOOLS as readonly string[]).includes(tool)).sort());
   const definition = definitions.find(tool => tool.name === "mission_settings")!;
   assert.deepEqual(definition.inputSchema, piTool.parameters);
   assert.deepEqual(Object.keys(definition.inputSchema.properties ?? {}).sort(),

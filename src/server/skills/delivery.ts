@@ -7,11 +7,11 @@ import { featureEnabled } from "../feature-flags/index.ts";
 import { claudeLaunchConfigPath, trustClaudeSessionSkillsRoot } from "../harness/claude/session-skills-trust.ts";
 import { prepareCodexSessionHome } from "../harness/codex/session-home.ts";
 import { AGENT_TYPES, type AgentType, type SessionRuntime } from "@shared/types.ts";
-import type { SkillsConfig } from "@shared/protocol.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { raiseSessionSkillsRefusedNotice } from "./cleanup-notice.ts";
 import { getSkillsConfig, reconcileSkills } from "./config.ts";
-import { skillsDirFor, skillsDirs } from "./reconcile.ts";
+import { globalDeliveryFor, markSessionSkillsRefused, sessionSkillsRefused, type DeliveryDeps } from "./global-delivery.ts";
+import { skillsDirFor } from "./reconcile.ts";
 import {
   discardEmbeddedSessionBundle,
   discardSessionBundle,
@@ -25,33 +25,13 @@ import {
 // Settings. One owner, so "does this harness get session skills" and "does it get machine-wide
 // links" can never be answered two ways.
 
-export interface DeliveryDeps {
-  /** The `session-scoped-skills` preview flag. */
-  flag: () => boolean;
-  /**
-   * The global install switch ("Also install for sessions Mission Control didn't start",
-   * `SkillsConfig.globalInstall`). Read by `globalDelivery` ONLY.
-   */
-  globalInstall: () => boolean;
-  /**
-   * Whether this harness's runtime refused a session's private folder since the daemon started
-   * (`refusedSessionSkills`). Read by `globalDelivery` ONLY: a harness whose sessions cannot take
-   * the folder keeps its global links. Absent reads as never refused.
-   */
-  sessionRefused?: (agent: AgentType) => boolean;
-}
-
-/**
- * Harnesses whose runtime refused a session's private folder in this daemon run. Held in memory
- * on purpose: a refusal comes from the agent version installed now, and an update followed by a
- * restart should get per-session delivery back without anyone clearing a stored mark.
- */
-const refusedHarnesses = new Set<AgentType>();
+export type { DeliveryDeps } from "./global-delivery.ts";
+export { forgetSessionSkillRefusals, globalSkillFolders } from "./global-delivery.ts";
 
 export const defaultDeliveryDeps: DeliveryDeps = {
   flag: () => featureEnabled(SESSION_SCOPED_SKILLS_FLAG_ID),
   globalInstall: () => getSkillsConfig().globalInstall,
-  sessionRefused: (agent) => refusedHarnesses.has(agent),
+  sessionRefused: sessionSkillsRefused,
 };
 
 /**
@@ -67,45 +47,11 @@ export function sessionDelivery(agent: AgentType, deps: DeliveryDeps = defaultDe
  * Whether this harness's machine-wide skills folder gets our links: for a harness that loads
  * skills at all, when the flag is off, the global switch is on, or the harness has no
  * per-session mechanism yet. Both predicates can hold at once; the duplicate rule keeps a
- * session from loading a skill twice. The reconciler writes and retires the global folders by it
- * (`globalSkillFolders`).
+ * session from loading a skill twice. The reconciler writes and retires the global folders by
+ * the same rule (`globalSkillFolders`, `global-delivery.ts`).
  */
 export function globalDelivery(agent: AgentType, deps: DeliveryDeps = defaultDeliveryDeps): boolean {
-  const caps = HARNESS_CAPABILITIES[agent];
-  if (!caps.skills) return false;
-  return !deps.flag() || deps.globalInstall() || caps.sessionSkills === null || (deps.sessionRefused?.(agent) ?? false);
-}
-
-/**
- * The machine-wide skills folders, split by what the reconciler does with each one.
- *
- * `write`: a folder that gets our links, because `globalDelivery` holds for EVERY harness whose
- * folder it is. `retire`: a folder whose links of ours are to be removed, because some harness
- * that owns it now gets its skills per session and the switch is off. The owner is the harness
- * whose `skills` capability names the folder, so `~/.agents/skills` follows Codex alone even
- * though Pi and Gemini CLI read it too.
- *
- * Takes the config being applied rather than the stored one, so a patch that turns the switch on
- * or off is judged by the value it is about to store. `dirs` defaults to the folders the
- * reconciler fills today (a preview harness whose flag is off is already left out of them).
- */
-export function globalSkillFolders(
-  cfg: Pick<SkillsConfig, "globalInstall">,
-  dirs: readonly string[] = skillsDirs(),
-  deps: Pick<DeliveryDeps, "flag" | "sessionRefused"> = defaultDeliveryDeps,
-): { write: string[]; retire: string[] } {
-  const judged: DeliveryDeps = { flag: deps.flag, globalInstall: () => cfg.globalInstall, sessionRefused: deps.sessionRefused };
-  const write: string[] = [];
-  const retire: string[] = [];
-  for (const dir of dirs) {
-    const owners = AGENT_TYPES.filter((agent) => {
-      const spec = HARNESS_CAPABILITIES[agent].skills;
-      return spec !== null && skillsDirFor(spec) === dir;
-    });
-    if (owners.every((agent) => globalDelivery(agent, judged))) write.push(dir);
-    else retire.push(dir);
-  }
-  return { write, retire };
+  return globalDeliveryFor(agent, deps);
 }
 
 /**
@@ -344,10 +290,8 @@ export function refusedSessionSkills(
  * and tell the operator. A later refusal, or one while the links are still written, changes nothing.
  */
 function keepGlobalLinksAfterRefusal(agent: AgentType, reason: string): void {
-  if (refusedHarnesses.has(agent)) return;
   const retired = !globalDelivery(agent);
-  refusedHarnesses.add(agent);
-  if (!retired) return;
+  if (!markSessionSkillsRefused(agent) || !retired) return;
   try {
     reconcileSkills();
   } catch (err) {
@@ -360,9 +304,4 @@ function keepGlobalLinksAfterRefusal(agent: AgentType, reason: string): void {
   } catch (err) {
     console.error("[skills] couldn't raise the refused session folder notice:", err);
   }
-}
-
-/** Forget every refusal, as a restart does. For tests. */
-export function forgetSessionSkillRefusals(): void {
-  refusedHarnesses.clear();
 }

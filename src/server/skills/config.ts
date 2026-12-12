@@ -9,7 +9,7 @@ import { heldSkillsDirs, reconcileSkillLinks, retireSkillLinks, skillBlockers, u
 import type { ReconcileResult } from "./reconcile.ts";
 import { clearRetiringSkillFolders, markRetiringSkillFolders, updateLiveBundles } from "./session-bundle.ts";
 import { refreshSessionSkillOverlays } from "./session-overlays.ts";
-import { globalSkillFolders } from "./delivery.ts";
+import { globalSkillFolders } from "./global-delivery.ts";
 import { recordGlobalSkillLinkCleanup, type GlobalSkillLinkRemoval } from "./cleanup-notice.ts";
 
 // The skills config, mirroring foreman/config.ts: a schema-validated blob over the

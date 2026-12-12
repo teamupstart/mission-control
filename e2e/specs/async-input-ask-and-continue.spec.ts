@@ -172,7 +172,7 @@ test("a resident keeps waking on its cadence while its filed question waits in t
     persona: { personaId: personas.find((p) => p.name === "Code Risk Reviewer")!.id },
     workspace: { defaultRepoRoot: daemon.repo },
     execution: { model: "claude-fable-5" },
-    loop: { delaySeconds: 2, minDelaySeconds: 1, maxDelaySeconds: 3600, iterationCap: 50 },
+    loop: { enabled: true, delaySeconds: 2, minDelaySeconds: 1, maxDelaySeconds: 3600, iterationCap: 50 },
   } });
   await api(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: "launch-linter-watcher" });
   await expect.poll(() => liveRun(daemon)?.iteration ?? null, { timeout: 60_000 }).toBeGreaterThanOrEqual(1);

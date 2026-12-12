@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import type { SessionControlRequestView } from "@shared/types.ts";
 import { api } from "../lib/api.ts";
 import { authorizeSessionControl, canAuthorizeSessionControl } from "../lib/session-control-authorization.ts";
@@ -12,9 +12,8 @@ import { Tooltip } from "./Tooltip.tsx";
  * Outside the desktop app Accept cannot arm anything and is disabled; Decline only removes
  * the ask, so it works anywhere.
  */
-export function SessionControlRequestCard({ sessionId, subject, request }: {
+export function SessionControlRequestCard({ sessionId, request }: {
   sessionId: string;
-  subject: ReactNode;
   request: SessionControlRequestView;
 }): React.JSX.Element {
   const [busy, setBusy] = useState(false);
@@ -45,7 +44,8 @@ export function SessionControlRequestCard({ sessionId, subject, request }: {
     <section className="session-control-request" aria-label="Session control request">
       <div className="review-head">
         <span className="kind-tag kind-input">permission</span>
-        <h3>{subject} asks to control your other sessions</h3>
+        {/* The inbox's head above the card names the session. */}
+        <h3>Asks to control your other sessions</h3>
       </div>
       <div className="review-content">
         <p className="question">{request.reason}</p>

@@ -1,24 +1,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { launchFailureOutcome } from "@shared/launch-failure.ts";
 import { taskHasRepository } from "@shared/task.ts";
-import type { Task, TranscriptMessage } from "@shared/types.ts";
-import { VOICE_MODE_LABEL, type VoiceConfig, type VoiceState } from "@shared/voice.ts";
+import type { ReviewItem, Task, TranscriptMessage } from "@shared/types.ts";
+import { VOICE_MODE_LABEL, type VoiceState } from "@shared/voice.ts";
 import { parseWrittenReply } from "@shared/voice-direct-answers.ts";
-import { VOICE_PRACTICE_TOUR_ID, voicePracticeRole, type VoicePracticeAgent } from "@shared/voice-practice.ts";
+import { isPracticeAnsweredText, VOICE_PRACTICE_TOUR_ID, voicePracticeRole, type VoicePracticeAgent } from "@shared/voice-practice.ts";
 import type { HeardEntry } from "@shared/voice-routing.ts";
 import { VOICE_SEPARATOR_DEFAULT } from "@shared/voice-separator.ts";
 import { tourClosed, tourOpened } from "../achievements/tour-signal.ts";
 import { api, fetchRecentlyHeard, fetchReposAnswer, fetchTranscriptTail, VOICE_PRACTICE_REQUEST_MS } from "../lib/api.ts";
 import { useComposerFocusRequest, type ComposerFocusReport } from "../lib/composer-focus.ts";
+import { formatChord } from "../lib/keybindings.ts";
 import {
-  checkPracticeStep, CONFIRMED_PRACTICE_STEPS, currentPracticeStep, FRESH_PRACTICE_PROGRESS, practiceCopy, practiceReplies,
-  PRACTICE_MISSES_BEFORE_HELP, readPracticeProgress, settlePracticeStep, writePracticeProgress,
+  checkPracticeStep, CONFIRMED_PRACTICE_STEPS, currentPracticeStep, FRESH_PRACTICE_PROGRESS, isPushToTalkSequence, practiceCopy, practiceLines, practiceReplies,
+  PRACTICE_MISSES_BEFORE_HELP, PRACTICE_NO_HOTKEY, practiceStepBack, practiceStepForward, readPracticeProgress, settlePracticeStep, writePracticeProgress,
   type PracticeNames, type VoicePracticeProgress,
 } from "../lib/voice-practice.ts";
 import { tourStageContent } from "../tour/content.ts";
 import { VOICE_PRACTICE_STEPS, type VoicePracticeStepId } from "../tour/tours/voice-practice.ts";
+import { PracticeNameHolders } from "./PracticeNameHolders.tsx";
 import { RecentlyHeard } from "./RecentlyHeard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { ListeningModeRow, MuteHotkey } from "./VoiceSettingsPanel.tsx";
+import type { VoiceConfigState } from "../useVoiceConfig.ts";
 
 /**
  * Voice practice: the hands-on voice tour, one prompt at a time (docs/voice.md, "Voice practice").
@@ -95,14 +99,24 @@ function missSentence(entry: HeardEntry, names: PracticeNames): string {
   return "That did not do what this step asks.";
 }
 
-export function VoicePracticePage({ voice, voiceConfig, tasks, onOpenVoiceSettings, onExit }: {
+export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOpenQuestion, onCloseQuestion, onOpenVoiceSettings, onExit }: {
   voice: VoiceState | null;
-  /** Settings > Voice as App reads it while this page is open, so an edit in another window shows here. Null until read. */
-  voiceConfig: VoiceConfig | null;
+  /**
+   * Settings > Voice as App reads it while this page is open, so an edit in another window shows
+   * here, and the first step's Listening mode and hotkey rows edit it.
+   */
+  voiceSettings: VoiceConfigState;
   tasks: readonly Task[];
+  /** The questions waiting for the operator, to find the one the practice agent files. */
+  questions: readonly ReviewItem[];
+  /** Open the inbox on one session's question, selected. */
+  onOpenQuestion: (sessionId: string, reviewId: string) => void;
+  /** Close the inbox if it is still open on this session. */
+  onCloseQuestion: (sessionId: string) => void;
   onOpenVoiceSettings: () => void;
   onExit: () => void;
 }): React.JSX.Element {
+  const voiceConfig = voiceSettings.config;
   const [progress, setProgressState] = useState<VoicePracticeProgress>(() => readPracticeProgress(storage()));
   const setProgress = useCallback((next: VoicePracticeProgress) => {
     setProgressState(next);
@@ -272,8 +286,9 @@ export function VoicePracticePage({ voice, voiceConfig, tasks, onOpenVoiceSettin
 
   const lastReply = transcript.findLast(writtenReply) ?? null;
   const replies = useMemo(() => practiceReplies(transcript, writtenReply), [transcript]);
+  const answeredAt = transcript.findLast((message) => writtenReply(message) && isPracticeAnsweredText(replyText(message)))?.ts ?? null;
   const check = shown && agent && absent
-    ? checkPracticeStep(shown, { since: openedAt, heard, agentTaskId: agent.taskId, absentTaskId: absent.taskId, focusedAt, draftSentAt, replies })
+    ? checkPracticeStep(shown, { since: openedAt, heard, agentTaskId: agent.taskId, absentTaskId: absent.taskId, focusedAt, draftSentAt, replies, answeredAt })
     : null;
   const passed = shown !== null && (progress.passed.includes(shown) || check?.passed === true);
   const short = check && !check.passed ? check : null;
@@ -289,12 +304,18 @@ export function VoicePracticePage({ voice, voiceConfig, tasks, onOpenVoiceSettin
     setTypedNote(null);
     setDraftError(null);
   };
-  const next = () => open(currentPracticeStep(progress));
-  const skip = () => {
+  // Next and Back are always offered, so no step can hold the operator. Next leaves a step that
+  // has not passed as skipped; Back changes no progress. Neither touches the practice run.
+  const next = () => {
     if (!shown) return;
-    const settled = settlePracticeStep(progress, shown, "skipped");
-    setProgress(settled);
-    open(currentPracticeStep(settled));
+    const forward = practiceStepForward(progress, shown);
+    if (!forward) return;
+    if (forward.progress !== progress) setProgress(forward.progress);
+    open(forward.step);
+  };
+  const back = () => {
+    const previous = shown ? practiceStepBack(shown) : null;
+    if (previous) open(previous);
   };
   const confirm = () => {
     if (!shown) return;
@@ -319,6 +340,30 @@ export function VoicePracticePage({ voice, voiceConfig, tasks, onOpenVoiceSettin
     void inOrder(() => api.stopVoicePractice(taskIds, runId)).then((stopped) => setClosure(stopped.ok ? { state: "closed" }
       : { state: "failed", error: stopped.error ?? "The practice agents could not be closed.", taskIds, runId }));
   };
+
+  // The practice agent's question opens in the inbox, selected, so it can be answered there or by
+  // voice with nothing more than the option. Each question opens it once.
+  const practiceQuestion = shown === "question" && agentSessionId
+    ? questions.find((review) => review.sessionId === agentSessionId && review.status === "pending" && review.kind === "input") ?? null
+    : null;
+  const openedQuestion = useRef<{ sessionId: string; reviewId: string } | null>(null);
+  useEffect(() => {
+    if (!practiceQuestion || openedQuestion.current?.reviewId === practiceQuestion.id) return;
+    openedQuestion.current = { sessionId: practiceQuestion.sessionId, reviewId: practiceQuestion.id };
+    onOpenQuestion(practiceQuestion.sessionId, practiceQuestion.id);
+  }, [practiceQuestion, onOpenQuestion]);
+  // Once the agent has the answer, close the inbox this page opened and go on to the next step.
+  const answered = shown === "question" && check?.passed === true;
+  useEffect(() => {
+    if (!answered) return;
+    if (openedQuestion.current) onCloseQuestion(openedQuestion.current.sessionId);
+    openedQuestion.current = null;
+    const forward = practiceStepForward(settlePracticeStep(progress, "question", "passed"), "question");
+    if (!forward) return;
+    setProgress(forward.progress);
+    open(forward.step);
+    // Moving on leaves the question step, so `answered` is false on the next render and this runs once per answer.
+  }, [answered, progress, onCloseQuestion, setProgress]);
 
   const sendDraft = async () => {
     const text = draft.trim();
@@ -359,7 +404,10 @@ export function VoicePracticePage({ voice, voiceConfig, tasks, onOpenVoiceSettin
   const pushToTalk = mode === "waiting-for-key" || (mode === "push-to-talk" && !!voice?.pushToTalkSession);
   // Steps this voice setup cannot do at all; their notes say to skip them.
   const unsupported = (shown === "separator" && pushToTalk) || (shown === "cancel" && cancelWindow?.enabled === false);
+  // Next is always there; it is put forward once the step passed, or when the operator needs a way on.
   const needsHelp = (short !== null && short.misses >= PRACTICE_MISSES_BEFORE_HELP) || cannotHear || unsupported;
+  const hotkey = voice?.configuredHotkey ? formatChord(voice.configuredHotkey) : null;
+  const listeningMode = voiceConfig?.listeningMode ?? null;
   const confirmed = shown !== null && CONFIRMED_PRACTICE_STEPS.includes(shown);
   const live = voice?.transcript?.text?.trim() ?? "";
   const shownReply = lastReply && lastReply.ts >= openedAt ? replyText(lastReply) : null;
@@ -414,10 +462,12 @@ export function VoicePracticePage({ voice, voiceConfig, tasks, onOpenVoiceSettin
   }
 
   const description = content ? practiceCopy(content.description, names) : "";
-  const say = content?.details ?? [];
+  const say = practiceLines(content?.details, pushToTalk ? "push-to-talk" : "always-on");
+  const sequence = isPushToTalkSequence(say);
+  const spoken = say.filter((line) => line.kind === "speech");
   return (
     <main className="workflow-page vp-page" aria-labelledby="vp-title">
-      <section className="vp-stage">
+      <section className={shown === "heard" ? "vp-stage is-heard-step" : "vp-stage"}>
         {bars}
         <p className="vp-kicker">Practice voice · step {index + 1} of {VOICE_PRACTICE_STEPS.length}</p>
         <h1 id="vp-title" className="vp-title">{content?.title}</h1>
@@ -428,22 +478,53 @@ export function VoicePracticePage({ voice, voiceConfig, tasks, onOpenVoiceSettin
           <p className="vp-status" role="status">Waiting for {names.absent} to stop…</p>
         )}
         <p className="vp-coach">{description}</p>
+        <PracticeNameHolders tasks={tasks} />
+        {shown === "address" && (
+          <section className="vp-listen" aria-labelledby="vp-listen-title">
+            <h2 id="vp-listen-title" className="vp-listen-title">How voice listens</h2>
+            <p className="vp-listen-now" role="status">
+              {listeningMode === null ? "Reading your listening mode from Settings > Voice…"
+                : listeningMode === "push-to-talk"
+                  ? <>You are in <strong>Push-to-talk</strong>. {hotkey
+                    ? <>Hold <kbd>{hotkey}</kbd> while you say each line, and release it when you finish.</>
+                    : "No push-to-talk key is set yet: record one below before you start."}</>
+                  : <>You are in <strong>Always-on</strong>. Voice hears you whenever it is unmuted, so just speak. To hold a key while you talk instead, choose Push-to-talk and record its key.</>}
+            </p>
+            <div className="vp-listen-rows">
+              <ListeningModeRow state={voiceSettings} />
+              {listeningMode === "push-to-talk" && <MuteHotkey state={voiceSettings} voice={voice} />}
+            </div>
+          </section>
+        )}
         {shown === "cancel" && cancelWindow && !cancelWindow.enabled && (
           <p className="vp-note">The cancel window is off in Settings &gt; Voice, so messages send at once and there is nothing to cancel. Turn it on, or skip this step.</p>
         )}
         {shown === "separator" && pushToTalk && (
-          <p className="vp-note">You are in Push-to-talk, where {separator ?? "the separator word"} is an ordinary word. Skip this step, or type the line below.</p>
+          <p className="vp-loud" role="note">
+            <strong>You are in Push-to-talk, where {separator ?? "the separator word"} is an ordinary word.</strong>
+            {" "}Choose Next to skip this step, or type the line below.
+          </p>
         )}
         {shown === "separator" && separator === null && (
           <p className="vp-status" role="status">Reading your separator word from Settings &gt; Voice…</p>
         )}
-        {say.length > 0 && !(shown === "separator" && separator === null) && (
-          <ul className="vp-say" aria-label="What to say">
-            {say.map((line) => (
-              <li key={line.label}><span>{line.label}</span><q>{practiceCopy(line.description, names)}</q></li>
-            ))}
-          </ul>
+        {sequence && (
+          <p className="vp-loud" role="note">
+            <strong>In Push-to-talk these are separate inputs: one press of {hotkey ?? PRACTICE_NO_HOTKEY} for each.</strong>
+          </p>
         )}
+        {say.length > 0 && !(shown === "separator" && separator === null) && (() => {
+          // The copy says what each line is (`kind`); the page never guesses it from the wording.
+          const items = say.map((line) => (
+            <li key={line.label}>
+              <span>{practiceCopy(line.label, names, hotkey)}</span>
+              {line.kind === "speech" ? <q>{practiceCopy(line.description, names, hotkey)}</q> : <b>{practiceCopy(line.description, names, hotkey)}</b>}
+            </li>
+          ));
+          return sequence
+            ? <ol className="vp-say is-sequence" aria-label="What to say">{items}</ol>
+            : <ul className="vp-say" aria-label="What to say">{items}</ul>;
+        })()}
         {cannotHear && (
           <p className="vp-note" role="status">
             Voice is {VOICE_MODE_LABEL[mode].toLowerCase()}, so it cannot hear you right now. Type each line instead: it is routed the same way.
@@ -464,6 +545,12 @@ export function VoicePracticePage({ voice, voiceConfig, tasks, onOpenVoiceSettin
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={onDraftKey}
             />
+            <div className="vp-box-foot">
+              <span className="vp-box-hint">Press <kbd>Enter</kbd> to send, <kbd>Shift</kbd>+<kbd>Enter</kbd> for a new line.</span>
+              <Tooltip label={`Send this draft to ${names.agent}`}>
+                <button type="button" className="btn btn-primary" disabled={!agentSessionId || !draft.trim()} onClick={() => void sendDraft()}>Send</button>
+              </Tooltip>
+            </div>
             {draftError && <p className="vp-status is-error" role="alert">{draftError}</p>}
           </div>
         )}
@@ -494,7 +581,7 @@ export function VoicePracticePage({ voice, voiceConfig, tasks, onOpenVoiceSettin
               value={typed}
               maxLength={500}
               autoComplete="off"
-              placeholder={say[0] ? `Type: ${practiceCopy(say[0].description, names)}` : "Type what you would say"}
+              placeholder={spoken[0] ? `Type: ${practiceCopy(spoken[0].description, names, hotkey)}` : "Type what you would say"}
               onChange={(event) => setTyped(event.target.value)}
             />
             <Tooltip label="Route this line as if you had said it, among the practice agents only">
@@ -506,9 +593,14 @@ export function VoicePracticePage({ voice, voiceConfig, tasks, onOpenVoiceSettin
         )}
 
         <div className="vp-actions">
-          {passed && (
-            <Tooltip label="Go on to the next step">
-              <button type="button" className="btn btn-primary" onClick={next}>Next</button>
+          {index > 0 && (
+            <Tooltip label="Go back to the previous step. Your progress is kept">
+              <button type="button" className="btn" onClick={back}>Back</button>
+            </Tooltip>
+          )}
+          {shown !== "settings" && (
+            <Tooltip label={passed ? "Go on to the next step" : "Go on without passing this step. It stays unpassed until you come back and do it"}>
+              <button type="button" className={passed || needsHelp ? "btn btn-primary" : "btn"} onClick={next}>Next</button>
             </Tooltip>
           )}
           {shown === "heard" && !passed && (
@@ -525,11 +617,6 @@ export function VoicePracticePage({ voice, voiceConfig, tasks, onOpenVoiceSettin
                 <button type="button" className="btn" onClick={onOpenVoiceSettings}>Voice settings</button>
               </Tooltip>
             </>
-          )}
-          {!passed && !confirmed && needsHelp && (
-            <Tooltip label="Skip this step. It stays unpassed until you reset progress">
-              <button type="button" className="btn" onClick={skip}>Skip</button>
-            </Tooltip>
           )}
           {!passed && !confirmed && !cannotHear && (
             <Tooltip label={typing ? "Hide the typing box" : "Type the lines instead of saying them"}>

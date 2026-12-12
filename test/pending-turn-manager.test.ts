@@ -36,7 +36,7 @@ const { clearScoutPromptContext, openScoutPromptContext, scoutPromptTurns } = aw
 );
 const {
   claimHumanEcho, HUMAN_ECHO_TTL_MS, injectionFingerprint, observeInjections, onPersonDelivery, originOf,
-  onAutomatedDelivery,
+  onAutomatedDelivery, claimInjectionEcho,
 } = await import("../src/server/injections.ts");
 const { journalScoutPrompt } = await import("../src/server/scouts/prompt-journal.ts");
 const { SNOOZE_INSTRUCTION_TURN_PREFIX, MESSAGE_ANSWER_TURN_PREFIX, insertReview, updateReviewStatus, markReviewWaitDetached } = await import("../src/server/db.ts");
@@ -92,7 +92,7 @@ async function until(predicate: () => boolean, what: string, timeoutMs = 2_000):
 function sdkFixture(
   name: string,
   send: (text: string) => Promise<"started" | null>,
-  options: { idleSettleMs?: number; agent?: "claude" | "codex"; now?: () => number; unbound?: boolean } = {},
+  options: { idleSettleMs?: number; agent?: "claude" | "codex"; now?: () => number; unbound?: boolean; prefaceTurn?: (session: unknown, turnId: string) => string | null } = {},
 ) {
   const registry = new Registry();
   const id = `sdk:${name}`;
@@ -116,7 +116,7 @@ function sdkFixture(
         return send(turn.text);
       },
     },
-    { idleSettleMs: options.idleSettleMs ?? 0, pickupTimeoutMs: 15, ...(options.now && { now: options.now }) },
+    { idleSettleMs: options.idleSettleMs ?? 0, pickupTimeoutMs: 15, ...(options.now && { now: options.now }), ...(options.prefaceTurn && { prefaceTurn: options.prefaceTurn }) },
   );
   manager.start();
   return { registry, manager, id, key, calls };
@@ -1339,6 +1339,39 @@ test("a recall made before the first native binding follows it, never a later co
   bind(f.key + "-reset");
   working(f.registry, f.id);
   assert.equal(resend(beforeReset), "typed", "a later key change is a new conversation");
+});
+
+test("a delivered intent notice owes exactly one echo, so the operator's next identical turn is theirs", async t => {
+  const f = sdkFixture("intent-notice-echo", async () => "started");
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  idle(f.registry, f.id);
+  const text = "Intent notice from Mission Control. This session's intent changed. Version 2 is now the intent.";
+  assert.ok(f.manager.submitIntentNotice(f.id, text).ok);
+  await until(() => f.calls.length === 1 && listPendingTurns(f.key).length === 0, "the notice to be delivered");
+  assert.equal(claimInjectionEcho(f.id, text), "intent", "the notice's own echo is Mission Control's");
+  assert.equal(claimInjectionEcho(f.id, text), undefined, "one delivery owes one echo, not two");
+});
+
+test("an intent notice whose row committed is accepted even when the refresh after it fails", async t => {
+  const f = sdkFixture("intent-notice-refresh", async () => "started");
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  working(f.registry, f.id);
+  const refresh = f.registry.refreshPendingTurns.bind(f.registry);
+  let failOnce = true;
+  f.registry.refreshPendingTurns = (key: string) => {
+    if (failOnce) { failOnce = false; throw new Error("observer failed"); }
+    return refresh(key);
+  };
+  const quiet = console.error;
+  console.error = () => {};
+  let result;
+  try {
+    result = f.manager.submitIntentNotice(f.id, "Intent notice from Mission Control. Version 3 is now the intent.");
+  } finally {
+    console.error = quiet;
+  }
+  assert.equal(result.ok, true, "the notice is queued, not skipped");
+  assert.equal(listPendingTurns(f.key).filter((turn) => turn.id.startsWith("intent-notice:")).length, 1);
 });
 
 test("a recall is spent once its row commits, even when the refresh after it fails", async t => {
@@ -4213,3 +4246,39 @@ for (const agent of ["claude", "codex", "pi"] as const) {
     });
   }
 }
+
+test("a call-mode review answer is never prefaced; the owed restatement waits for the operator's next message", async () => {
+  const asked: string[] = [];
+  const f = sdkFixture("preface-review", async () => "started", {
+    prefaceTurn: (_session, turnId) => { asked.push(turnId); return "## Your standing task, restated"; },
+  });
+  settledQuestion("call-preface", f.id, "human");
+  const text = "Mission Control review call-preface was answered after its MCP wait ended. Answered: biome";
+  const queued = f.manager.submitReviewContinuation("call-preface", f.id, text);
+  assert.equal(queued.ok && queued.pendingTurn?.id, "review-continuation:call-preface");
+  idle(f.registry, f.id);
+  await settles(() => (f.registry.getSession(f.id)?.pendingTurns.length ?? 1) === 0);
+  assert.deepEqual(f.calls, [text], "the review answer goes out exactly as written, its envelope first");
+  assert.deepEqual(asked, [], "no preface is even asked for a review turn");
+  f.manager.stop();
+  clearPendingTurns(f.key);
+});
+
+test("a preface the daemon owes is put ahead of the operator's words at claim, and only the words are theirs", async () => {
+  const prefaced: string[] = [];
+  const f = sdkFixture("preface", async () => "started", {
+    prefaceTurn: (_session, turnId) => { prefaced.push(turnId); return prefaced.length === 1 ? "## Your standing task, restated" : null; },
+  });
+  working(f.registry, f.id);
+  f.manager.submit(f.id, "What is blocking the release?");
+  f.manager.submit(f.id, "And the docs?");
+  idle(f.registry, f.id);
+  await tick();
+  assert.deepEqual(f.calls, ["## Your standing task, restated\n\nWhat is blocking the release?"]);
+  working(f.registry, f.id);
+  idle(f.registry, f.id);
+  await tick();
+  assert.equal(f.calls[1], "And the docs?", "a turn with nothing owed goes out as written");
+  assert.equal(prefaced.length, 2, "asked once per claimed turn");
+  f.manager.stop();
+});

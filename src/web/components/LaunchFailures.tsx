@@ -21,6 +21,8 @@ import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { RepoCombobox } from "./RepoCombobox.tsx";
 import { AgentDot } from "./session-bits.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { InboxHead } from "./InboxHead.tsx";
+import type { InboxSubject } from "../lib/inbox-subject.ts";
 
 /**
  * A dispatch that never started, drawn. The record and every reading of it are
@@ -277,7 +279,8 @@ export function LaunchFailureInboxCard({
   onLeave,
 }: {
   group: LaunchFailureGroup;
-  subject: React.ReactNode;
+  /** What the row is about, as the inbox's naming layout draws it. */
+  subject: InboxSubject;
   /** Close the inbox and show the failure where the fleet draws it. */
   onShow?: (taskId: string) => void;
   /** Close the inbox. Run before an action that navigates, so its destination is not hidden. */
@@ -294,21 +297,17 @@ export function LaunchFailureInboxCard({
   const phase = latest.launchFailure ? LAUNCH_FAILURE_PHASE_COPY[latest.launchFailure.phase] : null;
   return (
     <section className="inbox-item inbox-launch-failure" aria-label={`${title(latest)} ${OUTCOME_LABEL[group.outcome]}`}>
-      <div className="inbox-head">
-        <span className="inbox-glyph" aria-hidden>⊘</span>
-        {subject}
-        <span className="inbox-meta">
-          {latest.kind}{phase ? ` · stopped ${phase}` : ""}
-        </span>
-        <span className="inbox-spacer" />
-        {onShow && (
+      <InboxHead
+        subject={subject}
+        facts={[relativeTime(latest.launchFailure?.at ?? null), "Did not start", `${latest.kind}${phase ? ` · stopped ${phase}` : ""}`]}
+        actions={onShow && (
           <Tooltip label="Close the inbox and show it on the board">
             <button type="button" className="btn btn-ghost" onClick={() => onShow(latest.id)}>
               Show
             </button>
           </Tooltip>
         )}
-      </div>
+      />
       <p className="inbox-line inbox-error">{latest.error ?? "The dispatch failed without a reason."}</p>
       <p className="inbox-line">{attemptsLine(group)}</p>
       <p className="inbox-line">{launchFailureNextStep(group)}</p>

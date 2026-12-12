@@ -49,7 +49,51 @@ const outcomes: Record<HeardEntry["outcome"], string> = {
   queued: "Queued", held: "Held", "not-running": "Not running", failed: "Failed", control: "Control", ignored: "Not routed",
 };
 
-export function HeardRow({ entry, roster, now, compact }: { entry: HeardEntry; roster: readonly SpokenName[]; now: number; compact?: boolean }) {
+/** The table's columns, in order; each `col` is sized by its `rh-col-` class. */
+const HEARD_COLUMNS = ["ago", "heard", "matched", "rule", "outcome"] as const;
+const HEARD_COLUMN_TITLES: Record<(typeof HEARD_COLUMNS)[number], string> = {
+  ago: "Ago", heard: "Heard", matched: "Matched", rule: "Decided by", outcome: "Outcome",
+};
+
+/**
+ * The words selected inside `element`, without the marks around them, or "" when none are.
+ * `+ # &` end a spelling rather than mark it, so a selected "C++," is "C++".
+ */
+function selectedWords(element: HTMLElement | null): string {
+  const selection = window.getSelection();
+  if (!element || !selection || selection.isCollapsed || selection.rangeCount === 0) return "";
+  if (!element.contains(selection.getRangeAt(0).commonAncestorContainer)) return "";
+  return trimSelectedWords(selection.toString());
+}
+
+/** A selection as a heard-as form: single spaces, and no marks before its first or after its last word. */
+export function trimSelectedWords(text: string): string {
+  return text.replace(/\s+/gu, " ").replace(/^[^\p{L}\p{N}]+/u, "").replace(/[^\p{L}\p{M}\p{N}+#&]+$/u, "");
+}
+
+/**
+ * Fix a word (`voice-custom-words`): add a custom word from the words selected in this row. The
+ * selection is read on press, before the button can take it away, so a mouse keeps it.
+ */
+function FixWord({ textRef, onFixWord }: { textRef: React.RefObject<HTMLElement | null>; onFixWord(span: string): void }) {
+  const picked = useRef<string | null>(null);
+  return <Tooltip label="Select the misheard words in this row, then add how to write them">
+    <button type="button" className="btn rh-btn-sm rh-fix-word"
+      onMouseDown={(event) => {
+        event.preventDefault();
+        picked.current = selectedWords(textRef.current);
+      }}
+      onClick={() => {
+        onFixWord(picked.current ?? selectedWords(textRef.current));
+        picked.current = null;
+      }}>Fix a word</button>
+  </Tooltip>;
+}
+
+export function HeardRow({ entry, roster, now, compact, onFixWord }: { entry: HeardEntry; roster: readonly SpokenName[]; now: number; compact?: boolean;
+  /** Offered while `voice-custom-words` is on: open a new custom word from the selected words. */
+  onFixWord?: (span: string) => void }) {
+  const textRef = useRef<HTMLTableCellElement>(null);
   const { text, matchedName, outcome, rule, detail, suggested } = entry;
   const miss = rule === "near-miss";
   // A focus marks the name it matched, after any dropped words, as an address does.
@@ -84,13 +128,14 @@ export function HeardRow({ entry, roster, now, compact }: { entry: HeardEntry; r
   </li>;
   return <tr>
     <td className="rh-mono">{ago}</td>
-    <td>{end ? <>{text.slice(0, start)}<mark className={miss ? "is-miss" : undefined}>{text.slice(start, end)}</mark>{text.slice(end)}</> : text}
+    <td ref={textRef}>{end ? <>{text.slice(0, start)}<mark className={miss ? "is-miss" : undefined}>{text.slice(start, end)}</mark>{text.slice(end)}</> : text}
       {entry.typed && <span className="rh-typed">typed</span>}
+      {onFixWord && !entry.typed && <FixWord textRef={textRef} onFixWord={onFixWord} />}
       {dropped && <div className="rh-dropped">{dropped}</div>}
       {entry.resendOf && <div className="rh-resend">{resend}</div>}</td>
     <td>{miss ? <>None{matchedName && <>. Closest is {name}, a weak match</>}</> : matchedName ? <>{name}{rule === "exact" ? ", exactly" : rule === "phonetic" ? ", by sound" : rule === "recovered-prefix" ? `, after “${entry.prefix?.replace(/[\p{P}\s]+$/u, "") ?? ""}”` : rule === "focus" && voiceFocusedBySound(detail) ? ", by sound" : ""}</>
       : suggested?.length ? <>Asked: {suggested.join(" or ")}</> : "None"}</td>
-    <td className="rh-mono">{ruleLabels[rule] ?? rule}{detail === "picked" && " · operator selection"}</td>
+    <td className="rh-mono rh-rule">{ruleLabels[rule] ?? rule}{detail === "picked" && " · operator selection"}</td>
     <td><span className={`rh-out is-${tone}`}>{outcomes[outcome]}{outcome === "sent" && matchedName && <> to {name}</>}</span>
       {detail && outcome !== "control" && detail !== "picked" && <div>{detail}</div>}
       {entry.resentBy && <div className="rh-resend">{resend}</div>}
@@ -111,7 +156,7 @@ function privacyNote(log: HeardLogStatus | undefined, compact: boolean): string 
   return compact ? "In memory only. Cleared on quit. Audio is never stored." : "Kept in memory, cleared when Mission Control quits. Audio is not stored.";
 }
 
-export function RecentlyHeard({ roster, mode }: { roster: readonly SpokenName[]; mode?: VoiceMode }) {
+export function RecentlyHeard({ roster, mode, onFixWord }: { roster: readonly SpokenName[]; mode?: VoiceMode; onFixWord?: (span: string) => void }) {
   const [entries, setEntries] = useState<HeardEntry[] | null>(null);
   const [log, setLog] = useState<HeardLogStatus>();
   const [readError, setReadError] = useState("");
@@ -204,13 +249,15 @@ export function RecentlyHeard({ roster, mode }: { roster: readonly SpokenName[];
     {readError && <p role="alert" className="settings-error">{readError}</p>}
     {olderError && <p role="alert" className="settings-error">{olderError}</p>}
     <div className="rh-scroll"><table className="rh-table" aria-label="Recently heard utterances">
-      <thead><tr>{["Ago", "Heard", "Matched", "Decided by", "Outcome"].map(title => <th scope="col" key={title}>{title}</th>)}</tr></thead>
-      <tbody>{entries?.length ? entries.map(entry => <HeardRow key={entry.id} entry={entry} now={now} roster={roster} />) :
-        olderRows.length ? null : <tr><td colSpan={5} className="rh-empty-cell">{!knownEmpty ? readStatus : offerOlder
+      {/* Fixed widths, so every header sits over its cells and the words heard get the most room. */}
+      <colgroup>{HEARD_COLUMNS.map(column => <col key={column} className={`rh-col-${column}`} />)}</colgroup>
+      <thead><tr>{HEARD_COLUMNS.map(column => <th scope="col" key={column}>{HEARD_COLUMN_TITLES[column]}</th>)}</tr></thead>
+      <tbody>{entries?.length ? entries.map(entry => <HeardRow key={entry.id} entry={entry} now={now} roster={roster} onFixWord={onFixWord} />) :
+        olderRows.length ? null : <tr><td colSpan={HEARD_COLUMNS.length} className="rh-empty-cell">{!knownEmpty ? readStatus : offerOlder
           ? <p className="rh-empty"><b>Nothing heard since Mission Control started.</b>Show older reads earlier speech from the heard log.</p> : nothingYet}</td></tr>}</tbody>
       {olderRows.length > 0 && <tbody aria-label="Older, from the heard log">
-        <tr className="rh-older-head"><th scope="rowgroup" colSpan={5}>Older, from the heard log</th></tr>
-        {olderRows.map(entry => <HeardRow key={entry.id} entry={entry} now={now} roster={roster} />)}
+        <tr className="rh-older-head"><th scope="rowgroup" colSpan={HEARD_COLUMNS.length}>Older, from the heard log</th></tr>
+        {olderRows.map(entry => <HeardRow key={entry.id} entry={entry} now={now} roster={roster} onFixWord={onFixWord} />)}
       </tbody>}
     </table></div>
     <footer className="rh-dialog-foot"><p className="rh-privacy">{privacyNote(log, false)}</p>

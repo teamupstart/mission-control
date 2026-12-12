@@ -57,7 +57,7 @@ test("adding the find bridge moved no other bridge's hash", () => {
   for (const hash of [
     "0rx/acSQDoPQ3ODCtWXGEXkbl+oeGSA2rro56BhxnEk=",
     "E9uJHE7aVw0AWiMsFk0PxXrh8C4oaVMrpGEYB7ux98Y=",
-    "0DQ6IkD0vFcUQsY+X6LP861dP2RW9HXIVdbSAi5MkBk=",
+    "QhUeP8U27uuSO9D4Fhbiti7i5RIzIM/YpVIS0LYXvP0=",
   ]) {
     assert.ok(source.includes(`'sha256-${hash}'`), `the CSP no longer admits ${hash}`);
   }
@@ -221,6 +221,9 @@ test("the link bridge claims authored navigation before scrolling fragments or p
     bridge,
     /preventDefault\(\).*startsWith\("#"\).*if\(!raw\).*scrollTo\(\{top:0\}\).*scrollIntoView\(\).*postMessage\(.*mission:file-preview-link/s,
   );
+  // Except the `#checkout:` fragment a managed plan uses to name a checkout file: it crosses
+  // the bridge like a non-fragment, so the reader can preview the file it names.
+  assert.match(bridge, /startsWith\("#"\)&&!href\.startsWith\("#checkout:"\)/);
 });
 
 test("the find bridge is gated on its parent and announces its own readiness last", () => {

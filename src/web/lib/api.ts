@@ -1,5 +1,6 @@
 import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
 import { markReportRead, type ReportItem } from "@shared/reports.ts";
+import type { IntentChangesRead, IntentNoticeStatus, IntentStopAsking, SessionIntentChange, SessionIntentRead } from "@shared/intent.ts";
 import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
@@ -7,6 +8,7 @@ import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flag
 import { HEADLESS_SETUP_ROUTES, type HeadlessSetupRead, type HeadlessSetupLine, type SetupStepId } from "@shared/headless-setup.ts";
 import type { HeardEntry, VoiceCard } from "@shared/voice-routing.ts";
 import type { HeardLogPage, HeardLogStatus } from "@shared/voice-heard-log.ts";
+import type { CallHoldList } from "@shared/voice-call-holds.ts";
 import { VOICE_PRACTICE_TOUR_ID, type VoicePracticeAgent, type VoicePracticeLeftover } from "@shared/voice-practice.ts";
 import { VOICE_DASHBOARD_CONFIRM_MS } from "@shared/voice-answers.ts";
 import type { VoiceConfig, VoiceConfigPatch, VoiceIndicatorId, VoiceInputDevice, VoiceModelState, VoiceProviderIntent, VoiceRevision, VoiceState } from "@shared/voice.ts";
@@ -129,6 +131,7 @@ import type {
   SnoozeAttentionItem,
   InspectorFindingsResponse,
   ReportGuidanceView,
+  IntentEdit,
 } from "@shared/protocol.ts";
 import {
   HarnessModelCatalogsSchema,
@@ -296,10 +299,10 @@ export interface CompleteTaskResult extends ActionResult {
  */
 export type JsonRead<T> = { ok: true; value: T } | { ok: false; definite: boolean };
 
-/** GET a JSON endpoint, saying whether a failure is worth retrying. */
-async function readJson<T>(path: string): Promise<JsonRead<T>> {
+/** GET a JSON endpoint, saying whether a failure is worth retrying. A timeout is transient. */
+async function readJson<T>(path: string, init?: RequestInit): Promise<JsonRead<T>> {
   try {
-    const res = await actionFetch(path);
+    const res = await actionFetch(path, init);
     if (!res.ok) return { ok: false, definite: res.status >= 400 && res.status < 500 };
     return { ok: true, value: (await res.json()) as T };
   } catch {
@@ -581,6 +584,8 @@ export async function fetchVoiceCardTime(signal: AbortSignal, header = "X-Voice-
 }
 export const fetchRecentlyHeard = (signal: AbortSignal) =>
   fetchJsonWithSignal<{ entries: HeardEntry[]; log?: HeardLogStatus }>("/api/voice/heard", signal);
+/** Spoken replies held during a call, oldest first. Null while the preview is off or on a failed read. */
+export const fetchHeldReplies = (signal: AbortSignal) => fetchJsonWithSignal<CallHoldList>("/api/voice/held", signal);
 /**
  * A page of the heard log, newest first: strictly below a `before`/`beforeId` cursor, heard at or
  * after `since`, the rows named in `ids`, or from the newest when `from` is null. Null on a failed read.
@@ -1174,22 +1179,129 @@ export async function resolveRepo(
 /** What accepting a goal's objective answered: the full record, or the refusal. */
 export type AcceptGoalResult =
   | { ok: true; goal: SessionGoal }
-  | { ok: false; error: string; status?: number };
+  | { ok: false; error: string; status?: number; unknown?: true };
+
+/**
+ * A write that got no answer (a timeout or a dropped connection) may still have committed, so
+ * its outcome is unknown rather than a refusal. Null for any other error.
+ */
+function unansweredWrite(err: unknown): { ok: false; error: string; unknown: true } | null {
+  if (err instanceof DOMException && err.name === "TimeoutError") {
+    return { ok: false, error: "the daemon did not answer in time", unknown: true };
+  }
+  if (err instanceof TypeError) return { ok: false, error: err.message, unknown: true };
+  return null;
+}
 
 /**
  * POST the accept route and hand back the full goal it answers with. Its own fetch rather than
  * `post`, which spreads the body into an `ActionResult` and would mix the record's fields with
  * the transport's. Never throws.
  */
-async function acceptGoal(id: string): Promise<AcceptGoalResult> {
+async function acceptGoal(id: string, timeoutMs?: number): Promise<AcceptGoalResult> {
   try {
     const res = await actionFetch(`/api/sessions/${encodeURIComponent(id)}/goal/accept`, {
       method: "POST",
+      ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     });
     const data = (await res.json().catch(() => ({}))) as SessionGoal & { error?: string };
     if (!res.ok) return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
     return { ok: true, goal: data };
   } catch (err) {
+    const unanswered = timeoutMs ? unansweredWrite(err) : null;
+    if (unanswered) return unanswered;
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** What an intent edit or revert answered: the new Goal, or the refusal and the Goal it saw. */
+export type EditIntentResult =
+  | { ok: true; goal: SessionGoal; change: SessionIntentChange | null; notice: IntentNoticeStatus }
+  | { ok: false; error: string; status?: number; goal?: SessionGoal; unknown?: true };
+
+/**
+ * How long the Intent tab waits for the daemon before giving up on a read or a write, so an
+ * unanswered request ends in Retry or an error rather than a tab left loading or busy.
+ */
+export const INTENT_REQUEST_TIMEOUT_MS = 15_000;
+
+/** PUT an intent edit or revert (`editable-intent`). Its own fetch for `acceptGoal`'s reason. */
+async function editIntent(id: string, body: IntentEdit): Promise<EditIntentResult> {
+  try {
+    const res = await actionFetch(`/api/sessions/${encodeURIComponent(id)}/intent`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      goal?: SessionGoal;
+      change?: SessionIntentChange;
+      notice?: IntentNoticeStatus;
+    };
+    if (!res.ok || !data.goal) {
+      return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status, ...(data.goal ? { goal: data.goal } : {}) };
+    }
+    return { ok: true, goal: data.goal, change: data.change ?? null, notice: data.notice ?? "skipped" };
+  } catch (err) {
+    const unanswered = unansweredWrite(err);
+    if (unanswered) return unanswered;
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** What the stop-asking switch answered: the grant as it now stands, or the refusal. */
+export type SetIntentStopAskingResult =
+  | { ok: true; stopAsking: IntentStopAsking }
+  | { ok: false; error: string; status?: number };
+
+async function setIntentStopAsking(
+  taskId: string,
+  body: { enabled: boolean; sessionId: string; intentClick?: string },
+): Promise<SetIntentStopAskingResult> {
+  try {
+    const res = await actionFetch(`/api/tasks/${encodeURIComponent(taskId)}/intent-stop-asking`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS),
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string; stopAsking?: IntentStopAsking };
+    if (!res.ok || !data.stopAsking) return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
+    return { ok: true, stopAsking: data.stopAsking };
+  } catch (err) {
+    // No answer may still have committed: the switch rereads the setting after every attempt.
+    const unanswered = unansweredWrite(err);
+    if (unanswered) return { ok: false, error: `${unanswered.error}, so the setting may or may not have changed` };
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** What **Apply to this run** answered: the adoption's intent version, or the refusal. */
+export type AdoptRunIntentResult =
+  | { ok: true; objectiveVersion: number }
+  | { ok: false; error: string; status?: number };
+
+/** POST **Apply to this run** (`editable-intent`, phase 3). Its own fetch for `editIntent`'s reason. */
+async function adoptRunIntent(
+  runId: string,
+  body: { expectedObjectiveVersion: number; intentClick?: string },
+): Promise<AdoptRunIntentResult> {
+  try {
+    const res = await actionFetch(`/api/workflow-runs/${encodeURIComponent(runId)}/adopt-intent`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS),
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string; adoption?: { objectiveVersion: number } };
+    if (!res.ok || !data.adoption) return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
+    return { ok: true, objectiveVersion: data.adoption.objectiveVersion };
+  } catch (err) {
+    // No answer may still have committed: the Intent tab rereads the runs after every attempt.
+    const unanswered = unansweredWrite(err);
+    if (unanswered) return { ok: false, error: `${unanswered.error}, so the intent may or may not have been applied` };
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
@@ -1426,6 +1538,13 @@ const del = (path: string) => request("DELETE", path);
  */
 export const VOICE_PRACTICE_REQUEST_MS = 60_000;
 
+/**
+ * How long **New call sign** waits for the daemon. The rename waits out any titling still running
+ * for the task, so this leaves room for that; a request that never answers must not leave the
+ * button disabled.
+ */
+export const PRACTICE_CALL_SIGN_REQUEST_MS = 30_000;
+
 function voiceSpeechRequestOptions(cancel?: AbortSignal): { signal: AbortSignal } {
   const deadline = AbortSignal.timeout(5000);
   return { signal: cancel ? AbortSignal.any([cancel, deadline]) : deadline };
@@ -1633,7 +1752,7 @@ export async function fetchQueue(
 
 /** The newest turns of a session's conversation, or null on a failed read. */
 export const fetchTranscriptTail = (id: string, signal?: AbortSignal) =>
-  fetchJsonWithSignal<{ messages?: TranscriptMessage[] }>(`/api/sessions/${encodeURIComponent(id)}/transcript`, signal);
+  fetchJsonWithSignal<{ messages?: TranscriptMessage[]; truncated?: boolean }>(`/api/sessions/${encodeURIComponent(id)}/transcript`, signal);
 
 /**
  * The page of turns immediately before a byte offset - the conversation panel's
@@ -2251,6 +2370,13 @@ export const api = {
   hibernateSession: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/hibernate`),
   /** Reopen a hibernated task's conversation in its worktree. */
   resumeHibernatedTask: (taskId: string) => post(`/api/tasks/${encodeURIComponent(taskId)}/resume`),
+  /**
+   * Give a task that still holds a voice practice call sign from before the names were reserved
+   * a fresh automatic one: the operator's "New call sign", never run on its own.
+   */
+  replacePracticeCallSign: (taskId: string) =>
+    post<ActionResult & { from?: string; callSign?: string | null }>(`/api/tasks/${encodeURIComponent(taskId)}/call-sign/replace`,
+      undefined, { signal: AbortSignal.timeout(PRACTICE_CALL_SIGN_REQUEST_MS) }),
   /** Pause every live session; optionally hold automatic launches and resume at a set time. */
   pauseFleet: (options: { holdDispatch: boolean; resumeAt: number | null }) => post("/api/pause/fleet", options),
   /** Resume what Pause all paused. Sessions paused one at a time stay paused. */
@@ -2383,6 +2509,33 @@ export const api = {
   muteReports: (authorKey: string) => post("/api/reports/mutes", { authorKey }),
   /** Unmute an author: its reports still waiting to be read are listed again. */
   unmuteReports: (authorKey: string) => del(`/api/reports/mutes/${encodeURIComponent(authorKey)}`),
+  /** Mark a voice Reply read: it leaves the inbox. Its stored text stays until the retention cap. */
+  markVoiceReplyRead: (id: string) => post(`/api/voice/replies/${encodeURIComponent(id)}/read`),
+  /** Send reply: the operator's words to a Reply's agent, through its outbox. Takes the Reply out of the inbox. */
+  replyToVoiceReply: (id: string, text: string) => post(`/api/voice/replies/${encodeURIComponent(id)}/reply`, { text }),
+  /**
+   * Start a Reply's follow-up task, or dispatch the one an earlier press created. A failure after
+   * the task was created still names it (`taskId`).
+   */
+  followUpVoiceReply: (id: string, text: string) =>
+    post<ActionResult & { taskId?: string | null }>(`/api/voice/replies/${encodeURIComponent(id)}/follow-up`, { text }),
+  /** Speak a Reply's stored spoken version in its recorded voice. Never clears it. */
+  playVoiceReply: (id: string) => post<ActionResult & { id?: string; reason?: string }>(`/api/voice/replies/${encodeURIComponent(id)}/play`),
+  /** Why Play cannot speak this Reply now, or null when it can. */
+  voiceReplyPlayback: async (id: string): Promise<{ ok: true; unavailable: string | null } | { ok: false; error: string }> => {
+    try {
+      const response = await fetch(`/api/voice/replies/${encodeURIComponent(id)}/play`);
+      const body = await response.json().catch(() => null) as { unavailable?: unknown; error?: unknown } | null;
+      if (!response.ok) return { ok: false, error: typeof body?.error === "string" ? body.error : `HTTP ${response.status}` };
+      return { ok: true, unavailable: typeof body?.unavailable === "string" ? body.unavailable : null };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  },
+  /** Hide a speaker's Replies from the inbox without marking any read. */
+  muteVoiceReplies: (sourceKey: string) => post("/api/voice/replies/mutes", { sourceKey }),
+  /** Unmute a speaker: its Replies still waiting are listed again. */
+  unmuteVoiceReplies: (sourceKey: string) => del(`/api/voice/replies/mutes/${encodeURIComponent(sourceKey)}`),
   /**
    * Settings > Reports' guidance: the saved text, the text in force, the default and the limit.
    * An answer missing any of them is a failed read, never filled in.
@@ -2432,9 +2585,14 @@ export const api = {
     voiceSubmitId?: string,
     workflowDecisionRequestId?: string,
     goalAmendmentClick?: string,
+    /** An intent card's answer: the box's text, the stop-asking checkbox and a desktop click id. */
+    intent?: { intentText?: string; stopAskingIntent?: boolean; intentClick?: string },
   ) =>
     post<ActionResult & { code?: string }>(`/api/reviews/${encodeURIComponent(id)}/resolve`,
-      { action, response, selections, approveFutureBundles, voiceSubmitId, workflowDecisionRequestId, goalAmendmentClick }),
+      { action, response, selections, approveFutureBundles, voiceSubmitId, workflowDecisionRequestId, goalAmendmentClick, ...intent },
+      // An intent card's answer is bounded like the Intent tab's writes, so a stalled request
+      // gives its buttons back instead of leaving them disabled.
+      intent ? { signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS) } : undefined),
   /**
    * "Remind me later" on a `request_input` question: park it for `delay` and release the agent
    * with what to do meanwhile. The daemon adds the delay to its own clock.
@@ -2765,6 +2923,13 @@ export const api = {
     post<ActionResult & { reason?: string }>("/api/voice/speech/model/download", undefined, voiceSpeechRequestOptions()),
   cancelVoiceSpeechDownload: () => request("DELETE", "/api/voice/speech/model/download", undefined, voiceSpeechRequestOptions()),
   stopVoiceSpeech: (id: string) => post("/api/voice/speech/stop", { id }, voiceSpeechRequestOptions()),
+  /** Play the named held replies, or every unread one, oldest first. A refusal carries `reason`. */
+  playHeldReplies: (ids?: readonly string[]) =>
+    post<ActionResult & Partial<CallHoldList> & { reason?: string }>("/api/voice/held/play", ids ? { ids } : {}, voiceSpeechRequestOptions()),
+  stopHeldReplies: () => post<ActionResult & Partial<CallHoldList>>("/api/voice/held/stop", {}, voiceSpeechRequestOptions()),
+  markHeldRepliesRead: (ids?: readonly string[]) =>
+    post<ActionResult & Partial<CallHoldList>>("/api/voice/held/read", ids ? { ids } : {}, voiceSpeechRequestOptions()),
+  clearHeldReplies: () => request<ActionResult & Partial<CallHoldList>>("DELETE", "/api/voice/held", undefined, voiceSpeechRequestOptions()),
   /** Spoken replies (`voice-spoken-replies`): a session's or resident's voice and mute. */
   getVoiceSpeaker: (of: { session: string } | { resident: string }) =>
     request<ActionResult & Partial<SpeakerSummary>>("GET", "session" in of
@@ -2940,7 +3105,33 @@ export const api = {
    * Foreman judge completion against this objective on its next tick. Never changes the
    * objective. 404 without a goal, 409 without an objective, otherwise the full record.
    */
-  acceptGoal: (id: string) => acceptGoal(id),
+  acceptGoal: (id: string, timeoutMs?: number) => acceptGoal(id, timeoutMs),
+  /**
+   * The session's intent as the Intent tab reads it: the Goal, its change history newest
+   * first, the opening request and the steering notes. Null when the `editable-intent` flag
+   * is off, the session has no Goal, or the read failed.
+   */
+  /** A definite (4xx) refusal means no intent; anything else is worth retrying. */
+  intent: (id: string) =>
+    readJson<SessionIntentRead>(`/api/sessions/${encodeURIComponent(id)}/intent`, {
+      signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS),
+    }),
+  /** Replace or revert the session's intent, as the operator. Never throws. */
+  editIntent: (id: string, body: IntentEdit) => editIntent(id, body),
+  adoptRunIntent: (runId: string, body: { expectedObjectiveVersion: number; intentClick?: string }) =>
+    adoptRunIntent(runId, body),
+  /**
+   * Turn a task's stop-asking grant on or off (`editable-intent`), recorded in `sessionId`'s
+   * History. `intentClick` is a desktop click armed for that session. Never throws.
+   */
+  setIntentStopAsking: (taskId: string, body: { enabled: boolean; sessionId: string; intentClick?: string }) =>
+    setIntentStopAsking(taskId, body),
+  /**
+   * The fleet-wide Intent changes list: the newest changes applied without the operator's click,
+   * other than opening seeds, across every session. Null when `editable-intent` is off or the
+   * read failed.
+   */
+  intentChanges: () => fetchJson<IntentChangesRead>("/api/intent-changes"),
 
   /**
    * The answers this session's human gave, oldest first - the durable half of the

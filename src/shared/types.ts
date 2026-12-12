@@ -16,6 +16,7 @@ import type { ResidentProfile, ResidentRunSummary } from "./residents.ts";
 import type { TaskLaunchFailure } from "./launch-failure.ts";
 import type { TaskShaping } from "./shaping.ts";
 import type { TaskHibernation } from "./hibernation.ts";
+import type { IntentProposalDetails } from "./intent.ts";
 import type { CheapAction, Divergence, SkipReason } from "./foreman.ts";
 import type { ForemanHealthStatus } from "./foreman-health.ts";
 import type { ForemanModelRole, ResolvedForemanModel } from "./foreman-models.ts";
@@ -1591,6 +1592,13 @@ export interface SessionGoal {
   handoffReleasedAt?: number;
   /** When the actual deliverable last changed, excluding handoff restrictions. */
   deliverableUpdatedAt?: number;
+  /**
+   * When the operator last confirmed this intent by a click, and the objective version that
+   * confirmation named. Set together by a clicked intent change, and by an operator's accept
+   * while `editable-intent` is on; absent until then.
+   */
+  operatorConfirmedAt?: number;
+  operatorConfirmedVersion?: number;
   updatedAt: number;
 }
 
@@ -2947,6 +2955,13 @@ export interface Task {
    */
   residentRestart?: TaskResidentRestart | null;
   /**
+   * True on a system resident's (Copilot's) task, live or ended, and absent on every other task.
+   * Derived from the task's durable resident run every time the task is loaded or published, so
+   * it outlives the run. The dashboard's fleet surfaces and the line summary leave such a task,
+   * and the session it ran, out: Copilot is drawn only in its section of the Residents page.
+   */
+  systemResident?: boolean;
+  /**
    * What this task's dispatch is waiting on while it provisions, or null when it waits on
    * nothing worth naming. Present only while a pool's dependency claim runs a step in one of
    * its worktrees.
@@ -2988,6 +3003,12 @@ export interface Task {
    * `provisioning`, derived on every publish and carried on `task_upsert`.
    */
   shapingContext?: { startedAt: number } | null;
+  /**
+   * When an edit last changed the saved prompt (`intent`). Absent on a task never edited, which
+   * reads as its creation. Only moves forward. The editable intent's carry-over (phase 5) compares
+   * it with the newest intent change from an earlier conversation.
+   */
+  intentEditedAt?: number;
   createdAt: number;
   updatedAt: number;
   dispatchedAt: number | null;
@@ -3033,6 +3054,11 @@ export interface BacklogPlan {
 export interface TaskSummary {
   /** True when this task names this session as its owner. A cwd match is only a display hint. */
   boundToSession?: boolean;
+  /**
+   * Present while the task stopped intent-change prompts (`editable-intent`), so an open Intent
+   * tab rereads when the grant changes elsewhere.
+   */
+  intentStopAsking?: true;
   workspaceKind?: Task["workspaceKind"];
   planPolicy?: ManagedPlanPolicy | null;
   planInputs?: TaskPlanInput[];
@@ -3360,6 +3386,8 @@ export interface GoalAmendmentDetails {
 export interface ReviewItem {
   /** Present only for a review backed by a stored Goal amendment proposal. */
   goalAmendment?: GoalAmendmentDetails;
+  /** Present only for an intent card (`isIntentProposalReview`), from its stored proposal. */
+  intentProposal?: IntentProposalDetails;
   id: string;
   sessionId: string;
   kind: ReviewKind;
@@ -4133,6 +4161,13 @@ export type ServerEvent =
        * out, so unmuting brings them back without a fetch.
        */
       reportMutes?: import("./reports.ts").ReportMute[];
+      /**
+       * Filed voice Replies not yet handled (`voice-inbox-replies`), oldest first. Empty while the
+       * feature is off. Bounded by the retention cap. Never carries the spoken versions.
+       */
+      voiceReplies?: import("./voice-replies.ts").VoiceReplyItem[];
+      /** Speakers whose Replies are muted. `voiceReplies` still carries their Replies; the fold leaves them out. */
+      replyMutes?: import("./voice-replies.ts").ReplyMute[];
       tasks: Task[];
       personas: PersonaView[];
       /**
@@ -4330,6 +4365,12 @@ export type ServerEvent =
    * because it is small and a window that applies it twice ends in the same state.
    */
   | { type: "report_mutes"; mutes: import("./reports.ts").ReportMute[] }
+  /** A voice Reply was filed into the inbox's Replies section (`voice-inbox-replies`). */
+  | { type: "voice_reply_upsert"; reply: import("./voice-replies.ts").VoiceReplyItem }
+  /** A voice Reply left the inbox: handled, expired, or the feature turned off. */
+  | { type: "voice_reply_remove"; id: string }
+  /** The whole list of speakers whose Replies are muted, after a mute or an unmute. */
+  | { type: "reply_mutes"; mutes: import("./voice-replies.ts").ReplyMute[] }
   | { type: "task_upsert"; task: Task; source?: "automatic_cleanup_summary" }
   | { type: "task_remove"; id: string }
   | { type: "persona_upsert"; persona: PersonaView }
@@ -4490,6 +4531,15 @@ export type ServerEvent =
    */
   | { type: "voice_focus_session"; windowId: string; requestId: string; sessionId: string; resident: boolean; activate: boolean;
       dictation?: { capture: string; target: string; text: string } }
+  /**
+   * Copilot asked to show the person something (`copilot_show`, C9 in
+   * `docs/plans/copilot/phased-plan.md`): every dashboard window opens the console, opens `route`,
+   * then points at `target` or starts `tour`, and reports what it did once
+   * (`POST /api/copilot/show/:requestId`). `unknown` is set when the daemon found no registered
+   * target or tour by that id: the window shows the not-found line and moves nothing. Sent only
+   * while the `copilot` flag is on, and only on a human turn. Never replayed.
+   */
+  | { type: "copilot_show"; requestId: string; route: string | null; target: string | null; tour: string | null; unknown: boolean }
   | { type: "voice_card_remove"; id: string }
   | { type: "voice_card"; card: import("./voice-routing.ts").VoiceCard; voiceServerTime?: number; voiceStreamStartedAt?: number }
   | { type: "voice_state"; state: import("./voice.ts").VoiceState }
@@ -4743,9 +4793,10 @@ export type TranscriptPresentation =
  * A session Foreman is driving is mostly Foreman talking, workflow repair is delivered
  * under its own identity, and the dashboard types `/reload-skills` into idle sessions.
  * The transcript file records all of them exactly as it records a person's typing, so without this the log credits the human
- * with instructions they never wrote - and hides the machinery doing its job.
+ * with instructions they never wrote - and hides the machinery doing its job. `intent` is the
+ * notice the daemon sends when a session's intent changes (`src/server/intent/notice.ts`).
  */
-export type TurnOrigin = "foreman" | "harness" | "workflow" | "session" | "resident";
+export type TurnOrigin = "foreman" | "harness" | "workflow" | "session" | "resident" | "intent";
 
 /** The session that typed a delegated turn: its id, and its name when the turn was sent. */
 export interface TurnOriginSession {

@@ -1,12 +1,15 @@
 import { realpathSync } from "node:fs";
+import { join } from "node:path";
 import { SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { HARNESS_CAPABILITIES } from "@shared/harness-capabilities.ts";
 import type { SessionSkillsDelivery } from "@shared/harness-capabilities.ts";
 import type { AgentType, SessionRuntime } from "@shared/types.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { claudeLaunchConfigPath, trustClaudeSessionSkillsRoot } from "../harness/claude/session-skills-trust.ts";
+import { prepareCodexSessionHome } from "../harness/codex/session-home.ts";
 import { getSkillsConfig } from "./config.ts";
 import {
+  discardEmbeddedSessionBundle,
   discardSessionBundle,
   globalLinkDelivers,
   materializeSessionBundle,
@@ -59,8 +62,15 @@ export function globalDelivery(agent: AgentType, deps: DeliveryDeps = defaultDel
 export interface SessionSkillsLaunch {
   /** Argv for a `launch-args` runtime. */
   args: readonly string[];
-  /** The bundle root, for a runtime that passes it through its SDK. Null otherwise. */
+  /**
+   * The folder an embedded runtime or a launch's private home is handed: the bundle root for an
+   * `sdk-option` runtime or the `gemini-cli-home` overlay, which links its skills into the
+   * launch's private home; the bundle's skills folder for an `app-server-roots` one. Null
+   * otherwise.
+   */
   directory: string | null;
+  /** Environment for a `home-overlay` runtime: the private home it runs with. Absent: none. */
+  env?: Readonly<Record<string, string>>;
   /** The skill ids the delivered bundle holds. Empty when nothing is delivered. */
   skills: readonly string[];
   /** Things the operator should know about; a launch never fails over them. */
@@ -111,8 +121,9 @@ function runFolderTrust(delivery: SessionSkillsDelivery, target: FolderTrustTarg
  * `sessionDelivery` does not hold. Called on every fresh launch, resume and restore, before the
  * agent starts.
  *
- * Fails OPEN: a bundle that cannot be written, or a folder-trust record a delivery needs and
- * cannot get, is logged and the launch goes on without the folder. While the machine-wide links
+ * Fails OPEN: a bundle that cannot be written, a folder-trust record a delivery needs and
+ * cannot get, or a private home that cannot be built (a Codex home or `sessions` folder that
+ * cannot be made), is logged and the launch goes on without the folder. While the machine-wide links
  * remain, the session still has every skill they deliver. A launch that REQUIRES a skill asks
  * `undeliveredSkillProblem` next, so it is refused rather than started without that skill.
  *
@@ -154,8 +165,24 @@ export function prepareSessionSkills(
     // The real path: the harness compares the folder it is handed with the trust record above.
     const root = realpathSync(bundle.root);
     const skills = bundle.manifest.skills;
-    if (delivery.kind === "launch-args") return { args: delivery.args(root), directory: null, skills, problems };
-    if (delivery.kind === "sdk-option") return { args: [], directory: root, skills, problems };
+    const spec = HARNESS_CAPABILITIES[agent].sessionSkills!;
+    switch (delivery.kind) {
+      case "launch-args":
+        return { ...NOTHING, args: delivery.args(root), skills, problems };
+      case "sdk-option":
+        return { ...NOTHING, directory: root, skills, problems };
+      case "app-server-roots":
+        return { ...NOTHING, directory: join(root, ...spec.layout.skills), skills, problems };
+      case "home-overlay":
+        // Named by the harness's capability: Codex's private home is built here, from the bundle
+        // root itself; Gemini CLI's is built by its launch, which is handed the bundle root.
+        switch (delivery.overlay) {
+          case "codex-home":
+            return { ...NOTHING, env: prepareCodexSessionHome(root), skills, problems };
+          case "gemini-cli-home":
+            return { ...NOTHING, directory: root, skills, problems };
+        }
+    }
     // A runtime shape this phase does not launch: nothing carries the folder, so it must not stay.
     discardSessionBundle(bundle.key);
     return { ...NOTHING, problems };
@@ -188,10 +215,41 @@ export function undeliveredSkillProblem(
   deps: DeliveryDeps = defaultDeliveryDeps,
 ): string | null {
   if (required.length === 0 || !sessionDelivery(agent, deps)) return null;
+  return missingSkillsProblem(agent, launch, required);
+}
+
+/** The refusal itself, once session delivery is known to hold for this launch. */
+function missingSkillsProblem(agent: AgentType, launch: SessionSkillsLaunch, required: readonly string[]): string | null {
   const missing = required.filter((id) => !launch.skills.includes(id) && !globalLinkDelivers(agent, id));
   if (missing.length === 0) return null;
   const why = launch.problems.length > 0 ? ` (${launch.problems.join("; ")})` : "";
   return `This ${agent} launch requires the ${missing.join(", ")} skill${missing.length === 1 ? "" : "s"}, `
     + `but its session skill folder could not be delivered${why} and no global link provides `
     + `${missing.length === 1 ? "it" : "them"}.`;
+}
+
+/**
+ * An embedded runtime refused the folder `prepareSessionSkills` handed it, so the session starts
+ * without it. Discards that bundle, so neither the live required-skill gate nor a later toggle
+ * treats its skills as delivered, and answers what `undeliveredSkillProblem` would have answered
+ * had the launch carried no folder: why a launch that requires one of those skills must not
+ * start, or null when it may.
+ *
+ * Not asked again whether session delivery holds: a folder was handed over, so it held when this
+ * launch passed its gate, and turning the preview off since must not let the launch start
+ * without a skill it requires.
+ */
+export function refusedSessionSkills(
+  agent: AgentType,
+  sessionId: string,
+  reason: string,
+  required: readonly string[],
+): string | null {
+  try {
+    discardEmbeddedSessionBundle(sessionId);
+  } catch (err) {
+    console.error("[skills] couldn't discard the refused session skill folder:", err);
+  }
+  if (required.length === 0) return null;
+  return missingSkillsProblem(agent, { ...NOTHING, problems: [reason] }, required);
 }

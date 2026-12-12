@@ -219,6 +219,31 @@ leaves it out; the session confirms instead that it sits in the plan's directory
 links it. The contract lives in
 [`skills/mockups/SKILL.md`](../skills/mockups/SKILL.md).
 
+The **Setup** row sets up or refines a repository for coding agents when someone asks for it.
+The session reads the repository first, without installing, building or running anything. It
+then asks only what the files cannot answer, in at most three short rounds. After that it
+creates or refines a short root `AGENTS.md` with commands, constraints and links. In a
+monorepo it does the same for the one package the person chooses, and never walks every
+package. An existing `AGENTS.md`, `CLAUDE.md` or other agent's rule file is refined, never
+overwritten. When only `CLAUDE.md` exists, the person chooses between moving its content
+into `AGENTS.md` and keeping it with a short `AGENTS.md` that points at it.
+
+Once the person confirms the facts, it writes `.agents/repo-facts.json`: one flat JSON object
+whose keys are `archetype`, `api_style`, `language`, `framework`, `domain` and `sub_domain`,
+each a string or a list of strings. This is the shape the
+[`repository-files` gatherer](task-shaping.md#the-built-in-gatherer) reads as a repository's
+facts. It also initializes the [repository memory](repository-memory.md) layout: a
+header-only index and the pointer line in the root doc. Setup never writes a lesson, never
+edits `CODEOWNERS`, and never commits, pushes or opens a pull request. It leaves its changes
+in the working tree and ends with a summary of what changed and what is still open.
+
+The skill text names no Mission Control tool, so the same text runs in any harness that
+loads skills. Mission Control does not start it by itself: noticing a repository that has
+not been set up, and offering a setup task, is not part of this row. Its routing metadata
+(`metadata.routing` in the frontmatter) gives a lifecycle point of `on-request`. The route
+stage of [task shaping](task-shaping.md) records a skill routed with that point as
+`unsupported` and never announces it inside another task. The procedure lives in [`skills/setup/SKILL.md`](../skills/setup/SKILL.md).
+
 **Being loaded and being noticed are two capabilities, and only the second differs.** A
 Claude session re-reads its directory only when told, so the daemon types `/reload-skills`
 into its pane when it next goes quiet. Codex declares no reload command, because it
@@ -260,23 +285,46 @@ Three things worth knowing before you switch one on:
 ### Session-scoped skills (preview)
 
 The **Session-scoped skills** preview flag (`session-scoped-skills`, Settings > Feature flags)
-gives each Claude session Mission Control launches or resumes, on the terminal or the Agent
-SDK, its enabled skills from a private folder of its own. The machine-wide links above stay
-exactly as they are in this release; the flag adds the per-session folder beside them. The
-plan is [Session-scoped skills](plans/session-scoped-skills/plan.md); Pi, Gemini CLI, Codex
-and the switch that turns the machine-wide links off follow in later releases.
+gives each Claude, Codex, Pi and Gemini CLI session Mission Control launches or resumes, on the
+terminal or the embedded runtime, its enabled skills from a private folder of its own. The
+machine-wide links above stay exactly as they are in this release; the flag adds the
+per-session folder beside them. The plan is
+[Session-scoped skills](plans/session-scoped-skills/plan.md); the switch that turns the
+machine-wide links off follows in a later release. [Codex](#codex-session-skills) has its own
+section below.
 
-- **The folder.** `<state>/session-skills/<key>/claude/.claude/skills/mission-<id>/`, under the
-  daemon's state home, holding **copies** of the enabled catalog skills. Nothing is written
-  into a checkout or worktree. A `manifest.json` beside it records the skills it holds and the
-  skills generation they were last changed at. Each skill is copied aside and published by
-  rename, so a running session never reads half a skill.
-- **How it reaches the session.** Terminal launches and resumes add
+- **The folder.** `<state>/session-skills/<key>/<harness>/...`, under the daemon's state home,
+  holding **copies** of the enabled catalog skills: `claude/.claude/skills/mission-<id>/` for
+  Claude, `codex/skills/mission-<id>/` for Codex, `pi/mission-<id>/` for Pi and `gemini/mission-<id>/`
+  for Gemini CLI. Nothing is
+  written into a checkout or worktree. A `manifest.json` beside it records the skills it holds
+  and the skills generation they were last changed at. Each skill is copied aside and published
+  by rename, so a running session never reads half a skill.
+- **How it reaches a Claude session.** Terminal launches and resumes add
   `--add-dir <folder>/claude`; SDK launches, relaunches and restores pass the same folder in
   `additionalDirectories`. Claude Code loads that folder's `.claude/skills` under the skills'
   own names, so `/<name>` and `/reload-skills` are unchanged. Measured against Claude Code
   2.1.341: a skill added to or removed from the folder is picked up live, and `/reload-skills`
   re-reads it too.
+- **How it reaches a Pi session.** Terminal launches and resumes add `--skill <folder>/pi`;
+  Pi loads every skill beneath a folder named that way, as `/skill:<name>`, and `/reload`
+  re-reads it. SDK launches, relaunches, clears and restores pass the same folder to Pi's
+  resource loader as `additionalSkillPaths`. The pinned SDK has a loader reload, but the
+  reload loop reaches an embedded session by sending `/reload` as a turn, which the SDK does not
+  run as a command, so an embedded Pi session reads its folder at its next launch.
+- **How it reaches a Gemini CLI session.** Both runtimes already run from a private
+  `GEMINI_CLI_HOME` when they carry anything else of Mission Control's (`home-overlay.ts`); a
+  launch with a folder builds that home even when it carries nothing else, and asks for no
+  folder trust. Gemini CLI reads skills one level deep, so the home's `.gemini/skills` becomes a
+  real folder: a link to each entry of your own `~/.gemini/skills` and a link to each of the
+  session's copies. `.agents` stays linked to yours. Every Skills change refreshes that folder
+  for each running terminal session before the reload loop types `/skills reload`. An embedded
+  session (`gemini --acp`) has no reload command and reads it at its next launch. A launch whose
+  private home cannot be written fails rather than starting without its folder, on either
+  runtime. Two known
+  gaps while the preview runs: a skill you add to `~/.gemini/skills` by hand appears in a
+  running session's home at the next Skills change or launch, and a skill Gemini CLI installs
+  while a session runs lands in that session's private home and goes with it.
 - **Trust.** A real terminal asks "Adding a new directory ... Is this a directory you created
   or one you trust?" for every `--add-dir` folder a session has not worked in, with "No, start
   without it" preselected. It does not ask when an ancestor is a trusted project, so before a
@@ -296,15 +344,19 @@ and the switch that turns the machine-wide links off follow in later releases.
   deliver. The SDK runs without a terminal, where Claude Code asks no trust question.
 - **No skill loads twice.** A skill is left out of the folder while one of our `mission-` or
   `fleet-` links for it, in a folder that harness reads (`sessionSkills.readsGlobalSkillsOf` in
-  `src/shared/harness-capabilities.ts`), points at this build's copy of the skill and that copy
-  holds a `SKILL.md`. While the links exist, most folders are therefore empty; a skill whose link
+  `src/shared/harness-capabilities.ts`: Claude's own; Codex's `~/.agents/skills`; Pi's and
+  Gemini's own plus Codex's, which both also read), points at this build's copy of the skill and that
+  copy holds a `SKILL.md`. While the links exist, most folders are therefore empty; a skill whose link
   is missing, dangling or pointed elsewhere is copied in instead.
 - **Toggles.** A Skills change updates every live session's folder after the links are
-  reconciled. A folder that moved bumps the skills generation like a link change does, so the
-  reload loop owes those sessions `/reload-skills` exactly as before.
+  reconciled, then the private Gemini CLI home of each running terminal session. A folder that
+  moved bumps the skills generation like a link change does, so the reload loop owes those
+  sessions their harness's reload (`/reload-skills`, `/reload`, `/skills reload`) exactly as
+  before.
 - **Lifetime.** A terminal session's folder belongs to its launch's private state home and lives
   as long as that home, which the launch wrapper removes only after the agent exits, across
-  daemon restarts. An SDK session's folder is keyed by its session id and is removed when the
+  daemon restarts. A Gemini CLI session's private home lives in that same state home and goes
+  with it. An SDK session's folder is keyed by its session id and is removed when the
   session leaves (`session_remove`). Folders whose owner is gone are swept when the daemon's
   first discovery pass completes, on each new launch, and on each toggle.
 - **Required skills.** A launch's required skill (Plan, Pull Request, Retro, Grill me first) is
@@ -315,6 +367,50 @@ and the switch that turns the machine-wide links off follow in later releases.
   discovery cannot tie a session to it. Before typing a skill invocation into a live session, the
   gate accepts a skill the session's folder holds **or** one a global link delivers to it, and
   refuses only when neither does.
+
+#### Codex session skills
+
+The same bundle, laid out for Codex: `<state>/session-skills/<key>/codex/skills/mission-<id>/`.
+Skills keep their frontmatter names, so `$name` is unchanged. Codex watches its skill roots, so a
+toggle reaches a running session without a reload command. Measured against codex-cli 0.172.0 and
+0.174.0 with no prompt sent: the app-server's extra root reports both additions and removals
+(`skills/changed`); a terminal's private home reports an added skill, while a removed one was not
+reported within four seconds, though Codex no longer lists it once it re-scans.
+
+- **Agent SDK (app-server).** Each embedded session has its own `codex app-server`. After
+  `initialize` and before `thread/start` or `thread/resume`, the driver sends
+  `skills/extraRoots/set { extraRoots: ["<folder>/codex/skills"] }`, which adds that folder beside
+  Codex's default roots for that app-server alone. Resident runs take the same call, so their
+  pinned `CODEX_HOME` and its MCP verification are untouched. An app-server that refuses the call
+  starts without the folder and logs why. Mission Control then discards the folder, so none of
+  its skills count as delivered, and refuses a launch that requires one of them when no global
+  link provides it.
+- **Terminal.** Codex has no flag or configuration key that adds a skill root, so a terminal
+  launch or resume runs with `CODEX_HOME=<folder>/codex`. That folder links every entry of the
+  operator's Codex home (`CODEX_HOME`, else `~/.codex`) unchanged: `config.toml`, `auth.json`,
+  `sessions`, the databases and the rest. Only its `skills` is a real folder, holding a link to
+  each of the operator's own skills (`.system` included) beside the copies. Only a name the
+  session holds a copy under is left unlinked, so an operator skill named `mission-*` or
+  `fleet-*` with no copy still loads, and a toggle that adds the copy replaces its link. The
+  launch also sets `CODEX_SQLITE_HOME` to the operator's home, unless the daemon already carries
+  one, so Codex's databases stay there even when one does not exist yet. A `sqlite_home` in the
+  operator's `config.toml` still wins.
+- **Nothing of the operator's Codex home is changed.** The session writes its rollouts, history
+  and state through the links, exactly where it would without the private home, so discovery,
+  `codex resume`, transcripts, usage and authentication are unchanged. A hook that reports its
+  rollout through the private home is read as the operator's path. The only things Mission Control
+  creates are two empty folders, each only when missing: the Codex home itself (a machine where
+  Codex has never run) and its `sessions` folder (one where Codex has never recorded a session).
+  Without them Codex would create `sessions` inside the private home, where every rollout would be
+  lost with the session. Codex makes the same folders itself on its first run, and resident Codex
+  runs already make `sessions`. No folder above the Codex home is created: a launch whose home or
+  `sessions` folder cannot be made starts without its skill folder and logs why. A file Codex
+  first creates during a session, such as the sign-in saved by logging in from inside it when the
+  home had none, is written inside the private home and goes with it; sign in with `codex login`
+  outside a session to keep it.
+- **Lifetime.** The private home is the bundle's own folder, so it goes with the bundle; removing
+  it removes links, never what they point at. Entries added to the operator's home after a launch
+  are linked at that session's next resume.
 
 Turning the flag off stops new launches from getting a folder; a running session keeps the one it
 started with until it ends. With the flag off, launches, links and the gates are exactly what

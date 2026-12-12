@@ -11,8 +11,10 @@ import { SpeechVoiceSchema, SpeechHelloSchema, SpeakDirectiveSchema, type VoiceS
 import { z } from "zod";
 import type { SpokenName } from "./voice-names.ts";
 import type { HeardCaptureMode } from "./voice-heard-log.ts";
+import type { CallHoldSummary } from "./voice-call-holds.ts";
 import { boundedRecord } from "./zod-shapes.ts";
 import { SeparatorWordSchema, VOICE_SEPARATOR_DEFAULT } from "./voice-separator.ts";
+import { StoredVoiceCustomWordsSchema, VoiceCustomWordListSchema, VoiceListenerVocabularySchema } from "./voice-custom-words.ts";
 
 /** The preview flag for voice addressing. */
 export const VOICE_FLAG = "voice" as const;
@@ -33,6 +35,13 @@ export const VOICE_FIRST_PREVIEW_HOLD_FLAG = "voice-first-preview-hold" as const
  * plausible, and leaves everything else dropped. Routes that work with it off never change.
  */
 export const VOICE_PREFIX_RECOVERY_FLAG = "voice-prefix-recovery" as const;
+
+/**
+ * The preview flag for filling the focused card without a call sign. With a question or plan
+ * card focused in the dashboard, unnamed speech that no agent's name claims answers that card,
+ * as "reply, ..." does. Speech that starts with a call sign is unchanged.
+ */
+export const VOICE_CARD_FILL_FLAG = "voice-card-fill" as const;
 
 /**
  * Voiced audio an Always-on phrase must hold before its first live preview, while
@@ -95,6 +104,30 @@ export type DirectAnswerScope = (typeof DIRECT_ANSWER_SCOPES)[number];
 export const DIRECT_ANSWER_INTENTS = ["questions", "invitations"] as const;
 export type DirectAnswerIntent = (typeof DIRECT_ANSWER_INTENTS)[number];
 
+/**
+ * When a reply to a voice request is filed in the inbox's Replies section
+ * (`voice-inbox-replies`): only when it was not fully spoken, or every time.
+ */
+export const REPLY_FILING_MODES = ["unspoken", "always"] as const;
+export type ReplyFilingMode = (typeof REPLY_FILING_MODES)[number];
+
+/**
+ * Which requests can file a Reply: those delivered by voice; those plus typed requests whose start
+ * or final line was spoken; or every delivered operator request with a confirmed final.
+ */
+export const REPLY_SCOPES = ["voice", "voice-and-cued", "all"] as const;
+export type ReplyScope = (typeof REPLY_SCOPES)[number];
+
+/** How many whole days a Reply's stored text is kept, counted from filing, handled or not. */
+export const REPLY_RETENTION_DAYS = { min: 1, max: 30, default: 7 } as const;
+
+/**
+ * How long a spoken answer may be (`voice-answer-length`): today's brief takeaway, or an answer the
+ * agent writes for listening at up to five or about ten sentences. Ordered shortest first.
+ */
+export const SPOKEN_ANSWER_LEVELS = ["brief", "detailed", "extended"] as const;
+export type SpokenAnswerLevel = (typeof SPOKEN_ANSWER_LEVELS)[number];
+
 const spokenReplyFields = {
   workStarted: z.boolean(),
   completionAcknowledgment: z.boolean(),
@@ -106,6 +139,17 @@ const spokenReplyFields = {
   privateAnnouncements: z.boolean(),
   /** Start every line a session or resident speaks with its call sign (`withCallSign`). */
   sayCallSign: z.boolean(),
+  /**
+   * While a call is detected, keep every line a session or resident would speak in the held list
+   * (`src/server/voice/call-holds.ts`) to play after the call, instead of dropping it. Nothing is
+   * spoken during a call either way.
+   */
+  holdDuringCalls: z.boolean(),
+  replyFiling: z.enum(REPLY_FILING_MODES),
+  replyScope: z.enum(REPLY_SCOPES),
+  replyRetentionDays: z.int().min(REPLY_RETENTION_DAYS.min).max(REPLY_RETENTION_DAYS.max),
+  /** Spoken answer length (`voice-answer-length`): how long a direct answer spoken aloud may be. */
+  answerLength: z.enum(SPOKEN_ANSWER_LEVELS),
 };
 const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
   workStarted: spokenReplyFields.workStarted.default(false),
@@ -117,6 +161,11 @@ const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
   reports: spokenReplyFields.reports.default(true),
   privateAnnouncements: spokenReplyFields.privateAnnouncements.default(false),
   sayCallSign: spokenReplyFields.sayCallSign.default(false),
+  holdDuringCalls: spokenReplyFields.holdDuringCalls.default(true),
+  replyFiling: spokenReplyFields.replyFiling.default("unspoken"),
+  replyScope: spokenReplyFields.replyScope.default("voice-and-cued"),
+  replyRetentionDays: spokenReplyFields.replyRetentionDays.default(REPLY_RETENTION_DAYS.default),
+  answerLength: spokenReplyFields.answerLength.default("brief"),
 }).prefault({});
 
 const TranscriptStyle = z.enum(["card", "capsule"]);
@@ -190,6 +239,11 @@ export const VoiceConfigSchema = z.object({
   /** Null means automatic: the first key present, in the order contract E fixes. */
   decisionProvider: z.enum(VOICE_DECISION_PROVIDERS).nullable().default(null),
   backend: z.enum(VOICE_BACKEND_CHOICES).default("auto"),
+  /**
+   * Custom words (`voice-custom-words` preview): words voice writes correctly, each with the forms
+   * speech-to-text writes it as. Stays on this machine; see `src/shared/voice-custom-words.ts`.
+   */
+  customWords: StoredVoiceCustomWordsSchema,
 });
 export type VoiceConfig = z.infer<typeof VoiceConfigSchema>;
 
@@ -225,6 +279,8 @@ export const VoiceConfigPatchSchema = z.object({
   inputDevice: z.string().trim().min(1).max(VOICE_LIMITS.deviceIdChars),
   decisionProvider: z.enum(VOICE_DECISION_PROVIDERS).nullable(),
   backend: z.enum(VOICE_BACKEND_CHOICES),
+  /** The whole list: a write replaces it. */
+  customWords: VoiceCustomWordListSchema,
 }).partial().strict().refine((patch) => Object.keys(patch).length > 0, { message: "empty voice config update" });
 export type VoiceConfigPatch = z.infer<typeof VoiceConfigPatchSchema>;
 
@@ -423,6 +479,12 @@ export const VoiceListenerDirectiveSchema = z.object({
    * while `VOICE_FIRST_PREVIEW_HOLD_FLAG` is on. A listener that ignores it previews as before.
    */
   firstPreviewVoicedMs: z.number().int().positive().optional(),
+  /**
+   * The operator's custom words, present only while `VOICE_CUSTOM_WORDS_FLAG` is on, the list is
+   * not empty and the listener's hello sets `boostsVocabulary`. A listener that ignores it decodes
+   * as before; the daemon's exact replacements apply either way.
+   */
+  vocabulary: VoiceListenerVocabularySchema.optional(),
   pauseMs: z.number().nullable().optional(),
   captureRevision: z.string().min(1).optional(),
   revision: z.string().min(1),
@@ -544,6 +606,11 @@ export interface VoiceState {
   muted?: boolean;
   planFormsByVoice?: boolean;
   speech: VoiceSpeechState;
+  /**
+   * Spoken replies held during a call: present while the Spoken inbox announcements preview is
+   * on. The list itself is read from `GET /api/voice/held` whenever `revision` changes.
+   */
+  callHold?: CallHoldSummary;
   mode: VoiceMode;
   /** Orders mode transitions within one daemon across HTTP replies and the event stream.
    * Absent on the off state and on snapshots from older daemons. */
@@ -698,6 +765,7 @@ export function canonicalVoiceState(state: VoiceState): string {
     canonicalVoiceModel(state.model),
     voice && [voice.engine, voice.id], reason, job && [job.id, job.purpose, job.state, job.cardId],
     entries(catalog.neural), entries(catalog.system), canonicalVoiceModel(model), lastAudition && [lastAudition.id, lastAudition.state],
+    state.callHold ?? null,
   ]);
 }
 
@@ -733,8 +801,11 @@ export function voiceStateOff(): VoiceState {
 
 /** The listener protocol this daemon speaks. A hello naming another major version is refused. */
 export const VOICE_LISTENER_PROTOCOL_MAJOR = 4;
-// 4.1 adds in-place timing edits. At 4.2 both peers support long FluidAudio captures.
-export const VOICE_LISTENER_PROTOCOL_VERSION = `${VOICE_LISTENER_PROTOCOL_MAJOR}.2`;
+// 4.1 adds in-place timing edits. At 4.2 both peers support long FluidAudio captures. A
+// FluidAudio listener reports 4.3 when it has the local hold pipe, so that minor stays its own.
+// 4.4 adds the directive's custom `vocabulary`, sent only to a hello that sets `boostsVocabulary`
+// because the FluidAudio listener's minor already names its hold pipe.
+export const VOICE_LISTENER_PROTOCOL_VERSION = `${VOICE_LISTENER_PROTOCOL_MAJOR}.4`;
 export const VOICE_RECORDING_ID_HEADER = "x-voice-recording-id";
 export const VOICE_LISTENER_ID_HEADER = "x-voice-listener-id";
 /** A capture-only listener's process and the byte it must lock before opening the microphone. */
@@ -786,6 +857,8 @@ export const VoiceListenerHelloSchema = z.object({
   configurableCapture: z.literal(true).optional(),
   reportsSpeechOnset: z.literal(true).optional(),
   reconcilesDirectOnsets: z.literal(true).optional(),
+  /** The listener favors the directive's custom `vocabulary` while it decodes (protocol 4.4). */
+  boostsVocabulary: z.literal(true).optional(),
   microphone: z.enum(VOICE_MICROPHONE_PERMISSIONS),
 });
 export type VoiceListenerHello = z.infer<typeof VoiceListenerHelloSchema>;

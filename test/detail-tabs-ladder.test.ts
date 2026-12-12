@@ -34,6 +34,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { DETAIL_TAB_RUNGS } from "../src/web/detailTabsLadder.ts";
+import { detailTabs } from "../src/web/lib/detailTabs.ts";
 import { ConsoleDetail } from "../src/web/components/layouts/ConsoleDetail.tsx";
 import { SessionLaunchers } from "../src/web/components/LaunchMenu.tsx";
 import { mkSession } from "./helpers/session-fixture.ts";
@@ -312,5 +313,30 @@ test("the fit runs after every render, not only on mount", () => {
     detail,
     /observeDetailTabs\(tabsRef\.current\)/,
     "nothing watches the row for a resize, which is the only signal a render cannot give",
+  );
+});
+
+test("the Intent tab's pip counts the session's open intent card", () => {
+  // Phase 2 of editable intent: a waiting card is the one thing the Intent tab has to say
+  // before it is opened. The pip is 1 while a card is open, never more (one card per task at a
+  // time), and 0 again once it settles. With the preview off there is no tab to carry it.
+  const intent = (open?: boolean) =>
+    detailTabs({ queueCount: 0, fileReplyCount: 0, editableIntent: true, intentProposalOpen: open })
+      .find((tab) => tab.id === "intent");
+  assert.equal(intent(true)?.pip, 1, "an open intent card does not light the Intent tab");
+  assert.equal(intent(false)?.pip, 0, "a settled intent card still lights the Intent tab");
+  assert.equal(intent(undefined)?.pip, 0, "an absent count must read as no card");
+  assert.equal(
+    detailTabs({ queueCount: 0, fileReplyCount: 0, editableIntent: false, intentProposalOpen: true })
+      .some((tab) => tab.id === "intent"),
+    false,
+    "the preview is off but an open card drew the Intent tab anyway",
+  );
+  // ConsoleDetail derives the input from the reviews the dashboard already holds, so the pip
+  // follows the card over SSE with no second fetch.
+  assert.match(
+    detail,
+    /r\.status === "pending" && isIntentProposalReview\(r\)/,
+    "ConsoleDetail no longer derives the pip from this session's pending intent card",
   );
 });

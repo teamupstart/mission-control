@@ -16,6 +16,7 @@ import { settingsFailure } from "../src/shared/settings-mcp.ts";
 import { SHAPING_LIMIT_RANGES } from "../src/shared/shaping.ts";
 import { missionSkillDirName } from "../src/shared/skills.ts";
 import { SKINS } from "../src/shared/skins.ts";
+import { VOICE_CONFIG_DEFAULTS } from "../src/shared/voice.ts";
 import { JiraConfigSchema, TaskSourcesConfigSchema } from "../src/shared/task-source.ts";
 import {
   TRANSCRIPT_WORD_LIMIT, VOICE_INPUT_DEVICE_BUILT_IN, VOICE_LISTENER_ID_HEADER, VOICE_LISTENER_PROTOCOL_VERSION, type VoiceConfig,
@@ -340,9 +341,9 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       const names = small.map(tool => tool.name);
       // Preserve the original stdio surface alongside the settings and spoken reply operations.
       const existing = names.filter(name => name !== "mission_settings" && name !== "spoken_reply").sort();
-      // Changes only when a tool is added to or removed from the stdio surface (last: set_schedule_enabled and archive_schedule).
+      // Changes only when a tool is added to or removed from the stdio surface (last: copilot_show).
       assert.equal(createHash("sha256").update(existing.join("\n")).digest("hex"),
-        "4b78e196a96eb845c100c3ab74dfa8384180bb151547ddd44e6fdc6f9d4012c1");
+        "21aee260e2d5501ad5e115781fb0c3a39f0164e29d4a32f7874775216ee46afb");
       assert.equal(names.length, existing.length + 2);
       assert.deepEqual(await call(claude, { operation: "find", query: "synthetic preference" }), {
         ok: true, operation: "find", matches: [{ key: "fixture.synthetic", access: "read-write", label: "Synthetic preference" }],
@@ -475,8 +476,32 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     await call(claude, { ...get, key: "pipelines.launchRuntime" }, "unknown_key");
   });
 
+  await t.test("the Replies settings are offered with their preview; sessions can find and read them but never write them", async () => {
+    const keys = ["voice.spokenReplies.replyFiling", "voice.spokenReplies.replyScope", "voice.spokenReplies.replyRetentionDays"] as const;
+    const writes = { "voice.spokenReplies.replyFiling": "always", "voice.spokenReplies.replyScope": "all", "voice.spokenReplies.replyRetentionDays": 30 } as const;
+    applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });
+    applyFeatureFlagIntent({ kind: "flag", id: "voice-inbox-replies", enabled: false });
+    try {
+      for (const key of keys) await call(claude, { ...get, key }, "unknown_key");
+      applyFeatureFlagIntent({ kind: "flag", id: "voice-inbox-replies", enabled: true });
+      const found = await call(claude, { operation: "find", query: "replies in the inbox" }) as { matches: Array<{ key: string }> };
+      for (const key of keys) assert.ok(found.matches.some(match => match.key === key), key);
+      const before = getVoiceConfig().spokenReplies;
+      for (const key of keys) {
+        const read = await call(claude, { ...get, key }) as { value: unknown };
+        assert.equal(read.value, before[key.slice("voice.spokenReplies.".length) as keyof typeof before], key);
+        // What reply text is stored, and for how long, is the operator's: refused and nothing written.
+        await call(claude, { ...set, key, value: writes[key] }, "protected", "Manage this setting in Settings > Voice.");
+      }
+      assert.deepEqual(getVoiceConfig().spokenReplies, before);
+    } finally {
+      applyFeatureFlagIntent({ kind: "flag", id: "voice-inbox-replies", enabled: false });
+      applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false });
+    }
+  });
+
   await t.test("spoken inbox switches are offered with their preview, and only the operator can make titles audible again", async () => {
-    const keys = ["voice.spokenReplies.workStarted", "voice.spokenReplies.completionAcknowledgment", "voice.spokenReplies.directAnswers", "voice.spokenReplies.scope", "voice.spokenReplies.intent", "voice.spokenReplies.inboxQuestions", "voice.spokenReplies.reports", "voice.spokenReplies.privateAnnouncements", "voice.spokenReplies.sayCallSign"];
+    const keys = ["voice.spokenReplies.workStarted", "voice.spokenReplies.completionAcknowledgment", "voice.spokenReplies.directAnswers", "voice.spokenReplies.scope", "voice.spokenReplies.intent", "voice.spokenReplies.inboxQuestions", "voice.spokenReplies.reports", "voice.spokenReplies.privateAnnouncements", "voice.spokenReplies.sayCallSign", "voice.spokenReplies.holdDuringCalls"];
     applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false });
     for (const key of keys) await call(claude, { ...get, key }, "unknown_key");
     applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });
@@ -494,6 +519,13 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       await call(claude, { ...set, key: "voice.spokenReplies.sayCallSign", value: true });
       assert.equal(getVoiceConfig().spokenReplies.sayCallSign, true);
       await call(claude, { ...set, key: "voice.spokenReplies.sayCallSign", value: false });
+      // Holding lines during calls stores their words: a session may turn it off, never back on.
+      await call(claude, { ...set, key: "voice.spokenReplies.holdDuringCalls", value: false });
+      assert.equal(getVoiceConfig().spokenReplies.holdDuringCalls, false);
+      await call(claude, { ...set, key: "voice.spokenReplies.holdDuringCalls", value: true }, "protected",
+        "Manage this setting in Settings > Voice.");
+      assert.equal(getVoiceConfig().spokenReplies.holdDuringCalls, false, "the refused write changed nothing");
+      setVoiceConfig({ spokenReplies: { holdDuringCalls: true } });
       // The operator's own write (the dashboard's config owner) can.
       setVoiceConfig({ spokenReplies: { privateAnnouncements: false } });
       await setPreference("voice.spokenReplies.reports", true);
@@ -516,6 +548,35 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       assert.deepEqual(getVoiceConfig(), { ...before, heardLog: false });
     } finally {
       setVoiceConfig({ heardLog: true });
+    }
+  });
+
+  await t.test("custom words are offered with their preview as one versioned list replacement", async () => {
+    const key = "voice.customWords";
+    applyFeatureFlagIntent({ kind: "flag", id: "voice-custom-words", enabled: false });
+    await call(claude, { ...get, key }, "unknown_key");
+    applyFeatureFlagIntent({ kind: "flag", id: "voice-custom-words", enabled: true });
+    try {
+      const found = await call(claude, { operation: "find", query: "custom words" }) as { matches: Array<{ key: string }> };
+      assert.ok(found.matches.some(match => match.key === key));
+      const read = await call(claude, { ...get, key });
+      assert.ok(read.ok && read.operation === "get" && read.version);
+      assert.deepEqual(read.value, []);
+      const next = [{ word: "MySQL", heardAs: ["my sequel"], boost: "strong" }];
+      await call(claude, { ...set, key, expectedVersion: read.version, value: [{ word: "Kansas", heardAs: ["cancel"], boost: "normal" }] },
+        "invalid_value");
+      assert.deepEqual(await call(claude, { ...set, key, expectedVersion: read.version, value: next }), { ok: true, operation: "set", key, value: next });
+      assert.deepEqual(getVoiceConfig().customWords, next);
+      // A dashboard edit to another voice setting moves the revision: a version read just before
+      // it, and current until then, is refused afterwards.
+      const fresh = await call(claude, { ...get, key });
+      assert.ok(fresh.ok && fresh.operation === "get" && fresh.version);
+      setVoiceConfig({ endOfSpeechMs: 1000 });
+      await call(claude, { ...set, key, expectedVersion: fresh.version, value: [] }, "stale_version");
+      assert.deepEqual(getVoiceConfig().customWords, next);
+    } finally {
+      setVoiceConfig({ customWords: [], endOfSpeechMs: VOICE_CONFIG_DEFAULTS.endOfSpeechMs });
+      applyFeatureFlagIntent({ kind: "flag", id: "voice-custom-words", enabled: false });
     }
   });
 

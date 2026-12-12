@@ -111,6 +111,30 @@ export function quarantineAutoRecoverable(slot: Pick<WorktreeSlotRow,
     slot.activeLeaseId === null && slot.activeOwnerKind === null && slot.activeOwnerKey === null;
 }
 
+/**
+ * Lease-owned slot state: what ends a quarantine reconciliation cannot. `rebuild` when
+ * maintenance rebuilds the slot in the background; `task` when it waits for its task to end and
+ * its archive to be saved (`TaskManager.destroyTerminalQuarantines`), unless the task is gone and
+ * there is no archive left to capture; `operator` while a manual lease holds it, because a manual
+ * lease is its operator's until they return it.
+ */
+export function rebuildOutlook(slot: Pick<WorktreeSlotRow,
+  "activeLeaseId" | "activeOwnerKind" | "lastReleasedOwnerKind">, taskOwnerGone = false): "rebuild" | "task" | "operator" {
+  if (slot.activeLeaseId !== null && slot.activeOwnerKind === "manual") return "operator";
+  const lastOwnerKind = slot.activeLeaseId !== null ? slot.activeOwnerKind : slot.lastReleasedOwnerKind;
+  if (lastOwnerKind === "task" && !taskOwnerGone) return "task";
+  return "rebuild";
+}
+
+/**
+ * A quarantined slot that never finished provisioning: no lease holds it and none was ever
+ * returned from it, so its first reservation failed (a setup command that failed, say). It never
+ * served the pool, so removing it owes the pool nothing and is no rebuild.
+ */
+export function neverProvisioned(slot: Pick<WorktreeSlotRow, "activeLeaseId" | "lastReleasedLeaseId">): boolean {
+  return slot.activeLeaseId === null && slot.lastReleasedLeaseId === null;
+}
+
 export interface TerminalTaskHandoff {
   current(): boolean;
   /** Apply inside the prune transaction. Return any publication due after commit. */
@@ -125,8 +149,53 @@ export interface WorktreePoolRow {
   ordinalHighWater: number;
   lastReconciledAt: number | null;
   reconciliationError: string | null;
+  /**
+   * Lease-owned slot state's automatic rebuilds of this pool's slots, oldest first, kept for
+   * `REBUILD_HISTORY_MS`. A stored value that does not parse reads as empty.
+   */
+  recentRebuilds: WorktreeSlotRebuild[];
+  /** Warm replacements this pool's rebuilds still owe it. Paid as each one is made. */
+  replacementsOwed: number;
   createdAt: number;
   updatedAt: number;
+}
+
+/** One automatic rebuild: when, which slot ordinal was removed, and the finding that caused it. */
+export interface WorktreeSlotRebuild {
+  at: number;
+  ordinal: number;
+  finding: string;
+}
+
+/** How long a pool remembers its rebuilds: the notice's window. */
+export const REBUILD_HISTORY_MS = 86_400_000;
+/** Rebuilds of one pool within `REBUILD_HISTORY_MS` that raise its notice. */
+export const REBUILD_NOTICE_THRESHOLD = 3;
+/** The most rebuilds a pool remembers, so a pool that rebuilds in a loop cannot grow its row. */
+const REBUILD_HISTORY_LIMIT = 50;
+
+/**
+ * Whether a slot uses its pool's capacity. Under Lease-owned slot state a quarantined slot does
+ * not: it is either moments from its automatic rebuild or held for its task's archive, and
+ * neither may block a launch. Otherwise every row counts, as it always has.
+ */
+export function countsTowardCapacity(slot: Pick<WorktreeSlotRow, "state">, leaseOwned: boolean): boolean {
+  return !leaseOwned || slot.state !== "quarantined";
+}
+
+function recentRebuilds(value: unknown): WorktreeSlotRebuild[] {
+  if (typeof value !== "string") return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((entry): entry is WorktreeSlotRebuild =>
+      typeof entry === "object" && entry !== null &&
+      Number.isFinite((entry as WorktreeSlotRebuild).at) &&
+      Number.isSafeInteger((entry as WorktreeSlotRebuild).ordinal) &&
+      typeof (entry as WorktreeSlotRebuild).finding === "string");
+  } catch {
+    return [];
+  }
 }
 
 export interface WorktreeSlotRow {
@@ -177,6 +246,11 @@ export interface WorktreeSlotRow {
    * entry is then lease output. A stored value that is not such an array also reads as null.
    */
   preparedLayer: string[] | null;
+  /**
+   * Lease-owned slot state's one hold: why this quarantined slot, whose last lease was a task,
+   * waits for that task's completion archive before it is rebuilt. Null whenever it is not held.
+   */
+  heldReason: string | null;
   /** The commit the fingerprint was taken at. */
   depsFingerprintSha: string | null;
   depsClaimedAt: number | null;
@@ -199,6 +273,8 @@ function poolRow(row: Record<string, unknown>): WorktreePoolRow {
     ordinalHighWater: Number(row.ordinal_high_water),
     lastReconciledAt: row.last_reconciled_at === null ? null : Number(row.last_reconciled_at),
     reconciliationError: row.reconciliation_error === null ? null : String(row.reconciliation_error),
+    recentRebuilds: recentRebuilds(row.recent_rebuilds),
+    replacementsOwed: Math.max(0, Number(row.replacements_owed ?? 0) || 0),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
   };
@@ -259,6 +335,7 @@ function slotRow(row: Record<string, unknown>): WorktreeSlotRow {
     returnedInstallProof: nullableString(row.returned_install_proof),
     setupStale: Number(row.setup_stale ?? 0) === 1,
     preparedLayer: preparedLayer(row.prepared_layer),
+    heldReason: nullableString(row.held_reason),
     depsFingerprintSha: nullableString(row.deps_fingerprint_sha),
     depsClaimedAt: row.deps_claimed_at === null || row.deps_claimed_at === undefined
       ? null
@@ -383,11 +460,15 @@ export class WorktreeStore {
     ownerKey: string;
     requestedHeadSha: string;
     now: number;
+    /** Lease-owned slot state: quarantined rows do not use capacity (`countsTowardCapacity`). */
+    excludeQuarantined?: boolean;
   }): WorktreeSlotRow | null {
     this.db.exec("BEGIN IMMEDIATE;");
     try {
+      // The ordinal is taken past every row, counted or not: ordinals are never reused.
       const count = this.db
-        .prepare(`SELECT COUNT(*) AS n, COALESCE(MAX(ordinal), 0) AS max_ordinal FROM worktree_slots WHERE pool_id = ?`)
+        .prepare(`SELECT ${input.excludeQuarantined ? "COALESCE(SUM(state <> 'quarantined'), 0)" : "COUNT(*)"} AS n,
+          COALESCE(MAX(ordinal), 0) AS max_ordinal FROM worktree_slots WHERE pool_id = ?`)
         .get(input.poolId) as { n: number; max_ordinal: number };
       if (Number(count.n) >= input.maxSlots) {
         this.db.exec("COMMIT;");
@@ -613,7 +694,7 @@ export class WorktreeStore {
     const changed = this.db.prepare(
       `UPDATE worktree_slots SET state = 'available', version = version + 1,
          quarantine_reason = NULL, quarantine_category = NULL, quarantined_at = NULL,
-         last_error = NULL, updated_at = ?
+         held_reason = NULL, last_error = NULL, updated_at = ?
        WHERE id = ? AND state = 'quarantined' AND version = ?
          ${operator ? "" : quarantineMatch}
          AND current_head_sha = ?
@@ -747,6 +828,60 @@ export class WorktreeStore {
       )
       .run(...args);
     return Number(changed.changes) === 1 ? this.slot(slotId) : null;
+  }
+
+  /**
+   * Record why a quarantined slot waits for its task's archive. Not a transition: the version
+   * stays, so the terminal-task removal that retries later still matches. False when the slot is
+   * no longer quarantined at that version.
+   */
+  markArchiveHeld(slotId: string, version: number, reason: string): boolean {
+    const changed = this.db.prepare(`UPDATE worktree_slots SET held_reason = ?
+      WHERE id = ? AND version = ? AND state = 'quarantined'`).run(reason, slotId, version);
+    return Number(changed.changes) === 1;
+  }
+
+  /** The archive was captured: the slot no longer waits for it. */
+  clearArchiveHeld(slotId: string): void {
+    this.db.prepare("UPDATE worktree_slots SET held_reason = NULL WHERE id = ? AND held_reason IS NOT NULL").run(slotId);
+  }
+
+  /**
+   * Remember one automatic rebuild on its pool, dropping entries older than the notice window.
+   * Kept on the pool because the rebuilt slot's row is already gone. Its replacement was owed
+   * before the removal began (`oweReplacement`).
+   */
+  recordRebuild(poolId: string, rebuild: WorktreeSlotRebuild): void {
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const row = this.db.prepare("SELECT recent_rebuilds FROM worktree_pools WHERE id = ?").get(poolId) as
+        { recent_rebuilds: unknown } | undefined;
+      if (row) {
+        const kept = [...recentRebuilds(row.recent_rebuilds), rebuild]
+          .filter((entry) => entry.at > rebuild.at - REBUILD_HISTORY_MS)
+          .slice(-REBUILD_HISTORY_LIMIT);
+        this.db.prepare("UPDATE worktree_pools SET recent_rebuilds = ? WHERE id = ?").run(JSON.stringify(kept), poolId);
+      }
+      this.db.exec("COMMIT;");
+    } catch (error) {
+      this.db.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
+  /**
+   * Owe the pool one replacement, durably, BEFORE a rebuild removes a slot: a crash during the
+   * removal can then only leave a replacement owed that the pool's maximum caps, never a removed
+   * slot that nothing replaces. A removal that does not happen pays it back.
+   */
+  oweReplacement(poolId: string): void {
+    this.db.prepare("UPDATE worktree_pools SET replacements_owed = replacements_owed + 1 WHERE id = ?").run(poolId);
+  }
+
+  /** One owed replacement was made, or the pool no longer wants it, or its removal did not happen. */
+  payReplacement(poolId: string): void {
+    this.db.prepare(`UPDATE worktree_pools SET replacements_owed = replacements_owed - 1
+      WHERE id = ? AND replacements_owed > 0`).run(poolId);
   }
 
   /** A flag, not a transition: the version stays, so the caller's compare-and-swap still holds. */

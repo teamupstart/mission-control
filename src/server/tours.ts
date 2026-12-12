@@ -140,13 +140,13 @@ const WORKFLOWS_PREVIEW: TourTaskRecipe = {
 /**
  * One voice practice agent: a fixed Chat task on Claude that the Agent SDK runtime runs with the
  * scripted practice player instead of a model (`voice-practice/launch.ts`). Its intent and call
- * sign are filled in by the start route, which picks a call sign no real agent answers to.
+ * sign are the role's reserved one (`VOICE_PRACTICE_CALL_SIGNS`), written again by the start route.
  */
 function voicePracticeRecipe(role: VoicePracticeRole): TourTaskRecipe {
   return {
     create: {
       title: VOICE_PRACTICE_TITLES[role],
-      intent: voicePracticeIntent(role, VOICE_PRACTICE_CALL_SIGNS[role][0]!),
+      intent: voicePracticeIntent(role, VOICE_PRACTICE_CALL_SIGNS[role]),
       kind: "chat",
       agent: "claude",
       workflowId: null,

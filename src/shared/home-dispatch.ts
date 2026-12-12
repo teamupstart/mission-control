@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { HEADLESS_MODE_FLAG_ID } from "./feature-flag-registry.ts";
+import { INTENT_CHANGE_ORIGINS, INTENT_NOTICE_STATUSES } from "./intent.ts";
 import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS } from "./types.ts";
 import { WORKFLOW_RUN_STATUSES } from "./workflow.ts";
 import type { ResidentLoopState } from "./residents.ts";
@@ -635,6 +636,85 @@ export const HomeDispatchConfigSchema = z.object({
 });
 export type HomeDispatchConfig = z.infer<typeof HomeDispatchConfigSchema>;
 
+/* -------------------------------------------------------------------- intent */
+
+/** The Goal fields an intent answer must carry; the rest of `SessionGoal` passes through. */
+const HomeDispatchIntentGoalSchema = z.looseObject({
+  noteKey: z.string(),
+  objective: z.string().nullable(),
+  objectiveVersion: z.number().int().nonnegative(),
+});
+
+/** One change-log row (`SessionIntentChange`), checked on the fields `mctl` prints. */
+const HomeDispatchIntentChangeSchema = z.looseObject({
+  id: z.number().int().positive(),
+  objectiveVersion: z.number().int().nonnegative(),
+  objective: z.string(),
+  origin: z.enum(INTENT_CHANGE_ORIGINS),
+  actor: z.string(),
+  clicked: z.boolean(),
+  createdAt: z.number(),
+});
+
+/** `GET /dispatch/tasks/{taskId}/intent`: the same read as `GET /api/sessions/:id/intent`. */
+/**
+ * One live workflow run of the task's conversation in the intent read (phase 3): the intent version
+ * it reviews, the conversation's current version, whether it is behind, and whether
+ * `POST /dispatch/tasks/{taskId}/adopt-intent` can apply the current intent to it.
+ */
+export const HomeDispatchIntentRunSchema = z.object({
+  runId: z.string(),
+  workflowName: z.string(),
+  status: z.enum(WORKFLOW_RUN_STATUSES),
+  repoRoot: z.string().nullable(),
+  frozen: z.boolean(),
+  intentState: z.enum(["frozen", "never_frozen", "unreadable"]),
+  reviewingVersion: z.number().int().nonnegative().nullable(),
+  liveVersion: z.number().int().nonnegative().nullable(),
+  behind: z.boolean(),
+  canApply: z.boolean(),
+  adoptions: z.number().int().nonnegative(),
+});
+
+export const HomeDispatchIntentReadSchema = z.object({
+  goal: HomeDispatchIntentGoalSchema,
+  history: z.array(HomeDispatchIntentChangeSchema),
+  opening: z.string().nullable(),
+  steering: z.array(z.unknown()),
+  runs: z.array(HomeDispatchIntentRunSchema),
+});
+
+/**
+ * `POST /dispatch/tasks/{taskId}/intent`: the Goal after the edit, its change-log row, and whether
+ * the session was sent the intent notice (`skipped` when it cannot take messages).
+ */
+export const HomeDispatchIntentEditResultSchema = z.object({
+  goal: HomeDispatchIntentGoalSchema,
+  change: HomeDispatchIntentChangeSchema.nullable(),
+  notice: z.enum(INTENT_NOTICE_STATUSES),
+});
+
+/** `POST /dispatch/tasks/{taskId}/intent-stop-asking`: the grant after the switch, and its change-log row. */
+export const HomeDispatchIntentStopAskingResultSchema = z.object({
+  stopAsking: z.object({ taskId: z.string().nullable(), enabled: z.boolean(), grantedAt: z.number().nullable() }),
+  change: HomeDispatchIntentChangeSchema.nullable(),
+});
+
+/**
+ * `POST /dispatch/tasks/{taskId}/adopt-intent`: each run in progress the current intent was applied
+ * to (phase 3), with its adoption's sequence, intent version and the round it follows.
+ */
+export const HomeDispatchIntentAdoptResultSchema = z.object({
+  adoptions: z.array(z.object({
+    runId: z.string(),
+    adoption: z.looseObject({
+      sequence: z.number().int().positive(),
+      objectiveVersion: z.number().int().nonnegative(),
+      afterRound: z.number().int().nonnegative(),
+    }),
+  })),
+});
+
 /* ------------------------------------------------------------------ route table */
 
 /**
@@ -659,4 +739,11 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "GET", path: "/dispatch/tasks/:taskId/transcript/stream", owner: "P9" },
   { method: "GET", path: "/dispatch/tasks/:taskId/launch-context", owner: "P9" },
   { method: "POST", path: "/dispatch/tasks/:taskId/send", owner: "P9" },
+  // The editable intent's `mctl` door (docs/plans/editable-intent, phase 1).
+  { method: "GET", path: "/dispatch/tasks/:taskId/intent", owner: "editable-intent" },
+  { method: "POST", path: "/dispatch/tasks/:taskId/intent", owner: "editable-intent" },
+  // Phase 2: the task's stop-asking grant. An intent card is answered through `/dispatch/answers`.
+  { method: "POST", path: "/dispatch/tasks/:taskId/intent-stop-asking", owner: "editable-intent" },
+  // Phase 3: Apply to this run, for every run in progress of the task's conversation that is behind.
+  { method: "POST", path: "/dispatch/tasks/:taskId/adopt-intent", owner: "editable-intent" },
 ] as const;

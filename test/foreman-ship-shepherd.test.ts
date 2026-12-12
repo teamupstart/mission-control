@@ -4,6 +4,8 @@ import test from "node:test";
 import {
   decideImmediateHeldGapDelivery,
   decideShipShepherd,
+  intentMismatchGate,
+  SHIP_RECOVERY_ATTEMPT_LIMIT,
   SHIP_RECOVERY_LATER_DELAYS_MS,
   shipRecoveryBrief,
 } from "../src/server/foreman/ship-shepherd.ts";
@@ -918,4 +920,111 @@ test("an already-held continuation uses ordinary gap recovery with its earlier r
     assert.match(after.payload!, /Evidence was registered before the continuation/);
     assert.match(after.payload!, /55 full-suite failures remain/);
   }
+});
+
+// ---- Editable intent, phase 4: Foreman asks before it escalates a spent held-gap budget ----
+
+/** A held-gap escalation with the budget spent, decided at `decidedAt`. */
+function spentHeldEscalation(decidedAt = NOW - 25 * 60_000) {
+  const held = { ...decision("held", 3), decidedAt };
+  const spent = { ...recovery("held_gaps", SHIP_RECOVERY_ATTEMPT_LIMIT, "delivered", NOW, held), generation: 3, decisionGeneration: 3 };
+  const out = decideImmediateHeldGapDelivery(input({
+    session: session({ workCycle: { logicalKey: NOTE_KEY, generation: 3, active: false, completedAt: NOW - 1, updatedAt: NOW - 1 } }),
+    queue: queue({ promptedConsumedGeneration: 3, promptedDecision: held, promptedRecovery: spent }),
+  }));
+  assert.equal(out.kind, "escalate");
+  return out as Exclude<typeof out, { kind: "skip" }>;
+}
+const mismatch = (state: "none" | "open" | "kept" | "closed", answeredAt: number | null = null, episodeKey = "intent:1:1") =>
+  ({ episodeKey, state, answeredAt });
+/** The pass's time and a 30-minute recovery quiet window. */
+const QUIET = { now: NOW, quietMs: 30 * 60_000 };
+
+test("the recovery budget is unchanged: the fourth held attempt still escalates, whatever the preview", () => {
+  assert.equal(SHIP_RECOVERY_ATTEMPT_LIMIT, 3);
+  const escalation = spentHeldEscalation();
+  assert.equal(escalation.kind === "escalate" && escalation.attempt, 4);
+  assert.equal(escalation.reason, "held_gaps");
+});
+
+test("with the preview on, a spent held-gap budget files a card for an episode with none, instead of escalating", () => {
+  assert.equal(intentMismatchGate(spentHeldEscalation(), mismatch("none"), true, QUIET), "file");
+});
+
+test("while any intent card is open, the escalation waits for the operator", () => {
+  assert.equal(intentMismatchGate(spentHeldEscalation(), mismatch("open"), true, QUIET), "wait");
+});
+
+test("after the operator answers, a held verdict decided later escalates as today", () => {
+  const answeredAt = NOW - 10 * 60_000;
+  for (const state of ["kept", "closed"] as const) {
+    assert.equal(intentMismatchGate(spentHeldEscalation(NOW - 1_000), mismatch(state, answeredAt), true, QUIET), "proceed", state);
+  }
+});
+
+test("the verdict a Keep answered waits one quiet window, so a delivered notice gets its new verification", () => {
+  const answeredAt = NOW - 10 * 60_000;
+  assert.equal(intentMismatchGate(spentHeldEscalation(answeredAt - 1), mismatch("kept", answeredAt), true, QUIET), "wait");
+  assert.equal(intentMismatchGate(spentHeldEscalation(answeredAt), mismatch("kept", answeredAt), true, QUIET), "wait");
+  // A delivered notice starts a new work cycle inside the window, and the covered verdict is retired.
+  const retired = decideShipShepherd(input({
+    session: session({ workCycle: { logicalKey: NOTE_KEY, generation: 4, active: false, completedAt: NOW - 60 * 60_000, updatedAt: NOW - 60 * 60_000 } }),
+    queue: queue({ promptedConsumedGeneration: 3, promptedDecision: { ...decision("held", 3), decidedAt: answeredAt - 1 } }),
+  }));
+  assert.equal(retired.kind === "skip" && retired.why, "prompted completion or another owner still owns this state");
+});
+
+test("a Keep whose notice failed does not strand a spent budget: the covered verdict escalates after the window", () => {
+  const answeredAt = NOW - 31 * 60_000;
+  for (const state of ["kept", "closed"] as const) {
+    assert.equal(intentMismatchGate(spentHeldEscalation(answeredAt - 1), mismatch(state, answeredAt), true, QUIET), "proceed", state);
+  }
+});
+
+test("preview off, an unreadable state, or another episode never files; only the preview off escalates at once", () => {
+  const escalation = spentHeldEscalation();
+  assert.equal(intentMismatchGate(escalation, mismatch("none"), false, QUIET), "proceed", "the preview off is today's escalation");
+  assert.equal(intentMismatchGate(escalation, "disabled", true, QUIET), "proceed", "the daemon's preview-off 404");
+  assert.equal(intentMismatchGate(escalation, null, true, QUIET), "wait", "an unread state decides nothing");
+  assert.equal(intentMismatchGate(escalation, mismatch("none", null, "intent:2:1"), true, QUIET), "wait", "the daemon already sees a new episode");
+});
+
+test("a held-gap recovery waits while the episode's card is open, and a covered verdict for one window after", () => {
+  const answeredAt = NOW - 10 * 60_000;
+  const recoverOn = (decidedAt: number) => {
+    const out = decideImmediateHeldGapDelivery(input({ queue: queue({ promptedDecision: { ...decision("held", 1), decidedAt } }) }));
+    assert.ok(out.kind === "recover");
+    return out;
+  };
+  const recover = recoverOn(NOW - 1_000);
+  assert.equal(intentMismatchGate(recover, mismatch("none"), true, QUIET), "proceed", "no card: today's recovery");
+  assert.equal(intentMismatchGate(recover, mismatch("open"), true, QUIET), "wait", "the operator holds the gaps");
+  // The verdict the answer covered waits one quiet window: a Keep notice that reached the session
+  // starts a new work cycle in it, which retires this recovery (`recoveryCause`). One that failed
+  // starts nothing, and the gaps go through once the window has passed.
+  for (const state of ["kept", "closed"] as const) {
+    assert.equal(intentMismatchGate(recoverOn(answeredAt), mismatch(state, answeredAt), true, QUIET), "wait", state);
+    assert.equal(intentMismatchGate(recoverOn(answeredAt), mismatch(state, answeredAt), true, { now: answeredAt + QUIET.quietMs, quietMs: QUIET.quietMs }),
+      "proceed", `${state}, after the window`);
+  }
+  assert.equal(intentMismatchGate(recover, mismatch("kept", answeredAt), true, QUIET), "proceed", "a verdict after the answer");
+  assert.equal(intentMismatchGate(recover, null, true, QUIET), "proceed", "an unread state is today's recovery");
+  assert.equal(intentMismatchGate(recover, mismatch("open", null, "intent:2:1"), true, QUIET), "proceed", "another episode's card");
+  assert.equal(intentMismatchGate(recover, mismatch("open"), false, QUIET), "proceed", "the preview off");
+});
+
+test("a Keep notice that reached the session retires the answered verdict's recovery: no second send", () => {
+  const held = { ...decision("held", 1), decidedAt: NOW - 20 * 60_000 };
+  const out = decideShipShepherd(input({
+    session: session({ workCycle: { logicalKey: NOTE_KEY, generation: 2, active: false, completedAt: NOW - 60 * 60_000, updatedAt: NOW - 60 * 60_000 } }),
+    queue: queue({ promptedConsumedGeneration: 1, promptedDecision: held }),
+  }));
+  assert.equal(out.kind === "skip" && out.why, "prompted completion or another owner still owns this state",
+    "the verdict judged cycle 1; the notice's turn is cycle 2");
+});
+
+test("the gate touches only held gaps: other escalations pass through", () => {
+  const failed = decideShipShepherd(input({ queue: queue({ promptedDecision: decision("verification_failed") }) }));
+  assert.ok(failed.kind === "escalate");
+  assert.equal(intentMismatchGate(failed, mismatch("none"), true, QUIET), "proceed");
 });

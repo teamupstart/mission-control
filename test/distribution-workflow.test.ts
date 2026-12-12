@@ -14,7 +14,7 @@ import { tempDir } from "./temp-root.mjs";
 const versions = {packageVersion: '1.26.0', lockVersion: '1.26.0', lockPackageVersion: '1.26.0'};
 const commit = 'a'.repeat(40);
 const push = {head_sha: commit, head_branch: 'main', event: 'push', conclusion: 'success', head_repository: {full_name: 'teamupstart/mission-control'}};
-const input = {ref: 'main', commit, head: commit, versions, ciRuns: [push]};
+const input = {ref: 'main', commit, head: commit, runCommit: commit, versions, ciRuns: [push]};
 const stableInput = {...input, ref: 'v1.26.0', ciRuns: [{...push, head_branch: 'v1.26.0'}],
   sourceTag: {ref: 'refs/tags/v1.26.0', commit}};
 
@@ -28,6 +28,21 @@ test('only exact successful canonical push CI qualifies stable or alpha publicat
     assert.throws(() => distributionInput({...input, ciRuns: [{...push, ...change}]}), /successful canonical/);
   }
   assert.throws(() => distributionInput({...input, head: 'b'.repeat(40)}), /source commit/);
+});
+
+// The runner exports GITHUB_SHA as github.sha (main's tip for workflow_run) over any step env,
+// so the package guard passes only for that commit. An older main commit's CI must skip, not fail.
+test('an alpha for a main commit the run was not started for is skipped, while tags and the tip still build', () => {
+  const tip = 'b'.repeat(40);
+  assert.deepEqual(distributionInput({...input, runCommit: tip}), {commit, channel: 'skip', tag: ''});
+  assert.deepEqual(distributionInput({...input, runCommit: tip, ciRuns: []}), {commit, channel: 'skip', tag: ''});
+  assert.deepEqual(distributionInput({...stableInput, runCommit: tip}), {commit, channel: 'stable', tag: 'v1.26.0'});
+  assert.deepEqual(distributionInput(input), {commit, channel: 'alpha', tag: ''});
+  for (const runCommit of [undefined, '', 'main', commit.slice(0, 39)]) {
+    assert.throws(() => distributionInput({...input, runCommit}), /run commit/);
+    assert.throws(() => distributionInput({...stableInput, runCommit}), /run commit/);
+  }
+  assert.throws(() => distributionInput({...input, runCommit: tip, head: tip}), /source commit/);
 });
 
 test('a v-prefixed branch cannot qualify stable signing without the exact canonical tag commit', () => {
@@ -76,8 +91,37 @@ test('the trusted CLI verifies a separate candidate checkout as data without exe
   };
   writeFileSync(join(root, 'gh'), `#!${process.execPath}\nconst responses=${JSON.stringify(responses)}; const result=responses[process.argv[5]]; if (!result) process.exit(1); process.stdout.write(JSON.stringify(result));\n`, {mode: 0o755});
   execFileSync(process.execPath, [resolve('scripts/distribution-input.mjs')], {env: {...process.env,
-    PATH: `${root}:${process.env.PATH}`, SOURCE_DIRECTORY: source, SOURCE_SHA: sha, SOURCE_REF: 'v9.8.7', GITHUB_OUTPUT: output}});
+    PATH: `${root}:${process.env.PATH}`, SOURCE_DIRECTORY: source, SOURCE_SHA: sha, SOURCE_REF: 'v9.8.7', RUN_SHA: 'f'.repeat(40), GITHUB_OUTPUT: output}});
   assert.equal(readFileSync(output, 'utf8'), `commit=${sha}\nchannel=stable\ntag=v9.8.7\n`);
+});
+
+test('the trusted CLI skips an older main commit whose CI completed after main moved on, and builds the tip', (t) => {
+  const root = tempDir('mission-distribution-stale-');
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const source = join(root, 'source');
+  mkdirSync(source);
+  const git = (...args: string[]) => execFileSync('git', args, {cwd: source, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}).trim();
+  const commitFixture = (version: string) => {
+    writeFileSync(join(source, 'package.json'), JSON.stringify({version}));
+    writeFileSync(join(source, 'package-lock.json'), JSON.stringify({version, packages: {'': {version}}}));
+    git('add', '.');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-m', version);
+    return git('rev-parse', 'HEAD');
+  };
+  git('init');
+  const older = commitFixture('9.8.7'), tip = commitFixture('9.8.8');
+  const responses = Object.fromEntries([older, tip].flatMap((sha) => [
+    [`repos/${BINARY_REPO}/actions/workflows/ci.yml/runs?head_sha=${sha}&event=push&status=success&per_page=100`, {workflow_runs: [{...push, head_sha: sha}]}],
+    [`repos/${BINARY_REPO}/commits/${sha}/pulls?per_page=100`, []],
+  ]));
+  writeFileSync(join(root, 'gh'), `#!${process.execPath}\nconst responses=${JSON.stringify(responses)}; const result=responses[process.argv[5]]; if (!result) process.exit(1); process.stdout.write(JSON.stringify(result));\n`, {mode: 0o755});
+  for (const [sha, expected] of [[older, 'skip'], [tip, 'alpha']] as const) {
+    git('checkout', '-q', '--detach', sha);
+    const output = join(root, `output-${expected}`);
+    execFileSync(process.execPath, [resolve('scripts/distribution-input.mjs')], {env: {...process.env,
+      PATH: `${root}:${process.env.PATH}`, SOURCE_DIRECTORY: source, SOURCE_SHA: sha, SOURCE_REF: 'main', RUN_SHA: tip, GITHUB_OUTPUT: output}});
+    assert.equal(readFileSync(output, 'utf8'), `commit=${sha}\nchannel=${expected}\ntag=\n`);
+  }
 });
 
 for (const selected of [input, stableInput]) {
@@ -150,6 +194,8 @@ test('workflow keeps secrets behind canonical push checks, exact checkout, envir
   assert.equal(verifier.run, 'node scripts/distribution-input.mjs');
   assert.equal(verifier['working-directory'], undefined);
   assert.equal(verifier.env.SOURCE_DIRECTORY, '${{ github.workspace }}/.tmp/distribution-source');
+  assert.equal(verifier.env.SOURCE_SHA, '${{ github.event.workflow_run.head_sha || github.sha }}');
+  assert.equal(verifier.env.RUN_SHA, '${{ github.sha }}', 'alpha skips any commit but the one GITHUB_SHA names in the package guard');
   const job = workflow.jobs.package;
   assert.equal(job['runs-on'], 'macos-15');
   assert.equal(job.needs, 'input');

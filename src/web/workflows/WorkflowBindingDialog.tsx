@@ -20,7 +20,7 @@ import { Tooltip } from "../components/Tooltip.tsx";
 import { useTourTargetRef } from "../tour/target-context.tsx";
 import { api } from "../lib/api.ts";
 import { workflowCompletionStallReason } from "../lib/held.ts";
-import { workflowRequest } from "./workflowApi.ts";
+import { WorkflowApiError, workflowRequest } from "./workflowApi.ts";
 import {
   WorkflowEvidenceComposer,
   type WorkflowEvidenceDraftController,
@@ -51,6 +51,19 @@ interface WorkflowBindingDialogSharedProps {
    */
   workflowBindingBySession?: ReadonlyMap<string, WorkflowBindingSummary>;
   workflowRunsBySession?: ReadonlyMap<string, readonly WorkflowRunSummary[]>;
+  /**
+   * Open a session's review modal on one card. A submit refused because an intent card is open
+   * (`workflow_intent_proposal_open`) offers it, so the operator can answer the card and retry.
+   */
+  onOpenReview?: (sessionId: string, reviewId: string) => void;
+}
+
+/** The intent card a submit refusal names, when the refusal is the open-card hold. */
+export function intentCardRefusal(error: unknown): string | null {
+  if (!(error instanceof WorkflowApiError) || error.body?.code !== "workflow_intent_proposal_open") return null;
+  const current = error.body.current;
+  const reviewId = current && typeof current === "object" ? (current as { reviewId?: unknown }).reviewId : null;
+  return typeof reviewId === "string" && reviewId ? reviewId : null;
 }
 
 /**
@@ -68,6 +81,7 @@ export function WorkflowBindingDialogHost({
   promptedWrapupEnabled = false,
   workflowBindingBySession,
   workflowRunsBySession,
+  onOpenReview,
 }: WorkflowBindingDialogSharedProps & {
   target: WorkflowBindingTarget | null;
 }): React.JSX.Element | null {
@@ -107,6 +121,7 @@ export function WorkflowBindingDialogHost({
       promptedWrapupEnabled={promptedWrapupEnabled}
       workflowBindingBySession={workflowBindingBySession}
       workflowRunsBySession={workflowRunsBySession}
+      onOpenReview={onOpenReview}
     />
   );
 }
@@ -239,6 +254,7 @@ export function WorkflowBindingDialog({
   promptedWrapupEnabled = false,
   workflowBindingBySession,
   workflowRunsBySession,
+  onOpenReview,
 }: WorkflowBindingDialogSharedProps & {
   target: WorkflowBindingTarget;
   sessionId: string;
@@ -306,6 +322,8 @@ export function WorkflowBindingDialog({
   const [bindingsSettled, setBindingsSettled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The intent card a refused submit named, so the error can offer to open it.
+  const [blockingCard, setBlockingCard] = useState<{ sessionId: string; reviewId: string } | null>(null);
   const overridesTouchedRef = useRef({
     triggerMode: false,
     deliveryMode: false,
@@ -561,6 +579,7 @@ export function WorkflowBindingDialog({
     if (preview && !evidenceSubmission.ready) return;
     setBusy(true);
     setError(null);
+    setBlockingCard(null);
     try {
       const binding = await create();
       if (!binding) throw new Error("Choose a published version and live session");
@@ -590,6 +609,8 @@ export function WorkflowBindingDialog({
       onRun(result.run.id);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not create workflow binding");
+      const reviewId = intentCardRefusal(caught);
+      setBlockingCard(reviewId ? { sessionId, reviewId } : null);
     } finally {
       setBusy(false);
     }
@@ -777,7 +798,25 @@ export function WorkflowBindingDialog({
         scopes={evidenceScopeSet.options}
         disabled={busy}
       />
-      {error && <p className="wf-error" role="alert">{error}</p>}
+      {error && (
+        <div className="wf-error-row">
+          <p className="wf-error" role="alert">{error}</p>
+          {blockingCard && onOpenReview && (
+            <Tooltip label="Close this dialog and open the intent card, to accept the proposed intent or keep the current one">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  onClose();
+                  onOpenReview(blockingCard.sessionId, blockingCard.reviewId);
+                }}
+              >
+                Open the intent card
+              </button>
+            </Tooltip>
+          )}
+        </div>
+      )}
       <footer className="modal-foot">
         <Tooltip label="Attach the workflow to this session without starting a run">
           <button className="btn btn-ghost" disabled={busy || !canSubmit} onClick={() => void perform(false)}>

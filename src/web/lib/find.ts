@@ -74,6 +74,7 @@ const ORIGIN_LABEL: Record<TurnOrigin, string> = {
   harness: "mission control",
   workflow: "workflow",
   resident: "resident",
+  intent: "Intent notice",
 };
 
 /** Who a turn belongs to, once. Every other authorship answer here is derived from it. */

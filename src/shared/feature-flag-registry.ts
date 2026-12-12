@@ -1,7 +1,9 @@
 import { ENTERPRISE_PACKAGES_FLAG } from "./enterprise-packages.ts";
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
-import { VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
-import { VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
+import { VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
+import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
+import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
+import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
@@ -41,14 +43,30 @@ export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
+/**
+ * The one owner of the resident model fallback preview's id. While it is on, a resident profile
+ * may name a second harness, model and effort that a run moves to when its primary is unavailable
+ * at launch or out of usage mid-run, and returns from at a later wake. Off, a stored fallback is
+ * ignored at launch and at turn end, and the editor hides it. See
+ * `docs/residents.md#model-fallback-preview`.
+ */
+export const RESIDENT_MODEL_FALLBACK_FLAG_ID = "resident-model-fallback" as const;
+
 export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
+/**
+ * The one owner of the editable intent preview's id: a session's Intent tab, its edit and read
+ * routes, `mctl`'s intent door and the intent notice. The change log records either way. See
+ * `docs/sessions.md#the-intent-tab-preview`.
+ */
+export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 /**
  * The one owner of the Lease-owned slot state preview's id. While it is on, a native pool slot
  * keeps only its prepared layer between leases, every other top-level ignored entry is deleted
- * when a lease returns, and it takes precedence over `pooled-ignored-sweep` for native slots.
+ * when a lease returns, every lease starts with the main checkout's Git-ignored env files,
+ * and it takes precedence over `pooled-ignored-sweep` for native slots.
  * See `docs/worktrees-and-checks.md#lease-owned-slot-state-preview`.
  */
 export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
@@ -98,21 +116,28 @@ export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
 export const OUTCOME_LEDGER_FLAG_ID = "outcome-ledger" as const;
 
 /**
- * The one owner of the Session-scoped skills preview's id. While it is on, a Claude session
- * Mission Control launches or resumes receives the enabled skills from its own private folder
- * (`src/server/skills/session-bundle.ts`) as well as from the machine-wide links, which stay as
- * they are. See `docs/skills-and-settings.md#session-scoped-skills-preview`.
+ * The one owner of the Session-scoped skills preview's id. While it is on, a Claude, Codex, Pi or
+ * Gemini CLI session Mission Control launches or resumes receives the enabled skills from its own
+ * private folder (`src/server/skills/session-bundle.ts`) as well as from the machine-wide links,
+ * which stay as they are. See `docs/skills-and-settings.md#session-scoped-skills-preview`.
  */
 export const SESSION_SCOPED_SKILLS_FLAG_ID = "session-scoped-skills" as const;
+
+/**
+ * The one owner of the Copilot preview's id (C4 in `docs/plans/copilot/phased-plan.md`). Its
+ * docs lookup routes gate on it today; the Copilot resident and console gate on it as they land.
+ * Copilot itself can never switch it off. See `docs/copilot.md`.
+ */
+export const COPILOT_FLAG_ID = "copilot" as const;
 
 export const FEATURE_FLAGS = [
   {
     id: SESSION_SCOPED_SKILLS_FLAG_ID,
     label: "Session-scoped skills",
-    description: "Give each Claude session Mission Control starts or resumes its enabled skills from a private folder of its own. Skills installed for every session on this machine stay as they are for now.",
+    description: "Give each Claude, Codex, Pi and Gemini CLI session Mission Control starts or resumes its enabled skills from a private folder of its own. Skills installed for every session on this machine stay as they are for now.",
     stage: "preview",
     sessionSetting: "Only the operator can change how skills reach sessions.",
-    keywords: ["skills", "session", "claude", "add-dir", "global", "private folder"],
+    keywords: ["skills", "session", "claude", "codex", "pi", "gemini", "add-dir", "CODEX_HOME", "global", "private folder"],
   },
   {
     id: INBOX_TITLE_BAR_FLAG_ID,
@@ -153,6 +178,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Only the operator can authorize a change to the human Goal.",
     keywords: ["goal", "relay", "amendment", "session control"],
+  },
+  {
+    id: EDITABLE_INTENT_FLAG_ID,
+    label: "Editable intent",
+    description: "Read and edit the intent a session is judged against from its Intent tab, with a History of every change. A task's next conversation starts from its last intent, and changes nobody clicked are listed in Foreman settings.",
+    stage: "preview",
+    sessionSetting: "Only the operator can turn on editing the intent sessions are judged against.",
+    keywords: ["intent", "goal", "objective", "history", "foreman"],
   },
   {
     id: ENTERPRISE_PACKAGES_FLAG,
@@ -256,6 +289,14 @@ export const FEATURE_FLAGS = [
     keywords: ["residents", "reference name", "call sign", "board card", "display"],
   },
   {
+    id: RESIDENT_MODEL_FALLBACK_FLAG_ID,
+    label: "Resident model fallback",
+    description: "Let a resident profile name a second harness and model to run on when Claude Code is missing, signed out or out of usage, and return to its primary at a later wake.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["residents", "fallback", "usage limit", "harness", "model", "codex", "exhausted"],
+  },
+  {
     id: HEADLESS_MODE_FLAG_ID,
     label: "Headless mode",
     description: "Dispatch work to Mission Control from a Claude Code terminal session.",
@@ -341,6 +382,28 @@ export const FEATURE_FLAGS = [
       "first five words", "phantom", "push-to-talk", "who is this for"],
   },
   {
+    id: VOICE_CARD_FILL_FLAG,
+    label: "Voice card fill without a name",
+    description:
+      "With a question or plan card focused in the inbox, say your answer without a call sign: \"first one A, second one B\", " +
+      "\"option two\", \"pick B\" or \"Postgres\" fills that card, and \"submit\" sends a focused plan. A stray leading word such as \"Yeah.\" is skipped. " +
+      "Starting with a call sign still sends a message to that agent.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["voice", "card", "question", "plan", "form", "answer", "fill", "call sign", "without a name", "reply", "inbox"],
+  },
+  {
+    id: VOICE_CUSTOM_WORDS_FLAG,
+    label: "Voice custom words",
+    description:
+      "Teach voice the words it mishears. In Settings > Voice > Names & routing, add a word and what voice wrote instead, " +
+      "such as \"MySQL: my sequel\", and voice writes the word in dictation, routed messages and the live preview. " +
+      "Only whole words you list are replaced, never sound-alikes. The list stays on this machine.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["voice", "custom words", "vocabulary", "misheard", "spelling", "replace", "dictation", "jargon", "names", "boost"],
+  },
+  {
     id: VOICE_SPOKEN_REPLIES_FLAG,
     label: "Spoken inbox announcements",
     description:
@@ -348,6 +411,29 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Controls whether sessions and residents can speak direct answers and announce inbox items on this workstation.",
     keywords: ["voice", "speech", "spoken", "announce", "inbox", "report", "question", "speaker", "mute", "resident voice"],
+  },
+  {
+    id: VOICE_INBOX_REPLIES_FLAG,
+    label: "Voice replies in the inbox",
+    description:
+      "File the written reply to a voice request in a Replies section of the inbox when it was not fully spoken, " +
+      "so \"My reply is in your inbox\" leads somewhere. Each Reply can be played, marked read and muted per agent, " +
+      "answered with a reply or followed up with a new task as a report is, " +
+      "and its stored text is deleted after the retention you choose. Requires Spoken inbox announcements.",
+    stage: "preview",
+    sessionSetting: "Controls whether written replies to voice requests are stored and filed in the inbox on this workstation.",
+    keywords: ["voice", "replies", "inbox", "retention", "spoken", "reply", "written reply", "mark read", "play", "follow-up"],
+  },
+  {
+    id: VOICE_ANSWER_LENGTH_FLAG,
+    label: "Spoken answer length",
+    description:
+      "Choose how long a spoken answer may be: Brief, Detailed (up to five sentences) or Extended (about eight to ten). " +
+      "Say \"in detail\" to hear a longer answer to one message. Agents write the answer for listening, it plays sentence by sentence, " +
+      "and pressing the talk key stops it. Requires Spoken inbox announcements.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["voice", "spoken", "answer", "length", "brief", "detailed", "extended", "in detail", "longer", "sentences", "barge-in"],
   },
   {
     id: ACHIEVEMENTS_FLAG_ID,
@@ -364,6 +450,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Only the operator can change whether task outcomes are recorded.",
     keywords: ["ledger", "retro", "lesson", "outcome", "learning"],
+  },
+  {
+    id: COPILOT_FLAG_ID,
+    label: "Copilot",
+    description: "Mission Control's built-in guide: ask how to do something and get an answer that cites the docs.",
+    stage: "preview",
+    sessionSetting: "Copilot cannot switch itself off.",
+    keywords: ["copilot", "guide", "help", "docs", "how do i", "assistant"],
   },
   {
     id: GEMINI_INTEGRATION_FLAG_ID,

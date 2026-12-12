@@ -175,13 +175,16 @@ test("the command is installed but not on PATH until the login shell's PATH has 
 /** A mod build with the layout `npm run build:mod` writes. */
 function writeModBuild(root: string, version: string): void {
   const bundle = 'fetch("/api/health");';
+  const plugins = ["mission-controller"];
   mkdirSync(join(root, ".claude-plugin"), { recursive: true });
-  mkdirSync(join(root, "mission-control", ".claude-plugin"), { recursive: true });
-  mkdirSync(join(root, "mission-control", "hooks"), { recursive: true });
-  writeFileSync(join(root, ".claude-plugin", "marketplace.json"), JSON.stringify({ name: "mission-control", owner: { name: "Mission Control" }, plugins: [{ name: "mission-control", source: "./mission-control", version }] }));
-  writeFileSync(join(root, "mission-control", ".claude-plugin", "plugin.json"), JSON.stringify({ name: "mission-control", version }));
-  writeFileSync(join(root, "mission-control", "hooks", "register.js"), bundle);
-  writeFileSync(join(root, "mission-control", "hooks", "mod-calls.json"), JSON.stringify({ checked: true, bundleSha256: createHash("sha256").update(bundle).digest("hex") }));
+  writeFileSync(join(root, ".claude-plugin", "marketplace.json"), JSON.stringify({ name: "mission-control", owner: { name: "Mission Control" }, plugins: plugins.map((name) => ({ name, source: "./" + name, version })) }));
+  for (const name of plugins) {
+    mkdirSync(join(root, name, ".claude-plugin"), { recursive: true });
+    mkdirSync(join(root, name, "hooks"), { recursive: true });
+    writeFileSync(join(root, name, ".claude-plugin", "plugin.json"), JSON.stringify({ name, version }));
+    writeFileSync(join(root, name, "hooks", "register.js"), bundle);
+    writeFileSync(join(root, name, "hooks", "mod-calls.json"), JSON.stringify({ checked: true, bundleSha256: createHash("sha256").update(bundle).digest("hex") }));
+  }
 }
 
 test("app-start staging is skipped with the flag off, and with it on publishes by rename without installing", async () => {
@@ -198,7 +201,7 @@ test("app-start staging is skipped with the flag off, and with it on publishes b
     assert.equal(log.length, 0);
 
     assert.equal(await stageModAtStart({ flagOn: async () => true, source, dest, log: (l) => log.push(l) }), "staged");
-    assert.equal(JSON.parse(readFileSync(join(dest, "mission-control", ".claude-plugin", "plugin.json"), "utf8")).version, "2.3.0");
+    assert.equal(JSON.parse(readFileSync(join(dest, "mission-controller", ".claude-plugin", "plugin.json"), "utf8")).version, "2.3.0");
     assert.equal(claude.invocations().length, 0, "staging alone never runs claude");
     const inode = statSync(dest).ino;
     // Already identical: nothing is swapped.
@@ -210,6 +213,22 @@ test("app-start staging is skipped with the flag off, and with it on publishes b
     assert.notEqual(statSync(dest).ino, inode);
     assert.deepEqual(readdirSync(join(root, "state")), ["mod"]);
   } finally { claude.cleanup(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("app-start staging leaves a published v1 marketplace for mctl setup to migrate", async () => {
+  const root = tempDir("mission-stage-v1-");
+  try {
+    const source = join(root, "app", "dist", "mod");
+    writeModBuild(source, "2.3.0");
+    const dest = join(root, "state", "mod");
+    mkdirSync(join(dest, "mission-control", ".claude-plugin"), { recursive: true });
+    writeFileSync(join(dest, "mission-control", ".claude-plugin", "plugin.json"), JSON.stringify({ name: "mission-control", version: "2.2.0" }));
+    const log: string[] = [];
+    assert.equal(await stageModAtStart({ flagOn: async () => true, source, dest, log: (l) => log.push(l) }), "deferred");
+    assert.equal(existsSync(join(dest, "mission-control", ".claude-plugin", "plugin.json")), true, "v1 stays loadable");
+    assert.equal(existsSync(join(dest, "mission-controller")), false, "v2 is not published over it");
+    assert.match(log.join("\n"), /run `mctl setup`/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("app-start staging never throws: a missing build or an unreadable flag is logged", async () => {
@@ -305,7 +324,7 @@ test("the readiness rows are the doctor's own results for the same machine, in m
       assert.deepEqual(readiness.display, headlessSetupDisplay({ rows: readiness.rows }));
       assert.deepEqual(readiness.rows.map((r) => r.id), [
         "mctl", "claude", ...MODS_CHECK_NAMES,
-        "mod-enabled", "mod-current", "mod-calls", "foreman-launch-agent",
+        "mod-enabled", "mod-current", "mod-calls", "keys", "foreman-launch-agent",
       ]);
       // Every doctor check but the ones the app answers by being the daemon is a row: none is left out.
       assert.deepEqual(readiness.rows.slice(1).map((r) => r.id), doctor.map((c) => c.name).filter((n) => !APP_KNOWN_CHECKS.has(n)));
@@ -369,17 +388,17 @@ test("full setup runs the mctl setup steps in order with the same skip rules", a
     run: async () => { seen.push(real.id); return { id: real.id, status: real.id === "mod" ? "failed" : "ok", message: real.id + " done" }; },
   });
   const steps = SETUP_STEPS.map(fake);
-  assert.deepEqual(SETUP_STEPS.map((s) => s.id), ["daemon", "flag", "trust", "mod", "agents", "codex", "doctor"]);
+  assert.deepEqual(SETUP_STEPS.map((s) => s.id), ["daemon", "flag", "trust", "mod", "keys", "agents", "codex", "doctor"]);
   const lines: string[] = [];
   const result = await runSetup({ live: false }, (line) => lines.push(line.id + ":" + line.status), steps);
   // List order, a failed step not stopping the rest, and a stub reported and never run.
-  assert.deepEqual(seen, ["daemon", "flag", "trust", "mod", "doctor"]);
-  assert.deepEqual(lines, ["daemon:ok", "flag:ok", "trust:ok", "mod:failed", "agents:unavailable", "codex:unavailable", "doctor:ok"]);
+  assert.deepEqual(seen, ["daemon", "flag", "trust", "mod", "keys", "doctor"]);
+  assert.deepEqual(lines, ["daemon:ok", "flag:ok", "trust:ok", "mod:failed", "keys:ok", "agents:unavailable", "codex:unavailable", "doctor:ok"]);
   assert.equal(result.failed, 1);
   seen.length = 0;
   const off = await runSetup({ live: false, off: true }, undefined, steps);
-  assert.deepEqual(seen, ["daemon", "flag"]);
-  assert.deepEqual(off.lines.map((l) => l.id), ["daemon", "flag"]);
+  assert.deepEqual(seen, ["daemon", "flag", "keys"]);
+  assert.deepEqual(off.lines.map((l) => l.id), ["daemon", "flag", "keys"]);
 });
 
 test("the setup actions install the shim, run one step and run the whole setup", async () => {
@@ -404,10 +423,10 @@ test("the setup actions install the shim, run one step and run the whole setup",
     const step = await (await post("/api/headless/setup/step", { id: "mod" })).json() as { ok: boolean; line: { id: string; message: string } };
     assert.equal(step.ok, true);
     assert.equal(step.line.id, "mod");
-    assert.match(step.line.message, /installed the mod 2\.2\.0/);
+    assert.match(step.line.message, /installed the mod mission-controller@mission-control 2\.2\.0/);
 
     const full = await (await post("/api/headless/setup/run", {})).json() as { ok: boolean; lines: { id: string; status: string }[] };
-    assert.deepEqual(full.lines.map((l) => l.id), ["daemon", "flag", "trust", "mod", "agents", "codex", "doctor"]);
+    assert.deepEqual(full.lines.map((l) => l.id), ["daemon", "flag", "trust", "mod", "keys", "agents", "codex", "doctor"]);
     assert.equal(full.ok, true, JSON.stringify(full));
 
     assert.ok(HeadlessReadinessSchema.safeParse(await (await app.request("/api/headless/setup")).json()).success);
@@ -428,7 +447,7 @@ test("a stale installed mod is brought current by the run, with the reinstall mc
     const after = (await (await app.request("/api/headless/setup")).json() as { rows: { id: string; state: string }[] }).rows;
     assert.equal(after.find((r) => r.id === "mod-current")!.state, "missing", "installed 2.2.0, staged 2.5.0");
     const run = await (await app.request("/api/headless/setup/run", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).json() as { ok: boolean; lines: { id: string; message: string }[] };
-    assert.match(run.lines.find((l) => l.id === "mod")!.message, /replaced 2\.2\.0 with the mod 2\.5\.0/);
+    assert.match(run.lines.find((l) => l.id === "mod")!.message, /replaced 2\.2\.0 with the mod mission-controller@mission-control 2\.5\.0/);
     const final = (await (await app.request("/api/headless/setup")).json() as { rows: { id: string; state: string }[] }).rows;
     assert.equal(final.find((r) => r.id === "mod-current")!.state, "ok");
   } finally { await m.cleanup(); }
@@ -494,10 +513,10 @@ test("a mod install that fails twice through the run route reports a failed line
     assert.equal(mod.status, "failed");
     assert.match(mod.message, /install exploded/);
     assert.match(mod.message, /plugin marketplace add .*\/mod/);
-    assert.match(mod.message, /plugin install mission-control@mission-control --scope user/);
+    assert.match(mod.message, /plugin install mission-controller@mission-control --scope user/);
     // Retried once, then stopped: two install attempts, and the other steps still ran.
     assert.equal(m.claude.invocations().filter((i) => i.argv[0] === "plugin" && i.argv[1] === "install").length, 2);
-    assert.deepEqual(body.lines.map((l) => l.id), ["daemon", "flag", "trust", "mod", "agents", "codex", "doctor"]);
+    assert.deepEqual(body.lines.map((l) => l.id), ["daemon", "flag", "trust", "mod", "keys", "agents", "codex", "doctor"]);
   } finally { await m.cleanup(); }
 });
 
@@ -514,7 +533,7 @@ test("the app-start wiring stages the bundled mod only when the running daemon r
     assert.equal(existsSync(join(state, "mod")), false);
     daemon.setFlag(true);
     assert.equal(await stageBundledModAtStart({ appRoot, stateDir: state, baseUrl: url, log: (l) => log.push(l) }), "staged");
-    assert.equal(JSON.parse(readFileSync(join(state, "mod", "mission-control", ".claude-plugin", "plugin.json"), "utf8")).version, "2.6.0");
+    assert.equal(JSON.parse(readFileSync(join(state, "mod", "mission-controller", ".claude-plugin", "plugin.json"), "utf8")).version, "2.6.0");
     // The shell calls exactly this function once the daemon is ready, and imports no other staging entry point.
     const index = readFileSync(join(import.meta.dirname, "..", "src", "main", "index.ts"), "utf8");
     assert.match(index, /await backgroundStart\.ready;\s*[^]*stageBundledModAtStart\(\{ appRoot, stateDir: stateDir\(\), baseUrl: BASE_URL/);
@@ -560,12 +579,12 @@ test("the Claude version and traffic-switch checks flip exactly at 2.1.287, 2.1.
 
 /** Installs the mod in the fake claude with a hooks folder the test controls. */
 function installModAt(m: Awaited<ReturnType<typeof machine>>, hooks: { json?: string; files?: string[] }): void {
-  const installPath = join(m.home, "plugin-cache", "mission-control");
+  const installPath = join(m.home, "plugin-cache", "mission-controller");
   rmSync(installPath, { recursive: true, force: true });
   mkdirSync(join(installPath, "hooks"), { recursive: true });
   if (hooks.json !== undefined) writeFileSync(join(installPath, "hooks", "hooks.json"), hooks.json);
   for (const file of hooks.files ?? []) writeFileSync(join(installPath, "hooks", file), "");
-  m.claude.update({ plugins: [{ id: "mission-control@mission-control", version: "2.2.0", scope: "user", enabled: true, installPath }] });
+  m.claude.update({ plugins: [{ id: "mission-controller@mission-control", version: "2.2.0", scope: "user", enabled: true, installPath }] });
 }
 
 const HEALTHY_HOOKS = { json: JSON.stringify({ modules: ["./register.js"] }), files: ["register.js"] };
@@ -607,7 +626,7 @@ test("mods-can-load warns when the mod is absent, disabled, erroring or unlistab
   const m = await machine();
   try {
     const read = async () => (await runChecks(resolveDeps(m.deps.setup()))).find((c) => c.name === "mods-can-load")!;
-    const id = "mission-control@mission-control";
+    const id = "mission-controller@mission-control";
     const cases: Array<[Parameters<typeof m.claude.update>[0], RegExp]> = [
       [{ plugins: [] }, /is not installed/],
       [{ plugins: [{ id, version: "2.2.0", scope: "user", enabled: false }] }, /is disabled at user scope/],
@@ -651,14 +670,14 @@ test("a warning mods-can-load never fails the doctor run, and an installed Forem
   } finally { await m.cleanup(); }
 });
 
-test("the run route honors off: only the daemon and flag steps run and the mod step does not", async () => {
+test("the run route honors off: only the daemon, flag and keys steps run and the mod step does not", async () => {
   const m = await machine();
   try {
     const app = new Hono();
     registerHeadlessSetupRoutes(app, m.deps, async (_c, next) => next());
     const res = await app.request("/api/headless/setup/run", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ off: true }) });
     const body = await res.json() as { ok: boolean; lines: { id: string }[] };
-    assert.deepEqual(body.lines.map((l) => l.id), ["daemon", "flag"]);
+    assert.deepEqual(body.lines.map((l) => l.id), ["daemon", "flag", "keys"]);
     assert.equal(m.claude.invocations().length, 0, "claude was never run, so the mod step did not run");
     assert.equal(existsSync(join(m.state, "mod")), false, "nothing was staged");
   } finally { await m.cleanup(); }
@@ -1200,26 +1219,26 @@ test("a staged mod counts as current only when the whole tree matches, not just 
     const { publishedIsCurrent } = await import("../src/server/mod-stage.ts");
     assert.equal(await publishedIsCurrent(source, published), true);
     // A new file in the bundled build that the published copy lacks, in a folder the old list never covered.
-    mkdirSync(join(source, "mission-control", "skills"), { recursive: true });
-    writeFileSync(join(source, "mission-control", "skills", "new.md"), "# new\n");
+    mkdirSync(join(source, "mission-controller", "skills"), { recursive: true });
+    writeFileSync(join(source, "mission-controller", "skills", "new.md"), "# new\n");
     assert.equal(await publishedIsCurrent(source, published), false, "an added file is a difference");
-    mkdirSync(join(published, "mission-control", "skills"), { recursive: true });
-    writeFileSync(join(published, "mission-control", "skills", "new.md"), "# new\n");
+    mkdirSync(join(published, "mission-controller", "skills"), { recursive: true });
+    writeFileSync(join(published, "mission-controller", "skills", "new.md"), "# new\n");
     assert.equal(await publishedIsCurrent(source, published), true);
     // Changed bytes in a file outside the old list.
-    writeFileSync(join(source, "mission-control", "skills", "new.md"), "# changed\n");
+    writeFileSync(join(source, "mission-controller", "skills", "new.md"), "# changed\n");
     assert.equal(await publishedIsCurrent(source, published), false, "changed bytes anywhere are a difference");
-    writeFileSync(join(published, "mission-control", "skills", "new.md"), "# changed\n");
+    writeFileSync(join(published, "mission-controller", "skills", "new.md"), "# changed\n");
     // An extra file only in the published copy.
     writeFileSync(join(published, "stray.txt"), "x");
     assert.equal(await publishedIsCurrent(source, published), false, "a stray published file is a difference");
     rmSync(join(published, "stray.txt"));
     assert.equal(await publishedIsCurrent(source, published), true);
     // And app start stages again, over an existing destination, when only such a file differs.
-    writeFileSync(join(source, "mission-control", "skills", "new.md"), "# newer\n");
+    writeFileSync(join(source, "mission-controller", "skills", "new.md"), "# newer\n");
     const log: string[] = [];
     assert.equal(await stageModAtStart({ flagOn: async () => true, source, dest: published, log: (l) => log.push(l) }), "staged");
-    assert.equal(readFileSync(join(published, "mission-control", "skills", "new.md"), "utf8"), "# newer\n", "the existing destination holds the new bytes");
+    assert.equal(readFileSync(join(published, "mission-controller", "skills", "new.md"), "utf8"), "# newer\n", "the existing destination holds the new bytes");
     assert.equal(await stageModAtStart({ flagOn: async () => true, source, dest: published, log: (l) => log.push(l) }), "current");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -1389,7 +1408,7 @@ test("the readiness read shares one live claude probe between reads, and the set
     // The kept answer is the real one, shown on every row.
     assert.equal((await headlessReadiness(deps)).rows.find((r) => r.id === "mods-can-load")!.state, "ok");
     // After the window, one new probe, which sees a change.
-    m.claude.update({ plugins: [{ id: "mission-control@mission-control", version: "2.2.0", scope: "user", enabled: false }] });
+    m.claude.update({ plugins: [{ id: "mission-controller@mission-control", version: "2.2.0", scope: "user", enabled: false }] });
     clock += 2_000;
     const later = await headlessReadiness(deps);
     assert.equal(probes(), 2);

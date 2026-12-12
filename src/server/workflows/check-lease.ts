@@ -181,8 +181,12 @@ export const refusingGroupRecovery: CheckGroupRecovery = async () => "unknown";
 
 /** What a release attempt actually did, so a caller can tell "clean" from "not yet". */
 export type CheckLeaseRelease =
-  /** The tree is back in the pool, or was already back. Cleanup is complete. */
-  | { outcome: "returned" }
+  /**
+   * The tree is back in the pool, or was already back. Cleanup is complete. `rebuilding` says
+   * the hand-back itself failed and the pool took the slot to rebuild it (Lease-owned slot
+   * state): the lease is settled, and the reason is why the hand-back failed.
+   */
+  | { outcome: "returned"; rebuilding?: string }
   /** Someone else holds this path. No return issued, row kept for audit, pin dropped. */
   | { outcome: "lost"; holder: string | null }
   /** The return failed. Row and pin retained in `returning`; reclamation will retry. */
@@ -1208,6 +1212,13 @@ async function clearInterruptedRemoval(
 export const CHECK_TREE_NEEDS_OPERATOR = "operator action needed: ";
 
 /**
+ * Prefixes a successful hand-back's stderr when the return itself failed and quarantined the
+ * slot, so the pool rebuilds it (Lease-owned slot state). The lease is settled, so cleanup is
+ * complete, but the check still notes that its worktree could not be handed back.
+ */
+export const CHECK_TREE_REBUILDING = "handed to the pool's rebuild: "
+
+/**
  * The budget for the pre-identity diagnostic. It only chooses the wording of an instruction
  * that is already known, so it is kept small: past any of these the comparison is skipped and
  * the instruction is given without it, rather than stalling the daemon on a large checkout.
@@ -1217,15 +1228,16 @@ const CHECKOUT_INDEX_LIMIT = 8 * 1024 * 1024;
 const CHECKOUT_LISTING_LIMIT = 16 * 1024 * 1024;
 /** How many tracked paths one comparison may look up in the remnant. */
 const CHECKOUT_ENTRY_LIMIT = 5_000;
-/** The index keeps the low 32 bits of a file's device and inode. */
+/** The index keeps the low 32 bits of a file's device and inode, and of its ctime seconds. */
 const INDEX_STAT_MASK = 0xffffffffn;
+const NS_PER_SECOND = 1_000_000_000n;
 
 type CheckoutComparison =
   | { outcome: "holds"; why?: never }
   | { outcome: "none"; why?: never }
   | { outcome: "skipped"; why: string };
 
-type IndexEntry = { path: string; dev: bigint; ino: bigint };
+type IndexEntry = { path: string; dev: bigint; ino: bigint; ctimeNs: bigint };
 /** What an index lists, within the budget: its first entries, or why it could not be listed. */
 type IndexListing = { entries: IndexEntry[]; truncated: boolean } | { skipped: string };
 
@@ -1241,8 +1253,8 @@ const INDEX_LISTINGS_KEPT = 16;
 /**
  * Whether a held remnant holds, right now, at least one file its registration's checkout
  * wrote: a tracked path whose device and inode are the ones git recorded when it wrote that
- * file. Evidence about files only, for the operator's diagnostic; git records nothing about the
- * directory.
+ * file, and that was born no later than git last recorded it. Evidence about files only, for
+ * the operator's diagnostic; git records nothing about the directory.
  *
  * The registration's `index` is read through the held registration directory and handed to
  * git as a private copy, so git parses it (every index version and object format) without
@@ -1261,9 +1273,7 @@ async function compareWithCheckout(
   if ("skipped" in listing) return { outcome: "skipped", why: listing.skipped };
   for (const entry of listing.entries) {
     const stat = trackedFileStat(tree, entry.path);
-    if (stat && (stat.dev & INDEX_STAT_MASK) === entry.dev && (stat.ino & INDEX_STAT_MASK) === entry.ino) {
-      return { outcome: "holds" };
-    }
+    if (stat && isRecordedFile(stat, entry)) return { outcome: "holds" };
   }
   return listing.truncated
     ? { outcome: "skipped", why: `more than ${CHECKOUT_ENTRY_LIMIT} tracked files to compare` }
@@ -1341,24 +1351,41 @@ async function parseIndex(repoRoot: string, index: Buffer, execute: typeof run):
  * kept: each path ends in NUL, and is followed by exactly five newline-ended stat lines -
  * ctime, mtime, dev and ino, uid and gid, size and flags.
  */
-function* indexEntries(listing: string): Generator<{ path: string; dev: bigint; ino: bigint }> {
+function* indexEntries(listing: string): Generator<IndexEntry> {
   let cursor = 0;
   while (cursor < listing.length) {
     const end = listing.indexOf("\0", cursor);
     if (end < 0) return;
     const path = listing.slice(cursor, end);
     let next = end + 1;
+    let ctimeLine = "";
     let statLine = "";
     for (let line = 0; line < 5; line++) {
       const newline = listing.indexOf("\n", next);
       if (newline < 0) return;
+      if (line === 0) ctimeLine = listing.slice(next, newline);
       if (line === 2) statLine = listing.slice(next, newline);
       next = newline + 1;
     }
     cursor = next;
+    const ctime = /ctime: (\d+):(\d+)/.exec(ctimeLine);
     const ids = /dev: (\d+)\s+ino: (\d+)/.exec(statLine);
-    if (ids) yield { path, dev: BigInt(ids[1]!), ino: BigInt(ids[2]!) };
+    if (ctime && ids) {
+      const ctimeNs = BigInt(ctime[1]!) * NS_PER_SECOND + BigInt(ctime[2]!);
+      yield { path, dev: BigInt(ids[1]!), ino: BigInt(ids[2]!), ctimeNs };
+    }
   }
+}
+
+// A deleted file's inode number is soon handed out again, so a match must also be born by the
+// entry's ctime; where a filesystem keeps no birth time it reads 0 and the inode alone decides.
+export function isRecordedFile(
+  stat: Pick<BigIntStats, "dev" | "ino" | "birthtimeNs">,
+  entry: Pick<IndexEntry, "dev" | "ino" | "ctimeNs">,
+): boolean {
+  if ((stat.dev & INDEX_STAT_MASK) !== entry.dev || (stat.ino & INDEX_STAT_MASK) !== entry.ino) return false;
+  const birthNs = ((stat.birthtimeNs / NS_PER_SECOND) & INDEX_STAT_MASK) * NS_PER_SECOND + stat.birthtimeNs % NS_PER_SECOND;
+  return birthNs <= entry.ctimeNs;
 }
 
 /** A tracked path's stat inside a held tree, reached without following a symlink, or null. */
@@ -1856,6 +1883,14 @@ export class MissionCheckTreeProvider implements CheckTreeProvider {
       this.manager.settleDomainLease(ref.leaseId);
       return stubRun({ stdout: "", stderr: "", code: 0 });
     }
+    // Lease-owned slot state: a hand-back that ended in quarantine is the pool's to rebuild.
+    // The check lets the lease go, so the slot holds no lease anyone references and the next
+    // maintenance pass removes and replaces it. Retrying the hand-back could only hold the slot,
+    // and its disk, until the same failure stopped repeating.
+    if (this.manager.quarantinedLease(found.lease)) {
+      this.manager.settleDomainLease(ref.leaseId);
+      return stubRun({ stdout: "", stderr: `${CHECK_TREE_REBUILDING}${released.outcome}: ${released.reason}`, code: 0 });
+    }
     return stubRun({
       stdout: "",
       stderr: `${released.outcome}: ${released.reason}`,
@@ -2009,6 +2044,39 @@ export class CheckLeaseManager {
   /** What a person must do before that node's unresolved lease can settle, if anything. */
   cleanupAttentionForNode(submissionId: string, nodeId: string): string | null {
     return this.store.attentionForNode(submissionId, nodeId);
+  }
+
+  /**
+   * Prove, after its Command finished and before its tree is handed back, that a check attempt's
+   * run stood where it was pinned the whole time: its lease row is still `held` by this attempt
+   * in this process, the provider still names this attempt's lease and path (for a native slot,
+   * `WorktreeManager.lookupLease`), and the tree's HEAD is still the pinned commit. The caller
+   * has already proved the process group empty.
+   *
+   * Only a native pool slot is proved: the other providers keep today's rule, where any cleanup
+   * failure withholds the result.
+   */
+  async proveRun(attemptId: string, headSha: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+    const row = this.store.get(attemptId);
+    if (!row || row.cleanupState !== "held" || !this.owned.has(attemptId)) {
+      return { ok: false, reason: "the check lease is no longer held by this attempt" };
+    }
+    if (row.provider !== "mission") return { ok: false, reason: `a ${row.provider} check tree is not proved` };
+    let ownership: CheckTreeOwnership;
+    try {
+      ownership = await this.providerFor(row).ownership(row);
+    } catch (err) {
+      return { ok: false, reason: `the check lease could not be looked up: ${err instanceof Error ? err.message : String(err)}` };
+    }
+    if (ownership.state !== "held" || ownership.holder !== row.holderToken) {
+      return { ok: false, reason: "the check lease no longer names this attempt's tree" };
+    }
+    try {
+      await verifyHeadIs(row.leasePath, headSha);
+    } catch (err) {
+      return { ok: false, reason: `the check tree is no longer at its pinned commit: ${err instanceof Error ? err.message : String(err)}` };
+    }
+    return { ok: true };
   }
 
   /**
@@ -2345,7 +2413,9 @@ export class CheckLeaseManager {
       return this.failedReturn(current, commandFailureText(returned));
     }
     this.settle(row, "returned");
-    return { outcome: "returned" };
+    return returned.stderr.startsWith(CHECK_TREE_REBUILDING)
+      ? { outcome: "returned", rebuilding: returned.stderr.slice(CHECK_TREE_REBUILDING.length) }
+      : { outcome: "returned" };
   }
 
   /**

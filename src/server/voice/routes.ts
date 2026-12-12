@@ -65,6 +65,7 @@ import { setVoiceConfirmation, setVoiceIndicator, storedVoiceUi, voiceIndicatorV
 import { getVoiceConfig, providerIntentReceipt, providerIntentWindow, providerRevision, reserveProviderWrite, setVoiceConfig } from "./config.ts";
 import { speechModelManager, voiceModelManager, type VoiceModelManager } from "./models.ts";
 import { voiceStateStore, type VoiceStateStore } from "./state.ts";
+import { correctHeardText, correctHeardTranscript } from "./custom-words.ts";
 
 /**
  * A hello lists at most 64 devices of two bounded strings each, and a shell report at most 32
@@ -369,6 +370,8 @@ export function registerVoiceRoutes(
   });
 
   app.post("/api/voice/speech/audition", gate, c => {
+    // A call that holds spoken lines holds Mission Control's own voice as well.
+    if (store.holdingForCall()) return c.json({ error: "call_active", reason: "A call is in progress. Play a sample after it ends." }, 409);
     const state = store.state();
     if (!state.speech.voice) return c.json({ reason: state.speech.reason }, 409);
     const text = askSentence(state.roster.slice(0, 2).map(v => v.name)) ?? "Steve or Stephen?";
@@ -412,21 +415,27 @@ export function registerVoiceRoutes(
   app.get("/voice/speech/jobs/:id/audio", gate, c => {
     if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
     if (store.capturePausePending) return c.notFound();
-    const wav = store.speech.audio(c.req.param("id"), c.req.header(VOICE_INSTANCE_HEADER));
+    // A multi-part job names the part its directive handed off; any other part is not served.
+    const part = c.req.query("part");
+    if (part !== undefined && !/^[1-9]\d{0,3}$/u.test(part)) return c.notFound();
+    const wav = store.speech.audio(c.req.param("id"), c.req.header(VOICE_INSTANCE_HEADER), part === undefined ? undefined : Number(part));
     if (!wav) return c.notFound();
     return c.body(wav, 200, { "Content-Type": "audio/wav", "Cache-Control": "no-store" });
   });
   app.post("/voice/speech/jobs/:id/events", drainGate, limitBody, async c => {
     if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, z.discriminatedUnion("type", [
-      z.object({ type: z.literal("started") }), z.object({ type: z.literal("ended"), outcome: z.enum(["finished", "stopped", "failed"]) }),
+      z.object({ type: z.literal("started"), part: z.int().min(1).optional() }),
+      z.object({ type: z.literal("ended"), outcome: z.enum(["finished", "stopped", "failed"]), part: z.int().min(1).optional() }),
+      // A multi-part job's part other than the last ended; the hold stays until `ended`.
+      z.object({ type: z.literal("part-ended"), part: z.int().min(1) }),
     ]));
     if (!parsed.ok) return parsed.res;
     const disabled = disabledFeatureResponse(c, VOICE_FLAG);
     if (disabled && (parsed.data.type !== "ended" || !store.disabledSpeech()?.held)) return disabled;
     const event = parsed.data;
     const result = store.speech.event(c.req.param("id"), c.req.header(VOICE_INSTANCE_HEADER), event.type,
-      event.type === "ended" ? event.outcome : undefined, store.capturePausePending);
+      event.type === "ended" ? event.outcome : undefined, store.capturePausePending, event.part);
     if (result === "hold_unavailable") return c.json({ error: "speech_hold_unavailable" }, 503);
     if (result === "stopping") return c.json({ ok: false, speak: { id: c.req.param("id"), stop: true } }, 409);
     if (result === "capture_active") return c.json({ ok: false, error: "capture_active" }, 409);
@@ -506,7 +515,10 @@ export function registerVoiceRoutes(
     if (!parsed.ok) return parsed.res;
     const owner = c.req.header(VOICE_LISTENER_ID_HEADER);
     const revision = c.req.query("revision");
-    return c.json({ accepted: parsed.data.phase === "closed" ? store.closeDirectPreview(owner, revision) : store.reportTranscript(owner, revision, parsed.data) });
+    const sample = parsed.data;
+    if (sample.phase === "closed") return c.json({ accepted: store.closeDirectPreview(owner, revision) });
+    // The live transcript shows custom words as routing will write them.
+    return c.json({ accepted: store.reportTranscript(owner, revision, sample.phase === "words" ? { ...sample, text: correctHeardText(sample.text) } : sample) });
   });
   app.post("/voice/listener/hello", gate, limitBody, async (c) => {
     if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
@@ -708,7 +720,8 @@ export function registerVoiceUtteranceRoutes(
       return c.json({ accepted });
     }
     if (phase === "preview" || phase === "focus") {
-      const claimed = await router.probeDictationCapture(key, authorized, parsed.data.phase === "preview" ? parsed.data.text : undefined);
+      // Words typed into a focused field while the phrase continues are written with custom words.
+      const claimed = await router.probeDictationCapture(key, authorized, parsed.data.phase === "preview" ? correctHeardText(parsed.data.text) : undefined);
       if (claimed) c.header("x-voice-dictation", "1");
       return c.json({ accepted: claimed });
     }
@@ -793,8 +806,11 @@ export function registerVoiceUtteranceRoutes(
   });
   app.post("/voice/utterances", gate, limitBody, async (c) => {
     if (!checkToken(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
-    const parsed = await parseBody(c, VoiceUtteranceSchema, { strict: true });
-    if (!parsed.ok) return parsed.res;
+    const received = await parseBody(c, VoiceUtteranceSchema, { strict: true });
+    if (!received.ok) return received.res;
+    // Custom words rewrite the final transcript before anything reads it: the separator split,
+    // routing, Recently heard, the decision model and dictation all see the corrected words.
+    const parsed = { ...received, data: correctHeardTranscript(received.data) };
     // Capture may have stopped and resumed while the request was in flight or its body was being read.
     const disabled = disabledFeatureResponse(c, VOICE_FLAG);
     if (disabled) return disabled;

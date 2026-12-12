@@ -53,10 +53,12 @@ export function askChannelRedirect(serverName: string): string {
  * Remove Claude's built-in question tool only when the same launch supplies the Mission
  * Control replacement. The allowed tools are additions to the permission rules.
  */
-export function sdkAskChannel(serverName: string | null) {
+export function sdkAskChannel(serverName: string | null, preapproved: readonly string[] = []) {
   if (!serverName) return null;
   return {
-    allowedTools: OPERATOR_INPUT_TOOLS.map((tool) => askChannelToolName(serverName, tool)),
+    // The operator input tools, plus any Mission tool the launch pre-approves (the intent tools
+    // while `editable-intent` is on, `intentMissionMcpTools`), as the terminal launch's argv does.
+    allowedTools: [...new Set([...OPERATOR_INPUT_TOOLS, ...preapproved])].map((tool) => askChannelToolName(serverName, tool)),
     disallowedTools: [ASK_USER_QUESTION_TOOL],
     redirect: askChannelRedirect(serverName),
   };

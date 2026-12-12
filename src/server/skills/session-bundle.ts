@@ -240,13 +240,23 @@ function readManifest(dir: string): SessionBundleManifest | null {
  * non-empty one, so a replacement moves the old copy aside first and removes it after; for
  * that instant the skill is absent, never partial.
  */
+function present(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function publishSkill(dir: string, skillsDir: string, id: string): void {
   const staging = join(dir, STAGING);
   mkdirSync(staging, { recursive: true, mode: 0o700 });
   const fresh = join(staging, `${id}-${randomUUID()}`);
   cpSync(skillSourceDir(id), fresh, { recursive: true, dereference: true, errorOnExist: true });
   const live = join(skillsDir, missionSkillDirName(id));
-  const retired = existsSync(live) ? join(staging, `retired-${id}-${randomUUID()}`) : null;
+  // A link of the operator's under this name (`lstat`, so a dangling one too) gives way to the copy.
+  const retired = present(live) ? join(staging, `retired-${id}-${randomUUID()}`) : null;
   if (retired) renameSync(live, retired);
   renameSync(fresh, live);
   if (retired) rmSync(retired, { recursive: true, force: true });
@@ -279,9 +289,12 @@ function writeBundleSkills(
 
   for (const name of readdirSync(skillsDir)) {
     const id = skillIdFromDirName(name);
-    // Nothing but our own copies is ever written here; anything else is left alone.
+    // Nothing but our own copies is ever written here; anything else is left alone. That includes
+    // a link: our copies are real folders, and a harness whose private home is this folder
+    // (Codex's `CODEX_HOME`) links the operator's own skills beside them, under any name.
     if (id === null) continue;
     if (include.has(id)) continue;
+    if (lstatSync(join(skillsDir, name)).isSymbolicLink()) continue;
     rmSync(join(skillsDir, name), { recursive: true, force: true });
     changed = true;
   }
@@ -436,12 +449,36 @@ export function updateLiveBundles(config: SkillsConfig, catalog: Catalog, genera
 }
 
 /**
+ * Every bundle whose owner is alive, with the folder its session is pointed at. Read-only: it
+ * neither updates nor removes anything, so a caller acting on a harness's own channel (a home
+ * overlay that links the copies) sees the bundles exactly as the last update left them.
+ */
+export function liveSessionBundles(now = Date.now()): SessionBundle[] {
+  const out: SessionBundle[] = [];
+  for (const { key, dir, manifest } of listBundles()) {
+    if (!manifest || !ownerLive(manifest, now)) continue;
+    const spec = specFor(manifest.agent);
+    if (spec) out.push({ key, dir, root: bundleRootDir(dir, spec), manifest });
+  }
+  return out;
+}
+
+/**
  * Remove a bundle a launch made but could not hand to its agent, so nothing reads its manifest
  * as delivered: discovery would otherwise bind a terminal session to it, and the required-skill
  * gate would accept skills that session never received.
  */
 export function discardSessionBundle(key: string): void {
   removeBundle(key, join(sessionSkillsRoot(), key));
+}
+
+/**
+ * Discard the bundle an embedded session was launched with, for a runtime that refused it after
+ * `prepareSessionSkills` had already handed it over. Keyed the way that launch keyed it.
+ */
+export function discardEmbeddedSessionBundle(sessionId: string): void {
+  const key = keyFor({ kind: "session", sessionId });
+  if (!key.startsWith("launch-")) discardSessionBundle(key);
 }
 
 /** Remove every bundle whose owner has gone. Run at daemon start and after a session leaves. */

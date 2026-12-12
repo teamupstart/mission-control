@@ -7,9 +7,10 @@ import type { CallSignCardStyle } from "@shared/protocol.ts";
  *
  * Every style reads the same to a screen reader, "Call sign Marlin", so the visible shape is
  * the only thing the choice changes. `rail` is the Console rail row's compact form, which the
- * row draws for every style but Off because a rail row has no room for the others.
+ * row draws for every style but Off because a rail row has no room for the others. `inline` is the
+ * attention inbox's pane head, where the call sign is one fact in a line of muted facts.
  */
-export type CallSignMarkStyle = Exclude<CallSignCardStyle, "off"> | "rail";
+export type CallSignMarkStyle = Exclude<CallSignCardStyle, "off"> | "rail" | "inline";
 
 function MicGlyph(): React.JSX.Element {
   return (

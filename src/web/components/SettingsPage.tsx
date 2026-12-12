@@ -6,6 +6,7 @@ import { ReportsSettingsPanel } from "./ReportsSettingsPanel.tsx";
 import { InboxSettingsPanel } from "./InboxSettingsPanel.tsx";
 import { AchievementsSettingsPanel } from "./AchievementsSettingsPanel.tsx";
 import type { ReportMute } from "@shared/reports.ts";
+import type { ReplyMute } from "@shared/voice-replies.ts";
 import { VoiceSettingsPanel } from "./VoiceSettingsPanel.tsx";
 import type { VoiceConfigState } from "../useVoiceConfig.ts";
 import { VOICE_FLAG, type VoiceState } from "@shared/voice.ts";
@@ -14,6 +15,7 @@ import type { ResidentProfile } from "@shared/residents.ts";
 
 const NO_SESSIONS: readonly Session[] = [];
 const NO_RESIDENT_PROFILES: readonly ResidentProfile[] = [];
+const NO_TASKS: readonly Task[] = [];
 import type { ShapingSettings } from "../useShapingSettings.ts";
 import type { ShapingSignInView } from "@shared/shaping.ts";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
@@ -64,7 +66,7 @@ import type { LayoutMode } from "../lib/layout.ts";
 import type { ForemanState } from "../useForeman.ts";
 import type { CostState } from "../useCost.ts";
 import type { LlmState } from "../useLlm.ts";
-import type { Session, SettingsStatus } from "@shared/types.ts";
+import type { Session, SettingsStatus, Task } from "@shared/types.ts";
 import type { StorageHealth } from "@shared/storage-health.ts";
 import type { WorkflowSummary } from "@shared/workflow.ts";
 import { repoAllowlisted } from "@shared/allowlist.ts";
@@ -239,18 +241,23 @@ export function SettingsPage({
   onStartTour,
   onBrowseTours,
   onOpenForemanProfile,
+  onOpenSessionIntent,
   featureFlagsSettings,
   shapingSettings,
   shapingSignIns,
   reportMutes = [],
+  replyMutes,
   voice = null,
   voiceConfig,
   sessions = NO_SESSIONS,
   residentProfiles = NO_RESIDENT_PROFILES,
+  tasks = NO_TASKS,
   jump = null,
 }: {
   /** Settings > Reports' muted agents, App's because the event stream holds them (`report_mutes`). */
   reportMutes?: readonly ReportMute[];
+  /** Speakers whose voice Replies are muted; absent while `voice-inbox-replies` is off. */
+  replyMutes?: readonly ReplyMute[];
   featureFlagsSettings?: FeatureFlagsSettings;
   /** Settings > Task shaping's state, App's because its confirmed config is the event stream's. */
   shapingSettings?: ShapingSettings;
@@ -263,6 +270,8 @@ export function SettingsPage({
   sessions?: readonly Session[];
   /** The live resident profiles, which name Settings > Voice's roster rows. */
   residentProfiles?: readonly ResidentProfile[];
+  /** The task catalog, which Settings > Voice reads for agents that kept a practice name. */
+  tasks?: readonly Task[];
   /** Which category is showing, from the route. The page holds no copy of it. */
   category: SettingsCategoryId;
   /** Move to another category - a hash navigation, so back/forward walk the categories. */
@@ -343,6 +352,8 @@ export function SettingsPage({
   onBrowseTours: () => void;
   /** Leave Settings for Foreman's fixed System profile in Library. */
   onOpenForemanProfile?: () => void;
+  /** Land on the fleet with a session's Intent tab open (Foreman's Intent changes list). */
+  onOpenSessionIntent?: (sessionId: string) => void;
   /**
    * A control to scroll to and flash, handed down by App when the palette lands on a setting.
    *
@@ -697,8 +708,10 @@ export function SettingsPage({
           <VoiceSettingsPanel
             state={voiceConfig}
             voice={voice}
+            replyMutes={replyMutes}
             sessions={sessions}
             residentProfiles={residentProfiles}
+            tasks={tasks}
             onNavigate={navigateWithAnchor}
             jumpAnchor={unhandledJump?.anchor ?? null}
             jumpRequestId={unhandledJump?.id ?? null}
@@ -724,6 +737,7 @@ export function SettingsPage({
             state={foreman}
             onNavigate={navigateWithAnchor}
             onOpenProfile={onOpenForemanProfile ?? (() => {})}
+            onOpenSessionIntent={onOpenSessionIntent}
             jumpAnchor={unhandledJump?.anchor ?? null}
             jumpRequestId={unhandledJump?.id ?? null}
           />

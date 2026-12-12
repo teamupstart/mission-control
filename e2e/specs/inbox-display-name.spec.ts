@@ -250,7 +250,7 @@ test("a resident's question is named by its profile name in its board colour", a
     execution: { model: "claude-fable-5" },
     board: { colorId: "violet" },
     // A long cadence keeps the resident between steps rather than iterating under the test.
-    loop: { delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
+    loop: { enabled: true, delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
   } });
   await api(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: "launch-linter-watcher" });
   await expect.poll(() => waitingResidents(daemon), { timeout: 60_000 }).toBe(1);

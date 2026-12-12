@@ -7,7 +7,7 @@ launch it from **Dispatch > Resident**. It runs as an ordinary session in the Ag
 role through compaction and restarts, and ends only when you choose **Complete & close**.
 
 This page describes profiles, launch, [residents across several repositories](#attaching-more-than-one-repository),
-the persistent wake loop and its [active hours](#active-hours), repository-free residents,
+the persistent wake loop and its [active hours](#active-hours), [on-call residents](#on-call-residents) whose loop is off, repository-free residents,
 [instruction changes a resident proposes](#changing-instructions-from-the-conversation) and its
 retro, skill sources, session control, MCP servers and their dashboard controls. Skill selection remains a later phase of
 [the residents plan](plans/persistent-agent-profiles/plan.md).
@@ -20,19 +20,21 @@ Open **Residents** from the ⌘K palette, with **Shift+A**, from **Manage reside
 | Section | What it decides | Default |
 |---|---|---|
 | Identity | The name (unique among live profiles), an optional description, and, with the **Voice addressing** preview on, an optional [reference name](voice.md#reference-names) and, with **Spoken inbox announcements** also on, the speaker voice | required |
+| Mode | **Keeps working on a loop** or **Wakes only when I talk to it**; see [On-call residents](#on-call-residents) | wakes only when you talk to it, for a new profile |
 | Persona | The Library Persona whose guidance becomes the resident's standing role | none |
 | Board presence | The marker color, its label, and **Pin to top of column** | first color, label from the name, pinned |
 | Instructions | Markdown added after the Persona's guidance; without a Persona, the whole role | empty |
 | Harness, model and effort | Claude Code or Codex; the model and effort the harness offers | Claude Code, harness defaults |
 | Workspace | The repository Dispatch pre-fills, and any repositories **+ Add another repo** attaches beside it | none |
-| Loop and guardrails | Loop prompt, cadence, requested-delay bounds, rolling caps and compaction | 5 minutes; 1 to 60 minute requests; 200 iterations and $20 per 24 hours; compact at 70% |
-| Active hours | The days and hours the loop may wake the resident; see [Active hours](#active-hours) | off: always awake |
+| Loop and guardrails | Loop prompt, cadence, requested-delay bounds, rolling caps and compaction. On call, the card is titled **Compaction** and shows only the threshold and focus | 5 minutes; 1 to 60 minute requests; 200 iterations and $20 per 24 hours; compact at 70% |
+| Active hours | The days and hours the loop may wake the resident; see [Active hours](#active-hours). Hidden on call | off: always awake |
 | MCP servers | A pinned set or [all native sources](#all-native-sources), plus any selected [custom servers](#custom-mcp-servers) | all native sources, no custom servers selected |
 | Authority | **Control other sessions**: whether a desktop Launch click gives the run [session control](#session-control) | off |
 
 Each section is a card. When the editor has room, the cards form two columns: identity, Persona,
 instructions and MCP servers on the wide left, with board presence, the runtime, the workspace,
-authority and the profile's durable state beside them, and **Loop and guardrails** across the
+authority and the profile's durable state beside them, **Mode** across the full width under
+identity and Persona, and **Loop and guardrails** across the
 full width between the two bands, its six limits as tiles beside the loop prompt. A narrow
 editor stacks the cards in the order of the table. **Board presence** previews the board card
 the next launch draws: its glow, its label chip, its name and model, and, while pinned, its place
@@ -88,7 +90,7 @@ Mission Control installs these optional profiles. Choose **Launch** to start one
 |---|---|
 | Agent Shepherd | Watches the backlog and running tasks and unblocks stuck work. It removes dependencies on work that already shipped and grants repair rounds while a workflow still finds real bugs. It keeps reviewers within the task's original intent. Decisions only a human can make go to you through `request_input`. Its default voice reference name is **Shepherd**. It runs Claude Code with Sonnet 5.5 at extra-high effort, and **Control other sessions** is on |
 | Bug Fix Inspector | Helps improve Mission Control over time by checking recent logs, sessions, and workflows for bugs affecting users. Its default voice reference name is **Bugfix**. It runs Claude Sonnet 5.5 at extra-high effort, waits 45 minutes between automatic passes, and has a $20 spend cap per rolling 24 hours. A desktop Launch click grants read-only access to other sessions and workflows. The grant cannot steer sessions or change their workflows. It resumes inspection from a separate checkpoint for each source after an outage. |
-| Sidekick | The project manager on call. Its role is the built-in **Sidekick** Persona, and its own profile instructions ship empty. It knows what work is in progress and what is in the backlog, answers questions about their status, and helps the operator plan and schedule new work. It may run scouts and sub-agents through Mission Control and schedule work when an outcome the operator set needs it. Before it communicates with anyone else on the operator's behalf it asks the operator through `request_input`, and it asks again for ongoing authorization unless that is saved in its notes. Its default voice reference name is **Sidekick**. It runs Claude Code with Sonnet 5.5 at extra-high effort on [all native sources](#all-native-sources), so it sees Claude Code's own MCP servers and claude.ai connectors, has a $40 spend cap per rolling 24 hours, and **Control other sessions** is on |
+| Sidekick | The project manager on call. Its role is the built-in **Sidekick** Persona, and its own profile instructions ship empty. It knows what work is in progress and what is in the backlog, answers questions about their status, and helps the operator plan and schedule new work. It may run scouts and sub-agents through Mission Control and schedule work when an outcome the operator set needs it. Before it communicates with anyone else on the operator's behalf it asks the operator through `request_input`, and it asks again for ongoing authorization unless that is saved in its notes. Its default voice reference name is **Sidekick**. It runs Claude Code with Sonnet 5.5 at extra-high effort on [all native sources](#all-native-sources), so it sees Claude Code's own MCP servers and claude.ai connectors, runs [on call](#on-call-residents), and **Control other sessions** is on |
 
 Enable **Settings → Feature flags → Bug Fix Inspector** to list and launch the built-in. Switching the preview off hides it from the catalog and prevents new launches. Existing runs keep their pinned revision. The inspector records missed history that its tools can no longer retrieve, including sessions that ended between snapshots. For known live sessions it pages back through the retained transcript to recover older turns. A desktop Launch grant can return after restart with the same run and conversation. Choose **Off** in the session control menu to revoke it. It checks the configured issue destination for duplicates and repeats the search if the destination changes.
 
@@ -103,8 +105,15 @@ unsaved profile named `<name> copy` with the same settings. Your copy is an ordi
 editable, archivable, and never touched by an upgrade. Every saved profile also offers
 **Duplicate**.
 
-Agent Shepherd and Sidekick each ship with a **$40 spend cap per rolling 24 hours**. New custom
+Agent Shepherd and Sidekick each ship with a **$40 spend cap per rolling 24 hours**; Sidekick's
+applies only to a copy you put on a loop, because an on-call resident has no caps. New custom
 profiles default to $20.
+
+Sidekick ships [on call](#on-call-residents): it runs its opening turn and then acts only when
+you talk to it. Agent Shepherd and Bug Fix Inspector keep their loop. A Sidekick launched on a
+loop before this shipped keeps looping on the revision it pinned until you choose **Restart on
+new profile**. **Duplicate to edit** copies the mode, so a copy of Sidekick starts on call too;
+choose **Keeps working on a loop** in the copy's **Mode** card to give it a loop.
 
 Like Agent Shepherd, Sidekick needs no feature flag: it is listed and launchable on a fresh
 install. Like Agent Shepherd's, its **Control other sessions**
@@ -141,10 +150,39 @@ live-profile limit. Settings snapshots do not carry them, and a restore never ar
 
 The build includes the [Agent Shepherd instructions](../residents/agent-shepherd.md), the [Bug Fix Inspector instructions](../residents/bug-fix-inspector.md) and the [Sidekick Persona](../personas/sidekick.md). See [`residents/README.md`](../residents/README.md) for how to change or add one.
 
-The **Meet your residents** guided tour walks this page on Agent Shepherd, then opens the
+The **Meet your residents** guided tour walks this page on Agent Shepherd, including the
+**Mode** card and what a loop and [on call](#on-call-residents) each mean, then opens the
 [Residents drawer](#the-residents-drawer) and points at **Pin**. Start it from **Settings > Help &
 tours** or the palette; the startup tour picker announces it once to profiles that predate it.
 See [guided tours](ui.md#meet-your-residents).
+
+### Copilot, the system resident
+
+Copilot, Mission Control's built-in guide, is the one **system resident**. With **Settings →
+Feature flags → Copilot** on, Mission Control starts it, relaunches it when its run ends and
+restarts it on new settings. You never launch it: it is not in the Residents drawer, the dock,
+Dispatch, the palette or the Board. Its lifecycle and cost are in
+[Copilot](copilot.md#lifecycle-and-cost).
+
+It has a section of its own, **Copilot**, at the top of the Residents rail. Opening it shows its
+settings with a line saying what Mission Control is doing with it, such as running, restarting
+when idle, or stopped after three failed launches and why. Unlike the other built-ins you can
+change some of its settings:
+
+- **Customizable:** its name, reference name and voice, its instructions, its harness (one that
+  can withhold its built-in tools, Claude Code today), model and effort, its mode, cadence, iterations, spend cap and compaction, its active hours, and its MCP
+  servers.
+- **Fixed:** its Persona and knowledge, its workspace, board presence and authority. Their cards
+  are shown read-only.
+
+**Save** stores only the fields you changed, as overrides on the settings it ships with, and each
+changed field is marked **Overridden** on its card. An upgrade updates every field you have not
+changed, so a new default model reaches it unless you chose one. Setting a field back to its
+shipped value removes that override. **Reset to defaults** removes them all. Each save restarts
+Copilot when it is next idle.
+
+**View state** reads its durable notes like any resident's. **Reset state** is refused while its
+run is live, which is always while the flag is on.
 
 ## Launching a resident
 
@@ -172,7 +210,8 @@ A launch is a task of kind `resident`:
   harness's configured runtime is. **Continue in terminal** is unavailable for it.
 - It uses the profile's harness, model and effort. Per-kind defaults in **Settings > Models** do
   not apply, because the profile already answers them.
-- Its opening turn is "Begin your standing task." The Persona's guidance (when the profile names
+- Its opening turn is "Begin your standing task." An [on-call](#on-call-residents) resident's
+  opening turn adds that its loop is off. The Persona's guidance (when the profile names
   one), the profile instructions and the run instructions travel as **standing instructions**, appended after any
   [repository standing instructions](skills-and-settings.md), on the harness's own channel:
   `systemPrompt.append` for Claude Code and developer instructions for Codex. They are recorded
@@ -315,8 +354,10 @@ and count.
   title in parentheses. Board Open buttons announce the same distinction.
   Without a reference name, the card keeps its usual title.
   Under it are tags for the loop's state, iteration and next wake, and any pause or wake
-  reason. Every card ends with **Open**, **Run now** and **Pause** or **Resume**, and a
-  **Control** badge when the resident's revision asks for session control.
+  reason. Every card ends with **Open**, **Run now** and **Pause** or **Resume** - or, for an
+  [on-call](#on-call-residents) resident, **Open** and **Talk to it** - and a
+  **Control** badge when the resident's revision asks for session control. A **loop** or **on
+  call** chip follows the name.
 - **Filter.** Fleet's search box matches words across each live card's name, chip, status,
   loop details, latest message, pending questions, controls and inline action alerts. Compressed
   cards are still searchable by their full content. The live count and the Profiles list remain
@@ -408,7 +449,8 @@ any resident is running it shows how many; with none running it shows no number.
 - **Live** shows each running resident as a card in its marker color. The card's top line has
   the chip, the name, the session's state and **Open**, which opens that session. Under it are
   the loop's state, iteration and next wake as tags, any pause or wake reason, and the resident's
-  compaction layers. The footer holds **Pause** or **Resume** and **Run now**. A resident whose
+  compaction layers. The footer holds **Pause** or **Resume** and **Run now**, or **Talk to it**
+  for an [on-call](#on-call-residents) resident, whose mode chip follows its name. A resident whose
   revision asks for session control also shows a **Control** badge at the end of the footer when
   control is granted, or **No control** beside the session control menu when it is not.
 - **Profiles** lists every live profile with **Launch**. A profile with a default repository
@@ -507,7 +549,8 @@ session control the action is refused like every other `control_session` action.
 
 ## Lifecycle
 
-After each completed turn a resident waits for its next wake. Foreman never completes it
+After each completed turn a resident waits for its next wake, or, on call, stands by until you
+talk to it. Foreman never completes it
 automatically, and it is not invited into resident sessions: a resident launches with Foreman
 out of the session, so Foreman writes no Purpose note, queue tick, wrap-up prompt or
 pull-request follow-through there. Invite it from the session's Foreman rail if you want it.
@@ -525,6 +568,37 @@ proposed instruction changes. A
 failed launch, or one interrupted by a daemon restart before its session started, is recorded
 with its reason and is never relaunched; launch the profile again.
 
+### After an unexpected exit
+
+With the **Managed session completion** preview on, an unexpected exit would normally leave a
+session in **Session history** for you to resume or complete. Unexpected exits include a Mission
+Control crash, a reboot, or macOS ending the resident's agent process while Mission Control keeps
+running. A resident ships nothing, so Mission Control handles its exit itself:
+
+1. **It reopens in place.** Once Mission Control has verified that the old agent process is gone,
+   it reopens the same session and conversation. The resident carries on as it does after a clean
+   restart. If the old process cannot be verified gone, Mission Control keeps checking for one
+   minute from the first check, however many other sessions come and go meanwhile.
+2. **Otherwise it relaunches.** If the conversation cannot be reopened, or the old process is
+   still unverified, Mission Control launches the profile again. The new run uses the profile's
+   current revision with the same repositories and run instructions, as
+   [Restart on new profile](#the-persistent-loop) does. The old session is completed as
+   **Ended without shipping**. A relaunch happens at most once per run. If the new launch fails,
+   for example because an MCP server needs you to sign in again, it shows a launch failure with
+   **Launch again**.
+
+Mission Control remembers an unexpected end across restarts, so a resident it could not recover
+before quitting is recovered at the next start. Residents that an earlier version left in Session
+history as **Unexpected exit**, with their task still running, are recovered the same way the
+first time this version starts.
+
+Only an end nobody asked for is recovered. **Kill**, **Complete & close**, hibernating, a terminal
+handoff, **Restart on new profile** and a clean quit are never undone. A relaunched run starts
+without the desktop session-control grant, because only your Launch click can give one. A
+reopened run keeps the grant it had. If the profile was archived, or a launch is refused before
+it starts, the session stays in Session history. So does a resident that has been reopened three
+times in ten minutes and goes away again: a fourth reopen or a relaunch would only repeat it.
+
 A run without a repository has no Git worktree, diff, pull request, repository reset or repository group.
 The Files panel browses its working directory directly, without Git or managed repository plans.
 Listing is capped at 10,000 files and refuses trees exceeding 10,000 directories or 64 nested
@@ -537,9 +611,66 @@ that workspace after its session is gone and its SDK runtime has stopped. Failed
 remove their directories. Cleanup failures remain recorded and retry, including after restart;
 the repository retention clock never applies to these directories. Files saved there are temporary.
 
+## On-call residents
+
+A profile's **Mode** card chooses how the resident works:
+
+- **Keeps working on a loop.** The daemon wakes it on its cadence with the loop prompt, as
+  [the persistent loop](#the-persistent-loop) describes. Every profile saved before the mode
+  existed is on a loop, and an edit that does not touch the mode keeps it there.
+- **Wakes only when I talk to it** (on call). It is still a resident: it launches on its profile,
+  keeps its role, durable state, marker and session control, and stays running until you choose
+  **Complete & close**. But the daemon never wakes it. It runs its opening turn, then stands by,
+  and acts only when you message it, answer one of its questions, or resolve a review it asked
+  for. Session-control events reach it as they reach any session. Nothing runs while it stands
+  by, so it spends nothing.
+
+A new profile starts on call: the editor's **New** and a profile created through the API that
+does not set `loop.enabled` are on call. A settings restore keeps what each profile had. To
+change the mode of a profile, choose the other option in its **Mode** card. Like every profile
+setting it is pinned at launch, so a running resident keeps the mode it launched with. Saving a
+mode change asks first: with no live run the dialog says it applies at the next launch; with live
+runs it offers **Save only** or **Save and restart N runs**, which restarts each live run on the
+new revision as [Restart on new profile](#the-persistent-loop) does.
+
+An on-call resident:
+
+- **Gets no loop prompt.** No wake is scheduled after a turn, and **Run now** is refused.
+  `schedule_next_iteration` is refused with "Your loop is off: you act only when the operator
+  messages you". Its standing instructions end with a **Loop off** section that says so and
+  overrides any Persona or profile wording about recurring check-ins, so a Persona written for a
+  loop needs no edit. The editor's **Mode** card says the same under the choice.
+- **Has no guardrails.** The rolling iteration and spend caps and [active hours](#active-hours)
+  hold only loop wakes, so they do not apply and the editor hides them, keeping their values for
+  a switch back to a loop. Your messages are never held. A model Mission Control cannot price
+  is therefore no reason to refuse a save or a launch, as it is for a looping profile with a
+  spend cap.
+- **Still compacts.** When a turn ends at or above the context threshold, the daemon compacts the
+  conversation while it stands by, with the same mission-preserving focus, so your next message
+  lands in a compacted conversation. It tries once per turn: a compaction that fails, or that
+  leaves context above the threshold, never pauses the resident; its card names the failure and
+  the next turn tries again. After a compaction, the standing task is restated ahead of your next
+  message, under **Your standing task, restated after compaction**, followed by your own words.
+  Only your words are recorded as yours.
+- **Comes back standing by after a restart.** Its session is restored as any resident's is,
+  including [after an unexpected exit](#after-an-unexpected-exit), and
+  nothing is sent, a compaction included, even when its context is above the threshold. A
+  compaction a restart interrupted is not repeated and does not pause it. The next turn you start
+  may compact as usual.
+
+Every live surface names the mode with a chip beside the resident's name - **loop** or **on
+call** - on the Residents rail, Dispatch's profile cards, the drawer and dock cards, and the
+Console band. The dock's and drawer's **Profiles** list leaves it off so each row keeps **Launch**
+beside the name. Its state reads **standing by** between
+turns, **working** while it answers, and **waiting on you** while a review or request it opened
+is pending; there is no iteration count or next wake. Its cards, the Board card menu and the band
+have no **Pause**, **Resume** or **Run now**. **Talk to it** opens the conversation with the reply
+box ready; the Console band's **Talk to it** puts the cursor there. Dispatch's launch summary
+reads **on call: acts only when you message it**, or **loop every** and the cadence.
+
 ## The persistent loop
 
-The daemon owns every loop turn. After a completed turn it waits the pinned profile's cadence,
+The daemon owns every loop turn of a resident on a loop. After a completed turn it waits the pinned profile's cadence,
 then sends its loop prompt. The default asks the resident to check what changed, act, and end
 with a one-line status. The card, Console band, dock and live-run rows on the Residents page show
 its state, cumulative iteration, next wake and the agent's wake reason.
@@ -756,6 +887,84 @@ unconfirmed**, counts conservatively, and pauses for you; it is never silently r
 Sent and released delivery rows are retained for seven days. Unresolved claims are reconciled
 before pruning, and uncertain deliveries stay until the run ends. Pruning never decreases the
 cumulative iteration or reuses a sequence. Pacing receipts remain for the run's lifetime.
+
+## Model fallback (preview)
+
+Behind the **Resident model fallback** preview flag (`resident-model-fallback`), a profile can
+name a second harness, model and effort for its resident to run on when its primary cannot. The
+profile editor offers it with the profile's harness, model and effort. The fallback must use a
+different harness from the primary. A profile saved before the preview reads as having no
+fallback, and the profile keeps a saved fallback while the flag is off.
+
+Two things move a resident to its fallback, and the profile can turn off either:
+
+- **The primary harness is unavailable at launch.** Its executable is not installed, or, for
+  Claude Code, `claude auth status` reports it signed out. The launch starts on the fallback
+  instead and says why.
+- **The primary runs out of usage mid-run.** A turn that ends because the account hit its usage
+  or spend limit (Claude's usage limit, including a `blocking_limit` turn whatever its wording,
+  and Codex's `usageLimitExceeded` and spend limits) ends the run and launches the same profile
+  revision on the fallback. A prompt that outgrew the model's context window is not a usage
+  limit and moves nothing, even when Claude Code closes it as `blocking_limit`. The message you
+  sent that the exhausted turn never answered is sent again, once, to the new conversation,
+  including when that turn ended before the message's delivery was recorded. If the new
+  conversation refuses it, the daemon logs why and keeps it as that conversation's unanswered
+  message rather than marking it sent.
+
+A move ends the run it replaces only once the replacement has launched. The launch path's own
+checks run first, then whether the target's harness is installed and signed in, then the loop's
+iteration and spend caps for a move to the fallback. When any refuses, the run stays as it was, still waking, with your message in its conversation, and the
+daemon logs why. Otherwise the run is paused while its replacement launches. If that launch
+fails, for example because its task cannot be dispatched, the move resumes the run, its task
+stays open, a run whose resume is refused (by its caps, most often) is paused for that reason
+as a wake would pause it, and a return that fails lets the wake go ahead on the fallback. A daemon restart in
+the middle of a move finishes it at the next start: the paused run ends if its replacement
+launched and resumes if it did not.
+
+A conversation cannot move between harnesses, so a fallback run always starts a new
+conversation, as [Restart on new profile](#resident-profiles) does. Its new run pins the replaced run's
+revision, keeps its repositories and run instructions, and the replaced task is completed with
+the reason. The fallback run's MCP servers are those its harness can launch: the primary
+harness's own global servers are dropped, and a custom server is kept only when it applies to the
+fallback harness.
+
+A run on its fallback wears an amber chip on its Board card, its Console band, the Residents
+drawer and the dock, such as "On fallback: GPT-5.6 Terra, Claude Code usage limit".
+
+**Returning.** A fallback run returns to its primary at a later wake, never in the middle of a
+turn and never because you sent a message:
+
+- At each scheduled wake, the daemon first asks whether the primary is available again: it is
+  installed, signed in, and no usage window it used up is still to reset. When it is, the
+  resident relaunches on its primary instead of waking, and the new run takes the wake. The
+  wake's iteration and spend caps are checked first, so a capped resident pauses rather than
+  returning. The armed and daemon-start checks below skip a capped resident's return too. A run that takes a turn while the primary is checked stays where it is.
+- A run that moved because of a usage limit records when the limit was hit. Its return waits for
+  a usage reading taken after that moment. Until one arrives, it waits for the stored five-hour
+  window's reset, or five hours from the limit when the stored reset is older than the limit.
+  A cached reading from before the limit cannot send it straight back to a primary that is
+  still refusing it. A harness that stores no usage windows is held five hours from the limit.
+- A fallback run with no wake to return at (on call, or no wake scheduled) arms a return check
+  at the used-up window's reset, or hourly when none is stored. The daemon also checks every
+  fallback run once when it starts. A check that finds a turn in progress or a queued message
+  waits for the run's next idle moment.
+- A run you paused holds its return until you resume it, including a pause that lands while
+  the primary is being checked. A check that finishes after the daemon began stopping launches
+  nothing.
+
+**Guardrails span the move.** A move between the primary and the fallback is the same standing
+task, so the loop's 24-hour iteration cap and spend cap count every run the moves linked: the
+fallback run and the primary run it replaced, and the other way round after a return. A move
+never gives the resident a fresh cap. Launch and Restart on new profile start a new count, as
+before.
+
+A fallback model with no price list has no measurable spend. Saving and launching such a profile
+is allowed, and the editor warns that the spend cap is unavailable. That run's unpriced usage is
+left out of the count rather than pausing the resident on the one harness it has left; its priced
+usage, and the primary's, still count against the cap.
+
+Without the flag, a stored fallback is ignored at launch and at the end of a turn, and the
+editor hides it. A run already on its fallback keeps its chip and still returns to its primary.
 
 ## Changing instructions from the conversation
 

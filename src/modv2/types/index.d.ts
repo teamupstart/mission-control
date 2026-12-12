@@ -22,7 +22,7 @@ declare module "claude-code" {
         | { health: "connecting" | "unreachable" | "off"; daemonUrl: string }
       >;
       /** `null` until `session.start` has read the person's overrides. */
-      visibility: Shaped<{ banner: boolean } | null>;
+      visibility: Shaped<{ banner: boolean; inbox: boolean } | null>;
       /** A redraw counter for the launcher (hooks/launcher.ts), whose state lives in the module. */
       launcher: Shaped<number>;
     };

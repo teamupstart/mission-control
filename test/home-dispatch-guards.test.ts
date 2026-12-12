@@ -172,6 +172,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // with Voice off.
   // Reserved practice call signs add POST /api/tasks/:id/call-sign/replace, the operator's New call
   // sign for a task that kept Echo or Nova from before, which answers 404 for no such task.
+  // Deferred workflow criteria add the run's read and move routes, its proof approval route and
+  // the task's decision read. The move answers 404 with the preview off once the operator check passes.
   // Editable intent phase 3 adds POST /api/workflow-runs/:id/adopt-intent, which answers 404 with it off.
   // Foreman's mismatch card adds GET and POST /api/sessions/:id/intent/mismatch, which answer 404
   // with `editable-intent` off, and POST /api/usage/automation accepts foreman:intent-draft.
@@ -184,9 +186,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // copilot_show's POST /mcp/copilot/show and POST /api/copilot/show/:requestId, which answer 404
   // with `copilot` off; GET /api/ui/config's default body adds the console's `copilot` layout.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 581);
+  assert.equal(others.length, 585);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "4c485b37182f2eeb632866ba3f8dd231a5b4c1472dc5611fa8e746302bcc18bd");
+    "d587a9abbb8c53ae2f3596ec1368efe0d40433b8ff8de1af87010ab7ae116eb1");
 });
 
 function sourceFiles(dir: string): string[] {

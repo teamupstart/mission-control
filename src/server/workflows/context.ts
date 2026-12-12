@@ -1246,6 +1246,7 @@ function sourceFingerprintFields(
   return {
     rawGoal: context.primaryGoal.rawPrompt,
     refinedGoal: context.primaryGoal.refined,
+    ...(context.deferredCriterion ? { deferredCriterion: context.deferredCriterion } : {}),
     decisions: context.humanDecisions.map((item) => ({
       decision: item.decision,
       rationale: item.rationale,

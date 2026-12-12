@@ -42,6 +42,7 @@ export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as 
 export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
+export const DEFERRED_CRITERION_FLAG_ID = "deferred-workflow-criterion" as const;
 
 /**
  * The one owner of the resident model fallback preview's id. While it is on, a resident profile
@@ -229,6 +230,15 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Moves files from pool slots unattended.",
     keywords: ["worktrees", "pool", "sweep", "dependencies", "cleanup"],
+  },
+  {
+    id: DEFERRED_CRITERION_FLAG_ID,
+    label: "Deferred workflow criterion",
+    description: "Move post-deployment alert verification to a named follow-up with a downstream proof gate.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can enable moving a criterion and approving its proof.",
+    keywords: ["workflow", "deployment", "evidence", "follow-up"],
   },
   {
     id: LEASE_OWNED_SLOT_STATE_FLAG_ID,

@@ -172,7 +172,9 @@ function dependencyState(target: Task): BlockerState {
 }
 
 function declaredBlockersIn(task: Task, byId: Map<string, Task>): BacklogBlocker[] {
-  const out: BacklogBlocker[] = [];
+  const out: BacklogBlocker[] = (task.pendingDeploymentProofs ?? []).map((title) => ({
+    taskId: task.id, title, state: "waiting", source: "declared",
+  }));
   // Stacked pull requests: the one unmerged same-repository prerequisite whose edge the daemon
   // stamped ready (open, non-draft pull request; agent finished the episode) does not block
   // STARTING. Its `satisfiedAt` stays null - completion, Mark done and Unblock dependents are

@@ -646,6 +646,7 @@ export function evaluateWorkflowEvidenceReadiness(input: {
   selection?: WorkflowCoverageSelection;
   enforceCoverage?: boolean;
   pendingPullRequestAction?: boolean;
+  deferredCriterionId?: string;
 }): WorkflowEvidenceReadinessResult {
   const unavailableReason = input.unavailableReason
     ?? (input.coverage.length > 0 && input.canonicalCriteria.length === 0
@@ -713,7 +714,9 @@ export function evaluateWorkflowEvidenceReadiness(input: {
       authorProofClass: claim?.proofClass ?? null,
       suggestedProofClass: canonical.suggestedProofClass,
       links,
-      gaps: canonical.material && !deferred ? [...new Set(gaps)].sort() : [],
+      gaps: canonical.material && !deferred
+        && !(canonical.fulfilledByAction === null && canonical.id === input.deferredCriterionId)
+        ? [...new Set(gaps)].sort() : [],
       warnings,
     };
   });
@@ -5096,6 +5099,8 @@ export type WorkflowContextSnapshot = WorkflowSteeringContext & {
   acceptanceCriteria: string[];
   /** Defaults to an empty list for snapshots written before criterion reconciliation. */
   canonicalCriteria?: WorkflowCanonicalCriterion[];
+  /** Frozen daemon projection of the operator's decision, not a model classification. */
+  deferredCriterion?: { criterionId: string; followUpTaskId: string; followUpTitle: string; owner: string };
   /** Per-submission author claim matches, separate from stable canonical criterion identity. */
   criterionMappings?: WorkflowCriterionMapping[];
   coverageSelection?: WorkflowCoverageSelection;

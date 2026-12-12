@@ -21,6 +21,7 @@ export function personaReviewInput(submission: WorkflowSubmission, version: Work
     throw new Error("Readiness deferral has no pending publication action");
   }
   if (readiness?.status === "ready" && context.canonicalCriteria.some((criterion) => criterion.material
+      && criterion.id !== context.deferredCriterion?.criterionId
       && !readiness.criteria.some((row) => row.criterionId === criterion.id && (row.matchedClientCriterionId || row.deferredToAction && legitimatelyDeferred(row.criterionId))))) {
     throw new Error("Ready projection is missing a material criterion selection");
   }

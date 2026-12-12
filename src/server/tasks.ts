@@ -24,6 +24,7 @@ import { resolveCommitTree } from "./workflows/commit-id.ts";
 import { WORKFLOW_RUN_TERMINAL_STATUSES } from "@shared/workflow.ts";
 import { activeWorkflowOwnsSession } from "./foreman/review-followup.ts";
 import { WorkflowStore } from "./workflows/store.ts";
+import { pendingDeploymentProofPrerequisites } from "./workflows/deferred-criterion.ts";
 import { questionsAwaitingOperator } from "@shared/async-input.ts";
 import { taskDefaultWorkflowId } from "@shared/task.ts";
 import type { PauseRelease } from "./pause/release.ts";
@@ -3457,9 +3458,18 @@ export class TaskManager {
 
   /** Explicit blockers are enforced on every path that can start a task. */
   dependencyBlockers(task: Task): BacklogBlocker[] {
-    const declared = declaredBlockers(task, this.registry.listTasks());
+    const declared = declaredBlockers(this.registry.getTask(task.id) ?? task, this.registry.listTasks());
     const problem = taskPlanInputProblem(task);
     return problem ? [...declared, { taskId: task.id, title: problem, state: "stopped", source: "declared" }] : declared;
+  }
+
+  canAddDeferredProofGate(taskId: string): boolean {
+    const task = this.registry.getTask(taskId);
+    return !!task && taskAllowsBacklog(task) && !this.assigningTasks.has(taskId) && !this.stackDispatching.has(taskId);
+  }
+
+  deferredProofWouldCreateCycle(downstream: Task, followUpTaskId: string): boolean {
+    return this.createsDependencyCycle(downstream.id, downstream.dependencies, downstream.source ?? undefined, followUpTaskId);
   }
 
   private observedPrFor(session: Session, taskId?: string): string | null {
@@ -3724,8 +3734,11 @@ export class TaskManager {
     return out;
   }
 
-  private createsDependencyCycle(taskId: string, proposed: TaskDependency[], selfSource?: TaskSourceRef): boolean {
+  private createsDependencyCycle(
+    taskId: string, proposed: TaskDependency[], selfSource?: TaskSourceRef, proposedProofPrerequisite?: string,
+  ): boolean {
     const tasks = new Map(this.registry.listTasks().map((task) => [task.id, task]));
+    const proofPrerequisites = pendingDeploymentProofPrerequisites();
     // A source edge waits on its item closing, which happens when the task filed for that
     // item finishes, so for the cycle check it leads to that task.
     const itemKey = (sourceId: string, externalId: string): string => JSON.stringify([sourceId, externalId]);
@@ -3737,25 +3750,32 @@ export class TaskManager {
         : dependency.type === "task" ? dependency.taskId
           : dependency.type === "source" ? filedFor.get(itemKey(dependency.sourceId, dependency.externalId)) ?? null
             : null;
-    const visiting = new Set<string>();
-    const reachesTask = (id: string): boolean => {
+    const visited = new Set<string>();
+    const visitedThroughProof = new Set<string>();
+    const reachesTask = (id: string, throughProof: boolean): boolean => {
       if (id === taskId) return true;
-      if (visiting.has(id)) return false;
-      visiting.add(id);
-      const dependencies = id === taskId ? proposed : tasks.get(id)?.dependencies ?? [];
+      const seen = throughProof ? visitedThroughProof : visited;
+      if (seen.has(id)) return false;
+      seen.add(id);
+      // A pending proof outlives its producer's cache entry, as do the dependencies
+      // the producer still has to satisfy if the operator re-admits it.
+      const task = tasks.get(id) ?? (throughProof ? getDurableTask(id) : undefined);
+      const dependencies = task?.dependencies ?? [];
       for (const dependency of dependencies) {
         if (dependency.satisfiedAt !== null) continue;
         const target = targetOf(dependency);
-        if (target && reachesTask(target)) return true;
+        if (target && reachesTask(target, throughProof)) return true;
       }
-      return false;
+      return (proofPrerequisites.get(id) ?? []).some((target) => reachesTask(target, true));
     };
-    return proposed.some((dependency) => {
-      if (dependency.satisfiedAt !== null) return false;
-      const target = targetOf(dependency);
-      if (dependency.type === "source" && target === taskId) return false;
-      return target !== null && reachesTask(target);
-    });
+    return (proofPrerequisites.get(taskId) ?? []).some((target) => reachesTask(target, true))
+      || (proposedProofPrerequisite !== undefined && reachesTask(proposedProofPrerequisite, true))
+      || proposed.some((dependency) => {
+        if (dependency.satisfiedAt !== null) return false;
+        const target = targetOf(dependency);
+        if (dependency.type === "source" && target === taskId) return false;
+        return target !== null && reachesTask(target, false);
+      });
   }
 
   /** Resolve once so pre-creation route checks and the persisted task use the same pair. */
@@ -4959,6 +4979,10 @@ export class TaskManager {
         return { ok: false, error: `task is ${current.status}, not in the backlog` };
       }
       if (current === prepared.base) {
+        if (prepared.task.dependencies !== current.dependencies
+            && this.createsDependencyCycle(id, prepared.task.dependencies, current.source ?? undefined)) {
+          return { ok: false, error: "task dependencies cannot form a cycle" };
+        }
         // Checked in the same synchronous step as the write, so nothing can land in between.
         if (options.commitIf && !options.commitIf(current)) return { ok: false, error: COMMIT_PRECONDITION_FAILED };
         if (!patch.previewOnly) this.registry.upsertTask(prepared.task);
@@ -5379,6 +5403,10 @@ export class TaskManager {
           error: `"${base.title}" changed while this edit was being checked - apply it again`,
           taskId: task.id,
         };
+      }
+      if (task.dependencies !== base.dependencies
+          && this.createsDependencyCycle(task.id, task.dependencies, task.source ?? undefined)) {
+        return { ok: false, error: `"${base.title}": task dependencies cannot form a cycle`, taskId: task.id };
       }
     }
     const tasks = prepared.map(({ task }) => task);
@@ -6885,6 +6913,9 @@ export class TaskManager {
     }
     const t = this.registry.getTask(id);
     if (!t) return;
+    if (t.pendingDeploymentProofs?.length) {
+      throw new TaskStatusConflictError("task has pending deployment proof");
+    }
     if (t.kind === "pipeline" && t.pipelineCommissionId) {
       const commission = this.registry.pipelineCommission(t.pipelineCommissionId);
       const linkedKey = t.pipelineRun ? pipelineRunKeyOf(t.pipelineRun) : null;

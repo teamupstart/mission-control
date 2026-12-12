@@ -274,9 +274,13 @@ function canonical(path: string): string {
  *
  * `statSync` and not `lstatSync`: a symlink AT the path is a way of naming the directory
  * it points at, and naming it is what the guard is trying to catch.
+ *
+ * `bigint`, because an inode past `Number.MAX_SAFE_INTEGER` rounds as a number, and two
+ * different directories could then share one identity. `isDefaultStateHome` would take that
+ * for the default home and point an isolated daemon at the real skills folders.
  */
 function directoryIdentity(path: string): string | null {
-  const stat = statSync(path, { throwIfNoEntry: false });
+  const stat = statSync(path, { throwIfNoEntry: false, bigint: true });
   return stat ? `${stat.dev}:${stat.ino}` : null;
 }
 

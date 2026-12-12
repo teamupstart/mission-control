@@ -725,16 +725,14 @@ interface HarnessCapabilitiesBase {
    * The runtimes this harness can be driven over, in preference order.
    *
    * Pure data, and here rather than beside the driver, because the BROWSER asks it: the
-   * Harnesses panel draws a runtime control only for a harness that offers more than
-   * `terminal`, and it cannot import a spec that spawns a subprocess. `terminal` is on
-   * every entry - a harness we cannot type at is not a harness (`ControlSpec` is not
-   * nullable for the same reason).
+   * Harnesses panel uses this list to describe runtime availability. The first runtime
+   * is the fallback for missing or unusable stored choices.
    *
    * `"sdk"` here and `HARNESSES[a].sdk !== null` are ONE FACT IN TWO FILES, the treatment
    * `GOAL_UNSUPPORTED` gets: `harness-sdk.test.ts` fails until they agree, so a capability
    * cannot advertise a driver that does not exist and a driver cannot ship invisible.
    */
-  runtimes: readonly SessionRuntime[];
+  runtimes: readonly [SessionRuntime, ...SessionRuntime[]];
   /**
    * Can this harness's CLI reopen a conversation it already holds?
    *
@@ -1695,24 +1693,20 @@ export function interruptUnsupportedWhy(
  *
  * The ONE narrowing gate for the persisted choice, shared by the dispatcher and the
  * settings panel so the daemon and the card cannot disagree about which runtime is in
- * force. Falls back to `"terminal"` in both failure cases, which is the safe direction by
- * construction: it is the runtime every harness declares and the path this app shipped on.
- *
- * The unsupported case is not hypothetical bookkeeping. A toggle stored while a harness had
- * a driver, read back by a build where that driver was removed, must dispatch into a
- * terminal and SAY it did - silently launching the other runtime is a session that behaves
- * nothing like the operator's last instruction.
+ * force. A missing, unknown, or unsupported choice falls back to the first runtime the
+ * harness supports. Retain unknown and unsupported choices so callers can explain the fallback.
  */
 export function resolveSessionRuntime(
   agent: AgentType,
   stored: string | null | undefined,
 ): ResolvedSessionRuntime {
+  const fallback = HARNESS_CAPABILITIES[agent].runtimes[0];
   const known = SESSION_RUNTIMES.find((r) => r === stored);
   if (!known) {
-    return { runtime: "terminal", unknown: stored ? stored : null, unsupported: null };
+    return { runtime: fallback, unknown: stored ? stored : null, unsupported: null };
   }
   if (!harnessOffersRuntime(agent, known)) {
-    return { runtime: "terminal", unknown: null, unsupported: known };
+    return { runtime: fallback, unknown: null, unsupported: known };
   }
   return { runtime: known, unknown: null, unsupported: null };
 }

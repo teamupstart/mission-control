@@ -63,7 +63,6 @@ const { HARNESS_CAPABILITIES, resolveSessionRuntime } = await import(
 );
 
 type SdkSupervisor = import("../src/server/sdk/supervisor.ts").SdkSupervisor;
-type SessionRuntime = import("../src/shared/types.ts").SessionRuntime;
 
 after(() => {
   rmSync(home, { recursive: true, force: true });
@@ -148,7 +147,7 @@ test("a runtime the harness does not offer still falls back, and says which one"
   // The capability's `runtimes` PROPERTY is swapped rather than its array mutated, so
   // `HARNESSES.pi.runtimes` - which holds the original array by reference from the spread
   // in the registry - is untouched, and the swap is undone before anything else reads it.
-  const capabilities = HARNESS_CAPABILITIES.pi as { runtimes: readonly SessionRuntime[] };
+  const capabilities = HARNESS_CAPABILITIES.pi;
   const declared = capabilities.runtimes;
   try {
     capabilities.runtimes = ["terminal"];
@@ -170,6 +169,36 @@ test("a runtime the harness does not offer still falls back, and says which one"
     unknown: null,
     unsupported: null,
   });
+});
+
+test("an SDK-only harness resolves missing or unusable choices to its supported runtime", () => {
+  const capabilities = HARNESS_CAPABILITIES.pi;
+  const declared = capabilities.runtimes;
+  capabilities.runtimes = ["sdk"];
+  try {
+    assert.deepEqual(resolveSessionRuntime("pi", undefined), {
+      runtime: "sdk",
+      unknown: null,
+      unsupported: null,
+    });
+    assert.deepEqual(resolveSessionRuntime("pi", "quantum"), {
+      runtime: "sdk",
+      unknown: "quantum",
+      unsupported: null,
+    });
+    assert.deepEqual(resolveSessionRuntime("pi", "terminal"), {
+      runtime: "sdk",
+      unknown: null,
+      unsupported: "terminal",
+    });
+    assert.deepEqual(resolveSessionRuntime("pi", "sdk"), {
+      runtime: "sdk",
+      unknown: null,
+      unsupported: null,
+    });
+  } finally {
+    capabilities.runtimes = declared;
+  }
 });
 
 test("a fresh config uses the Agent SDK for harnesses that declare an embedded driver", () => {

@@ -246,6 +246,32 @@ test("a driver request is answered through the supervisor, not through a pane", 
   ]);
 });
 
+test("inbox-only choices and forms require a human and the exact request id", async () => {
+  for (const [request, route, input] of [
+    [PERMISSION, "select-option", { number: 1, label: "Yes" }],
+    [FORM, "submit-options", { answers: [
+      { question: "Which linter?", labels: ["biome"] },
+      { question: "Which checks?", labels: ["types"] },
+    ] }],
+  ] as const) {
+    const registry = new Registry();
+    const session = seed(registry, { ...request, operatorInboxOnly: true });
+    assert.equal(session.paneDialog?.operatorInboxOnly, true);
+    registry.inviteForeman(session.id);
+    const supervisor = fakeSupervisor();
+    const app = mkApp(registry, supervisor);
+    const send = (requestId?: string, by = "human") => app.request(`/api/sessions/sdk:one/${route}`, {
+      method: "POST", headers: HEADERS, body: JSON.stringify({ ...input, requestId, by }),
+    });
+    assert.equal((await send(request.id, "foreman")).status, 409);
+    assert.equal((await send()).status, 409);
+    assert.equal((await send("stale")).status, 409);
+    assert.equal(supervisor.answered.length, 0);
+    assert.equal((await send(request.id)).status, 200);
+    assert.deepEqual(supervisor.answered.map((a) => a.requestId), [request.id]);
+  }
+});
+
 test("a label that no longer matches is a 409, and nothing reaches the driver", async () => {
   const registry = new Registry();
   seed(registry, PERMISSION);

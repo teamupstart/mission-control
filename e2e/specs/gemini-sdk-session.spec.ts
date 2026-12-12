@@ -236,3 +236,42 @@ test("an embedded Gemini session survives a daemon restart through session/load"
   await expect(detail.getByText("gemini answered: and after it")).toBeVisible();
   await shoot(page, "restored-after-restart");
 });
+
+test("an operator-only driver request is answered in the inbox and has no conversation controls", async ({
+  dashboard: page, daemon,
+}) => {
+  // Exercise the shared display policy before Factory is registered. Supply just the policy
+  // bit on a real fixture permission. The request id, route, answer and resolution are live.
+  await page.addInitScript(() => {
+    window.EventSource = class extends EventSource {
+      constructor(url: string | URL, config?: EventSourceInit) {
+        super(url, config);
+        if (String(url) !== "/events") return;
+        this.addEventListener("message", (event) => {
+          const message = JSON.parse(event.data);
+          if (message.type !== "session_upsert" || message.session.paneDialog?.source !== "driver") return;
+          message.session.paneDialog.operatorInboxOnly = true;
+          Object.defineProperty(event, "data", { value: JSON.stringify(message) });
+        });
+      }
+    };
+  });
+  // The dashboard fixture already opened /events. A hash change keeps that stream alive.
+  await page.reload();
+  const { task, session } = await enableAndDispatch(page, daemon, "GEMINI_ASK add a notes file");
+  await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
+  const detail = page.locator(".console-detail");
+  await expect(detail).toBeVisible();
+  const inbox = await openInbox(page);
+  await expectContentClearsBorder(inbox);
+  await inbox.getByRole("option", { name: /Gemini CLI wants to edit a file/ }).click();
+  const pane = inbox.getByRole("region", { name: "Selected item" });
+  await expect(pane).toContainText("Writing to NOTES.md");
+  await expect(detail.locator(".pane-dialog")).toHaveCount(0);
+  await expect(pane.locator(".pd-prompt")).toHaveCSS("white-space", "pre-wrap");
+  await expect(pane).toContainText("answer here in the inbox");
+  await pane.getByRole("button", { name: /3.*No$/ }).click();
+  await expect.poll(() => acp(daemon, "permission_answer")).toEqual([{ outcome: "cancel" }]);
+  await expect.poll(async () => (await sessions(daemon)).find((s) => s.id === session.id)?.paneDialog).toBeNull();
+  await expect(pane.getByText("Writing to NOTES.md")).toHaveCount(0);
+});

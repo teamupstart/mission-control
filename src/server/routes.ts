@@ -1259,13 +1259,15 @@ async function answerDriverRequest(
    * driver answer routes pass these; see `sdk/answered-question.ts` for why only questions
    * are recorded and why a review is the shape they are recorded as.
    */
-  record: { reviews: ReviewManager; by: ReviewActor },
+  record: { reviews: ReviewManager; by: ReviewActor; requestId: string | undefined },
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   if (!supervisor) return { ok: false, error: "this build has no session supervisor" };
   // Held rather than re-read below: answering clears the dialog off the session, and the
   // record must describe the ask the caller was actually shown - the same snapshot the
   // projection verified against.
   const asked = session.paneDialog;
+  if (asked?.operatorInboxOnly && (record.by !== "human" || !record.requestId))
+    return { ok: false, error: "This request needs the operator's answer in the attention inbox" };
   if (asked?.kind === "trust" && record.by !== "human")
     return { ok: false, error: "Project trust requires the operator's decision" };
   const projected = project(asked);
@@ -6982,7 +6984,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         sdkSessions,
         session,
         (dialog) => driverOptionAnswer(dialog, parsed.data),
-        { reviews, by },
+        { reviews, by, requestId: parsed.data.requestId },
       );
       if (r.ok) retireForemanNoteForDialog(registry, session, asked, by);
       observeQuestionResponse(session, r.ok, by, c.req.raw.headers);
@@ -7032,7 +7034,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         sdkSessions,
         session,
         (dialog) => driverFormAnswer(dialog, answers, parsed.data.requestId),
-        { reviews, by },
+        { reviews, by, requestId: parsed.data.requestId },
       );
       if (r.ok) retireForemanNoteForDialog(registry, session, asked, by);
       observeQuestionResponse(session, r.ok, by, c.req.raw.headers);

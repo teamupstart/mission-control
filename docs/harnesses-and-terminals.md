@@ -117,6 +117,15 @@ message. A lost connection ends the driver without reporting a completed turn.
 Only the matching turn's token counts reach the supervisor. This driver is
 unregistered and does not enable dispatch or background jobs.
 
+The driver forwards blocking AskUser questions and supported tool approvals to
+the attention inbox. Only an operator can answer the current request. Execute,
+Create and Edit requests must describe every action in full and offer both
+one-time approval and denial. The driver declines unsupported actions, relayed
+requests and nonblocking questionnaires. It never selects a persistent approval.
+Interrupting cancels pending requests. A completed turn, timeout or disconnect
+retires any outstanding answers. Probes and other noninteractive callers still
+reject permission requests automatically.
+
 ### Terminal registry
 
 Terminal mechanics are similarly collected in the [terminal registry](../src/server/terminal/registry.ts).

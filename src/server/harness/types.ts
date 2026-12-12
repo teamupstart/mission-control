@@ -1169,6 +1169,7 @@ export interface SessionRequest {
   /** Correlation id. An answer must echo it; the driver resolves the callback it names. */
   id: string;
   kind: NonNullable<PaneDialog["kind"]>;
+  operatorInboxOnly?: PaneDialog["operatorInboxOnly"];
   /** What is being asked, in the words the human sees. */
   prompt: string;
   /**

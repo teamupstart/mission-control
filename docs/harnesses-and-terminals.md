@@ -97,6 +97,15 @@ message ID. The client retires the connection if the child exits. If the caller
 aborts or completion times out, the client retires the connection and starts
 shutting down Droid immediately, even while the caller's callback is still running.
 
+Callers of `withFactorySession` can pass an exact `model` catalog ID, a
+`reasoningEffort`, or both. The client checks Droid's account catalog for
+enabled models and supported effort levels, then verifies the session settings
+before the caller can send a turn. Custom IDs are eligible when Droid lists
+them as enabled. With only an effort, the client checks it against the model
+Droid selects. On resume, explicit settings must match the saved session.
+Omit both options to use Droid's default or saved settings without a catalog
+lookup. [Droid stream JSON-RPC reference](https://docs.factory.com/droid-exec/stream-jsonrpc-reference)
+
 ### Terminal registry
 
 Terminal mechanics are similarly collected in the [terminal registry](../src/server/terminal/registry.ts).

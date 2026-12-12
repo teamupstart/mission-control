@@ -18,7 +18,10 @@ This guide expands the architecture rules referenced by the root `AGENTS.md`. Re
 | Resident loop store | `src/server/residents/loop-store.ts` | Durable loop transitions, wake claims and pacing transactions |
 | SDK supervisor | `src/server/sdk/supervisor.ts` | Daemon-owned embedded sessions |
 | Terminal registry | `src/server/terminal/registry.ts` | Multiplexer and emulator mechanisms |
-| Executable environment | `src/server/executables/` | Daemon-owned executable specifications, absolute resolution, provenance, refresh, and child PATH |
+| Executable environment | `src/server/executables/`, `src/server/platform/executable-environment.ts` | Daemon-owned executable specifications, absolute resolution, provenance, refresh, and child PATH. The ladder's platform locations and the login-shell PATH read come from a per-platform table; every platform resolves to its POSIX row |
+| Process inspection | `src/server/process-inspection/` | The `ps` and `lsof` reads of process discovery, cwd resolution, Codex rollouts, check start identity and the Pi generation lease, behind one per-platform inspector; every platform resolves to the POSIX one, which issues the same commands those sites did. The terminal resume guard and standalone scripts (`scripts/update-lock.mjs`, `scripts/recover-database.mjs`) still call `ps` directly |
+| Process lifetime | `src/server/platform/process-lifetime.ts` | Starting a child as the root of its own process tree (`treeRootOptions`) and signalling or killing that tree (`signalTree`, `killTree`); callers keep their own `spawn` call. A leaf (Node builtins only), because the Electron main process imports it too |
+| Native addon sources | `scripts/native-addon-sources.mjs` | Each listed addon's sources per platform; its `binding.gyp` reads `<@(addon_sources)`. A platform without sources gets none: the required state lock refuses it, the optional Keep Awake skips it |
 | Hook bridges | `hooks/` | Small Node processes that post hook events to the daemon |
 
 The live browser channel is SSE only. Do not add browser polling.

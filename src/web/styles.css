@@ -24583,6 +24583,27 @@ button.wf-carried.is-link:focus-visible {
 .skills-master {
   font-weight: 540;
 }
+/* Each harness's skill delivery under the session-scoped-skills preview: a quiet two-column
+   list under the global install switch, read, not acted on. */
+.skills-delivery {
+  list-style: none;
+  margin: 2px 0 10px;
+  padding: 0;
+  font-size: 11.5px;
+}
+.skills-delivery li {
+  display: flex;
+  gap: 12px;
+  padding: 1px 0;
+}
+.skills-delivery-agent {
+  flex: 0 0 8.5em;
+  color: var(--fg);
+  font-weight: 540;
+}
+.skills-delivery-how {
+  color: var(--muted);
+}
 .skills-list {
   border: 0;
   padding: 0;

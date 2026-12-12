@@ -142,6 +142,9 @@ test("the initial app_config key and value-class partition is pinned", () => {
       "shaping.signIn",
       "shipping",
       "skills",
+      // Whether the one-time "global skill links removed" notice was raised. `operational`, never
+      // restored: it records what happened to this machine's home folders.
+      "skills.globalCleanupNotice",
       // When each storage warning's occurrence began. `operational`, never restored: it dates
       // warnings about this machine's disk.
       "storage.alerts",
@@ -204,6 +207,7 @@ test("the initial app_config key and value-class partition is pinned", () => {
     alwaysDraftPr: "setting",
     enabled: "setting",
     defaultSkillEnabled: "setting",
+    globalInstall: "setting",
     commitPlanHtml: "setting",
     planStorage: "setting",
     grillFirstKinds: "setting",
@@ -292,6 +296,7 @@ test("mixed config snapshots include settings and exclude derived or operational
     commitPlanHtml: true,
     planStorage: "local",
     grillFirstKinds: ["plan"],
+    globalInstall: false,
     skills: { retro: true },
   });
 

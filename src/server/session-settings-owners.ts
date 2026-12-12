@@ -30,7 +30,7 @@ import { INBOX_CATEGORIES } from "@shared/inbox/categories.ts";
 import { AGENT_TYPES, type AgentType } from "@shared/types.ts";
 import { HARNESS_LAUNCHED_TASK_KINDS, TASK_KIND_INFO } from "@shared/task.ts";
 import { appConfigRevision } from "./db.ts";
-import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, RESIDENT_CARD_NAMES_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, RESIDENT_CARD_NAMES_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { COPILOT_CONSOLE_DOCKS, COPILOT_CONSOLE_SIZES } from "@shared/copilot-console.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
@@ -360,6 +360,14 @@ export function typedSettings(
     }, [field("inspector", "enabled", "inspector-enabled")]) : [
       operatorSetting("inspector.enabled", "inspector-enabled", "Enabling live Inspector can post publicly on GitHub."),
     ],
+    // Offered while the session-scoped-skills preview draws the switch. Protected: turning it on
+    // writes into the operator's home folders and reaches every session on the machine, which is
+    // the reach the preview exists to take away.
+    {
+      ...operatorSetting("skills.globalInstall", "skills-global-install",
+        "Installs skills into every harness's global folder, reaching sessions Mission Control didn't start."),
+      available: () => featureEnabled(SESSION_SCOPED_SKILLS_FLAG_ID),
+    },
     ...bindTypedSettings({ schema: SkillsConfigPatchSchema, read: getSkillsConfig, apply: owners.skills, changed },
       readCatalog().skills.map(skill => field("skills", `skills.${skill.id}`, "skills-catalog", {
         label: `Enable ${skill.name} skill`,

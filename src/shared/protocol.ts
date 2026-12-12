@@ -3146,6 +3146,13 @@ export const SkillsConfigSchema = z.object({
   enabled: z.boolean().default(false),
   /** Missing row overrides use this policy. Legacy stored rows default to off. */
   defaultSkillEnabled: z.boolean().default(false),
+  /**
+   * "Also install for sessions Mission Control didn't start". Under the `session-scoped-skills`
+   * preview, each session Mission Control launches gets its own skill folder, and the global
+   * skills folders get our links only while this is on. Ignored while that preview is off, when
+   * the links are written as they always were. One switch for every harness; off by default.
+   */
+  globalInstall: z.boolean().default(false),
   /** Catalog id -> enabled. Ids absent from the catalog are ignored, not an error. */
   skills: boundedRecord(z.string(), z.boolean(), SKILLS_CONFIG_MAX_ENTRIES).default({}),
   /**
@@ -3176,9 +3183,23 @@ export const SkillsConfigSchema = z.object({
 });
 export type SkillsConfig = z.infer<typeof SkillsConfigSchema>;
 
+/**
+ * The one-time notice for the first removal of Mission Control's global skill links
+ * (`session-scoped-skills`). Stored once, at that first removal, and never rewritten: its
+ * presence is what keeps the notice to one. `deliveredAt` records when the inbox was given it,
+ * so a removal made before the inbox owner was ready (daemon startup) is still raised once.
+ */
+export const GlobalSkillCleanupNoticeSchema = z.object({
+  removedAt: z.number().int(),
+  /** Each folder links were removed from, with the skill ids whose links went. */
+  removals: z.array(z.object({ folder: z.string(), skills: z.array(z.string()) }).strict()).max(64),
+  deliveredAt: z.number().int().nullable(),
+}).strict();
+export type GlobalSkillCleanupNotice = z.infer<typeof GlobalSkillCleanupNoticeSchema>;
+
 /** Partial update of the skills config from the dashboard. */
 export const SkillsConfigPatchSchema = partialPatch(
-  SkillsConfigSchema.pick({ enabled: true, skills: true, commitPlanHtml: true, planStorage: true, grillFirstKinds: true, alwaysDraftPr: true }),
+  SkillsConfigSchema.pick({ enabled: true, skills: true, commitPlanHtml: true, planStorage: true, grillFirstKinds: true, alwaysDraftPr: true, globalInstall: true }),
 )
   .refine((o) => Object.keys(o).length > 0, { message: "empty config update" });
 export type SkillsConfigPatch = z.infer<typeof SkillsConfigPatchSchema>;

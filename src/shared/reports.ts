@@ -83,6 +83,24 @@ export interface ReportAuthor {
   residentProfileId: string | null;
 }
 
+/**
+ * The author of a notice Mission Control itself posts (`ReportManager.postNotice`), such as the
+ * one-time "skills are no longer installed globally" notice. A reserved key that no session or
+ * resident key can take (those are `session:` and `resident:` prefixed), on a reserved session
+ * id that names no session, so the notice has no one to reply to and nothing to follow up.
+ */
+export const MISSION_CONTROL_REPORT_AUTHOR: ReportAuthor = {
+  key: "mission-control",
+  name: "Mission Control",
+  residentProfileId: null,
+};
+export const MISSION_CONTROL_REPORT_SESSION_ID = "mission-control";
+
+/** Whether Mission Control itself posted this report, rather than an agent. */
+export function isMissionControlNotice(report: Pick<ReportItem, "author">): boolean {
+  return report.author.key === MISSION_CONTROL_REPORT_AUTHOR.key;
+}
+
 export function reportAuthorName(author: ReportAuthor, voice: boolean): string {
   return author.labels ? (voice ? author.labels.spoken : author.labels.fallback) : author.name;
 }
@@ -341,8 +359,11 @@ export function resolveMarkReadTarget<R extends Pick<ReportItem, "id" | "author"
  *   dispatches a new session in the report's repository. A completed session is never resumed.
  * - `gone-no-repository`: the same, for a report that stored no repository, so no follow-up can
  *   be started from the card.
+ * - `notice`: Mission Control itself posted it (`isMissionControlNotice`). There is no agent to
+ *   reply to and nothing to follow up; the card offers Mark read alone.
  */
 export type ReplyTarget =
+  | { kind: "notice" }
   | { kind: "live"; sessionId: string }
   | { kind: "unreachable"; sessionId: string }
   | { kind: "resident-not-running" }
@@ -362,6 +383,7 @@ export function replyTarget(
   sessions: readonly ReplyTargetSession[],
   residentRuns: readonly Pick<ResidentRunSummary, "profileId" | "taskId">[],
 ): ReplyTarget {
+  if (report.author.key === MISSION_CONTROL_REPORT_AUTHOR.key) return { kind: "notice" };
   const own = sessions.find((session) => session.id === report.sessionId);
   if (own && takesReply(own)) return { kind: "live", sessionId: own.id };
   const profileId = report.author.residentProfileId;
@@ -383,6 +405,8 @@ export function replyTarget(
 /** Why a reply cannot be delivered, for a target that is not live. */
 export function replyRefusal(target: Exclude<ReplyTarget, { kind: "live" }>, name: string): string {
   switch (target.kind) {
+    case "notice":
+      return "Mission Control posted this notice, so there is no one to reply to and nothing to follow up.";
     case "unreachable":
       return `${name}'s session is still running but cannot take a message from here, so it can neither be replied to nor followed up.`;
     case "resident-not-running":

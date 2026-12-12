@@ -21,7 +21,7 @@ import { SKILL_DIR_PREFIXES, missionSkillDirName, skillIdFromDirName, skillEnabl
 import { PI_EXTENSION_OUTPUT, piExtensionPath } from "../config.ts";
 import { isManagedPiExtensionTarget } from "../extensions/pi-paths.ts";
 import { commitExtensionIntent, publishExtensionLink, removeExtensionLink, type ExtensionIntentCommit } from "../extensions/pi-link-publication.ts";
-import { skillSourceDir } from "./catalog.ts";
+import { carriesMissionMetadata, skillSourceDir } from "./catalog.ts";
 import { configuredHome } from "../util/configured-home.ts";
 import type { Catalog } from "./catalog.ts";
 
@@ -449,10 +449,11 @@ export function reconcileSkillLinks(
   cfg: SkillsConfig,
   catalog: Catalog,
   dirs: string[] = skillsDirs(),
+  options: ReconcileOptions = {},
 ): ReconcileResult {
   const out: ReconcileResult = { changed: false, linked: [], unlinked: [], problems: [], blocked: [] };
   for (const dir of dirs) {
-    const one = reconcileOneDir(cfg, catalog, dir);
+    const one = reconcileOneDir(cfg, catalog, dir, options);
     out.changed ||= one.changed;
     for (const id of one.linked) if (!out.linked.includes(id)) out.linked.push(id);
     for (const id of one.unlinked) if (!out.unlinked.includes(id)) out.unlinked.push(id);
@@ -464,11 +465,22 @@ export function reconcileSkillLinks(
   return out;
 }
 
+/** Narrows what one walk may remove. */
+interface ReconcileOptions {
+  /**
+   * Whether a prefixed symlink that is no longer desired may go, given its id and the target it
+   * names (resolved against its folder). Absent: every one may, which is the toggle and teardown
+   * rule. A link this refuses is left exactly where it is and reported nowhere.
+   */
+  removable?: (id: string, target: string) => boolean;
+}
+
 /** One directory's walk. See `reconcileSkillLinks`, which folds this over every harness. */
 function reconcileOneDir(
   cfg: SkillsConfig,
   catalog: Catalog,
   dir: string,
+  options: ReconcileOptions = {},
 ): ReconcileResult {
   // Before anything is read, and long before anything is written: from here on this
   // function only ever decides what to unlink.
@@ -549,6 +561,7 @@ function reconcileOneDir(
     }
 
     if (!desired.has(id)) {
+      if (options.removable && !options.removable(id, resolve(dir, entry.target))) continue;
       if (remove(path, out)) out.unlinked.push(id);
       else out.blocked.push(id);
       continue;
@@ -790,9 +803,57 @@ export function skillDrift(cfg: SkillsConfig, catalog: Catalog, dirs: string[] =
  */
 export function uninstallSkillLinks(dirs: string[] = allSkillsDirs()): ReconcileResult {
   return reconcileSkillLinks(
-    { enabled: false, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, skills: {}, generation: 0, generationAt: 0 },
+    { enabled: false, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, globalInstall: false, skills: {}, generation: 0, generationAt: 0 },
     { readable: true, skills: [], present: new Set(), problems: [] },
     dirs,
+  );
+}
+
+/** Every name Mission Control's package.json has carried, so an older installation is known. */
+const INSTALLATION_PACKAGE_NAMES: ReadonlySet<string> = new Set(["mission-control", "fleet-control", "ai-harness"]);
+
+/**
+ * Whether a link's target is an entry in a Mission Control installation's own catalog, which is
+ * what proves Mission Control wrote the link. Nothing records the links an installation made, so
+ * the proof has to be where the target lives, never what it says.
+ *
+ * This build's folder (`skillSourceDir`) proves it outright. Another target proves it only as an
+ * entry of an earlier installation at another path (a moved or older app, another checkout):
+ * `<root>/skills/<id>`, where `<root>/package.json` names Mission Control, which is how a packaged
+ * build and a checkout both lay the catalog out, and its SKILL.md carries the catalog's
+ * `metadata.mission` block. Content alone proves nothing, because an operator's own skill can carry
+ * that block too; it cannot sit in a Mission Control installation's catalog without becoming one
+ * of that installation's skills. A link whose target is gone proves nothing and delivers nothing,
+ * so it stays.
+ */
+export function catalogLinkTarget(id: string, target: string): boolean {
+  if (target === skillSourceDir(id)) return true;
+  const catalog = dirname(target);
+  if (basename(target) !== id || basename(catalog) !== "skills") return false;
+  try {
+    const pkg = JSON.parse(readFileSync(join(dirname(catalog), "package.json"), "utf8")) as { name?: unknown };
+    if (typeof pkg.name !== "string" || !INSTALLATION_PACKAGE_NAMES.has(pkg.name)) return false;
+    return carriesMissionMetadata(readFileSync(join(target, "SKILL.md"), "utf8"));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Remove the links Mission Control created from folders it no longer fills (the session-scoped
+ * skills cleanup), and nothing else.
+ *
+ * The same walk as `uninstallSkillLinks`, so the prefix and symlink-only rules hold, narrowed one
+ * step further because nobody clicked anything: only a link whose target is a catalog folder for
+ * its skill goes (`catalogLinkTarget`). A real directory, an unprefixed entry, and a prefixed link
+ * the operator pointed at their own skill all stay.
+ */
+export function retireSkillLinks(dirs: string[]): ReconcileResult {
+  return reconcileSkillLinks(
+    { enabled: false, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, globalInstall: false, skills: {}, generation: 0, generationAt: 0 },
+    { readable: true, skills: [], present: new Set(), problems: [] },
+    dirs,
+    { removable: catalogLinkTarget },
   );
 }
 

@@ -1,14 +1,23 @@
+import { lstatSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { persistConfigPatch } from "../config-patch-storage.ts";
 import { SkillsConfigSchema } from "@shared/protocol.ts";
 import type { SkillsConfig, SkillsConfigPatch } from "@shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
-import { skillEnabled } from "@shared/skills.ts";
+import { SKILL_DIR_PREFIXES, skillEnabled } from "@shared/skills.ts";
 import { openDb, setAppConfig } from "../db.ts";
 import { readCatalog, type Catalog } from "./catalog.ts";
-import { heldSkillsDirs, reconcileSkillLinks, skillBlockers, uninstallSkillLinks } from "./reconcile.ts";
+import { heldSkillsDirs, reconcileSkillLinks, retireSkillLinks, skillBlockers, uninstallSkillLinks } from "./reconcile.ts";
 import type { ReconcileResult } from "./reconcile.ts";
-import { updateLiveBundles } from "./session-bundle.ts";
+import {
+  clearRetiringSkillFolders,
+  markRetiringSkillFolders,
+  sessionsOnlyOnGlobalLinks,
+  updateLiveBundles,
+} from "./session-bundle.ts";
 import { refreshSessionSkillOverlays } from "./session-overlays.ts";
+import { globalSkillFolders } from "./global-delivery.ts";
+import { recordGlobalSkillLinkCleanup, type GlobalSkillLinkRemoval } from "./cleanup-notice.ts";
 
 // The skills config, mirroring foreman/config.ts: a schema-validated blob over the
 // `app_config` KV, so a new key needs no migration.
@@ -149,16 +158,136 @@ export function reconcileSkills(now = Date.now()): SkillsSyncResult {
   // same way. Neither set's removals are this fleet's generation: no session reads them.
   const held = heldSkillsDirs();
   const cleared = held.length > 0 ? uninstallSkillLinks(held).problems : [];
-  const result = reconcileSkillLinks(stored.config, catalog);
+  const { result, bundles } = reconcileLinksAndBundles(stored.config, catalog, now);
   if (cleared.length > 0) result.problems = [...result.problems, ...cleared];
-  const bundles = syncLiveBundles(stored.config, catalog, result, now);
   if (!result.changed && !bundles) return { ...result, config: stored.config, refused: [] };
   return { ...result, config: persist(stored.config, true, now), refused: [] };
 }
 
 /** Known restore blockers, computed without touching the filesystem. */
 export function preflightSkillsReconcile(config: SkillsConfig): string[] {
-  return [...skillBlockers(config, readCatalog()).values()];
+  return [...skillBlockers(config, readCatalog(), globalSkillFolders(config).write).values()];
+}
+
+/**
+ * The machine-wide folders the config fills: the ones `globalDelivery` writes. The drift check
+ * and the Setup read ask only about these, because a folder being retired holds none of our
+ * links on purpose.
+ */
+export function installedSkillsDirs(config: SkillsConfig = getSkillsConfig()): string[] {
+  return globalSkillFolders(config).write;
+}
+
+/**
+ * Whether the last pass kept a folder's links for a running session that has no folder of its
+ * own. The daemon reconciles again whenever a session leaves while this holds, so the links go
+ * once the last such session ends rather than at the next unrelated toggle.
+ */
+let retirementWaitsOnSessions = false;
+
+export function globalSkillRetirementWaitsOnSessions(): boolean {
+  return retirementWaitsOnSessions;
+}
+
+/** Whether `folder` holds any `mission-`/`fleet-` symbolic link: something a retirement could remove. */
+function holdsOurLinks(folder: string): boolean {
+  let names: string[];
+  try {
+    names = readdirSync(folder);
+  } catch {
+    return false;
+  }
+  return names.some((name) => {
+    if (!SKILL_DIR_PREFIXES.some((prefix) => name.startsWith(prefix))) return false;
+    try {
+      return lstatSync(join(folder, name)).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * One pass over the machine-wide links and the live session folders, in the order that keeps
+ * every running session's skills (the session-scoped-skills cleanup):
+ *
+ * 1. Fill the folders `globalDelivery` writes, exactly as before.
+ * 2. Mark the folders being retired, so the duplicate rule stops counting their links.
+ * 3. Update every live session folder: a skill whose link is about to go is copied in now, and
+ *    the generation that change bumps owes those sessions a reload.
+ * 4. Remove our links from the retired folders (`retireSkillLinks`): the reconciler's own removal
+ *    walk, so only `mission-`/`fleet-` symlinks go, narrowed to those whose target is a catalog
+ *    folder for their skill, so a hand-written skill stays. Only when step 3 brought every live
+ *    folder up to date: with the catalog unreadable or a folder left behind, a session that
+ *    counted on a link could lose the skill, so the links stay and the next pass tries again.
+ *    A folder a running Mission Control session reads with no folder of its own (launched before
+ *    the preview was on) keeps its links too, until that session ends (`sessionsOnlyOnGlobalLinks`):
+ *    step 3 has nothing of that session's to copy into, and it cannot be handed a folder now.
+ * 5. Clear the mark, then note the first removal for the one-time notice.
+ *
+ * With the preview off every folder is written and nothing is retired, which is the pass this
+ * replaced. Synchronous throughout, so no launch can read a bundle between steps 2 and 5.
+ */
+function reconcileLinksAndBundles(
+  cfg: SkillsConfig,
+  catalog: Catalog,
+  now: number,
+): { result: ReconcileResult; bundles: boolean } {
+  const { write, retire } = globalSkillFolders(cfg);
+  const result = reconcileSkillLinks(cfg, catalog, write);
+  retirementWaitsOnSessions = false;
+  if (retire.length === 0) return { result, bundles: syncLiveBundles(cfg, catalog, result, now).changed };
+  const removals: GlobalSkillLinkRemoval[] = [];
+  markRetiringSkillFolders(retire);
+  let bundles: boolean;
+  try {
+    const synced = syncLiveBundles(cfg, catalog, result, now);
+    bundles = synced.changed;
+    if (!synced.complete) {
+      result.problems.push(
+        `kept Mission Control's skill links in ${retire.join(", ")}: the live session skill folders couldn't all be brought up to date first, so removing the links now could take a skill from a running session. The next reconcile tries again.`,
+      );
+    }
+    let waiting = false;
+    // Asked even when the pass is incomplete, so links a session holds are still waited on: the
+    // daemon then reconciles again when it leaves, rather than at the next unrelated trigger.
+    for (const folder of retire) {
+      const holding = cfg.enabled && holdsOurLinks(folder) ? sessionsOnlyOnGlobalLinks(folder) : [];
+      if (holding === null) {
+        waiting = true;
+        result.problems.push(
+          `kept Mission Control's skill links in ${folder}: the running sessions aren't known until discovery's first pass, and one Mission Control started may still load the skills from there. The pass after it decides.`,
+        );
+        continue;
+      }
+      if (holding.length > 0) {
+        waiting = true;
+        result.problems.push(
+          `kept Mission Control's skill links in ${folder}: ${holding.length === 1 ? "a running session" : `${holding.length} running sessions`} Mission Control started without a session skill folder (before the session-scoped-skills preview was on) still load${holding.length === 1 ? "s" : ""} the skills from there. They are removed once ${holding.length === 1 ? "it ends" : "those sessions end"}.`,
+        );
+        continue;
+      }
+      if (!synced.complete) continue;
+      const removed = retireSkillLinks([folder]);
+      if (removed.unlinked.length > 0) {
+        removals.push({ folder, skills: removed.unlinked });
+        result.changed = true;
+        for (const id of removed.unlinked) if (!result.unlinked.includes(id)) result.unlinked.push(id);
+      }
+      for (const problem of removed.problems) if (!result.problems.includes(problem)) result.problems.push(problem);
+    }
+    retirementWaitsOnSessions = waiting;
+  } finally {
+    clearRetiringSkillFolders(retire);
+  }
+  if (removals.length > 0) {
+    try {
+      recordGlobalSkillLinkCleanup(removals, now);
+    } catch (err) {
+      console.error("[skills] couldn't record the global skill cleanup notice:", err);
+    }
+  }
+  return { result, bundles };
 }
 
 /**
@@ -211,14 +340,13 @@ export function applySkillsConfig(patch: SkillsConfigPatch, now = Date.now()): S
     const problem = catalog.problems[0] ?? "the skills catalog can't be read";
     return { changed: false, linked: [], unlinked: [], blocked: [...touched], problems: catalog.problems, config: before, refused: [problem] };
   }
-  const blockers = skillBlockers(asked, catalog);
+  const blockers = skillBlockers(asked, catalog, globalSkillFolders(asked).write);
   const refused = [...touched].filter((id) => blockers.has(id)).map((id) => blockers.get(id) ?? id);
   if (refused.length > 0) {
     return { changed: false, linked: [], unlinked: [], blocked: [...touched], problems: [], config: before, refused };
   }
 
-  const result = reconcileSkillLinks(asked, catalog);
-  const bundles = syncLiveBundles(asked, catalog, result, now);
+  const { result, bundles } = reconcileLinksAndBundles(asked, catalog, now);
   return { ...result, config: persist(asked, result.changed || bundles, now), refused: [] };
 }
 
@@ -227,9 +355,16 @@ export function applySkillsConfig(patch: SkillsConfigPatch, now = Date.now()): S
  * the duplicate rule sees them as they now stand. A bundle whose contents moved is stamped with
  * the generation `persist` is about to write, and its move bumps that generation, which is what
  * owes the sessions reading it a reload - the same watermark the links use. Returns whether any
- * bundle moved. Best-effort: a bundle problem is reported and never refuses the toggle.
+ * bundle moved, and whether every live folder is now up to date (`complete`): false when the
+ * catalog couldn't be read, which leaves every folder as it was, when any folder reported a
+ * problem, or when a recent folder had no readable manifest to update it from. Best-effort: a bundle problem is reported and never refuses the toggle.
  */
-function syncLiveBundles(cfg: SkillsConfig, catalog: Catalog, result: ReconcileResult, now: number): boolean {
+function syncLiveBundles(
+  cfg: SkillsConfig,
+  catalog: Catalog,
+  result: ReconcileResult,
+  now: number,
+): { changed: boolean; complete: boolean } {
   try {
     const bundles = updateLiveBundles(cfg, catalog, cfg.generation + 1, now);
     // A session whose harness links its copies into a private home sees them only once that
@@ -237,9 +372,10 @@ function syncLiveBundles(cfg: SkillsConfig, catalog: Catalog, result: ReconcileR
     const overlays = refreshSessionSkillOverlays(now);
     const problems = [...bundles.problems, ...overlays];
     if (problems.length > 0) result.problems = [...result.problems, ...problems];
-    return bundles.changed;
+    const skipped = cfg.enabled && !catalog.readable;
+    return { changed: bundles.changed, complete: !skipped && !bundles.unsettled && problems.length === 0 };
   } catch (err) {
     result.problems = [...result.problems, `couldn't update session skill folders: ${err instanceof Error ? err.message : String(err)}`];
-    return false;
+    return { changed: false, complete: false };
   }
 }

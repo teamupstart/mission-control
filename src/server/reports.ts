@@ -6,8 +6,10 @@ import { basename, dirname, join, posix, sep } from "node:path";
 import { agentDisplayName, sessionDisplayNameInput, withCurrentReferenceNames } from "@shared/display-name.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { guardedInboxAnnouncements, type InboxAnnouncements } from "./voice/inbox-port.ts";
-import type { PostReportBody } from "@shared/protocol.ts";
+import { PostReportBodySchema, type PostReportBody } from "@shared/protocol.ts";
 import {
+  MISSION_CONTROL_REPORT_AUTHOR,
+  MISSION_CONTROL_REPORT_SESSION_ID,
   REPORT_ANNOUNCE_GRACE_MS,
   REPORT_LIMITS,
   followUpIntent,
@@ -790,6 +792,40 @@ export class ReportManager {
     // session has stopped (confirmed idle, or blocked on you), read the same way a restart reads it.
     this.watch(created.id, session.id, watchStart(live));
     return created;
+  }
+
+  /**
+   * Post a notice from Mission Control itself: a report by `MISSION_CONTROL_REPORT_AUTHOR`, on a
+   * reserved session id that names no session, with no task, repository or document. It lists in
+   * the inbox's Reports section like any report, is read, muted and dismissed the same way, and
+   * offers no reply or follow-up (`replyTarget` answers `notice`). There is no turn to wait out,
+   * so it is announced at once.
+   */
+  postNotice(input: { title: string; body: string }): ReportItem {
+    const { title, body } = PostReportBodySchema.parse(input);
+    const author = MISSION_CONTROL_REPORT_AUTHOR;
+    const now = this.now();
+    const created = inTransaction(() => {
+      const d = openDb();
+      const placeholder = `pending:${randomUUID()}`;
+      const inserted = d.prepare(
+        `INSERT INTO reports (id, session_id, task_id, repository, author_key, author_name, author_spoken_name,
+           author_is_reference_name, author_resident_profile_id, title, body, url, document_name, document_kind, root_id,
+           version, created_at, root_created_at)
+         VALUES (?, ?, NULL, NULL, ?, ?, NULL, 0, NULL, ?, ?, NULL, NULL, NULL, ?, 1, ?, ?)`,
+      ).run(placeholder, MISSION_CONTROL_REPORT_SESSION_ID, author.key, author.name, title, body, placeholder, now, now);
+      const id = reportId(Number(inserted.lastInsertRowid));
+      d.prepare("UPDATE reports SET id = ?, root_id = ? WHERE seq = ?").run(id, id, Number(inserted.lastInsertRowid));
+      return this.getRow(id)!;
+    });
+    this.registry.upsertReport(created);
+    this.announcements.reportPosted(created);
+    // Watched like any report, so a stamp write that fails is written again on the usual backoff
+    // instead of leaving the notice silent. The reserved session id names no session, so the
+    // watch is settled by this stamp, or by its retries, never by a session change.
+    this.watch(created.id, MISSION_CONTROL_REPORT_SESSION_ID, null);
+    this.announce(created.id, "back");
+    return this.getRow(created.id) ?? created;
   }
 
   /**

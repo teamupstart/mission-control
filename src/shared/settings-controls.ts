@@ -1,5 +1,5 @@
 import { SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
-import { EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
@@ -948,6 +948,20 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["skill", "slash command", "symlink", "master"],
     kind: "toggle",
     backup: backupDomains("skills"),
+  },
+  {
+    id: "skills-global-install",
+    label: "Also install for sessions Mission Control didn't start",
+    description: "Link the skill set into every harness's global skills folder, so sessions you start yourself load it too.",
+    category: "skills",
+    anchor: "skills/global-install",
+    keywords: ["skill", "global", "symlink", "machine-wide", "every session", "outside", "hand-started", "~/.claude/skills"],
+    kind: "toggle",
+    // A jump, not a flip: turning it on writes into the operator's home folders and reaches
+    // sessions this app never launched, so the copy naming those folders must be on screen.
+    risky: true,
+    backup: backupDomains("skills"),
+    featureFlag: SESSION_SCOPED_SKILLS_FLAG_ID,
   },
   {
     id: "skills-plan-storage", label: "Plan storage",

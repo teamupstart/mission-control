@@ -197,6 +197,17 @@ export function parseSkill(id: string, text: string): ParsedSkill {
   return { ok: true, skill: { id, name, description, category, enforcement } };
 }
 
+/**
+ * Whether a SKILL.md carries the `metadata.mission` block every catalog skill ships with.
+ *
+ * Asks only whether the block is there, never whether this build could parse the rest: a skill
+ * from an older installation is still Mission Control's even when its fields have since changed.
+ */
+export function carriesMissionMetadata(text: string): boolean {
+  const raw = frontmatterBlock(text);
+  return raw !== null && block(block(parseFrontmatter(raw), "metadata"), "mission") !== undefined;
+}
+
 /** The catalog, plus anything in `skills/` that isn't a readable skill. */
 export interface Catalog {
   /**

@@ -5,6 +5,7 @@ import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { recordsIn } from "../fixtures/records.ts";
+import { keepGlobalSkillLinks, waitForSessionScopedSkills } from "../fixtures/skills-global-install.ts";
 
 // Session-scoped skills (preview), Pi and Gemini CLI.
 //
@@ -15,9 +16,10 @@ import { recordsIn } from "../fixtures/records.ts";
 // what they were given, and a terminal launch is read off the wrapper the scripted terminal
 // boundary was handed.
 //
-// The machine-wide links still exist in this phase, so the duplicate rule leaves every skill
-// they deliver out of a folder. Each case removes one skill's links from every folder that
-// harness reads, as an operator deleting them by hand would, so the folder carries that skill.
+// These cases keep the machine-wide links by turning the global install switch on first, so the
+// duplicate rule leaves every skill they deliver out of a folder. Each case removes one skill's
+// links from every folder that harness reads, as an operator deleting them by hand would, so the
+// folder carries that skill.
 
 const EVIDENCE = artifactsDir("session-scoped-skills-pi-gemini");
 
@@ -40,6 +42,7 @@ async function turnOn(page: Page, daemon: DaemonHandle, filter: string, label: R
 }
 
 async function turnOnPreview(page: Page, daemon: DaemonHandle): Promise<void> {
+  await keepGlobalSkillLinks(daemon);
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   const flags = page.getByRole("region", { name: "Feature flags", exact: true });
   await flags.getByRole("textbox", { name: "Filter feature flags" }).fill("session-scoped");
@@ -49,6 +52,7 @@ async function turnOnPreview(page: Page, daemon: DaemonHandle): Promise<void> {
     mkdirSync(EVIDENCE, { recursive: true });
     await page.screenshot({ path: join(EVIDENCE, "flag-row-on.png") });
   }
+  await waitForSessionScopedSkills(daemon);
 }
 
 async function useRuntime(daemon: DaemonHandle, agent: "pi" | "gemini", runtime: "sdk" | "terminal"): Promise<void> {

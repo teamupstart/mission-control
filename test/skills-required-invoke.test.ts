@@ -13,7 +13,7 @@ import { mkSession } from "./helpers/session-fixture.ts";
 
 const config: SkillsConfig = {
   enabled: true,
-  alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false,
+  alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, globalInstall: false,
   skills: { "pull-request": true },
   generation: 3,
   generationAt: 100,
@@ -59,7 +59,7 @@ test("a required workflow skill uses each harness's native invocation", () => {
 });
 
 test("a required skill can be invoked from the catalog default without a row override", () => {
-  const defaultOn = { ...config, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: true, skills: {} };
+  const defaultOn = { ...config, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: true, globalInstall: false, skills: {} };
   const fromDefault = deps({ config: () => defaultOn });
 
   assert.deepEqual(

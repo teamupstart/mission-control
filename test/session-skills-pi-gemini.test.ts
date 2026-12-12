@@ -48,8 +48,14 @@ const { HARNESS_CAPABILITIES } = await import("../src/shared/harness-capabilitie
 const { GEMINI_HOME_OVERLAY_DIR, prepareGeminiHomeOverlay } = await import("../src/server/harness/gemini/home-overlay.ts");
 const { geminiTerminalMissionLaunch } = await import("../src/server/harness/gemini/launch.ts");
 const { geminiResumeStandingInstructions } = await import("../src/server/harness/resume-tools.ts");
+const { closeDb } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+// Skill toggles here write the skills config, so the database is open: close it before removing
+// its home, or the checkpoint worker can still be writing the WAL there (ENOTEMPTY).
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const IDS = ["alpha", "beta"];
 
@@ -76,7 +82,7 @@ function listed(dir: string): string[] {
 }
 
 function enableAll(): void {
-  setSkillsConfig({ enabled: true, defaultSkillEnabled: true, skills: { alpha: true, beta: true } } as Parameters<typeof setSkillsConfig>[0]);
+  setSkillsConfig({ enabled: true, defaultSkillEnabled: true, globalInstall: false, skills: { alpha: true, beta: true } } as Parameters<typeof setSkillsConfig>[0]);
 }
 
 beforeEach(() => {
@@ -300,7 +306,7 @@ test("an embedded Gemini session's home is not refreshed: it reads its folder at
   const skills = join(stateHome, GEMINI_HOME_OVERLAY_DIR, ".gemini", "skills");
   const config: SkillsConfig = {
     enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository", grillFirstKinds: [],
-    defaultSkillEnabled: true, skills: { alpha: false }, generation: 9, generationAt: 0,
+    defaultSkillEnabled: true, globalInstall: false, skills: { alpha: false }, generation: 9, generationAt: 0,
   };
   const catalog = {
     readable: true,

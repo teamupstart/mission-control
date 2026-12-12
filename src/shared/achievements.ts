@@ -1,5 +1,5 @@
 // The built-in achievements catalogue: every one-off achievement, every ladder and its tiers, and
-// the five Mission Control levels with the achievements that gate them.
+// the six Mission Control levels with the achievements that gate them.
 //
 // Browser-safe, like everything in `shared/`: the daemon's tracker and the dashboard both read
 // this one catalogue. See `docs/achievements.md` for the rules it encodes.
@@ -29,8 +29,9 @@ export type AchievementStart = "backfill" | "live";
 export type AchievementEmblem = { kind: "task"; task: TaskKind } | { kind: "glyph"; glyph: string };
 
 /**
- * When an achievement is shown. An achievement whose feature is behind a preview flag, or behind
- * an integration that is not offered, is hidden while unavailable, and no level depends on one.
+ * When an achievement is shown. An achievement whose feature is behind an integration that is not
+ * offered, or behind a preview flag it names here, is hidden while unavailable, and no level
+ * depends on one. A level gate is never hidden.
  */
 export interface AchievementAvailability {
   /** Shown only while this preview flag is on. */
@@ -78,12 +79,39 @@ export interface LadderDef {
   readonly gateTiers: Readonly<Record<number, number>>;
 }
 
+/**
+ * Where a level stands against Steve Yegge's levels: lined up `at` one of them, `below` the first
+ * one it follows (level 0), or `beyond` the last one (a level past Yegge's coding-agent levels).
+ * `level` is the Yegge level it lines up with, or the one it is below or beyond.
+ */
+export interface YeggePlace {
+  readonly relation: "below" | "at" | "beyond";
+  readonly level: number;
+}
+
+/** A Yegge place as the track shows it: "Below Yegge 5", "Yegge 6", "Beyond Yegge 8". */
+export function yeggeLabel(place: YeggePlace): string {
+  switch (place.relation) {
+    case "below": return `Below Yegge ${place.level}`;
+    case "at": return `Yegge ${place.level}`;
+    case "beyond": return `Beyond Yegge ${place.level}`;
+  }
+}
+
+/** A Yegge place in a sentence or eyebrow: "Yegge level 6", "Beyond Yegge 8". */
+export function yeggePhrase(place: YeggePlace): string {
+  return place.relation === "at" ? `Yegge level ${place.level}` : yeggeLabel(place);
+}
+
 export interface LevelDef {
   readonly level: number;
   readonly name: string;
-  /** The Yegge level this one lines up with, null for level 0. */
-  readonly yegge: number | null;
-  /** Yegge's own description of that level. */
+  /** Where this level stands against Yegge's levels. */
+  readonly yegge: YeggePlace;
+  /**
+   * Yegge's own description of the level it lines up with, or, for a level beyond his, a tagline
+   * in the same style. Level 0's is never shown.
+   */
   readonly yeggeLine: string;
   /** Unlock keys, every one of which must be unlocked to earn the level. */
   readonly gates: readonly string[];
@@ -107,24 +135,34 @@ const glyph = (value: string): AchievementEmblem => ({ kind: "glyph", glyph: val
 const VOICE_FIRST = "Turn on Voice addressing in Settings > Feature flags first.";
 
 /**
- * The five levels. Level 0 is everyone's start; levels 1 to 4 line up with Steve Yegge's levels 5
- * to 8, the four about coding agents. A level is earned when every gate is unlocked, in order.
- * No gate may depend on a preview flag or an integration.
+ * The six levels. Level 0 is everyone's start; levels 1 to 4 line up with Steve Yegge's levels 5
+ * to 8, the four about coding agents, and level 5 goes beyond his level 8. A level is earned when
+ * every gate is unlocked, in order.
+ *
+ * No gate may be hidden: none depends on an integration that may not be offered, and none carries
+ * an `availability` rule. A gate whose feature is a preview, such as the voice gates of level 5,
+ * stays shown while the preview is off, with a how-to that says to turn it on first
+ * (`howWithoutVoice`).
  */
 export const LEVELS: readonly LevelDef[] = [
-  { level: 0, name: "Newcomer", yegge: null, yeggeLine: "Everyone starts here.", gates: [] },
-  { level: 1, name: "Solo", yegge: 5, yeggeLine: "One CLI agent, YOLO", gates: ["first-ship"] },
+  { level: 0, name: "Newcomer", yegge: { relation: "below", level: 5 }, yeggeLine: "Everyone starts here.", gates: [] },
+  { level: 1, name: "Solo", yegge: { relation: "at", level: 5 }, yeggeLine: "One CLI agent, YOLO", gates: ["first-ship"] },
   {
-    level: 2, name: "Squad", yegge: 6, yeggeLine: "About 3 to 5 agents in parallel",
+    level: 2, name: "Squad", yegge: { relation: "at", level: 6 }, yeggeLine: "About 3 to 5 agents in parallel",
     gates: ["three-at-once", unlockKey("prs-shipped", 50), "on-the-calendar"],
   },
   {
-    level: 3, name: "Fleet", yegge: 7, yeggeLine: "10 or more agents, managed by hand",
+    level: 3, name: "Fleet", yegge: { relation: "at", level: 7 }, yeggeLine: "10 or more agents, managed by hand",
     gates: ["ten-at-once", unlockKey("prs-shipped", 250), "standing-orders"],
   },
   {
-    level: 4, name: "Orchestrator", yegge: 8, yeggeLine: "Building your own orchestrator",
+    level: 4, name: "Orchestrator", yegge: { relation: "at", level: 8 }, yeggeLine: "Building your own orchestrator",
     gates: ["command-deck", "your-own-resident", "workflow-author"],
+  },
+  {
+    level: 5, name: "Maestro", yegge: { relation: "beyond", level: 8 },
+    yeggeLine: "Conducting ensembles and residents by voice, across repositories",
+    gates: [unlockKey("ensembles-run", 5), "all-stations", unlockKey("spoken-messages", 500), "cross-repository-ship"],
   },
 ];
 
@@ -224,6 +262,12 @@ const RAW_ACHIEVEMENTS: readonly RawAchievement[] = [
     did: "A message you spoke was routed to an agent.",
   },
   {
+    id: "all-stations", group: "discovery", name: "All stations", emblem: glyph("⊛"), start: "backfill", handsOn: true,
+    how: "Within 15 minutes, speak to three residents from three different profiles while all three are running, and have each one answer.",
+    howWithoutVoice: `${VOICE_FIRST} Then, within 15 minutes, speak to three residents from three different profiles while all three are running, and have each one answer.`,
+    did: "Three residents from three profiles answered what you spoke to them, within 15 minutes.",
+  },
+  {
     id: "line-by-line", group: "discovery", name: "Line by line", emblem: glyph("¶"), start: "live", handsOn: true,
     how: "Send a line comment from the files viewer.", did: "You sent a line comment from the files viewer.",
   },
@@ -287,6 +331,11 @@ const RAW_ACHIEVEMENTS: readonly RawAchievement[] = [
     how: "Merge every pull request in a stacked chain.", did: "Every pull request in a stacked chain merged.",
   },
   {
+    id: "cross-repository-ship", group: "craft", name: "Cross-repository ship", emblem: glyph("⇉"), start: "backfill", handsOn: false,
+    how: "Attach two or more repositories to one task, and merge the pull request it opens in each.",
+    did: "One task's pull requests merged in every repository attached to it.",
+  },
+  {
     id: "plan-to-production", group: "craft", name: "Plan to production", emblem: glyph("⇶"), start: "backfill", handsOn: false,
     how: "Merge every phase task of a phased plan.", did: "Every phase task of a phased plan merged.",
   },
@@ -338,6 +387,10 @@ const RAW_LADDERS: readonly RawLadder[] = [
     id: "repositories-shipped", name: "Repositories shipped to", emblem: glyph("⑂"),
     counts: "Different repositories with at least one shipped pull request", tiers: [1, 3, 5, 10, 25],
   },
+  {
+    id: "spoken-messages", name: "Spoken messages", emblem: glyph("≋"),
+    counts: "Messages you spoke that were delivered to an agent", tiers: [10, 50, 100, 250, 500, 1_000],
+  },
 ];
 
 /** Every ladder. Each tier is its own unlock. */
@@ -381,7 +434,7 @@ export function tierKeysReached(ladderId: string, value: number): string[] {
 
 /**
  * The highest level whose gates, and every lower level's gates, are all unlocked. Gates are never
- * subject to availability, so this needs no flags.
+ * hidden, so this needs no flags.
  */
 export function computeLevel(unlocked: ReadonlySet<string> | readonly string[]): number {
   const has = unlocked instanceof Set ? unlocked : new Set(unlocked);

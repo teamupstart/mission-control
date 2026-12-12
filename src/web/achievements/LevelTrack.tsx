@@ -1,4 +1,4 @@
-import { MAX_LEVEL } from "@shared/achievements.ts";
+import { MAX_LEVEL, yeggeLabel, yeggePhrase } from "@shared/achievements.ts";
 import { AchievementEmblem } from "./AchievementEmblem.tsx";
 import { TOP_LEVEL_CAPTION, TRACK_CAPTION, type GateModel, type StationModel } from "./model.ts";
 
@@ -25,7 +25,7 @@ function GateChip({ gate }: { gate: GateModel }): React.JSX.Element {
 }
 
 /**
- * The five levels on a rail, one station each, filled to the current level plus the share of the
+ * Every level on a rail, one station each, filled to the current level plus the share of the
  * next level's gates already met.
  *
  * Exported for the celebrations: the level-up and summary dialogs draw the `compact` track, which
@@ -43,8 +43,10 @@ export function LevelTrack({
   compact?: boolean;
 }): React.JSX.Element {
   const top = stations.find((station) => station.state === "current")?.level.level === MAX_LEVEL;
+  // The stylesheet lays out one column per station and runs the rail between the outer centres.
+  const columns = { "--level-count": stations.length } as React.CSSProperties;
   return (
-    <div className={`level-track${compact ? " is-compact" : ""}`}>
+    <div className={`level-track${compact ? " is-compact" : ""}`} style={columns}>
       <div className="level-rail" aria-hidden>
         <span className="level-rail-fill" style={{ width: `${railFill}%` }} />
       </div>
@@ -61,8 +63,8 @@ export function LevelTrack({
               {level.name}
               <span className="sr-only">, {STATE_WORDS[state]}</span>
             </span>
-            <span className="level-yegge">{level.yegge === null ? "Below Yegge 5" : `Yegge ${level.yegge}`}</span>
-            {!compact && level.yegge !== null && <span className="level-yegge-line">{level.yeggeLine}</span>}
+            <span className="level-yegge">{yeggeLabel(level.yegge)}</span>
+            {!compact && level.yegge.relation !== "below" && <span className="level-yegge-line">{level.yeggeLine}</span>}
             {!compact && (
               <ul className="level-gates" aria-label={`What ${level.name} needs`}>
                 {gates.length === 0 ? (
@@ -95,7 +97,7 @@ export function NextStopPanel({ next }: { next: StationModel }): React.JSX.Eleme
       <div className="next-stop-label">
         <p className="next-stop-eyebrow">Next stop</p>
         <h3 id="next-stop-title">{level.level} · {level.name}</h3>
-        <p className="next-stop-yegge">Yegge level {level.yegge}: {level.yeggeLine.toLowerCase()}</p>
+        <p className="next-stop-yegge">{yeggePhrase(level.yegge)}: {level.yeggeLine.toLowerCase()}</p>
       </div>
       <ul className="next-stop-gates">
         {gates.map((gate) => {

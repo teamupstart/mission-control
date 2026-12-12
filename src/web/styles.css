@@ -45963,12 +45963,13 @@ button.vi { cursor: pointer; }
   background: linear-gradient(180deg, color-mix(in oklab, var(--achievement) 6%, var(--panel)), var(--panel));
 }
 .level-track { position: relative; }
-/* The rail runs between the first and last station centres: five equal columns put those at
-   10% and 90%, so the fill is a share of that span. */
+/* The rail runs between the first and last station centres: `--level-count` equal columns (one
+   per level, set by the track) put those half a column in from each edge, so the fill is a share
+   of that span. */
 .level-rail {
   position: relative;
   height: 4px;
-  margin: 18px 10% 0;
+  margin: 18px calc(50% / var(--level-count, 6)) 0;
   border-radius: 2px;
   background: color-mix(in oklab, var(--exited) 34%, var(--bg-2));
 }
@@ -45982,7 +45983,7 @@ button.vi { cursor: pointer; }
 .level-stations {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--level-count, 6), minmax(0, 1fr));
   margin: -22px 0 0;
   padding: 0;
   list-style: none;

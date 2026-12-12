@@ -245,6 +245,23 @@ export function withLandedLessons(learner: CopilotLearner, now: number): Copilot
   return changed ? { ...learner, tips, lessons } : null;
 }
 
+/**
+ * The learner record with a pending tip retired as `shown` once its rule no longer fires (the
+ * question was answered, the resident resumed) or no longer exists, so a card that is no longer
+ * true neither stays in the console nor blocks every later tip. Null when nothing changed.
+ */
+export function withStalePendingRetired(learner: CopilotLearner, records: CopilotTipRecords): CopilotLearner | null {
+  let changed = false;
+  const tips = learner.tips.map((tip) => {
+    if (tip.state !== "pending") return tip;
+    const rule = copilotTipRule(tip.ruleId);
+    if (rule && rule.fires(records, learner)) return tip;
+    changed = true;
+    return { ...tip, state: "shown" as const, shownAt: records.now };
+  });
+  return changed ? { ...learner, tips } : null;
+}
+
 /** The tip waiting in the console, or null. */
 export function pendingCopilotTip(learner: CopilotLearner): CopilotPendingTip | null {
   const tip = learner.tips.find((candidate) => candidate.state === "pending");

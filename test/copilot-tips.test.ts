@@ -20,6 +20,7 @@ import {
   pendingCopilotTip,
   withLandedLessons,
   withRaisedTip,
+  withStalePendingRetired,
   type CopilotTipRecords,
 } from "../src/server/copilot/tips.ts";
 import { emptyCopilotLearner, withFeatureUse } from "../src/server/copilot/learner.ts";
@@ -125,6 +126,22 @@ test("the limits: Quiet mode, the daily wake off, one pending at a time", () => 
   const pending = withRaisedTip(learner, rule("first-dispatch"), T0 - 10 * HOUR);
   assert.match(copilotTipLimit(pending, on, "beginner", T0, true)!, /already waiting/);
   assert.equal(nextCopilotTip(quiet(), pending, on, "beginner", true), null);
+});
+
+test("a pending tip that stops being true is retired as shown, so it no longer blocks the next tip", () => {
+  const asked = { ...quiet(), oldestWaitingQuestionAt: T0 - HOUR };
+  const pending = withRaisedTip(dispatched(), rule("inbox-waiting"), T0 - 5 * HOUR);
+  assert.equal(withStalePendingRetired(pending, asked), null, "still true: kept");
+  // The question was answered with the mouse, so the inbox was never opened by key.
+  const retired = withStalePendingRetired(pending, quiet())!;
+  const tip = retired.tips.find((candidate) => candidate.ruleId === "inbox-waiting")!;
+  assert.equal(tip.state, "shown");
+  assert.equal(tip.shownAt, T0);
+  assert.equal(pendingCopilotTip(retired), null);
+  assert.equal(nextCopilotTip(quiet(), retired, on, "beginner", true)?.ruleId, "scout-unused");
+  // spend-near-cap has no landing: the resident resuming retires it too.
+  const paused = withRaisedTip(dispatched(), rule("spend-near-cap"), T0 - 5 * HOUR);
+  assert.equal(withStalePendingRetired(paused, quiet())!.tips.at(-1)!.state, "shown");
 });
 
 test("the limits on a fake clock: two a day, four hours apart, and one a day when set to 1", () => {

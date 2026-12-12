@@ -93,7 +93,7 @@ test("exactly one Mission MCP tool is named for achievements, and only Copilot h
   assert.deepEqual(MISSION_MCP_TOOLS.filter((tool) => ACHIEVEMENT.test(tool)), [COPILOT_EXCEPTION]);
   assert.ok((COPILOT_MISSION_MCP_TOOLS as readonly string[]).includes(COPILOT_EXCEPTION));
   // An ordinary session's server never offers it; Copilot's restricted server does.
-  assert.ok(MISSION_MCP_RESTRICTED_ONLY_TOOLS.includes(COPILOT_EXCEPTION));
+  assert.ok((MISSION_MCP_RESTRICTED_ONLY_TOOLS as readonly string[]).includes(COPILOT_EXCEPTION));
   assert.equal(missionMcpToolOffered(null, COPILOT_EXCEPTION), false);
   // Only the daemon's own probe of a bundle sees it on an unrestricted server.
   assert.equal(missionMcpToolOffered(null, COPILOT_EXCEPTION, true), true);
@@ -101,6 +101,21 @@ test("exactly one Mission MCP tool is named for achievements, and only Copilot h
   assert.equal(missionMcpToolOffered(["list_tasks"], COPILOT_EXCEPTION), false);
   // Reading progress is suggesting, so a wake may do it.
   assert.equal((COPILOT_WAKE_REFUSED_TOOLS as readonly string[]).includes(COPILOT_EXCEPTION), false);
+});
+
+// Copilot's Phase 2 and 3 tools, offered to every server and refused by the daemon for any caller
+// but Copilot. Every later `copilot_*` tool is restricted-only, so no other agent sees its name.
+const COPILOT_TOOLS_OFFERED_TO_ALL = ["copilot_search_docs", "copilot_read_doc", "copilot_show"];
+
+test("every Copilot-only tool Copilot's server names is one only a restricted server offers", () => {
+  for (const tool of MISSION_MCP_RESTRICTED_ONLY_TOOLS) {
+    assert.ok((COPILOT_MISSION_MCP_TOOLS as readonly string[]).includes(tool), `${tool} is in Copilot's tool list`);
+  }
+  for (const tool of COPILOT_MISSION_MCP_TOOLS) {
+    if (!tool.startsWith("copilot_") || COPILOT_TOOLS_OFFERED_TO_ALL.includes(tool)) continue;
+    assert.ok((MISSION_MCP_RESTRICTED_ONLY_TOOLS as readonly string[]).includes(tool),
+      `${tool} is Copilot-only, so add it to MISSION_MCP_RESTRICTED_ONLY_TOOLS or every agent's server lists it`);
+  }
 });
 
 test("among Personas and residents, only Copilot's are told about the tool", () => {

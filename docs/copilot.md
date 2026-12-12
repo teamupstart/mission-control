@@ -274,8 +274,10 @@ did not land may come back once, at least 14 days later.
 
 **Limits.** The daemon enforces them, whatever Copilot is told:
 
-- At most one tip waits at a time.
-- At most two a day, at least four hours apart. The `tips.perDay` setting lowers it to one.
+- At most one tip waits at a time. A waiting tip that stops being true (the question was
+  answered, the resident resumed) leaves the console on its own.
+- At most two a day, at least four hours apart. The `tips.perDay` setting lowers it to one. A
+  rule you told Copilot you already know, before any tip raised it, does not count.
 - **Quiet mode** in the menu stops tips. Turning the daily wake off stops them too.
 
 ## The daily wake

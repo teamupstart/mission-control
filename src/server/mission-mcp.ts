@@ -14,7 +14,7 @@ import {
 import { dirname, join } from "node:path";
 import type { Task, TaskKind } from "@shared/types.ts";
 import { taskGrillsFirst } from "@shared/task.ts";
-import { MISSION_MCP_PROBE_ENV } from "@shared/mission-mcp-calls.ts";
+import { MISSION_MCP_PROBE_ENV, MISSION_MCP_RESTRICTED_ONLY_TOOLS } from "@shared/mission-mcp-calls.ts";
 import {
   PRODUCT_ISSUE_CLIENT_ENV,
   type ProductIssueClient,
@@ -215,10 +215,9 @@ export const COPILOT_MISSION_MCP_TOOLS = [
   // Show (Phase 3): open a screen, point at an element, or start a tour. Never on a wake turn.
   "copilot_show",
   // Memory (Phase 4): read and record the learner record, and read the person's progress, the
-  // one named exception to the rule that agents never see it (`docs/copilot.md#memory`).
-  "copilot_get_learner",
-  "copilot_record_learning",
-  "copilot_get_achievements",
+  // one named exception to the rule that agents never see it (`docs/copilot.md#memory`). Declared
+  // once, as the tools only a restricted server offers.
+  ...MISSION_MCP_RESTRICTED_ONLY_TOOLS,
   // Voice (Phase 4): answer a voice question aloud. Never on a wake turn.
   "spoken_reply",
 ] as const satisfies readonly (MissionMcpTool | `${MissionMcpTool}:${string}`)[];

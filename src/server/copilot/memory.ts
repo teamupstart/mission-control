@@ -22,6 +22,7 @@ import {
   copilotTipRule,
   nextCopilotTip,
   pendingCopilotTip,
+  withStalePendingRetired,
   withLandedLessons,
   withRaisedTip,
   type CopilotTipRecords,
@@ -223,6 +224,7 @@ export class CopilotMemory {
         for (const use of uses) next = withFeatureUse(next, use.feature, use.at);
         next = this.withPreviewFlagsSeen(next, now);
         next = withLandedLessons(next, now) ?? next;
+        next = withStalePendingRetired(next, this.records(next, now)) ?? next;
         const rule = nextCopilotTip(this.records(next, now), next, live.settings, level, live.loopEnabled);
         if (rule) next = withRaisedTip(next, rule, now);
         return next === learner ? null : next;
@@ -427,8 +429,10 @@ export class CopilotMemory {
         case "tip": {
           const tip = learner.tips.find((candidate) => candidate.ruleId === input.ruleId);
           const rule = copilotTipRule(input.ruleId)!;
+          // A rule Mission Control never raised gets `raisedAt` 0: the person saying "I know this"
+          // is not a tip raised, so it takes no place in the day's cap or the spacing between tips.
           const next = {
-            ...(tip ?? { ruleId: rule.ruleId, raisedAt: now, text: rule.text, rewritten: false, offers: 1, shownAt: now, dismissedAt: null, learnedAt: null }),
+            ...(tip ?? { ruleId: rule.ruleId, raisedAt: 0, text: rule.text, rewritten: false, offers: 1, shownAt: null, dismissedAt: null, learnedAt: null }),
             state: input.state,
             ...(input.state === "learned" ? { learnedAt: now } : { dismissedAt: now }),
           };

@@ -161,6 +161,17 @@ test("Don't suggest this dismisses the rule; later events never raise it again",
   assert.equal(h.memory.tipAction("no-such-rule", "show").ok, false);
 });
 
+test("recording a rule Mission Control never raised takes no place in the day's cap or spacing", () => {
+  const h = harness();
+  assert.equal(h.memory.record({ kind: "tip", ruleId: "palette", state: "learned" }).ok, true);
+  const recorded = readCopilotLearner(h.now()).learner.tips.find((tip) => tip.ruleId === "palette")!;
+  assert.equal(recorded.raisedAt, 0);
+  assert.equal(recorded.state, "learned");
+  // The next real tip is raised at once, not four hours later.
+  h.memory.evaluate();
+  assert.equal(h.tips.at(-1)?.ruleId, "first-dispatch");
+});
+
 test("Quiet mode and the daily wake off raise nothing", () => {
   const quiet = harness({ override: { tips: { enabled: false } } });
   quiet.memory.evaluate();

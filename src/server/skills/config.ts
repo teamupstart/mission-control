@@ -145,7 +145,8 @@ export function reconcileSkills(now = Date.now()): SkillsSyncResult {
   if (stored.missing) setAppConfig(CONFIG_ENTRY, stored.config);
   // A preview harness whose flag is off keeps none of our links: one written while the flag
   // was on is taken back, so turning the preview off leaves its directory as we found it.
-  // Its removals are not this fleet's generation - no session that can read them is running.
+  // The folders an older build filled inside the operator's own state home are cleared the
+  // same way. Neither set's removals are this fleet's generation: no session reads them.
   const held = heldSkillsDirs();
   const cleared = held.length > 0 ? uninstallSkillLinks(held).problems : [];
   const result = reconcileSkillLinks(stored.config, catalog);

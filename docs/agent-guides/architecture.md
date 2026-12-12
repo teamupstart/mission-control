@@ -286,7 +286,8 @@ terminal standing: when a worker appeared is not evidence of whose it is, since 
 launch's agent can be discovered late. Prompt acceptance is read from the delivered session
 alone, for the same reason.
 
-An invalid stored runtime falls back to terminal and reports what was dropped. If SDK was requested but no supervisor exists, fail instead of silently changing runtime.
+A missing or unusable stored runtime falls back to the harness's first supported runtime.
+An unknown or unsupported stored choice is reported. A resolved SDK runtime requires a supervisor.
 
 A dispatch that declares required Mission MCP tools fails on both arms unless the launch carries the registration **and** the built bundle publishes those tools, established by one real `initialize` + `tools/list` handshake cached per build. Fail before the agent spawns: a scout that cannot call `submit_scout_artifacts`, or a member that cannot call `submit_ensemble_result`, cannot finish its task normally, and the existence check alone cannot see a stale `dist/`. A human may explicitly confirm closing a scout without its report after seeing the archive warning; automatic completion remains gated. An MCP-client dispatch declaring no tools never spawns that probe and is unaffected.
 

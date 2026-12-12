@@ -91,8 +91,6 @@ let pickerOpen = false;
 let parked: PromptBox | null = null;
 /** Each start or stop makes the work of the one before it stale. */
 let generation = 0;
-/** The launcher was opened by `/mission-control-dispatch`, which is behind Headless mode alone: filing skips the `modv2-launcher` check too. Reset with the wiring. */
-let flagBypass = false;
 
 function redraw($: EngineInterface): Promise<unknown> {
   return update($, launcherAtom, (n) => n + 1);
@@ -116,7 +114,6 @@ export async function startLauncher($: EngineInterface, next: LauncherWiring, fr
 export async function stopLauncher($: EngineInterface): Promise<void> {
   if (wiring) await launcherEvent($, { type: "ended" });
   generation += 1;
-  flagBypass = false;
   waitTimer?.cancel();
   waitTimer = null;
   wiring = null;
@@ -229,7 +226,7 @@ async function fileInBackground($: EngineInterface, task: TaskProposal, words: s
   const mine = generation;
   const live = await previewState(wiring);
   if (mine !== generation || !wiring) return;
-  if (live !== "on" && !(live === "off" && flagBypass)) {
+  if (live !== "on" && !(live === "off" && task.skipsLauncherFlag)) {
     // Nothing is filed: the chip comes back with the reason and the description back in the box.
     await launcherEvent($, { type: "refused", line: live === "off" ? LAUNCHER_FLAG_OFF : PREVIEW_UNCONFIRMED });
     return;
@@ -457,8 +454,7 @@ export async function summonLauncher(
   if (options.requireLauncherFlag !== false && answer.value.launcherMenu !== true) return LAUNCHER_FLAG_OFF;
   // The registration took a moment: Claude may have opened a chip meanwhile.
   if (chipOwnsKeys(state)) return LAUNCHER_BUSY;
-  flagBypass = options.requireLauncherFlag === false;
-  await launcherEvent($, { type: "summon", kind: request.kind, words: request.words });
+  await launcherEvent($, { type: "summon", kind: request.kind, words: request.words, skipsLauncherFlag: options.requireLauncherFlag === false });
   return null;
 }
 

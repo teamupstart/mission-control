@@ -368,8 +368,9 @@ async function saved(write: Promise<unknown>, text: string): Promise<{ text: str
 /** `/mission-dispatch`: the launcher at any point in the session (`launcher-command.ts`). */
 async function dispatchCommand($: EngineInterface, args: string, requireLauncherFlag = true): Promise<{ text?: string; exitCode?: number }> {
   const command = parseLauncherCommand(args);
-  if (!requireLauncherFlag) {
-    // Behind Headless mode alone: checked live before any argument, so `inbox` and `pane` are refused too.
+  if (!requireLauncherFlag && command.type !== "launcher") {
+    // Behind Headless mode alone: `inbox` and `pane` check it live too. The launcher arguments register
+    // inside `summonLauncher`, so they are not asked twice.
     const refused = await headlessRefusal();
     if (refused !== null) return { text: refused, exitCode: 1 };
   }

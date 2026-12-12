@@ -299,7 +299,10 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   assert.ok(piTool);
 
   const definitions = (await claude.listTools()).tools;
-  assert.deepEqual(definitions.map(tool => tool.name).sort(), [...MISSION_MCP_TOOLS].sort());
+  // An ordinary session's server lists every declared tool but Copilot's restricted-only ones.
+  const { MISSION_MCP_RESTRICTED_ONLY_TOOLS } = await import("../src/shared/mission-mcp-calls.ts");
+  assert.deepEqual(definitions.map(tool => tool.name).sort(),
+    MISSION_MCP_TOOLS.filter(tool => !(MISSION_MCP_RESTRICTED_ONLY_TOOLS as readonly string[]).includes(tool)).sort());
   const definition = definitions.find(tool => tool.name === "mission_settings")!;
   assert.deepEqual(definition.inputSchema, piTool.parameters);
   assert.deepEqual(Object.keys(definition.inputSchema.properties ?? {}).sort(),
@@ -1238,11 +1241,32 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     assert.deepEqual(await call(claude, { ...set, key, value: "merge" }), { ok: true, operation: "set", key, value: "merge" });
   });
 
+  await t.test("the global skills switch is offered with the session-scoped-skills preview and only the operator changes it", async () => {
+    const key = "skills.globalInstall";
+    applyFeatureFlagIntent({ kind: "flag", id: "session-scoped-skills", enabled: false });
+    try {
+      await call(claude, { ...get, key }, "unknown_key");
+    } finally {
+      applyFeatureFlagIntent({ kind: "flag", id: "session-scoped-skills", enabled: true });
+    }
+    const found = await call(claude, { operation: "find", query: "Also install for sessions Mission Control didn't start" }) as {
+      matches: Array<{ key: string; access: string }>;
+    };
+    assert.ok(found.matches.some(match => match.key === key && match.access === "protected"), "find lists the switch as protected");
+    await call(claude, { ...get, key }, "protected", "Manage this setting in Settings > Skills.");
+    await call(claude, { ...set, key, value: true }, "protected", "Manage this setting in Settings > Skills.");
+    assert.equal(getSkillsConfig().globalInstall, false);
+  });
+
   await t.test("Skills enablement and catalog choices reconcile links and retain other preferences", async t => {
     const catalog = join(home, "fixture-skills-catalog");
     const previousCatalog = process.env.MISSION_SKILLS_DIR;
     process.env.MISSION_SKILLS_DIR = catalog;
+    // The machine-wide links this asserts are written only while the session-scoped-skills
+    // preview is off (or its global switch is on); `skills-global-cleanup.test.ts` covers it on.
+    applyFeatureFlagIntent({ kind: "flag", id: "session-scoped-skills", enabled: false });
     t.after(() => {
+      applyFeatureFlagIntent({ kind: "flag", id: "session-scoped-skills", enabled: true });
       if (previousCatalog === undefined) delete process.env.MISSION_SKILLS_DIR;
       else process.env.MISSION_SKILLS_DIR = previousCatalog;
     });

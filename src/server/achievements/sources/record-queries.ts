@@ -6,8 +6,9 @@
 // the same rule. Nothing here writes, and nothing here adds an actor: "you did it" is read only
 // from a record that already names who acted (`isAchievementOperator`).
 //
-// A tour's own work never counts: a task labelled `tour-demo` (`notTourDemoTaskSql`), and the
-// sessions that ran one (`TOUR_DEMO_SESSIONS_SQL`) for records keyed by session.
+// A tour's own work never counts: a task labelled `tour-demo` (`notTourDemoTaskSql`), the
+// sessions that ran one (`TOUR_DEMO_SESSIONS_SQL`) for records keyed by session, and an ensemble
+// whose members ran one (`notTourDemoEnsembleSql`).
 
 import type { DatabaseSync } from "node:sqlite";
 import { BUILTIN_WORKFLOW_ID_PREFIX } from "@shared/builtin-workflow.ts";
@@ -18,8 +19,8 @@ import { TASK_KINDS, type ReviewActor, type ReviewKind, type ReviewStatus, type 
 import { isApprovingActor } from "@shared/review-item.ts";
 import { pullRequestKey, pullRequestRepoKey } from "../../db.ts";
 import { isAchievementOperator } from "../actors.ts";
-import { notTourDemoTaskSql, TOUR_DEMO_SESSIONS_SQL } from "../exclusions.ts";
-import { approvesFinalBundle } from "./outcomes.ts";
+import { notTourDemoEnsembleSql, notTourDemoTaskSql, TOUR_DEMO_SESSIONS_SQL } from "../exclusions.ts";
+import { approvesFinalBundle, spokenDeliverySql } from "./outcomes.ts";
 
 const NOT_TOUR = notTourDemoTaskSql("t");
 const NOT_TOUR_SESSION = (column: string) => `${column} NOT IN (${TOUR_DEMO_SESSIONS_SQL})`;
@@ -40,15 +41,25 @@ function exists(db: DatabaseSync, sql: string, ...params: Array<string | number>
 }
 
 /**
+ * The id of every task whose PRIMARY repository's pull request merged: stamped on the task's
+ * current or historical work-episode binding. An SQL fragment for `IN (...)`.
+ */
+const PRIMARY_MERGED_TASK_IDS_SQL = `
+  SELECT task_id FROM task_work_episode_bindings WHERE task_id IS NOT NULL AND pr_url IS NOT NULL AND merged_at IS NOT NULL
+  UNION SELECT task_id FROM historical_task_work_episode_bindings
+    WHERE task_id IS NOT NULL AND pr_url IS NOT NULL AND merged_at IS NOT NULL
+`;
+
+/** SQL true when the `work_episode_prs` row aliased `alias` (a secondary repository's) merged. */
+const secondaryMergedSql = (alias: string) => `(${alias}.merged_at IS NOT NULL OR ${alias}.pr_state = 'merged')`;
+
+/**
  * The id of every task with a merged pull request, as Phase 1's outcomes read a merge: stamped on
  * the task's current or historical work-episode binding, on a secondary repository's row, or on
  * a pull request its agent created. An SQL fragment for `IN (...)`.
  */
-const MERGED_TASK_IDS_SQL = `
-  SELECT task_id FROM task_work_episode_bindings WHERE task_id IS NOT NULL AND pr_url IS NOT NULL AND merged_at IS NOT NULL
-  UNION SELECT task_id FROM historical_task_work_episode_bindings
-    WHERE task_id IS NOT NULL AND pr_url IS NOT NULL AND merged_at IS NOT NULL
-  UNION SELECT task_id FROM work_episode_prs WHERE task_id IS NOT NULL AND (merged_at IS NOT NULL OR pr_state = 'merged')
+const MERGED_TASK_IDS_SQL = `${PRIMARY_MERGED_TASK_IDS_SQL}
+  UNION SELECT p.task_id FROM work_episode_prs p WHERE p.task_id IS NOT NULL AND ${secondaryMergedSql("p")}
   UNION SELECT task_id FROM work_episode_sibling_prs WHERE task_id IS NOT NULL AND (merged_at IS NOT NULL OR pr_state = 'merged')
 `;
 
@@ -93,8 +104,42 @@ export function reportPublished(db: DatabaseSync): boolean {
 
 /** Speak up: a message the operator spoke was delivered to an agent. */
 export function spokenMessageDelivered(db: DatabaseSync): boolean {
-  return exists(db, `SELECT 1 FROM operator_request_deliveries d WHERE d.channel = 'voice'
-    AND ${NOT_TOUR_SESSION("d.session_id")} LIMIT 1`);
+  return exists(db, `SELECT 1 FROM operator_request_deliveries d WHERE ${spokenDeliverySql("d")} LIMIT 1`);
+}
+
+/** How close together the three spoken messages of All stations must be: 15 minutes. */
+export const ALL_STATIONS_WINDOW_MS = 15 * 60_000;
+/** How many residents, each of a different profile, All stations needs answering. */
+export const ALL_STATIONS_PROFILES = 3;
+
+/**
+ * All stations: three messages the operator spoke, each delivered to a resident run of a different
+ * profile (built-in profiles count) and each answered (`final_record_id`, stamped when the
+ * resident's written reply is bound to that request), all delivered within 15 minutes, with all
+ * three runs open at the latest delivery (`created_at` at or before it, `ended_at` unset or after).
+ *
+ * Read from the latest of the three: a delivery qualifies when two others, to two more profiles,
+ * were delivered in the 15 minutes up to it, and all three runs were open at its time. The rows
+ * are read once, oldest first, and each window is scanned back from its latest delivery, so a long
+ * voice history costs one pass rather than one query per delivery. Deliveries at the same moment
+ * are each read as the latest in turn, so their order among themselves does not matter.
+ */
+export function allStationsAnswered(db: DatabaseSync): boolean {
+  const rows = db.prepare(`SELECT d.delivered_at AS at, r.profile_id AS profile, r.created_at AS createdAt, r.ended_at AS endedAt
+    FROM operator_request_deliveries d JOIN resident_runs r ON r.id = d.resident_run_id
+    WHERE ${spokenDeliverySql("d")} AND d.final_record_id IS NOT NULL
+    ORDER BY d.delivered_at`).all() as Array<{ at: number; profile: string; createdAt: number; endedAt: number | null }>;
+  const openAt = (row: (typeof rows)[number], at: number) => row.createdAt <= at && (row.endedAt === null || row.endedAt > at);
+  for (let latest = 0; latest < rows.length; latest++) {
+    const { at, profile } = rows[latest]!;
+    if (!openAt(rows[latest]!, at)) continue;
+    const profiles = new Set([profile]);
+    for (let earlier = latest - 1; earlier >= 0 && rows[earlier]!.at >= at - ALL_STATIONS_WINDOW_MS; earlier--) {
+      if (openAt(rows[earlier]!, at)) profiles.add(rows[earlier]!.profile);
+      if (profiles.size >= ALL_STATIONS_PROFILES) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -112,9 +157,9 @@ export function authoredWorkflowRan(db: DatabaseSync): boolean {
     LIMIT 1`, BUILTIN_WORKFLOW_ID_PREFIX.length, BUILTIN_WORKFLOW_ID_PREFIX);
 }
 
-/** Ensemble conductor: an ensemble run completed. */
+/** Ensemble conductor: an ensemble run completed, outside a tour. */
 export function ensembleCompleted(db: DatabaseSync): boolean {
-  return exists(db, "SELECT 1 FROM ensemble_runs WHERE status = 'completed' LIMIT 1");
+  return exists(db, `SELECT 1 FROM ensemble_runs e WHERE e.status = 'completed' AND ${notTourDemoEnsembleSql("e")} LIMIT 1`);
 }
 
 /** On the calendar: a recurring mission exists or existed. Archiving deletes nothing, so it counts too. */
@@ -138,6 +183,42 @@ export function ownResidentProfile(db: DatabaseSync): boolean {
 export function yoloMerged(db: DatabaseSync): boolean {
   return exists(db, `SELECT 1 FROM inspector_prs p WHERE p.merged_at IS NOT NULL
     AND (p.session_id IS NULL OR ${NOT_TOUR_SESSION("p.session_id")}) LIMIT 1`);
+}
+
+/**
+ * Cross-repository ship: one task with two or more repositories, its primary and at least one
+ * attached in `task_repos` (which holds only the secondary ones), whose pull request merged in
+ * every one. A merge is read as `MERGED_TASK_IDS_SQL` reads it:
+ *
+ * - each secondary repository's on its `work_episode_prs` row, matched by repository;
+ * - the primary's on the task's current or historical work-episode binding, or on a pull request
+ *   the task's agent created (`work_episode_sibling_prs`) that is not known to be outside the
+ *   primary checkout (`in_checkout_repo = 0`) and is not in one of the task's secondary
+ *   repositories.
+ *
+ * A secondary repository whose pull request never opened or never merged holds it back.
+ */
+export function crossRepositoryShipped(db: DatabaseSync): boolean {
+  const secondary = "r.task_id = t.id AND r.repo_root != t.repo_root";
+  const candidates = (db.prepare(`SELECT t.id AS id,
+      t.id IN (${PRIMARY_MERGED_TASK_IDS_SQL}) AS bindingMerged
+    FROM tasks t WHERE ${NOT_TOUR}
+      AND EXISTS (SELECT 1 FROM task_repos r WHERE ${secondary})
+      AND NOT EXISTS (SELECT 1 FROM task_repos r WHERE ${secondary} AND NOT EXISTS (
+        SELECT 1 FROM work_episode_prs p WHERE p.task_id = t.id AND p.repo_root = r.repo_root AND ${secondaryMergedSql("p")}))`)
+    .all() as Array<{ id: string; bindingMerged: number }>);
+  const secondaryRepos = db.prepare("SELECT pr_url AS prUrl FROM work_episode_prs WHERE task_id = ?");
+  const createdMerged = db.prepare(`SELECT pr_url AS prUrl FROM work_episode_sibling_prs
+    WHERE task_id = ? AND (merged_at IS NOT NULL OR pr_state = 'merged') AND (in_checkout_repo IS NULL OR in_checkout_repo != 0)`);
+  for (const candidate of candidates) {
+    if (candidate.bindingMerged) return true;
+    const elsewhere = new Set((secondaryRepos.all(candidate.id) as Array<{ prUrl: string }>)
+      .map((row) => pullRequestRepoKey(row.prUrl) ?? row.prUrl));
+    const primary = (createdMerged.all(candidate.id) as Array<{ prUrl: string }>)
+      .some((row) => !elsewhere.has(pullRequestRepoKey(row.prUrl) ?? row.prUrl));
+    if (primary) return true;
+  }
+  return false;
 }
 
 /**

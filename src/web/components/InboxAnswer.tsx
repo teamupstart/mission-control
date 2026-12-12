@@ -89,6 +89,11 @@ export function InboxAnswer({
       };
     }
     switch (target.kind) {
+      case "notice":
+        return {
+          body: <p className="inbox-line dim">Mission Control posted this notice. There is no one to reply to.</p>,
+          button: null,
+        };
       case "resident-not-running":
         return {
           body: (

@@ -105,6 +105,11 @@ export function residentRestatementOwed(id: string): boolean {
     .get(id) as { compaction_epoch: number; reanchored_epoch: number } | undefined;
   return !!row && row.compaction_epoch > row.reanchored_epoch;
 }
+/** True while a failed compaction waits for its retry: the stored wake is the retry's backoff. */
+export function residentCompactionRetryPending(id: string): boolean {
+  const row = openDb().prepare("SELECT compaction_failures FROM resident_runs WHERE id = ?").get(id) as { compaction_failures: number } | undefined;
+  return !!row && row.compaction_failures > 0;
+}
 /** Count one more consecutive compaction failure and return the new total. */
 export function recordResidentCompactionFailure(id: string): number {
   return (openDb().prepare(`UPDATE resident_runs SET compaction_failures = compaction_failures + 1

@@ -293,10 +293,14 @@ for (const runner of RUNNERS) {
 
   test(`${runner.name}: a call the host slept through can still answer after the wall-clock deadline`, async (t) => {
     // The answer lands past where a wall-clock timeout would already have fired (TIMEOUT_MS),
-    // and well inside the awake budget the sleep left the call (TIMEOUT_MS + SLEPT_MS).
+    // and well inside the awake budget the sleep left the call (TIMEOUT_MS + slept). A subprocess
+    // fake also pays for starting a shell, `sleep` and `cat` before it answers, which a loaded
+    // runner stretched past a 1s sleep's budget; this case sleeps longer so only the deadline it
+    // tests is close, never the one it must stay inside.
+    const slept = 4 * SLEPT_MS;
     setAnswerAfter(TIMEOUT_MS + 500);
     t.after(() => setAnswerAfter(null));
-    const sleep = scriptSleep(SLEPT_MS);
+    const sleep = scriptSleep(slept);
     const release = holdOpen();
     try {
       const value = await runner.start();
@@ -307,11 +311,11 @@ for (const runner of RUNNERS) {
         answeredAt - armedAt > TIMEOUT_MS + 60,
         `answered ${answeredAt - armedAt} ms after arming, before the wall-clock deadline it must outlast`,
       );
-      assert.ok(answeredAt - armedAt < TIMEOUT_MS + SLEPT_MS, "answered after the awake budget too");
+      assert.ok(answeredAt - armedAt < TIMEOUT_MS + slept, "answered after the awake budget too");
       assert.match(JSON.stringify(value), new RegExp(ANSWER));
       assert.equal(runner.cancelled(), false, "a call that answered must not have been cancelled");
       // Nothing fires later: the timeout was cleared when the call settled.
-      await new Promise((resolve) => setTimeout(resolve, TIMEOUT_MS + SLEPT_MS - (Date.now() - armedAt) + 100));
+      await new Promise((resolve) => setTimeout(resolve, TIMEOUT_MS + slept - (Date.now() - armedAt) + 100));
       assert.equal(runner.cancelled(), false, "the cleared timeout must not cancel the work afterwards");
     } finally {
       release();

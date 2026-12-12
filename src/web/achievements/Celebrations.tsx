@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { LEVELS, MAX_LEVEL, type AchievementsView } from "@shared/achievements.ts";
+import { useContext, useEffect, useRef, useState } from "react";
+import { LEVELS, MAX_LEVEL, yeggeLabel, type AchievementsView } from "@shared/achievements.ts";
 import {
   backOnHeadline,
   backfillBreakdown,
@@ -14,8 +14,10 @@ import {
   unlockEmblem,
   unlockName,
 } from "@shared/achievement-celebrations.ts";
-import type { VoiceState } from "@shared/voice.ts";
+import { resolveFeatureFlag } from "@shared/feature-flags.ts";
+import { VOICE_FLAG, type VoiceState } from "@shared/voice.ts";
 import { Overlay, OVERLAY_IDS } from "../components/Overlay.tsx";
+import { FeatureFlagsContext } from "../useFeatureFlag.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { useUiConfig } from "../lib/uiConfig.ts";
 import { AchievementEmblem } from "./AchievementEmblem.tsx";
@@ -27,7 +29,7 @@ import { celebrationHold, useCelebrations, type Celebration } from "./celebratio
 /** How long the ribbon stays before it dismisses itself, unless a pointer or focus rests on it. */
 export const RIBBON_MS = 7_000;
 
-/** Five small numbered circles joined by short lines, the current level filled. */
+/** One small numbered circle per level, joined by short lines, the current level filled. */
 function MiniTrack({ level }: { level: number }): React.JSX.Element {
   return (
     <span className="unlock-ribbon-track" role="img" aria-label={`Level ${level} of ${MAX_LEVEL}`}>
@@ -133,7 +135,8 @@ export function UnlockRibbon({
 /** The track a dialog draws: compact, its fill sliding from `fromPercent` to the new station. */
 function CelebrationTrack({ view, level, fromPercent }: { view: AchievementsView; level: number; fromPercent: number }): React.JSX.Element {
   const unlocked = new Set(view.unlocks.map((unlock) => unlock.key));
-  const stations = stationModels(level, unlocked, view.ladders);
+  // The compact track draws no how-to, so the voice preview plays no part here.
+  const stations = stationModels(level, unlocked, view.ladders, true);
   return (
     <div className="achievement-celebration-track" style={{ "--fill-from": `${fromPercent}%` } as React.CSSProperties}>
       <LevelTrack stations={stations} railFill={railFill(level, stations)} compact />
@@ -141,8 +144,8 @@ function CelebrationTrack({ view, level, fromPercent }: { view: AchievementsView
   );
 }
 
-function stationsAt(view: AchievementsView, level: number): StationModel[] {
-  return stationModels(level, new Set(view.unlocks.map((unlock) => unlock.key)), view.ladders);
+function stationsAt(view: AchievementsView, level: number, voice: boolean): StationModel[] {
+  return stationModels(level, new Set(view.unlocks.map((unlock) => unlock.key)), view.ladders, voice);
 }
 
 /** "Next stop" and its gate cards, each with its how-to. Absent at the top level. */
@@ -151,7 +154,7 @@ function NextStop({ next }: { next: StationModel }): React.JSX.Element {
   return (
     <section className="achievement-celebration-next" aria-label={`Next stop: ${level.level} ${level.name}`}>
       <p className="achievement-celebration-label">
-        Next stop · {level.level} {level.name} · Yegge {level.yegge}: {level.yeggeLine.toLowerCase()}
+        Next stop · {level.level} {level.name} · {yeggeLabel(level.yegge)}: {level.yeggeLine.toLowerCase()}
       </p>
       <ul className="achievement-celebration-gates">
         {gates.map((gate) => {
@@ -211,7 +214,9 @@ export function LevelUpDialog({
   onClose: () => void;
 }): React.JSX.Element {
   const level = celebration.levelReached ?? view.level;
-  const stations = stationsAt(view, level);
+  // A voice gate's how-to says to turn Voice on first while the preview is off.
+  const voice = resolveFeatureFlag(VOICE_FLAG, useContext(FeatureFlagsContext));
+  const stations = stationsAt(view, level, voice);
   const next = level < MAX_LEVEL ? stations[level + 1]! : null;
   return (
     <Overlay

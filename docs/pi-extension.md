@@ -95,7 +95,10 @@ A foreign entry requires its owner to move it before Setup can install. Health r
 repair anything; only explicit install/repair and enabled startup publish.
 
 The destination resolver is shared with skills: `PI_EXTENSIONS_DIR` first, then `pi-extensions`
-under an explicit `MISSION_HOME` (including supported legacy aliases), then Pi's default home.
+under an explicit `MISSION_HOME` (including supported legacy aliases) that is not the default
+state dir, then Pi's default home. The packaged app's `MISSION_HOME` names the default state dir,
+so it publishes to Pi's default home. A link an older packaged build left in
+`<MISSION_HOME>/pi-extensions` is not removed; Pi never read it.
 For a custom `PI_CODING_AGENT_DIR`, set `PI_EXTENSIONS_DIR` to that home's `extensions` directory if Pi sessions started outside Mission Control should discover the integration. Mission Control terminal dispatch passes its verified extension link explicitly.
 An isolated daemon never reconciles a real machine's Pi directory against its own empty intent.
 Hook teardown removes only owned links without changing intent; plain hook installation never

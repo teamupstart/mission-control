@@ -131,6 +131,7 @@ function optimistic(view: SkillsView, patch: SkillsConfigPatch): SkillsView {
     commitPlanHtml: patch.commitPlanHtml ?? view.commitPlanHtml,
     planStorage: patch.planStorage ?? view.planStorage,
     grillFirstKinds: patch.grillFirstKinds ?? view.grillFirstKinds,
+    globalInstall: patch.globalInstall ?? view.globalInstall,
     skills: view.skills.map((s) => ({ ...s, enabled: patch.skills?.[s.id] ?? s.enabled })),
   };
 }

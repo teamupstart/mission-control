@@ -58,6 +58,11 @@ export interface CopilotSupervisorDeps {
   clearTimer?: (timer: ReturnType<typeof setTimeout>) => void;
   /** How long a state reset waits for the ended run's runtime to stop. */
   resetWait?: { attempts: number; intervalMs: number };
+  /**
+   * Stop a session's runtime. Completing a task leaves its session open, and a state reset is
+   * refused while any run's session is, so a reset stops the ended run's session first.
+   */
+  stopSession?: (sessionId: string) => Promise<void>;
 }
 
 /**
@@ -189,9 +194,20 @@ export class CopilotSupervisor {
       this.cancelTimer();
       this.waitingForIdle = null;
       writeSystemResidentSupervision(this.profileId, { failures: 0, stoppedReason: null, stoppedAt: null }, this.now());
+      const ending = live ? getResidentRun(live)?.run : undefined;
+      const endingSession = ending ? this.deps.registry.getTask(ending.taskId)?.sessionId ?? null : null;
       await this.endLiveRun(reason === "reset" ? "Restarted with its state reset." : "Restarted by Mission Control.");
       let resetError: string | null = null;
-      if (options.resetState) resetError = await this.resetState();
+      if (options.resetState) {
+        if (endingSession && this.deps.stopSession) {
+          try {
+            await this.deps.stopSession(endingSession);
+          } catch (error) {
+            console.error("[copilot] could not stop the ended run's session before the state reset:", error);
+          }
+        }
+        resetError = await this.resetState();
+      }
       const refused = await this.launchNow(reason);
       const error = resetError ?? refused;
       return error ? { ok: false as const, error } : { ok: true as const };

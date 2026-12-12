@@ -54,10 +54,18 @@ type BuiltinResidentSettings = Omit<ResidentProfileRevisionInput, "identity" | "
 };
 
 /**
- * Copilot's wake prompt until it has anything to do on a wake. A later phase gives its daily wake
- * work to review and tips to raise; until then a wake costs one short turn and changes nothing.
+ * Copilot's daily wake (`docs/copilot.md#the-daily-wake`). A wake only suggests: Mission Control
+ * refuses every tool that speaks, shows or acts on a wake turn, and lets `copilot_record_learning`
+ * record only the `pendingTip` rewrite. When no tip is pending there is nothing to rewrite, so the
+ * wake records nothing.
  */
-export const COPILOT_WAKE_PROMPT = "This is your daily check-in. Nothing is asked of you on a check-in yet: do not call any tool. Reply with one short line saying you are standing by, and end the turn.";
+export const COPILOT_WAKE_PROMPT = [
+  "This is your daily wake. You may only suggest: do not speak, show, change or create anything.",
+  "1. Call copilot_get_learner. If pendingTip is null, reply with one short line saying there is nothing to suggest today, and end the turn.",
+  "2. Otherwise call copilot_get_achievements (it may be refused; carry on without it) and read featuresUsed, the lessons and the preferences.",
+  "3. Call copilot_record_learning with kind pendingTip, the pending tip's ruleId, and text: one personalized suggestion of at most 280 characters, about the same feature as the pending tip, that fits what the person already uses and their teaching level. Do not repeat anything that is learned or dismissed.",
+  "4. Reply with one short line saying the suggestion is ready, and end the turn.",
+].join("\n");
 
 const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
   copilot: {
@@ -80,6 +88,8 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
       spendCapUsd: 10,
       iterationCap: 200,
     },
+    // The daily wake comes inside these active hours; a message from you is never held.
+    schedule: { enabled: true, days: [1, 2, 3, 4, 5], start: "09:00", end: "18:00", timeZone: null },
     // Launched by the supervisor, never by a desktop click, so no grant could exist anyway.
     authority: { controlOtherSessions: false, inspectOtherSessions: false },
   },

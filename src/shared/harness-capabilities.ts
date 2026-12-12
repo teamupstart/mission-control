@@ -247,10 +247,11 @@ export interface SkillsSpec {
    */
   homeVariable?: string;
   /**
-   * The single directory name used when the daemon runs on an explicit home override. An
-   * isolated daemon has its own, usually empty, config and no business reconciling the
-   * real install's symlinks against it - see `claudeSkillsDir`, which records the data
-   * loss that rule exists to prevent.
+   * The single directory name used when the daemon runs on an explicit home override that is
+   * not the default state dir. An isolated daemon has its own, usually empty, config and no
+   * business reconciling the real install's symlinks against it - see `skillsDirFor`, which
+   * records the data loss that rule exists to prevent, and why an explicit home that IS the
+   * default state dir (the packaged app's) still reconciles the real directory.
    */
   isolatedDirName: string;
 }

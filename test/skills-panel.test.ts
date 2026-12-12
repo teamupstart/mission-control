@@ -49,7 +49,7 @@ function mkRow(over: Partial<SkillRow> = {}): SkillRow {
 }
 
 function mkView(over: Partial<SkillsView> = {}): SkillsView {
-  return { alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], enabled: true, skills: [mkRow()], pending: 0, problems: [], ...over };
+  return { alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], enabled: true, globalInstall: false, delivery: null, skills: [mkRow()], pending: 0, problems: [], ...over };
 }
 
 function render(over: Partial<SkillsState> = {}, geminiEnabled = false): string {

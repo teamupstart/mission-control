@@ -1806,7 +1806,9 @@ test("a confirmed spawn failure retries its signed exit until recovery retires t
     }
     statuses.push((await peer.report(state, instance, proof)).status);
   }), { code: "ERR_INVALID_ARG_VALUE" });
-  await t.waitFor(() => assert.deepEqual(statuses, [200, 503, 200]));
+  // The exit is retried on the supervisor's backoff (250ms, then doubling), so on a loaded runner the
+  // third report can land after waitFor's 1s default. Wait within the test's own timeout instead.
+  await t.waitFor(() => assert.deepEqual(statuses, [200, 503, 200]), { timeout: 8_000 });
   assert.deepEqual(JSON.parse(readFileSync(inventory, "utf8")), []);
   rmSync(ledger);
   store.reset(); await peer.hello();

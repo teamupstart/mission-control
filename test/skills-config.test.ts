@@ -1,6 +1,6 @@
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -89,7 +89,7 @@ test("new and upgraded settings exclude HTML; changing the preference never reco
   assert.equal(Object.hasOwn(JSON.parse(stored.value), "commitPlanHtml"), false, "the saved legacy record lacks the new preference");
   const before = getSkillsConfig();
   assert.equal(skillsConfigProblem(), null);
-  assert.deepEqual(before, { ...legacy, defaultSkillEnabled: false, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository", grillFirstKinds: [] }, "parsing defaults the new preference and preserves legacy values");
+  assert.deepEqual(before, { ...legacy, defaultSkillEnabled: false, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository", grillFirstKinds: [], globalInstall: false }, "parsing defaults the new preference and preserves legacy values");
   const changed = applySkillsConfig({ commitPlanHtml: true }, NOW);
   assert.equal(changed.config.commitPlanHtml, true);
   assert.equal(changed.changed, false);
@@ -477,5 +477,42 @@ test("an unwritable skills dir is reported, never thrown", () => {
     process.env.CLAUDE_SKILLS_DIR = claudeSkills;
     process.env.CODEX_SKILLS_DIR = codexSkills;
     process.env.PI_SKILLS_DIR = piSkills;
+  }
+});
+
+test("on the default state home, reconcileSkills clears the link sets an older build left inside it", () => {
+  // An older packaged build kept full link sets in `<state>/claude-skills` and its siblings,
+  // which no harness reads. Every live folder here stays pinned, so only the retired ones move.
+  const state = join(home, "state");
+  const retiredClaude = join(state, "claude-skills");
+  const retiredCodex = join(state, "codex-skills");
+  rmSync(retiredClaude, { recursive: true, force: true });
+  rmSync(retiredCodex, { recursive: true, force: true });
+  mkdirSync(join(retiredClaude, "mission-mine"), { recursive: true });
+  symlinkSync(join(catalogDir, "alpha"), join(retiredClaude, "mission-alpha"), "dir");
+  mkdirSync(retiredCodex, { recursive: true });
+  symlinkSync(join(catalogDir, "beta"), join(retiredCodex, "mission-beta"), "dir");
+
+  // While this is not the account's default state home, nothing in it is retired.
+  assert.equal(reconcileSkills(NOW).changed, false);
+  assert.deepEqual(readdirSync(retiredClaude).sort(), ["mission-alpha", "mission-mine"]);
+  assert.deepEqual(readdirSync(retiredCodex), ["mission-beta"]);
+
+  // An account home whose `.mission-control` is this state home makes it the default one.
+  const account = tempDir("mission-skills-cfg-account-");
+  symlinkSync(state, join(account, ".mission-control"), "dir");
+  const previousHome = process.env.HOME;
+  process.env.HOME = account;
+  try {
+    const generation = getSkillsConfig().generation;
+    const result = reconcileSkills(NOW + 1);
+    assert.deepEqual(result.problems, []);
+    assert.deepEqual(readdirSync(retiredClaude), ["mission-mine"], "only our links go; the operator's own entry stays");
+    assert.deepEqual(readdirSync(retiredCodex), []);
+    assert.equal(result.changed, false, "clearing folders no session reads owes no reload");
+    assert.equal(getSkillsConfig().generation, generation);
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
   }
 });

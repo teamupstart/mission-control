@@ -21,6 +21,7 @@ import {
   type ResidentProfileRevision,
 } from "./residents.ts";
 import { ResidentScheduleSectionSchema } from "./resident-schedule.ts";
+import { CopilotSettingsOverrideSchema, type CopilotSettingsOverride } from "./copilot.ts";
 
 /**
  * The sections an override may touch, and in each the fields it may state. Persona, workspace,
@@ -66,6 +67,24 @@ export interface ResidentProfileOverrides {
   loop?: Partial<Pick<Section<"loop">, (typeof RESIDENT_OVERRIDE_FIELDS.loop)[number]>>;
   schedule?: Partial<Section<"schedule">>;
   mcp?: Partial<Section<"mcp">>;
+  // Copilot's own settings (Phase 4). Not revision sections: the daemon reads them where they
+  // apply (the tip engine, the loop's wake time, the teaching level), so a change to one never
+  // writes a profile revision and never restarts Copilot.
+  tips?: CopilotSettingsOverride["tips"];
+  dailyWake?: CopilotSettingsOverride["dailyWake"];
+  teachingLevel?: CopilotSettingsOverride["teachingLevel"];
+}
+
+/** The override keys that are Copilot's own settings rather than revision sections (C5, Phase 4). */
+export const COPILOT_SETTINGS_OVERRIDE_KEYS = ["tips", "dailyWake", "teachingLevel"] as const satisfies readonly (keyof CopilotSettingsOverride)[];
+
+/** The Copilot settings an override states, and nothing else. */
+export function copilotSettingsOverride(overrides: ResidentProfileOverrides | null | undefined): CopilotSettingsOverride {
+  const out: CopilotSettingsOverride = {};
+  if (overrides?.tips !== undefined) out.tips = overrides.tips;
+  if (overrides?.dailyWake !== undefined) out.dailyWake = overrides.dailyWake;
+  if (overrides?.teachingLevel !== undefined) out.teachingLevel = overrides.teachingLevel;
+  return out;
 }
 
 /** The stored value of `resident_profile_overrides.overrides_json`, and the PUT body's `overrides`. */
@@ -76,6 +95,7 @@ export const ResidentProfileOverridesSchema = z.object({
   loop: sectionOverride(ResidentLoopSectionSchema.shape, RESIDENT_OVERRIDE_FIELDS.loop).optional(),
   schedule: sectionOverride(ResidentScheduleSectionSchema.shape, RESIDENT_OVERRIDE_FIELDS.schedule).optional(),
   mcp: sectionOverride(ResidentMcpSectionSchema.shape, RESIDENT_OVERRIDE_FIELDS.mcp).optional(),
+  ...CopilotSettingsOverrideSchema.shape,
 }).strict() as unknown as z.ZodType<ResidentProfileOverrides>;
 
 /** `GET /api/residents/profiles/:id/overrides`: what the Copilot section of the Residents page edits. */
@@ -120,12 +140,13 @@ export function coupleExecutionOverride(
 /** Drop empty sections, so "nothing overridden" has one spelling. */
 export function compactProfileOverrides(overrides: ResidentProfileOverrides): ResidentProfileOverrides {
   const out: Record<string, unknown> = {};
-  for (const id of RESIDENT_OVERRIDE_SECTION_IDS) {
+  for (const id of [...RESIDENT_OVERRIDE_SECTION_IDS, "tips", "dailyWake"] as const) {
     const section = overrides[id] as Record<string, unknown> | undefined;
     if (!section) continue;
     const fields = Object.fromEntries(Object.entries(section).filter(([, value]) => value !== undefined));
     if (Object.keys(fields).length > 0) out[id] = fields;
   }
+  if (overrides.teachingLevel !== undefined) out.teachingLevel = overrides.teachingLevel;
   return out as ResidentProfileOverrides;
 }
 

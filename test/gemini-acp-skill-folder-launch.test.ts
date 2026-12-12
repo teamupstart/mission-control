@@ -34,8 +34,15 @@ const { SdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
 const { setSkillsConfig } = await import("../src/server/skills/config.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { SESSION_SCOPED_SKILLS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const { closeDb } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+// The refused launch writes Gemini's global links back and records the operator notice, so the
+// database has been written: close it before removing its home, or the checkpoint worker can
+// still be writing the WAL there when the tree is removed (ENOTEMPTY).
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 mkdirSync(join(catalogDir, "alpha"), { recursive: true });
 writeFileSync(

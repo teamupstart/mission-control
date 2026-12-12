@@ -11,6 +11,7 @@ import {
   McpSetScheduleEnabledSchema,
 } from "@shared/protocol.ts";
 import { ScheduleNextIterationSchema } from "@shared/residents.ts";
+import { COPILOT_SETTINGS_PATCH_FIELDS } from "@shared/resident-overrides.ts";
 import { requestInputReview } from "@shared/request-input.ts";
 import { MEANWHILE_MAX_CHARS } from "@shared/async-input.ts";
 import {
@@ -50,7 +51,7 @@ import {
 import { reviewToolResult } from "@shared/review-item.ts";
 import { OUTCOME_LEDGER_FLAG_ID, RETRO_REPORT_MAX_COMMITS, RETRO_REPORT_RESULTS } from "@shared/outcome-ledger.ts";
 import { ENSEMBLE_LIMITS } from "@shared/ensemble.ts";
-import { COPILOT_FEATURES, COPILOT_SEARCH_LIMIT, COPILOT_TEACHING_LEVEL_CHOICES, COPILOT_TIP_RULE_IDS, CopilotReadDocInputSchema, CopilotSearchDocsInputSchema, type CopilotDocMatch, type CopilotDocPage } from "@shared/copilot.ts";
+import { COPILOT_FEATURES, COPILOT_SEARCH_LIMIT, COPILOT_TIP_RULE_IDS, CopilotReadDocInputSchema, CopilotSearchDocsInputSchema, type CopilotDocMatch, type CopilotDocPage } from "@shared/copilot.ts";
 import { COPILOT_PAGE_TARGETS, COPILOT_SHOW_TOURS, CopilotShowFieldsSchema } from "@shared/copilot-show.ts";
 import { SCOUT_REPORT_PATH_SHAPE, SCOUT_SUBMISSION_LIMITS } from "@shared/scouts.ts";
 import {
@@ -1958,24 +1959,8 @@ server.registerTool(
       "You cannot change your model, spend cap, connectors or instructions; tell the person to edit those in your " +
       "profile on the Residents page. After it saves you restart on the new settings when this turn ends, in a new " +
       "conversation, so say what you changed before you finish.",
-    inputSchema: {
-      dailyWake: z.object({
-        enabled: z.boolean().optional().describe("Whether the daily wake runs at all"),
-        time: z.string().nullable().optional().describe("HH:MM for the wake, or null for any time in active hours"),
-      }).strict().optional(),
-      tips: z.object({
-        enabled: z.boolean().optional().describe("False for Quiet mode: no tips"),
-        perDay: z.union([z.literal(1), z.literal(2)]).optional().describe("At most this many tips a day"),
-      }).strict().optional(),
-      teachingLevel: z.enum(COPILOT_TEACHING_LEVEL_CHOICES).optional(),
-      activeHours: z.object({
-        enabled: z.boolean().optional(),
-        days: z.array(z.number().int().min(0).max(6)).max(7).optional(),
-        start: z.string().optional(),
-        end: z.string().optional(),
-        timeZone: z.string().nullable().optional(),
-      }).strict().optional(),
-    },
+    // The route's own schema, so a value it would refuse (a time of 25:00) is refused here first.
+    inputSchema: COPILOT_SETTINGS_PATCH_FIELDS,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   async (input) => {

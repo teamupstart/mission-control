@@ -133,3 +133,23 @@ test("update_schedule sends the whole definition to the Missions page's update r
     { url: "/mcp/schedules/sched-1/update", tool: "update_schedule" },
   ]);
 });
+
+test("update_copilot_settings validates with the route's own schema, so a value the route refuses never leaves the server", async () => {
+  writeFileSync(credentialPath, "signed-credential\n");
+  requests.length = 0;
+  for (const args of [
+    { dailyWake: { time: "25:00" } },
+    { activeHours: { start: "9am" } },
+    { tips: { perDay: 3 } },
+    { teachingLevel: "guru" },
+    { dailyWake: { enabled: true, model: "opus" } },
+  ]) {
+    const outcome = await call("update_copilot_settings", args);
+    assert.equal(outcome.isError, true, JSON.stringify(args));
+  }
+  assert.equal(requests.length, 0);
+  await call("update_copilot_settings", { dailyWake: { time: "08:30" }, activeHours: { start: "09:00", end: "17:00" } });
+  assert.deepEqual(requests.map(({ url, tool }) => ({ url, tool })), [
+    { url: "/mcp/copilot/settings", tool: "update_copilot_settings" },
+  ]);
+});

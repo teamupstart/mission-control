@@ -232,21 +232,26 @@ const SelfEditTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "a time
  * and active hours. Any other key, the model, the spend cap, connectors and instructions among
  * them, is refused by the strict schema.
  */
-export const CopilotSettingsPatchSchema = z.strictObject({
+export const COPILOT_SETTINGS_PATCH_FIELDS = {
   dailyWake: z.strictObject({
-    enabled: z.boolean().optional(),
-    time: SelfEditTimeSchema.nullable().optional(),
+    enabled: z.boolean().optional().describe("Whether the daily wake runs at all"),
+    time: SelfEditTimeSchema.nullable().optional().describe("HH:MM for the wake, or null for any time in active hours"),
   }).optional(),
   tips: CopilotSettingsOverrideSchema.shape.tips,
   teachingLevel: CopilotSettingsOverrideSchema.shape.teachingLevel,
   activeHours: z.strictObject({
     enabled: z.boolean().optional(),
-    days: z.array(z.number().int().min(0).max(6)).max(7).optional(),
+    days: z.array(z.number().int().min(0).max(6)).max(7).optional().describe("Days the hours apply, 0 is Sunday"),
     start: SelfEditTimeSchema.optional(),
     end: SelfEditTimeSchema.optional(),
     timeZone: z.string().min(1).max(64).nullable().optional(),
   }).optional(),
-}).refine(
+};
+/**
+ * The groups as one strict patch, as the route validates it. `update_copilot_settings` builds its
+ * tool input from `COPILOT_SETTINGS_PATCH_FIELDS`, so the tool and the route share one definition.
+ */
+export const CopilotSettingsPatchSchema = z.strictObject(COPILOT_SETTINGS_PATCH_FIELDS).refine(
   (patch) => Object.values(patch).some((group) => group !== undefined),
   "name at least one of dailyWake, tips, teachingLevel or activeHours",
 );

@@ -572,7 +572,6 @@ export function CopilotConsole({ session, run, onOpenSettings, sidekick = null }
   );
 }
 
-/** The bottom-edge tab that opens a closed console, with the replies that came in meanwhile. */
 /**
  * The console's footer when Copilot hands a request to Sidekick (R2.1, R2.2): Open Sidekick while a
  * Sidekick run is live, otherwise Launch Sidekick, which is the dashboard's own Launch click and so
@@ -598,6 +597,7 @@ function SidekickFooter({ sidekick }: { sidekick: CopilotSidekick }): React.JSX.
   );
 }
 
+/** The bottom-edge tab that opens a closed console, with the replies that came in meanwhile. */
 function CopilotTab({ unread, tip, dock, fallback, paused }: {
   unread: number;
   tip: boolean;

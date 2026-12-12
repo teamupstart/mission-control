@@ -31,6 +31,7 @@ import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
 import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
 import { registerCopilotDocsRoutes, registerCopilotMemoryRoutes, registerCopilotSettingsRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
 import { copilotToolGate } from "./copilot/tool-gate.ts";
+import { copilotCaller } from "./copilot/caller.ts";
 import { reportRetroOutcome } from "./outcome-ledger/report.ts";
 import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
@@ -12079,7 +12080,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return result.ok ? c.json(result.schedule) : scheduleValidationFailure(c, result.error);
   };
   app.post("/api/schedules/:id/update", updateScheduleDefinition);
-  app.post("/mcp/schedules/:id/update", updateScheduleDefinition);
+  // Copilot's `update_schedule`. Only Copilot's own live session may edit a mission over MCP: every
+  // other session edits missions on the Missions page, so the route checks the caller rather than
+  // resting on which servers list the tool.
+  app.post("/mcp/schedules/:id/update", async (c) => {
+    if (!copilotCaller(c, registry)) {
+      return c.json({ error: "Only Copilot's own live session can edit a recurring mission through MCP. Edit it on the Missions page." }, 403);
+    }
+    return updateScheduleDefinition(c);
+  });
 
   const setScheduleEnabledRoute = async (c: Context) => {
     const svc = scheduleService();

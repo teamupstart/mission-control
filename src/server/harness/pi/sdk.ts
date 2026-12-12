@@ -675,6 +675,8 @@ export function piSdkSpec(deps: PiSdkDeps = defaultPiSdkDeps): SdkSpec {
               ...(opts.missionToolsRequired ? [operatorInputGuidance()] : []),
               ...(opts.standingInstructions ? [opts.standingInstructions] : []),
             ],
+            // This session's skill folder (`sessionSkills`, `sdk-option`), read with Pi's own.
+            ...(opts.sessionSkillsDir ? { additionalSkillPaths: [opts.sessionSkillsDir] } : {}),
             // Pi runs in this process, so the environment of the tools it runs is its launch
             // environment: the work unit goes there. Pi has no remote MCP client of its own.
             toolEnv: withWorkUnit(deps.toolEnv(opts.cwd, opts.stateHome, opts.namedEnvironment), opts.workUnitId),

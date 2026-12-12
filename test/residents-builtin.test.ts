@@ -312,3 +312,34 @@ test("built-ins do not count toward the live operator profile bound", () => {
   assert.ok(live.some((profile) => profile.id === SHEPHERD));
   assert.ok(live.some((profile) => profile.id === SIDEKICK));
 });
+
+test("an upgrade that adds the loop switch leaves the looping built-ins on their revision, and moves Sidekick to a new on-call one", () => {
+  // Every revision stored before the switch existed lacks `loop.enabled`. Install the shipped
+  // built-ins, then strip the field from each stored revision, as an earlier build wrote them.
+  store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 1);
+  db.prepare("UPDATE resident_profile_revisions SET settings_json = json_remove(settings_json, '$.loop.enabled')").run();
+  for (const builtin of BUILTIN_RESIDENTS) {
+    const raw = db.prepare("SELECT settings_json FROM resident_profile_revisions WHERE profile_id = ? AND revision = 1")
+      .get(builtin.id) as { settings_json: string };
+    assert.equal(JSON.parse(raw.settings_json).loop.enabled, undefined, `${builtin.id} is stored without the switch`);
+  }
+
+  const written = store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 2);
+
+  for (const slug of ["agent-shepherd", "bug-fix-inspector"]) {
+    const id = builtinResidentProfileId(slug);
+    const profile = store.getResidentProfile(id)!;
+    assert.equal(profile.revision, 1, `${slug}: a missing switch reads as on, which is what ships, so no new revision`);
+    assert.equal(profile.settings.loop.enabled, true);
+    assert.ok(!written.some((entry) => entry.id === id), `${slug} is not rewritten`);
+  }
+  const sidekickId = builtinResidentProfileId("sidekick");
+  const sidekick = store.getResidentProfile(sidekickId)!;
+  assert.equal(sidekick.revision, 2, "Sidekick ships on call, so its upgrade is a new revision");
+  assert.equal(sidekick.settings.loop.enabled, false);
+  assert.equal(store.residentProfileRevision(sidekickId, 1)?.loop.enabled, true, "a run pinned to revision 1 keeps looping");
+  assert.ok(written.some((entry) => entry.id === sidekickId));
+
+  // A second start with nothing changed writes nothing.
+  assert.deepEqual(store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 3), []);
+});

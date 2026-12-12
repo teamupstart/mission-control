@@ -1,4 +1,4 @@
-import type { RetroReason, RetroSummary, Session, TranscriptMessage } from "@shared/types.ts";
+import type { Session, TranscriptMessage } from "@shared/types.ts";
 import { envVar } from "./config.ts";
 import { sessionMessages } from "./harness/index.ts";
 import { noteKeyFor, type Registry } from "./registry.ts";
@@ -41,23 +41,10 @@ const SCAN_HEAD_TURNS = 12;
 /** Recent turns the first pass reads. */
 const SCAN_TAIL_TURNS = 48;
 
-/**
- * The summary for a session, or null when neither reason holds.
- *
- * Pure, and the ONE place the two halves are combined, so the registry cannot decide the
- * question differently from a test. Reason order is fixed rather than incidental:
- * `corrections` first because it is the stronger argument for a retrospective - somebody had
- * to intervene - and because a stable order keeps the rendered tooltip stable.
- */
-export function retroSummary(input: {
-  corrections: boolean;
-  resolvedFindings: number;
-}): RetroSummary | null {
-  const reasons: RetroReason[] = [];
-  if (input.corrections) reasons.push("corrections");
-  if (input.resolvedFindings > 0) reasons.push("findings");
-  return reasons.length > 0 ? { reasons } : null;
-}
+// `retroSummary` lives in its own dependency-free module so the outcome ledger, which both writers
+// of `done` import, can share it without pulling this file's registry and harness imports into
+// their module graph. Re-exported here so every existing caller keeps one import.
+export { retroSummary } from "./retro-summary.ts";
 
 /**
  * A turn's identity for the purposes of "have I already counted this one".

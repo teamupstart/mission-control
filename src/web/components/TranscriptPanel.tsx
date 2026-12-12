@@ -27,7 +27,7 @@ import { liveActivity } from "@shared/session.ts";
 import { pipelineRunHash } from "../workflows/useWorkflowRoute.ts";
 import { api, fetchSubagentLaunch, fetchTranscriptBefore } from "../lib/api.ts";
 import { composerAnswerCommand, inputCommandDraft, pastedCommandDraft, recalledCommandDraft, type CommandDraft } from "../lib/answer-command-draft.ts";
-import { clearDraft, readDraft, readDraftPaste, writeDraft } from "../lib/drafts.ts";
+import { clearDraft, markDraftRecalled, readDraft, readDraftPaste, readDraftRecalled, writeDraft } from "../lib/drafts.ts";
 import { useComposerActivity } from "../lib/composer-activity.ts";
 import { composerEditorRequested, composerKeysHint } from "../lib/composer-editor.ts";
 import { chordFromEvent, formatChord, useKeybindings } from "../lib/keybindings.ts";
@@ -59,7 +59,7 @@ import {
   resumeTail,
   seedTail,
 } from "../lib/transcript-history.ts";
-import { toolChip, toolLineTarget, transcriptRows } from "../lib/tools.ts";
+import { toolChip, toolLineTarget, transcriptRows } from "@shared/transcript-tools.ts";
 import { useWorkspacePaths, type SessionFilesController } from "../lib/sessionFiles.ts";
 import { mergeConversation, type ConversationRow, type ReviewHistory, type ReviewRowDelivery } from "../lib/episodes.ts";
 import type { ReportItem } from "@shared/reports.ts";
@@ -1326,7 +1326,7 @@ export function TranscriptPanel({
     setSending(true);
     const delivered = withAttachments(text, ready);
     const command = composerAnswerCommand(inputRef.current?.value ?? "", readDraftPaste(sessionId, "reply"), delivered);
-    const r = await api.injectPrompt(sessionId, delivered, true, undefined, command);
+    const r = await api.injectPrompt(sessionId, delivered, true, undefined, command, readDraftRecalled(sessionId, "reply"));
     setSending(false);
     if (r.ok) {
       const confirmation = sdkDeliveryConfirmation(r.delivery);
@@ -1379,6 +1379,7 @@ export function TranscriptPanel({
       restore: (text) => {
         input.value = text;
         writeDraft(sessionId, "reply", text, recalledCommandDraft(text, turn.answerCommand ?? (turn.answerChoice === false ? false : undefined)) ?? null);
+        markDraftRecalled(sessionId, "reply", turn.spokenWords !== undefined ? turn.id : undefined);
         input.focus();
         input.setSelectionRange(text.length, text.length);
       },

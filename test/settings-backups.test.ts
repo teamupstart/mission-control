@@ -299,6 +299,36 @@ test("restoring older worktree settings restores them as saved, including a reti
   assert.equal("setupPreservationPending" in restored, false);
 });
 
+test("saying the call sign survives a backup and restore, and a backup taken before it existed restores it off", async () => {
+  const { getVoiceConfig, setVoiceConfig } = await import("../src/server/voice/config.ts");
+  const store = new SettingsBackupStore(join(home, "call-sign-restore"));
+  const service = new SettingsBackupService(workflowStore, store);
+  setVoiceConfig({ spokenReplies: { sayCallSign: true, reports: false } });
+  const saved = makeSnapshot("daily-2026-12-08", "daily", "2026-12-08", "2026-12-08T12:00:00.000Z");
+  store.write(saved);
+  setVoiceConfig({ spokenReplies: { sayCallSign: false, reports: true } });
+  assert.equal((await service.restore(saved.id, saved.digest)).status, "restored");
+  assert.equal(getVoiceConfig().spokenReplies.sayCallSign, true);
+  assert.equal(getVoiceConfig().spokenReplies.reports, false);
+
+  // A build before the setting captured spoken replies without it.
+  const catalogs = captureSettingsCatalogs(workflowStore);
+  const domains = [...captureSettingsConfig(), ...catalogs].sort((left, right) => left.domain.localeCompare(right.domain)).map(domain => {
+    if (domain.domain !== "voice") return domain;
+    const { sayCallSign: _omitted, ...spokenReplies } = (domain.payload as { spokenReplies: Record<string, unknown> }).spokenReplies;
+    return { ...domain, payload: { ...(domain.payload as object), spokenReplies } };
+  });
+  const older = createSettingsBackupEnvelope({ format: SETTINGS_BACKUP_FORMAT, formatVersion: SETTINGS_BACKUP_FORMAT_VERSION,
+    id: "daily-2026-12-07", kind: "daily", createdAt: "2026-12-07T12:00:00.000Z", localDate: "2026-12-07", appVersion: "2.4.0",
+    domains, counts: settingsCatalogCounts(catalogs) });
+  assert.equal(settingsBackupFileText(older).includes("sayCallSign"), false, "the older backup carries no value for the setting");
+  store.write(older);
+  setVoiceConfig({ spokenReplies: { sayCallSign: true } });
+  assert.equal((await service.restore(older.id, older.digest)).status, "restored");
+  assert.equal(getVoiceConfig().spokenReplies.sayCallSign, false);
+  assert.equal(getVoiceConfig().spokenReplies.reports, false);
+});
+
 test("the store writes owner-only files, diagnoses symlinks and bounds reads", () => {
   const root = join(home, "security");
   const store = new SettingsBackupStore(root);

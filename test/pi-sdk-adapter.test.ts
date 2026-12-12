@@ -231,6 +231,15 @@ test("standing instructions ride Pi's system-prompt append, not turn one", async
   assert.deepEqual(none.sdk.created[0]!.appendSystemPrompt, []);
 });
 
+test("the launch's session skill folder is handed to Pi as an extra skill path, and none adds none", async () => {
+  const { sdk } = await launch({ sessionSkillsDir: "/state/session-skills/pi-sdk-1/pi" });
+  assert.deepEqual(sdk.created[0]!.additionalSkillPaths, ["/state/session-skills/pi-sdk-1/pi"]);
+  for (const sessionSkillsDir of [null, undefined]) {
+    const none = await launch({ sessionSkillsDir });
+    assert.equal(none.sdk.created[0]!.additionalSkillPaths, undefined);
+  }
+});
+
 test("a dispatched Pi SDK session carries operator input guidance on launch and resume", async () => {
   for (const resume of [null, "pi-session-1"]) {
     const { sdk, handle } = await launch(
@@ -716,6 +725,7 @@ function modelRuntime(name: string, offered: string[]) {
 function standInVendor(
   runtimes: Array<ReturnType<typeof modelRuntime>>,
   onTrust?: (trusted: boolean) => void,
+  onServices?: (options: { resourceLoaderOptions?: Record<string, unknown> }) => void,
 ) {
   let call = 0;
   let factory: (target: unknown) => Promise<unknown>;
@@ -728,7 +738,9 @@ function standInVendor(
     getAgentDir: () => target.agentDir,
     createAgentSessionServices: async (options: {
       resourceLoaderReloadOptions: { resolveProjectTrust: () => Promise<boolean> };
+      resourceLoaderOptions?: Record<string, unknown>;
     }) => {
+      onServices?.(options);
       const trusted = await options.resourceLoaderReloadOptions.resolveProjectTrust();
       onTrust?.(trusted);
       return {
@@ -771,6 +783,28 @@ function runtimeOptions() {
     toolEnv: {},
   };
 }
+
+test("a session skill folder reaches Pi's resource loader on launch and again on a clear", async () => {
+  const seen: unknown[] = [];
+  const runtime = await createRuntime(
+    standInVendor([modelRuntime("skills", ["deepseek.v3.2"])], undefined, (options) => seen.push(options.resourceLoaderOptions?.additionalSkillPaths)),
+    { ...runtimeOptions(), additionalSkillPaths: ["/state/session-skills/pi-1/pi"] },
+  );
+  try {
+    await runtime.newSession();
+    assert.deepEqual(seen, [["/state/session-skills/pi-1/pi"], ["/state/session-skills/pi-1/pi"]]);
+  } finally { await runtime.dispose(); }
+
+  // None given: the loader's option is not set at all, as before.
+  const without: unknown[] = [];
+  const plain = await createRuntime(
+    standInVendor([modelRuntime("plain", ["deepseek.v3.2"])], undefined, (options) => without.push(options.resourceLoaderOptions && "additionalSkillPaths" in options.resourceLoaderOptions)),
+    runtimeOptions(),
+  );
+  try {
+    assert.deepEqual(without, [false]);
+  } finally { await plain.dispose(); }
+});
 
 test("a resolved project-trust policy preserves allow and deny across replacement", async () => {
   for (const projectTrust of [false, true]) {

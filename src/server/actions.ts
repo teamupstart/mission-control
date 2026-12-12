@@ -1637,6 +1637,8 @@ async function selectOptionLocked(
   deps: PaneDeps,
   beforeWrite?: PromptWriteGuard,
 ): Promise<ActionResult> {
+  const blocked = await menuWalkBlock(session, deps);
+  if (blocked) return blocked;
   const dialog = readPaneDialog(session, await deps.capture(session));
   if (!dialog) return { ok: false, error: NO_MENU };
   // The number alone is a position; the label is what makes it an ANSWER. If the screen
@@ -1803,6 +1805,8 @@ async function submitFormLocked(
   deps: PaneDeps,
   beforeWrite?: PromptWriteGuard,
 ): Promise<FormResult> {
+  const blocked = await menuWalkBlock(session, deps);
+  if (blocked) return blocked;
   let dialog = readPaneDialog(session, await deps.capture(session));
   if (!dialog) return { ok: false, error: NO_MENU };
   if (!dialog.multiSelect) return { ok: false, error: NOT_A_FORM };
@@ -1940,6 +1944,13 @@ async function awaitDialogChange(
 }
 
 const NO_MENU = "no option menu is on this session's screen";
+
+// Refuse a menu walk in a key-swallowing mode before any screen read, so a slow or failed
+// capture cannot turn a transient `paneBlocked` refusal into "no menu" or "the menu changed".
+async function menuWalkBlock(session: Session, deps: PaneDeps): Promise<ActionResult | null> {
+  const pane = deps.pane(session);
+  return pane ? paneWriteBlock(pane) : null;
+}
 
 /** Press Enter, with no text before it - the confirm half of a menu selection. */
 async function injectEnter(session: Session, deps: PaneDeps, beforeWrite?: PromptWriteGuard): Promise<ActionResult> {

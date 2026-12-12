@@ -14,11 +14,13 @@ import { RepoIndexConfigPatchSchema, type RepoIndexConfig, type RepoIndexConfigP
 import { ShapingSettingsIntentSchema, type ShapingConfig } from "@shared/shaping.ts";
 import {
   VOICE_BACKEND_CHOICES, VOICE_CAPTURE_SECONDS, VOICE_CONFIRMATION_PLACEMENTS, VOICE_FLAG, VOICE_INDICATOR_IDS,
-  DIRECT_ANSWER_INTENTS, DIRECT_ANSWER_SCOPES, VOICE_INPUT_DEVICE_BUILT_IN, VOICE_INPUT_DEVICE_SYSTEM_DEFAULT, VOICE_WHEN_UNSURE,
+  DIRECT_ANSWER_INTENTS, DIRECT_ANSWER_SCOPES, REPLY_FILING_MODES, REPLY_SCOPES, SPOKEN_ANSWER_LEVELS, VOICE_INPUT_DEVICE_BUILT_IN, VOICE_INPUT_DEVICE_SYSTEM_DEFAULT, VOICE_WHEN_UNSURE,
   VoiceConfigPatchSchema, VoiceConfigSchema, VoiceIndicatorSelectionSchema, VoiceUiConfigPatchSchema,
 } from "@shared/voice.ts";
 import { SpeechVoiceSchema, type VoiceSpeechVoice } from "@shared/voice-speech.ts";
-import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { VOICE_INBOX_REPLIES_FLAG } from "@shared/voice-replies.ts";
+import { VOICE_CUSTOM_WORDS_FLAG } from "@shared/voice-custom-words.ts";
 import type { SettingsChoice } from "@shared/settings-mcp.ts";
 import { ALL_SETTINGS_CONTROLS } from "@shared/settings-controls.ts";
 import { settingsCategory, settingsCategoryAvailable } from "@shared/settings-registry.ts";
@@ -119,6 +121,12 @@ function shapingSettings(): SettingDescriptor[] {
     field<ShapingConfig>("shaping", `limits.${id}`, "task-shaping-limits", { label: `Task shaping ${id}` })));
 }
 
+/** The Replies settings: readable by sessions, written only by the operator. */
+const REPLY_SETTING_IDS = ["replyFiling", "replyScope", "replyRetentionDays"] as const;
+const voiceRepliesAvailable = () => featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) && featureEnabled(VOICE_INBOX_REPLIES_FLAG);
+/** Spoken answer length: readable and writable by sessions; it stores nothing and only shapes what is said. */
+const answerLengthAvailable = () => featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) && featureEnabled(VOICE_ANSWER_LENGTH_FLAG);
+
 function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
   function inputDevices() {
     return [
@@ -152,6 +160,8 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
     }),
     ...bindTypedSettings({
       schema: VoiceConfigPatchSchema, read: getVoiceConfig, changed,
+      // Composite replacements (`customWords`) state the revision they replace.
+      revision: () => appConfigRevision(APP_CONFIG_ENTRIES.voice),
       apply(patch) {
         if (patch.autoMuteDuringCalls === false) {
           throw new ProtectedSettingValue(controlMetadata("voice-auto-mute").destination);
@@ -160,9 +170,17 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
         if (patch.spokenReplies?.privateAnnouncements === false) {
           throw new ProtectedSettingValue(controlMetadata("voice-spoken-replies").destination);
         }
+        // Holding replies during calls stores their words until cleared: only the operator may turn it on.
+        if (patch.spokenReplies?.holdDuringCalls === true) {
+          throw new ProtectedSettingValue(controlMetadata("voice-spoken-replies").destination);
+        }
         // The heard log keeps ambient speech as text: only the operator may turn it on.
         if (patch.heardLog === true) {
           throw new ProtectedSettingValue(controlMetadata("voice-heard-log").destination);
+        }
+        // What operator reply text is stored, and for how long: only the operator may change it.
+        if (REPLY_SETTING_IDS.some(id => patch.spokenReplies?.[id] !== undefined)) {
+          throw new ProtectedSettingValue(controlMetadata("voice-spoken-replies").destination);
         }
         return setVoiceConfig(patch);
       },
@@ -191,6 +209,8 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
         ["inboxQuestions", "Announce inbox questions aloud"],
         ["reports", "Announce reports aloud"],
         ["privateAnnouncements", "Private inbox announcements"],
+        ["sayCallSign", "Always say the agent's call sign"],
+        ["holdDuringCalls", "Hold spoken replies during calls"],
       ] as const).map(([id, label]) => field("voice", `spokenReplies.${id}`, "voice-spoken-replies", {
         label, available: () => featureEnabled(VOICE_SPOKEN_REPLIES_FLAG),
       })),
@@ -198,10 +218,23 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
         choices: choices(DIRECT_ANSWER_SCOPES), available: () => featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) }),
       field("voice", "spokenReplies.intent", "voice-spoken-replies", { label: "Direct answer intent",
         choices: choices(DIRECT_ANSWER_INTENTS), available: () => featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) }),
+      // Readable while replies are filed in the inbox; written only from Settings > Voice, because
+      // they decide what operator reply text is stored and how long it is kept (see `apply`).
+      field("voice", "spokenReplies.replyFiling", "voice-spoken-replies", { label: "When to file replies in the inbox",
+        choices: choices(REPLY_FILING_MODES), available: voiceRepliesAvailable }),
+      field("voice", "spokenReplies.replyScope", "voice-spoken-replies", { label: "Which requests file replies in the inbox",
+        choices: choices(REPLY_SCOPES), available: voiceRepliesAvailable }),
+      field("voice", "spokenReplies.replyRetentionDays", "voice-spoken-replies", { label: "Days to keep replies in the inbox",
+        available: voiceRepliesAvailable }),
+      field("voice", "spokenReplies.answerLength", "voice-spoken-replies", { label: "Spoken answer length",
+        choices: choices(SPOKEN_ANSWER_LEVELS), available: answerLengthAvailable }),
       field("voice", "planFormsByVoice", "voice-plan-forms"),
       field("voice", "focusBringsForward", "voice-focus-bring-forward", { label: "Bring Mission Control forward" }),
       field("voice", "focusSpoken", "voice-focus-spoken", { label: "Say who you focused" }),
       field("voice", "heardLog", "voice-heard-log", { label: "Keep a log of what voice heard" }),
+      // The whole list replaces at once, against the voice config's revision, like the dashboard's write.
+      field("voice", "customWords", "voice-custom-words", { replacement: "composite",
+        available: () => featureEnabled(VOICE_FLAG) && featureEnabled(VOICE_CUSTOM_WORDS_FLAG) }),
       field("voice", "backend", "setup-checks", {
         label: "Voice recognition backend", choices: choices(VOICE_BACKEND_CHOICES),
         available: () => featureEnabled(VOICE_FLAG) && !VOICE_BACKEND_CHOICES.some(value => value === process.env.MISSION_VOICE_BACKEND),

@@ -186,7 +186,7 @@ async function runJudge(
     return failedBefore("this build does not have the lens this judge was compiled against", null);
   }
 
-  const execution = runtime.resolveExecution(judge.guidance, { runner: judge.runner, model: judge.model });
+  const execution = await runtime.resolveExecution(judge.guidance, { runner: judge.runner, model: judge.model });
   const prompt = buildPanelBallotPrompt({
     guidanceLabel: guidance.label,
     guidanceText: guidance.text,

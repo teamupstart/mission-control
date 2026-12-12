@@ -23,7 +23,26 @@ import type { SetupDeps } from "../src/server/setup/types.ts";
 import { installedPluginsRead } from "../src/server/plugins/installed-plugins.ts";
 import { stubRun } from "../src/server/util/exec.ts";
 import { ACLI_TIMEOUT_MS } from "../src/server/task-sources/jira-acli.ts";
+import { AGY_PROBE_TIMEOUT_MS } from "../src/server/setup/agy.ts";
 import { tempDir } from "./temp-root.mjs";
+
+/**
+ * What `agy usage --json` prints when signed in (shape measured on agy 1.5.25), quota included
+ * so a test can check Setup never repeats it.
+ */
+const AGY_USAGE_SIGNED_IN = JSON.stringify({
+  conversation_id: "",
+  status: "SUCCESS",
+  response: "Gemini Models\tWeekly Limit Remaining\t42%\t2026-12-13T20:07:43Z\n",
+  command: { name: "usage", data: { groups: [{ name: "Gemini Models", buckets: [{ id: "gemini-weekly", name: "Weekly Limit Remaining", remaining_fraction: 0.42 }] }] } },
+});
+/** What it prints, on stdout with exit 1, when signed out. */
+const AGY_USAGE_SIGNED_OUT = "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n";
+
+/** The fixture `agy`: a version, and a signed-in account. */
+function agyAnswer(argv: readonly string[]): string {
+  return argv[0] === "--version" ? "1.5.25\n" : AGY_USAGE_SIGNED_IN;
+}
 
 /** What `acli jira auth status` prints when signed in, with the account address it carries. */
 const ACLI_SIGNED_IN = "✓ Authenticated\n  Site: example.atlassian.net\n  Email: operator@example.invalid\n  Authentication Type: oauth\n";
@@ -49,14 +68,15 @@ function deps(overrides: Partial<SetupDeps> = {}): SetupDeps {
       homeDir: "/home/operator",
       readText: async () => ({ ok: false, missing: true, reason: "missing" }),
       subdirectories: async () => [],
+      isExecutable: async () => true,
     },
     agentBin: (agent) => `/tools/${agent}`,
     installedBackend: async (id) => `/tools/${id}`,
     herdrServer: async () => ({ state: "ready", socket: "/run/herdr.sock", version: "0.9.0" }),
     cmuxControl: async () => ({ state: "ready", accessMode: "allowAll" }),
     ghBin: () => "/tools/gh",
-    resolveBinPath: async (bin) => bin === "droid" ? "/tools/droid" : bin === "coderabbit" ? "/tools/coderabbit" : bin === "node" ? "/tools/node" : bin === "acli" ? "/tools/acli" : bin.startsWith("/tools/") ? bin : null,
-    runCommand: async (bin, argv) => stubRun({ stdout: bin === "/tools/coderabbit" ? argv[0] === "--version" ? "0.9.1" : JSON.stringify({type:"status", authenticated:true}) : bin === "/tools/node" ? "24.0.0" : bin === "/tools/acli" ? ACLI_SIGNED_IN : "Logged in to github.com account operator", stderr: "", code: 0 }),
+    resolveBinPath: async (bin) => bin === "droid" ? "/tools/droid" : bin === "coderabbit" ? "/tools/coderabbit" : bin === "node" ? "/tools/node" : bin === "acli" ? "/tools/acli" : bin === "agy" ? "/tools/agy" : bin.startsWith("/tools/") ? bin : null,
+    runCommand: async (bin, argv) => stubRun({ stdout: bin === "/tools/coderabbit" ? argv[0] === "--version" ? "0.9.1" : JSON.stringify({type:"status", authenticated:true}) : bin === "/tools/node" ? "24.0.0" : bin === "/tools/acli" ? ACLI_SIGNED_IN : bin === "/tools/agy" ? agyAnswer(argv) : "Logged in to github.com account operator", stderr: "", code: 0 }),
     installedPlugins: async () => ({
       ok: true,
       plugins: [{ plugin: "one", marketplace: "official", version: "1", installPath: "/plugins/one" }],
@@ -757,6 +777,81 @@ test("several other configured sites are all named, with the first one's switch 
     "acli is signed in to example.atlassian.net, but Jira sources read first.atlassian.net, second.atlassian.net. Run `acli jira auth switch --site first.atlassian.net`, or sign in to that site.",
   );
   assert.equal("evidence" in status ? status.evidence : null, "Signed in to example.atlassian.net");
+});
+
+test("the Antigravity CLI rows report its path, its version and its sign-in, and never its quota", async () => {
+  const calls: { argv: string[]; timeoutMs: number | undefined }[] = [];
+  const runCommand: SetupDeps["runCommand"] = async (bin, argv, _env, timeoutMs) => {
+    calls.push({ argv, timeoutMs });
+    return stubRun({ stdout: agyAnswer(argv), stderr: "", code: 0 });
+  };
+  assert.deepEqual(await probe("agy-cli", { runCommand }), { state: "satisfied", evidence: "/tools/agy (Antigravity CLI 1.5.25)" });
+  const auth = await probe("agy-auth", { runCommand });
+  assert.deepEqual(auth, { state: "satisfied", evidence: "Signed in to Antigravity" });
+  assert.doesNotMatch(JSON.stringify(auth), /Weekly|42/);
+  // Read-only and bounded: a version and a quota read, and nothing that sends a prompt.
+  assert.deepEqual(calls, [
+    { argv: ["--version"], timeoutMs: AGY_PROBE_TIMEOUT_MS },
+    { argv: ["usage", "--json"], timeoutMs: AGY_PROBE_TIMEOUT_MS },
+  ]);
+  assert.equal(SETUP_DEPENDENCY_INFO["agy-cli"].label, "Antigravity CLI");
+  assert.equal(SETUP_DEPENDENCY_INFO["agy-auth"].after, "agy-cli");
+  const remedy = SETUP_DEPENDENCY_INFO["agy-auth"].remedy;
+  assert.deepEqual(remedy.kind === "command" ? [remedy.purpose, remedy.argv] : null, ["sign-in", ["agy", "acp", "--login"]]);
+});
+
+test("the Antigravity sign-in row names a signed-out account, a missing install, and a silent or unreadable agy", async () => {
+  const signedOut = await probe("agy-auth", {
+    runCommand: async () => stubRun({ stdout: AGY_USAGE_SIGNED_OUT, stderr: "", code: 1 }),
+  });
+  assert.equal(signedOut.state, "needs-setup");
+  assert.equal("why" in signedOut ? signedOut.why : "", "The Antigravity CLI is installed but not signed in. Run `agy acp --login` in a terminal, then press Re-check.");
+
+  const absent = { resolveBinPath: async () => null, executableDiagnostic: async () => null };
+  assert.deepEqual(await probe("agy-cli", absent), { state: "missing" });
+  const notInstalled = await probe("agy-auth", absent);
+  assert.equal(notInstalled.state, "needs-setup");
+  assert.match("why" in notInstalled ? notInstalled.why : "", /Install the Antigravity CLI first/);
+
+  const silent = await probe("agy-auth", {
+    runCommand: async () => ({ ...stubRun({ stdout: "", stderr: "", code: null }), outcomeUnknown: true }),
+  });
+  assert.equal(silent.state, "unknown");
+  assert.match("why" in silent ? silent.why : "", /did not answer `agy usage --json` in time/);
+
+  const garbled = await probe("agy-auth", {
+    runCommand: async () => stubRun({ stdout: JSON.stringify({ status: "ERROR" }), stderr: "", code: 0 }),
+  });
+  assert.equal(garbled.state, "unknown");
+  assert.equal("evidence" in garbled ? garbled.evidence : "", null);
+
+  const noVersion = await probe("agy-cli", {
+    runCommand: async () => stubRun({ stdout: "", stderr: "boom", code: 2 }),
+  });
+  assert.equal(noVersion.state, "unknown");
+  assert.equal("evidence" in noVersion ? noVersion.evidence : "", "/tools/agy");
+});
+
+test("the Antigravity CLI rows are neither probed nor listed while gemini-integration is off", async () => {
+  let enabled = false;
+  let searches = 0;
+  const fixture = deps({
+    flagEnabled: (id) => enabled && id === "gemini-integration",
+    executableDiagnostic: async (id) => {
+      if (id !== "agy") return null;
+      searches++;
+      return { path: "/tools/agy", source: "operator override" };
+    },
+  });
+  const rows = async () => (await setupChecksView(fixture)).rows.filter((row) => row.label.startsWith("Antigravity"));
+  assert.deepEqual(await rows(), []);
+  assert.equal(searches, 0);
+  enabled = true;
+  assert.deepEqual((await rows()).map((row) => [row.label, row.family, row.status.state]), [
+    ["Antigravity CLI", "agents", "satisfied"],
+    ["Antigravity CLI sign-in", "agents", "satisfied"],
+  ]);
+  assert.equal(searches, 2);
 });
 
 test("Factory Droid Setup probes only run under explicit preview", async () => {

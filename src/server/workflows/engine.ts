@@ -4,7 +4,7 @@ import { isRepositoryReviewProvider, PERSONA_WORKLOAD_PROMPT_CHARS } from "@shar
 import { ProviderFailure, type ProviderFailureKind } from "../llm/provider-failure.ts";
 import { LOCAL_INSPECTOR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { LocalInspectorReviewSchema, type LocalInspectorReview } from "@shared/inspector-review.ts";
-import { getInspectorConfig, inspectorExecution } from "../inspector/config.ts";
+import { getInspectorConfig, liveInspectorExecution } from "../inspector/config.ts";
 import { resolveReviewComparison } from "./review-comparison.ts";
 import { workingTreeStatusDigest } from "./repository-probe-evidence.ts";
 import type { WorkflowCommandArtifactService } from "./command-artifacts.ts";
@@ -68,10 +68,13 @@ import type { ReviewScheduler } from "../llm/review-scheduler.ts";
 import { canonicalOnlyCitations, frozenPersonaCitations, restorePersonaManifest } from "./persona-citations.ts";
 import { buildPersonaPrompt, directCitationCorrection, fitPersonaCorrection, personaCorrectionFits, PRE_LABEL_RETRY_GUIDANCE } from "./prompt.ts";
 import { resolvePersonaExecution, resolveWorkflowNodeExecution } from "./personas.ts";
+import { ensureProviderModelCatalog } from "../harness/model-catalog-service.ts";
 import { type WorkflowStore, type WorkflowRunMetadata, workflowJson } from "./store.ts";
 import { readinessReviewDisagreementEvent } from "./readiness-disagreement.ts";
 import { normalizePersonaVerdict, parsePersonaVerdictReply, PersonaVerdictMiss, recoverClippedPersonaVerdictMiss, verdictRequestedChanges } from "./verdict.ts";
 import { workflowLog } from "./log.ts";
+import { ReviewCredentialMemory } from "./persona-workload/credentials.ts";
+import type { ReviewCredentials } from "./persona-workload/contracts.ts";
 import { resolveSubmissionImageInputs } from "./images.ts";
 import { getWorkflowPolicy } from "./config.ts";
 import {
@@ -1169,7 +1172,8 @@ export class WorkflowEngine {
     using _operation = liveRun.track();
     const resolved = this.resolveAttempt(initial);
     if (!resolved) return;
-    const { submission, run, version, node } = resolved;
+    const { submission, version, node } = resolved;
+    let { run } = resolved;
     if (run.status !== "running" || submission.status !== "running") return;
     if (this.settleOperatorDecisionHold(submission)) return;
     if (isPersona(node) && this.holdForOperatorDecisions(run, submission)) return;
@@ -1179,13 +1183,14 @@ export class WorkflowEngine {
     // disabled while its attempt is already queued. `resolveAttempt` re-read the run just
     // now, so the set is current; an attempt that already started keeps its real outcome,
     // which is exactly the "has not reached that phase yet" boundary.
-    if (isVerdictNode(node) && disabledNodes(run).includes(node.id)) {
+    const skipDisabled = (currentRun: WorkflowRun): boolean => {
+      if (!isVerdictNode(node) || !disabledNodes(currentRun).includes(node.id)) return false;
       const verdict = disabledVerdict(node);
-      if (verdict) {
-        this.runSkippedAttempt(initial, submission, run, version, node, verdict);
-        return;
-      }
-    }
+      if (!verdict) return false;
+      this.runSkippedAttempt(initial, submission, currentRun, version, node, verdict);
+      return true;
+    };
+    if (skipDisabled(run)) return;
     if (isCheck(node)) {
       await this.runCheckAttempt(initial, submission, run, version, node, checkLimitHeld, checkSlot);
       return;
@@ -1220,12 +1225,22 @@ export class WorkflowEngine {
         }
       }
     }
-    // ONE resolution, read before the claim and reused for the claim record, the runner
-    // lookup, the launch and every LLM call this attempt bills. A second call here would be a
-    // second chance for a live default to change between the record and the spawn. It is
-    // reached only once the skip above has declined to reuse an earned pass: a skipped judge
-    // spawns nothing, so it must resolve nothing.
-    const execution = resolveWorkflowNodeExecution(node, this.resolveExecution);
+    // Finalize execution before the claim and reuse it for the record, the launch and
+    // every call this attempt bills. A skipped judge never probes a catalog.
+    let execution = resolveWorkflowNodeExecution(node, this.resolveExecution);
+    const catalog = execution.model.source === "default"
+      ? ensureProviderModelCatalog(execution.runner.id)
+      : undefined;
+    if (catalog) {
+      await catalog;
+      if (this.stopped) return;
+      const fresh = this.resolveAttempt(initial);
+      if (fresh?.run.status !== "running" || fresh.submission.status !== "running") return;
+      run = fresh.run;
+      if (this.settleOperatorDecisionHold(fresh.submission) || this.holdForOperatorDecisions(run, fresh.submission)) return;
+      if (skipDisabled(run)) return;
+      execution = resolveWorkflowNodeExecution(node, this.resolveExecution);
+    }
     const effort = execution.effort?.level ?? null;
     // Still run at the provider default - a CLI would reject the level - but never silently:
     // the dropped level is recorded on the attempt, which the run detail prints, and logged.
@@ -1972,6 +1987,9 @@ export class WorkflowEngine {
     } : baseDeps;
 
     const inspector = node.slot === "inspector" ? getInspectorConfig() : null;
+    let inspectorExecution: ReturnType<typeof liveInspectorExecution> | undefined;
+    const resolveInspector = (config: ReturnType<typeof getInspectorConfig>) =>
+      inspectorExecution ??= liveInspectorExecution(config);
     const reviewHead = reviewedCommit(submission.prHeadSha, context.data.evidence);
     let result: Awaited<ReturnType<typeof runCheck>>;
     try {
@@ -1986,14 +2004,14 @@ export class WorkflowEngine {
           goal: context.data.primaryGoal.openingAsk ?? context.data.primaryGoal.refined ?? context.data.primaryGoal.rawPrompt,
           round: submission.round,
           previous: () => this.previousLocalInspectorReview(run.id, node.id, claimed.id),
-          model: inspectorExecution(inspector).model.id,
+          resolveModel: async () => (await resolveInspector(inspector)).model.id,
           compare: async () => this.store.getLocalInspectorComparison(submission.id)
             ?? this.store.freezeLocalInspectorComparison(submission.id, await resolveReviewComparison({
               repoRoot: binding.sessionRepoRoot ?? "", headSha: reviewHead,
               stackBase: () => this.stackDiffBase(binding),
             })),
-          review: (prompt, timeoutMs, offDiffFindings) => this.limit(() => this.reviewLocally(
-            claimed, submission, run, inspector, prompt, timeoutMs, offDiffFindings, AbortSignal.any([signal, shutdown]),
+          review: (prompt, timeoutMs, offDiffFindings) => this.limit(async () => this.reviewLocally(
+            claimed, submission, run, await resolveInspector(inspector), prompt, timeoutMs, offDiffFindings, AbortSignal.any([signal, shutdown]),
           )),
           retain: findings => findings.length && this.commandArtifacts ? [this.commandArtifacts.retainFindings(
             { runId: run.id, submissionId: submission.id, attemptId: claimed.id }, Buffer.from(JSON.stringify(findings, null, 2)),
@@ -2206,42 +2224,59 @@ export class WorkflowEngine {
 
   private async reviewLocally(
     attempt: WorkflowNodeAttempt, submission: WorkflowSubmission, run: WorkflowRun,
-    config: ReturnType<typeof getInspectorConfig>, prompt: string, timeoutMs: number,
+    execution: Awaited<ReturnType<typeof liveInspectorExecution>>, prompt: string, timeoutMs: number,
     offDiffFindings: ReadonlyMap<string, string>, signal: AbortSignal,
   ) {
     signal.throwIfAborted();
     await this.repositoryReview.confirmCancellations(run.id, attempt.nodeId);
-    const execution = inspectorExecution(config);
     if (execution.runner.unknown) throw new Error("The configured Inspector provider is unavailable. Check Settings > Models.");
     const provider = execution.runner.id;
     if (!isRepositoryReviewProvider(provider)) {
       throw new Error("Local Inspector reviews read the repository, which only Claude Code and Codex can do. Choose one of them for the Inspector in Settings > Models.");
     }
-    const callId = randomUUID();
     const purpose = "inspector_review";
-    this.store.insertLlmCall({
-      id: callId, runId: run.id, submissionId: submission.id, nodeAttemptId: attempt.id, purpose,
-      runner: execution.runner.id, model: execution.model.id, effort: execution.effort,
-      attempt: 1, state: "running", startedAt: this.now(), finishedAt: null, durationMs: null,
-      inputBytes: Buffer.byteLength(prompt), outputBytes: 0, costUsd: null, errorCode: null,
-    });
-    try {
-      const raw = await this.repositoryReview.run({
-        attemptId: attempt.id, submissionId: submission.id, prompt, offDiffFindings,
-        accounting: { runId: run.id, purpose, attempt: 1, callId },
-        execution: { provider, model: execution.model.id, effort: execution.effort },
-        images: [], deadline: Date.now() + timeoutMs,
-      }, signal);
-      this.store.finishLlmCall(callId, "succeeded", Buffer.byteLength(raw), null, this.now());
-      return raw;
-    } catch (error) {
-      if (error instanceof LiveRunDraining) {
-        this.store.finishLlmCall(callId, "interrupted", 0, "live_run_draining", this.now());
-      } else {
-        this.store.finishLlmCall(callId, "failed", 0, error instanceof ProviderFailure && error.kind === "authentication" ? "provider_authentication_required" : "inspector_review_unavailable", this.now());
+    const deadline = Date.now() + timeoutMs;
+    // The copied access token can be rotated mid-review by another Claude or Codex process. The
+    // ledger decides whether a refusal earns a retry with a fresh read, inside the same deadline.
+    const credentials: ReviewCredentials = new ReviewCredentialMemory();
+    for (let call = 1; ; call++) {
+      const callId = randomUUID();
+      this.store.insertLlmCall({
+        id: callId, runId: run.id, submissionId: submission.id, nodeAttemptId: attempt.id, purpose,
+        runner: execution.runner.id, model: execution.model.id, effort: execution.effort,
+        attempt: call, state: "running", startedAt: this.now(), finishedAt: null, durationMs: null,
+        inputBytes: Buffer.byteLength(prompt), outputBytes: 0, costUsd: null, errorCode: null,
+      });
+      try {
+        const raw = await this.repositoryReview.run({
+          attemptId: attempt.id, submissionId: submission.id, prompt, offDiffFindings,
+          accounting: { runId: run.id, purpose, attempt: call, callId },
+          execution: { provider, model: execution.model.id, effort: execution.effort },
+          images: [], deadline,
+        }, signal, credentials);
+        this.store.finishLlmCall(callId, "succeeded", Buffer.byteLength(raw), null, this.now());
+        if (call > 1) this.noteRefreshedLogin(run.id, attempt, provider, callId, call);
+        return raw;
+      } catch (error) {
+        if (error instanceof LiveRunDraining) {
+          this.store.finishLlmCall(callId, "interrupted", 0, "live_run_draining", this.now());
+          throw error;
+        }
+        const authentication = error instanceof ProviderFailure && error.kind === "authentication";
+        this.store.finishLlmCall(callId, "failed", 0, authentication ? "provider_authentication_required" : "inspector_review_unavailable", this.now());
+        if (!authentication || signal.aborted || Date.now() >= deadline || !credentials.takeRetry()) throw error;
+        workflowLog("info", { run: run.id, event: "local_inspector_login_reread", call: callId, runner: provider, attempt: call });
       }
-      throw error;
     }
+  }
+
+  /** A retried review that succeeded: a timeline note, never an operator card. */
+  private noteRefreshedLogin(runId: string, attempt: WorkflowNodeAttempt, provider: string, callId: string, call: number) {
+    workflowLog("info", { run: runId, event: "local_inspector_login_refreshed", call: callId, runner: provider, attempt: call });
+    this.store.appendEvent(runId, "local_inspector_login_refreshed", {
+      nodeId: attempt.nodeId, attemptId: attempt.id, submissionId: attempt.submissionId, provider,
+      reason: "the provider rejected the login this review copied, so the review read the login again and completed",
+    }, this.now());
   }
 
   /** An incomplete review takes the graph's failure edge without inventing a model verdict. */

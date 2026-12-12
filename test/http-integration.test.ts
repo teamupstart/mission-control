@@ -13,6 +13,7 @@ import type {
   ForemanInstructionsConflict,
   ForemanInstructionsView,
 } from "../src/shared/protocol.ts";
+import { seedGoal } from "./helpers/goal-seed.ts";
 
 // Isolate the daemon's state dir (token + sqlite) BEFORE anything reads config.
 // This is what proves the DRY refactor's single-source-of-truth runtime module:
@@ -1115,7 +1116,7 @@ test("the prompted endpoint consumes exact work-cycle generations and raises its
     body: JSON.stringify({ env: { tmuxPane: "%3" }, sessionId: agentSessionId, prompt: goal }),
   });
   assert.equal(prompt.status, 204);
-  registry.upsertGoal("sess-1", {
+  seedGoal(registry, "sess-1", {
     prompt: goal,
     text: goal,
     objective: goal,
@@ -1219,7 +1220,7 @@ test("an undelivered direct handoff is corrected over its own route, and only th
     body: JSON.stringify({ env: { tmuxPane: "%3" }, sessionId: agentSessionId, prompt: goal }),
   });
   assert.equal(prompt.status, 204);
-  registry.upsertGoal("sess-1", {
+  seedGoal(registry, "sess-1", {
     prompt: goal,
     text: goal,
     objective: goal,
@@ -2458,4 +2459,21 @@ test("/api/inspector/resolve-findings refuses a pull request the ledger never ad
     body: JSON.stringify({ prKey: "" }),
   });
   assert.equal(empty.status, 400, "an empty key is rejected by the schema, not looked up");
+});
+
+test("a Codex hook that reports its rollout through a session's private home is read as the operator's path", async (t) => {
+  const { sessionSkillsRoot } = await import("../src/server/skills/session-bundle.ts");
+  const { operatorCodexHome } = await import("../src/server/harness/codex/resident-home.ts");
+  const applied: Array<{ transcriptPath: string | null }> = [];
+  t.mock.method(registry, "applyHook", (evt: { transcriptPath: string | null }) => { applied.push(evt); });
+  const rollout = join("sessions", "2026", "12", "10", "rollout-2026-12-10T10-00-00-abc.jsonl");
+  for (const transcriptPath of [join(sessionSkillsRoot(), "launch-abc", "codex", rollout), "/elsewhere/rollout.jsonl"]) {
+    const res = await app.request("/hooks/Stop", {
+      method: "POST",
+      headers: authed,
+      body: JSON.stringify({ agent: "codex", env: { tmuxPane: "%9" }, sessionId: "codex-thread", transcriptPath }),
+    });
+    assert.equal(res.status, 204);
+  }
+  assert.deepEqual(applied.map((evt) => evt.transcriptPath), [join(operatorCodexHome(), rollout), "/elsewhere/rollout.jsonl"]);
 });

@@ -5,10 +5,12 @@ reference when you need the underlying behavior or configuration.
 
 ## The daemon will not start because port 7317 is already in use
 
-Mission Control's daemon uses port 7317 by default. First run `make status` to see
-whether the expected daemon already owns that port. If this checkout started a
-background daemon that you want to replace, run `make down`, then start the service
-again. Use `make logs` when the daemon did not bind so you can see its startup error.
+Mission Control's daemon uses port 7317 by default. First run `make status` to find the
+process id listening on that port. It does not say which checkout started that daemon, so check
+with `lsof -a -p <pid> -d cwd`. To replace only that daemon, stop it with `kill <pid>`, then
+start the service again. `make down` and `make up` stop the background daemons of every
+checkout, because they match any `src/server/index.ts` process. Use `make logs` when the daemon
+did not bind so you can see its startup error.
 
 Do not casually start a second daemon on another port. The default port bind is also
 not the state ownership boundary; a daemon with an isolated home and a different port can
@@ -31,6 +33,11 @@ arrives during the stall waits for it to end. `Voice shell report failed status=
 in `daemon.log` can be another symptom: in the incident behind issue #1843 one appeared while the
 loop was stopped. Whether they always mean a stall has not been established, so the watchdog's own
 lines below are what confirm one.
+
+A `[sqlite] checkpoint worker failed; checkpointing inline` line means the daemon's write-ahead
+log checkpoints moved back onto the event loop. The daemon keeps working, but on a busy disk single
+commits can then stall it for hundreds of milliseconds. See
+[the architecture guide](agent-guides/architecture.md#process-boundaries).
 
 The daemon runs an event-loop watchdog. A worker thread watches a heartbeat from the main thread,
 and when the main thread goes `MISSION_LOOP_STALL_MS` (default 5 seconds) without yielding, the
@@ -81,7 +88,12 @@ and counts as part of it. When `boundedToStall` is true, the profile's hottest c
 stall only: samples taken after that heartbeat are counted in `samplesAfterStall` instead. When it
 is false, the end of the stall could not be placed on the profile's clock, so nothing was separated
 out: its hottest call paths may include work from after the stall, and the profile then neither
-counts as a capture nor supplies `top`. Either way, the `.cpuprofile` keeps every sample. When the
+counts as a capture nor supplies `top`. The profile's clock is not the heartbeat's: on a Mac, V8's
+profile clock stops while the machine sleeps and `process.hrtime` does not, so they differ by every
+second slept since boot. The watchdog measures that offset when the profile stops and places the
+stall's end with it. When the offset cannot be measured, or it does not hold for the whole profile,
+for example because the Mac slept while the profile ran, `error` says so and `boundedToStall` is
+false. Either way, the `.cpuprofile` keeps every sample. When the
 report itself could not be written or kept, there is no report to say so: the recovery line shows
 `report=none` and carries the `error`, when that line can be written. The `.cpuprofile` is the
 whole profile. Open it in Chrome DevTools: **Performance**, then **Load profile**. It is meant to
@@ -258,6 +270,11 @@ an already-running session will not begin reporting until it is restarted. In th
 session, run an action and confirm the card changes to **working**; the session endpoint
 also exposes the `instrumented` field.
 
+If `~/.claude/settings.json` runs the hook shim and `~/.mission-control/bin/harness-hook` is
+missing or not executable on this machine, every hook exits without reporting and nothing
+prints an error. The **Claude Code hooks** row in Settings -> Setup says so; re-run
+`npm run install-hooks` to write the shim again.
+
 Codex differs: its hooks are launch-scoped, so only a Mission Control-dispatched Codex
 session receives them. See [precise session status](sessions.md#precise-status-claude-hooks) and
 [the Codex hook behavior](sessions.md#precise-status-for-codex-hooks-that-ride-on-the-dispatch).
@@ -270,8 +287,10 @@ Error: Cannot find module '/Users/you/workspace/ai-harness/hooks/harness-hook.mj
 code: 'MODULE_NOT_FOUND'
 ```
 
-`npm run install-hooks` and the desktop app's **Install Claude integrations** both bake an
-absolute path into `~/.claude/settings.json`. The path does not follow a checkout that is
+The desktop app's **Install Claude integrations** bakes an absolute path into
+`~/.claude/settings.json`, and `npm run install-hooks` bakes one into the shim
+`~/.mission-control/bin/harness-hook` that the settings file runs (older versions wrote it
+into the settings file directly). The path does not follow a checkout that is
 later renamed, moved, or deleted, so Claude Code goes on running it for every event, in
 every session on the machine, and every one of them fails. Nothing in the stack names
 Mission Control or the settings file, and the sessions report no state while it lasts.
@@ -393,11 +412,10 @@ with Treehouse itself after confirming their current owner. Do not convert them 
 delete their directories behind Treehouse's bookkeeping. See
 [Legacy Treehouse compatibility](worktrees-and-checks.md#legacy-treehouse-compatibility).
 
-**Settings > Worktrees > Treehouse** shows the same provider reading with its exact
-classification. An exact row offers a preview-first Return only when durable owner identity,
-cleanliness, and empty occupancy all agree. Unverifiable, foreign, and unreadable rows show
-remediation instead of a Force button. Treehouse can be removed after that section reports no
-durable legacy rows and you have separately reviewed every foreign lease.
+Settings no longer lists these rows. An exact row still returns through its owning task or
+check, and unverifiable, foreign, and unreadable rows have no Force button. Treehouse can be
+removed only after `GET /api/worktrees` reports an empty `legacy.items` list (no durable
+Mission Control lease remains) and you have separately reviewed every foreign lease.
 
 ## A Worktrees action says the preview is stale
 

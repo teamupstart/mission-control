@@ -439,7 +439,8 @@ test("a Codex SDK launch with an explicit input allowlist preserves developer in
   );
   assert.match(String(start.developerInstructions), /use Mission Control's `request_input` MCP tool/);
   assert.match(String(start.developerInstructions), /approval of a plan, use `request_plan_decisions`/);
-  assert.match(String(start.developerInstructions), /Outside routine local command waits, use `report_blocker`/);
+  assert.match(String(start.developerInstructions), /Use `report_blocker` when you are waiting on someone other than the operator/);
+  assert.match(String(start.developerInstructions), /Always call `report_awaiting` before you wait on background work/);
   assert.match(String(start.developerInstructions), /Schedule the first check near the expected finish/);
   assert.match(String(start.developerInstructions), /back off between checks/);
 });
@@ -2414,7 +2415,7 @@ test("the activity line says what the session is doing, on one line", () => {
     "npm test --watch",
   );
   assert.equal(
-    itemActivity({ type: "agentMessage", id: "m", text: "\nI'll run that.\nThen report.", phase: null, memoryCitation: null, delivery: null, questions: null }),
+    itemActivity({ type: "agentMessage", moderation: null, id: "m", text: "\nI'll run that.\nThen report.", phase: null, memoryCitation: null, delivery: null, questions: null }),
     "I'll run that.",
   );
   assert.equal(itemActivity({ type: "reasoning", id: "r", summary: [], content: [] }), "Thinking");
@@ -2868,4 +2869,78 @@ test("two accepted operator steers have distinct request IDs but share the nativ
     await handle.stop();
     await drained;
   }
+});
+
+// Session-scoped skills (`HARNESS_CAPABILITIES.codex.sessionSkills.delivery.sdk`): the session's
+// private skill folder is one more skill root of its own app-server, added after `initialize`
+// and before a thread opens, so turn one already sees the skills.
+for (const resume of [null, THREAD.id] as const) {
+  const opens = resume ? "thread/resume" : "thread/start";
+  test(`a session skill folder is added as a skill root after initialize and before ${opens}`, async () => {
+    const server = new FakeServer(defaultReplies({ "skills/extraRoots/set": {} }));
+    const root = "/state/session-skills/codex-sdk-1/codex/skills";
+    const { handle, drained } = await launch(server, { sessionSkillsDir: root, resume, prompt: resume ? "" : "do the thing" });
+    const order = server.sent.map((frame) => frame.method).filter((method) =>
+      method === "initialize" || method === "skills/extraRoots/set" || method === opens);
+    assert.deepEqual(order, ["initialize", "skills/extraRoots/set", opens]);
+    assert.deepEqual(server.calls("skills/extraRoots/set")[0]?.params, { extraRoots: [root] });
+    await handle.stop();
+    await drained;
+  });
+}
+
+test("a launch without a session skill folder adds no skill root", async () => {
+  const server = new FakeServer(defaultReplies());
+  const { handle, drained } = await launch(server, { sessionSkillsDir: null });
+  assert.equal(server.calls("skills/extraRoots/set").length, 0);
+  assert.equal(server.calls("thread/start").length, 1);
+  await handle.stop();
+  await drained;
+});
+
+test("an app-server that refuses the skill root reports it, then starts the session without it", async (t) => {
+  const warned: unknown[][] = [];
+  t.mock.method(console, "warn", (...args: unknown[]) => { warned.push(args); });
+  const refused: string[] = [];
+  // No reply for the method: the fake answers "method not found", as an older app-server would.
+  const server = new FakeServer(defaultReplies());
+  const { handle, drained } = await launch(server, {
+    sessionSkillsDir: "/state/session-skills/x/codex/skills",
+    sessionSkillsRefused: (reason) => {
+      // Reported before any thread opens, so the caller can withdraw the folder first.
+      assert.equal(server.calls("thread/start").length, 0);
+      refused.push(reason);
+    },
+  });
+  assert.equal(server.calls("skills/extraRoots/set").length, 1);
+  assert.equal(refused.length, 1);
+  assert.match(refused[0]!, /did not accept the session skill folder \/state\/session-skills\/x\/codex\/skills/);
+  assert.equal(server.calls("thread/start").length, 1);
+  assert.equal(server.calls("turn/start").length, 1);
+  assert.match(String(warned[0]?.[0] ?? ""), /did not accept the session skill folder/);
+  await handle.stop();
+  await drained;
+});
+
+test("a refused skill root ends the launch when the caller says the session needs it", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const server = new FakeServer(defaultReplies());
+  await assert.rejects(launch(server, {
+    sessionSkillsDir: "/state/session-skills/x/codex/skills",
+    sessionSkillsRefused: () => { throw new Error("requires the planner skill"); },
+  }), /requires the planner skill/);
+  assert.equal(server.calls("thread/start").length, 0);
+  assert.equal(server.calls("turn/start").length, 0);
+});
+
+test("an accepted skill root is never reported as refused", async () => {
+  const server = new FakeServer(defaultReplies({ "skills/extraRoots/set": {} }));
+  let refused = 0;
+  const { handle, drained } = await launch(server, {
+    sessionSkillsDir: "/state/session-skills/x/codex/skills",
+    sessionSkillsRefused: () => { refused += 1; },
+  });
+  assert.equal(refused, 0);
+  await handle.stop();
+  await drained;
 });

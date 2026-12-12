@@ -24,7 +24,7 @@ import { SUBMIT_ENSEMBLE_RESULT_TOOL } from "./ensembles/submission-tool.ts";
 import { PLAN_DECISIONS_TOOL, PLAN_SCHEDULING_TOOL, PLAN_PUBLICATION_TOOL, PLAN_CONTEXT_TOOL, PLAN_SAVE_TOOL, PLAN_READ_TOOL } from "./plans/tools.ts";
 import { SUBMIT_SCOUT_ARTIFACTS_TOOL } from "./scouts/submission-tool.ts";
 import { SUBMIT_WORKFLOW_EVIDENCE_TOOL } from "./workflows/evidence-tool.ts";
-import { COMPLETE_RETRO_NO_CHANGE_TOOL } from "./retro-tool.ts";
+import { COMPLETE_RETRO_NO_CHANGE_TOOL, REPORT_RETRO_OUTCOME_TOOL } from "./retro-tool.ts";
 import {
   PIPELINE_CALLER_CREDENTIAL_FILE_ENV,
   PIPELINE_CALLER_CREDENTIAL_TTL_MS,
@@ -64,6 +64,8 @@ export const MISSION_MCP_TOOLS = [
   "create_schedule",
   "preview_schedule",
   "list_schedules",
+  "set_schedule_enabled",
+  "archive_schedule",
   "list_workflow_runs",
   "get_workflow_run",
   "read_workflow_command_output",
@@ -99,6 +101,10 @@ export const MISSION_MCP_TOOLS = [
   "mission_settings",
   "report_awaiting",
   "clear_awaiting",
+  "get_intent",
+  "propose_intent_change",
+  "copilot_search_docs",
+  "copilot_read_doc",
   // A bare literal rather than a constant, like its neighbours above: `mission-mcp.test.ts`
   // scrapes `registerTool("...")` out of the server and compares the two lists by value, and
   // `scripts/smoke-bundles.mjs` resolves any CONSTANT here through a hand-written name-to-module
@@ -110,6 +116,7 @@ export const MISSION_MCP_TOOLS = [
   SUBMIT_SCOUT_ARTIFACTS_TOOL,
   SUBMIT_WORKFLOW_EVIDENCE_TOOL,
   COMPLETE_RETRO_NO_CHANGE_TOOL,
+  REPORT_RETRO_OUTCOME_TOOL,
   "schedule_next_iteration",
   "get_resident_instructions",
   "propose_resident_instruction_changes",
@@ -166,6 +173,42 @@ const KIND_MISSION_MCP_TOOLS: Record<TaskKind, readonly MissionMcpTool[]> = {
 };
 
 /**
+ * Which kinds something can judge (Foreman invited, or a workflow bound), and so which may be asked
+ * to propose an intent change (docs/plans/editable-intent, plan section 4b). A resident has no
+ * completion to judge. A `Record` so a new kind says which it is.
+ */
+export const KIND_CAN_BE_JUDGED: Record<TaskKind, boolean> = {
+  document: true,
+  ship: true,
+  bugfix: true,
+  scout: true,
+  plan: true,
+  pipeline: true,
+  chat: true,
+  resident: false,
+};
+
+/**
+ * The intent tools a launch pre-approves: only while `editable-intent` is on at launch, so every
+ * dispatch's argv is unchanged with the preview off, and only for a kind something can judge.
+ */
+export function intentMissionMcpTools(task: Pick<Task, "kind">, editableIntent: boolean): readonly MissionMcpTool[] {
+  return editableIntent && KIND_CAN_BE_JUDGED[task.kind] ? INTENT_MCP_TOOLS : [];
+}
+
+const INTENT_MCP_TOOLS: readonly MissionMcpTool[] = ["get_intent", "propose_intent_change"];
+
+/**
+ * The complete Mission tools vocabulary, for a launch that has no subset ledger to carry (a resume
+ * of an SDK conversation, or a managed one with no task requirement). The intent tools join it only
+ * while `editable-intent` is on, so a preview-off resume pre-approves nothing a preview-off
+ * dispatch would not.
+ */
+export function missionMcpVocabulary(editableIntent: boolean): readonly MissionMcpTool[] {
+  return editableIntent ? MISSION_MCP_TOOLS : MISSION_MCP_TOOLS.filter((tool) => !INTENT_MCP_TOOLS.includes(tool));
+}
+
+/**
  * The Mission tools Grill me first needs, whatever the task's kind: the interview asks every
  * round with `request_plan_decisions`. THE one statement of that rule - a fresh launch reads it
  * through `kindMissionMcpRequirement`, and assigning to a live session asks that session's
@@ -192,25 +235,34 @@ export function kindMissionMcpRequirement(
   task: Pick<Task, "kind" | "workflowId" | "planInputs" | "grillFirst">,
   requested: MissionMcpRequirement | null,
   workflowEvidence = false,
+  /** `editable-intent` is on at launch: pre-approve the intent tools (`intentMissionMcpTools`). */
+  editableIntent = false,
 ): MissionMcpRequirement | null {
   const required = KIND_MISSION_MCP_TOOLS[task.kind];
   const grillFirst = grillFirstMissionMcpTools(task);
-  if (required.length === 0 && !workflowEvidence && !task.planInputs?.length && grillFirst.length === 0) return requested;
+  const intent = intentMissionMcpTools(task, editableIntent);
+  if (required.length === 0 && !workflowEvidence && !task.planInputs?.length && grillFirst.length === 0 && intent.length === 0) return requested;
   const tools = new Set<MissionMcpTool>(requested?.tools ?? []);
   for (const tool of required) tools.add(tool);
   for (const tool of grillFirst) tools.add(tool);
+  for (const tool of intent) tools.add(tool);
   if (workflowEvidence) tools.add(SUBMIT_WORKFLOW_EVIDENCE_TOOL);
   if (task.planInputs?.length) tools.add(PLAN_READ_TOOL);
   return { tools: [...tools] };
 }
 
-/** Add the tools named by the operator input guidance to MCP-client launches. */
+/**
+ * Add the tools named by the operator input guidance to MCP-client launches, and the retro's
+ * report tool beside them: any session can be given a retro, which asks with
+ * `request_plan_decisions` and ends by calling `report_retro_outcome`. The report tool is not an
+ * operator input tool, so the Codex input-routing check (`OPERATOR_INPUT_TOOLS`) does not require it.
+ */
 export function withOperatorInputTools(
   requirement: MissionMcpRequirement | null,
   mechanism: "mcp-client" | "installed-extension" | null | undefined,
 ): MissionMcpRequirement | null {
   if (mechanism !== "mcp-client") return requirement;
-  return { tools: [...new Set([...OPERATOR_INPUT_TOOLS, ...(requirement?.tools ?? [])])] };
+  return { tools: [...new Set([...OPERATOR_INPUT_TOOLS, REPORT_RETRO_OUTCOME_TOOL, ...(requirement?.tools ?? [])])] };
 }
 
 /**

@@ -29,10 +29,15 @@ import {
   LLM_RUNNER_IDS,
 } from "@shared/llm.ts";
 import type { ClaudeTransport, CodexTransport, GeminiTransport, LlmRunnerId } from "@shared/llm.ts";
+import { FeatureFlagsConfigSchema, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { INTENT_MISMATCH_STATES, type IntentMismatchRead, type IntentMismatchState } from "@shared/intent.ts";
+import type { FileIntentMismatch } from "@shared/protocol.ts";
 import { z } from "zod";
 import {
   FOREMAN_LIVE_REMAINING_MS_HEADER,
   ForemanConfigSchema,
+  HARNESS_MODEL_CATALOG_LIMITS,
+  ModelIdSchema,
   InspectorConfigSchema,
   InspectorFindingsResponseSchema,
   InspectorInspectionSchema,
@@ -123,6 +128,7 @@ export interface ForemanLlmSelection {
   claudeTransport: ClaudeTransport;
   codexTransport: CodexTransport;
   geminiTransport: GeminiTransport;
+  codexModelIds?: string[];
   /**
    * The providers the daemon would run new work on right now. A role whose own or group
    * provider is missing here is walked past, exactly as the daemon walks past it, so a
@@ -194,6 +200,13 @@ export async function withForemanLiveSettlement<T>(run: () => Promise<T>): Promi
     operation.done = true;
     await Promise.all(operation.releases.map(release => release()));
   }
+}
+
+/** The disabled-feature 404 (`requireFeature`), told apart from a missing session by its body. */
+async function isDisabledFeature(res: Response): Promise<boolean> {
+  if (res.status !== 404) return false;
+  const body = (await res.clone().json().catch(() => null)) as { feature?: unknown } | null;
+  return typeof body?.feature === "string";
 }
 
 export class WrapupAnswerError extends Error {
@@ -1027,12 +1040,15 @@ export class ForemanClient implements ForemanActions {
       claudeTransport?: string;
       codexTransport?: string;
       geminiTransport?: string;
+      codexModelIds?: unknown;
       runners?: unknown;
     }>("/api/llm/status");
     const id = status?.runner?.id;
     const transport = status?.claudeTransport;
     const codex = status?.codexTransport;
     const gemini = status?.geminiTransport;
+    const codexModelIds = z.array(ModelIdSchema).max(HARNESS_MODEL_CATALOG_LIMITS.choices)
+      .safeParse(status?.codexModelIds).data;
     return {
       runner: id && isLlmRunnerId(id) ? id : DEFAULT_LLM_RUNNER_ID,
       claudeTransport: transport && isClaudeTransport(transport)
@@ -1047,6 +1063,7 @@ export class ForemanClient implements ForemanActions {
         ? gemini
         : foremanGeminiTransportFallback(),
       availableRunners: availableRunnersFromStatus(status?.runners),
+      ...(codexModelIds && { codexModelIds }),
     };
   }
 
@@ -1652,6 +1669,45 @@ export class ForemanClient implements ForemanActions {
       delivery,
     ).catch(() => null);
     return Boolean(res?.ok);
+  }
+
+  /**
+   * The daemon's feature-flag configuration, read once per pass (docs/plans/editable-intent, phase
+   * 4). Null when it could not be read: the caller treats an unread flag as off.
+   */
+  async featureFlags(): Promise<FeatureFlagsConfig | null> {
+    const res = await send("GET", "/api/feature-flags").catch(() => null);
+    if (!res?.ok) return null;
+    const parsed = FeatureFlagsConfigSchema.safeParse(((await res.json().catch(() => null)) as { config?: unknown } | null)?.config);
+    return parsed.success ? parsed.data : null;
+  }
+
+  /**
+   * The session's current intent episode and its mismatch state. `disabled` is the preview's 404,
+   * which the worker reads as the preview off; null is any other failure, which decides nothing.
+   */
+  async intentMismatch(sessionId: string): Promise<IntentMismatchRead | "disabled" | null> {
+    const res = await send("GET", `/api/sessions/${enc(sessionId)}/intent/mismatch`).catch(() => null);
+    if (!res) return null;
+    if (await isDisabledFeature(res)) return "disabled";
+    if (!res.ok) return null;
+    const body = (await res.json().catch(() => null)) as IntentMismatchRead | null;
+    return body && typeof body.episodeKey === "string" && (INTENT_MISMATCH_STATES as readonly string[]).includes(body.state)
+      ? body : null;
+  }
+
+  /** File Foreman's mismatch card. The daemon refuses a stale intent and a second card for the episode. */
+  async fileIntentMismatch(sessionId: string, body: FileIntentMismatch): Promise<
+    | { kind: "filed"; reviewId: string }
+    | { kind: "disabled" }
+    | { kind: "refused"; status: number; error: string; state: IntentMismatchState | null }
+  > {
+    const res = await send("POST", `/api/sessions/${enc(sessionId)}/intent/mismatch`, body).catch(() => null);
+    if (!res) return { kind: "refused", status: 0, error: "the daemon could not be reached", state: null };
+    if (await isDisabledFeature(res)) return { kind: "disabled" };
+    const json = (await res.json().catch(() => null)) as { reviewId?: string; error?: string; state?: IntentMismatchState } | null;
+    if (res.ok && typeof json?.reviewId === "string") return { kind: "filed", reviewId: json.reviewId };
+    return { kind: "refused", status: res.status, error: json?.error ?? `HTTP ${res.status}`, state: json?.state ?? null };
   }
 
   /** The full reconciled intent, whose objective and raw prompt the card summary omits. */

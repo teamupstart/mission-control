@@ -307,60 +307,21 @@ test("Settings Worktrees configures, inventories, previews, blocks, launches, an
     occupant.kill("SIGKILL");
   }
 
-  // Legacy capability is isolated from native inventory, which stays fully usable whether
-  // this machine has the compatibility binary or not.
-  await expect(dashboard.getByRole("heading", { name: "Treehouse", exact: true })).toBeVisible();
-  await shoot(dashboard, "01-desktop-inventory-and-legacy", true);
-
-  // A missing binary has a direct remediation and does not erase the native ledger.
-  const current = await (await dashboard.request.get(`${daemon.baseURL}/api/worktrees`)).json() as WorktreeInventory;
-  const missingPage = await context.newPage();
-  await missingPage.route("**/api/worktrees", (route) => route.fulfill({
-    contentType: "application/json",
-    body: JSON.stringify({
-      ...current,
-      legacy: {
-        capability: { kind: "missing", version: null, diagnostic: "Treehouse is not installed; install v2.1.1 or newer to drain historical leases." },
-        totals: { ownedExact: 0, identityUnverifiable: 0, foreign: 0, unreadable: 0 },
-        items: [],
-      },
-    } satisfies WorktreeInventory),
-  }));
-  await missingPage.goto(`${daemon.baseURL}/#/settings/worktrees`);
-  await expect(missingPage.getByText(/Treehouse is not installed/)).toBeVisible();
-  await expect(missingPage.getByRole("heading", { name: "Pools", exact: true })).toBeVisible();
-  await missingPage.close();
-
-  // The built panel renders the complete legacy classification vocabulary. Only an exact
-  // persisted owner gets an action; unverifiable, foreign, and unreadable rows stay diagnostic.
-  const legacyPage = await context.newPage();
-  await legacyPage.route("**/api/worktrees", (route) => route.fulfill({
-    contentType: "application/json",
-    body: JSON.stringify({
-      ...current,
-      legacy: {
-        capability: { kind: "conditional-json", version: "v2.1.1", diagnostic: null },
-        totals: { ownedExact: 1, identityUnverifiable: 1, foreign: 1, unreadable: 1 },
-        items: [
-          { id: "legacy-exact", classification: "ownedExact", repoRoot: daemon.repo, path: `${daemon.repo}/.trees/exact`, owner: { kind: "task", id: "task-exact", position: 0 }, leaseId: "lease-exact", holder: "mission-control", acquiredAt: "2026-08-16T12:00:00Z", processes: { state: "known", count: 0, reason: null }, dirty: false, canReturn: true, diagnostic: null },
-          { id: "legacy-unverifiable", classification: "identityUnverifiable", repoRoot: daemon.repo, path: `${daemon.repo}/.trees/unverifiable`, owner: { kind: "task", id: "task-old", position: 0 }, leaseId: null, holder: "mission-control", acquiredAt: null, processes: { state: "unknown", count: null, reason: "identity unavailable" }, dirty: null, canReturn: false, diagnostic: "Treehouse cannot prove the historical lease identity." },
-          { id: "legacy-foreign", classification: "foreign", repoRoot: daemon.repo, path: `${daemon.repo}/.trees/foreign`, owner: null, leaseId: "lease-foreign", holder: "someone-else", acquiredAt: "2026-08-16T12:00:00Z", processes: { state: "known", count: 0, reason: null }, dirty: false, canReturn: false, diagnostic: "This lease belongs to another holder." },
-          { id: "legacy-unreadable", classification: "unreadable", repoRoot: daemon.repo, path: daemon.repo, owner: null, leaseId: null, holder: null, acquiredAt: null, processes: { state: "unknown", count: null, reason: "status unavailable" }, dirty: null, canReturn: false, diagnostic: "Treehouse status could not be read." },
-        ],
-      },
-    } satisfies WorktreeInventory),
-  }));
-  await legacyPage.goto(`${daemon.baseURL}/#/settings/worktrees`);
-  await expect(legacyPage.getByRole("button", { name: "Return legacy lease" })).toHaveCount(1);
-  for (const classification of ["identityUnverifiable", "foreign", "unreadable"]) {
-    await expect(legacyPage.getByText(classification, { exact: true })).toBeVisible();
-  }
-  await expect(legacyPage.getByText("Force", { exact: true })).toHaveCount(0);
-  await shoot(legacyPage, "05-legacy-classification-gates", true);
-  await legacyPage.close();
+  // The tunable settings lead the pane, above the pool ledger, so a person does not scroll
+  // past every pool to reach them. The Treehouse section is gone entirely.
+  const heading = (name: string) => dashboard.getByRole("heading", { name, exact: true });
+  const top = async (name: string) => (await heading(name).boundingBox())!.y;
+  await expect(heading("Defaults")).toBeVisible();
+  expect(await top("Defaults")).toBeLessThan(await top("Task worktree retention"));
+  expect(await top("Task worktree retention")).toBeLessThan(await top("Pools"));
+  await expect(dashboard.getByRole("checkbox", { name: "Use native worktrees by default" })).toBeVisible();
+  await expect(dashboard.getByRole("spinbutton", { name: "Default maximum native slots" })).toBeVisible();
+  await expect(dashboard.getByText(/Treehouse/)).toHaveCount(0);
+  await heading("Defaults").evaluate((el) => el.scrollIntoView({ block: "start" }));
+  await shoot(dashboard, "01-desktop-settings-first-inventory");
 
   // The page itself never overflows sideways. Slot detail owns the bounded horizontal
-  // scroll at a narrow viewport, and every policy/legacy card stacks within the pane.
+  // scroll at a narrow viewport, and every policy card stacks within the pane.
   await dashboard.setViewportSize({ width: 390, height: 844 });
   await expect.poll(() => dashboard.evaluate(() => ({
     client: document.documentElement.clientWidth,

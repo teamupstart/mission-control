@@ -8,13 +8,14 @@ import { TASK_RETENTION_DEFAULT_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MA
 import { PLAN_APPROVAL_DECISION, PlanIdentitySchema, PlanReviewInputSchema, TaskPlanInputChangeSchema, TaskPlanInputsSchema } from "./managed-plans.ts";
 import { workflowFindingReason } from "./workflow-reasons.ts";
 import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "./builtin-workflow.ts";
+import { INTENT_PROPOSAL_DECISION } from "./intent.ts";
 import { z } from "zod";
 import { ModelIdSchema } from "./model-id.ts";
 import { boundedRecord, partialPatch } from "./zod-shapes.ts";
 import { SESSION_PAUSE_MODES, SESSION_PAUSE_REASONS } from "./pause.ts";
 import { PlanPublicationContextSchema } from "./plan-publication.ts";
 import { WRAPUP_MODES, WRAPUP_TRIGGERS } from "./queue.ts";
-import { WORKTREE_INVENTORY_LIMITS } from "./worktrees.ts";
+import { WORKTREE_INVENTORY_LIMITS, parseLeftoverCheckoutId } from "./worktrees.ts";
 import { STACK_DEPTH_LIMITS } from "./stacking.ts";
 import { HOOK_BACKGROUND_TASKS_MAX, HOOK_SUBAGENT_TEXT_MAX } from "./hook-subagents.mjs";
 import {
@@ -50,6 +51,7 @@ import { dependencyKey as dependencyInputKey } from "./task-dependency.ts";
 import { CHEAP_ACTIONS, DIVERGENCE_KINDS, SKIP_REASONS } from "./foreman.ts";
 import { FOREMAN_MODEL_ROLES } from "./foreman-models.ts";
 import { LLM_JOB_IDS } from "./llm-jobs.ts";
+import { INTENT_MISMATCH_GAP_MAX, INTENT_MISMATCH_GAPS_MAX, INTENT_MISMATCH_REASON_MAX, INTENT_MISMATCH_TRIGGERS } from "./intent.ts";
 import { CLAUDE_TRANSPORTS, CODEX_TRANSPORTS, GEMINI_TRANSPORTS, LLM_RUNNER_IDS } from "./llm.ts";
 import { RASTER_IMAGE_MIME_TYPES } from "./images.ts";
 import { REVIEW_SNOOZE_DELAY_IDS } from "./review-snooze.ts";
@@ -284,7 +286,7 @@ const harnessEffortSchema = (agent: (typeof AGENT_TYPES)[number]) =>
 export const HOOK_PR_URLS_MAX = 100;
 
 /** Terminal env the hook / MCP client captures, used to bind an event to a session. */
-const EnvSchema = z
+export const EnvSchema = z
   .object({
     tmuxPane: z.string().optional(),
     weztermPane: z.string().optional(),
@@ -502,6 +504,8 @@ export const SendTextSchema = z.object({
   answerAloud: z.boolean().optional(),
   /** Command classification before attachments, trimming, or clipboard edits changed the delivered text. */
   answerCommand: z.boolean().optional(),
+  /** The queued row this draft was recalled from. A recalled spoken message stays a voice request. */
+  recalledTurnId: z.string().min(1).max(256).optional(),
   text: z.string().min(1),
   /** Whether to submit (press Enter) after typing. Default true. */
   submit: z.boolean().optional().default(true),
@@ -770,6 +774,12 @@ export const CreateReviewSchema = z
   })
   .refine((r) => r.kind !== "input" || (r.decisions?.length ?? 0) <= 1, {
     message: "kind 'input' carries at most one decision",
+    path: ["decisions"],
+  })
+  // Reserved for intent cards, which Mission Control files itself (`fileIntentProposal`): a review
+  // carrying it is read as a card, so no caller may file one.
+  .refine((r) => !r.decisions?.some((d) => d.id === INTENT_PROPOSAL_DECISION), {
+    message: `decision id '${INTENT_PROPOSAL_DECISION}' is reserved for Mission Control's intent cards`,
     path: ["decisions"],
   })
   .superRefine((r, ctx) => {
@@ -1134,6 +1144,15 @@ export const ResolveReviewSchema = z.object({
    * only beside `action: "answer"`.
    */
   approveFutureBundles: z.boolean().optional(),
+  /**
+   * An intent card's answer (docs/plans/editable-intent, plan section 4): the text in the card's
+   * box, which **Accept** applies. Checked against `INTENT_MAX` when parsed (declared further down).
+   */
+  intentText: z.string().refine((text) => text.length <= INTENT_MAX, "The intent is too long.").optional(),
+  /** "Stop asking about intent changes for this task", ticked on an intent card. Honoured with either answer. */
+  stopAskingIntent: z.boolean().optional(),
+  /** The request id of a desktop click armed for the card's session (contract C7). Labels the surface only. */
+  intentClick: z.uuid().optional(),
 }).transform((resolution) => ({
   ...resolution,
   response: resolution.action === "dismiss" ? null : resolution.response,
@@ -1643,6 +1662,12 @@ export const DispatchSchema = z
   });
 export type Dispatch = z.infer<typeof DispatchSchema>;
 
+/**
+ * The label every task a tour creates carries. A tour's own work never counts toward anything the
+ * operator earns: the achievements tracker excludes tasks and sessions with this label.
+ */
+export const TOUR_DEMO_LABEL = "tour-demo";
+
 /** The exact brief rendered in Dispatch and enforced by the temporary tour endpoint. */
 export const SEE_WORK_TOUR_DEMO_INTENT = [
   "[Mission Control See the work tour demo]",
@@ -1667,12 +1692,12 @@ export const WORKFLOWS_TOUR_PREVIEW_INTENT = [
 /**
  * A tour's one deliberately narrow dispatch input.
  *
- * The browser chooses an existing repository, while the daemon owns every other launch
- * property. Keeping model, prompt, tools, and outcome off this body prevents a temporary
- * product-tour route from becoming a second general-purpose dispatcher.
+ * The browser chooses an existing repository. The optional expected model checks that the
+ * preview is current; the daemon still owns the actual model and other launch properties.
  */
 export const TourDispatchSchema = z.object({
   repoRoot: z.string().min(1),
+  expectedModel: ModelIdSchema.optional(),
 });
 export type TourDispatch = z.infer<typeof TourDispatchSchema>;
 
@@ -4044,6 +4069,7 @@ const WorktreeOwnerTargetSchema = z
 export const WorktreeActionRequestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("recover"), slotId: WorktreeStableIdSchema }).strict(),
   z.object({ action: z.literal("return"), slotId: WorktreeStableIdSchema }).strict(),
+  z.object({ action: z.literal("rebuildLayer"), slotId: WorktreeStableIdSchema }).strict(),
   z
     .object({
       action: z.literal("prune"),
@@ -4077,6 +4103,24 @@ export const WorktreeActionRequestSchema = z.discriminatedUnion("action", [
       slotIds: z.array(WorktreeStableIdSchema).min(1).max(WORKTREE_INVENTORY_LIMITS.bulkSlots),
     })
     .strict(),
+  // Settings > Worktrees > Leftover checkouts: directories, registrations and pool folders no
+  // owner holds. Each is named by its stable id, never by a path the browser supplies.
+  z
+    .object({
+      action: z.literal("removeLeftovers"),
+      entries: z
+        .array(z.string().refine((id) => parseLeftoverCheckoutId(id) !== null, "not a leftover checkout id"))
+        .min(1)
+        .max(WORKTREE_INVENTORY_LIMITS.bulkSlots),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("pruneRegistrations"),
+      registrationIds: z.array(WorktreeStableIdSchema).min(1).max(WORKTREE_INVENTORY_LIMITS.bulkSlots),
+    })
+    .strict(),
+  z.object({ action: z.literal("removeEmptyOrdinals"), poolId: WorktreeStableIdSchema }).strict(),
 ]);
 
 export const WorktreeActionExecuteSchema = z
@@ -4096,6 +4140,7 @@ export const WorktreeActionExecuteSchema = z
           "legacy-unverifiable",
           "foreign",
           "unverifiable",
+          "local-files",
         ]),
       )
       .max(16),
@@ -4748,7 +4793,7 @@ export function seedHiddenDisplayItems(raw: unknown): unknown {
  * this whole list, while the daemon gives a record stored before that key existed an empty one.
  * That absence is the "upgraded" signal, exactly as it is for `hiddenDisplayItemsSeed`.
  */
-export const ANNOUNCED_TOURS = ["residents"] as const;
+export const ANNOUNCED_TOURS = ["residents", "voice-practice"] as const;
 
 export const UI_CONFIG_DEFAULTS = {
   /**
@@ -6031,6 +6076,73 @@ export const FOREMAN_LIVE_REMAINING_MS_HEADER = "x-mission-foreman-live-remainin
 export const INTENT_MAX = 8000;
 
 /**
+ * `PUT /api/sessions/:id/intent` (docs/plans/editable-intent, plan section 2): replace a session's
+ * intent with `objective`, or revert the change `revertChangeId` names. Either is refused unless
+ * `expectedObjectiveVersion` is still the Goal's. `intentClick` is the request id of a desktop click
+ * armed for this session (contract C7); it labels the change `desktop` and authorizes nothing.
+ * `mctl` sends the same body, without `intentClick`, to `POST /dispatch/tasks/:taskId/intent`.
+ */
+const IntentEditBase = {
+  expectedObjectiveVersion: z.number().int().nonnegative(),
+  /**
+   * The id of the newest History row when the draft was opened, or null for none. Optional; when
+   * given, an edit is refused as stale unless it still names the newest row, which also catches a
+   * text change that kept the version and a rebound conversation that restarted at version 1.
+   */
+  expectedChangeId: z.number().int().positive().nullable().optional(),
+  intentClick: z.uuid().optional(),
+};
+export const IntentEditSchema = z.union([
+  z.strictObject({ objective: z.string().max(INTENT_MAX), ...IntentEditBase }),
+  z.strictObject({ revertChangeId: z.number().int().positive(), ...IntentEditBase }),
+]);
+export type IntentEdit = z.infer<typeof IntentEditSchema>;
+
+/**
+ * `PUT /api/tasks/:id/intent-stop-asking` (plan section 5): turn the task's stop-asking grant on or
+ * off. `sessionId` names the conversation whose History records the change; `intentClick` labels a
+ * desktop click (contract C7). `mctl` sends `{ enabled }` to `POST /dispatch/tasks/:taskId/intent-stop-asking`.
+ */
+export const IntentStopAskingSchema = z.strictObject({
+  enabled: z.boolean(),
+  sessionId: z.string().min(1).max(200),
+  intentClick: z.uuid().optional(),
+});
+export type IntentStopAskingRequest = z.infer<typeof IntentStopAskingSchema>;
+export const DispatchIntentStopAskingSchema = z.strictObject({ enabled: z.boolean() });
+
+/**
+ * `POST /api/workflow-runs/:id/adopt-intent` (plan section 6): apply the conversation's current
+ * intent to a run in progress that is behind. `expectedObjectiveVersion` must still be the Goal's;
+ * `intentClick` labels a desktop click armed for the run's session (contract C7). `mctl` sends
+ * `{ expectedObjectiveVersion }` to `POST /dispatch/tasks/:taskId/adopt-intent`.
+ */
+export const IntentAdoptSchema = z.strictObject({
+  expectedObjectiveVersion: z.number().int().nonnegative(),
+  intentClick: z.uuid().optional(),
+});
+export type IntentAdoptRequest = z.infer<typeof IntentAdoptSchema>;
+export const DispatchIntentAdoptSchema = z.strictObject({
+  expectedObjectiveVersion: z.number().int().nonnegative(),
+});
+
+/** The most a session's reason for proposing an intent change may hold. */
+export const INTENT_PROPOSAL_REASON_MAX = 2000;
+
+/** `POST /mcp/intent/read`: the calling session's own intent (`get_intent`). */
+export const McpIntentReadSchema = z.object({
+  env: EnvSchema,
+  sessionId: z.string().nullable().optional().default(null),
+  cwd: z.string().nullable().optional().default(null),
+});
+
+/** `POST /mcp/intent/propose`: the calling session proposes a new intent (`propose_intent_change`). */
+export const McpIntentProposeSchema = McpIntentReadSchema.extend({
+  proposedIntent: z.string().trim().min(1).max(INTENT_MAX),
+  reason: z.string().trim().min(1).max(INTENT_PROPOSAL_REASON_MAX),
+});
+
+/**
  * Cap on one repo-relative path in a request. The OS won't hand out a longer one -
  * this matches the tightest mainstream PATH_MAX (darwin's 1024; linux allows 4096) -
  * and these are relative to the repo root, so a real path has room to spare.
@@ -6226,6 +6338,36 @@ const SessionIntentGuardSchema = z.object({
   (intent) => intent.episodeKey === `intent:${intent.objectiveVersion}:${intent.promptRevision}`,
   { message: "Intent episode key does not match its revisions" },
 );
+
+/**
+ * The intent Foreman's mismatch card judged, exactly as `resolvedSessionIntent` gave it: the daemon
+ * compares it whole with the Goal's, so it is neither trimmed nor held to the editor's `INTENT_MAX`
+ * (a resolved objective is not). The ceiling only bounds the request.
+ */
+const MISMATCH_INTENT_OBJECTIVE_MAX = 1_000_000;
+const MismatchIntentGuardSchema = z.object({
+  objective: z.string().min(1).max(MISMATCH_INTENT_OBJECTIVE_MAX),
+  objectiveVersion: z.number().int().min(1),
+  promptRevision: z.number().int().min(1),
+  episodeKey: z.string().min(1).max(200),
+}).refine(
+  (intent) => intent.episodeKey === `intent:${intent.objectiveVersion}:${intent.promptRevision}`,
+  { message: "Intent episode key does not match its revisions" },
+);
+
+/**
+ * `POST /api/sessions/:id/intent/mismatch` (docs/plans/editable-intent, phase 4): Foreman files its
+ * mismatch card. `expectedIntent` is the intent it judged; the daemon refuses the filing once that is
+ * no longer the Goal's. Only Foreman's own client may send it.
+ */
+export const FileIntentMismatchSchema = z.strictObject({
+  expectedIntent: MismatchIntentGuardSchema,
+  trigger: z.enum(INTENT_MISMATCH_TRIGGERS),
+  reason: z.string().trim().min(1).max(INTENT_MISMATCH_REASON_MAX),
+  gaps: z.array(z.string().trim().min(1).max(INTENT_MISMATCH_GAP_MAX)).max(INTENT_MISMATCH_GAPS_MAX),
+  proposedIntent: z.string().trim().min(1).max(INTENT_MAX),
+});
+export type FileIntentMismatch = z.infer<typeof FileIntentMismatchSchema>;
 
 /**
  * Stamp the wrap-up ask.
@@ -6449,6 +6591,8 @@ export const InjectPromptSchema = z.object({
   answerAloud: z.boolean().optional(),
   /** Command classification before attachments, trimming, or clipboard edits changed the delivered text. */
   answerCommand: z.boolean().optional(),
+  /** The queued row this draft was recalled from. A recalled spoken message stays a voice request. */
+  recalledTurnId: z.string().min(1).max(256).optional(),
   codeRabbit: z.object({ prKey: z.string().min(1).max(512), observationId: z.string().guid() }).optional(),
   /**
    * A Stacked pull requests prompt or broken-stack action, by identity only (see
@@ -8379,6 +8523,7 @@ export const WorkflowPolicySchema = z.object({
       .default(DEFAULT_WORKFLOW_POLICY.retention.maxCompletedRuns),
   }).prefault(DEFAULT_WORKFLOW_POLICY.retention),
   checksEnabled: z.boolean().default(DEFAULT_WORKFLOW_POLICY.checksEnabled),
+  autoTrustRepos: z.boolean().default(DEFAULT_WORKFLOW_POLICY.autoTrustRepos),
 });
 export type WorkflowPolicyInput = z.input<typeof WorkflowPolicySchema>;
 
@@ -8598,6 +8743,7 @@ export const WorkflowCheckOutcomeSchema = z.object({
   timeoutMs: z.number().int().min(WORKFLOW_COMMAND_TIMEOUT_MIN_MS)
     .max(WORKFLOW_COMMAND_TIMEOUT_MAX_MS).nullable().optional().default(null),
   note: z.string().min(1).max(WORKFLOW_EXECUTION_LIMITS.verdictSummary),
+  handBack: z.object({ ok: z.literal(false), reason: z.string().max(2_000) }).optional(),
 });
 
 export const ReadWorkflowCommandOutputSchema = z.object({
@@ -9736,6 +9882,14 @@ const McpScheduleFields = {
   overlapPolicy: ScheduleDefinitionSchema.shape.overlapPolicy.default("skip-active"),
   missedPolicy: ScheduleDefinitionSchema.shape.missedPolicy.default("coalesce-latest"),
 };
+const McpScheduleIdField = z.string().trim().min(1).describe("The schedule id list_schedules returns");
+/** Pause or resume one live mission. */
+export const McpSetScheduleEnabledSchema = z.object({
+  scheduleId: McpScheduleIdField,
+  enabled: z.boolean().describe("false pauses the mission; true resumes it from now, owing nothing for the pause"),
+}).strict();
+/** Archive one live mission: its clock stops and its history is kept. */
+export const McpArchiveScheduleSchema = z.object({ scheduleId: McpScheduleIdField }).strict();
 export const McpCreateScheduleSchema = CreateScheduleSchema.extend(McpScheduleFields);
 export const McpSchedulePreviewSchema = z.object({ ...SchedulePreviewSchema.shape, ...McpScheduleFields });
 
@@ -9750,6 +9904,15 @@ export type SetScheduleEnabledBody = z.infer<typeof SetScheduleEnabledSchema>;
  */
 export const RunScheduleNowSchema = z.object({}).strict();
 export const ArchiveScheduleSchema = z.object({}).strict();
+/** Unarchive carries no body either; it always returns the mission paused. */
+export const UnarchiveScheduleSchema = z.object({}).strict();
+/**
+ * Delete is permanent, so the caller must say so: `confirm: true` is required, and a bare
+ * POST (or one from a client that thinks it is archiving) is refused before anything is
+ * removed.
+ */
+export const DeleteScheduleSchema = z.object({ confirm: z.literal(true) }).strict();
+export type DeleteScheduleBody = z.infer<typeof DeleteScheduleSchema>;
 
 /**
  * The occurrence-history query. `before` is the opaque cursor a prior page returned - a

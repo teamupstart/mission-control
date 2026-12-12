@@ -1,6 +1,6 @@
 import { liveRun, LiveRunDraining } from "./live-run.ts";
 import { admitWorkStart } from "./voice/direct-answer-playback.ts";
-import { operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
+import { deliveredAnswerLevel, operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
 import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { episodeEnded, episodeForTask, episodeHistory } from "./managed-episodes.ts";
@@ -17,13 +17,26 @@ import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
 import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG } from "@shared/feature-flag-registry.ts";
 import { AgentEnvironmentSaveSchema, FeatureFlagIntentSchema } from "@shared/protocol.ts";
-import { applyFeatureFlagIntent, featureEnabled, getFeatureFlagsConfig, requireFeature } from "./feature-flags/index.ts";
+import { applyFeatureFlagIntent, disabledFeatureResponse, featureEnabled, getFeatureFlagsConfig, requireFeature } from "./feature-flags/index.ts";
+import { editIntent } from "./intent/edit.ts";
+import { readSessionIntent } from "./intent/read.ts";
+import { INTENT_PROPOSAL_REFUSALS, proposeSessionIntent, sessionIntentView } from "./intent/proposals.ts";
+import { setIntentStopAsking } from "./intent/stop-asking.ts";
+import { fileIntentMismatch, readIntentMismatch } from "./intent/mismatch.ts";
+import { isIntentProposalReview, type IntentSurface } from "@shared/intent.ts";
+import { readIntentChangesLedger } from "./intent/ledger.ts";
+import { isForemanCaller, isIntentOperator, reviewOperatorActor } from "./operator-caller.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
 import { decideWaitMode } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
+import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
+import { registerCopilotDocsRoutes } from "./copilot/routes.ts";
+import { reportRetroOutcome } from "./outcome-ledger/report.ts";
+import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
 import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "./voice/routes.ts";
 import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
+import { registerCallHoldRoutes } from "./voice/held-routes.ts";
 import type { VoiceDecider } from "./voice/decide.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { taskShapingForReads } from "./shaping/reads.ts";
@@ -52,7 +65,7 @@ import { UpdateResidentSkillSourcesSchema, RescanResidentSkillsSchema } from "@s
 import { residentSkillIndex, rescanResidentSkillIndex, ResidentSkillScanCooldownError, ResidentSkillSourcesConflictError, saveResidentSkillSources } from "./residents/skill-index.ts";
 import { canMessage, paneToken } from "@shared/pane.ts";
 import { codeRabbitCandidate, codeRabbitStanding } from "./inspector/code-rabbit-delivery.ts";
-import { appConfigRevision, claimCodeRabbit, finishCodeRabbit, claimStackPrompt, finishStackPrompt, getTask as getDurableTaskRow, inTransaction, setStackAwaitReplacement } from "./db.ts";
+import { appConfigRevision, claimCodeRabbit, finishCodeRabbit, claimStackPrompt, finishStackPrompt, getTask as getDurableTaskRow, inTransaction, isStoredIntentCard, setStackAwaitReplacement } from "./db.ts";
 import { recheckStackParent, stackParentDiffers, stackPromptCandidate, readStackStanding } from "./stacking/delivery.ts";
 import type { PrRefs } from "./inspector/github.ts";
 import { activeStackGitHub } from "./stacking/github.ts";
@@ -63,8 +76,11 @@ import {
   registerSessionControlRoutes, sessionControlActor, sessionControlCaller, sessionControlCallerRefusal,
 } from "./session-control.ts";
 import { registerReportRoutes } from "./report-routes.ts";
+import { registerVoiceReplyRoutes } from "./voice-replies-routes.ts";
+import type { ReplyManager } from "./voice-replies.ts";
 import { getVoiceConfig } from "./voice/config.ts";
-import { markReportRead, reportToRead, resolveMarkReadTarget, sessionAuthorKey, followUpIntent, followUpKind, followUpTitle } from "@shared/reports.ts";
+import { markReportRead, reportToRead, resolveMarkReadTarget, sessionAuthorKey, followUpKind } from "@shared/reports.ts";
+import type { FollowUpTaskPort } from "./follow-ups.ts";
 import type { ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
@@ -73,6 +89,7 @@ import { sessionControlAuthorization, workflowDecisionAuthorization, type Author
 import { WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
 import { hostIsLoopback, trustedLoopbackJsonRequest } from "./loopback.ts";
 import { parseBody } from "./http-body.ts";
+import { changeRepositoryTrust, WorkflowTrustChangeSchema } from "./home-dispatch/trust.ts";
 import {
   localPlanAuthorityContext,
   validatePlanReview,
@@ -93,7 +110,7 @@ import { InspectorPrsStateSchema, RecheckSessionTransferSchema, ResolveSessionTr
 import { taskHasWorktrees } from "@shared/task-repos.ts";
 import { ResolveSourceSyncSchema } from "@shared/task-source-sync.ts";
 import { sourceSyncReviews, resolveSourceSync } from "./task-sources/sync.ts";
-import { isActiveTask } from "@shared/task-status.ts";
+import { isActiveTask, isTerminalTask } from "@shared/task-status.ts";
 import { primaryActionTelemetry } from "./telemetry/primary-actions.ts";
 import { retainTurnOperation } from "./telemetry/experience.ts";
 import { workflowActionTelemetry } from "./telemetry/workflow-actions.ts";
@@ -118,7 +135,7 @@ import {
 } from "./launch-failures.ts";
 import { dismissAttentionItems, listAttentionDismissals } from "./attention-dismissals.ts";
 import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { achievementsView, acknowledgeBatch, claimDigestBatches } from "./achievements/store.ts";
 import { achievementsShownNow, readAchievementDigest } from "./achievements/digest.ts";
 import { AchievementDigestReceiptSchema } from "@shared/achievement-celebrations.ts";
@@ -236,8 +253,16 @@ import {
   ReorderQueueSchema,
   ResetSchema,
   ResolveReviewSchema,
+  IntentAdoptSchema,
+  IntentEditSchema,
+  IntentStopAskingSchema,
+  FileIntentMismatchSchema,
+  McpIntentProposeSchema,
+  McpIntentReadSchema,
   SnoozeReviewSchema,
   ArchiveScheduleSchema,
+  DeleteScheduleSchema,
+  UnarchiveScheduleSchema,
   CreateScheduleSchema,
   CreateResidentProfileSchema,
   UpdateResidentProfileSchema,
@@ -365,6 +390,7 @@ import {
 import { advertisedDaemonCapabilities, LIVE_RUN_DRAINING_CODE } from "@shared/daemon-protocol.ts";
 import {
   HEADLESS_MODE_FLAG_ID,
+  LEFTOVER_CHECKOUTS_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
 import { orderInspectorFindings } from "@shared/inspector-findings.ts";
 import type {
@@ -403,6 +429,7 @@ import {
   MANUAL_DISPATCH_TASK_CREATE,
   ScoutArchiveNotReadyError,
   TaskDependencyError,
+  TaskCallSignReservedError,
   TaskEffortUnsupportedError,
   TaskHarnessUnavailableError,
   TaskPersonaError,
@@ -411,7 +438,19 @@ import {
   type TaskWorkUnitSource,
 } from "./tasks.ts";
 import { mcpCreateWorkUnitSource } from "./work-unit.ts";
-import { serverTour, tourRecipeFor, type TourOperation } from "./tours.ts";
+import { serverTour, tourRecipeFor, VOICE_PRACTICE_RECIPES, type TourOperation, type TourTaskRecipe } from "./tours.ts";
+import {
+  isVoicePracticeTask,
+  VOICE_PRACTICE_CALL_SIGNS,
+  answeringCallSign,
+  VOICE_PRACTICE_ROLES,
+  VOICE_PRACTICE_TOUR_ID,
+  voicePracticeIntent,
+  VoicePracticeStartSchema,
+  VoicePracticeStopSchema,
+  type VoicePracticeAgent,
+  type VoicePracticeLeftover,
+} from "@shared/voice-practice.ts";
 import { sseHandler } from "./sse.ts";
 import { openEndedRequests } from "./http-shutdown.ts";
 import { KeepAwakeSaveError, type KeepAwakeManager } from "./keep-awake.ts";
@@ -607,6 +646,7 @@ import {
 import { startSetupService } from "./setup/service.ts";
 import { locateExecutable } from "./executables/locator.ts";
 import { acknowledgeSetupRows } from "@shared/setup-banner.ts";
+import type { SetupChecksView } from "@shared/setup-catalog.ts";
 import { createSetupSnapshotTracker } from "./setup/snapshots.ts";
 import { costTelemetryStatus, setCostConfig } from "./cost.ts";
 import {
@@ -647,7 +687,7 @@ import {
 } from "@shared/organizations.ts";
 import {
   getInspectorConfig,
-  inspectorExecution,
+  liveInspectorExecution,
   setInspectorConfig,
 } from "./inspector/config.ts";
 import { grantInspectorReviews, inspectorReviewAllowance } from "./inspector/review-allowance.ts";
@@ -662,6 +702,7 @@ import {
 } from "./repo-index.ts";
 import { repositoryIndexEnvironmentOverride } from "./repo-index-config.ts";
 import { publishSettingsStatus } from "./settings-status.ts";
+import { operatorPathFromCodexSessionHome } from "./harness/codex/session-home.ts";
 import { readCatalog } from "./skills/catalog.ts";
 import { skillEnabled } from "@shared/skills.ts";
 import { applySkillsConfig, getSkillsConfig, skillsConfigProblem } from "./skills/config.ts";
@@ -736,6 +777,7 @@ import {
   writeHold,
   validateSessionName,
   validateSessionNameAgainstTasks,
+  type ActionResult,
 } from "./actions.ts";
 import { driverClearFor, resetSession } from "./reset.ts";
 import { buildReport, renderReportMarkdown } from "./report.ts";
@@ -745,7 +787,7 @@ import {
   isScanUnavailable,
   listReposScan,
   repoIndexIdentity,
-  resolveRepoPath,
+  probeRepoPath,
   resolveRepoRoot,
   resolveTaskExtraRepoRoots,
   resolveTaskRepoRoot,
@@ -788,6 +830,7 @@ import type {
   WorkflowRuntimeMutation,
   WorkflowValidationMutation,
 } from "./workflows/manager.ts";
+import { IntentProposalOpenError } from "./workflows/manager.ts";
 import {
   JSON_UTF8_MAX_BYTES_PER_CHAR,
   WORKFLOW_EVIDENCE_COVERAGE_LIMITS,
@@ -1506,6 +1549,11 @@ export interface RouteDeps {
    * constructing a second writer of the table and a second emitter of `report_upsert`.
    */
   reports?: ReportManager;
+  /**
+   * The owner of `voice_replies` and `reply_mutes` (`voice-inbox-replies`). Absent means the
+   * Replies routes answer 503 and nothing is staged, rather than a second writer of either table.
+   */
+  replies?: ReplyManager;
   /** The daemon's singleton snapshot/restore owner. Its loopback routes return 503 without it. */
   settingsBackups?: SettingsBackupService;
   /** The daemon's full-database backup owner. Its routes return 503 without it. */
@@ -1587,6 +1635,7 @@ export const ROUTE_DEP_NAMES = [
   "fileComments",
   "fileCommentWalkthrough",
   "reports",
+  "replies",
   "settingsBackups",
   "databaseBackups",
   "storageHealth",
@@ -1929,6 +1978,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     fileComments,
     fileCommentWalkthrough,
     reports,
+    replies,
     settingsBackups,
     databaseBackups,
     storageHealth,
@@ -1942,6 +1992,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   const app = new Hono();
   const composerActivity = new ComposerActivityTracker();
   const setupSnapshots = createSetupSnapshotTracker(randomUUID);
+  /** The Setup probe round in flight, which a concurrent `GET /api/setup/checks` joins. */
+  let setupRound: Promise<SetupChecksView> | null = null;
   // Bound to THIS daemon's stored per-multiplexer terminal preference, which is what makes
   // the terminal a raised multiplexer session opens the one the operator picked. The
   // mechanism defaults are Automatic on their own - see `automaticFocusEmulator` - so every
@@ -2252,10 +2304,27 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!worktreeOperations) return c.json({ error: "worktree operations unavailable" }, 503);
     try {
       const taskRows = registry.listTasks();
-      const [inventory, disposable] = await Promise.all([
-        worktreeOperations.inventory(), disposableWorktreeCensus(taskRows),
+      const [inventory, disposable, leftovers] = await Promise.all([
+        worktreeOperations.inventory(), disposableWorktreeCensus(taskRows), worktreeOperations.leftoverInventory(),
       ]);
-      return c.json({ ...inventory, retention: await backgroundWorktreeRetentionStatus(taskRows, worktreeSlotPath), disposable });
+      return c.json({
+        ...inventory, retention: await backgroundWorktreeRetentionStatus(taskRows, worktreeSlotPath), disposable,
+        ...(leftovers && { leftovers }),
+      });
+    } catch (error) {
+      const failure = worktreeFailure(error);
+      return c.json(failure.body, failure.status);
+    }
+  });
+
+  // Leftover checkouts alone, for Settings > Storage's overview: no native pool observation.
+  app.get("/api/worktrees/leftovers", async (c) => {
+    if (!worktreeOperations) return c.json({ error: "worktree operations unavailable" }, 503);
+    const disabled = disabledFeatureResponse(c, LEFTOVER_CHECKOUTS_FLAG_ID);
+    if (disabled) return disabled;
+    try {
+      const leftovers = await worktreeOperations.leftoverInventory();
+      return leftovers ? c.json(leftovers) : c.json({ error: "leftover checkouts are unavailable" }, 503);
     } catch (error) {
       const failure = worktreeFailure(error);
       return c.json(failure.body, failure.status);
@@ -2364,6 +2433,46 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   registerSessionControlRoutes(app, registry, authorizeSessionControl, (sessionId) => {
     residents?.sessionControlRevoked(sessionId);
   });
+  // Start a follow-up task, for a report or a voice Reply whose agent is gone: one port over the
+  // Dispatch form's task creation and dispatch, so neither owner writes the `tasks` table.
+  const followUpTasks: FollowUpTaskPort = {
+    create: async (request, record) => {
+      // The agent and model the item's own task ran on, when that task is still known; the
+      // kind too when it is one a follow-up can be filed as. Everything else is the Dispatch
+      // form's default, so a follow-up is reviewed like any other dispatched work.
+      const original = request.originalTaskId ? registry.getTask(request.originalTaskId) ?? getDurableTaskRow(request.originalTaskId) : undefined;
+      const input = DispatchSchema.safeParse({
+        repoRoot: request.repository,
+        intent: request.intent,
+        title: request.title,
+        kind: followUpKind(original?.kind),
+        ...(original ? { agent: original.agent } : {}),
+        ...(original?.model ? { model: original.model } : {}),
+        // Filed to the backlog and dispatched as a second, recorded step, so a dispatch that
+        // fails leaves one task to retry rather than none or two.
+        backlog: true,
+      });
+      if (!input.success) return { ok: false, status: 400, error: input.error.issues[0]?.message ?? "invalid follow-up" };
+      const created = await createTaskFromDispatch(input.data, undefined, (task) => record(task.id));
+      if (!created.ok) return { ok: false, status: created.status, error: String(created.body.error ?? "could not create the follow-up task") };
+      return { ok: true, taskId: created.task.id };
+    },
+    exists: (taskId) => {
+      const task = tasks.get(taskId);
+      return task !== undefined && task.status !== "cancelled";
+    },
+    dispatch: async (taskId) => {
+      // A retry after a launch that failed with no session, as the launch-failure Retry does: a
+      // failure that kept its worktree is re-filed first, which reclaims that tree.
+      const task = tasks.get(taskId);
+      if (task && launchFailureOutcome(task) === "not-started" && task.worktreePath) {
+        const filed = await tasks.reschedule(taskId);
+        if (!filed.ok) return { ok: false, error: filed.error ?? "the follow-up task could not be filed again" };
+      }
+      const result = await tasks.dispatch(taskId, {});
+      return result.ok ? { ok: true } : { ok: false, error: result.error ?? "the follow-up task could not be dispatched" };
+    },
+  };
   // Agent reports: the tool's post, the operator's opened and read, and a
   // session's history.
   registerReportRoutes(app, registry, reports, {
@@ -2375,44 +2484,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         return result;
       }
       : undefined,
-    followUpTasks: {
-      create: async (report, words, record) => {
-        // The agent and model the report's own task ran on, when that task is still known; the
-        // kind too when it is one a follow-up can be filed as. Everything else is the Dispatch
-        // form's default, so a follow-up is reviewed like any other dispatched work.
-        const original = report.taskId ? registry.getTask(report.taskId) ?? getDurableTaskRow(report.taskId) : undefined;
-        const input = DispatchSchema.safeParse({
-          repoRoot: report.repository,
-          intent: followUpIntent(report, words),
-          title: followUpTitle(report),
-          kind: followUpKind(original?.kind),
-          ...(original ? { agent: original.agent } : {}),
-          ...(original?.model ? { model: original.model } : {}),
-          // Filed to the backlog and dispatched as a second, recorded step, so a dispatch that
-          // fails leaves one task to retry rather than none or two.
-          backlog: true,
-        });
-        if (!input.success) return { ok: false, status: 400, error: input.error.issues[0]?.message ?? "invalid follow-up" };
-        const created = await createTaskFromDispatch(input.data, undefined, (task) => record(task.id));
-        if (!created.ok) return { ok: false, status: created.status, error: String(created.body.error ?? "could not create the follow-up task") };
-        return { ok: true, taskId: created.task.id };
-      },
-      exists: (taskId) => {
-        const task = tasks.get(taskId);
-        return task !== undefined && task.status !== "cancelled";
-      },
-      dispatch: async (taskId) => {
-        // A retry after a launch that failed with no session, as the launch-failure Retry does: a
-        // failure that kept its worktree is re-filed first, which reclaims that tree.
-        const task = tasks.get(taskId);
-        if (task && launchFailureOutcome(task) === "not-started" && task.worktreePath) {
-          const filed = await tasks.reschedule(taskId);
-          if (!filed.ok) return { ok: false, error: filed.error ?? "the follow-up task could not be filed again" };
-        }
-        const result = await tasks.dispatch(taskId, {});
-        return result.ok ? { ok: true } : { ok: false, error: result.error ?? "the follow-up task could not be dispatched" };
-      },
-    },
+    followUpTasks,
     // Publish as scout: the archive's one operator-initiated capture.
     publisher: archives
       ? { publish: (input) => archives.publishReportPage(input), exists: (key) => archives.archivePresent(key) }
@@ -2647,9 +2719,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     return c.json(manager.list(raw === "true"));
   });
-  app.get("/api/personas/defaults", (c) => {
+  app.get("/api/personas/defaults", async (c) => {
     const manager = personaManager();
     if (!manager) return c.json({ error: "Persona manager unavailable" }, 503);
+    await modelCatalogs?.ensureCodexCatalog();
     return c.json(manager.defaults());
   });
   /**
@@ -2999,6 +3072,21 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       throw error;
     }
     return c.json(legacyWorkflowConfig());
+  });
+  // One grant or revoke of repository trust, applied to the policy as it stands (the same update
+  // boundary as auto-trust), so `mctl trust` never replaces the allowlist with an older copy.
+  // Unlike the dashboard's same-origin settings writes, this is `mctl`'s route, so it requires the operator's
+  // daemon token like the rest of the token-guarded surface.
+  app.post("/api/workflows/trust", async (c) => {
+    if (!checkToken(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, WorkflowTrustChangeSchema, { strict: true });
+    if (!parsed.ok) return parsed.res;
+    try {
+      const { policy, liveChanged, repoChanged } = changeRepositoryTrust(parsed.data);
+      return c.json({ liveEnabled: policy.liveEnabled, repoAllowlist: policy.repoAllowlist, autoTrustRepos: policy.autoTrustRepos, liveChanged, repoChanged });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 409);
+    }
   });
   app.get("/api/workflows/status", (c) => {
     const manager = workflowManager();
@@ -3626,6 +3714,29 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const result = manager.recordOperatorDecision(runId, parsed.data);
     return result.ok ? c.json(result.value, result.idempotent ? 200 : 201) : workflowRuntimeFailure(c, result);
   });
+  // **Apply to this run** (docs/plans/editable-intent, plan section 6): adopt the conversation's
+  // current intent into a run in progress that is behind. The operator's alone (contract C9); `mctl`
+  // has its own door under `/dispatch`. A desktop click armed for the run's session labels the
+  // adoption `desktop`; without one it is recorded as `browser` (contract C7).
+  app.post("/api/workflow-runs/:id/adopt-intent", requireFeature(EDITABLE_INTENT_FLAG_ID), async (c) => {
+    if (!isIntentOperator(c)) return c.json({ error: "Only the operator can apply an intent to a workflow run." }, 403);
+    const manager = workflowManager();
+    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const parsed = await parseBody(c, IntentAdoptSchema);
+    if (!parsed.ok) return parsed.res;
+    const runId = c.req.param("id");
+    const run = manager.store.getRun(runId);
+    const sessionId = run ? manager.store.getBinding(run.bindingId)?.sessionId ?? null : null;
+    const click = parsed.data.intentClick;
+    const desktop = !!click && !!sessionId && await (authorizeSessionControl ?? sessionControlAuthorization())({
+      requestId: click, enabled: true, sessionId, intentClick: true,
+    });
+    const result = manager.adoptIntent(runId, parsed.data.expectedObjectiveVersion,
+      { actor: "human", surface: desktop ? "desktop" : "browser" });
+    return result.ok
+      ? c.json({ adoption: result.adoption, run: result.run })
+      : c.json({ error: result.error }, result.status);
+  });
   app.post("/api/workflow-runs/:id/resubmit", async (c) => {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
@@ -3854,7 +3965,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     } catch (error) {
       return c.json({
         error: error instanceof Error ? error.message : String(error),
-        code: "workflow_completion_not_claimed",
+        code: error instanceof IntentProposalOpenError ? error.code : "workflow_completion_not_claimed",
+        ...(error instanceof IntentProposalOpenError ? { reviewId: error.reviewId } : {}),
       }, 409);
     }
   });
@@ -4801,9 +4913,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // Both the repository AND the canonical path asked about: a caller configuring a
     // per-package check command needs the subdirectory back, which `repoRoot` alone has
     // already discarded. Existing callers read `repoRoot` and ignore the rest.
-    const resolved = await resolveRepoPath(parsed.data.path);
-    if (!resolved) return c.json({ error: `not a git repository: ${parsed.data.path}` }, 400);
-    return c.json(resolved);
+    const probe = await probeRepoPath(parsed.data.path);
+    if (probe.kind === "unanswered") return c.json({ error: "Repository check did not finish. Try again." }, 503);
+    if (probe.kind === "not-a-repo") return c.json({ error: `not a git repository: ${parsed.data.path}` }, 400);
+    return c.json(probe.resolved);
   });
   // Roundup report (/bearings). The registry readers supply just the data the report folds.
   // Resolve task references in activity and reasons as each report item is built.
@@ -5369,6 +5482,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!body) return c.json({ error: "invalid json" }, 400);
     const parsed = HookIngestSchema.safeParse({ ...(body as object), event: c.req.param("event") });
     if (!parsed.success) return c.json({ error: parsed.error.message }, 400);
+    // A Codex session running with its private skills home reports its rollout through that
+    // home's `sessions` link. Spelled as the operator's home spells it, the path is the one
+    // discovery and a session without that home report, so the hook matches its session.
+    parsed.data.transcriptPath = operatorPathFromCodexSessionHome(parsed.data.transcriptPath) ?? null;
     // Asked BEFORE the event is applied, and the ordering is the whole point: a refused prompt
     // must leave no trace of a turn. Applying first would mark the card `working` and open a
     // work cycle for a generation that is about to be refused, which is a lie the board would
@@ -5733,7 +5850,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json(task);
     } catch (error) {
       if (error instanceof TaskDependencyError || error instanceof PlanStoreError) return c.json({ error: error.message }, 409);
-      if (error instanceof TaskEffortUnsupportedError || error instanceof TaskHarnessUnavailableError) {
+      if (
+        error instanceof TaskEffortUnsupportedError ||
+        error instanceof TaskHarnessUnavailableError ||
+        error instanceof TaskCallSignReservedError
+      ) {
         return c.json({ error: error.message }, 400);
       }
       throw error;
@@ -5863,6 +5984,64 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json({ task: result.task, sourceTaskId: result.sourceTaskId, replayed: result.replayed });
   });
 
+  // FR-06: a retro tells the outcome ledger what it produced (`report_retro_outcome`). Like the
+  // no-change exit above, the body names no task: the daemon attributes the session, decides
+  // which completion the report settles, checks the review and reads the commits itself
+  // (`outcome-ledger/report.ts`). Behind the `outcome-ledger` preview.
+  app.post("/mcp/retros/outcome", requireFeature(OUTCOME_LEDGER_FLAG_ID), async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, ReportRetroOutcomeSchema);
+    if (!parsed.ok) return parsed.res;
+    const { env, sessionId, cwd, result, reviewId, commits } = parsed.data;
+    const session = registry.findSessionByEnv(env, sessionId, cwd);
+    if (!session) return c.json({ error: "no matching active session" }, 404);
+    const task = registry.taskForSession(session.id, cwd);
+    if (!task) return c.json({ error: "no task is attributed to this session" }, 404);
+    const outcome = await reportRetroOutcome({
+      sessionId: session.id,
+      cwd,
+      task,
+      result,
+      reviewId: reviewId ?? null,
+      commits: commits ?? [],
+    });
+    if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
+    return c.json(outcome);
+  });
+
+  // `get_intent` (docs/plans/editable-intent, plan section 4b): the calling session's own intent.
+  // Answers with the preview off too, so the tool can say so rather than fail.
+  app.post("/mcp/intent/read", async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, McpIntentReadSchema);
+    if (!parsed.ok) return parsed.res;
+    const { env, sessionId, cwd } = parsed.data;
+    const session = registry.findSessionByEnv(env, sessionId, cwd);
+    if (!session) return c.json({ error: "no matching active session" }, 404);
+    if (!featureEnabled(EDITABLE_INTENT_FLAG_ID)) return c.json({ error: INTENT_PROPOSAL_REFUSALS.off }, 404);
+    return c.json(sessionIntentView(registry, session));
+  });
+
+  // `propose_intent_change`: the calling session proposes a new intent, as a card for the operator,
+  // or applied at once under the task's stop-asking grant (plan section 4b). The proposer is the
+  // session its signed Registry credential names, never the body's `env` or `sessionId`, which any
+  // holder of the machine token can write: a proposal can change intent, so a body naming another
+  // session is refused rather than retargeted.
+  app.post("/mcp/intent/propose", async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, McpIntentProposeSchema);
+    if (!parsed.ok) return parsed.res;
+    const { env, sessionId, cwd, proposedIntent, reason } = parsed.data;
+    const callerId = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
+    if (!callerId) return c.json({ error: "Only a live session Mission Control registered can propose its own intent." }, 403);
+    const named = registry.findSessionByEnv(env, sessionId, cwd);
+    if (named && named.id !== callerId) return c.json({ error: "A session can only propose its own intent." }, 403);
+    const session = registry.getSession(callerId);
+    if (!session) return c.json({ error: "no matching active session" }, 404);
+    const result = proposeSessionIntent(registry, reviews, session, proposedIntent, reason);
+    return result.kind === "refused" ? c.json({ error: result.reason }, result.status) : c.json(result);
+  });
+
   app.post("/mcp/questions/list", async (c) => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, ListOpenQuestionsSchema);
@@ -5989,7 +6168,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const proposal = stageWrittenReply(caller, identity, parsed.data, session && sessionMessages(session), session?.agentSessionId);
     if (proposal && "pending" in proposal) return c.json({ error: "Reading the delivered request from its native transcript." }, 425);
     if (proposal && "needsWrittenAnswer" in proposal) return c.json({ error: "Call spoken_reply again with writtenAnswer set to the exact full final you will write." }, 409);
-    if (proposal) return c.json(proposal);
+    if (proposal) {
+      // Staged: while replies are filed in the inbox, its spoken version and `covers` are kept
+      // for filing and Play. The in-memory takeaway speech uses is unchanged.
+      replies?.stage(caller, parsed.data.requestId, { takeaway: parsed.data.takeaway, covers: parsed.data.covers,
+        spokenAnswer: parsed.data.spokenAnswer, level: deliveredAnswerLevel(parsed.data.requestId) });
+      return c.json(proposal);
+    }
     if (session && operatorDeliveryPending(caller, registry.taskForSession(caller, session.cwd)?.id ?? null, parsed.data.requestId)) {
       return c.json({ error: "This request is awaiting delivery confirmation." }, 425);
     }
@@ -6560,17 +6745,22 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       && await (authorizeSessionControl ?? sessionControlAuthorization())({
         requestId: click, enabled: true, sessionId: review.sessionId, goalAmendmentReviewId: id,
       }));
-    const result = resolveReview(id, parsed.data, by, { desktopConfirmed: confirmed, workflowDecisionVerified });
+    // An intent card: the operator's alone (contract C9), and a desktop click armed for its session
+    // labels the answer `desktop` (contract C7). Read only for an intent card, so no other answer
+    // spends a click.
+    const intentCard = !!review && isIntentProposalReview(review);
+    const intentClick = intentCard ? parsed.data.intentClick : undefined;
+    const intent = {
+      operator: intentCard && isIntentOperator(c),
+      surface: (intentClick && review && await (authorizeSessionControl ?? sessionControlAuthorization())({
+        requestId: intentClick, enabled: true, sessionId: review.sessionId, intentClick: true,
+      }) ? "desktop" : "browser") as IntentSurface,
+    };
+    const result = resolveReview(id, parsed.data, by, { desktopConfirmed: confirmed, workflowDecisionVerified, intent });
     return result.kind === "committed" ? c.json(result.review) : c.json({ error: result.error }, result.status);
   });
 
-  // Who is asking to snooze or wake a question: the operator, a session acting through session
-  // control, or null for a caller that is neither. "Human" is never the default. It is granted
-  // only when the request carries none of the marks of an agent - the machine token, a signed
-  // agent credential, an agent-labelled operation, a page from another origin - which is the
-  // same test that guards the operator's session-control grant (`sessionControlCallerRefusal`).
-  const reviewOperatorActor = (c: Context): ReviewActor | null =>
-    sessionControlActor(c.req.raw) ?? (sessionControlCallerRefusal(c) === null ? "human" : null);
+  // Who is asking to snooze or wake a question: `reviewOperatorActor` (`operator-caller.ts`).
   const ONLY_THE_OPERATOR = "Only the operator can choose Remind me later";
 
   // "Remind me later" on a request_input question. The operator's alone: a session driving
@@ -6621,6 +6811,23 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json({ ok: true });
   });
 
+  /**
+   * A human composer send. Only the operator's own dashboard can carry a recalled spoken row back
+   * out as a voice request; any other caller's send is typed, as it always was.
+   */
+  function submitComposerMessage(manager: PendingTurnManager, c: Context, sessionId: string,
+    data: { text: string; answerAloud?: boolean; answerCommand?: boolean; recalledTurnId?: string }) {
+    const operator = sessionControlCallerRefusal(c) === null;
+    if (!operator || !data.recalledTurnId) return manager.submit(sessionId, data.text, operator, data.answerAloud, data.answerCommand);
+    const result = manager.submitRecalled(sessionId, data.text, data.recalledTurnId, data.answerAloud, data.answerCommand);
+    // As the spoken deliverer does: queued speech can convert an open question now, not at its next poll.
+    if (result.pendingTurn?.spokenWords !== undefined) reviews.tryFileForQueuedSpeech(sessionId);
+    // A reply sent from a Reply, recalled and sent again, is still that Reply's answer: its new
+    // request inherits the Reply's scope as the recalled one would have.
+    if (result.ok && result.pendingTurn) replies?.replyRequestResent(data.recalledTurnId, result.pendingTurn.id);
+    return result;
+  }
+
   app.post("/api/sessions/:id/send", async (c) => {
     const session = registry.getSession(c.req.param("id"));
     if (!session) return c.json({ error: "no such session" }, 404);
@@ -6638,7 +6845,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ error: refusal.error }, refusal.status);
     }
     if (origin === "human" && parsed.data.submit && pendingTurns) {
-      const result = pendingTurns.submit(session.id, parsed.data.text, sessionControlCallerRefusal(c) === null, parsed.data.answerAloud, parsed.data.answerCommand);
+      const result = submitComposerMessage(pendingTurns, c, session.id, parsed.data);
       if (result.ok && result.pendingTurn) retainTurnOperation(result.pendingTurn.id, promptActor(origin, c.req.raw.headers));
       return c.json(result, result.ok ? 200 : 409);
     }
@@ -6970,7 +7177,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     // A stack prompt is never buffered: its claim settles on THIS delivery's outcome.
     if (origin === "human" && parsed.data.buffer && pendingTurns && !parsed.data.stack) {
-      const result = pendingTurns.submit(session.id, parsed.data.text, sessionControlCallerRefusal(c) === null, parsed.data.answerAloud, parsed.data.answerCommand);
+      const result = submitComposerMessage(pendingTurns, c, session.id, parsed.data);
       // Retained for the delivery seam, exactly as /send does: the row reaches the agent later,
       // through `onTurnDelivered`, and without this that `send` is recorded with no actor.
       if (result.ok && result.pendingTurn) retainTurnOperation(result.pendingTurn.id, promptActor(origin, c.req.raw.headers));
@@ -8185,7 +8392,16 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // version. Foreman judges completion on its next tick. No body; idempotent on a goal that
   // is already resolved. The answer is the full record, so the drawer can render it at once.
   app.post("/api/sessions/:id/goal/accept", (c) => {
-    const result = registry.acceptGoalObjective(c.req.param("id"));
+    // With the editable intent on, an operator's accept also records that the operator confirmed
+    // this version of the intent (`SessionGoal.operatorConfirmedAt`).
+    const confirmed = featureEnabled(EDITABLE_INTENT_FLAG_ID) && isIntentOperator(c);
+    // While an intent card is open for the conversation, the card is where that decision is made.
+    const acceptingSession = registry.getSession(c.req.param("id"));
+    const card = acceptingSession ? registry.openIntentProposal(noteKeyFor(acceptingSession)) : null;
+    if (card) {
+      return c.json({ error: "An intent card is open for this session. Answer it in the inbox.", reviewId: card.reviewId }, 409);
+    }
+    const result = registry.acceptGoalObjective(c.req.param("id"), Date.now(), confirmed);
     if (!result) return c.json({ error: "no goal for this session" }, 404);
     if (!result.accepted) {
       if (result.reason === "handoff_pending") {
@@ -8194,6 +8410,78 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ error: "this session has no objective to accept yet" }, 409);
     }
     return c.json(result.goal);
+  });
+
+  // The intent a session is judged against, as a document (docs/plans/editable-intent, contract
+  // C6): the Goal, its History, the opening request and the steering notes. A dashboard read,
+  // behind the `editable-intent` preview like every intent route.
+  app.get("/api/sessions/:id/intent", requireFeature(EDITABLE_INTENT_FLAG_ID), (c) => {
+    const id = c.req.param("id");
+    if (!registry.getSession(id)) return c.json({ error: "no such session" }, 404);
+    const read = readSessionIntent(registry, id);
+    return read ? c.json(read) : c.json({ error: "no goal for this session" }, 404);
+  });
+
+  // The fleet-wide Intent changes list (docs/plans/editable-intent, phase 5): the newest 100
+  // changes applied without the operator's click, other than opening seeds, across every session,
+  // each with its live session and whether it can be reverted. A dashboard read (contract C9),
+  // behind the `editable-intent` preview; Revert goes through the edit route below.
+  app.get("/api/intent-changes", requireFeature(EDITABLE_INTENT_FLAG_ID), (c) => c.json(readIntentChangesLedger(registry)));
+
+  // The operator's edit or revert of a session's intent (plan section 2). The operator's alone
+  // (contract C9): an agent, a session acting through session control and Foreman are refused,
+  // and `mctl` has its own door under `/dispatch`. A desktop click armed for this session labels
+  // the change `desktop`; without one it is logged as `browser` (contract C7).
+  app.put("/api/sessions/:id/intent", requireFeature(EDITABLE_INTENT_FLAG_ID), async (c) => {
+    if (!isIntentOperator(c)) return c.json({ error: "Only the operator can edit a session's intent." }, 403);
+    const parsed = await parseBody(c, IntentEditSchema);
+    if (!parsed.ok) return parsed.res;
+    const id = c.req.param("id");
+    if (!registry.getSession(id)) return c.json({ error: "no such session" }, 404);
+    const click = parsed.data.intentClick;
+    const desktop = !!click && await (authorizeSessionControl ?? sessionControlAuthorization())({
+      requestId: click, enabled: true, sessionId: id, intentClick: true,
+    });
+    const result = editIntent(registry, id, parsed.data, { actor: "human", surface: desktop ? "desktop" : "browser" });
+    return result.ok
+      ? c.json({ goal: result.goal, change: result.change, notice: result.notice })
+      : c.json({ error: result.error, ...(result.goal ? { goal: result.goal } : {}) }, result.status);
+  });
+
+  // A task's stop-asking grant (plan section 5): the Intent tab's switch. The operator's alone
+  // (contract C9); `mctl` has its own door under `/dispatch`. `sessionId` names the conversation
+  // whose History records it, and a desktop click armed for that session labels it (contract C7).
+  app.put("/api/tasks/:id/intent-stop-asking", requireFeature(EDITABLE_INTENT_FLAG_ID), async (c) => {
+    if (!isIntentOperator(c)) return c.json({ error: "Only the operator can change whether intent changes are asked about." }, 403);
+    const parsed = await parseBody(c, IntentStopAskingSchema);
+    if (!parsed.ok) return parsed.res;
+    const { enabled, sessionId, intentClick } = parsed.data;
+    const desktop = !!intentClick && await (authorizeSessionControl ?? sessionControlAuthorization())({
+      requestId: intentClick, enabled: true, sessionId, intentClick: true,
+    });
+    const result = setIntentStopAsking(registry, c.req.param("id"), sessionId, enabled,
+      { actor: "human", surface: desktop ? "desktop" : "browser" });
+    return result.ok
+      ? c.json({ stopAsking: result.stopAsking, change: result.change })
+      : c.json({ error: result.error }, result.status);
+  });
+
+  // Foreman's mismatch card (docs/plans/editable-intent, plan section 4c). The worker never opens
+  // SQLite, so it reads the current episode's mismatch state and files its card here. Foreman's own
+  // client only (contract C9), and only for a session Foreman is invited into.
+  app.get("/api/sessions/:id/intent/mismatch", requireFeature(EDITABLE_INTENT_FLAG_ID), (c) => {
+    if (!isForemanCaller(c)) return c.json({ error: "Only Foreman reads an intent mismatch." }, 403);
+    const result = readIntentMismatch(registry, c.req.param("id"));
+    return result.kind === "ok" ? c.json(result.read) : c.json({ error: result.error }, result.status);
+  });
+  app.post("/api/sessions/:id/intent/mismatch", requireFeature(EDITABLE_INTENT_FLAG_ID), async (c) => {
+    if (!isForemanCaller(c)) return c.json({ error: "Only Foreman files an intent mismatch." }, 403);
+    const parsed = await parseBody(c, FileIntentMismatchSchema);
+    if (!parsed.ok) return parsed.res;
+    const result = fileIntentMismatch(registry, reviews, c.req.param("id"), parsed.data);
+    return result.kind === "filed"
+      ? c.json({ reviewId: result.reviewId }, 201)
+      : c.json({ error: result.error, ...(result.state ? { state: result.state } : {}) }, result.status);
   });
 
   // Re-attach an orphaned queue onto this live session. Always an explicit click:
@@ -8261,7 +8549,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!parsed.ok) return parsed.res;
     return c.json(applyForemanSettings(parsed.data));
   });
-  app.get("/api/foreman/status", (c) => c.json(foremanStatus(registry)));
+  app.get("/api/foreman/status", async (c) => {
+    await modelCatalogs?.ensureCodexCatalog();
+    return c.json(foremanStatus(registry));
+  });
   app.post("/api/foreman/health", async (c) => {
     const parsed = await parseBody(c, ForemanHealthReportSchema);
     if (!parsed.ok) return parsed.res;
@@ -8770,8 +9061,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // for the reason `ForemanStatus.models` documents: the env layer is invisible to the
   // browser, so a panel showing `config || default` would confidently print a model a
   // `MISSION_INSPECTOR_MODEL` in the daemon's environment is overriding.
-  app.get("/api/inspector/status", (c) => {
-    const { model, runner } = inspectorExecution();
+  app.get("/api/inspector/status", async (c) => {
+    const { model, runner } = await liveInspectorExecution();
     return c.json({ model, runner } satisfies InspectorStatus);
   });
 
@@ -8828,7 +9119,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // confidently print a model a `MISSION_GOAL_MODEL` in the daemon's environment is
   // overriding. The Foreman worker reads its runner off this route too - it is a separate
   // process and never touches the DB.
-  app.get("/api/llm/status", (c) => c.json(llmStatus() satisfies LlmStatus));
+  app.get("/api/llm/status", async (c) => {
+    await modelCatalogs?.ensureCodexCatalog();
+    return c.json(llmStatus() satisfies LlmStatus);
+  });
 
   // --- Shipping: YOLO mode, which merges the clean ones ---
   //
@@ -9813,9 +10107,23 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   registerShapingRoutes(app, { taskById: (id) => tasks.get(id) ?? tasks.getDurable(id) });
 
   // Voice addressing, behind its preview flag. See docs/voice.md.
-  const voiceQuestion = (q: ReviewItem) => q.kind === "input" && (q.decisions?.length ?? 0) <= 1;
+  // An intent card is answered in a dashboard text box by the operator, never by voice.
+  const voiceQuestion = (q: ReviewItem) => q.kind === "input" && (q.decisions?.length ?? 0) <= 1 && !isStoredIntentCard(q);
   registerVoiceRoutes(app);
   registerSpeakerRoutes(app, registry);
+  registerCallHoldRoutes(app);
+  registerVoiceReplyRoutes(app, replies, {
+    // A reply to a Reply is the operator's request, as the composer's Send is, so the agent's
+    // answer is tracked like any other and can file as a fresh Reply.
+    submit: pendingTurns
+      ? (sessionId, text) => {
+        const result = pendingTurns.submit(sessionId, text, true);
+        if (result.ok && result.pendingTurn) retainTurnOperation(result.pendingTurn.id, { kind: "human", origin: "dashboard", basis: "declared" });
+        return result;
+      }
+      : undefined,
+    followUpTasks,
+  });
   const voiceResumes = new Map<string, {
     active: Set<() => boolean>;
     result: Promise<Awaited<ReturnType<typeof hibernation.resume>> | null>;
@@ -9874,20 +10182,36 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       forms: () => registry.pendingReviews().filter(q => q.kind === "plan-decisions"),
       formsEnabled: () => getVoiceConfig().planFormsByVoice,
       emit: event => registry.emitQuestionEvent(event),
-      markReadTarget: (target, openId) => {
-        if (!reports) return undefined;
+      markReadTarget: (target, open) => {
         const key = target.kind === "resident" ? target.key : target.sessionId && sessionAuthorKey(target.sessionId);
-        if (openId !== null) {
-          const report = reports.get(openId);
-          if (!report || !reportToRead(report)) return undefined;
-          // A task keeps its call sign when redispatched under a new session author.
-          const sameTask = target.kind === "session" && target.taskId !== null && target.taskId === report.taskId;
-          return report.author.key === key || sameTask ? report.id : undefined;
+        // A task keeps its call sign when redispatched under a new session author.
+        const sameTask = (taskId: string | null) => target.kind === "session" && target.taskId !== null && target.taskId === taskId;
+        if (open?.kind === "reply") {
+          const reply = replies?.get(open.id);
+          return reply && (reply.author.key === key || sameTask(reply.taskId)) ? open : undefined;
         }
-        return key ? resolveMarkReadTarget(key, reports.openReportsBy(key), null)?.id : undefined;
+        if (open) {
+          const report = reports?.get(open.id);
+          if (!report || !reportToRead(report)) return undefined;
+          return report.author.key === key || sameTask(report.taskId) ? open : undefined;
+        }
+        if (!key) return undefined;
+        // The agent's only unread item, counting its listed Replies with its reports.
+        const report = reports ? resolveMarkReadTarget(key, reports.openReportsBy(key), null) : null;
+        const reportCount = reports ? reports.openReportsBy(key).filter(reportToRead).length : 0;
+        const listed = replies?.listedFor(key) ?? [];
+        if (reportCount + listed.length !== 1) return undefined;
+        return report ? { kind: "report", id: report.id } : { kind: "reply", id: listed[0]!.id };
       },
-      markUndrawnReportRead: async id => (await markReportRead(id, path =>
-        app.request(path, { method: "POST", headers: { host: "localhost" } }))).ok,
+      unreadKind: target => {
+        const key = target.kind === "resident" ? target.key : target.sessionId && sessionAuthorKey(target.sessionId);
+        if (!key) return undefined;
+        if (reports?.openReportsBy(key).some(reportToRead)) return "report";
+        return replies?.listedFor(key).length ? "reply" : undefined;
+      },
+      markUndrawnRead: async read => read.kind === "reply"
+        ? (await app.request(`/api/voice/replies/${encodeURIComponent(read.id)}/read`, { method: "POST", headers: { host: "localhost" } })).ok
+        : (await markReportRead(read.id, path => app.request(path, { method: "POST", headers: { host: "localhost" } }))).ok,
     },
     pending: () => registry.pendingReviews().filter(voiceQuestion),
     forSession: sessionId => registry.reviewsFor(sessionId).filter(voiceQuestion),
@@ -9905,7 +10229,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       const resolution = ResolveReviewSchema.safeParse({ action: "answer", by: "human", response, selections: answer.selections });
       return resolution.success && resolveReview(review.id, resolution.data, "human").kind === "committed";
     },
-  });
+  }, (taskId) => isVoicePracticeTask(registry.getTask(taskId)));
 
   // Settings > Storage's own limits. Saving never deletes anything: the limits warn, and the
   // idle-cache budget only chooses what a cleanup preview offers.
@@ -10059,8 +10383,16 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Uncached. Re-checking reflects installs and sign-ins without restarting, while every
   // remedy remains inert data for the browser to link or copy. The one write during this read
   // only retires acknowledgements for rows the fresh result proved repaired or removed.
-  app.get("/api/setup/checks", async (c) =>
-    c.json(setupSnapshots.issue(await setupChecksView(setupDeps ?? defaultSetupDeps()))));
+  //
+  // A read that arrives while a round is still probing joins that round instead of starting a
+  // second one. A round starts about a dozen version and sign-in probes, and a dashboard load
+  // followed by a reload, a second tab, or a Re-check mid-round would otherwise run two side by
+  // side. Each response still gets its own snapshot token, and a read after the round settles
+  // probes again.
+  app.get("/api/setup/checks", async (c) => {
+    setupRound ??= setupChecksView(setupDeps ?? defaultSetupDeps()).finally(() => { setupRound = null; });
+    return c.json(setupSnapshots.issue(await setupRound));
+  });
 
   // Pi's independently launched CLI asks the serving daemon which runtime owns our bridge.
   app.get("/api/integrations/runtime", (c) => c.json(currentOwnedRuntime()));
@@ -10114,6 +10446,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         ...(setupInstallDeps?.conductorIntegration
           ? { conductorIntegration: setupInstallDeps.conductorIntegration }
           : {}),
+        ...(setupInstallDeps?.flagEnabled ? { flagEnabled: setupInstallDeps.flagEnabled } : {}),
         launchTerminal: terminalLauncher,
       });
     } catch (error) {
@@ -10250,7 +10583,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (
         error instanceof TaskEffortUnsupportedError ||
         error instanceof TaskHarnessUnavailableError ||
-        error instanceof TaskPersonaError
+        error instanceof TaskPersonaError ||
+        error instanceof TaskCallSignReservedError
       ) {
         return { ok: false, status: 400, body: { error: error.message } };
       }
@@ -10319,6 +10653,17 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ ok: true, accepted: written.accepted });
     },
   );
+
+  // ---- outcome ledger ----
+
+  // FR-06: read-only outcome and lesson routes, behind the `outcome-ledger` preview.
+  registerOutcomeLedgerRoutes(app);
+
+  // ---- Copilot ----
+
+  // The read-only docs lookup behind `copilot_search_docs` and `copilot_read_doc`, behind the
+  // `copilot` preview. See `docs/copilot.md#looking-things-up`.
+  registerCopilotDocsRoutes(app, registry);
 
   // ---- achievements ----
 
@@ -10532,8 +10877,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       model: task.model ?? undefined,
       effort: task.effort ?? undefined,
       personaId: task.personaId ?? undefined,
-      // The same agent tried again answers to the same name.
-      callSign: task.callSign ?? undefined,
+      // The same agent tried again answers to the same name, unless it is a practice name the
+      // task kept from before the reservation: the retry launches with a fresh automatic one.
+      callSign: answeringCallSign(task) ?? undefined,
       workflowId: task.workflowId,
       grillFirst: task.grillFirst ?? false,
       priority: task.priority,
@@ -10725,7 +11071,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json({ error: outcome.error, code: outcome.code }, outcome.status);
   });
 
-  // The tour route family. Not a second dispatch API: the body chooses only a repository,
+  // The tour route family. The body chooses a repository and can verify the preview's model,
   // while `SERVER_TOURS` fixes the prompt, agent, model, kind, Workflow posture, and MCP tool
   // list of every task a tour may create. An unknown tour, or an operation a tour does not
   // declare, is refused here rather than falling through to general dispatch.
@@ -10741,8 +11087,16 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const resolved = await resolveTaskRepoRoot(parsed.data.repoRoot);
     if (!resolved.ok) return c.json({ error: resolved.error }, 400);
 
+    if (recipe.dispatch) await modelCatalogs?.ensureCodexCatalog();
+    const create = { ...recipe.create, repoRoot: resolved.repoRoot, extraRepoRoots: [] };
+    if (recipe.dispatch && parsed.data.expectedModel && parsed.data.expectedModel !== create.model) {
+      return c.json({
+        ok: false,
+        error: `The tour model changed to ${create.model}. Check the Model field before dispatching again.`,
+      }, 409);
+    }
     const task = tasks.create(
-      { ...recipe.create, repoRoot: resolved.repoRoot, extraRepoRoots: [] },
+      create,
       undefined,
       MANUAL_DISPATCH_TASK_CREATE,
     );
@@ -10780,6 +11134,277 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json({ ok: true, ...manager.seedTourDemoRun() });
   });
 
+  // Voice practice: launch its two scripted agents. The operator talks to the first and
+  // practises resending to the second, which stops as soon as it has said hello. Practice agents
+  // an earlier run left open are closed first, so their call signs are free again, and each new
+  // agent takes the first practice call sign no real agent answers to.
+  /** How long practice cleanup waits for an accepted stop to end the session. */
+  const PRACTICE_STOP_WAIT_MS = 10_000;
+  /** How soon Nova's stop is tried again after a refusal. */
+  const PRACTICE_STOP_RETRY_MS = 2_000;
+  /**
+   * Voice practice runs, by the ID each page mints for its start (`VoicePracticeStartSchema`). A
+   * page that leaves while its start is still under way never receives its agents' IDs, so the
+   * stop it sends as it closes names the run. A stop that comes before the start has launched
+   * anything abandons it, and the start then launches nothing; one that comes after closes what the
+   * run launched, and keeps any it could not close for the next stop. A stop can even overtake its
+   * start, so a run it does not know is kept as abandoned. A run ID starts once: a repeat would
+   * replace the record its page's stop reads. Past the newest `PRACTICE_RUNS_KEPT` runs, a record is
+   * dropped once nothing it launched is still open: every start closes all practice agents anyway.
+   * A run whose start is still under way, or with an agent still to close, is never dropped, or a
+   * stop that names only the run could miss it.
+   */
+  interface PracticeRun { taskIds: readonly string[] | null; abandoned: boolean; starting: boolean }
+  const practiceRuns = new Map<string, PracticeRun>();
+  const PRACTICE_RUNS_KEPT = 32;
+  const keepPracticeRun = (runId: string, run: PracticeRun) => {
+    practiceRuns.delete(runId);
+    practiceRuns.set(runId, run);
+    for (const [kept, record] of practiceRuns) {
+      if (practiceRuns.size <= PRACTICE_RUNS_KEPT) break;
+      if (!record.starting && !record.taskIds?.some(practiceAgentOpen)) practiceRuns.delete(kept);
+    }
+  };
+
+  /**
+   * The live session a practice agent runs in: the one bound to its task, or one its launch has
+   * registered and not bound yet, which a stop that overtakes the launch would otherwise miss.
+   */
+  function practiceSession(task: Task): Session | null {
+    const bound = registry.getTask(task.id)?.sessionId ?? task.sessionId;
+    const session = bound
+      ? registry.getSession(bound)
+      : registry.liveSessions().find((candidate) => registry.sdkLaunchTaskId(candidate.id) === task.id);
+    return session && session.state !== "exited" ? session : null;
+  }
+
+  /** Whether a practice agent is still open: its task not closed, or a session of its still running. */
+  function practiceAgentOpen(taskId: string): boolean {
+    const task = registry.getTask(taskId);
+    if (!task) return false;
+    return (task.status !== "done" && task.status !== "cancelled") || practiceSession(task) !== null;
+  }
+
+  /**
+   * Close the voice practice agents still open: every one for a start, which sweeps up what an
+   * earlier run left behind, or only `only` for the page that launched them, so a page closing in
+   * one window never closes the run another window started since. `closed` counts the agents this
+   * call saw end; an agent already gone counts in neither list. `failed` names each one still open.
+   */
+  async function closeVoicePractice(only?: ReadonlySet<string>): Promise<{ closed: number; failed: VoicePracticeLeftover[] }> {
+    const tour = serverTour(VOICE_PRACTICE_TOUR_ID)!;
+    let closed = 0;
+    const failed: VoicePracticeLeftover[] = [];
+    for (const task of registry.listTasks()) {
+      if (only && !only.has(task.id)) continue;
+      const recipe = tourRecipeFor(tour, task);
+      if (!recipe) continue;
+      let error: string | null = null;
+      let closing = false;
+      if (task.status !== "done" && task.status !== "cancelled") {
+        // A practice agent whose session ended is `failed` but still on the roster: close it too.
+        const result = await closeTourTask(task, recipe);
+        if (result.status === 404) continue;
+        closing = true;
+        if (result.status !== 200) error = String(result.body.error ?? "the session could not be closed");
+      }
+      // Closing records the outcome before it stops the session, so an earlier close whose stop
+      // failed left a done task with its session still running. A launch still under way can also
+      // have registered its session without binding it, so closing the task stopped nothing. Stop
+      // either one.
+      const session = error === null ? practiceSession(task) : null;
+      if (session) {
+        closing = true;
+        if (session.state !== "stopping") {
+          const stopped = await closeTourSession(session);
+          if (!stopped.ok) error = stopped.error ?? "the session could not be closed";
+        }
+        // An accepted stop is not yet an ended session: a drain that fails restores it.
+        if (error === null) error = await practiceSessionEnded(session.id);
+      }
+      if (!closing) continue;
+      if (error === null) closed += 1;
+      else failed.push({ taskId: task.id, callSign: task.callSign ?? null, error });
+    }
+    return { closed, failed };
+  }
+
+  /**
+   * Wait for a practice agent's accepted stop to finish, joining the supervisor's drain. Null once
+   * the session has ended, or why it has not: the drain failed (and the supervisor restored the
+   * session) or it did not finish in time. The scripted player exits as soon as its input closes.
+   */
+  async function practiceSessionEnded(sessionId: string | null): Promise<string | null> {
+    const session = sessionId ? registry.getSession(sessionId) : null;
+    if (!session || session.state === "exited" || session.runtime !== "sdk" || !sdkSessions) return null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<string>((resolve) => {
+      timer = setTimeout(() => resolve("the session is still stopping"), PRACTICE_STOP_WAIT_MS);
+      timer.unref?.();
+    });
+    try {
+      return await Promise.race([sdkSessions.stop(session.id).then(() => null), late]);
+    } catch (error) {
+      return `the session could not be stopped: ${error instanceof Error ? error.message : String(error)}`;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Nova says hello, then stops, so the roster lists a name that is not running. The daemon stops
+   * it rather than the scripted player leaving on its own: an exit before the dispatcher records
+   * the launch is a failed launch, with no session, and the roster would not list Nova at all.
+   * This waits for the launch to bind and the greeting turn to end, then stops the session the
+   * way the operator's Stop does. A refused stop is logged and tried again; a launch that never
+   * binds, or a stop still refused, is given up after a minute, and the page then says it is
+   * waiting for Nova to stop.
+   */
+  function stopWhenGreeted(taskId: string): void {
+    let finished = false;
+    let stopping = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(deadline);
+      clearTimeout(retry);
+      unsubscribe();
+    };
+    const check = () => {
+      if (finished || stopping) return;
+      const task = registry.getTask(taskId);
+      if (!task || isTerminalTask(task.status)) return finish();
+      const session = task.status === "running" && task.sessionId ? registry.getSession(task.sessionId) : null;
+      if (!session || session.state !== "idle") return;
+      stopping = true;
+      void requestSessionStop(session, sdkSessions, undefined, pauses)
+        .catch((error: unknown): ActionResult => ({ ok: false, error: error instanceof Error ? error.message : String(error) }))
+        .then((result) => {
+          stopping = false;
+          if (result.ok) return finish();
+          console.warn(`[voice-practice] could not stop ${task.callSign ?? taskId}, trying again: ${result.error ?? "refused"}`);
+          clearTimeout(retry);
+          retry = setTimeout(check, PRACTICE_STOP_RETRY_MS);
+          retry.unref?.();
+        });
+    };
+    const deadline = setTimeout(() => {
+      if (!finished) console.warn(`[voice-practice] gave up stopping ${taskId} after a minute`);
+      finish();
+    }, 60_000);
+    deadline.unref();
+    const unsubscribe = registry.subscribe(check);
+    check();
+  }
+
+  // Voice practice's two agents, launched together for one practice run. The body names only the
+  // repository they open in; everything else is the recipes' (`VOICE_PRACTICE_RECIPES`). Each takes
+  // its own call sign (`VOICE_PRACTICE_CALL_SIGNS`): the names are reserved, so no other agent is
+  // given one or answers to one on the roster, and a leftover practice agent is closed first.
+  app.post(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/start`, async (c) => {
+    const disabled = disabledFeatureResponse(c, VOICE_FLAG);
+    if (disabled) return disabled;
+    const parsed = await parseBody(c, VoicePracticeStartSchema);
+    if (!parsed.ok) return parsed.res;
+    const { runId } = parsed.data;
+    const pageLeft = () => {
+      if (runId) practiceRuns.delete(runId);
+      return c.json({ ok: false, error: "The practice page closed before its agents started." }, 409);
+    };
+    const known = runId ? practiceRuns.get(runId) : undefined;
+    // The page that minted this run has already left: its stop overtook this start.
+    if (known?.abandoned && !known.starting) return pageLeft();
+    if (known) return c.json({ ok: false, error: "This practice run has already started." }, 409);
+    const run: PracticeRun = { taskIds: null, abandoned: false, starting: true };
+    if (runId) keepPracticeRun(runId, run);
+    try {
+      const resolved = await resolveTaskRepoRoot(parsed.data.repoRoot);
+      if (!resolved.ok) return c.json({ ok: false, error: resolved.error }, 400);
+      // A page that left meanwhile sweeps nothing: another window may have started a run since.
+      if (run.abandoned) return pageLeft();
+      const tour = serverTour(VOICE_PRACTICE_TOUR_ID)!;
+      // A leftover agent still running keeps its call sign, so launching beside it would give the
+      // operator two agents answering to one name. Refuse until it is closed.
+      const leftover = (await closeVoicePractice()).failed[0];
+      if (leftover) {
+        const name = leftover.callSign ?? "A practice agent";
+        return c.json({
+          ok: false,
+          error: `${name} from an earlier practice run could not be closed (${leftover.error}). Stop its session, then start practice again.`,
+        }, 409);
+      }
+      // The last wait before anything launches: from here to the answer, no stop can come between.
+      if (run.abandoned) return pageLeft();
+      const agents: VoicePracticeAgent[] = [];
+      const abandon = async (error: string, status: 500) => {
+        for (const agent of agents) {
+          const task = registry.getTask(agent.taskId);
+          const recipe = task && tourRecipeFor(tour, task);
+          if (task && recipe) await closeTourTask(task, recipe);
+        }
+        return c.json({ ok: false, error }, status);
+      };
+      for (const role of VOICE_PRACTICE_ROLES) {
+        const callSign = VOICE_PRACTICE_CALL_SIGNS[role];
+        const recipe = VOICE_PRACTICE_RECIPES[role];
+        try {
+          const task = tasks.createVoicePracticeAgent(
+            { ...recipe.create, intent: voicePracticeIntent(role, callSign), callSign, repoRoot: resolved.repoRoot, extraRepoRoots: [] },
+            MANUAL_DISPATCH_TASK_CREATE,
+          );
+          agents.push({ role, taskId: task.id, callSign });
+          if (role === "absent") stopWhenGreeted(task.id);
+        } catch (error) {
+          return abandon(error instanceof Error ? error.message : String(error), 500);
+        }
+      }
+      run.taskIds = agents.map((agent) => agent.taskId);
+      return c.json({ ok: true, agents });
+    } finally {
+      run.starting = false;
+    }
+  });
+
+  // Finish, Exit and leaving the practice page all end here, naming the agents that page launched
+  // (`taskIds`) and its run (`runId`, see `practiceRuns`), so a page closing in one window leaves
+  // alone a run another window started since. Only an empty body closes every practice agent: a
+  // body that cannot be read or parsed is refused rather than taken for that sweep. A page that is
+  // closing sends it with `keepalive`. Not gated on the voice flag: turning voice off must not
+  // strand agents a practice run already launched.
+  app.post(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/stop`, async (c) => {
+    const parsed = await parseBody(c, VoicePracticeStopSchema, { strict: true });
+    if (!parsed.ok) return parsed.res;
+    const { taskIds, runId } = parsed.data;
+    const only = taskIds || runId ? new Set<string>(taskIds) : undefined;
+    if (runId) {
+      const run = practiceRuns.get(runId);
+      if (run?.taskIds) {
+        for (const id of run.taskIds) only!.add(id);
+      } else if (run) {
+        // Its start is still under way: it sees the page has gone and launches nothing.
+        run.abandoned = true;
+      } else {
+        keepPracticeRun(runId, { taskIds: null, abandoned: true, starting: false });
+      }
+    }
+    const { closed, failed } = await closeVoicePractice(only);
+    // A run keeps the agents this stop could not close, so a retry that names only the run still reaches them.
+    const kept = runId ? practiceRuns.get(runId) : undefined;
+    if (runId && kept?.taskIds) {
+      const open = kept.taskIds.filter((id) => failed.some((agent) => agent.taskId === id));
+      if (open.length) kept.taskIds = open;
+      else practiceRuns.delete(runId);
+    }
+    if (failed.length === 0) return c.json({ ok: true, closed });
+    // The page sends this as it closes and cannot show an answer, so the log is what keeps it.
+    for (const agent of failed) {
+      console.warn(`[voice-practice] could not close ${agent.callSign ?? agent.taskId}: ${agent.error}`);
+    }
+    const names = failed.map((agent) => agent.callSign ?? agent.taskId).join(", ");
+    return c.json({ ok: false, closed, failed, error: `Could not close ${names}.` }, 500);
+  });
+
   // A tour's single terminal path for every task it created. A live demo follows
   // CompleteModal's ordering: record the outcome, then stop the session. An Exit during
   // provisioning has no session to stop, so cancellation first closes that race.
@@ -10796,6 +11421,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ ok: false, error: "that task does not belong to the tour" }, 409);
     }
 
+    const closed = await closeTourTask(task, recipe);
+    return c.json(closed.body, closed.status);
+  });
+
+  /**
+   * Close one task a tour created: record the recipe's outcome, then stop its session. Shared by
+   * the complete route and by voice practice's start, which closes what an earlier run left open.
+   */
+  async function closeTourTask(task: Task, recipe: TourTaskRecipe): Promise<{ status: 200 | 404 | 500; body: Record<string, unknown> }> {
     let session = task.sessionId ? registry.getSession(task.sessionId) : null;
     // A cancel that could not reclaim every resource still CANCELLED the task; its `ok: false`
     // reports leftover trees, not a refusal. Returning on it abandoned the completion this
@@ -10805,37 +11439,42 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // response instead, where the caller can see it without losing the outcome.
     let resourceWarning: string | null = null;
     if (!session && task.status !== "done") {
-      const cancelled = await tasks.cancel(id);
+      const cancelled = await tasks.cancel(task.id);
       if (!cancelled.ok) {
         resourceWarning = cancelled.error ?? "the task's resources remain tracked";
       }
     }
-    const completed = await tasks.complete(id, recipe.outcome);
-    if (!completed) return c.json({ ok: false, error: "no such task" }, 404);
+    const completed = await tasks.complete(task.id, recipe.outcome);
+    if (!completed) return { status: 404, body: { ok: false, error: "no such task" } };
     session ??= completed.sessionId ? registry.getSession(completed.sessionId) : null;
     if (session) {
-      // A finished SDK handle can disappear just before this request reaches the supervisor,
-      // while its registry projection is still inside the normal exit linger. Confirm that
-      // absence through the supervisor, then feed the ordinary driver exit event back through
-      // Registry so session_remove still comes from its one supported eviction path.
-      if (session.runtime === "sdk" && sdkSessions?.handleFor(session.id) === null) {
-        registry.applyDriverEvent(session.id, {
-          kind: "exited",
-          reason: "tour cleanup found no live embedded driver",
-          resumable: false,
-        });
-      } else {
-        const stopped = await requestSessionStop(session, sdkSessions, undefined, pauses);
-        if (!stopped.ok) {
-          return c.json(
-            { ok: false, error: `task marked done, but the session could not be closed: ${stopped.error ?? "failed"}`, task: completed },
-            500,
-          );
-        }
+      const stopped = await closeTourSession(session);
+      if (!stopped.ok) {
+        return {
+          status: 500,
+          body: { ok: false, error: `task marked done, but the session could not be closed: ${stopped.error ?? "failed"}`, task: completed },
+        };
       }
     }
-    return c.json({ ok: true, task: completed, ...(resourceWarning ? { warning: resourceWarning } : {}) });
-  });
+    return { status: 200, body: { ok: true, task: completed, ...(resourceWarning ? { warning: resourceWarning } : {}) } };
+  }
+
+  /** Stop the session of a task a tour has closed. */
+  async function closeTourSession(session: Session): Promise<ActionResult> {
+    // A finished SDK handle can disappear just before this request reaches the supervisor,
+    // while its registry projection is still inside the normal exit linger. Confirm that
+    // absence through the supervisor, then feed the ordinary driver exit event back through
+    // Registry so session_remove still comes from its one supported eviction path.
+    if (session.runtime === "sdk" && sdkSessions?.handleFor(session.id) === null) {
+      registry.applyDriverEvent(session.id, {
+        kind: "exited",
+        reason: "tour cleanup found no live embedded driver",
+        resumable: false,
+      });
+      return { ok: true };
+    }
+    return requestSessionStop(session, sdkSessions, undefined, pauses);
+  }
 
   /**
    * The board's bulk edit: one change to several backlog tasks, applied to all of them or
@@ -10923,6 +11562,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     return c.json(r, r.ok ? 200 : r.error === "no such task" ? 404 : 409);
   }
+
+  /**
+   * The operator's "New call sign" for an ordinary task that still holds a voice practice call
+   * sign from before the names were reserved: it takes a fresh automatic name, or none when no
+   * distinctive one is free (`TaskManager.replacePracticeCallSign`). Nothing calls this on its
+   * own, so no agent is renamed mid-work unless the operator asks. 404 for no such task, 409 for
+   * one that holds no practice name or cannot be changed.
+   */
+  app.post("/api/tasks/:id/call-sign/replace", async (c) => {
+    const r = await tasks.replacePracticeCallSign(c.req.param("id"));
+    return c.json(r, r.ok ? 200 : r.error === "no such task" ? 404 : 409);
+  });
 
   /**
    * File this backlog task as an item in the external tracker a configured source points
@@ -11248,6 +11899,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.get("/api/schedules", listScheduleCatalog);
   app.get("/mcp/schedules", listScheduleCatalog);
 
+  // Archived missions are out of the live catalog and out of the SSE snapshot. This is the
+  // one place they are listed, read on demand when the operator opens the Archived filter.
+  app.get("/api/schedules/archived", (c) => {
+    const svc = scheduleService();
+    if (!svc) return c.json({ error: "Schedule service unavailable" }, 503);
+    return c.json(svc.listArchived());
+  });
+
   // Preview is a READ: no schedule, revision, occurrence, or task is written and no
   // ServerEvent is emitted. It forwards the WHOLE definition and the service runs the same
   // validation save does - cadence, name, title, intent, and repo-root resolution - so the
@@ -11326,19 +11985,21 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return result.ok ? c.json(result.schedule) : scheduleValidationFailure(c, result.error);
   });
 
-  app.post("/api/schedules/:id/set-enabled", async (c) => {
+  const setScheduleEnabledRoute = async (c: Context) => {
     const svc = scheduleService();
     if (!svc) return c.json({ error: "Schedule service unavailable" }, 503);
     const parsed = await parseBody(c, SetScheduleEnabledSchema);
     if (!parsed.ok) return parsed.res;
-    const existing = svc.get(c.req.param("id"));
+    const existing = svc.get(c.req.param("id") ?? "");
     if (!existing) return c.json({ error: "no such schedule" }, 404);
     if (existing.archivedAt !== null) return c.json({ error: "this schedule is archived" }, 404);
     // The service recomputes the cursor from the resume instant (enabling) or clears it
     // (pausing); the route never does date math.
     const result = await svc.setEnabled(existing.id, parsed.data.enabled);
     return result.ok ? c.json(result.schedule) : scheduleValidationFailure(c, result.error);
-  });
+  };
+  app.post("/api/schedules/:id/set-enabled", setScheduleEnabledRoute);
+  app.post("/mcp/schedules/:id/set-enabled", setScheduleEnabledRoute);
 
   // Run now works while paused and leaves the cron cursor untouched (see the service). The
   // occurrence it returns carries its own terminal status, so an overlap skip or a failed
@@ -11362,14 +12023,49 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Archive is idempotent and removes the schedule from the live catalog ONLY after the
   // durable archive write: the service notifies `remove` post-commit, which emits
   // `schedule_remove`. Direct occurrence history stays reachable afterwards.
-  app.post("/api/schedules/:id/archive", async (c) => {
+  const archiveScheduleRoute = async (c: Context) => {
     const svc = scheduleService();
     if (!svc) return c.json({ error: "Schedule service unavailable" }, 503);
     const parsed = await parseBody(c, ArchiveScheduleSchema);
     if (!parsed.ok) return parsed.res;
-    const schedule = await svc.archive(c.req.param("id"));
+    const schedule = await svc.archive(c.req.param("id") ?? "");
+    return schedule ? c.json(schedule) : c.json({ error: "no such schedule" }, 404);
+  };
+  app.post("/api/schedules/:id/archive", archiveScheduleRoute);
+  app.post("/mcp/schedules/:id/archive", archiveScheduleRoute);
+
+  // Unarchive returns the mission to the live catalog PAUSED (an upsert after the durable
+  // write); Resume is a separate, explicit step. Idempotent on a live mission.
+  app.post("/api/schedules/:id/unarchive", async (c) => {
+    const svc = scheduleService();
+    if (!svc) return c.json({ error: "Schedule service unavailable" }, 503);
+    const parsed = await parseBody(c, UnarchiveScheduleSchema);
+    if (!parsed.ok) return parsed.res;
+    const schedule = await svc.unarchive(c.req.param("id"));
     return schedule ? c.json(schedule) : c.json({ error: "no such schedule" }, 404);
   });
+
+  // Delete is permanent and works on a live or an archived mission. The service serializes
+  // it with the scheduler and emits `schedule_remove` only after the durable delete. Tasks
+  // the mission filed are untouched; a deep link from one then finds no schedule (404).
+  // It is the operator's alone, by the test the inbox's operator-only controls use: a request
+  // carrying an agent's marks is refused before anything is read or removed.
+  const deleteScheduleRoute = async (c: Context) => {
+    if (reviewOperatorActor(c) !== "human") {
+      return c.json({ error: "Only the operator can delete a recurring mission" }, 403);
+    }
+    const svc = scheduleService();
+    if (!svc) return c.json({ error: "Schedule service unavailable" }, 503);
+    const parsed = await parseBody(c, DeleteScheduleSchema);
+    if (!parsed.ok) return parsed.res;
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "no such schedule" }, 404);
+    const result = await svc.delete(id);
+    return result
+      ? c.json({ id, deleted: true, ...result })
+      : c.json({ error: "no such schedule" }, 404);
+  };
+  app.post("/api/schedules/:id/delete", deleteScheduleRoute);
 
   // Occurrence history is page-oriented and fetched on demand, never in the SSE snapshot.
   // The page carries the schedule INCLUDING an archived one, so a generated task can still

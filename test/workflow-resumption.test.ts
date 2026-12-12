@@ -119,6 +119,9 @@ const PASS_THROUGH_GRAPH = {
 };
 
 /** A persona that always fails, so round 1 really parks in `waiting_for_session`. */
+/** Every prompt a judge received, in order, so a test can say what a round was judged against. */
+const judgePrompts: string[] = [];
+
 const failingRunner: LlmRunner = {
   id: "claude",
   label: "fake",
@@ -128,7 +131,8 @@ const failingRunner: LlmRunner = {
   price: () => null,
   litter: null,
   killLiveRuns() {},
-  async run() {
+  async run(prompt: string) {
+    judgePrompts.push(prompt);
     return JSON.stringify({
       verdict: "fail",
       summary: "One issue",
@@ -286,9 +290,11 @@ function harness(
         localArtifactHashes: probe.retainedArtifacts,
       };
     },
-    readContextRaw: async (_registry, binding) => {
+    readContextRaw: async (_registry, binding, _feedback, _anchors, frozenIntent) => {
       const raw = {
-        primaryGoal: { rawPrompt: "Ship the feature", refined: null, sourceNoteKey: binding.noteKey },
+        // The run's frozen intent when it has one, as the real read does, so a round is judged
+        // against the intent its run holds (an applied one included).
+        primaryGoal: { rawPrompt: frozenIntent?.rawGoal ?? "Ship the feature", refined: null, sourceNoteKey: binding.noteKey },
         humanDecisions: [],
         priorPersonaFeedback: [],
         session: { agent: "claude" as const, name: sessionId, cwd, branch: "feature" },
@@ -2013,6 +2019,89 @@ test("a grant leaves a run blocked when the parked phase was never recorded", as
   await h.manager.stop();
 });
 
+/**
+ * A run parked after `unchanged_evidence_exhausted` records that phase as its parked phase.
+ * The lifecycle table only persists it as `blocked`, so restoring it to `waiting_for_session`
+ * threw inside the grant transaction and the route answered 500.
+ */
+test("a grant on a run parked after unchanged_evidence_exhausted succeeds and stays blocked", async () => {
+  const h = await spentPersonaRun("grant-unchanged", "v-grant-unchanged", "auto");
+  const spent = h.store.getRun(h.runId)!;
+  h.store.setRunState(h.runId, "blocked", "unchanged_evidence_exhausted", {
+    evidenceFingerprint: "fp", unchangedRefusals: 3,
+  });
+  h.store.blockForRoundLimit(h.store.getRun(h.runId)!);
+  assert.equal(h.store.getRun(h.runId)?.currentPhase, "round_limit");
+
+  const granted = h.manager.grantRepairRounds(h.runId, { requestId: "grant-unchanged-1", rounds: 2 });
+  assert.equal(granted.ok, true, "the grant was refused or threw");
+  const run = h.store.getRun(h.runId)!;
+  assert.equal(run.maxRepairRounds, spent.maxRepairRounds + 2);
+  assert.equal(run.status, "blocked", "an unrecoverable restore must leave the run blocked");
+  await h.manager.stop();
+});
+
+/**
+ * The original 500, reproduced through the real store.
+ *
+ * The defective restore is injected at the store's `grantRunRepairRounds` boundary exactly as
+ * the old build issued it: `waiting_for_session` with the parked phase
+ * `unchanged_evidence_exhausted`. The call delegates to the real method, so the real
+ * `assertRunLifecycle` throws inside the real transaction. The manager must turn that typed
+ * rejection into a conflict with a public message, with the whole transaction rolled back
+ * (the budget raise included), instead of letting the route answer 500.
+ */
+async function parkedAfterUnchangedEvidence(sessionId: string, versionId: string) {
+  const h = await spentPersonaRun(sessionId, versionId, "auto");
+  h.store.setRunState(h.runId, "blocked", "unchanged_evidence_exhausted", {
+    evidenceFingerprint: "fp", unchangedRefusals: 3,
+  });
+  h.store.blockForRoundLimit(h.store.getRun(h.runId)!);
+  return h;
+}
+
+test("a grant whose restore the lifecycle table rejects is refused with a conflict and rolled back", async () => {
+  const h = await parkedAfterUnchangedEvidence("grant-throws", "v-grant-throws");
+  const before = h.store.getRun(h.runId)!;
+  const eventsBefore = h.store.listEvents(h.runId).length;
+
+  const real = h.store.grantRunRepairRounds.bind(h.store);
+  h.store.grantRunRepairRounds = (id, max, _restore, epoch, event, now) => real(id, max, {
+    status: "waiting_for_session", phase: "unchanged_evidence_exhausted", gateState: null,
+  }, epoch, event, now);
+  let refused;
+  try {
+    refused = h.manager.grantRepairRounds(h.runId, { requestId: "grant-throws-1", rounds: 2 });
+  } finally {
+    h.store.grantRunRepairRounds = real;
+  }
+  assert.equal(refused.ok, false, "the lifecycle rejection escaped as a success");
+  assert.equal(refused.ok === false ? refused.reason : "", "conflict");
+  const message = refused.ok === false ? refused.message : "";
+  assert.doesNotMatch(message, /persisted as|waiting_for_session|Workflow run /, "internal text leaked");
+  const after = h.store.getRun(h.runId)!;
+  assert.equal(after.status, before.status);
+  assert.equal(after.currentPhase, before.currentPhase);
+  assert.equal(after.maxRepairRounds, before.maxRepairRounds, "the rolled-back budget raise leaked");
+  assert.equal(h.store.listEvents(h.runId).length, eventsBefore, "a grant event leaked");
+  await h.manager.stop();
+});
+
+test("a store failure during a grant is not reported as a lifecycle conflict", async () => {
+  const h = await parkedAfterUnchangedEvidence("grant-store-fault", "v-grant-store-fault");
+  const real = h.store.grantRunRepairRounds.bind(h.store);
+  h.store.grantRunRepairRounds = () => { throw new Error("database or disk is full"); };
+  try {
+    assert.throws(
+      () => h.manager.grantRepairRounds(h.runId, { requestId: "grant-fault-1", rounds: 2 }),
+      /database or disk is full/,
+    );
+  } finally {
+    h.store.grantRunRepairRounds = real;
+  }
+  await h.manager.stop();
+});
+
 // ---------------------------------------------------------------------------
 // Saying why a parked round is standing still.
 // ---------------------------------------------------------------------------
@@ -2036,6 +2125,36 @@ function withheldReasons(h: Harness, runId: string): string[] {
  * it took a human to give up and click - and clicking spent a round to discover the tree was
  * untouched. Runs sat like that for most of a working day.
  */
+test("an intent applied after the parked round lifts the unchanged-checkout hold, and nothing else", async () => {
+  // Editable intent, phase 3: a parked run whose checkout did not move still resumes once the
+  // operator applied a newer intent to it, the way a newly recorded decision lets it.
+  const h = await personaFeedbackRun("adopted-parked", "v-adopted-parked", "auto");
+  reportIdle(h, "adopted-parked", h.agentSessionId, h.paneId);
+  await h.manager.sweepResumptions(SETTLED());
+  assert.deepEqual(withheldReasons(h, h.runId), ["repository_unchanged"]);
+  assert.equal(h.store.listSubmissions(h.runId).length, 1);
+
+  const run = h.store.getRun(h.runId)!;
+  assert.equal(run.intentState, "frozen");
+  const judgedBefore = judgePrompts.length;
+  const adopted = h.store.adoptRunIntent(h.runId, {
+    intent: { ...run.intent!, rawGoal: "The intent the operator applied", frozenAt: Date.now() },
+    changeId: null, actor: "human", surface: "desktop",
+  });
+  assert.equal(adopted.ok, true);
+  assert.equal(adopted.ok && adopted.adoption.afterRound, 1);
+  // The checkout stays where it was: only the adoption can let round 2 through.
+  await h.manager.sweepResumptions(SETTLED());
+  await waitFor(() => h.store.listSubmissions(h.runId).length === 2, "the parked run never resumed after the adoption");
+  await waitFor(() => judgePrompts.length > judgedBefore, "round 2 never reached a judge");
+  const round2 = h.store.listSubmissions(h.runId).find((submission) => submission.round === 2)!;
+  assert.notEqual(round2.status, "failed", "round 2 was refused instead of judged");
+  assert.match(judgePrompts.at(-1)!, /The intent the operator applied/, "round 2's judge did not receive the adopted intent");
+  assert.ok(judgePrompts.slice(0, judgedBefore).every((prompt) => !prompt.includes("The intent the operator applied")),
+    "round 1 was judged against the adopted intent");
+  await h.manager.stop();
+});
+
 test("the observer records why it withheld, as a transition rather than a tick", async () => {
   const h = await personaFeedbackRun("withheld", "v-withheld", "auto");
   reportIdle(h, "withheld", h.agentSessionId, h.paneId);

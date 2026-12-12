@@ -23,11 +23,15 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { build } from "esbuild";
 import { RepositoryResultSchema, type RepositoryResult } from "../src/shared/repository-access.ts";
 import { DEFAULT_WORKFLOW_POLICY } from "../src/shared/workflow.ts";
+import { settleRepositoryArtifacts } from "./helpers/repository-artifacts.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-local-inspector-accounting-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(async () => {
+  await settleRepositoryArtifacts();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
@@ -53,8 +57,8 @@ after(() => {
   applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: false });
 });
 
-function repository(t: TestContext) {
-  const source = createRepository();
+function repository(t: TestContext, baseFiles?: Record<string, string>) {
+  const source = createRepository(baseFiles);
   t.after(() => rmSync(source.repo, { recursive: true, force: true }));
   return source;
 }
@@ -68,9 +72,11 @@ async function harness(t: TestContext, id: string, provider: Provider, options: 
   /** Hand the real executor a return sink that throws instead of the supervisor's. */
   failingSink?: boolean;
   mcp?: Parameters<typeof localExecutor>[3];
+  /** Files already on origin/main, outside the submitted diff. */
+  baseFiles?: Record<string, string>;
 } = {}) {
   const runId = `run-${id}`, submissionId = `submission-${id}`;
-  const source = repository(t);
+  const source = repository(t, options.baseFiles);
   const store = seed(id, source.repo);
   await capture(store, submissionId, source);
   // Commands permission for the repository, which the operator can revoke and grant again.
@@ -270,6 +276,67 @@ for (const mode of ["replacement", "missing-proof", "workload-abort", "expired-b
     })) });
   });
 }
+
+// A 40-line read at line 6525 of the 1.07 MB `src/server/db.ts` used to end the whole review
+// with `Repository query failed: budget_exhausted`. It goes through the real repository MCP.
+test("Local Inspector reads a window of a file over 1 MiB through the repository MCP and completes", { timeout: 60_000 }, async t => {
+  const root = tempDir("mission-local-inspector-large-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bundle = join(root, "repository-mcp.mjs");
+  await build({ entryPoints: ["src/repository-mcp/server.ts"], bundle: true, platform: "node", format: "esm",
+    banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
+    outfile: bundle });
+  const lines = Array.from({ length: 24_000 }, (_, i) => `line ${i + 1} ${"x".repeat(40)}`);
+  const content = lines.join("\n") + "\n";
+  assert.ok(Buffer.byteLength(content) > 1048576);
+  let window: RepositoryResult | undefined;
+  const h = await harness(t, "large-blob", async launch => {
+    const client = new Client({ name: "local-inspector-fixture", version: "1" });
+    try {
+      await client.connect(new StdioClientTransport(launch.mcp));
+      const reply = await client.callTool({ name: "read", arguments: { path: "large.txt", start: 6524, length: 40 } },
+        undefined, { timeout: 30_000 });
+      const [first] = reply.content as { type: string; text?: string }[];
+      window = RepositoryResultSchema.parse(JSON.parse(first!.text!));
+    } finally {
+      await client.close();
+    }
+    return { verdict: clean, usage };
+  }, { mcp: { bundle, gitBinary: "/usr/bin/git" }, baseFiles: { "large.txt": content } });
+  h.start();
+  await h.blocked(); // A pass reaches the second gate, which is blocked by the allowance of one.
+  assert.equal(window?.status, "ok", `${window?.code} ${h.latest()?.error}`);
+  assert.deepEqual(window?.items.map(item => item.text), lines.slice(6524, 6564));
+  const first = h.latest();
+  assert.equal(first?.state, "completed", first?.error ?? undefined);
+  const rows = h.store.repositoryQueries(h.runId, 0, 10)!.items.map(row => row.audit);
+  assert.deepEqual(rows.map(row => [row.operation, row.status, row.code]), [["read", "ok", null]]);
+  assert.equal(rows[0]?.handles.length, 40);
+  assert.deepEqual(rows[0]?.handles[0]?.range, { kind: "line", startLine: 6525, endLineExclusive: 6526 });
+});
+
+test("Local Inspector continues past an oversized read and completes on its other evidence", { timeout: 30_000 }, async t => {
+  const h = await harness(t, "oversized-read", async launch => {
+    await audit(launch, { oversizedRead: true });
+    return { verdict: clean, usage };
+  });
+  h.start();
+  await h.blocked();
+  const rows = h.store.repositoryQueries(h.runId, 0, 10)!.items.map(row => row.audit);
+  assert.deepEqual(rows.map(row => [row.status, row.code]), [["failed", "oversized"], ["ok", null]]);
+  assert.equal(h.latest()?.state, "completed", h.latest()?.error ?? undefined);
+});
+
+test("Local Inspector still needs a usable query when its only read was oversized", { timeout: 30_000 }, async t => {
+  const h = await harness(t, "oversized-only", async launch => {
+    await audit(launch, { oversizedRead: true, query: false });
+    return { verdict: clean, usage };
+  });
+  h.start();
+  await h.blocked();
+  assert.equal(h.latest()?.state, "error");
+  assert.match(h.latest()?.error ?? "", /verified repository query/);
+});
 
 test("Local Inspector rejects an unscoped cancellation even after a usable query", { timeout: 30_000 }, async t => {
   const h = await harness(t, "legacy-cancellation", async launch => {

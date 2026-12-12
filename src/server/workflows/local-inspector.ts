@@ -25,7 +25,7 @@ export interface LocalInspectorInput {
   round: number;
   previous: () => { findings: readonly LocalInspectorFinding[]; incomplete?: boolean };
   /** The model the review will run on; it picks the diff byte cap's default. */
-  model?: string | null;
+  resolveModel?: () => Promise<string>;
 }
 
 export function localInspectorFindingsText(findings: readonly LocalInspectorFinding[], budgetBytes: number) {
@@ -136,7 +136,7 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
     if (!provenance.publicationTree || !local.hasArtifact()) {
       return block("Local Inspector requires the submitted checkout. Submit again to capture an active repository artifact.");
     }
-    const diff = await submittedDiff(input.repoRoot, comparison.mergeBase, comparison.head, local.model);
+    const diff = await submittedDiff(input.repoRoot, comparison.mergeBase, comparison.head, await local.resolveModel?.());
     const changedPaths = new Set(diff.paths);
     const { prompt, prompted } = buildLocalReviewPrompt({
       goal: local.goal, diff: diff.text, changedPaths: diff.paths, open: previous, round: local.round,

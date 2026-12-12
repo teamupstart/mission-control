@@ -280,18 +280,22 @@ interface SweepRequest {
   log: (manifest: string) => void;
 }
 
-export function createSweepBudget() {
+/** Charges one visit by default. `budget(0)` checks only the deadline, for work that costs no lookup. */
+export type SweepBudget = (visits?: number) => void;
+
+export function createSweepBudget(): SweepBudget {
   const deadline = Date.now() + 30_000;
   let visited = 0;
-  return () => {
-    if (++visited > 250_000 || Date.now() > deadline) throw new Error("Ignored entry inventory exceeded its observation budget");
+  return (visits = 1) => {
+    visited += visits;
+    if (visited > 250_000 || Date.now() > deadline) throw new Error("Ignored entry inventory exceeded its observation budget");
   };
 }
 
 interface MoveBatch {
   path: string;
   moved: Set<string>;
-  budget: () => void;
+  budget: SweepBudget;
   containsAbsoluteLinks: boolean;
 }
 
@@ -344,7 +348,7 @@ const pythonInterpreter = /^(?:python(?:3(?:\.\d+)?t?)?|𝜋thon)$/u;
 const maxVenvConfig = 16 * 1024;
 
 function sweepInventory(path: string, { roots, trackedLinks, directories, files, venvConfigs, committedTarget, suppliesSource, resetEntry }: Awaited<ReturnType<typeof dependencyTree>>,
-  preservePaths: readonly string[], device: number, budget: () => void, outgoingTree?: () => ReturnType<typeof dependencyTree>, archive = false) {
+  preservePaths: readonly string[], device: number, budget: SweepBudget, outgoingTree?: () => ReturnType<typeof dependencyTree>, archive = false) {
   const ancestors = new Set<string>();
   for (const root of roots) {
     for (let dir = dirname(root); dir !== "."; dir = dirname(dir)) ancestors.add(dir);
@@ -720,12 +724,19 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       if (!item.isDirectory()) continue;
       if (item.dev !== device) throw new UnsafeEntry(entry, `Another volume is mounted at ${entry}`);
       seen.set(entry, item);
-      for (const child of await readdir(absolute, { withFileTypes: true })) {
-        budget();
+      // Only links and directories need another lookup. An installed package's
+      // regular files stay in place and are never resolved, so they cost no visit:
+      // a large dependency tree is bounded by its directories and links, not its files.
+      // Still apply the deadline once the read returns, which a large directory can cross.
+      const listing = await readdir(absolute, { withFileTypes: true });
+      budget(0);
+      for (const child of listing) {
         if (child.name.includes("\uFFFD")) throw new Error("Directory contains an unrepresentable filename");
         const name = join(entry, child.name);
-        if (child.isSymbolicLink()) await retainDependency(name);
-        else if (child.isDirectory()) retainedEntries.add(name);
+        if (child.isSymbolicLink()) {
+          budget();
+          await retainDependency(name);
+        } else if (child.isDirectory()) retainedEntries.add(name);
       }
     }
   }
@@ -867,7 +878,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
 }
 
 async function fingerprintRoots(path: string, preservePaths: readonly string[],
-  { keptRoots, linkedRoots }: { keptRoots: Set<string>; linkedRoots: Set<string> }, budget: () => void) {
+  { keptRoots, linkedRoots }: { keptRoots: Set<string>; linkedRoots: Set<string> }, budget: SweepBudget) {
   const hash = createHash("sha256").update(JSON.stringify([...new Set(preservePaths)].sort()));
   for (const entry of [...new Set([...keptRoots, ...linkedRoots])].sort()) {
     budget();
@@ -878,7 +889,7 @@ async function fingerprintRoots(path: string, preservePaths: readonly string[],
 }
 
 async function invalidatesInstall(displaced: boolean, installedProof: string | null,
-  path: string, preservePaths: readonly string[], scan: ReturnType<typeof sweepInventory>, budget: () => void) {
+  path: string, preservePaths: readonly string[], scan: ReturnType<typeof sweepInventory>, budget: SweepBudget) {
   return displaced || !installedProof || installedProof !== await fingerprintRoots(path, preservePaths, scan, budget);
 }
 

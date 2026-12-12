@@ -543,6 +543,15 @@ export interface HookSpec {
    */
   submittedPromptText(evt: HookIngest): string | null;
   /**
+   * Whether this event submits a non-empty prompt that is entirely the harness's own
+   * scaffolding, such as a lone Claude `<task-notification>`, so no person typed any of it.
+   *
+   * Not `promptText` returning null: that also drops text a person typed but that states no
+   * goal, and only a prompt nobody typed may skip the new-work rules after a merge. A harness
+   * with no such scaffolding answers false everywhere.
+   */
+  isScaffoldingOnlyPrompt(evt: HookIngest): boolean;
+  /**
    * What this event says about a TERMINAL session's background sub-agents, in the neutral
    * signals `hook-subagents.ts` reduces - or `[]` for the many events that say nothing.
    *
@@ -784,6 +793,13 @@ export interface SdkSpec {
    * type. It has to be declared.
    */
   answersRequests: boolean;
+  /**
+   * Why this harness's account cannot start a session now, for a reason Setup's presence check
+   * does not see: for Claude Code, `claude auth status` saying it is signed out. Null when it can,
+   * or when the answer cannot be read. Absent: presence is the whole answer. Asked by a resident's
+   * model fallback (`src/server/residents/fallback.ts`) before a launch and before a return.
+   */
+  accountProblem?(): Promise<string | null>;
 }
 
 /**
@@ -910,8 +926,20 @@ export interface SdkChildOwner {
   record(pid: number): () => void;
 }
 
+/**
+ * A scripted player started in place of the harness binary: the voice practice agent. The
+ * driver hands `script` to the SDK as the CLI path and starts it on `runtime`, the binary this
+ * daemon runs on, rather than a `node` found on PATH.
+ */
+export interface ScriptedAgentLaunch {
+  script: string;
+  runtime: { command: string; env: Record<string, string | undefined> };
+}
+
 export interface SdkLaunchOptions {
   childOwner?: SdkChildOwner;
+  /** Run this scripted player instead of the harness binary. Only a voice practice task sets it. */
+  scriptedAgent?: ScriptedAgentLaunch;
   /** Launch-only. Never persist or project the resolved values. */
   namedEnvironment?: NamedAgentEnvironment;
   /** Profile-owned state, shared across runs and recreated on SDK restore. */
@@ -935,6 +963,12 @@ export interface SdkLaunchOptions {
   permissionMode: PermissionMode | null;
   /** Rendered from `mission-mcp.ts`'s single descriptor, or null to register nothing. */
   mcp: MissionMcpDescriptor | null;
+  /**
+   * Mission tools this launch allows without a permission prompt, beyond the operator input
+   * tools every SDK launch allows: the intent tools while `editable-intent` is on
+   * (`intentMissionMcpTools`). Omitted: none.
+   */
+  preapprovedMissionTools?: readonly string[];
   /** Task-backed extension harnesses must retain healthy Mission tools through replacement. */
   missionToolsRequired?: boolean;
   /** Private MCP caller binding for an installed extension running inside the daemon. */
@@ -955,6 +989,19 @@ export interface SdkLaunchOptions {
    * which is why `MultiRepoDispatchSpec.sdk` is a measured flag rather than an assumption.
    */
   extraDirs: readonly string[];
+  /**
+   * This session's private skill folder (`skills/session-bundle.ts`), for a driver whose harness
+   * delivers it through its embedded runtime (`SessionSkillsSpec.delivery.sdk`): the bundle root
+   * for an `sdk-option` runtime, its skills folder for an `app-server-roots` one. Absent or null
+   * delivers none, which is every launch while `session-scoped-skills` is off.
+   */
+  sessionSkillsDir?: string | null;
+  /**
+   * Called by a driver whose runtime refused `sessionSkillsDir`, before any thread opens, with
+   * why. The caller discards the folder so its skills no longer count as delivered, and throws
+   * when the launch requires one of them: the driver lets that end the launch.
+   */
+  sessionSkillsRefused?: (reason: string) => void;
   /**
    * The operator's REPOSITORY STANDING INSTRUCTIONS, for the harnesses whose embedded
    * driver has a channel for text that is not a conversation turn - Claude's
@@ -1197,13 +1244,22 @@ export interface SdkUsage {
 }
 
 /**
- * Why a provider ended a turn early, when the supervisor can do something about it.
+ * Why a provider ended a turn early, when something in the daemon can act on it.
  *
- * `capacity`: the selected model was overloaded and the harness's own retries are spent.
- * The work is unfinished, so the supervisor retries with backoff instead of reporting the
- * turn as complete. `message` is the provider's own sentence, for the card.
+ * - `capacity`: the selected model was overloaded and the harness's own retries are spent.
+ *   The work is unfinished, so the supervisor retries with backoff instead of reporting the
+ *   turn as complete.
+ * - `exhausted`: the account is out of usage - a plan's usage window, credits or quota - so
+ *   waiting minutes will not help. The supervisor treats the turn as ended, exactly as it does
+ *   one with no failure; only a consumer that opts in acts on it (a resident's model fallback,
+ *   `src/server/residents/fallback.ts`).
+ *
+ * `message` is the provider's own sentence, for the card. Append-only: a consumer that switches
+ * over `kind` keeps today's behaviour for a kind it does not name.
  */
-export type SdkTurnFailure = { kind: "capacity"; message: string };
+export type SdkTurnFailure =
+  | { kind: "capacity"; message: string }
+  | { kind: "exhausted"; message: string };
 
 /**
  * What a driver tells the daemon about its session.
@@ -1448,11 +1504,12 @@ interface HarnessDaemonSlots {
   resumeTools: (context: import("./resume-tools.ts").ResumeToolsContext) => Promise<import("./resume-tools.ts").ResumeToolsRender>;
   /**
    * A resume that carries no Mission tools but has a stored out-of-band standing-instructions
-   * snapshot to put back, for a harness whose channel for it is launch-scoped (Gemini CLI's
-   * private home). Absent: such a resume carries nothing, as before.
+   * snapshot to put back, or a session skill folder to carry (`sessionSkillsDir`), for a harness
+   * whose channel for them is launch-scoped (Gemini CLI's private home). Absent: such a resume
+   * carries nothing, as before.
    */
   resumeStandingInstructions?: (
-    context: Pick<import("./resume-tools.ts").ResumeToolsContext, "stateHome" | "cwd" | "standingInstructions">,
+    context: Pick<import("./resume-tools.ts").ResumeToolsContext, "stateHome" | "cwd" | "standingInstructions" | "sessionSkillsDir">,
   ) => Promise<import("./resume-tools.ts").ResumeToolsRender>;
   /** Matches this harness's key in `HARNESSES`. */
   id: AgentType;

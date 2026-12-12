@@ -24,6 +24,10 @@ import { ModePicker } from "../ModePicker.tsx";
 import { StandingInstructionsChip } from "../StandingInstructionsChip.tsx";
 import { ShapingChip } from "../ShapingChip.tsx";
 import { SessionScoutsPane } from "../scouts/SessionScoutsPane.tsx";
+import { IntentView } from "../IntentView.tsx";
+import { isIntentProposalReview } from "@shared/intent.ts";
+import { useFeatureFlag } from "../../useFeatureFlag.ts";
+import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { SessionWorkflowsPane } from "../SessionWorkflowsPane.tsx";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { PaneDialogPrompt } from "../PaneDialogPrompt.tsx";
@@ -204,7 +208,7 @@ function useIntent(
  * The shared Console and Board detail pane: a tabbed reading of one session.
  *
  * The chrome is fixed and always on screen (who this is, where it lives, its controls);
- * only the body switches between Conversation, Work queue, Workflows, Scouts, Diff and Files. That
+ * only the body switches between Conversation, Intent, Work queue, Workflows, Scouts, Diff and Files. That
  * is the whole point of a split-pane console: each section gets a tab instead of stacking
  * and competing for height.
  *
@@ -237,12 +241,24 @@ export function ConsoleDetail({
   onBack?: () => void;
 }): React.JSX.Element {
   const [tab, setTab] = useState<Tab>("conversation");
+  const actionFeedbackRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    return featureVisit("reader", `${session.id}:${tab}`, tab === "queue" ? "queues" : tab === "workflows" ? "workflow" : tab === "scouts" ? "archives" : tab);
+    // The Intent tab counts as a Foreman visit: the intent is the contract Foreman judges.
+    return featureVisit("reader", `${session.id}:${tab}`, tab === "queue" ? "queues" : tab === "workflows" ? "workflow" : tab === "scouts" ? "archives" : tab === "intent" ? "foreman" : tab);
   }, [session.id, tab]);
   useEffect(() => {
     if (view.scoutsTabRequest?.sessionId === session.id) setTab("scouts");
   }, [view.scoutsTabRequest, session.id]);
+  const editableIntent = useFeatureFlag(EDITABLE_INTENT_FLAG_ID);
+  // The same one-shot request for the Intent tab. The chord is gated in App as well, but a
+  // request already in flight when the flag goes off must not open a tab that is not drawn.
+  useEffect(() => {
+    if (editableIntent && view.intentTabRequest?.sessionId === session.id) setTab("intent");
+  }, [editableIntent, view.intentTabRequest, session.id]);
+  // Turning the preview off while its tab is open falls back to the conversation.
+  useEffect(() => {
+    if (!editableIntent) setTab((current) => (current === "intent" ? "conversation" : current));
+  }, [editableIntent]);
   const workspaceRoot = sessionWorkspaceRoot(session);
   const workspaceBranch = session.workspace?.branch ?? session.gitBranch;
   const workflowRuns = view.workflowRunsBySession?.get(session.id) ?? null;
@@ -531,9 +547,15 @@ export function ConsoleDetail({
     () => unreadAgentReplies(view.fileCommentThreads ?? [], session.id),
     [session.id, view.fileCommentThreads],
   );
+  // The open intent card for this session, if any: the Intent tab's pip, and the card its banner opens.
+  const intentProposalOpen = useMemo(
+    () => view.reviews.some((r) => r.sessionId === session.id && r.status === "pending" && isIntentProposalReview(r)),
+    [session.id, view.reviews],
+  );
   const tabs = useMemo(
-    () => detailTabs({ queueCount, fileReplyCount }).filter((item) => item.id !== "diff" || taskHasRepository(session.task ?? {})),
-    [fileReplyCount, queueCount, session.task],
+    () => detailTabs({ queueCount, fileReplyCount, editableIntent, intentProposalOpen })
+      .filter((item) => item.id !== "diff" || taskHasRepository(session.task ?? {})),
+    [editableIntent, fileReplyCount, intentProposalOpen, queueCount, session.task],
   );
   const tabLabel = tabs.find((t) => t.id === tab)?.label ?? "Detail";
 
@@ -630,7 +652,7 @@ export function ConsoleDetail({
               paused wrap-up) and a `GOAL_UNSUPPORTED` empty state that fires with no goal
               text at all. A paragraph hand-rolled here would drop all three. It is
               restyled to one ellipsed line by `.detail-title .goal`, not reimplemented. */}
-          <GoalLine session={session} />
+          <GoalLine session={session} onOpen={editableIntent ? () => setTab("intent") : undefined} />
         </div>
         <PrChip session={session} />
         <InspectorChip session={session} />
@@ -860,6 +882,7 @@ export function ConsoleDetail({
           onClose={() => setDrawerOpen(false)}
           onWithdraw={() => void withdrawForeman()}
           onAcceptObjective={acceptObjective}
+          onOpenIntent={editableIntent ? () => { setDrawerOpen(false); setTab("intent"); } : undefined}
         />
       )}
 
@@ -1070,6 +1093,22 @@ export function ConsoleDetail({
           </div>
         )}
 
+        {tab === "intent" && editableIntent && (
+          <div ref={paneRef} className="detail-pane">
+            <IntentView
+              key={session.id}
+              sessionId={session.id}
+              // A card opening or closing rereads the tab too: its banner and switch come from the read.
+              // So does a run starting, moving, finishing or adopting an intent (from any client): the
+              // run banners and their Behind state come from it as well.
+              refreshStamp={`${intentRefreshStamp(session.goal)}:${intentProposalOpen ? 1 : 0}:${session.task?.intentStopAsking ? 1 : 0}:${
+                (workflowRuns ?? []).map((run) => `${run.id}=${run.status}@${run.round}#${run.intentAdoptionSequence ?? 0}`).join(",")}`}
+              onOpenReview={(reviewId) => view.onOpenReviews(session.id, reviewId)}
+              onOpenRun={view.onOpenWorkflowRun ? (runId) => view.onOpenWorkflowRun?.(runId) : undefined}
+            />
+          </div>
+        )}
+
         {tab === "scouts" && (
           <div ref={paneRef} className="detail-pane">
             <SessionScoutsPane sessionId={session.id} revision={view.archivesRevision ?? 0}
@@ -1122,6 +1161,7 @@ export function ConsoleDetail({
         )}
       </div>
 
+      {live && <div ref={actionFeedbackRef} />}
       <footer className="detail-foot">
         {/* No ModePicker here: it leads the header cluster now. Keeping a copy in both
             places would be exactly the duplication this band was tightened to remove. */}
@@ -1140,6 +1180,7 @@ export function ConsoleDetail({
         {live && (
           <ActionBar
             session={session}
+            feedbackTarget={actionFeedbackRef}
             hasReply={hasReply || inboxReplyBox}
             onToggleQueue={() => setTab((t) => (t === "queue" ? "conversation" : "queue"))}
             onFocusReply={() => focusReply()}

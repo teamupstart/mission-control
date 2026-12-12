@@ -164,6 +164,22 @@ export const QueueVerdictSchema = z.object({
 });
 const QUEUE_VERDICT_JSON_SCHEMA = providerJsonSchema(QueueVerdictSchema);
 
+/** Cap on the verifier's reason the intent is out of date. Shown on the operator's card. */
+const INTENT_STALE_REASON_MAX = 2000;
+
+/**
+ * The verdict with the intent review's one extra key (docs/plans/editable-intent, phase 4). A
+ * sibling of `QueueVerdictSchema` rather than a field on it, so a verify call that does not ask the
+ * question - every queued work item, and prompted completion with the preview off - sends the
+ * provider exactly today's schema.
+ */
+export const IntentReviewVerdictSchema = QueueVerdictSchema.extend({
+  intentStale: nullAsAbsent(z.object({
+    reason: z.string().trim().min(1).transform(clampTo(INTENT_STALE_REASON_MAX)),
+  }).optional()),
+});
+const INTENT_REVIEW_VERDICT_JSON_SCHEMA = providerJsonSchema(IntentReviewVerdictSchema);
+
 export type QueueVerifyResult =
   | { kind: "verdict"; verdict: QueueVerdict }
   | { kind: "failed"; reason: string };
@@ -184,23 +200,37 @@ export async function verifyItem(
   effort?: ThinkingLevel,
 ): Promise<QueueVerifyResult> {
   const runner = llmRunner(runnerId);
-  const r = await runStructured<typeof QueueVerdictSchema>(
+  const schema = input.intentReview ? IntentReviewVerdictSchema : QueueVerdictSchema;
+  const r = await runStructured<typeof schema>(
     (p) =>
       runner.run(p, {
         model,
         effort,
         role: "foreman:verify",
-        schema: QUEUE_VERDICT_JSON_SCHEMA,
+        schema: input.intentReview ? INTENT_REVIEW_VERDICT_JSON_SCHEMA : QUEUE_VERDICT_JSON_SCHEMA,
       }),
     buildVerifyPrompt(input),
-    (raw) => parseModelReply(raw, QueueVerdictSchema),
+    (raw) => parseModelReply(raw, schema),
     "Foreman verify",
     undefined,
     { deferOnDrain: true },
   );
-  return r.kind === "ok"
-    ? { kind: "verdict", verdict: r.value as QueueVerdict }
-    : { kind: "failed", reason: r.reason };
+  if (r.kind !== "ok") return { kind: "failed", reason: r.reason };
+  const verdict = r.value as QueueVerdict;
+  // After the operator confirmed this intent, only something the operator said since can reopen it:
+  // a stale judgment with no operator message after the confirmation is dropped, whatever the model
+  // read into older turns.
+  if (verdict.intentStale && input.operatorConfirmed && !operatorSpokeSince(input.transcript, input.operatorConfirmed.at)) {
+    delete verdict.intentStale;
+  }
+  // An out-of-date intent is never a finished one, whatever the verdict says beside it.
+  if (verdict.intentStale) verdict.complete = false;
+  return { kind: "verdict", verdict };
+}
+
+/** Whether the operator's own words (a user turn no automation or unknown sender wrote) came after `at`. */
+function operatorSpokeSince(transcript: VerifyInput["transcript"], at: number): boolean {
+  return transcript.some((m) => m.role === "user" && m.origin === undefined && !m.originUnresolved && m.ts > at);
 }
 
 /**

@@ -1,6 +1,6 @@
 import { formatChord, parseChord } from "./keyboard-chords.ts";
 import { CARD_SHORTCUT_CHORDS } from "./card-shortcut-chords.ts";
-import { INBOX_TITLE_BAR_FLAG_ID } from "./feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "./feature-flag-registry.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
 
 export type ActionId =
@@ -45,7 +45,8 @@ export type ActionId =
   | "residents"
   | "residentsDock"
   | "sessionRail"
-  | "inbox";
+  | "inbox"
+  | "sessionIntent";
 
 export interface ActionDef {
   id: ActionId;
@@ -289,6 +290,14 @@ export const ACTIONS: readonly ActionDef[] = [
     description: "Show scout reports published by the selected session.",
     defaultBinding: "shift+y",
     group: "selection",
+  },
+  {
+    id: "sessionIntent",
+    label: "Open session intent",
+    description: "Show and edit the intent the selected session is judged against.",
+    defaultBinding: "shift+i",
+    group: "selection",
+    featureFlag: EDITABLE_INTENT_FLAG_ID,
   },
   {
     id: "filePicker",

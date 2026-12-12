@@ -40,3 +40,12 @@ test("a Claude runner-only Persona pin keeps the ensemble balanced model", () =>
   const execution = resolveEvaluatorExecution({ ...persona, runner: "claude", model: null }, pins, deps);
   assert.equal(execution.modelId, "claude-sonnet-5");
 });
+
+test("a Codex runner-only ensemble judge inherits the live Sol and keeps explicit models", () => {
+  const inherited = { ...persona, model: null };
+  const live = { ...deps, codexModels: ["gpt-6.1-sol", "gpt-6.10-sol"] };
+  assert.equal(resolveEvaluatorExecution(inherited, pins, live).modelId, "gpt-6.10-sol");
+  assert.equal(resolveEvaluatorExecution(inherited, pins, deps).modelId, "gpt-6.2-sol");
+  assert.equal(resolveEvaluatorExecution(persona, pins, live).modelId, "gpt-6-sol");
+  assert.equal(resolveEvaluatorExecution(builtin, pins, live).modelId, "gpt-6-luna");
+});

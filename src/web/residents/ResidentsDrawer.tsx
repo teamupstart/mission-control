@@ -19,6 +19,8 @@ import {
 } from "./card-fold.ts";
 import { ResidentChip } from "./ResidentChip.tsx";
 import { ResidentControlStatus, residentControlBadge } from "./ResidentControlStatus.tsx";
+import { ResidentModeChip } from "./ResidentModeChip.tsx";
+import { ResidentFallbackChip } from "./ResidentFallbackChip.tsx";
 import { ResidentLoopControls, ResidentLoopStatusLine, type ResidentLoopFeedback, type ResidentLoopFeedbackBinding } from "./ResidentLoopControls.tsx";
 import { residentLoopActions, residentLoopSearchFields } from "./loop-presentation.ts";
 import { ResidentProfileLaunchList } from "./ResidentProfileLaunchList.tsx";
@@ -472,6 +474,7 @@ function ResidentDrawerCard({ entry, selected, collapsed, onSelect, onOpen, onOp
         >
           <ResidentChip mark={mark} tooltip={false} />
           <span className="residents-drawer-name">{name}</span>
+          <ResidentModeChip loop={run.settings.loop} />
           <span
             className="residents-drawer-dot"
             style={{ "--tone": `var(--${state.tone})` } as CSSProperties}
@@ -481,6 +484,7 @@ function ResidentDrawerCard({ entry, selected, collapsed, onSelect, onOpen, onOp
           {session && <RepoGroupCaret />}
         </button>
       </Tooltip>
+      <ResidentFallbackChip fallback={run.fallback} />
       {session ? (
         <ResidentDrawerCardBody
           session={session}
@@ -505,7 +509,7 @@ function ResidentDrawerCard({ entry, selected, collapsed, onSelect, onOpen, onOp
                 Open
               </button>
             </Tooltip>
-            <ResidentLoopControls mark={mark} feedback={loopFeedback} />
+            <ResidentLoopControls mark={mark} feedback={loopFeedback} sessionId={session.id} onTalk={() => onOpen(session.id)} />
             <span className="residents-pop-spacer" aria-hidden />
             {(mark.controlOtherSessions || session.sessionControlEnabled === true || session.sessionInspectionOnly === true) && (
               <ResidentControlStatus session={session} name={name} badge />

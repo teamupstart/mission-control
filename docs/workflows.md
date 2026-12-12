@@ -1238,6 +1238,13 @@ forward and names the other:
 - **Submit bound version** is the dialog's existing footer button, which the notice names rather
   than repeats. The run freezes the objective as it stands.
 
+With the `editable-intent` preview on, a manual submission is refused while an
+[intent card](sessions.md#intent-cards-preview) is open for the conversation: the daemon answers
+409 with the code `workflow_intent_proposal_open` and the card's `reviewId` in `current`, and the
+dialog shows the refusal with a link to the card. Answer the card, then submit again. A run
+already in progress does not start another round until the card is answered, the existing rule
+for any open question.
+
 Whether that manual run carries the `unreconciled` badge described below depends on which stall
 it is. While the latest instruction is still reconciling, an accepted instruction is waiting for
 the goal refiner, so the run is badged, and the notice says so. Once that instruction has been
@@ -1314,7 +1321,9 @@ The steering log consumes accepted revisions from the Goal pipeline, whose autho
 suppresses daemon-delivered prompt echoes before they enter the pending queue. A later human
 retype remains an accepted instruction even if the transcript still labels the earlier delivery
 as automation. Accepted pending revisions and recorded steering survive restarts. Amendments,
-replacements and unclear instructions are not steering. No historical steering is backfilled.
+replacements and an unclear instruction that pauses wrap-up are not steering. An unclear instruction
+judged while a newer one is already waiting is [kept as steering](sessions.md#goal). No historical
+steering is backfilled.
 
 Creating a run also CLASSIFIES the ask it just froze, in the same transaction, so no run can
 exist without a verdict. The verdict is one of `automation` (the ask matches a payload Mission
@@ -1394,6 +1403,27 @@ evaluation before completing the run.
 
 Runs from before snapshots existed keep their prior live prompt (falling back to the compact goal),
 without adopting the durable objective or its new provenance fields mid-run.
+
+<a id="a-run-adopts-an-approved-intent"></a>
+
+**A run adopts an approved intent.** With the `editable-intent` preview on, a run in progress
+reviews the intent the operator approved. When the operator edits the intent in the session's
+Intent tab, reverts a change, or accepts an intent card, every live run of that conversation
+takes the new intent in the same write: its next round is judged against it, its criteria are
+compacted once for it, and every judge runs again, with no pass from an earlier round reused.
+The intent the run was created with is kept as it was; the change is recorded as an adoption,
+listed under **Intent adoptions** in the run's Intent tab with the round it took effect after.
+Each round's Intent tab shows **Judged against intent vN**.
+
+A change made without the operator's click (an amendment the classifier made, or one applied
+under the task's stop-asking grant) leaves the run as it was. The session's Intent tab and the
+run's Intent tab then show the run is behind, and **Apply to this run** adopts the current
+intent. `mctl` reaches the same action through its door (see
+[the intent door](headless-mode.md#one-global-status)). An adoption starts no round by itself: the next
+round starts the way rounds start, and a parked run whose checkout is unchanged may resume once
+it has adopted an intent newer than its last judged round. A finished run and a run created
+before intents were frozen cannot adopt. With the preview off no adoption is written and the
+apply routes are closed, while adoptions already written stay in force.
 
 A deterministic intent fingerprint covers only the raw/refined goal and deduplicated genuine
 human decision content, and on a snapshot-bearing run it is the frozen one on every submission. A
@@ -2912,6 +2942,13 @@ It is refused while that check's worktree lease is still live, because a new rou
 a second tree beside the first: the refusal says the cleanup is still pending, or repeats what
 **Worktree cleanup needs you** asks for, and opens no round.
 
+With **Lease-owned slot state** on, a check that ran in a native pool slot, whose run was
+proved and that reached a verdict never reaches `check_cleanup_unresolved`: it reports its
+command's own result, and a failed hand-back shows as a note on its check row. A check that is
+retried instead, such as a CodeRabbit review left incomplete by a recoverable connection error,
+can still wait at `check_cleanup_unresolved` until reclamation returns its worktree. See
+[proved check results](worktrees-and-checks.md#proved-check-results).
+
 **`blocked` is deliberately not a terminal status**, and the reason is written down beside
 `WORKFLOW_RUN_TERMINAL_STATUSES` in `src/shared/workflow.ts` because it looks like an
 oversight from both directions. A blocked run has stopped, so adding it to the terminal set
@@ -3059,6 +3096,17 @@ commit ID before the checkout probe and again when it spends the handoff. A diff
 commit starts a fresh review even if it has the same tree. Another pending observation
 can extend the handoff again. A passing observation spends the final handoff. An explicit
 **Run again** starts a separate review.
+
+The author's idle after End belongs to the completed publication while the session's intent is
+still the run's frozen intent, or that intent has advanced only by recorded steering. Steering
+never changes acceptance criteria, so a message such as "I bypassed what was blocking you",
+typed while the run is in flight or after it publishes, does not make unchanged accepted content
+earn a second review. The objective version must still match, and every later revision must be in
+the durable steering log. An amendment, a replacement, or an unclear instruction that paused
+wrap-up has no steering row, so it breaks that run and starts a fresh review, even when steering
+follows it. An unclear instruction judged while a newer one was already waiting is
+[kept as steering](sessions.md#goal), and counts like any other steering. A pruned note proves
+nothing either.
 
 Without an Inspector head, the published head comes from the completed Pull Request action. That
 action completes on adoption and keeps the head the adoption ledger held at that moment. The
@@ -3685,7 +3733,9 @@ processed, the stage pauses for operator action even when its exhaustion policy 
 Submission capture records whether local review is enabled. When the preview, Inspector or
 local review is off, the stage skips with a note. An enabled stage blocks for operator action
 if the repository lacks Commands permission, the submitted worktree is unavailable, the
-provider fails, the diff is oversized, or findings cannot be retained.
+provider fails, the diff is oversized, or findings cannot be retained. When the provider refuses
+the login the review copied, the stage reads the login again and retries the review once before
+it asks you to sign in; see [provider sign-in](repository-review-workloads.md#provider-sign-in).
 
 ### Local review replaces the GitHub round
 

@@ -155,3 +155,19 @@ test("countsChanged watches the session counts, the asks and the held state", ()
   assert.equal(countsChanged(a, base), true);
   assert.equal(countsChanged(a, null), true);
 });
+
+test("held spoken replies follow the count in the title and tooltip, and never reach the dock badge", () => {
+  const writes = { title: "", tooltip: "", badge: "" };
+  const surfaces: DesktopCountsSurfaces = {
+    setTitle: (title) => { writes.title = title; },
+    setToolTip: (tooltip) => { writes.tooltip = tooltip; },
+    setDockBadge: (badge) => { writes.badge = badge; },
+  };
+  const held = { title: "4 held", tooltip: "4 spoken replies held during the call" };
+  applyDesktopCounts({ ...base, inbox: inbox(2) }, surfaces, held);
+  assert.deepEqual(writes, { title: " 2 · 4 held", tooltip: "Mission Control - 2 to answer · 3 need you · 5 working · 4 spoken replies held during the call", badge: "2" });
+  applyDesktopCounts({ ...base, inbox: inbox(0) }, surfaces, held);
+  assert.deepEqual([writes.title, writes.badge], [" 4 held", ""]);
+  applyDesktopCounts({ ...base, inbox: inbox(0) }, surfaces, null);
+  assert.equal(writes.title, "", "nothing held, nothing beside the icon");
+});

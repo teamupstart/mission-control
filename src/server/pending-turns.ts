@@ -13,7 +13,7 @@ import {
   followSpokenConversationKey, prepareSpokenTranscript, reserveSpokenHandoff,
   SPOKEN_TRANSCRIPT_CHANGED, SpokenTranscriptChanged, SpokenTranscriptUnavailable, type PreparedSpokenTranscript,
 } from "./delivery-ledgers.ts";
-import { markOperatorRequest, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
+import { markOperatorRequest, operatorAnswerLevel, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_TURN_PREFIX, openQuestionsNote, spokenMessageText } from "@shared/voice-delivery.ts";
 import { isAgentAsk } from "@shared/async-input.ts";
@@ -59,13 +59,14 @@ import {
 } from "./review-deliveries.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { INBOX_MESSAGES, INBOX_MESSAGE_TURN_PREFIX, type InboxMessageKind } from "@shared/inbox.ts";
+import { INTENT_NOTICE_TURN_PREFIX } from "@shared/intent.ts";
 import { isReviewMessageTurn } from "@shared/review-message-envelope.ts";
 import {
   confirmHumanEcho,
   expectHumanEcho,
   markHumanEchoCaptured,
   notePersonDelivery,
-  recordInjection,
+  confirmReservedInjection,
   releaseHumanEcho,
   releaseInjection,
   reserveInjection,
@@ -79,6 +80,9 @@ import {
 import { unref } from "./util/timers.ts";
 
 const DEFAULT_IDLE_SETTLE_MS = 1_500;
+/** How long, and how many, recalled spoken rows can still be sent back as voice requests. */
+export const RECALLED_SPOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+export const RECALLED_SPOKEN_LIMIT = 200;
 /** Why a queued after-work prompt was not delivered: task shaping was off when its turn came. */
 export const AFTER_WORK_FLAG_OFF = "Task shaping was turned off before the prompt was delivered.";
 /** Why an after-work turn was refused: a later launch of its task replaced the launch it was for. */
@@ -126,6 +130,12 @@ export interface PendingTurnSubmitResult {
 
 interface PendingTurnDeps {
   unseenReports: (session: Session) => string | null;
+  /**
+   * Text the daemon puts ahead of an operator's own words as the turn is claimed: a loop-off
+   * resident's standing task, restated after a compaction (`ResidentLoop.prefaceHumanTurn`).
+   * The operator's words stay `operatorWords`, so goal capture and the journal record only them.
+   */
+  prefaceTurn: (session: Session, turnId: string) => string | null;
   now: () => number;
   id: () => string;
   inject: typeof injectPrompt;
@@ -216,15 +226,16 @@ interface ArmedDrain {
  */
 /**
  * Who WROTE a queued row, when it was not the operator. Every row is the operator's words
- * except three the daemon composes: a snoozed question's "carry on" instruction, the answer
- * to a message-mode question, whoever gave it, and a Stuck row's fixed
- * Nudge, Continue or push message (`inbox`). Those are reserved and recorded
- * as `harness` authorship like any other daemon-typed text, so the agent's prompt hook does not
- * take them for the human's Goal and the scout trail does not archive them as something the
- * operator said. Authorship changes nothing about escalation: `nextDelivery` steers and
+ * except the ones the daemon composes: a snoozed question's "carry on" instruction, the answer
+ * to a message-mode question, whoever gave it, a Stuck row's fixed
+ * Nudge, Continue or push message (`inbox`), and an intent notice. Those are reserved and recorded
+ * as `harness` authorship like any other daemon-typed text, an intent notice as `intent`, so the
+ * agent's prompt hook does not take them for the human's Goal and the scout trail does not archive
+ * them as something the operator said. Authorship changes nothing about escalation: `nextDelivery` steers and
  * interrupts these rows on the same clock as an operator message.
  */
 function daemonAuthorOf(turn: PendingTurn): TurnOrigin | null {
+  if (turn.id.startsWith(INTENT_NOTICE_TURN_PREFIX)) return "intent";
   return turn.id.startsWith(SNOOZE_INSTRUCTION_TURN_PREFIX)
     || turn.id.startsWith(MESSAGE_ANSWER_TURN_PREFIX)
     || turn.id.startsWith(AFTER_WORK_SKILLS_TURN_PREFIX)
@@ -316,6 +327,13 @@ export class PendingTurnManager {
   private readonly resetPreserve = new Map<string, Set<string>>();
   private readonly knownKeys = new Map<string, string>();
   private readonly steerScans = new Map<string, SteerReceiptScan>();
+  /**
+   * Spoken rows recalled into a composer, by their old turn id: the conversation each was queued
+   * for and when it was recalled. Sending the recalled draft, edited or not, is still the
+   * operator's voice request (`submitRecalled`). Tab-scoped like the draft that holds the id, so
+   * a restart forgets them and the draft goes out typed.
+   */
+  private readonly recalledSpoken = new Map<string, { noteKey: string; at: number }>();
   private steerTimer: ReturnType<typeof setTimeout> | null = null;
   private unsubscribe: (() => void) | null = null;
   private started = false;
@@ -328,6 +346,7 @@ export class PendingTurnManager {
   ) {
     this.deps = {
       unseenReports: deps.unseenReports ?? (() => null),
+      prefaceTurn: deps.prefaceTurn ?? (() => null),
       now: deps.now ?? Date.now,
       id: deps.id ?? randomUUID,
       inject: deps.inject ?? injectPrompt,
@@ -498,6 +517,29 @@ export class PendingTurnManager {
   }
 
   /**
+   * The operator's composer send of a draft recalled from `recalledTurnId`. A recalled spoken
+   * message stays the operator's voice request, edited or not (the operator's decision), and goes
+   * back out under a fresh capture id because a capture id enters the outbox once. Another
+   * conversation's row, a typed row, or one this daemon no longer remembers is a typed send.
+   */
+  submitRecalled(sessionId: string, text: string, recalledTurnId: string, answerAloud?: boolean, answerCommand?: boolean): PendingTurnSubmitResult {
+    let recalled = this.recalledSpoken.get(recalledTurnId);
+    // Expiry is judged here too: pruning runs only when a later recall is stored.
+    if (recalled && this.deps.now() - recalled.at > RECALLED_SPOKEN_TTL_MS) {
+      this.recalledSpoken.delete(recalledTurnId);
+      recalled = undefined;
+    }
+    const session = this.registry.getSession(sessionId);
+    if (!recalled || !session || recalled.noteKey !== noteKeyFor(session)) {
+      return this.submit(sessionId, text, true, answerAloud, answerCommand);
+    }
+    // Spent the moment the outbox row commits, before the registry refresh that follows it can
+    // throw: a retried send of the same draft must not queue a second voice row.
+    return this.queueMessage(sessionId, text, VOICE_TURN_PREFIX, this.deps.id(),
+      () => { this.recalledSpoken.delete(recalledTurnId); }, true, answerAloud, answerCommand);
+  }
+
+  /**
    * Queue a Stuck row's fixed Nudge, Continue or push message (`inbox`). The manager chooses
    * both the words and the turn id, so the row is always recorded as daemon-written
    * (`daemonAuthorOf`): a caller asks for a kind and cannot send other words under that
@@ -505,6 +547,27 @@ export class PendingTurnManager {
    */
   submitInboxMessage(sessionId: string, kind: InboxMessageKind): PendingTurnSubmitResult {
     return this.queueMessage(sessionId, INBOX_MESSAGES[kind], INBOX_MESSAGE_TURN_PREFIX);
+  }
+
+  /**
+   * Queue an intent notice (`src/server/intent/notice.ts`, its one caller). Queued like a composer
+   * message, so a busy session gets it behind its current turn; authored `intent`.
+   */
+  submitIntentNotice(sessionId: string, text: string): PendingTurnSubmitResult {
+    // `onQueued` runs only once the row has committed. A refresh observer that throws after that
+    // has not unqueued the notice, which the drain still delivers, so it is accepted rather than
+    // recorded as skipped. A composer send keeps throwing there: its draft survives to retry.
+    let queued: string | null = null;
+    try {
+      return this.queueMessage(sessionId, text, INTENT_NOTICE_TURN_PREFIX, undefined, (id) => {
+        queued = id;
+      });
+    } catch (error) {
+      if (queued === null) throw error;
+      console.error(`[intent] notice ${queued} queued, but refreshing ${sessionId} failed:`,
+        error instanceof Error ? error.message : String(error));
+      return { ok: true, pasted: false, submitVerified: false, delivery: "pending" };
+    }
   }
 
   /** The one queueing path both kinds of message share; `idPrefix` is the authorship mark. */
@@ -534,9 +597,10 @@ export class PendingTurnManager {
     if (!trimmed) {
       return { ok: false, pasted: false, submitVerified: false, error: "message is empty" };
     }
+    const answerPolicy = operatorRequest ? operatorAnswerPolicy(text, utteranceId === undefined ? "typed" : "voice", answerAloud ?? answerCommand) : null;
     const pendingTurn = createPendingTurn({
       ...(operatorRequest && { operatorTarget: { sessionId, residentTaskId: session.task?.id, answerChoice: answerAloud, answerCommand,
-        answerPolicy: operatorAnswerPolicy(text, utteranceId === undefined ? "typed" : "voice", answerAloud ?? answerCommand) } }),
+        answerPolicy, answerLevel: operatorAnswerLevel(text, answerPolicy) } }),
       id: `${idPrefix}${utteranceId ?? this.deps.id()}`,
       ...(utteranceId !== undefined && { spokenWords: text, spokenSessionId: session.id }),
       noteKey: noteKeyFor(session),
@@ -656,10 +720,26 @@ export class PendingTurnManager {
     const heldVoiceTurn = this.registry.voiceRouter?.isHeldTurn(id) && featureEnabled("voice");
     const recalled = recallPendingTurn(key, id, revision, heldVoiceTurn);
     if (recalled) {
-      if (recalled.spokenWords !== undefined) this.registry.voiceRouter?.settleSpoken(recalled.id, "cancelled");
+      if (recalled.spokenWords !== undefined) {
+        this.rememberRecalledSpoken(recalled.id, key);
+        this.registry.voiceRouter?.settleSpoken(recalled.id, "cancelled");
+      }
       this.registry.refreshPendingTurns(key);
     }
     return recalled;
+  }
+
+  private rememberRecalledSpoken(id: string, noteKey: string): void {
+    const now = this.deps.now();
+    for (const [turnId, entry] of this.recalledSpoken) {
+      if (now - entry.at > RECALLED_SPOKEN_TTL_MS) this.recalledSpoken.delete(turnId);
+    }
+    this.recalledSpoken.set(id, { noteKey, at: now });
+    // Oldest first: a Map iterates in insertion order.
+    for (const turnId of this.recalledSpoken.keys()) {
+      if (this.recalledSpoken.size <= RECALLED_SPOKEN_LIMIT) break;
+      this.recalledSpoken.delete(turnId);
+    }
   }
 
   expedite(sessionId: string, id: string, revision: number, action: "steer" | "interrupt"): boolean {
@@ -808,6 +888,13 @@ export class PendingTurnManager {
     const previousKey = this.knownKeys.get(session.id);
     this.knownKeys.set(session.id, key);
     if (previousKey !== key) followSpokenConversationKey(session.id, previousKey ?? session.id, key);
+    // A recall made before the session's first native binding follows that binding, as the spoken
+    // ledger does. A later key change is a new conversation, and its old recalls stay behind.
+    if ((previousKey ?? session.id) === session.id && key !== session.id) {
+      for (const recalled of this.recalledSpoken.values()) {
+        if (recalled.noteKey === session.id) recalled.noteKey = key;
+      }
+    }
     if (previousKey && previousKey !== key) {
       this.registry.moveSteeredTurns(previousKey, key);
       // Review deliveries follow a session id becoming its native key, never a `/clear`.
@@ -1138,13 +1225,18 @@ export class PendingTurnManager {
         unseenReports: this.deps.unseenReports(session),
       }));
       if (!turn) return;
-      if (turn.operatorSessionId === session.id && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG)) {
-        turn = { ...turn, operatorWords: turn.spokenWords ?? turn.text, text: markOperatorRequest(turn.text, turn.id, turn.answerPolicy) };
+      const operatorRequest = turn.operatorSessionId === session.id && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG);
+      if (operatorRequest) {
+        turn = { ...turn, operatorWords: turn.spokenWords ?? turn.text, text: markOperatorRequest(turn.text, turn.id, turn.answerPolicy, turn.answerLevel) };
       }
+      // A daemon turn or a review answer is never prefaced: a review envelope must stay the turn's
+      // first line. An owed restatement rides on the operator's next message instead.
+      const preface = daemonAuthorOf(turn) || isReviewMessageTurn(turn) ? null : this.deps.prefaceTurn(session, turn.id);
+      if (preface !== null) turn = { ...turn, operatorWords: turn.operatorWords ?? turn.spokenWords ?? turn.text, text: `${preface}\n\n${turn.text}` };
       this.registry.refreshPendingTurns(key);
       try {
         if (next.action === "interrupt") await this.interruptAndWait(session, turn);
-        if (turn.operatorWords !== undefined) {
+        if (operatorRequest) {
           const transcript = this.deps.messagesFor(session);
           const snapshot = transcript?.read.snapshot?.(transcript.path);
           anchorOperatorRequest(turn.id, turn.revision, snapshot?.fileId ?? null, snapshot?.size ?? 0, injectionFingerprint(turn.text));
@@ -1996,11 +2088,14 @@ export class PendingTurnManager {
     // need one had not copied it.
     // A daemon-written row settles its reservation instead, which journals it under its own
     // origin through the injection observer; only the operator's words are journaled as human.
+    // `announceTurn` reserved it before the send, so this confirms that one entry: recording it
+    // again would owe a second echo for one delivery and swallow the operator's next identical turn.
     const author = daemonAuthorOf(turn);
-    if (author) recordInjection(sessionId, turn.text, author);
+    if (author) confirmReservedInjection(sessionId, turn.text, author);
     else journalScoutPrompt(this.registry, sessionId, turn.operatorWords ?? turn.spokenWords ?? turn.text, "human", turn.id, now);
     this.registry.turnDelivered({
       sessionId, turnId: turn.id, deliveredAt: now,
+      ...(!author && { humanText: turn.operatorWords ?? turn.spokenWords ?? turn.text }),
       ...(turn.spokenWords !== undefined && { spoken: { generation } }),
     });
   }

@@ -2,7 +2,10 @@ import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, ty
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { ResidentNamesContext, agentNamePairView, agentNameView, type AgentNameView } from "../lib/agent-names.ts";
-import { AgentNameWithCallSign, InboxActionButton } from "./AgentName.tsx";
+import { InboxActionButton } from "./AgentName.tsx";
+import { LiveSessionsContext, authorSubject, sessionSubject, type InboxSubject } from "../lib/inbox-subject.ts";
+import { InboxHead, InboxSubjectName } from "./InboxHead.tsx";
+import { relativeTime } from "../lib/format.ts";
 import { ensembleStageWord } from "@shared/ensemble.ts";
 import {
   PIPELINE_HALT_ACTIONS,
@@ -31,13 +34,14 @@ import type { Session, ReviewItem } from "@shared/types.ts";
 import type { SnoozedQuestion } from "../lib/review-snooze.ts";
 import { SnoozedInboxRow, SnoozedStuckInboxRow } from "./ReviewSnooze.tsx";
 import { ReportCard } from "./ReportCard.tsx";
-import { reportAuthorLabel, type ReplyTarget, type ReportItem } from "@shared/reports.ts";
+import { ReplyCard, type InboxReplyControls } from "./ReplyCard.tsx";
+import type { ReplyTarget, ReportItem } from "@shared/reports.ts";
 import type { ReportEntryControls, ReportPublishState } from "../lib/sessionReports.ts";
 import { SessionControlRequestCard } from "./SessionControlRequestCard.tsx";
 import { activePaneDialog } from "@shared/session.ts";
 import { PaneDialogPrompt } from "./PaneDialogPrompt.tsx";
 import { InboxSplitView } from "./InboxSplitView.tsx";
-import { inboxSplitEntries, initialQuestionFocusId, initialSplitKey, type InboxSplitEntry } from "../lib/inbox-split.ts";
+import { INBOX_SPLIT_KIND_LABELS, inboxSplitEntries, initialQuestionFocusId, initialSplitKey, type InboxSplitEntry } from "../lib/inbox-split.ts";
 import { StuckCard } from "./StuckCard.tsx";
 import { LaunchFailureInboxCard } from "./LaunchFailures.tsx";
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
@@ -95,6 +99,7 @@ const SECTION_TITLES: Record<AttentionItem["kind"], string> = {
   session_stuck: "Stuck",
   parked_finalization: "Stuck finalizations",
   launch_failure: "Did not start",
+  voice_replies: "Replies",
   agent_reports: "Reports",
 };
 
@@ -163,6 +168,7 @@ export function AttentionInbox({
   onOpenPipelineCommission = () => undefined,
   onShowLaunchFailure,
   reports,
+  replies,
   held = false,
   onOpenRun = (runId) => {
     window.location.hash = `#/runs/${encodeURIComponent(runId)}`;
@@ -213,6 +219,11 @@ export function AttentionInbox({
    */
   reports: InboxReportControls;
   /**
+   * The Replies section's actions (`voice-inbox-replies`). Absent while the feature is off, when
+   * the fold holds no Replies either.
+   */
+  replies?: InboxReplyControls;
+  /**
    * The operator's dismissals are not known yet (still loading, or unreadable), so every row
    * that can be dismissed is held back. Reports and control requests remain available. The heading then says the
    * answers are held rather than claiming there is nothing to answer.
@@ -233,7 +244,7 @@ export function AttentionInbox({
    */
   files?: SessionFilesController;
   /** Open one checkout file in the session's Files tab. The inbox closes first, like every deep link. */
-  onOpenPath?: (sessionId: string, path: string) => void;
+  onOpenPath?: (sessionId: string, path: string, line?: number | null) => void;
   /** The `inbox-title-bar` preview's controls; absent while the flag is off. */
   rules?: InboxRulesControls;
 }): React.JSX.Element {
@@ -293,9 +304,9 @@ export function AttentionInbox({
   const pathsLinkable = Boolean(onOpenPath);
   const openPathAndLeave = useMemo(
     () => pathsLinkable
-      ? (sessionId: string, path: string) => {
+      ? (sessionId: string, path: string, line?: number | null) => {
           closeRef.current();
-          openPathRef.current?.(sessionId, path);
+          openPathRef.current?.(sessionId, path, line);
         }
       : undefined,
     [pathsLinkable],
@@ -372,6 +383,7 @@ export function AttentionInbox({
         initialQuestionId={initialQuestionId}
         questionTitleRef={questionTitle}
         reports={reports}
+        replies={replies}
         onMarkRead={markRead}
         onMute={mute}
         readRefused={readRefused}
@@ -441,7 +453,9 @@ export function AttentionInbox({
               lists four kinds of obligation over a panel holding five reads as a panel showing
               you less than it has. */}
           <span className="dim">
-            {" · answers, decisions, halts, stuck sessions, stuck finalizations and reports"}
+            {replies
+              ? " · answers, decisions, halts, stuck sessions, stuck finalizations, replies and reports"
+              : " · answers, decisions, halts, stuck sessions, stuck finalizations and reports"}
           </span>
           {fold.toRead > 0 && <span className="dim"> · {fold.toRead} to read</span>}
           {didNotStart > 0 && <span className="dim"> · {didNotStart} did not start</span>}
@@ -509,7 +523,7 @@ function splitHeading(entry: InboxSplitEntry): string {
     case "snoozed":
       return "Snoozed";
     case "read":
-      return SECTION_TITLES.agent_reports;
+      return entry.type === "item" && entry.item.kind === "voice_replies" ? SECTION_TITLES.voice_replies : SECTION_TITLES.agent_reports;
     case "notice":
       return SECTION_TITLES.launch_failure;
     case "answer":
@@ -520,13 +534,54 @@ function splitHeading(entry: InboxSplitEntry): string {
 /** Who a list row is about, by the same naming rule as the pane's header. */
 function SplitSubject({ entry }: { entry: InboxSplitEntry }): React.JSX.Element {
   if (entry.type === "item") return <ItemSubject item={entry.item} />;
-  if (entry.type === "snoozed") return <span>{entry.snoozed.session.name || "(unnamed)"}</span>;
-  if (entry.type === "snoozedStuck") return <span>{entry.stuck.session.name || "(unnamed)"}</span>;
-  return <span>{reportAuthorLabel(entry.report.author)}</span>;
+  if (entry.type === "snoozed") return <SessionSubject session={entry.snoozed.session} />;
+  if (entry.type === "snoozedStuck") return <SessionSubject session={entry.stuck.session} />;
+  return <PinnedSubject report={entry.report} />;
+}
+
+function PinnedSubject({ report }: { report: ReportItem }): React.JSX.Element {
+  return <InboxSubjectName subject={useReportSubject(report)} />;
 }
 
 function ItemSubject({ item }: { item: AttentionItem }): React.JSX.Element {
-  return <AgentNameWithCallSign view={useInboxSubject(item)} compact />;
+  return <InboxSubjectName subject={useItemSubject(item)} />;
+}
+
+function SessionSubject({ session }: { session: Session }): React.JSX.Element {
+  const spokenNames = useFeatureFlag(VOICE_FLAG);
+  const runs = useContext(ResidentNamesContext);
+  return <InboxSubjectName subject={sessionSubject(session, runs, spokenNames)} />;
+}
+
+/** The glyph a row that is not about a session leads with, in the list and in the pane. */
+const KIND_GLYPHS: Partial<Record<AttentionItem["kind"], string>> = {
+  pipeline_commission: "⇶",
+  pipeline_halt: "⇶",
+  ensemble_decision: "⧉",
+  parked_finalization: "⧉",
+  launch_failure: "⊘",
+};
+
+/**
+ * Who a row is about, as the inbox's naming layout draws it (`InboxSubject`): a session by its
+ * session name and call sign, a Reply or a Report by its session's names (current while the
+ * session is live, stored otherwise), and anything else by what it is about, with its glyph.
+ */
+function useItemSubject(item: AttentionItem): InboxSubject {
+  const spokenNames = useFeatureFlag(VOICE_FLAG);
+  const runs = useContext(ResidentNamesContext);
+  const sessions = useContext(LiveSessionsContext);
+  if ("session" in item) return sessionSubject(item.session, runs, spokenNames);
+  const filed = item.kind === "agent_reports" ? item.reports[0] : item.kind === "voice_replies" ? item.replies[0] : undefined;
+  if (filed) return authorSubject(filed, sessions, runs, spokenNames);
+  return { name: inboxSubject(item), colorId: null, ...(KIND_GLYPHS[item.kind] && { glyph: KIND_GLYPHS[item.kind] }) };
+}
+
+function useReportSubject(report: ReportItem): InboxSubject {
+  const spokenNames = useFeatureFlag(VOICE_FLAG);
+  const runs = useContext(ResidentNamesContext);
+  const sessions = useContext(LiveSessionsContext);
+  return authorSubject(report, sessions, runs, spokenNames);
 }
 
 /**
@@ -548,12 +603,15 @@ function InboxReviewCards({
   initialQuestionId?: string;
   questionTitleRef: Ref<HTMLHeadingElement>;
   files?: SessionFilesController;
-  onOpenPath?: (sessionId: string, path: string) => void;
+  onOpenPath?: (sessionId: string, path: string, line?: number | null) => void;
 }): React.JSX.Element {
   const checkoutPaths = useWorkspacePaths(files, session.id, Boolean(session.cwd && onOpenPath));
   const sessionId = session.id;
   // Stable while the handler and session are, for `Markdown`'s memo - see `openPathAndLeave`.
-  const openSessionFile = useCallback((path: string) => onOpenPath?.(sessionId, path), [onOpenPath, sessionId]);
+  const openSessionFile = useCallback(
+    (path: string, line?: number | null) => onOpenPath?.(sessionId, path, line),
+    [onOpenPath, sessionId],
+  );
   const openPath = onOpenPath ? openSessionFile : undefined;
   // No `onMovedToChat`: a question moved to chat is settled like any other submit, so the inbox
   // moves on to the next item instead of leaving for the conversation, and closes only when
@@ -619,6 +677,7 @@ function inboxSubject(item: AttentionItem): string {
     case "pipeline_halt":
       return item.run.slug;
     case "agent_reports":
+    case "voice_replies":
       return item.authorName;
     case "launch_failure": {
       const latest = latestLaunchFailure(item.group);
@@ -670,6 +729,7 @@ function InboxItem({
   initialQuestionId,
   questionTitleRef,
   reports,
+  replies,
   onMarkRead,
   onMute,
   readRefused,
@@ -692,6 +752,7 @@ function InboxItem({
   initialQuestionId?: string;
   questionTitleRef: Ref<HTMLHeadingElement>;
   reports: InboxReportControls;
+  replies?: InboxReplyControls;
   onMarkRead: (report: ReportItem) => void;
   onMute: (report: ReportItem) => void;
   readRefused: ReadonlyMap<string, string>;
@@ -707,7 +768,7 @@ function InboxItem({
   onDismiss: () => void;
   onReplyBox?: (sessionId: string, present: boolean) => void;
   files?: SessionFilesController;
-  onOpenPath?: (sessionId: string, path: string) => void;
+  onOpenPath?: (sessionId: string, path: string, line?: number | null) => void;
   /** Close the inbox, for the one row whose deep link is an `href` rather than a handler. */
   onLeave: () => void;
   /** The `inbox-title-bar` preview's controls; absent while the flag is off. */
@@ -715,12 +776,17 @@ function InboxItem({
   /** A report's Dismiss under the preview; absent while the flag is off. */
   onDismissReport?: (report: ReportItem) => () => void;
 }): React.JSX.Element {
-  const subjectView = useInboxSubject(item);
+  const subject = useItemSubject(item);
   const spokenView = useInboxSubject(item, "spoken");
-  const subject = <AgentNameWithCallSign view={subjectView} />;
+  const kind = INBOX_SPLIT_KIND_LABELS[item.kind];
   switch (item.kind) {
     case "session_control_request":
-      return <SessionControlRequestCard sessionId={item.session.id} subject={subject} request={item.request} />;
+      return (
+        <section className="inbox-item inbox-control-request">
+          <InboxHead subject={subject} lead={<AgentDot agent={item.session.agent} />} facts={[kind]} />
+          <SessionControlRequestCard sessionId={item.session.id} request={item.request} />
+        </section>
+      );
     case "session_stuck":
       // Draws its own Dismiss, like every other control on it, from the action registry.
       return (
@@ -729,7 +795,7 @@ function InboxItem({
           stall={item.stall}
           context={item.context}
           subject={spokenView}
-          title={subjectView}
+          title={subject}
           onOpenSession={onOpenSession}
           onOpenRun={onOpenRun}
           onComplete={onComplete}
@@ -742,41 +808,40 @@ function InboxItem({
     case "pipeline_commission":
       return (
         <section className="inbox-item inbox-halt">
-          <div className="inbox-head">
-            <span className="inbox-glyph" aria-hidden>⇶</span>
-            {subject}
-            <span className="inbox-meta">{item.attention.title}</span>
-            <span className="inbox-spacer" />
-            <Tooltip label="Open this Pipeline commission">
-              <button className="btn btn-ghost" onClick={() => onOpenPipelineCommission(item.commission.id)}>
-                Open Pipeline
-              </button>
-            </Tooltip>
-            {dismissButton}
-          </div>
+          <InboxHead
+            subject={subject}
+            facts={[kind, item.attention.title]}
+            actions={
+              <>
+                <Tooltip label="Open this Pipeline commission">
+                  <button className="btn btn-ghost" onClick={() => onOpenPipelineCommission(item.commission.id)}>
+                    Open Pipeline
+                  </button>
+                </Tooltip>
+                {dismissButton}
+              </>
+            }
+          />
           <p className="inbox-line">{item.attention.detail}</p>
         </section>
       );
     case "ensemble_decision":
       return (
         <section className="inbox-item inbox-decision">
-          <div className="inbox-head">
-            <span className="inbox-glyph" aria-hidden>
-              ⧉
-            </span>
-            {subject}
-            <span className="inbox-meta">
-              {item.summary.strategyLabel} · {ensembleStageWord(item.summary)}
-            </span>
-            <EnsembleProgressDots summary={item.summary} />
-            <span className="inbox-spacer" />
-            <Tooltip label="Open this run's decision dossier - what was at stake, every candidate side by side, and the decision">
-              <button className="btn btn-primary" onClick={() => onOpenEnsemble(item.runId)}>
-                Open dossier
-              </button>
-            </Tooltip>
-            {dismissButton}
-          </div>
+          <InboxHead
+            subject={subject}
+            facts={[kind, `${item.summary.strategyLabel} · ${ensembleStageWord(item.summary)}`, <EnsembleProgressDots key="progress" summary={item.summary} />]}
+            actions={
+              <>
+                <Tooltip label="Open this run's decision dossier - what was at stake, every candidate side by side, and the decision">
+                  <button className="btn btn-primary" onClick={() => onOpenEnsemble(item.runId)}>
+                    Open dossier
+                  </button>
+                </Tooltip>
+                {dismissButton}
+              </>
+            }
+          />
           <p className="inbox-line">
             Every candidate has settled. Nothing else in this run moves until you confirm a
             winner or record no consensus.
@@ -786,19 +851,23 @@ function InboxItem({
     case "session_reviews":
       return (
         <section className="inbox-item inbox-reviews">
-          <div className="inbox-head">
-            <AgentDot agent={item.session.agent} />
-            {subject}
-            {/* The pane draws one question of the row, and its toolbar says which of how many. */}
-            {item.context && <span className="inbox-context">{item.context}</span>}
-            <span className="inbox-spacer" />
-            <Tooltip label="Focus this session on the fleet">
-              <button className="btn btn-ghost" onClick={() => onOpenSession(item.session.id)}>
-                Open session
-              </button>
-            </Tooltip>
-            {dismissButton}
-          </div>
+          {/* The pane draws one question of the row, and its toolbar says which of how many. */}
+          <InboxHead
+            subject={subject}
+            lead={<AgentDot agent={item.session.agent} />}
+            context={item.context}
+            facts={[relativeTime(item.reviews[0]?.createdAt ?? null), kind]}
+            actions={
+              <>
+                <Tooltip label="Focus this session on the fleet">
+                  <button className="btn btn-ghost" onClick={() => onOpenSession(item.session.id)}>
+                    Open session
+                  </button>
+                </Tooltip>
+                {dismissButton}
+              </>
+            }
+          />
           <InboxReviewCards
             session={item.session}
             reviews={item.reviews}
@@ -814,18 +883,22 @@ function InboxItem({
       const dialog = activePaneDialog(item.session);
       return (
         <section className="inbox-item inbox-dialog">
-          <div className="inbox-head">
-            <AgentDot agent={item.session.agent} />
-            {subject}
-            {item.context && <span className="inbox-context">{item.context}</span>}
-            <span className="inbox-spacer" />
-            <Tooltip label="Focus this session - a terminal menu is answered on its card">
-              <button className="btn btn-ghost" onClick={() => onOpenSession(item.session.id)}>
-                Open session
-              </button>
-            </Tooltip>
-            {dismissButton}
-          </div>
+          <InboxHead
+            subject={subject}
+            lead={<AgentDot agent={item.session.agent} />}
+            context={item.context}
+            facts={[kind]}
+            actions={
+              <>
+                <Tooltip label="Focus this session - a terminal menu is answered on its card">
+                  <button className="btn btn-ghost" onClick={() => onOpenSession(item.session.id)}>
+                    Open session
+                  </button>
+                </Tooltip>
+                {dismissButton}
+              </>
+            }
+          />
           {dialog ? (
             <PaneDialogPrompt sessionId={item.session.id} dialog={dialog} note={item.session.note} />
           ) : (
@@ -843,16 +916,11 @@ function InboxItem({
     case "pipeline_halt":
       return (
         <section className="inbox-item inbox-halt">
-          <div className="inbox-head">
-            <span className="inbox-glyph" aria-hidden>
-              ⇶
-            </span>
-            {subject}
-            <span className="inbox-meta">
-              {PIPELINE_PROVIDER_INFO[item.run.provider].label} ·{" "}
-              {PIPELINE_HALT_CLASS_INFO[item.haltClass].label}
-            </span>
-            <span className="inbox-spacer" />
+          <InboxHead
+            subject={subject}
+            facts={[kind, `${PIPELINE_PROVIDER_INFO[item.run.provider].label} · ${PIPELINE_HALT_CLASS_INFO[item.haltClass].label}`]}
+            actions={
+              <>
             {/*
               An ANCHOR, not a button, and the only row here that is one. Every other deep
               link in this inbox leaves through a handler the app owns, because it moves
@@ -870,7 +938,9 @@ function InboxItem({
               </a>
             </Tooltip>
             {dismissButton}
-          </div>
+              </>
+            }
+          />
           <p className="inbox-line">
             {item.reason}
             {/* The app's separator rather than a full stop: the engine's own sentence ends
@@ -903,18 +973,22 @@ function InboxItem({
     case "session_blocked":
       return (
         <section className="inbox-item inbox-blocked">
-          <div className="inbox-head">
-            <AgentDot agent={item.session.agent} />
-            {subject}
-            {item.context && <span className="inbox-context">{item.context}</span>}
-            <span className="inbox-spacer" />
-            <Tooltip label="Focus this session - it reported that it is waiting on you, so the answer goes to the agent directly">
-              <button className="btn btn-ghost" onClick={() => onOpenSession(item.session.id)}>
-                Open session
-              </button>
-            </Tooltip>
-            {dismissButton}
-          </div>
+          <InboxHead
+            subject={subject}
+            lead={<AgentDot agent={item.session.agent} />}
+            context={item.context}
+            facts={[kind]}
+            actions={
+              <>
+                <Tooltip label="Focus this session - it reported that it is waiting on you, so the answer goes to the agent directly">
+                  <button className="btn btn-ghost" onClick={() => onOpenSession(item.session.id)}>
+                    Open session
+                  </button>
+                </Tooltip>
+                {dismissButton}
+              </>
+            }
+          />
           <p className="inbox-line">
             {item.activity
               ? `Waiting on you: ${item.activity}`
@@ -926,20 +1000,20 @@ function InboxItem({
     case "parked_finalization":
       return (
         <section className="inbox-item inbox-parked">
-          <div className="inbox-head">
-            <span className="inbox-glyph" aria-hidden>
-              ⧉
-            </span>
-            {subject}
-            <span className="inbox-meta">{item.summary.strategyLabel} · promoting</span>
-            <span className="inbox-spacer" />
-            <Tooltip label="Open this run - a finalization resumes from the step that failed, never from the start">
-              <button className="btn btn-ghost" onClick={() => onOpenEnsemble(item.runId)}>
-                Open run
-              </button>
-            </Tooltip>
-            {dismissButton}
-          </div>
+          <InboxHead
+            subject={subject}
+            facts={[kind, `${item.summary.strategyLabel} · promoting`]}
+            actions={
+              <>
+                <Tooltip label="Open this run - a finalization resumes from the step that failed, never from the start">
+                  <button className="btn btn-ghost" onClick={() => onOpenEnsemble(item.runId)}>
+                    Open run
+                  </button>
+                </Tooltip>
+                {dismissButton}
+              </>
+            }
+          />
           <p className="inbox-line inbox-error">{item.error}</p>
         </section>
       );
@@ -947,18 +1021,18 @@ function InboxItem({
       // Draws the launch failure's own actions, Dismiss included, so dismissing here dismisses
       // the failure itself and the board and `did not start` clear with it.
       return <LaunchFailureInboxCard group={item.group} subject={subject} onShow={onShowLaunchFailure} onLeave={onLeave} />;
+    case "voice_replies":
+      // No Dismiss: Mark read is a Reply's dismissal. Listed only while `replies` is wired.
+      return (
+        <section className="inbox-item inbox-reports inbox-replies" aria-label={`Replies from ${item.authorName}`}>
+          {replies && item.replies.map((reply) => <ReplyCard key={reply.id} reply={reply} controls={replies} />)}
+        </section>
+      );
     case "agent_reports":
       // No Dismiss: Mark read is a report's dismissal, and a report waits to be read rather
       // than to be answered.
       return (
         <section className="inbox-item inbox-reports" aria-label={`Reports from ${item.authorName}`}>
-          <div className="inbox-head">
-            <span className="inbox-glyph" aria-hidden>
-              ✉
-            </span>
-            {subject}
-            <span className="dim"> · {item.reports.length} to read</span>
-          </div>
           {item.reports.map((report) => (
             <ReportCard
               key={report.id}

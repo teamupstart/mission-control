@@ -230,6 +230,7 @@ const workflowFields = {
   retention: "setting",
   checksEnabled: "setting",
   skipPassedJudges: "setting",
+  autoTrustRepos: "setting",
 } satisfies Record<keyof WorkflowPolicy, AppConfigValueClass>;
 
 const taskSourcesFields = {
@@ -361,6 +362,7 @@ const voiceFields = {
   inputDevice: "setting",
   decisionProvider: "setting",
   backend: "setting",
+  customWords: "setting",
 } satisfies Record<keyof VoiceConfig, AppConfigValueClass>;
 
 const repoIndexFields = {

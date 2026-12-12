@@ -17,6 +17,7 @@ import {
 import type { LlmSpendModelUsage, LlmSpendReport } from "@shared/llm-spend.ts";
 import { reportLlmSpend, spendReportIsRecordable } from "./spend.ts";
 import { ProviderFailure, type ProviderFailureKind } from "./provider-failure.ts";
+import { isGeminiUnsupportedAccountText } from "../harness/gemini/auth-diagnosis.ts";
 import { setAwakeTimeout } from "../host-suspend.ts";
 import { liveRun } from "../live-run.ts";
 import {
@@ -315,8 +316,19 @@ function geminiProviderFailure(envelope: GeminiEnvelope | null): Error | null {
     return new Error(`gemini failed (${safeFailureText(error.type) || "error"}): ${safeFailureText(error.message)}`);
   }
   const kind: ProviderFailureKind | undefined = /turn ?limit/i.test(error.type) ? "turn_limit" : undefined;
-  const code = /auth/i.test(error.type) ? "unauthenticated" : null;
-  return new ProviderFailure(error.message, code, kind);
+  return new ProviderFailure(error.message, geminiUnauthenticated(error) ? "unauthenticated" : null, kind);
+}
+
+/**
+ * Whether the envelope says the CLI has no usable sign-in. Most such errors name it in their
+ * type (`FatalAuthenticationError`); two do not. With no sign-in method at all Gemini CLI exits
+ * 41 with a plain `"type": "Error"` and "Please set an Auth method ..." (scout T2), and Google's
+ * refusal of a personal account names it only in the message. Neither clears on a retry.
+ */
+function geminiUnauthenticated(error: NonNullable<GeminiEnvelope["error"]>): boolean {
+  return /auth/i.test(error.type)
+    || /\bplease set an auth method\b/i.test(error.message)
+    || isGeminiUnsupportedAccountText(error.message);
 }
 
 function geminiFailure(stdout: string, stderr: string, how: string | number | null): Error {

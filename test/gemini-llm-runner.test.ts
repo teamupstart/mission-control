@@ -66,7 +66,7 @@ if [ -n "$GEMINI_SYSTEM_MD" ]; then cp "$GEMINI_SYSTEM_MD" "$RUN_SYSTEM_MD"; fi
 if [ -n "$RUN_GEMINI_ERROR" ]; then
   printf '%s\\n' 'STDERR OPERATOR BRIEF MUST NOT LEAK' >&2
   printf '%s' "$RUN_GEMINI_ERROR"
-  exit 1
+  exit "\${RUN_GEMINI_EXIT:-1}"
 fi
 if [ "$RUN_GEMINI_NO_ENVELOPE" = "1" ]; then
   printf '%s\\n' 'STDERR OPERATOR BRIEF MUST NOT LEAK' >&2
@@ -387,6 +387,30 @@ test("a failed headless run is a bounded provider diagnostic that never echoes t
         .then(() => assert.fail("a failed run resolved"), (e: unknown) => e);
       assert.ok(error instanceof ProviderFailure, `${type} must be a provider failure`);
       assert.equal(error.kind, kind, type);
+      assert.doesNotMatch(error.message, /OPERATOR BRIEF/);
+    });
+  }
+});
+
+test("exit 41 'Please set an Auth method' (scout T2) and a refused personal account are unauthenticated", async () => {
+  const captured = JSON.parse(readFileSync(new URL("./fixtures/gemini/sign-in-errors.json", import.meta.url), "utf8")) as {
+    t2HeadlessNoAuth: { exitCode: number; envelope: { error: { type: string; message: string } } };
+    t4AcpPersonalAccount: { error: { message: string } };
+  };
+  // The captured envelope names no auth in its type - `"type": "Error"` - which is why it was
+  // filed as a retryable provider failure before.
+  assert.equal(captured.t2HeadlessNoAuth.envelope.error.type, "Error");
+  const refusals = [
+    { envelope: captured.t2HeadlessNoAuth.envelope, exit: captured.t2HeadlessNoAuth.exitCode },
+    { envelope: { error: { type: "Error", message: captured.t4AcpPersonalAccount.error.message, code: 1 } }, exit: 1 },
+  ];
+  for (const { envelope, exit } of refusals) {
+    clearRecording();
+    await withEnv({ RUN_GEMINI_ERROR: JSON.stringify(envelope), RUN_GEMINI_EXIT: String(exit) }, async () => {
+      const error = await runner.run("OPERATOR BRIEF MUST NOT LEAK", { model: "gemini-2.5-flash", timeoutMs: 30_000 })
+        .then(() => assert.fail("a failed run resolved"), (e: unknown) => e);
+      assert.ok(error instanceof ProviderFailure);
+      assert.equal(error.kind, "authentication", envelope.error.message);
       assert.doesNotMatch(error.message, /OPERATOR BRIEF/);
     });
   }

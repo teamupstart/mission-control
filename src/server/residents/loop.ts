@@ -1,5 +1,5 @@
 import { liveRun as instanceRun, LiveRunDraining } from "../live-run.ts";
-import { RESIDENT_NEEDS_YOU_PAUSE_REASON, RESIDENT_OPERATOR_PAUSE_REASON, ScheduleNextIterationSchema, residentCompactionFocus, residentRunSummary, type ResidentPacingRequest, type ResidentRun } from "@shared/residents.ts";
+import { RESIDENT_LOOP_OFF_REFUSAL, RESIDENT_NEEDS_YOU_PAUSE_REASON, RESIDENT_OPERATOR_PAUSE_REASON, ScheduleNextIterationSchema, residentLoops, residentCompactionFocus, residentRunSummary, type ResidentPacingRequest, type ResidentRun } from "@shared/residents.ts";
 import { reportBucket } from "@shared/session.ts";
 import type { Session } from "@shared/types.ts";
 import { sessionMessages, type SessionMessages } from "../harness/index.ts";
@@ -15,7 +15,8 @@ import {
   ResidentLoopRefusal, beginResidentCompaction, claimResidentWake, claimedIteration, clearResidentRunRequest, completeResidentCompaction,
   completeResidentGeneration, humanResidentTurn, liveRun, markResidentCompacted, paceResident, pauseResident, pruneResidentLoop,
   recordResidentCompactionFailure, requestResidentRun, residentClaims, residentGuardrail, residentRestatementOwed, residentWakeTextFor,
-  releaseResidentReviewPause, resumeResident, retryResidentCompaction, settleResidentClaim, type ResidentIteration,
+  releaseResidentReviewPause, residentOwedRestatementEpoch, resumeResident, retryResidentCompaction, settleIdleResidentCompaction,
+  settleResidentClaim, settleResidentRestatement, type ResidentIteration,
 } from "./loop-store.ts";
 
 const BUSY_BLOCKER = "A human message or active turn has priority.";
@@ -28,6 +29,12 @@ interface LoopDeps {
   refreshSession: (session: Session) => void;
   now?: () => number;
   messages?: (session: Session) => SessionMessages | null;
+  /**
+   * At a scheduled wake of a run on its model fallback, move it back to its primary instead of
+   * waking it, when the primary is available again (`ResidentFallback.returnAtWake`). True when
+   * it moved: the new run takes the wake. `stillIdle` re-checks the idle moment after any await.
+   */
+  returnToPrimary?: (run: ResidentRun, stillIdle: () => boolean) => Promise<boolean>;
 }
 
 /** The daemon's only resident-turn owner. All decisions re-read the durable pinned run. */
@@ -40,6 +47,14 @@ export class ResidentLoop {
   private pruneTimer: NodeJS.Timeout | null = null;
   private sending = new Map<string, Promise<void>>();
   private queued = new Set<string>();
+  /**
+   * Loop-off runs that already had their one idle compaction check since the operator last
+   * spoke. A compaction that leaves context above the threshold is not retried until the next
+   * human turn, so it can never chain compactions on its own.
+   */
+  private idleCompactionChecked = new Set<string>();
+  /** Human turns that carried a restatement as their preface, and the compaction each settles. */
+  private prefaced = new Map<string, { runId: string; epoch: number }>();
   constructor(private readonly deps: LoopDeps) {
     this.now = deps.now ?? Date.now;
     this.messages = deps.messages ?? sessionMessages;
@@ -71,7 +86,10 @@ export class ResidentLoop {
     this.subscriptions.push(this.deps.registry.onTurnDelivered(({ sessionId, turnId }) => {
       const session = this.deps.registry.getSession(sessionId);
       const run = session?.task && residentRunForTask(session.task.id)?.run;
+      const prefaced = this.prefaced.get(turnId);
+      if (prefaced) { this.prefaced.delete(turnId); settleResidentRestatement(prefaced.runId, prefaced.epoch); }
       if (run && run.endedAt === null) {
+        this.idleCompactionChecked.delete(run.id);
         humanResidentTurn(run.id, turnId.startsWith("review-continuation:"));
         this.cancelTimer(run.id);
         this.publish(run.id);
@@ -89,8 +107,15 @@ export class ResidentLoop {
     for (const { run } of listOpenResidentRuns()) {
       if (run.launchState !== "launched") continue;
       adoptResidentLaunch(run.id, this.now());
-      // A compaction interrupted by daemon shutdown is never blindly repeated.
-      if (run.loopState === "compacting") pauseResident(run.id, "Compaction interrupted by daemon restart.");
+      // A compaction interrupted by daemon shutdown is never blindly repeated. A resident with
+      // no loop has no Resume to give: it stands by, and its next turn may compact again.
+      if (run.loopState === "compacting") {
+        if (residentLoops(run.settings.loop)) pauseResident(run.id, "Compaction interrupted by daemon restart.");
+        else settleIdleResidentCompaction(run.id, "Compaction interrupted by daemon restart.");
+      }
+      // A restart restores an on-call resident idle and sends nothing, a compaction included: the
+      // turn that ended before the restart already had its one try. The next human turn earns another.
+      if (!residentLoops(run.settings.loop)) this.idleCompactionChecked.add(run.id);
       this.publish(run.id);
       this.enqueue(run.id);
     }
@@ -157,6 +182,16 @@ export class ResidentLoop {
         completeResidentGeneration(id, cycle.generation, cycle.completedAt)) this.publish(id);
     if (!instanceRun.allowsStart()) { this.cancelTimer(id); return; }
     const current = getResidentRun(id)!.run;
+    // Loop off: never armed. The one thing done while it stands by is compacting a conversation
+    // that ended a turn above the threshold, so the operator's next message lands in it compacted.
+    if (!residentLoops(current.settings.loop)) {
+      this.cancelTimer(id);
+      if (current.loopState === "waiting" && !this.idleCompactionChecked.has(id)) {
+        this.idleCompactionChecked.add(id);
+        this.compactIdle(id);
+      }
+      return;
+    }
     // Run now pressed while busy: human turns and the turn in progress went first; now it runs.
     if (current.runRequestedAt !== null) { this.cancelTimer(id); void this.wake(id, "run_now"); return; }
     if (current.nextWakeAt === null || this.timers.has(id)) return;
@@ -193,6 +228,7 @@ export class ResidentLoop {
   schedule(session: Session, request: ResidentPacingRequest) {
     const run = session.task && residentRunForTask(session.task.id)?.run;
     if (!run) throw new ResidentLoopRefusal("Only a resident can schedule its next iteration.");
+    if (!residentLoops(run.settings.loop)) throw new ResidentLoopRefusal(RESIDENT_LOOP_OFF_REFUSAL);
     const parsed = ScheduleNextIterationSchema.safeParse(request);
     if (!parsed.success) throw new ResidentLoopRefusal(parsed.error.message);
     if (run.loopState === "paused" && run.pauseReason === RESIDENT_NEEDS_YOU_PAUSE_REASON) releaseResidentReviewPause(run.id);
@@ -209,6 +245,7 @@ export class ResidentLoop {
    */
   async runNow(id: string): Promise<"started" | "queued"> {
     const run = liveRun(id);
+    if (!residentLoops(run.settings.loop)) throw new ResidentLoopRefusal("This resident's loop is off. Message it to have it act.");
     if (this.stopped) throw new ResidentLoopRefusal("The resident loop is restoring or shutting down.");
     if (!instanceRun.allowsStart()) throw new ResidentLoopRefusal(new LiveRunDraining().message);
     const session = this.session(run);
@@ -290,6 +327,19 @@ export class ResidentLoop {
     this.deps.refreshSession(session);
     session = this.session(run);
     if (!session || this.held(run, session, trigger)) return;
+    // A run on its fallback returns to its primary at a scheduled wake, at this idle moment, when
+    // the primary can take it back; the new run's opening turn is the wake. Never on Run now.
+    if (trigger === "loop" && run.executionSlot === "fallback" && this.deps.returnToPrimary) {
+      // The caps first, as for any wake: a return's opening turn is this wake, and a capped chain
+      // pauses here rather than launching it.
+      const capped = residentGuardrail(run, this.now());
+      if (capped) { this.pause(id, capped); return; }
+      const current = session;
+      if (await this.deps.returnToPrimary(run, () => this.blocker(run, current) === null)) return;
+      run = liveRun(id);
+      session = this.session(run);
+      if (!session || this.held(run, session, trigger)) return;
+    }
     // This delivery is the queued Run now. Spend it before anything that awaits, so a failed
     // compaction's backoff is not overtaken by the same request on the next observation.
     // A human turn that takes over during an await below gets priority, not the request: it
@@ -396,6 +446,63 @@ export class ResidentLoop {
       settleResidentClaim(claim, unconfirmed ? "unconfirmed" : "released", this.now());
       if (reserved && !unconfirmed) releaseInjection(session.id, text);
       if (draining) restore(true);
+    }
+    this.publish(id);
+  }
+  /**
+   * The restatement a human message to a loop-off resident carries ahead of its own words, when
+   * a compaction owes one. A looping resident restates on its next wake instead, so it gets none.
+   * Settled only when the turn is delivered (`onTurnDelivered`); a turn that never lands leaves
+   * it owed for the next one.
+   */
+  prefaceHumanTurn(session: Session, turnId: string): string | null {
+    if (session.task?.kind !== "resident") return null;
+    const run = residentRunForTask(session.task.id)?.run;
+    if (!run || run.endedAt !== null || run.launchState !== "launched" || residentLoops(run.settings.loop)) return null;
+    const epoch = residentOwedRestatementEpoch(run.id);
+    if (epoch === null) return null;
+    let restatement: string;
+    try { restatement = residentStandingRestatement(run, this.deps.registry.getTask(run.taskId)); }
+    catch (error) { console.error(`[residents] could not restate the standing task for run ${run.id}:`, error); return null; }
+    this.prefaced.set(turnId, { runId: run.id, epoch });
+    return `${restatement}\n\nThe operator's message follows.`;
+  }
+  private compactIdle(id: string): void {
+    if (this.stopped || this.sending.has(id)) return;
+    const operation = this.idleCompaction(id)
+      .catch((error: unknown) => console.error(`[residents] idle compaction of run ${id} failed:`, error))
+      .finally(() => { this.sending.delete(id); this.enqueue(id); });
+    this.sending.set(id, operation);
+  }
+  /** Compact a loop-off resident that stands by above its threshold. No guardrail applies. */
+  private async idleCompaction(id: string): Promise<void> {
+    let run = liveRun(id);
+    let session = this.session(run);
+    if (run.loopState !== "waiting" || !session || this.blocker(run, session)) return;
+    this.deps.refreshSession(session);
+    session = this.session(run);
+    if (!session || this.blocker(run, session)) return;
+    const contextPct = session.meta?.contextPct;
+    const threshold = run.settings.loop.contextThreshold;
+    if (contextPct == null || !Number.isFinite(contextPct) || contextPct < threshold) return;
+    beginResidentCompaction(id);
+    this.publish(id);
+    let compactedPct: number;
+    try {
+      compactedPct = await this.deps.sdk.compact(session.id, residentCompactionFocus(run.settings.loop.compactionFocus), () => this.blocker(run, session!));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      settleIdleResidentCompaction(id, `Compaction failed: ${message} It is tried again after your next message.`);
+      this.publish(id);
+      return;
+    }
+    run = liveRun(id);
+    // A human message that took over is the turn now; its completion is observed as usual.
+    if (run.loopState !== "compacting") return;
+    if (!Number.isFinite(compactedPct) || compactedPct >= threshold) {
+      settleIdleResidentCompaction(id, "Compaction did not bring context below the profile threshold. It is tried again after your next message.");
+    } else {
+      completeResidentCompaction(id, this.session(run)?.workCycle?.generation ?? null);
     }
     this.publish(id);
   }

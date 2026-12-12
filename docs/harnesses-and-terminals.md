@@ -90,6 +90,13 @@ catalog count and the session round trip. A credentialed model turn provides a
 separate check of account access. The probe is a development entry point for
 [Factory dispatch support](https://github.com/teamupstart/mission-control/issues/1945).
 
+The server-side Factory session client keeps one verified Droid process open for
+a bounded caller. The client can stream text from serial turns. A turn settles
+after Droid acknowledges the prompt and reports a terminal outcome for its
+message ID. The client retires the connection if the child exits. If the caller
+aborts or completion times out, the client retires the connection and starts
+shutting down Droid immediately, even while the caller's callback is still running.
+
 ### Terminal registry
 
 Terminal mechanics are similarly collected in the [terminal registry](../src/server/terminal/registry.ts).
@@ -535,6 +542,21 @@ The per-harness **Default model** and **Default effort** on this page are the bo
 dispatch ladder rather than the whole of it: a task kind can name its own harness, model and
 effort, and those sit one tier above these. See [Which model
 wins](dispatch-and-backlog.md#default-model).
+
+## Session skill delivery
+
+`HARNESS_CAPABILITIES.sessionSkills` says how a harness receives a private per-session skill
+folder behind the `session-scoped-skills` preview flag (see
+[Session-scoped skills](skills-and-settings.md#session-scoped-skills-preview)). It is declared
+only when every runtime the harness has is covered, and launchers read it rather than naming
+an agent.
+
+| Harness | Terminal | Agent SDK | Reads global links of | Measured |
+| --- | --- | --- | --- | --- |
+| Claude | `--add-dir <folder>/claude` on launch and resume, plus a one-time folder-trust record for the folder root | `additionalDirectories` on launch, relaunch and restore | Claude (`~/.claude/skills`) | 2.1.341: skills load under their own names; additions and removals are picked up live and by `/reload-skills` |
+| Codex | A private `CODEX_HOME` on launch and resume: the bundle's `codex` folder, linking every entry of the operator's Codex home unchanged, with a real `skills` folder of links to the operator's own skills plus the copies | `skills/extraRoots/set` with `<folder>/codex/skills`, after `initialize` and before `thread/start` or `thread/resume` | Codex (`~/.agents/skills`) | 0.172.0 and 0.174.0: both list the skills under their frontmatter names, and Codex's watcher carries toggles, so neither needs a reload command. The extra root reports additions and removals; the private home's `skills` reports additions, while a removal was not reported within four seconds (a re-scan drops it) |
+| Pi | `--skill <folder>/pi` on launch and resume; no trust record | `additionalSkillPaths` on launch, relaunch, clear and restore; read at launch (no reload) | Pi (`~/.pi/agent/skills`), Codex (`~/.agents/skills`) | 0.85.1 terminal: a `--skill` folder's skills are listed as `/skill:<name>` (RPC `get_commands`); SDK 1.8.0: `additionalSkillPaths` is merged on every loader load |
+| Gemini CLI | The launch's private `GEMINI_CLI_HOME`, whose `.gemini/skills` links your own skills and the folder's copies; refreshed on every Skills change, re-read by `/skills reload` | The same home on launch, relaunch and restore; read at launch (ACP has no reload) | Gemini CLI (`~/.gemini/skills`), Codex (`~/.agents/skills`) | 0.72.1: `gemini skills list` under the home lists both your skill and the folder's |
 
 ## Resident skill isolation
 

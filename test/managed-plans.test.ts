@@ -667,3 +667,35 @@ test("a failed retained stage retries from its journal; partially applied checko
   }
   assert.equal(recovered.manifest.revision, 2);
 });
+
+test("an interrupted save links the same checkout files on retry after one is deleted", async () => {
+  const a = repo(), base = input("checkout-link-retry");
+  mkdirSync(join(a.checkout, "docs/mockups"), { recursive: true });
+  writeFileSync(join(a.checkout, "README.md"), "# Readme\n");
+  writeFileSync(join(a.checkout, "docs/mockups/view.html"), "<h1>View</h1>");
+  const request: SavePlanInput = { ...base, files: base.files.map((file) => file.name === "plan.html"
+    ? { ...file, content: `<h1>Plan</h1><a href="README.md">Readme</a><a href="./docs/mockups/view.html">View</a>` }
+    : file) };
+  await assert.rejects(savePlan(a, request, { beforeRetainedPublish: () => { throw new Error("interrupted before publish"); } }), /interrupted/);
+  rmSync(join(a.checkout, "README.md"));
+  rmSync(join(a.checkout, "docs/mockups/view.html"));
+  // The retry rebuilds the bytes the first attempt recorded, from its own link decisions.
+  const saved = await savePlan(a, request);
+  assert.equal(saved.manifest.revision, 1);
+  assert.equal(
+    readPlanFile(saved.manifest.planId, 1, "plan.html").toString(),
+    `<h1>Plan</h1><a href="#checkout:README.md">Readme</a><a href="#checkout:docs/mockups/view.html">View</a>`,
+  );
+});
+
+test("a plan's link to a checkout file it does not hold is refused at save", async () => {
+  const a = repo(), base = input("checkout-link-typo");
+  mkdirSync(join(a.checkout, "docs/mockups"), { recursive: true });
+  writeFileSync(join(a.checkout, "docs/mockups/placement.html"), "<h1>Placement</h1>");
+  const withLink = (href: string): SavePlanInput => ({ ...base, requestId: randomUUID(), files: base.files.map((file) => file.name === "plan.html"
+    ? { ...file, content: `<h1>Plan</h1><a href="${href}">Placement</a>` }
+    : file) });
+  await assert.rejects(savePlan(a, withLink("docs/mockups/pacement.html")), /pacement\.html/);
+  const saved = await savePlan(a, withLink("docs/mockups/placement.html"));
+  assert.match(readPlanFile(saved.manifest.planId, 1, "plan.html").toString(), /href="#checkout:docs\/mockups\/placement\.html"/);
+});

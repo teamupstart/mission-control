@@ -30,7 +30,9 @@ test("guard 2: the route oracle's Focus and terminal entries are the ones `main`
 test("guard 2: the regenerated oracle adds /dispatch entries and changes no other entry", () => {
   const isDispatch = (key: string) => key.split(" ")[1]?.startsWith("/dispatch/") === true;
   const dispatch = Object.keys(oracle).filter(isDispatch);
-  assert.equal(dispatch.length, 14);
+  // 15, plus editable intent's GET and POST /dispatch/tasks/:taskId/intent, its
+  // POST /dispatch/tasks/:taskId/intent-stop-asking and POST /dispatch/tasks/:taskId/adopt-intent.
+  assert.equal(dispatch.length, 19);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // The entries outside /dispatch include the 418 `main` records, plus the four flag-gated routes
   // of task shaping (the three /api/shaping routes, refreshed when one last changed, and
@@ -96,6 +98,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Repository Index and Task Sources views carry config revisions for conditional writes.
   // A Task Sources replacement without a revision now answers 400.
   // PATCH /api/pipelines/config accepts only the Engineer runtime.
+  // GET and PUT /api/workflows/config report `autoTrustRepos: true`, the auto-trust setting's default.
   // Shaper sign-in adds POST /api/shaping/sign-in, POST /api/shaping/sign-out and
   // GET /api/shaping/sign-in/callback, which answer 404 with task-shaping off.
   // GET /api/ui/config's default body gains `callSignCardStyle: "subtitle"` (no new route).
@@ -141,10 +144,45 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Voice focus adds POST /api/voice/focus-requests/:id/claim and /complete, which answer 404 with Voice off.
   // Gemini Phase 3 lists `gemini-mcp-trust` in POST /api/setup/install's and
   // POST /api/setup/service's schema errors (no new route).
+  // Leftover checkouts add GET /api/worktrees/leftovers, which answers 404 with
+  // `leftover-checkouts` off.
+  // The outcome ledger adds GET /api/outcomes, GET /api/outcomes/:id and GET /api/lessons, which
+  // answer 404 with `outcome-ledger` off.
+  // Retro reporting adds POST /mcp/retros/outcome, which answers 404 with `outcome-ledger` off.
+  // `mctl trust` adds POST /api/workflows/trust, which answers 401 without the daemon token.
+  // Recurring missions add GET /api/schedules/archived, POST /api/schedules/:id/{unarchive,delete}
+  // and the MCP-token aliases POST /mcp/schedules/:id/{set-enabled,archive}.
+  // Voice practice adds POST /api/tours/voice-practice/start and POST /api/voice/practice/utterance,
+  // which answer 404 with Voice off, and POST /api/tours/voice-practice/stop, which is not gated;
+  // GET /api/ui/config's default body lists `voice-practice` in `announcedTours`.
+  // Gemini on Antigravity Phase 1 lists `agy-cli` and `agy-auth` in POST /api/setup/install's
+  // schema error (no new route).
+  // The listener's open-dictation and discarded-hold reports add POST /voice/listener/dictation and
+  // POST /voice/listener/dropped, which answer 404 with Voice off.
+  // Editable intent adds GET and PUT /api/sessions/:id/intent and PUT
+  // /api/tasks/:id/intent-stop-asking, which answer 404 with `editable-intent` off, and the session
+  // tools' POST /mcp/intent/read and POST /mcp/intent/propose, which answer 401 without a token.
+  // Its fleet-wide list adds GET /api/intent-changes, which answers 404 with `editable-intent` off.
+  // Held spoken replies add GET and DELETE /api/voice/held and POST /api/voice/held/{play,stop,read},
+  // which answer 404 with Voice off.
+  // Voice replies in the inbox add GET /api/voice/replies, GET and POST /api/voice/replies/:id/play,
+  // POST /api/voice/replies/:id/read, GET and POST /api/voice/replies/mutes and
+  // DELETE /api/voice/replies/mutes/:sourceKey, which answer 404 with Voice off, and
+  // GET /api/ui/config's default body adds the `replies` inbox category, on. Answering a Reply adds
+  // POST /api/voice/replies/:id/reply and POST /api/voice/replies/:id/follow-up, which answer 404
+  // with Voice off.
+  // Reserved practice call signs add POST /api/tasks/:id/call-sign/replace, the operator's New call
+  // sign for a task that kept Echo or Nova from before, which answers 404 for no such task.
+  // Editable intent phase 3 adds POST /api/workflow-runs/:id/adopt-intent, which answers 404 with it off.
+  // Foreman's mismatch card adds GET and POST /api/sessions/:id/intent/mismatch, which answer 404
+  // with `editable-intent` off, and POST /api/usage/automation accepts foreman:intent-draft.
+  // Copilot's docs lookup adds POST /mcp/copilot/docs/search and POST /mcp/copilot/docs/read,
+  // which answer 404 with `copilot` off.
+  // The bundled setup skill adds a `setup` entry to GET /api/skills's skill list (no new route).
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 532);
+  assert.equal(others.length, 574);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "021d8a0e17f5a648865b3964a17fa9ba13b83f542352a2069e78020737159c94");
+    "0980d01183d6d8f5e59146b01158309c8855067e09960c84c172e3b2937e5bd4");
 });
 
 function sourceFiles(dir: string): string[] {

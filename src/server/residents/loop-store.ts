@@ -1,4 +1,4 @@
-import type { ResidentPacingReceipt, ResidentPacingRequest, ResidentRun } from "@shared/residents.ts";
+import { RESIDENT_LOOP_OFF_REFUSAL, residentLoops, type ResidentPacingReceipt, type ResidentPacingRequest, type ResidentRun } from "@shared/residents.ts";
 import type { TranscriptMessage } from "@shared/types.ts";
 import { residentWakeMarker } from "@shared/resident-turn.ts";
 import type { DelegatedConversation } from "../delegated-turns.ts";
@@ -55,8 +55,26 @@ export function resumeResident(id: string, working: boolean, generation: number 
   const run = liveRun(id);
   openDb().prepare(`UPDATE resident_runs SET loop_state = ?, pause_reason = NULL, wake_reason = NULL, next_wake_at = ?,
     consumed_generation = ?, compaction_failures = 0 WHERE id = ?`).run(working ? "working" : "waiting",
-    working ? null : at + run.settings.loop.delaySeconds * 1000,
+    working || !residentLoops(run.settings.loop) ? null : at + run.settings.loop.delaySeconds * 1000,
     working ? run.consumedGeneration : generation ?? run.consumedGeneration, id);
+}
+/**
+ * End an idle compaction of a resident whose loop is off without pausing it: it goes back to
+ * standing by, with `reason` shown beside its state when the compaction did not succeed.
+ */
+export function settleIdleResidentCompaction(id: string, reason: string | null): void {
+  openDb().prepare(`UPDATE resident_runs SET loop_state = 'waiting', wake_reason = ?, next_wake_at = NULL
+    WHERE id = ? AND ended_at IS NULL AND loop_state = 'compacting'`).run(reason, id);
+}
+/** Settle a restatement delivered ahead of a human message, as a delivered wake settles its own. */
+export function settleResidentRestatement(id: string, epoch: number): void {
+  openDb().prepare("UPDATE resident_runs SET reanchored_epoch = MAX(reanchored_epoch, ?) WHERE id = ?").run(epoch, id);
+}
+/** The compaction a restatement composed now would settle, or null when none is owed. */
+export function residentOwedRestatementEpoch(id: string): number | null {
+  const row = openDb().prepare("SELECT compaction_epoch, reanchored_epoch FROM resident_runs WHERE id = ?")
+    .get(id) as { compaction_epoch: number; reanchored_epoch: number } | undefined;
+  return row && row.compaction_epoch > row.reanchored_epoch ? row.compaction_epoch : null;
 }
 export function beginResidentCompaction(id: string): void {
   liveRun(id);
@@ -138,10 +156,12 @@ export function completeResidentGeneration(id: string, generation: number, at: n
     // request once on release, while repeated completion events remain inert.
     const applies = request.generation !== null && request.generation >= (run.consumedGeneration ?? -1) && request.generation <= generation;
     if (generation === run.consumedGeneration && !applies) return false;
+    // A resident whose loop is off stands by after every turn: nothing is scheduled.
+    const loops = residentLoops(run.settings.loop);
     openDb().prepare(`UPDATE resident_runs SET loop_state = 'waiting', consumed_generation = ?,
       next_wake_at = ?, wake_reason = ?, ${CLEAR_REQUEST} WHERE id = ?`).run(
-      generation, at + (applies ? request.delay! : run.settings.loop.delaySeconds) * 1000,
-      applies ? request.reason : null, id);
+      generation, loops ? at + (applies ? request.delay! : run.settings.loop.delaySeconds) * 1000 : null,
+      loops && applies ? request.reason : null, id);
     return true;
   });
 }
@@ -151,6 +171,7 @@ export function paceResident(id: string, request: ResidentPacingRequest, generat
     const prior = openDb().prepare("SELECT receipt FROM resident_pacing_calls WHERE run_id = ? AND call_id = ?")
       .get(id, request.callId) as { receipt: string } | undefined;
     if (prior) return JSON.parse(prior.receipt) as ResidentPacingReceipt;
+    if (!residentLoops(run.settings.loop)) throw new ResidentLoopRefusal(RESIDENT_LOOP_OFF_REFUSAL);
     if (run.loopState === "paused") throw new ResidentLoopRefusal(`This resident is paused. Recorded pause reason: ${run.pauseReason ?? "unspecified reason"}. Use Resume or Run now in the resident controls after resolving any guardrail.`);
     const settings = run.settings.loop;
     const delay = Math.min(settings.maxDelaySeconds, Math.max(settings.minDelaySeconds, request.delaySeconds));
@@ -240,28 +261,85 @@ export function pruneResidentLoop(at: number): void {
     (delivery IN ('sent', 'released') AND claimed_at < ?) OR
     (delivery = 'unconfirmed' AND run_id IN (SELECT id FROM resident_runs WHERE ended_at IS NOT NULL))`).run(at - RESIDENT_RETENTION_MS);
 }
+/** The request-id prefixes a model-fallback move launches with; the rest is the replaced run's id. */
+const RESIDENT_MOVE_PREFIXES = ["resident-fallback:", "resident-return:"] as const;
+/** How many replaced runs a guardrail follows back, so a damaged chain cannot loop or grow. */
+const RESIDENT_MOVE_CHAIN_LIMIT = 64;
+
+interface GuardrailRun { id: string; taskId: string; executionSlot: string }
+
+/**
+ * The runs one resident's guardrails count together: this run, and each run a model-fallback move
+ * replaced to reach it (`resident-fallback:<id>`, `resident-return:<id>`), back to the first one
+ * that ended before `since`. A move between harnesses is the same standing task, so it neither
+ * resets the iteration cap nor gives the resident a fresh spend cap. A Launch or Restart starts a
+ * new chain, as it always has.
+ */
+export function residentGuardrailRuns(run: ResidentRun, since: number): GuardrailRun[] {
+  const read = openDb().prepare("SELECT id, task_id, launch_request_id, execution_slot, ended_at FROM resident_runs WHERE id = ?");
+  const out: GuardrailRun[] = [];
+  const seen = new Set<string>();
+  let id: string | null = run.id;
+  while (id && !seen.has(id) && out.length < RESIDENT_MOVE_CHAIN_LIMIT) {
+    seen.add(id);
+    const row = read.get(id) as { id: string; task_id: string; launch_request_id: string; execution_slot: string; ended_at: number | null } | undefined;
+    if (!row) break;
+    if (out.length > 0 && row.ended_at !== null && row.ended_at <= since) break;
+    out.push({ id: row.id, taskId: row.task_id, executionSlot: row.execution_slot });
+    const prefix = RESIDENT_MOVE_PREFIXES.find((candidate) => row.launch_request_id.startsWith(candidate));
+    id = prefix ? row.launch_request_id.slice(prefix.length) : null;
+  }
+  return out;
+}
+
+/** What one resident spent across its chain of runs since `since`; null cost when it cannot be measured. */
+function residentChainSpend(runs: readonly GuardrailRun[], since: number): { costUsd: number | null; entries: Array<{ at: number; costUsd: number }> } {
+  const read = openDb().prepare("SELECT id, agent_session_id FROM sdk_sessions WHERE task_id = ?");
+  const entries: Array<{ at: number; costUsd: number }> = [];
+  let measurable = true;
+  for (const member of runs) {
+    const sessions = read.all(member.taskId) as Array<{ id: string; agent_session_id: string | null }>;
+    const spend = sessionSpendSince(
+      [...new Set(sessions.flatMap((s) => [s.id, ...(s.agent_session_id ? [s.agent_session_id] : [])]))],
+      since,
+      // Every conversation the run's sessions held, including those a compaction replaced.
+      sessions.map((s) => s.id),
+    );
+    for (const entry of spend.entries) {
+      if (entry.costUsd !== null) entries.push({ at: entry.at, costUsd: entry.costUsd });
+      // A run on its fallback may be on a model Mission Control cannot price. Its profile was
+      // saved knowing that (the editor says the spend cap is unavailable there), so that usage is
+      // left out rather than leaving the whole chain unmeasurable.
+      else if (member.executionSlot !== "fallback") measurable = false;
+    }
+  }
+  entries.sort((a, b) => a.at - b.at);
+  return { costUsd: measurable ? entries.reduce((sum, entry) => sum + entry.costUsd, 0) : null, entries };
+}
+
 export function residentGuardrail(run: ResidentRun, at: number): string | null {
+  // An on-call resident runs no guardrails: its stored caps are kept for a switch back to a loop.
+  if (!residentLoops(run.settings.loop)) return null;
   const settings = run.settings.loop;
-  const rows = openDb().prepare(`SELECT claimed_at FROM resident_iterations WHERE run_id = ?
+  const since = at - RESIDENT_DAY_MS;
+  const chain = residentGuardrailRuns(run, since);
+  const rows = openDb().prepare(`SELECT claimed_at FROM resident_iterations WHERE run_id IN (${chain.map(() => "?").join(",")})
     AND delivery IN ('claimed', 'sent', 'unconfirmed') AND claimed_at > ? ORDER BY claimed_at`)
-    .all(run.id, at - RESIDENT_DAY_MS) as Array<{ claimed_at: number }>;
+    .all(...chain.map((member) => member.id), since) as Array<{ claimed_at: number }>;
   if (settings.iterationCap !== null && rows.length >= settings.iterationCap) {
     const available = rows[rows.length - settings.iterationCap]!.claimed_at + RESIDENT_DAY_MS;
     return `Iteration guardrail reached. Resume after ${new Date(available).toISOString()}.`;
   }
   if (settings.spendCapUsd !== null) {
-    const sessions = openDb().prepare("SELECT id, agent_session_id FROM sdk_sessions WHERE task_id = ?").all(run.taskId) as Array<{ id: string; agent_session_id: string | null }>;
-    const spend = sessionSpendSince(
-      [...new Set(sessions.flatMap((s) => [s.id, ...(s.agent_session_id ? [s.agent_session_id] : [])]))],
-      at - RESIDENT_DAY_MS,
-      // Every conversation the run's sessions held, including those a compaction replaced.
-      sessions.map((s) => s.id),
-    );
+    const spend = residentChainSpend(chain, since);
+    // Unmeasurable on its fallback: the cap does not hold rather than pausing the one harness
+    // the resident has left. The iteration cap still does.
+    if (spend.costUsd === null && run.executionSlot === "fallback") return null;
     if (spend.costUsd === null) return "Spend cannot be measured. Resume when the unpriced usage leaves the 24-hour window.";
     if (spend.costUsd >= settings.spendCapUsd) {
       let remaining = spend.costUsd;
       for (const entry of spend.entries) {
-        remaining -= entry.costUsd!;
+        remaining -= entry.costUsd;
         if (remaining < settings.spendCapUsd) return `Spend guardrail reached. Resume after ${new Date(entry.at + RESIDENT_DAY_MS).toISOString()}.`;
       }
     }

@@ -38,7 +38,7 @@ import type {
 } from "@shared/types.ts";
 import type { PipelineRun } from "@shared/pipeline.ts";
 import type { InspectorConfig } from "@shared/protocol.ts";
-import { getInspectorConfig, inspectorCheckout, inspectorExecution, inspectorModel } from "./config.ts";
+import { getInspectorConfig, inspectorCheckout, liveInspectorExecution } from "./config.ts";
 import { inspectorRecoveryConsent, inspectorReviewBudget, inspectorReviewLimitError } from "./review-allowance.ts";
 import { readBrief } from "./brief.ts";
 import { changedPaths, commentableLines } from "./diff-lines.ts";
@@ -175,7 +175,7 @@ const MAX_REPLIES_PER_THREAD = 6;
  * largest prompt in the system, a follow-up reply a third of it - and folding them into one
  * `inspector` bucket would answer none of the questions worth asking about either.
  */
-function inspectorRunOptions(
+async function inspectorRunOptions(
   cfg: InspectorConfig,
   timeoutMs: number,
   cwd: string,
@@ -183,7 +183,7 @@ function inspectorRunOptions(
   schema?: Record<string, unknown>,
 ) {
   // A full review and a follow-up reply default to different efforts, so the role decides.
-  const execution = inspectorExecution(cfg, role === "inspector:reply" ? "reply" : "review");
+  const execution = await liveInspectorExecution(cfg, role === "inspector:reply" ? "reply" : "review");
   const runner = llmRunner(execution.runner.id);
   return {
     runner,
@@ -577,7 +577,8 @@ type TickDiff = () => Promise<GhResult<{ diff: string; truncated: boolean }>>;
 function diffOncePerTick(dir: string, pr: InspectorPr, cfg: InspectorConfig): TickDiff {
   let fetched: ReturnType<TickDiff> | null = null;
   // The cap follows the model this tick's review and replies run on, read when the diff is.
-  return () => (fetched ??= fetchDiff(dir, pr.owner, pr.repo, pr.number, resolveMaxDiffBytes(inspectorModel(cfg).id)));
+  return () => (fetched ??= liveInspectorExecution(cfg).then(({ model }) =>
+    fetchDiff(dir, pr.owner, pr.repo, pr.number, resolveMaxDiffBytes(model.id))));
 }
 
 /**
@@ -1032,7 +1033,7 @@ async function answerFollowUp(
     diffTruncated,
   });
 
-  const run = inspectorRunOptions(
+  const run = await inspectorRunOptions(
     cfg,
     REPLY_TIMEOUT_MS,
     dir,
@@ -1216,8 +1217,8 @@ async function reviewRound(
   const result = await runInspectorReview({
     repoRoot: pr.repoRoot, prTitle: s.title, prBody: s.body,
     diff, diffTruncated: truncated, changedPaths: paths, open, round: pr.round + 1,
-  }, (prompt) => {
-    const run = invocation ??= inspectorRunOptions(cfg, TIMEOUT_MS, dir, "inspector:review", INSPECTOR_VERDICT_JSON_SCHEMA);
+  }, async (prompt) => {
+    const run = await (invocation ??= inspectorRunOptions(cfg, TIMEOUT_MS, dir, "inspector:review", INSPECTOR_VERDICT_JSON_SCHEMA));
     return run.runner.run(prompt, run.options);
   }).catch((error: unknown) => {
     if (error instanceof LiveRunDraining) return null;

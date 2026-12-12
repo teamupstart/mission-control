@@ -359,8 +359,22 @@ test("file actions own Shift+F, Shift+O, and l and every default round-trips fro
     chordFromEvent(key("[")),
     // `i`, open or close the Inbox (the `inbox-title-bar` preview).
     chordFromEvent(key("i")),
+    // Shift+I, the session's Intent tab (the `editable-intent` preview). The same "i" as the
+    // Inbox's, so shift has to survive the round trip for the two to be different keys.
+    chordFromEvent(key("I", { shift: true })),
   ]);
   for (const a of ACTIONS) assert.ok(producible.has(a.defaultBinding), `${a.id} unreachable`);
+});
+
+test("the session Intent tab is Shift+I on the selection, gated by the editable-intent flag", () => {
+  const intent = ACTIONS.find((a) => a.id === "sessionIntent");
+  assert.ok(intent, "sessionIntent missing from the customizable registry");
+  assert.equal(intent.defaultBinding, "shift+i");
+  assert.equal(intent.group, "selection");
+  assert.equal(intent.featureFlag, "editable-intent");
+  assert.equal(chordFromEvent(key("I", { shift: true })), "shift+i");
+  // No other action defaults to it.
+  assert.equal(ACTIONS.filter((a) => a.defaultBinding === "shift+i").length, 1);
 });
 
 test("context menu is one global action with Shift+F10 as its customizable chord", () => {
@@ -564,12 +578,12 @@ test("inbox is a global toggle defaulting to i, gated by the inbox-title-bar fla
   assert.equal(chordFromEvent(key("i")), "i");
   // `e` keeps its contextual behaviour beside it.
   assert.equal(ACTIONS.find((a) => a.id === "review")?.defaultBinding, "e");
-  // The only gated action: no other shortcut changes with the flag.
-  assert.deepEqual(ACTIONS.filter((a) => a.featureFlag).map((a) => a.id), ["inbox"]);
+  // The gated actions: no other shortcut changes with a flag.
+  assert.deepEqual(ACTIONS.filter((a) => a.featureFlag).map((a) => a.id), ["inbox", "sessionIntent"]);
 
-  setBinding("inbox", "shift+i");
-  assert.equal(stored().inbox, "shift+i");
-  assert.equal(sent().inbox, "shift+i");
+  setBinding("inbox", "shift+u");
+  assert.equal(stored().inbox, "shift+u");
+  assert.equal(sent().inbox, "shift+u");
   resetBinding("inbox");
   assert.equal(stored().inbox, undefined);
   assert.equal(sent().inbox, undefined);

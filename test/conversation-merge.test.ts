@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ForemanEpisode, ReviewItem, TranscriptMessage } from "../src/shared/types.ts";
 import { mergeConversation, type ConversationRow } from "../src/web/lib/episodes.ts";
-import { transcriptRows } from "../src/web/lib/tools.ts";
+import { transcriptRows } from "../src/shared/transcript-tools.ts";
 
 // Where the out-of-band entries land in the conversation: Foreman's decisions, and the
 // human's answers to reviews.

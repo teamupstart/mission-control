@@ -359,7 +359,7 @@ export async function runEvidenceReview<S extends ZodTypeAny>(
   }
   const packet = assembled.packet;
 
-  const execution = runtime.resolveExecution(policy.guidance, {
+  const execution = await runtime.resolveExecution(policy.guidance, {
     runner: policy.runner,
     model: policy.model,
   });

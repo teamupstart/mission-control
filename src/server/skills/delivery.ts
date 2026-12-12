@@ -10,7 +10,14 @@ import { AGENT_TYPES, type AgentType, type SessionRuntime } from "@shared/types.
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { raiseSessionSkillsRefusedNotice } from "./cleanup-notice.ts";
 import { getSkillsConfig, reconcileSkills } from "./config.ts";
-import { globalDeliveryFor, markSessionSkillsRefused, sessionSkillsRefused, type DeliveryDeps } from "./global-delivery.ts";
+import {
+  globalDeliveryFor,
+  markSessionSkillsRefused,
+  owesGlobalLinkRestoration,
+  sessionSkillsRefused,
+  settleGlobalLinkRestoration,
+  type DeliveryDeps,
+} from "./global-delivery.ts";
 import { skillsDirFor } from "./reconcile.ts";
 import {
   discardEmbeddedSessionBundle,
@@ -286,17 +293,33 @@ export function refusedSessionSkills(
 }
 
 /**
+ * Reconcile so a refused harness's global links are written back. Every problem the pass reports
+ * is logged, and the answer is whether it completed cleanly, so a failed restoration stays owed.
+ */
+function restoreGlobalLinks(): boolean {
+  try {
+    const { problems } = reconcileSkills();
+    for (const problem of problems) {
+      console.error(`[skills] writing the global skill links back after a refused session folder: ${problem}`);
+    }
+    return problems.length === 0;
+  } catch (err) {
+    console.error("[skills] couldn't write the global skill links back after a refused session folder:", err);
+    return false;
+  }
+}
+
+/**
  * The first refusal from a harness whose global links were retired: mark it, put its links back,
- * and tell the operator. A later refusal, or one while the links are still written, changes nothing.
+ * and tell the operator. A later refusal, or one while the links are still written, changes
+ * nothing, unless the earlier restoration did not complete: then it tries the reconcile again.
  */
 function keepGlobalLinksAfterRefusal(agent: AgentType, reason: string): void {
   const retired = !globalDelivery(agent);
-  if (!markSessionSkillsRefused(agent) || !retired) return;
-  try {
-    reconcileSkills();
-  } catch (err) {
-    console.error("[skills] couldn't write the global skill links back after a refused session folder:", err);
-  }
+  const first = markSessionSkillsRefused(agent) && retired;
+  if (!first && !owesGlobalLinkRestoration(agent)) return;
+  settleGlobalLinkRestoration(agent, restoreGlobalLinks());
+  if (!first) return;
   const spec = HARNESS_CAPABILITIES[agent].skills;
   if (!spec) return;
   try {

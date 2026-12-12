@@ -708,6 +708,26 @@ test("a stamp whose write fails is kept and written again, from a sighting or fr
   assert.deepEqual(a.delays(), [], "both watches are done");
 });
 
+test("a Mission Control notice whose stamp write fails is written again, not left silent", async (t) => {
+  const { openDb } = await import("../src/server/db.ts");
+  t.mock.method(console, "error", () => undefined);
+  const busy = (on: boolean) => openDb().exec(on
+    ? "CREATE TEMP TRIGGER notice_stamp_busy BEFORE UPDATE OF announced_as ON reports BEGIN SELECT RAISE(ABORT, 'database is locked'); END;"
+    : "DROP TRIGGER IF EXISTS temp.notice_stamp_busy;");
+  t.after(() => busy(false));
+  const clock = { now: 1_000 };
+  const a = announcer(clock);
+  busy(true);
+  const notice = a.reports.postNotice({ title: "Skills notice", body: "b" });
+  assert.equal(notice.announcedAs, null, "the busy database refused the stamp");
+  assert.deepEqual(a.delays(), [5_000], "the stamp is written again shortly");
+  busy(false);
+  clock.now = 6_000;
+  a.fireSetSoFar();
+  assert.equal(a.reports.get(notice.id)?.announcedAs, "back");
+  assert.deepEqual(a.delays(), [], "the watch is done");
+});
+
 test("a stamp whose write keeps failing backs off and is given up with one last log", async (t) => {
   const { openDb } = await import("../src/server/db.ts");
   const logged = t.mock.method(console, "error", () => undefined);

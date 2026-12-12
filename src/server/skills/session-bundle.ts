@@ -266,6 +266,12 @@ export interface BundleWriteResult {
   /** Whether any skill was added, replaced or removed. */
   changed: boolean;
   problems: string[];
+  /**
+   * Whether a folder too recent to be an abandoned partial write had no readable manifest, so it
+   * could not be brought up to date. Not a problem on its own (the sweep removes it once its
+   * grace ends), but the global cleanup must not count on it holding its skills.
+   */
+  unsettled?: boolean;
 }
 
 /**
@@ -429,6 +435,7 @@ export function updateLiveBundles(config: SkillsConfig, catalog: Catalog, genera
   for (const { key, dir, manifest } of listBundles()) {
     if (!manifest) {
       if (abandoned(dir, now)) remove(key, dir);
+      else out.unsettled = true;
       continue;
     }
     if (!ownerLive(manifest, now)) {

@@ -45,9 +45,28 @@ export function sessionSkillsRefused(agent: AgentType): boolean {
   return refusedHarnesses.has(agent);
 }
 
+/**
+ * Harnesses whose global links a refusal set out to write back, where that reconcile reported a
+ * problem or threw. The refusal mark alone would stop a later refusal from trying again, so the
+ * restoration stays owed here until a pass completes cleanly.
+ */
+const restorationOwed = new Set<AgentType>();
+
+/** Whether an earlier refusal's restoration of this harness's global links did not complete. */
+export function owesGlobalLinkRestoration(agent: AgentType): boolean {
+  return restorationOwed.has(agent);
+}
+
+/** Record how a restoration of this harness's global links went. */
+export function settleGlobalLinkRestoration(agent: AgentType, restored: boolean): void {
+  if (restored) restorationOwed.delete(agent);
+  else restorationOwed.add(agent);
+}
+
 /** Forget every refusal, as a restart does. For tests. */
 export function forgetSessionSkillRefusals(): void {
   refusedHarnesses.clear();
+  restorationOwed.clear();
 }
 
 /**

@@ -270,6 +270,52 @@ test("a Codex app-server that refuses a session's folder after the links were re
   assert.deepEqual(entries(folders.codex), []);
 });
 
+test("a recent session folder with no readable manifest keeps the links until it is settled", (t) => {
+  t.mock.method(console, "error", () => {});
+  flag(true);
+  // A folder the duplicate rule left empty because the links delivered, whose manifest then can't
+  // be read: the pass can't bring it up to date, so the links it counts on must stay.
+  const made = embeddedBundle("live-unreadable-manifest");
+  writeFileSync(join(made.dir, "manifest.json"), "{ not json");
+  const result = reconcileSkills();
+  for (const folder of FILLED) assert.deepEqual(entries(folder), ["mission-alpha", "mission-beta"], `${folder} kept its links`);
+  assert.ok(result.problems.some((p) => p.startsWith("kept Mission Control's skill links in ")), "the deferral is reported");
+  assert.equal(notice.globalSkillCleanupNotice(), null, "nothing was removed, so there is no notice");
+
+  // Gone (the sweep removes it once its grace ends): the next pass removes the links.
+  rmSync(made.dir, { recursive: true, force: true });
+  reconcileSkills();
+  for (const folder of FILLED) assert.deepEqual(entries(folder), []);
+});
+
+test("a refusal whose restoration fails is logged, and the next refusal tries again without a second notice", (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  flag(true);
+  reconcileSkills();
+  for (const folder of FILLED) assert.deepEqual(entries(folder), []);
+  raised = [];
+  const reason = "codex did not accept the session skill folder: method not found";
+
+  // Codex's folder can't be written, so the restoring reconcile reports a problem.
+  chmodSync(folders.codex, 0o555);
+  try {
+    assert.equal(delivery.refusedSessionSkills("codex", "codex:sdk:first", reason, []), null);
+  } finally {
+    chmodSync(folders.codex, 0o755);
+  }
+  assert.deepEqual(entries(folders.codex), [], "the restoration failed");
+  assert.ok(
+    logged.mock.calls.some((call) => String(call.arguments[0]).startsWith("[skills] writing the global skill links back after a refused session folder: ")),
+    "the restoration's problem is logged",
+  );
+  assert.equal(raised.length, 1, "the operator is still told about the refusal");
+
+  // Writable again: the next refusal retries the restoration, and raises nothing more.
+  assert.equal(delivery.refusedSessionSkills("codex", "codex:sdk:second", reason, []), null);
+  assert.deepEqual(entries(folders.codex), ["mission-alpha", "mission-beta"]);
+  assert.equal(raised.length, 1);
+});
+
 test("a refusal while the links are still written changes nothing and raises no notice", (t) => {
   t.mock.method(console, "error", () => {});
   // Preview off: every folder holds the links already.

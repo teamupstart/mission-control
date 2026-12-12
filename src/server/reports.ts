@@ -820,6 +820,10 @@ export class ReportManager {
     });
     this.registry.upsertReport(created);
     this.announcements.reportPosted(created);
+    // Watched like any report, so a stamp write that fails is written again on the usual backoff
+    // instead of leaving the notice silent. The reserved session id names no session, so the
+    // watch is settled by this stamp, or by its retries, never by a session change.
+    this.watch(created.id, MISSION_CONTROL_REPORT_SESSION_ID, null);
     this.announce(created.id, "back");
     return this.getRow(created.id) ?? created;
   }

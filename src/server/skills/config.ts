@@ -295,8 +295,8 @@ export function applySkillsConfig(patch: SkillsConfigPatch, now = Date.now()): S
  * the generation `persist` is about to write, and its move bumps that generation, which is what
  * owes the sessions reading it a reload - the same watermark the links use. Returns whether any
  * bundle moved, and whether every live folder is now up to date (`complete`): false when the
- * catalog couldn't be read, which leaves every folder as it was, or when any folder reported a
- * problem. Best-effort: a bundle problem is reported and never refuses the toggle.
+ * catalog couldn't be read, which leaves every folder as it was, when any folder reported a
+ * problem, or when a recent folder had no readable manifest to update it from. Best-effort: a bundle problem is reported and never refuses the toggle.
  */
 function syncLiveBundles(
   cfg: SkillsConfig,
@@ -312,7 +312,7 @@ function syncLiveBundles(
     const problems = [...bundles.problems, ...overlays];
     if (problems.length > 0) result.problems = [...result.problems, ...problems];
     const skipped = cfg.enabled && !catalog.readable;
-    return { changed: bundles.changed, complete: !skipped && problems.length === 0 };
+    return { changed: bundles.changed, complete: !skipped && !bundles.unsettled && problems.length === 0 };
   } catch (err) {
     result.problems = [...result.problems, `couldn't update session skill folders: ${err instanceof Error ? err.message : String(err)}`];
     return { changed: false, complete: false };

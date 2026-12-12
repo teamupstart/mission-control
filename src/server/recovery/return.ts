@@ -21,6 +21,7 @@ import { acquireManagedWriteExclusion, type AcquireWriteExclusion, type WriteExc
 import { readSourceState, RecoveryHold, SAFE_GIT_CONFIG } from "./git.ts";
 import { intentBindsEvidence } from "./return-intents.ts";
 import { recoveryRoot, type HeldRecoveryEvidence, type RecoveryDiffWorker, type RecoveryEvidence, type RecoveryEvidenceRefusal } from "./worker.ts";
+import { processLifetime } from "../platform/process-lifetime.ts";
 
 /**
  * Guarded return of an ended managed episode's owned checkouts (Phase 3).
@@ -692,7 +693,7 @@ async function defaultOccupancy(path: string): Promise<string | null> {
 
 /** True unless the process group led by `pgid` has positively exited. */
 export function processGroupAlive(pgid: number): boolean {
-  try { process.kill(-pgid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+  try { processLifetime.signalTree(pgid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
 
 /**
@@ -790,7 +791,7 @@ export async function fencedGitRemove(repoRoot: string, path: string, force: boo
   // The fixed OS shell is only the gate; it execs the locator-selected Git once `go` arrives.
   const command = FIXED_OS_EXECUTABLES.sh;
   const child = spawn(command, ["-c", 'IFS= read -r go || exit 97; [ "$go" = go ] || exit 97; exec "$@"', "managed-return", ...args],
-    { detached: true, stdio: ["pipe", "ignore", "pipe"], env: isolatedGitEnvironment() as NodeJS.ProcessEnv });
+    { ...processLifetime.treeRootOptions, stdio: ["pipe", "ignore", "pipe"], env: isolatedGitEnvironment() as NodeJS.ProcessEnv });
   let stderr = "";
   child.stderr!.on("data", (chunk: Buffer) => { if (stderr.length < 4096) stderr += chunk.toString(); });
   const exited = new Promise<number | null>(resolveExit => {
@@ -827,14 +828,14 @@ export async function fencedGitRemove(repoRoot: string, path: string, force: boo
     child.stdin!.once("error", () => resolveWrite(false));
   });
   if (!authorized) {
-    try { process.kill(-child.pid!, "SIGKILL"); } catch { /* exited */ }
+    try { processLifetime.signalTree(child.pid!, "SIGKILL"); } catch { /* exited */ }
     await exited;
     return { ok: false, reason: "The removal worker closed its gate before Git could start. The removal stays pending." };
   }
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
-    try { process.kill(-child.pid!, "SIGKILL"); } catch { /* exited */ }
+    try { processLifetime.signalTree(child.pid!, "SIGKILL"); } catch { /* exited */ }
   }, timeoutMs);
   const code = await exited.finally(() => clearTimeout(timer));
   if (timedOut) return { ok: false, reason: `Git did not finish within ${Math.round(timeoutMs / 1000)} seconds and its process group was stopped. The removal stays pending.` };

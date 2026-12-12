@@ -226,7 +226,7 @@ async function fileInBackground($: EngineInterface, task: TaskProposal, words: s
   const mine = generation;
   const live = await previewState(wiring);
   if (mine !== generation || !wiring) return;
-  if (live !== "on") {
+  if (live !== "on" && !(live === "off" && task.skipsLauncherFlag)) {
     // Nothing is filed: the chip comes back with the reason and the description back in the box.
     await launcherEvent($, { type: "refused", line: live === "off" ? LAUNCHER_FLAG_OFF : PREVIEW_UNCONFIRMED });
     return;
@@ -422,21 +422,39 @@ export async function launcherSubmit($: EngineInterface, text: string): Promise<
 }
 
 /**
+ * Registers the session again and returns the daemon's refusal as a line, or `null` when it answered.
+ * Headless mode off is the daemon's disabled 404 here. `/mission-control-dispatch` runs this before
+ * every argument, the inbox words included, because it is behind Headless mode alone.
+ */
+export async function headlessRefusal(): Promise<string | null> {
+  if (!wiring) return LAUNCHER_UNAVAILABLE;
+  const mine = generation;
+  const answer = await wiring.register();
+  if (mine !== generation) return LAUNCHER_UNAVAILABLE;
+  return answer.kind === "ok" ? null : registrationFailedLine(answer);
+}
+
+/**
  * `/mission-dispatch` opening the menu, or a kind's chip, at any point in the session. The flag is
  * read fresh from a registration first, because flags apply live: with `modv2-launcher` off the
  * person is told so and nothing is drawn. Returns the line to show, or `null` once the launcher is up.
  */
-export async function summonLauncher($: EngineInterface, request: { kind?: TaskKind; words?: string }): Promise<string | null> {
+export async function summonLauncher(
+  $: EngineInterface,
+  request: { kind?: TaskKind; words?: string },
+  /** `/mission-control-dispatch` is behind Headless mode alone, so it skips the `modv2-launcher` check. */
+  options: { requireLauncherFlag?: boolean } = {},
+): Promise<string | null> {
   if (!wiring) return LAUNCHER_UNAVAILABLE;
   if (chipOwnsKeys(state)) return LAUNCHER_BUSY;
   const mine = generation;
   const answer = await wiring.register();
   if (mine !== generation) return LAUNCHER_UNAVAILABLE;
   if (answer.kind !== "ok") return registrationFailedLine(answer);
-  if (answer.value.launcherMenu !== true) return LAUNCHER_FLAG_OFF;
+  if (options.requireLauncherFlag !== false && answer.value.launcherMenu !== true) return LAUNCHER_FLAG_OFF;
   // The registration took a moment: Claude may have opened a chip meanwhile.
   if (chipOwnsKeys(state)) return LAUNCHER_BUSY;
-  await launcherEvent($, { type: "summon", kind: request.kind, words: request.words });
+  await launcherEvent($, { type: "summon", kind: request.kind, words: request.words, skipsLauncherFlag: options.requireLauncherFlag === false });
   return null;
 }
 

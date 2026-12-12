@@ -8,6 +8,7 @@ import { readFrames } from "../codex/sdk-deps.ts";
 import type { AppServerTransport } from "../codex/app-server/client.ts";
 import type { SdkChildOwner } from "../types.ts";
 import { GeminiInteractivePromptError } from "./auth-diagnosis.ts";
+import { processLifetime } from "../../platform/process-lifetime.ts";
 
 // The ONE module that starts a `gemini --acp` process.
 //
@@ -32,7 +33,7 @@ const GROUPS = process.platform !== "win32";
 function signalGroup(pid: number | undefined, signal: NodeJS.Signals): void {
   if (!GROUPS || !pid || pid <= 1) return;
   try {
-    process.kill(-pid, signal);
+    processLifetime.signalTree(pid, signal);
   } catch {
     // Already gone.
   }
@@ -77,7 +78,7 @@ export function spawnAcpAgent(
   env: Record<string, string | undefined>,
   owner?: SdkChildOwner,
 ): AppServerTransport {
-  const child = spawnSdkChild(executable, ["--acp", ...args], { cwd, env, detached: GROUPS }, owner);
+  const child = spawnSdkChild(executable, ["--acp", ...args], { ...(GROUPS ? processLifetime.treeRootOptions : {}), cwd, env }, owner);
   const failure: { error: Error | null } = { error: null };
   const fail = (err: Error): void => {
     failure.error ??= err;

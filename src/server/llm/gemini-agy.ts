@@ -17,6 +17,7 @@ import {
   dropPaneIdentityEnv,
 } from "../agent-subprocess-env.ts";
 import { isProviderCapacityMessage, ProviderFailure } from "./provider-failure.ts";
+import { processLifetime } from "../platform/process-lifetime.ts";
 
 // Gemini's `headless` offline transport: ONE prompt through a one-shot `agy acp` session on the
 // operator's Antigravity login.
@@ -93,12 +94,8 @@ const killedRuns = new WeakSet<ChildProcess>();
 
 function killTree(child: ChildProcess): void {
   killedRuns.add(child);
-  try {
-    if (GROUPS && child.pid) process.kill(-child.pid, "SIGKILL");
-    else child.kill("SIGKILL");
-  } catch {
-    child.kill("SIGKILL");
-  }
+  if (GROUPS) processLifetime.killTree(child);
+  else child.kill("SIGKILL");
 }
 
 /** Kill every headless agy run this process started. */
@@ -342,10 +339,10 @@ export async function runAgyOneShot(
     mkdirSync(geminiDir, { recursive: true, mode: 0o700 });
     mkdirSync(cwd, { recursive: true, mode: 0o700 });
     child = spawn(executable.path, [...AGY_HEADLESS_ARGS, "--gemini-dir", geminiDir], {
+      ...(GROUPS ? processLifetime.treeRootOptions : {}),
       cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
-      detached: GROUPS,
     });
   } catch (error) {
     cleanupAgentSubprocessEnv(env);

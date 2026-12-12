@@ -5,6 +5,7 @@ import {
   type ArchiveManifestPromptTrail,
 } from "@shared/archives.ts";
 import type { Session, Task, TaskKind } from "@shared/types.ts";
+import { getTask as getDurableTask } from "../db.ts";
 import type { Registry } from "../registry.ts";
 import { isScoutTask } from "../scouts/prompt.ts";
 import { collectScoutPromptTrail } from "../scouts/prompt-collector.ts";
@@ -80,8 +81,9 @@ export interface ArchiveTaskGateway {
    * `"scout"`, so a plan task can never reach it however the gate is later edited - which is
    * exactly the approved difference between the two kinds: a plan completes on Foreman's
    * ordinary boundary and must never wait on an archive.
+   * Cleanup can also resolve task history that has aged out of the Registry.
    */
-  subjectForTask(taskId: string, kind: ArchiveKind): ArchiveSubject | null;
+  subjectForTask(taskId: string, kind: ArchiveKind, scope?: "live" | "cleanup"): ArchiveSubject | null;
   /**
    * The work an evicting session was doing, and what it would be archived as, or null.
    *
@@ -100,7 +102,7 @@ export interface ArchiveTaskGateway {
    */
   scoutPromptTrailFor(subject: ArchiveSubject): ArchiveManifestPromptTrail | null;
   /**
-   * What this task's work would be archived as, or null when it is not archived at all.
+   * What this task's work would be archived as during cleanup, including durable history.
    *
    * A ship task answers null: its explicitly submitted reports can still be settled, but its
    * incidental report directories are never discovered automatically during cleanup.
@@ -117,7 +119,7 @@ export interface ArchiveTaskGateway {
 }
 
 /**
- * The production gateway, over the Registry.
+ * The production gateway, over the Registry and durable task history for cleanup.
  *
  * Deliberately thin: every method is a lookup and a projection, with no policy of its own.
  * The one judgement it makes is which checkout a slot names, and it delegates even that to
@@ -216,8 +218,8 @@ export class RegistryArchiveTaskGateway implements ArchiveTaskGateway {
     return { ok: true, subject };
   }
 
-  subjectForTask(taskId: string, kind: ArchiveKind): ArchiveSubject | null {
-    const task = this.registry.getTask(taskId);
+  subjectForTask(taskId: string, kind: ArchiveKind, scope: "live" | "cleanup" = "live"): ArchiveSubject | null {
+    const task = this.registry.getTask(taskId) ?? (scope === "cleanup" ? getDurableTask(taskId) : undefined);
     if (!task || captureKindOf(task) !== kind) return null;
     const session = task.sessionId ? this.registry.getSession(task.sessionId) : undefined;
     return this.subject(task, session ?? null, kind);
@@ -243,7 +245,7 @@ export class RegistryArchiveTaskGateway implements ArchiveTaskGateway {
   }
 
   captureKind(taskId: string): ArchiveKind | null {
-    const task = this.registry.getTask(taskId);
+    const task = this.registry.getTask(taskId) ?? getDurableTask(taskId);
     return task ? captureKindOf(task) : null;
   }
 

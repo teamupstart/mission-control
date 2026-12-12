@@ -78,6 +78,8 @@ export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
  */
 export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
 
+export const SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID = "sessionless-failed-task-history" as const;
+
 /**
  * The one owner of the title-bar Inbox preview's id. An ordinary preview: Enable all, and so
  * Alpha updates, turns it on unless the operator stored an off for it; with Enable all off it
@@ -154,6 +156,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["inbox", "launch failure", "did not start", "dispatch", "retry"],
+  },
+  {
+    id: SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID,
+    label: "Failed task history in Sitrep",
+    description: "Find and delete failed tasks without a session from Recent outcomes.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["sitrep", "failed tasks", "history", "cleanup"],
   },
   {
     id: WORKFLOW_DECISION_RECORDING_FLAG,

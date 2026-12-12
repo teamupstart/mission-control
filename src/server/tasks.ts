@@ -7491,9 +7491,9 @@ export class TaskManager {
     id: string,
     conflict: T,
     fn: () => Promise<T>,
+    task = this.registry.getTask(id),
   ): Promise<T> {
     if (this.cleanupReservations.has(id) || transferForTask(id)) return conflict;
-    const task = this.registry.getTask(id);
     if (task) {
       const episode = episodeForTask(task);
       if ((episode && episode.state !== "ended") || managedCheckoutHeld(task)) return conflict;
@@ -8445,12 +8445,15 @@ export class TaskManager {
   }
 
   async remove(id: string): Promise<Ok> {
-    const t = this.registry.getTask(id);
+    // The Registry bounds its finished-task history. A record can still be deleted
+    // after it ages out, through the same reservation and archive checks as live tasks.
+    const t = this.registry.getTask(id) ?? getDurableTask(id);
     if (!t) return { ok: false, error: "no such task" };
     return this.withCleanupReservation<Ok>(
       id,
       { ok: false, error: "this task's resources are being cleaned up - try again in a moment" },
       () => this.removeReserved(id, t),
+      t,
     );
   }
 

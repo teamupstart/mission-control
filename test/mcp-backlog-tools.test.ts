@@ -14,6 +14,7 @@ import { LOCAL_PLAN_VALIDATION_WORKFLOW_ID, NO_MISTAKES_REVIEW_WORKFLOW_ID, PLAN
 import { McpTaskConfigurationSchema, type McpTaskSnapshot } from "../src/shared/protocol.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import type { TaskArchiveGate } from "../src/server/tasks.ts";
+import { readyBacklog } from "../src/shared/backlog.ts";
 import { tempDir } from "./temp-root.mjs";
 
 ensureNativeStateLockAddon();
@@ -31,7 +32,7 @@ const { QueueManager } = await import("../src/server/queue.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
-const { getTask, listTasks, openDb } = await import("../src/server/db.ts");
+const { getTask, listTasks, openDb, upsertTask } = await import("../src/server/db.ts");
 const { setHarnessesConfig, resolveDispatchModel, resolveDispatchEffort } = await import("../src/server/harnesses.ts");
 const { applySkillsConfig } = await import("../src/server/skills/config.ts");
 const { savePlan } = await import("../src/server/plans/store.ts");
@@ -891,6 +892,39 @@ test("MCP deletion refuses active tasks, invalid ids, unknown fields, and unauth
     assert.equal(response.status, 400, await response.text());
   }
   assert.equal(getTask(task.id)?.status, "running");
+});
+
+test("MCP lists and deletes an older sessionless failure through the existing archive gate", async (t) => {
+  const id = randomUUID();
+  let archiveReady = false;
+  const f = await fixture(t, false, {
+    ensureReady: async () => ({ ok: true }),
+    settleBeforeCleanup: async (taskId) => {
+      assert.equal(taskId, id);
+      assert.ok(getTask(id));
+      return archiveReady ? { ok: true } : { ok: false, error: "archive is not ready for cleanup" };
+    },
+  });
+  const base = (await f.create()).id;
+  const task = { ...getTask(base)!, id, status: "failed" as const, sessionId: null, error: null, enabled: true };
+  // Seed durable history outside the live task collection.
+  upsertTask(task);
+  assert.equal(f.registry.getTask(id), undefined);
+  assert.deepEqual(readyBacklog([task], null), [], "an enabled failed task is ineligible even without a launch error");
+  const listed = await f.call<{ tasks: Task[] }>("list_tasks", { status: "failed", limit: 100 });
+  assert.ok(listed!.tasks.some((entry) => entry.id === id && entry.sessionId === null));
+  assert.equal((await f.call<Task>("get_task", { taskId: id }))!.status, "failed");
+  const removed: string[] = [];
+  f.registry.on("event", (event) => { if (event.type === "task_remove") removed.push(event.id); });
+
+  await f.call("delete_task", { taskId: id }, /Could not delete task \(409\).*archive is not ready/);
+  assert.equal(getTask(id)?.status, "failed");
+  assert.deepEqual(removed, []);
+  archiveReady = true;
+  assert.deepEqual(await f.call("delete_task", { taskId: id }), { taskId: id, deleted: true });
+  assert.equal(getTask(id), undefined);
+  assert.deepEqual(removed, [id]);
+  await f.call("delete_task", { taskId: id }, /Could not delete task \(404\).*no such task/);
 });
 
 test("MCP deletion keeps the record on an archive cleanup refusal and succeeds after retry", async (t) => {

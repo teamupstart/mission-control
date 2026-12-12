@@ -3,6 +3,7 @@ ensureNativeStateLockAddon();
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { rename } from "node:fs/promises";
 import { join } from "node:path";
 import { seedGitRepo } from "./helpers/git-fixture.ts";
 import test, { after, beforeEach } from "node:test";
@@ -38,7 +39,7 @@ const { ArchiveManager } = await import("../src/server/archives/manager.ts");
 const { RegistryArchiveTaskGateway } = await import("../src/server/archives/task-gateway.ts");
 const { clearArchiveCaptureJobs } = await import("../src/server/archives/capture-store.ts");
 const { clearArchiveTables } = await import("../src/server/archives/store.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { getTask, openDb, upsertTask } = await import("../src/server/db.ts");
 const { planDirectoryOf } = await import("../src/server/plans/capture-scopes.ts");
 const { changedPathsSince } = await import("../src/server/diff.ts");
 const { savePlan } = await import("../src/server/plans/store.ts");
@@ -404,6 +405,39 @@ test("a capture failure refuses the teardown and keeps the resources tracked", a
   assert.match(refused.error ?? "", /the disk went away/);
   // Still tracked, so the operator gets the ordinary Clean up affordance and a retry.
   assert.equal(h.registry.getTask(task.id)?.worktreePath, worktreePath);
+});
+
+test("deleting a SQLite-only failed plan waits for its retained revision to be archived", async () => {
+  let failPublication = true;
+  const h = harness({ rename: async (from, to) => {
+    if (failPublication) throw new Error("archive library unavailable");
+    await rename(from, to);
+  } });
+  const { repoRoot, worktreePath } = makeCheckout();
+  const task = mkPlan({ repoRoot, status: "failed" });
+  upsertTask(task);
+  await savePlan({ sessionId: "archived-plan", taskId: task.id, episodeId: null, repoSlot: "repo-01", checkout: worktreePath, repoRoot }, {
+    repoSlot: "repo-01", requestId: randomUUID(), slug: "durable-cleanup", expectedRevision: 0,
+    files: [
+      { name: "plan.md", content: "# Retained plan" },
+      { name: "plan.html", content: planHtml("Retained plan") },
+    ],
+  });
+  execFileSync("git", ["-C", repoRoot, "worktree", "remove", "--force", worktreePath]);
+  assert.equal(h.registry.getTask(task.id), undefined);
+
+  const refused = await h.tasks.remove(task.id);
+  assert.equal(refused.ok, false);
+  assert.match(refused.error ?? "", /archive library unavailable/);
+  assert.ok(getTask(task.id), "failed publication keeps the task available for retry");
+  assert.equal(h.registry.getTask(task.id), undefined);
+
+  failPublication = false;
+  assert.deepEqual(await h.tasks.remove(task.id), { ok: true });
+  assert.equal(getTask(task.id), undefined);
+  const [bundle] = bundleDir(h, task.id);
+  assert.ok(bundle);
+  assert.match(readFileSync(join(bundle, ARCHIVE_PRIMARY_REPORT_PATH), "utf8"), /Retained plan/);
 });
 
 test("a checkout that cannot say what it changed archives nothing rather than a stranger's plan", async () => {

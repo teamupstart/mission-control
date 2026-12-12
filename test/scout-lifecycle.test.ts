@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { rename } from "node:fs/promises";
 import { join } from "node:path";
 import { seedGitRepo } from "./helpers/git-fixture.ts";
 import test, { after, beforeEach } from "node:test";
@@ -47,10 +48,11 @@ const { LegacyTreehouseService } = await import("../src/server/worktrees/legacy-
 const { ArchiveManager } = await import("../src/server/archives/manager.ts");
 const { RegistryArchiveTaskGateway } = await import("../src/server/archives/task-gateway.ts");
 const { collectScoutPromptTrail } = await import("../src/server/scouts/prompt-collector.ts");
+const { scoutRepoSlots } = await import("../src/server/scouts/repos.ts");
 const { ArchiveCaptureStore, clearArchiveCaptureJobs } = await import("../src/server/archives/capture-store.ts");
 const { captureArchive } = await import("../src/server/archives/capture.ts");
 const { clearArchiveTables } = await import("../src/server/archives/store.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { getTask, openDb, upsertTask } = await import("../src/server/db.ts");
 
 const db = openDb();
 after(() => {
@@ -105,6 +107,7 @@ interface Harness {
 function harness(options: {
   afterSubmissionAttribution?: (subject: ArchiveSubject) => Promise<void>;
   promptCollector?: typeof collectScoutPromptTrail;
+  rename?: typeof rename;
 } = {}): Harness {
   const registry = new Registry();
   const library = mkdirp(join(home, `library-${++seq}`));
@@ -553,6 +556,39 @@ test("reclaiming an unarchived scout publishes what it wrote before the tree goe
   assert.equal(jobs.length, 1);
   assert.equal(jobs[0]!.status, "published");
   assert.equal(jobs[0]!.captureStatus, "complete", "the report it had written was recovered");
+});
+
+test("deleting a SQLite-only failed scout waits for its unsubmitted recovery job", async () => {
+  let failPublication = true;
+  const h = harness({ rename: async (from, to) => {
+    if (failPublication) throw new Error("archive library unavailable");
+    await rename(from, to);
+  } });
+  const { repoRoot, worktreePath } = makeWorktree({ "docs/reports/resume/report.html": validReportHtml() });
+  const task = mkScout({ repoRoot, status: "failed" });
+  upsertTask(task);
+  const store = new ArchiveCaptureStore(db);
+  const job = store.reserve({
+    kind: "scout", taskId: task.id, sessionId: null, episodeId: null,
+    producerId: h.scouts.producer.id, title: task.title, question: task.intent,
+    origin: { agent: task.agent, model: null, source: "manual" },
+    // The ledger remembers the source even after the task no longer tracks a checkout.
+    repos: scoutRepoSlots({ ...task, worktreePath }),
+  });
+  assert.equal(job.submission, null);
+  assert.equal(h.registry.getTask(task.id), undefined);
+
+  const refused = await h.tasks.remove(task.id);
+  assert.equal(refused.ok, false);
+  assert.match(refused.error ?? "", /archive library unavailable/);
+  assert.ok(getTask(task.id), "failed recovery keeps the task available for retry");
+  assert.equal(h.registry.getTask(task.id), undefined);
+
+  failPublication = false;
+  assert.deepEqual(await h.tasks.remove(task.id), { ok: true });
+  assert.equal(getTask(task.id), undefined);
+  assert.equal(store.get(job.operationKey)?.status, "published");
+  assert.equal(store.get(job.operationKey)?.captureStatus, "complete");
 });
 
 test("cancelling a scout that wrote nothing publishes an honest partial, never a claim", async () => {

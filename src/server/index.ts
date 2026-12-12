@@ -1589,8 +1589,8 @@ async function shutdown(): Promise<void> {
   stopSchedules();
   stopSnoozeClock();
   await stoppingResidentLoop;
-  await stoppingCopilot;
   await stoppingResidentFallback;
+  await stoppingCopilot;
   await residents.stop();
   // Closes the library watcher and cancels the cadence. A pass already in flight is left to
   // finish or be abandoned with the process: every write it makes is an idempotent replace of

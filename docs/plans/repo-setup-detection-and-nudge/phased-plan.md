@@ -1,0 +1,111 @@
+# Repository setup: phased implementation
+
+The implementation index for [the repository setup plan](plan.md). Each phase is one pull request to `main`, delivered by one Mission Control task that points at its phase file. File numbers are the build order; the plan's own names (FR-03 phases 3a, 2, 3b and 4) are kept beside them.
+
+| Phase | Plan name | File | Builder | Target merge | Starts after | Merges after |
+|---|---|---|---|---|---|---|
+| 1. Setup check, state and contract | 3a | [phase-1-setup-check-and-contract.md](phase-1-setup-check-and-contract.md) | Jordan | 2026-12-16 | The planning pull request | The planning pull request |
+| 2. Setup task | 2 | [phase-2-setup-task.md](phase-2-setup-task.md) | Jordan | 2026-12-18 | Phase 1 | Phase 1 |
+| 3. Dashboard nudge | 3b | [phase-3-dashboard-nudge.md](phase-3-dashboard-nudge.md) | Jordan | 2026-12-22 | Phase 1 | Phase 2 |
+| 4. CLI nudge | 4 | [phase-4-cli-nudge.md](phase-4-cli-nudge.md) | Ife | 2026-12-23 | Phase 1 | Phase 2 |
+
+## 1. Source and decisions
+
+- Source: `docs/plans/repo-setup-detection-and-nudge/plan.md`, managed plan `a6d193a9-cfda-4c6e-a929-de6a63e46143`. Revision 2 was approved as filed; revision 3 records the decisions below and this bundle adds the phase files.
+- Decisions submitted on 2026-12-12 in review `c88741fd-72c6-4685-9d94-ad31dfd91a3b`:
+  - D1: the check runs on demand where work starts: the new-task form with a repository selected, and a Claude Code session's registration.
+  - D2: the nudge shows on every repository visit until a choice is made.
+  - D3: Ife builds phase 4 against the phase 1 contract.
+  - D4: if time forces a cut, the order is 3a, 2, 3b, 4, cut from the end.
+  - D5: all four phases merge by about 2026-12-23.
+  - D6: v1 ships the three presence checks; a staleness stamp is settled with Deepak in Q1.
+  - D7: create this phased plan.
+- Requirements from the brief: deterministic detection with no model call; one result for both surfaces; a separate setup task offered beside the user's own; no pull request opened by the nudge; dismissible; not the stalled-workflow nudge; Q9 (per repository, 7 days) and Q10 (no nudge outside a git checkout, "never ask"); a `ship` setup task that checks for an open pull request first and never pushes to a default branch.
+
+## 2. What the repository showed during phasing
+
+Read on `main` at `97de065a5`. Each finding is the reason for a choice in a phase file, and the first four changed `plan.md` in revision 3.
+
+| Finding | Consequence |
+|---|---|
+| Session blockers are cleared when a task ends, and the Pull Request stage's `readUnchangedRepository` proof counts a head already in the default branch as unchanged | Phase 2 checks in the `pull_request` session action (`src/server/workflows/manager.ts`) instead of after completion: a setup task past its base, on the default branch, with no recorded pull request, fails the stage with its reason (plan 4.3) |
+| The Settings "never" list needs a read the plan did not name | Phase 1 adds `GET /api/repos/setup/never`, so phase 3 stays browser-only (plan 4.2) |
+| A Start button needs the filed task and its receipt, not only the view | Phase 1's `POST /api/repos/setup` answers `{ view, outcome, receipt, task? }`, the same vocabulary as `/dispatch/repo-setup` (plan 4.2) |
+| `mainRepoRoot` is in `src/server/util/git.ts` | Plan section 2 corrected |
+| `gitTreeEntries` and `gitBlobPrefix` in `src/server/standards.ts` are private | Phase 1 moves them to a shared helper instead of copying them |
+| The launcher waits about 1.5 s for the registration answer | Phase 1 gives the registration check a 500 ms budget and omits the block on timeout |
+| Home dispatch's `fileTask` in `drafts.ts` is private, and the dashboard's `createTaskFromDispatch` repeats the same sequence | Phase 2 extracts one helper both callers share instead of a third copy |
+| Shared code cannot render a skill invocation | Phase 2's `repoSetupTaskIntent` takes the rendered invocation from the server |
+| Receipt wording is needed by both surfaces and both routes | Phase 1 owns `repoSetupReceipt`; no later phase writes its own wording |
+
+## 3. Size and phase count
+
+Estimated non-test production lines across shared contracts, migrations, server code, browser code and mod code:
+
+| Phase | Estimate | Main parts |
+|---|---|---|
+| 1 | 450 to 600 | Contract schemas and copy (about 150), check with tree and blob reads (about 140), migration, state and view fold (about 90), three `/api` routes, the home route and the registration block (about 120), event, flag, docs |
+| 2 | 400 to 550 | Shared filing helper and filer (about 180), open pull request lookup (about 90), intent builder (about 60), stage check (about 60), route wiring and docs |
+| 3 | 350 to 500 | Note component and choices (about 200), Settings list (about 90), client functions, styles and docs |
+| 4 | 250 to 400 | Row model (about 90), drawing and composition (about 80), choice posts and toasts (about 70), memory and docs |
+| Total | 1,450 to 2,050 | Assumes the helpers named in each phase file are reused as found |
+
+Why four phases and not fewer:
+
+- **Phase 1 is the contract three builders need on the same day.** Merging it alone on 2026-12-16 lets phases 2, 3 and 4 run in parallel, which D5's date requires. Folded into phase 2 it would be 850 to 1,150 lines with two unrelated risk surfaces: git tree reads, and task filing with `gh`.
+- **Phase 2 serves both nudges.** Folding it into phase 3 would make phase 4 wait on dashboard UI review, and would mix workflow-engine changes with a Playwright-tested UI.
+- **Phase 4 has a different builder (D3), codebase (`src/modv2/`) and harness (engine tests).** Combining it with phase 3 would put one pull request across two owners.
+- **No smaller phases.** Tests, docs and the migration stay with the behavior they support.
+
+## 4. Dependency graph and order
+
+```mermaid
+flowchart LR
+  P0[Planning pull request] --> P1[Phase 1: check, state, contract]
+  P1 --> P2[Phase 2: setup task]
+  P1 --> P3[Phase 3: dashboard nudge]
+  P1 --> P4[Phase 4: CLI nudge]
+  P2 -. merges before .-> P3
+  P2 -. merges before .-> P4
+```
+
+- **Task dependencies** (what releases a task): phase 1 depends on the planning session; phases 2, 3 and 4 each depend on phase 1 and on the planning session.
+- **Merge order** (stated in the phase files and in each pull request): 1, then 2, then 3 and 4 in either order. Phases 3 and 4 rebase onto phase 2 before merging, so their Start buttons file real tasks when they land. Until then the route answers 503 with the "unavailable" receipt, which both surfaces show like any refusal.
+- **Concurrency:** phases 2, 3 and 4 build at the same time once phase 1 merges.
+  - They change different files: phase 2 server and shared, phase 3 `src/web/`, phase 4 `src/modv2/`.
+  - The only shared file is `src/shared/repo-setup.ts`, which phase 2 changes additively and phases 3 and 4 only read.
+  - Phases 3 and 4 merge in either order.
+- **If time forces a cut** (D4): phase 4 slips first, then phase 3. Phases 1 and 2 stand alone, and phase 3 stands without phase 4.
+
+## 5. Cross-phase contracts
+
+| Contract | Owner | Consumers | Rule after its owner merges |
+|---|---|---|---|
+| `src/shared/repo-setup.ts`: flag id, reasons, choices, quiet period, marker, schemas, `repoSetupCopy`, `repoSetupReceipt` | 1 | 2, 3, 4 | Additive only, in a `contract:` commit; reasons append-only |
+| `repoSetupTaskIntent`, `repoSetupTaskTitle`, `REPO_SETUP_TASK_LABEL`, `repoSetupPrCheckCommand` | 2 | (none) | Fixed |
+| `repo_setup_prompts` table and its migration | 1 | 2 (writes `setup_task_id`) | No column renamed or reused |
+| `GET`/`POST /api/repos/setup`, `GET /api/repos/setup/never` | 1 (`start` by 2) | 3 | Shapes fixed |
+| `POST /dispatch/repo-setup` and the registration `repoSetup` block | 1 (`start` by 2) | 4 | Shapes fixed; additive optional fields only |
+| `repo_setup_changed` event | 1 | 3 | Content-free; payload fixed |
+| Pull Request stage check for setup tasks | 2 | (none) | Applies only to recorded setup tasks |
+| Every `src/modv2/` file | 4 | (none) | Owned by Ife (rule 8.1) |
+
+## 6. Final verification
+
+Each phase runs its focused tests and the gates its file names. CI runs the full unit and E2E suites. After phase 4 merges, one by-hand pass on a scratch repository with no `AGENTS.md`, with the flag on and `mctl setup` done:
+
+1. The dashboard note shows, and Start files one setup task.
+2. A second Start, from either surface, returns that task.
+3. The CLI row does not show while the task is open.
+4. Not now hides the nudge on both surfaces for 7 days.
+5. The setup task opens a draft pull request carrying the marker.
+
+The pass is recorded in phase 4's pull request.
+
+## 7. Final audit
+
+- Every requirement in plan section 3 has exactly one owner: R1, R2, R4, R5, R11 and R12 in phase 1; R6, R7 and R8 in phase 2; R3 across phases 1 (copy and state), 3 and 4 (surfaces); R9 in phase 4 and section 5 of the plan; R10 in this index and plan section 7.
+- Each submitted decision is applied: D1 in phase 1 (routes and registration); D2 in phases 3 and 4 (no per-window memory, and drawing once per process); D3 in phase 4; D4 and D5 in section 4; D6 in phase 1 (`facts-stale` declared, never produced); D7 is this index.
+- Every consumer follows its producer: phases 2, 3 and 4 start after phase 1 and read only its shapes, and phases 3 and 4 merge after phase 2.
+- Phases 3 and 4 merge in either order, because they share no file.
+- The final state matches the plan with no undocumented cleanup. Default-on and retirement of the flag are later pull requests by the feature-flag rule.

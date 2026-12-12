@@ -1,0 +1,89 @@
+# Phase 4: CLI nudge (FR-03 phase 4)
+
+Source: [plan.md](plan.md) sections 4.5 and 5; index: [phased-plan.md](phased-plan.md). Builder: Ife (D3). Target merge: 2026-12-23 (D5).
+
+## 1. Outcome
+
+A Claude Code session started in a repository that has not run setup shows one row above the prompt: the repository's name and what is missing, with **s Start agent setup**, **l Not now** and **n Never for this repo**. Start files the same separate setup task the dashboard files. Every choice answers with a short toast. The daemon decides whether the row appears; the mod only draws it.
+
+## 2. Entry criteria and dependencies
+
+- Starts when phase 1 has merged. The registration answer's `repoSetup` block, `POST /dispatch/repo-setup`, the copy, the receipts and the test fakes are phase 1's.
+- **Merges only after phase 2 has merged.** Rebase onto `main` first, so Start files a real task when this lands. Until then the route answers 503 with the "unavailable" receipt, which the mod toasts like any refusal.
+
+## 3. Scope and non-goals
+
+In scope:
+
+- a pure row model and its drawing in `src/modv2/hooks/`;
+- the row's place in the `AbovePrompt` render;
+- the three buttons and their posts;
+- the toasts;
+- once-per-process memory;
+- engine and unit tests;
+- the docs paragraph in `docs/headless-mode.md`.
+
+Not here: any daemon, route or shared contract change (phases 1 and 2), the banner card's three rows, the start menu's rows, `mctl`, and `src/mod/` (the retired v1 mod).
+
+## 4. Repository findings and inherited contracts
+
+- `src/modv2/hooks/register.ts` handles `ui.render` for `AbovePrompt` by composing the banner tree and the launcher band into one `Box`. The row is a third child there, under the band.
+- `src/modv2/hooks/trust-notice.ts` is the pattern: a pure mapping from a registration block to what is shown, with `register.ts` remembering per session what was already shown (`liveOffShown`). A `/clear` re-registers with a new session id, so "once per process" memory lives in the mod, not in the session.
+- Buttons with hotkeys exist (the band's `1 Open`, the menu's digits). The start menu holds `1` to `6` and the banner holds `i`, so the row uses `s`, `l` and `n`. Toasts (`$.ui.toast`) have no actions.
+- The launcher's start dialog opens for about 1.5 s on a fresh start (`launcher.ts`, `launcher-model.ts`). The row must not draw while it is open. It disappears at the first prompt, using the same signal the launcher and banner use for "before the first prompt".
+- Daemon calls go through the v2 daemon helper (`src/modv2/hooks/daemon.ts`), which sends `x-harness-token` and `x-harness-surface: mod`. `/dispatch/` is already in `src/mod/allowed-calls.json`. The build's allowed-call scan (`scripts/build-modv2.ts`, `scripts/mod-calls.mjs`), the smoke check and `mctl doctor`'s `mod-calls` check stay green with no list change.
+- Pinned tests that must stay unchanged: the banner's three rows (`test/modv2-banner.test.ts`, `src/modv2/engine-tests/banner.test.ts`), the launcher menu (`test/launcher-menu.test.ts`, `src/modv2/engine-tests/launcher.test.ts`) and the trust toasts (`test/modv2-trust-notice.test.ts`).
+- Inherited from phase 1:
+  - the `repoSetup` block `{ repoName, reasons, line }`, present only under plan 4.5's conditions;
+  - `HomeRepoSetupRequestSchema` and `HomeRepoSetupAnswerSchema`;
+  - `repoSetupCopy` (button labels) and `repoSetupReceipt` (the toast text, also returned as `receipt`);
+  - the fakes in `test/helpers/home-dispatch-fakes.ts`.
+
+## 5. Implementation steps
+
+1. **Model.** `src/modv2/hooks/repo-setup-row.ts` holds pure functions.
+   - `repoSetupRowModel(answer, state)` returns the row or null.
+   - The row is null when there is no `repoSetup` block, or when this process has already drawn the row, the start dialog is open, a prompt has been sent, or a choice was made.
+   - Labels come from `repoSetupCopy`; the line is the block's `line`, fitted to the engine's `bodyColumns`.
+2. **Draw.** A `Box` with the line and three `Button`s with hotkeys `s`, `l` and `n`, in theme roles only (warning for the line, plain for buttons), readable with `NO_COLOR`.
+3. **Compose.** In the `AbovePrompt` handler in `register.ts`, append the row under the banner and launcher. When only the row exists, return it alone. When none exists, call `next(e)`.
+4. **Choices.**
+   - Each button posts `{ sessionId, choice }` to `/dispatch/repo-setup` through the daemon helper and toasts the answer's `receipt` (or the refusal's).
+   - It marks the choice made, so the row leaves at once.
+   - A failed or unreachable daemon toasts one line naming the failure and leaves the row, so the person can try again.
+5. **Memory.** Keep "drawn this process" and "choice made" in the mod's process state, alongside `liveOffShown`. A resume, fork or compact start never draws the row, because the daemon omits the block for those.
+6. **Docs.** Add the row to `docs/headless-mode.md`, in the start-up section: what it says, its keys, and that Not now quiets the repository for 7 days across the dashboard and the CLI.
+
+## 6. Data, API and compatibility
+
+Mod only. An older daemon never sends `repoSetup`, so the row never draws. Nothing else in the registration answer changes. No new allowed call, flag or setting.
+
+## 7. Tests and verification
+
+- `test/modv2-repo-setup-row.test.ts`, pure:
+  - no block gives no row;
+  - a block gives the row, with labels from `repoSetupCopy`;
+  - the row is null after drawn-once, while the start dialog is open, after the first prompt, and after a choice;
+  - a narrow `bodyColumns` fits the line.
+- `src/modv2/engine-tests/repo-setup.test.ts`, with the phase 1 fakes:
+  - the row draws from a registration answer;
+  - each key posts its choice and toasts the receipt;
+  - a 409 `open-pr` toasts its receipt;
+  - a 503 toasts the unavailable receipt;
+  - `/clear` does not redraw;
+  - the banner and launcher trees are unchanged with and without the row.
+- Commands: `npm run test:modv2` and `node --test --import ./test/setup-state.mjs --import tsx test/modv2-repo-setup-row.test.ts`, then `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm run build` and `npm run smoke`. The mod has no Playwright harness (`docs/plans/modv2-launcher/plan.md`); the engine tests stand in. CI runs the full suites.
+- By hand once phase 2 is on `main`: `mctl setup`, the `repo-setup` flag on, and a session in a scratch repository with no `AGENTS.md`. Check that the row shows, Start files the task, and Not now hides it from both the CLI and the dashboard. Record the result in the pull request.
+
+## 8. Merge and exit criteria
+
+The engine and unit tests above pass. The allowed-call scan, the smoke check and `mctl doctor`'s `mod-calls` check stay green. The pinned banner, launcher and trust tests are unchanged. The branch is rebased onto phase 2.
+
+## 9. Downstream handoff
+
+The last phase. Default-on and retirement of the `repo-setup` flag are later pull requests (`docs/feature-flags.md`). A staleness reason (`facts-stale`, D6) needs no change here: the row draws whatever reasons the block carries.
+
+## 10. Cross-phase audit record
+
+- 2026-12-12, phasing: this phase starts on phase 1 and merges after phase 2 (D5 needs the early start). The 503 "unavailable" receipt covers the interval.
+- 2026-12-12, phasing: every `src/modv2/` change stays in this phase and with its builder (D3); phases 1 and 2 add only daemon and shared code and test fakes.

@@ -466,22 +466,50 @@ test("a question still needs you whatever the workflow is doing", async () => {
   assert.equal(inbox.needsYou.includes("t-q"), true);
 });
 
-test("a request that no longer applies is not in needs-you, and a question asked while the agent kept working still is", async () => {
+test("an inactive intent card is not in needs-you, an active one is, and a question asked while the agent kept working still is", async () => {
   const h = await homeIn("inactive-ask");
-  addTask({ id: "t-inactive", status: "running", sessionId: liveSession("w-inactive"), updatedAt: Date.now() }, { surface: "home-session", repo: h.repo });
+  // A real intent card, filed the way the classifier files one, on an SDK session a task owns.
+  assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "editable-intent", enabled: true }).ok, true);
+  const sdk = registry.registerSdkSession({ id: "sdk:inactive-ask", agent: "claude", name: "inactive-ask", cwd: join(home, "worker", "inactive-ask"), agentSessionId: "agent:inactive-ask" });
+  registry.captureAcceptedPrompt(sdk.id, "Ship the parser", "agent:inactive-ask");
+  registry.resolveGoal(sdk.id, {
+    objective: "Ship the parser", text: "Ship the parser", source: "model", relationship: "initial", rationale: "opening request",
+    objectiveVersion: 1, resolvedPromptRevision: 1, pendingPrompts: [],
+  }, "Ship the parser");
+  addTask({ id: "t-card", status: "running", sessionId: sdk.id, updatedAt: Date.now() }, { surface: "home-session", repo: h.repo });
+  registry.captureAcceptedPrompt(sdk.id, "actually just write the docs", "agent:inactive-ask");
+  const goal = registry.getGoal(sdk.id)!;
+  const { refinerIntentHooks } = await import("../src/server/intent/proposals.ts");
+  const filed = refinerIntentHooks(registry, reviews).decide(registry.getSession(sdk.id)!, {
+    relationship: "replace", objective: "Write the docs", rationale: "a new deliverable",
+    instruction: "actually just write the docs", revision: goal.promptRevision, objectiveVersion: goal.objectiveVersion,
+  });
+  assert.deepEqual(filed, { kind: "filed" });
+  const card = registry.pendingReviews(sdk.id)[0]!;
+
+  // A question the agent asked while it kept working: message mode needs `snoozable`.
   addTask({ id: "t-async", status: "running", sessionId: liveSession("w-async"), updatedAt: Date.now() }, { surface: "home-session", repo: h.repo });
-  const inactive = reviews.create("w-inactive", "input", "Gone", "Gone?", [{ ...QUESTION, id: "q-gone" }]);
-  reviews.create("w-async", "input", "Async", "Async?", [{ ...QUESTION, id: "q-async" }], { waitMode: "message" });
-  const applies = registry.reviewStillApplies.bind(registry);
-  // `reviewStillApplies` is the answer the session counts give for a superseded Goal amendment or intent card.
-  registry.reviewStillApplies = (review) => review.id !== inactive.id && applies(review);
+  const asked = reviews.create("w-async", "input", "Async", "Async?", [{ ...QUESTION, id: "q-async" }], { waitMode: "message", snoozable: true });
+  assert.equal(asked.waitMode, "message", "the fixture is a message-mode question");
+
   try {
-    const inbox = await inboxFor(h);
-    assert.equal(inbox.needsYou.includes("t-inactive"), false, "the inactive request is not owed an answer");
-    assert.equal(inbox.items.find((i) => i.taskId === "t-inactive")!.pending, undefined);
-    assert.equal(inbox.needsYou.includes("t-async"), true, "a question asked while the agent kept working is still a question");
+    // Active: the preview is on and the card is current, so it is a request the person owes.
+    assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "editable-intent", enabled: true }).ok, true);
+    assert.equal(registry.reviewStillApplies(card), true);
+    const active = await inboxFor(h);
+    assert.equal(active.needsYou.includes("t-card"), true, "an active card needs the person");
+    assert.equal(active.needsYou.includes("t-async"), true);
+
+    // Inactive: turning the preview off makes the real predicate reject the same card.
+    assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "editable-intent", enabled: false }).ok, true);
+    assert.equal(registry.reviewStillApplies(card), false);
+    const inactive = await inboxFor(h);
+    assert.equal(inactive.needsYou.includes("t-card"), false, "an inactive card is not owed an answer");
+    assert.equal(inactive.items.find((i) => i.taskId === "t-card")?.pending, undefined);
+    assert.equal(inactive.items.some((i) => i.taskId.startsWith("review:") && i.pending?.reviewId === card.id), false, "nor listed as an unattributed item");
+    assert.equal(inactive.needsYou.includes("t-async"), true, "a question asked while the agent kept working is still a question");
   } finally {
-    registry.reviewStillApplies = applies;
+    flags.applyFeatureFlagIntent({ kind: "flag", id: "editable-intent", enabled: false });
   }
 });
 

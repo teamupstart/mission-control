@@ -30,9 +30,10 @@ export interface MissionCounts {
   /** Tasks whose agent is working. */
   running: number;
   /**
-   * Everything the daemon's Needs you list holds: tasks waiting on the person's answer (`waiting`)
-   * and workflow runs only a person can move (`blocked`). The pane's tab count reads that list, so
-   * the two agree.
+   * A count of tasks, one per task, in the two states the daemon's Needs you list holds: waiting on
+   * the person's answer (`waiting`) and a workflow run only a person can move (`blocked`). The pane's
+   * tab count is the length of that list, which has one entry per pending request, so a task with
+   * two pending questions counts once here and appears twice in the pane.
    */
   needsYou: number;
   /**

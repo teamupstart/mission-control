@@ -9,7 +9,7 @@ import {
 import { Tooltip } from "../components/Tooltip.tsx";
 import { WorkflowConfirmModal } from "../workflows/WorkflowConfirmModal.tsx";
 import { copilotTipAction, fetchCopilotLearner, forgetCopilotMemory, resetCopilotMemory } from "../residents/api.ts";
-import { dispatchCopilotSession } from "./store.ts";
+import { copilotSessionNow, dispatchCopilotSession } from "./store.ts";
 
 /**
  * Copilot's memory in the console (Phase 4, `docs/copilot.md#memory`): the learner view the header
@@ -26,12 +26,14 @@ export function useCopilotLearner(key: unknown): [CopilotLearnerView | null, () 
   const [nonce, setNonce] = useState(0);
   useEffect(() => {
     let live = true;
+    const tipVersion = copilotSessionNow().tipVersion;
     fetchCopilotLearner()
       .then((next) => {
         if (!live) return;
         setView(next);
         setError(null);
-        dispatchCopilotSession({ type: "tip", tip: next.pendingTip });
+        // A `copilot_tip` that arrived while this read was in flight is newer than its answer.
+        if (copilotSessionNow().tipVersion === tipVersion) dispatchCopilotSession({ type: "tip", tip: next.pendingTip });
       })
       .catch((cause: unknown) => {
         if (live) setError(cause instanceof Error ? cause.message : "Copilot's memory could not be read.");
@@ -40,6 +42,13 @@ export function useCopilotLearner(key: unknown): [CopilotLearnerView | null, () 
   }, [key, nonce]);
   return [view, useCallback(() => setNonce((value) => value + 1), []), error];
 }
+
+/**
+ * Each tip's question on its way to Copilot or already with it, by rule and raise time. Kept
+ * outside the card, so closing the console does not forget it: a second Show me while one is
+ * sending does nothing, and one after delivery only acknowledges, never sending the question twice.
+ */
+const tipDelivery = new Map<string, "sending" | "delivered">();
 
 /** The tip card, pinned at the top of the console while a tip waits. */
 export function CopilotTipCard({ tip, canAsk, onAsk }: {
@@ -50,10 +59,7 @@ export function CopilotTipCard({ tip, canAsk, onAsk }: {
   onAsk: (question: string) => Promise<boolean> | void;
 }): React.JSX.Element {
   const [error, setError] = useState<string | null>(null);
-  // The tip whose question Copilot already has: a retry after a failed acknowledgement only
-  // acknowledges, so the question is never sent twice.
   const identity = `${tip.ruleId}:${tip.raisedAt}`;
-  const [asked, setAsked] = useState<string | null>(null);
   const act = (action: "show" | "hide" | "dismiss") => {
     setError(null);
     copilotTipAction(tip.ruleId, action).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Copilot did not take that."));
@@ -68,12 +74,15 @@ export function CopilotTipCard({ tip, canAsk, onAsk }: {
             className="btn"
             disabled={!canAsk}
             onClick={() => {
-              if (asked === identity) { act("show"); return; }
+              const delivery = tipDelivery.get(identity);
+              if (delivery === "sending") return;
+              if (delivery === "delivered") { act("show"); return; }
+              tipDelivery.set(identity, "sending");
               void Promise.resolve(onAsk(tip.question)).then((sent) => {
-                if (sent === false) return;
-                setAsked(identity);
+                if (sent === false) { tipDelivery.delete(identity); return; }
+                tipDelivery.set(identity, "delivered");
                 act("show");
-              });
+              }, () => { tipDelivery.delete(identity); });
             }}
           >
             Show me

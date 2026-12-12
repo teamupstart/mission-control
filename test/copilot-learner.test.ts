@@ -14,7 +14,7 @@ process.env.MISSION_HOME = home;
 const { ensureNativeStateLockAddon } = await import("./helpers/native-state-lock.ts");
 ensureNativeStateLockAddon();
 const learnerModule = await import("../src/server/copilot/learner.ts");
-const { copilotLearnerPath, emptyCopilotLearner, readCopilotLearner, updateCopilotLearner, writeCopilotLearner } = learnerModule;
+const { COPILOT_LEARNER_MAX_BYTES, copilotLearnerPath, emptyCopilotLearner, readCopilotLearner, updateCopilotLearner, withFeatureUse, writeCopilotLearner } = learnerModule;
 const { CopilotMemory } = await import("../src/server/copilot/memory.ts");
 const { COPILOT_PREFERENCES_MAX, CopilotLearnerSchema, copilotSettings } = await import("../src/shared/copilot.ts");
 const { removeResidentState, residentStateDir } = await import("../src/server/residents/state.ts");
@@ -89,6 +89,11 @@ test("the writer validates, writes atomically with no temporary left behind, and
   const nested = { ...emptyCopilotLearner(T0), featuresUsed: { "palette-opened": { firstAt: T0, lastAt: T0, count: 1, source: "window" } } };
   writeCopilotLearner(nested);
   assert.equal((readCopilotLearner(T0).learner.featuresUsed["palette-opened"] as Record<string, unknown>).source, "window");
+  // A later use keeps it too.
+  writeCopilotLearner(withFeatureUse(readCopilotLearner(T0).learner, "palette-opened", T0 + 1));
+  const counted = readCopilotLearner(T0).learner.featuresUsed["palette-opened"] as Record<string, unknown>;
+  assert.equal(counted.source, "window");
+  assert.equal(counted.count, 2);
   writeCopilotLearner(learner);
   assert.deepEqual(readdirSync(dirname(copilotLearnerPath())).filter((name) => name.endsWith(".tmp")), []);
   assert.throws(() => writeCopilotLearner({ ...emptyCopilotLearner(T0), preferences: { "Bad Key": "x" } }), "an invalid record is never written");
@@ -219,6 +224,34 @@ test("preferences are capped, and the writer never keeps a record the reader wou
   writeCopilotLearner(huge);
   assert.throws(() => writeCopilotLearner({ ...huge, previewFlagsSeen: Object.fromEntries(Array.from({ length: 20_000 }, (_, i) => [`flag-${i}`, T0])) }), /would exceed/);
   assert.equal(readCopilotLearner(T0).status, "ok");
+});
+
+test("a use in a failed write is kept and counted by the next evaluation", () => {
+  const h = harness();
+  h.memory.evaluate();
+  // A record just under the size limit: one more use, or the tip, makes the write fail.
+  const base = readCopilotLearner(h.now()).learner;
+  const flags: Record<string, number> = { ...base.previewFlagsSeen };
+  const size = () => Buffer.byteLength(`${JSON.stringify({ ...base, previewFlagsSeen: flags }, null, 2)}\n`);
+  for (let i = 0; size() < COPILOT_LEARNER_MAX_BYTES - 20; i++) flags[`pad-${i}`] = 0;
+  writeCopilotLearner({ ...base, previewFlagsSeen: flags });
+  h.memory.noteUses(["palette-opened"], h.now());
+  h.memory.evaluate();
+  assert.equal(readCopilotLearner(h.now()).learner.featuresUsed["palette-opened"], undefined, "the write failed");
+  writeCopilotLearner(base);
+  h.memory.evaluate();
+  assert.equal(readCopilotLearner(h.now()).learner.featuresUsed["palette-opened"]?.count, 1);
+});
+
+test("two uses in one batch: the one inside the landing window lands the lesson", () => {
+  const h = harness();
+  assert.equal(h.memory.record({ kind: "lesson", state: "taught", topic: "The palette", feature: "palette-opened" }).ok, true);
+  const taughtAt = h.now();
+  h.advance(16 * 86_400_000);
+  h.memory.noteUses(["palette-opened"], taughtAt + 13 * 86_400_000);
+  h.memory.noteUses(["palette-opened"], taughtAt + 15 * 86_400_000);
+  h.memory.evaluate();
+  assert.equal(readCopilotLearner(h.now()).learner.lessons.find((lesson) => lesson.topic === "The palette")?.state, "learned");
 });
 
 test("Quiet mode and the daily wake off raise nothing", () => {

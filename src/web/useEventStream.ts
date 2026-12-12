@@ -998,7 +998,7 @@ export function useEventStream(): MissionState {
           break;
         case "copilot_tip":
           // The console's tip card and the tab's dot read the pending tip from its store.
-          dispatchCopilotSession({ type: "tip", tip: msg.tip });
+          dispatchCopilotSession({ type: "tip-event", tip: msg.tip });
           break;
         case "voice_answer": {
           const answer = msg.answer;

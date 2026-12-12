@@ -156,7 +156,7 @@ export function withFeatureUse(learner: CopilotLearner, feature: CopilotFeature,
     featuresUsed: {
       ...learner.featuresUsed,
       [feature]: current
-        ? { firstAt: Math.min(current.firstAt, at), lastAt: Math.max(current.lastAt, at), count: current.count + count }
+        ? { ...current, firstAt: Math.min(current.firstAt, at), lastAt: Math.max(current.lastAt, at), count: current.count + count }
         : { firstAt: at, lastAt: at, count },
     },
   };

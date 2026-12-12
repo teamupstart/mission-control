@@ -228,16 +228,22 @@ export class CopilotMemory {
         for (const use of uses) {
           if (seeded && SEEDED_FEATURES.has(use.feature)) continue;
           next = withFeatureUse(next, use.feature, use.at);
+          // Land on each use as it is counted: a later use in the same batch replaces `lastAt`,
+          // and may fall outside a window this one was inside.
+          next = withLandedLessons(next, use.at) ?? next;
         }
         next = this.withPreviewFlagsSeen(next, now);
         next = withLandedLessons(next, now) ?? next;
-        next = withStalePendingRetired(next, this.records(next, now), !live.settings.tips.enabled || !live.loopEnabled) ?? next;
+        next = withStalePendingRetired(next, this.records(next, now), !live.settings.tips.enabled || !live.loopEnabled, level) ?? next;
         const rule = nextCopilotTip(this.records(next, now), next, live.settings, level, live.loopEnabled);
         if (rule) next = withRaisedTip(next, rule, now);
         return next === learner ? null : next;
       }, now, () => { seeded = true; });
     } catch (error) {
       console.error("[copilot] the tip engine could not update the learner record:", error);
+      // The record on disk is unchanged, so these uses are not counted yet: keep them for the
+      // next evaluation, ahead of any noticed since. A reset or the flag off still drops them.
+      this.pendingUses = [...uses, ...this.pendingUses];
       return;
     }
     if (result.ok) this.announce(pendingCopilotTip(result.learner));

@@ -251,14 +251,21 @@ export function withLandedLessons(learner: CopilotLearner, now: number): Copilot
  * The learner record with a pending tip retired as `shown` once its rule no longer fires (the
  * question was answered, the resident resumed) or no longer exists, so a card that is no longer
  * true neither stays in the console nor blocks every later tip. `silenced` (Quiet mode, or the
- * daily wake off) retires it too: no tip shows while tips are off. Null when nothing changed.
+ * daily wake off) retires it too: no tip shows while tips are off. At Expert only a preview tip
+ * stays, as only one is raised there. Null when nothing changed.
  */
-export function withStalePendingRetired(learner: CopilotLearner, records: CopilotTipRecords, silenced = false): CopilotLearner | null {
+export function withStalePendingRetired(
+  learner: CopilotLearner,
+  records: CopilotTipRecords,
+  silenced = false,
+  level: CopilotTeachingLevel = "beginner",
+): CopilotLearner | null {
   let changed = false;
   const tips = learner.tips.map((tip) => {
     if (tip.state !== "pending") return tip;
     const rule = copilotTipRule(tip.ruleId);
-    if (!silenced && rule && rule.fires(records, learner)) return tip;
+    const allowed = level !== "expert" || tip.ruleId === "preview-new";
+    if (!silenced && allowed && rule && rule.fires(records, learner)) return tip;
     changed = true;
     return { ...tip, state: "shown" as const, shownAt: records.now };
   });

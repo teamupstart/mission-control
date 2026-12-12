@@ -107,6 +107,7 @@ test("a stopped Copilot (no live run, still on) is reset through the supervisor,
 });
 
 test("with Copilot off and no live run, its reset only clears the state, and the memory hears of it", async () => {
+  db.openDb().prepare("UPDATE resident_runs SET system_live_slot = NULL").run();
   const h = harness({ ok: true }, false, true);
   const res = await h.reset("builtin:copilot");
   assert.equal(res.status, 200);

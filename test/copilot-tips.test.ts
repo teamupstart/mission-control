@@ -5,6 +5,7 @@ import {
   COPILOT_TEACHING_THRESHOLDS,
   COPILOT_TIP_RULE_IDS,
   copilotDailyWakeAt,
+  copilotLessonId,
   copilotSettings,
   copilotTeachingLevel,
   CopilotRecordLearningInputSchema,
@@ -142,6 +143,23 @@ test("a pending tip that stops being true is retired as shown, so it no longer b
   // spend-near-cap has no landing: the resident resuming retires it too.
   const paused = withRaisedTip(dispatched(), rule("spend-near-cap"), T0 - 5 * HOUR);
   assert.equal(withStalePendingRetired(paused, quiet())!.tips.at(-1)!.state, "shown");
+});
+
+test("at Expert a waiting tip that is not a preview tip is retired; a preview tip stays", () => {
+  const pending = withRaisedTip(emptyCopilotLearner(T0), rule("first-dispatch"), T0 - HOUR);
+  assert.equal(withStalePendingRetired(pending, quiet(), false, "beginner"), null);
+  assert.equal(withStalePendingRetired(pending, quiet(), false, "expert")!.tips[0]!.state, "shown");
+  const preview = withRaisedTip(emptyCopilotLearner(T0), rule("preview-new"), T0 - HOUR);
+  assert.equal(withStalePendingRetired(preview, { ...quiet(), newPreviewFlagsOff: ["some-flag"] }, false, "expert"), null);
+});
+
+test("lesson ids: ASCII topics keep their slug; topics in another script stay distinct", () => {
+  assert.equal(copilotLessonId("The backlog"), "the-backlog");
+  assert.equal(copilotLessonId("Café setup"), "cafe-setup");
+  assert.notEqual(copilotLessonId("快捷键"), copilotLessonId("工作流"));
+  assert.notEqual(copilotLessonId("Git 快捷键"), copilotLessonId("Git 工作流"));
+  assert.equal(copilotLessonId("快捷键"), copilotLessonId("快捷键"), "stable");
+  for (const topic of ["快捷键", "Git 工作流", "x".repeat(80) + " 工作流"]) assert.match(copilotLessonId(topic), /^[a-z0-9][a-z0-9-]{0,79}$/);
 });
 
 test("the limits on a fake clock: two a day, four hours apart, and one a day when set to 1", () => {

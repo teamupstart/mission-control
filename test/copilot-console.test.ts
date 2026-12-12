@@ -263,6 +263,12 @@ test("copilot_show opens only a route the dashboard has, and reports a made-up o
   assert.ok(!beside.calls.some((call) => call.startsWith("navigate:") || call.startsWith("highlight:")));
 });
 
+test("a copilot_tip event bumps the tip version, so an older learner read cannot restore a cleared tip", () => {
+  const state = copilotSessionReducer(COPILOT_SESSION_INITIAL, { type: "tip-event", tip: null });
+  assert.equal(state.tipVersion, COPILOT_SESSION_INITIAL.tipVersion + 1);
+  assert.equal(copilotSessionReducer(state, { type: "tip", tip: null }).tipVersion, state.tipVersion, "a read's own answer does not bump it");
+});
+
 test("a reconnect marks the learner stale so the console reads it again", () => {
   const state = copilotSessionReducer(COPILOT_SESSION_INITIAL, { type: "learner-stale" });
   assert.equal(state.learnerNonce, COPILOT_SESSION_INITIAL.learnerNonce + 1);

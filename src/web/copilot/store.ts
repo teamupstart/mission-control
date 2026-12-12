@@ -160,6 +160,8 @@ export interface CopilotConsoleSession {
   focusNonce: number;
   /** Bumped when the event stream reconnects: a `copilot_tip` sent during the gap was lost, so re-read the learner. */
   learnerNonce: number;
+  /** Bumped by every `copilot_tip` event, so a learner read that began before one cannot undo it. */
+  tipVersion: number;
 }
 
 export type CopilotSessionAction =
@@ -167,10 +169,12 @@ export type CopilotSessionAction =
   | { type: "read" }
   | { type: "notice"; text: string | null }
   | { type: "tip"; tip: CopilotPendingTip | null }
+  /** The daemon announced the pending tip (`copilot_tip`): newer than any learner read in flight. */
+  | { type: "tip-event"; tip: CopilotPendingTip | null }
   | { type: "focus-composer" }
   | { type: "learner-stale" };
 
-export const COPILOT_SESSION_INITIAL: CopilotConsoleSession = { unread: 0, pendingTip: null, notice: null, focusNonce: 0, learnerNonce: 0 };
+export const COPILOT_SESSION_INITIAL: CopilotConsoleSession = { unread: 0, pendingTip: null, notice: null, focusNonce: 0, learnerNonce: 0, tipVersion: 0 };
 
 export function copilotSessionReducer(state: CopilotConsoleSession, action: CopilotSessionAction): CopilotConsoleSession {
   switch (action.type) {
@@ -182,6 +186,8 @@ export function copilotSessionReducer(state: CopilotConsoleSession, action: Copi
       return state.notice === action.text ? state : { ...state, notice: action.text };
     case "tip":
       return state.pendingTip === action.tip ? state : { ...state, pendingTip: action.tip };
+    case "tip-event":
+      return { ...state, pendingTip: action.tip, tipVersion: state.tipVersion + 1 };
     case "focus-composer":
       return { ...state, focusNonce: state.focusNonce + 1 };
     case "learner-stale":
@@ -206,6 +212,11 @@ export function dispatchCopilotSession(action: CopilotSessionAction): void {
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
+}
+
+/** This window's console session now, outside React (a read completing reads it). */
+export function copilotSessionNow(): CopilotConsoleSession {
+  return session;
 }
 
 export function useCopilotSession(): CopilotConsoleSession {

@@ -353,7 +353,22 @@ export type CopilotLearner = z.infer<typeof CopilotLearnerSchema>;
 
 /** A lesson's id: its topic, lower-cased, with runs of anything else made one hyphen. */
 export function copilotLessonId(topic: string): string {
-  return topic.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "lesson";
+  const normalized = topic.toLowerCase().normalize("NFKD");
+  const slug = normalized.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  // A topic whose letters the slug drops (another script) gets a hash of the whole topic, so
+  // distinct topics keep distinct ids. A plain ASCII topic keeps the id it always had.
+  if (!/(?![a-z0-9])[\p{L}\p{N}]/u.test(normalized)) return slug.slice(0, 80) || "lesson";
+  return `${(slug || "lesson").slice(0, 71).replace(/-+$/, "")}-${fnv1a(normalized.trim())}`;
+}
+
+/** FNV-1a, 32 bits, as 8 hex digits: a stable short hash for ids. Not for anything secret. */
+function fnv1a(text: string): string {
+  let hash = 0x811c9dc5;
+  for (const char of text) {
+    hash ^= char.codePointAt(0)!;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
 }
 
 const TopicInputSchema = z.string().trim().min(1).max(COPILOT_TOPIC_CHARS);

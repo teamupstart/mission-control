@@ -51,8 +51,8 @@ import { PIPELINE_PROVIDERS } from "../pipelines/providers.ts";
 import { conductorIntegrationEnabled } from "../pipelines/availability.ts";
 import { availableSetupDependencyIds } from "@shared/conductor-integration.ts";
 import { readCatalog } from "../skills/catalog.ts";
-import { getSkillsConfig } from "../skills/config.ts";
-import { desiredSkillIds, skillDrift, skillsDirs } from "../skills/reconcile.ts";
+import { getSkillsConfig, installedSkillsDirs } from "../skills/config.ts";
+import { desiredSkillIds, skillDrift } from "../skills/reconcile.ts";
 import { binUnsupportedReason, resolveBin } from "../terminal/bin.ts";
 import { cmuxControlProbe } from "../terminal/cmux.ts";
 import { herdrServerProbe } from "../terminal/herdr.ts";
@@ -318,6 +318,10 @@ async function skillStatus(deps: SetupDeps): Promise<SetupStatus> {
   }
   if (reading.problems.length > 0) {
     return { state: "needs-setup", why: reading.problems.join(" "), evidence };
+  }
+  // No folder is filled when every harness gets its skills per session and the global switch is off.
+  if (reading.directories.length === 0) {
+    return { state: "satisfied", evidence: `${reading.configured} enabled, loaded in each session Mission Control starts` };
   }
   return { state: "satisfied", evidence: `${reading.configured} enabled across ${reading.directories.join(", ")}` };
 }
@@ -752,7 +756,9 @@ export function defaultSetupDeps(): SetupDeps {
     skills: (): SetupSkillsRead => {
       const config = getSkillsConfig();
       const catalog = readCatalog();
-      const directories = skillsDirs();
+      // The folders the config fills. One the session-scoped-skills cleanup retired holds none
+      // of our links on purpose, so it is neither listed nor checked for drift.
+      const directories = installedSkillsDirs(config);
       return {
         enabled: config.enabled,
         readable: catalog.readable,

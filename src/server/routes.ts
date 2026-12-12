@@ -707,7 +707,8 @@ import { publishSettingsStatus } from "./settings-status.ts";
 import { operatorPathFromCodexSessionHome } from "./harness/codex/session-home.ts";
 import { readCatalog } from "./skills/catalog.ts";
 import { skillEnabled } from "@shared/skills.ts";
-import { applySkillsConfig, getSkillsConfig, skillsConfigProblem } from "./skills/config.ts";
+import { applySkillsConfig, getSkillsConfig, installedSkillsDirs, skillsConfigProblem } from "./skills/config.ts";
+import { skillDeliveryRows } from "./skills/delivery.ts";
 import { PlanContextInputSchema, SavePlanInputSchema, ReadPlanInputSchema, PlanCatalogCursorSchema, PLAN_CONTENT_LIMITS } from "@shared/managed-plans.ts";
 import { planAuthority, sessionPlanAuthorities } from "./plans/authority.ts";
 import { planContext, savePlan, readPlanRevision, readPlanFile, listPlans, authorizePlan, PlanStoreError } from "./plans/store.ts";
@@ -8779,6 +8780,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const catalog = readCatalog();
     return {
       enabled: cfg.enabled,
+      globalInstall: cfg.globalInstall,
+      delivery: skillDeliveryRows(),
       commitPlanHtml: cfg.commitPlanHtml,
       alwaysDraftPr: cfg.alwaysDraftPr,
       planStorage: cfg.planStorage,
@@ -8789,7 +8792,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       // failed STARTUP reconcile from being invisible: its problems had no PUT to answer,
       // so they went to a console nobody reads, and every toggle would render on while
       // the sessions had none of them.
-      problems: [skillsConfigProblem(), ...catalog.problems, ...skillDrift(cfg, catalog)].filter((p): p is string => p !== null),
+      problems: [skillsConfigProblem(), ...catalog.problems, ...skillDrift(cfg, catalog, installedSkillsDirs(cfg))].filter((p): p is string => p !== null),
     };
   };
 

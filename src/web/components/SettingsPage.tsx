@@ -21,7 +21,7 @@ import type { ShapingSignInView } from "@shared/shaping.ts";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { PauseControlsPanel } from "./PauseControlsPanel.tsx";
 import { KeyboardPanel } from "./KeyboardPanel.tsx";
-import { SkillsPanel } from "./SkillsPanel.tsx";
+import { SkillsPanel, skillsPanelScope } from "./SkillsPanel.tsx";
 import { useSkills } from "../useSkills.ts";
 import { useInspector } from "../useInspector.ts";
 import { ForemanSettingsPanel } from "./ForemanSettingsPanel.tsx";
@@ -939,7 +939,7 @@ export function SettingsPage({
             header repeats it rather than trusting the nav to have said it. */}
         <div className="settings-panel-head">
           <h2>{active.label}</h2>
-          <ScopeBadge scope={active.scope} />
+          <ScopeBadge scope={shown === "skills" ? skillsPanelScope(skills.view, active.scope) : active.scope} />
         </div>
         {renderCategory(shown)}
       </div>

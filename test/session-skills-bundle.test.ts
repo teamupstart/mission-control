@@ -69,7 +69,7 @@ function catalog(): Catalog {
 function cfg(over: Partial<SkillsConfig> = {}): SkillsConfig {
   return {
     enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository", grillFirstKinds: [],
-    defaultSkillEnabled: true, skills: {}, generation: 4, generationAt: 0, ...over,
+    defaultSkillEnabled: true, globalInstall: false, skills: {}, generation: 4, generationAt: 0, ...over,
   };
 }
 
@@ -585,7 +585,7 @@ test("with the flag off and no bundle, the live gate is the machine-wide check i
 
 test("a change that moves only a bundle still bumps the generation, so live sessions are owed a reload", () => {
   // The patch type has no generation fields; the merge parses the whole stored config, so seed them here.
-  setSkillsConfig({ enabled: true, defaultSkillEnabled: true, skills: {}, generation: 10, generationAt: 1 } as Parameters<typeof setSkillsConfig>[0]);
+  setSkillsConfig({ enabled: true, defaultSkillEnabled: true, globalInstall: false, skills: {}, generation: 10, generationAt: 1 } as Parameters<typeof setSkillsConfig>[0]);
   // Global links for every skill, as the shipped reconciler keeps them.
   assert.equal(reconcileSkills(1).config.generation, 11);
   // Retiring, so the bundle carries copies while the links stay.

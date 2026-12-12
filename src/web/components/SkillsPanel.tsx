@@ -3,7 +3,9 @@ import { ENFORCEMENT_LABEL, enforcementHint, PULL_REQUEST_SKILL } from "@shared/
 import { agentList } from "@shared/agent.ts";
 import { capabilitiesFor, skillLoadingAgents, skillsAgents, visibleAgentTypes } from "@shared/harness-capabilities.ts";
 import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import type { AgentType, SkillRow } from "@shared/types.ts";
+import { AGENT_IDENTITY } from "@shared/agent.ts";
+import type { SettingsScopeId } from "@shared/settings-registry.ts";
+import type { AgentType, SkillRow, SkillsView } from "@shared/types.ts";
 import type { SkillsState } from "../useSkills.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { Tooltip } from "./Tooltip.tsx";
@@ -57,6 +59,81 @@ function skillsAudience(geminiEnabled: boolean) {
 }
 
 /**
+ * The Skills panel header's badge. `Writes ~/` is the registry's claim for this category, and it
+ * is true while our links go into the home folders. Under the session-scoped-skills preview
+ * with the global switch off, no harness gets them (`delivery` says which do), so the badge
+ * says what the panel then does: change this machine's own sessions.
+ */
+export function skillsPanelScope(view: SkillsView | null, declared: SettingsScopeId): SettingsScopeId {
+  if (!view?.delivery) return declared;
+  return view.delivery.some((row) => row.global) ? declared : "machine";
+}
+
+/** How one harness gets the skills, as a sentence a person reads. */
+function deliveryWords(row: { session: boolean; global: boolean }): string {
+  if (!row.session) return "Installed globally: no per-session mechanism yet";
+  return row.global ? "Loaded per session, and installed globally" : "Loaded per session";
+}
+
+/**
+ * The global install switch and each harness's delivery, drawn only while the
+ * session-scoped-skills preview is on (`view.delivery` is null otherwise).
+ */
+function GlobalInstall({
+  view,
+  dirs,
+  update,
+}: {
+  view: SkillsView & { delivery: NonNullable<SkillsView["delivery"]> };
+  dirs: readonly string[];
+  update: SkillsState["update"];
+}): React.JSX.Element {
+  return (
+    <>
+      <div className="kb-row" data-anchor="skills/global-install">
+        <div className="kb-row-text">
+          <label className="kb-row-label" htmlFor="skills-global-install">
+            Also install for sessions Mission Control didn't start
+          </label>
+          <span className="kb-row-desc">
+            Writes{" "}
+            {dirs.map((dir, i) => (
+              <span key={dir}>
+                {i > 0 && (i === dirs.length - 1 ? " and " : ", ")}
+                <code>{dir}</code>
+              </span>
+            ))}
+            , so every session on this machine loads the skills, including ones you start yourself. Off, those
+            folders hold none of Mission Control's skills.
+          </span>
+        </div>
+        <div className="kb-row-controls">
+          <Tooltip label="Link the skill set into every harness's global skills folder">
+            <span className="skill-switch">
+              <input
+                id="skills-global-install"
+                type="checkbox"
+                checked={view.globalInstall}
+                disabled={!view.enabled}
+                onChange={(e) => void update({ globalInstall: e.target.checked })}
+              />
+            </span>
+          </Tooltip>
+        </div>
+      </div>
+      <ul className="skills-delivery" aria-label="Skill delivery by harness">
+        {view.delivery.map((row) => (
+          <li key={row.agent}>
+            <span className="skills-delivery-agent">{AGENT_IDENTITY[row.agent].label}</span>
+            <span className="skills-delivery-how">{deliveryWords(row)}</span>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+/**
  * What the enforcement rung actually promises, said out loud on every row.
  *
  * Native skills are MODEL-INVOKED. Enabling one loads its description into context;
@@ -81,12 +158,15 @@ function SkillRowView({
   unskilled,
   skilled,
   disabled,
+  perSession,
   onToggle,
 }: {
   row: SkillRow;
   unskilled: readonly AgentType[];
   skilled: readonly AgentType[];
   disabled: boolean;
+  /** The session-scoped-skills preview is on, so a skill reaches the sessions Mission Control starts. */
+  perSession: boolean;
   onToggle: (on: boolean) => void;
 }): React.JSX.Element {
   return (
@@ -117,14 +197,18 @@ function SkillRowView({
         <span className="kb-row-desc">{row.description}</span>
       </div>
       <div className="kb-row-controls">
-        <Tooltip label={`Symlink /${row.name} into every ${agentList(skilled)} session's skills directory`}>
+        <Tooltip label={perSession
+          ? `Load /${row.name} in every ${agentList(skilled)} session Mission Control starts`
+          : `Symlink /${row.name} into every ${agentList(skilled)} session's skills directory`}>
           <label className="skill-switch">
             <input
               type="checkbox"
               checked={row.enabled}
               disabled={disabled}
               onChange={(e) => onToggle(e.target.checked)}
-              aria-label={`Enable /${row.name} in every ${agentList(skilled)} session`}
+              aria-label={perSession
+                ? `Enable /${row.name} in every ${agentList(skilled)} session Mission Control starts`
+                : `Enable /${row.name} in every ${agentList(skilled)} session`}
             />
           </label>
         </Tooltip>
@@ -158,15 +242,25 @@ export function SkillsPanel({ state }: { state: SkillsState }): React.JSX.Elemen
       <p className="settings-hint skills-blurb">
         Shipped skills start enabled on a new installation. You can switch off all of them
         here or switch off individual rows. {" "}
-        Skills switched on here are symlinked into{" "}
-        {audience.skilledDirs.map((dir, i) => (
-          <span key={dir}>
-            {i > 0 && " and "}
-            <code>{dir}</code>
-          </span>
-        ))}
-        , so they reach <strong>every</strong> {audience.skilledLabel} session on this machine - including
-        ones this app never launched.
+        {view?.delivery ? (
+          <>
+            Skills switched on here reach the {audience.skilledLabel} <strong>sessions Mission Control starts</strong>,
+            each from its own folder.
+            {view.globalInstall && " They are also installed globally, so sessions you start yourself load them too."}
+          </>
+        ) : (
+          <>
+            Skills switched on here are symlinked into{" "}
+            {audience.skilledDirs.map((dir, i) => (
+              <span key={dir}>
+                {i > 0 && " and "}
+                <code>{dir}</code>
+              </span>
+            ))}
+            , so they reach <strong>every</strong> {audience.skilledLabel} session on this machine - including
+            ones this app never launched.
+          </>
+        )}
         {audience.hookReloaded.length > 0 &&
           ` Running ${agentList(audience.hookReloaded)} sessions pick changes up at their next idle moment.`}
         {audience.identityReloaded.length > 0 &&
@@ -197,6 +291,10 @@ export function SkillsPanel({ state }: { state: SkillsState }): React.JSX.Elemen
           Enable Mission Control skills
         </label>
       </Tooltip>
+
+      {view?.delivery && (
+        <GlobalInstall view={{ ...view, delivery: view.delivery }} dirs={audience.skilledDirs} update={update} />
+      )}
 
       <div className="kb-row" data-anchor="skills/plan-storage">
         <div className="kb-row-text">
@@ -234,6 +332,7 @@ export function SkillsPanel({ state }: { state: SkillsState }): React.JSX.Elemen
               unskilled={unskilled}
               skilled={audience.skilled}
               disabled={!view.enabled}
+              perSession={view.delivery !== null}
               onToggle={(on) => void update({ skills: { [row.id]: on } })}
             />
             {row.id === PULL_REQUEST_SKILL && (

@@ -5,6 +5,7 @@ import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { recordsIn } from "../fixtures/records.ts";
+import { keepGlobalSkillLinks, waitForSessionScopedSkills } from "../fixtures/skills-global-install.ts";
 
 // The scripted terminal boundary, so a terminal launch is observable without a real terminal;
 // the SDK fake stays a real subprocess either way.
@@ -24,8 +25,10 @@ test.use({
 // switch in the browser, a route that stores it, a launch the daemon builds, and a folder on
 // disk the agent process is pointed at. No model tokens: the fake claude records its argv.
 //
-// The machine-wide links still exist in this phase, so the duplicate rule leaves every skill
-// they deliver out of the bundle. The second case removes one link and the bundle carries it.
+// These cases keep the machine-wide links by turning the global install switch on first, so the
+// duplicate rule leaves every skill they deliver out of the bundle. The second case removes one
+// link and the bundle carries it. With the switch off the preview removes the links
+// (`skills-global-install.spec.ts`).
 
 const EVIDENCE = artifactsDir("session-scoped-skills");
 
@@ -67,6 +70,7 @@ function heldIn(folder: string): string[] {
 }
 
 async function turnOnPreview(page: Page, daemon: DaemonHandle): Promise<void> {
+  await keepGlobalSkillLinks(daemon);
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   const flags = page.getByRole("region", { name: "Feature flags", exact: true });
   await flags.getByRole("textbox", { name: "Filter feature flags" }).fill("session-scoped");
@@ -80,6 +84,7 @@ async function turnOnPreview(page: Page, daemon: DaemonHandle): Promise<void> {
   await row.click();
   await expect(flags.getByRole("button", { name: "Session-scoped skills: on" })).toHaveAttribute("aria-pressed", "true");
   if (process.env.MC_E2E_EVIDENCE) await page.screenshot({ path: join(EVIDENCE, "flag-row-on.png") });
+  await waitForSessionScopedSkills(daemon);
   await page.goto(`${daemon.baseURL}/#/`);
 }
 

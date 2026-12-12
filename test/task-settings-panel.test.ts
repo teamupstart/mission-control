@@ -46,6 +46,8 @@ function skills(view: Partial<SkillsView> | null): SkillsState {
       planStorage: "repository",
       grillFirstKinds: [],
       enabled: true,
+      globalInstall: false,
+      delivery: null,
       skills: [{ id: "grill", name: "grill", description: "", category: "planning", enforcement: "triggered", enabled: true }],
       pending: 0,
       problems: [],

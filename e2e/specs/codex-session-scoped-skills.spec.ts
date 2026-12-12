@@ -7,6 +7,7 @@ import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { recordsIn } from "../fixtures/records.ts";
+import { keepGlobalSkillLinks, waitForSessionScopedSkills } from "../fixtures/skills-global-install.ts";
 
 // Session-scoped skills (preview), Codex.
 //
@@ -18,8 +19,10 @@ import { recordsIn } from "../fixtures/records.ts";
 // pointed at. No model tokens: fake-codex records the call and the home it was started with, and
 // the scripted terminal boundary records the wrapper a real terminal would run.
 //
-// The machine-wide links still exist in this phase, so the duplicate rule leaves every skill they
-// deliver out of the folder. Each case removes one link, so the folder carries that skill.
+// These cases keep the machine-wide links by turning the global install switch on first, so the
+// duplicate rule leaves every skill they deliver out of the folder. Each case then removes one link,
+// after the preview is on, because turning either on reconciles and would write the link back; the
+// folder carries that skill.
 
 const EVIDENCE = artifactsDir("codex-session-scoped-skills");
 
@@ -27,6 +30,7 @@ interface SkillsView { skills: Array<{ id: string; name: string }> }
 interface ExtraRootsRecord { extraRoots: string[] | null; threadOpened: boolean; codexHome: string | null }
 
 async function turnOnPreview(page: Page, daemon: DaemonHandle): Promise<void> {
+  await keepGlobalSkillLinks(daemon);
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   const flags = page.getByRole("region", { name: "Feature flags", exact: true });
   await flags.getByRole("textbox", { name: "Filter feature flags" }).fill("session-scoped");
@@ -39,6 +43,7 @@ async function turnOnPreview(page: Page, daemon: DaemonHandle): Promise<void> {
     mkdirSync(EVIDENCE, { recursive: true });
     await page.screenshot({ path: join(EVIDENCE, "flag-row-on.png") });
   }
+  await waitForSessionScopedSkills(daemon);
   await page.goto(`${daemon.baseURL}/#/`);
 }
 
@@ -122,8 +127,8 @@ test.describe("terminal launches", () => {
   test("with the preview on, a dispatched Codex terminal session runs with its own CODEX_HOME", async ({ dashboard, daemon }) => {
     await useRuntime(daemon, "terminal");
     const operator = codexHome(daemon);
-    const skill = await unlinkOneSkill(daemon);
     await turnOnPreview(dashboard, daemon);
+    const skill = await unlinkOneSkill(daemon);
     const before = readdirSync(operator).sort();
 
     await dispatchCodex(dashboard, daemon, "Summarize the readme");
@@ -169,8 +174,8 @@ test.describe("terminal launches", () => {
     // A machine where Codex has never recorded a session: no `sessions` folder in its home.
     const operator = join(daemon.home, ".codex");
     rmSync(join(operator, "sessions"), { recursive: true, force: true });
-    const skill = await unlinkOneSkill(daemon);
     await turnOnPreview(dashboard, daemon);
+    const skill = await unlinkOneSkill(daemon);
     const before = existsSync(operator) ? readdirSync(operator).sort() : [];
 
     await dispatchCodex(dashboard, daemon, "Describe the layout");
@@ -192,8 +197,8 @@ test.describe("terminal launches", () => {
   test("with the preview on, a machine where Codex has never run gets an empty Codex home and the skills", async ({ dashboard, daemon }) => {
     await useRuntime(daemon, "terminal");
     const operator = join(daemon.home, ".codex");
-    const skill = await unlinkOneSkill(daemon);
     await turnOnPreview(dashboard, daemon);
+    const skill = await unlinkOneSkill(daemon);
     // Removed last: the daemon's own setup (MCP trust, for one) writes into this home on its way up.
     rmSync(operator, { recursive: true, force: true });
 
@@ -231,8 +236,8 @@ test.describe("embedded launches", () => {
   test("with the preview on, a Codex SDK session adds its folder as a skill root before its thread, on launch and restore", async ({ dashboard, daemon }) => {
     await useRuntime(daemon, "sdk");
     const operator = codexHome(daemon);
-    const skill = await unlinkOneSkill(daemon);
     await turnOnPreview(dashboard, daemon);
+    const skill = await unlinkOneSkill(daemon);
     await dispatchCodex(dashboard, daemon, "Draft release notes");
 
     const live = async (): Promise<Session | undefined> =>
@@ -272,8 +277,8 @@ test.describe("embedded launches", () => {
   test("continuing a Codex SDK session in a terminal resumes it with its own CODEX_HOME", async ({ dashboard, daemon }) => {
     await useRuntime(daemon, "sdk");
     const operator = codexHome(daemon);
-    const skill = await unlinkOneSkill(daemon);
     await turnOnPreview(dashboard, daemon);
+    const skill = await unlinkOneSkill(daemon);
     await dispatchCodex(dashboard, daemon, "continue this codex conversation in a terminal");
 
     await dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();

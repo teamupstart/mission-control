@@ -286,12 +286,54 @@ Three things worth knowing before you switch one on:
 
 The **Session-scoped skills** preview flag (`session-scoped-skills`, Settings > Feature flags)
 gives each Claude, Codex, Pi and Gemini CLI session Mission Control launches or resumes, on the
-terminal or the embedded runtime, its enabled skills from a private folder of its own. The
-machine-wide links above stay exactly as they are in this release; the flag adds the
-per-session folder beside them. The plan is
-[Session-scoped skills](plans/session-scoped-skills/plan.md); the switch that turns the
-machine-wide links off follows in a later release. [Codex](#codex-session-skills) has its own
-section below.
+terminal or the embedded runtime, its enabled skills from a private folder of its own, and
+stops installing them machine-wide: sessions Mission Control did not start no longer load them.
+The plan is [Session-scoped skills](plans/session-scoped-skills/plan.md).
+[Codex](#codex-session-skills) has its own section below.
+
+- **The global folders.** While the flag is on, the reconciler writes a harness's global folder
+  (`~/.claude/skills`, `~/.agents/skills`, `~/.pi/agent/skills`, `~/.gemini/skills`) only when
+  that harness has no per-session delivery or the switch below is on. Every shipped harness has
+  per-session delivery, so with the switch off it removes the links it created there: a
+  `mission-` or `fleet-` symlink whose target is an entry in a Mission Control installation's own
+  catalog. That is this build's folder, or `<root>/skills/<id>` of an earlier installation at
+  another path, where `<root>/package.json` names Mission Control and the entry's `SKILL.md`
+  carries the catalog's `metadata.mission` block. Only the link goes, never the folder it points
+  at. A real folder, an unprefixed entry, a prefixed link to any skill outside a Mission Control
+  installation (your own, even one that copies that block), and a link whose target is gone are
+  never touched.
+  `~/.agents/skills` follows Codex alone, although Pi and Gemini CLI read it too. The cleanup runs
+  when the daemon starts, when the flag changes, and when the switch changes.
+- **Running sessions keep every skill.** Before it removes a folder's links, the reconciler marks
+  that folder as retiring, so the rule below stops counting its links. It then copies the
+  affected skills into every live session's folder (and its private Gemini CLI home), removes the
+  links, and clears the mark. The skills generation moves, so each running session is owed its
+  harness's reload. A launch during the pass also gets the copies. If the catalog can't be read or
+  any live folder can't be brought up to date, the links stay, the reconcile reports why, and the
+  next pass tries again.
+- **A runtime that refuses a session's folder.** An embedded Codex session hands its folder to
+  its own app-server (`skills/extraRoots/set`). An older app-server that refuses the call would
+  leave the session with no skills once the global links are gone. So the first refusal puts that
+  harness's global links back before the session's thread opens, and the session and any launch
+  that requires a skill load from them. Mission Control also raises one attention-inbox notice
+  saying so. The harness keeps its global links until Mission Control restarts, so an updated
+  Codex gets per-session delivery back without anyone clearing anything.
+- **"Also install for sessions Mission Control didn't start".** One switch in Settings > Skills
+  for every harness, off by default, shown only while the flag is on (`skills.globalInstall`).
+  On, the global folders get their links back on the next reconcile, and Mission Control sessions
+  keep their own folders, from which the rule below drops each skill a link now delivers. Off
+  again, the cleanup above copies those skills back into live folders before the links go. Only
+  the operator changes it: `mission_settings` lists it as protected. The panel also shows how
+  each harness gets its skills ("Loaded per session", "Loaded per session, and installed
+  globally", or "Installed globally: no per-session mechanism yet" for a harness with no
+  per-session mechanism), and its header badge reads **Writes ~/** only while some folder is
+  written; otherwise it reads **This machine**.
+- **The notice.** The first time the cleanup removes any link, Mission Control raises one item in
+  the attention inbox naming each folder and the links it removed, and pointing at the switch. A
+  marker in `app_config` (`skills.globalCleanupNotice`) keeps it to once, including a removal at
+  startup before the inbox is ready; it is not part of settings backups.
+- **Turning the flag off** writes the links back on the next reconcile, exactly as before the
+  preview. A running session keeps the folder it started with.
 
 - **The folder.** `<state>/session-skills/<key>/<harness>/...`, under the daemon's state home,
   holding **copies** of the enabled catalog skills: `claude/.claude/skills/mission-<id>/` for
@@ -346,8 +388,9 @@ section below.
   `fleet-` links for it, in a folder that harness reads (`sessionSkills.readsGlobalSkillsOf` in
   `src/shared/harness-capabilities.ts`: Claude's own; Codex's `~/.agents/skills`; Pi's and
   Gemini's own plus Codex's, which both also read), points at this build's copy of the skill and that
-  copy holds a `SKILL.md`. While the links exist, most folders are therefore empty; a skill whose link
-  is missing, dangling or pointed elsewhere is copied in instead.
+  copy holds a `SKILL.md`, unless that folder is retiring. With the switch on, most folders are
+  therefore empty; a skill whose link is missing, dangling or pointed elsewhere is copied in
+  instead.
 - **Toggles.** A Skills change updates every live session's folder after the links are
   reconciled, then the private Gemini CLI home of each running terminal session. A folder that
   moved bumps the skills generation like a link change does, so the reload loop owes those

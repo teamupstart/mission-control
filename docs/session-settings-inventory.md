@@ -75,6 +75,7 @@ follow the dashboard's feature and build gates.
 | `repository-index-add` | 3 | Read/write | Add, remove or restore roots with a versioned edit of `repoIndex.directories`. Rescanning is an action. |
 | `repository-index-rescan` | 3 | Operational | Refresh the repository scan without mutating preferences |
 | `skills-enabled` | 3 | Read/write | `skills.enabled` reconciles the shipped skill links through the skill owner. |
+| `skills-global-install` | 3 | Protected | `skills.globalInstall`, offered while the `session-scoped-skills` preview is on. It writes the skill set into every harness's global skills folder, which reaches sessions Mission Control didn't start, so only the operator changes it in Settings > Skills. |
 | `skills-plan-storage` | 3 | Read/write | `skills.planStorage` sets storage for new plans. Existing plans retain pinned storage. |
 | `skills-plan-html` | 2 | Read/write | Skills config `commitPlanHtml` |
 | `skills-catalog` | 3 | Read/write | One boolean per shipped catalog entry using the link reconciler. The stored default supplies legacy inheritance. Reload is an action. |

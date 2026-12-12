@@ -76,7 +76,7 @@ function listed(dir: string): string[] {
 }
 
 function enableAll(): void {
-  setSkillsConfig({ enabled: true, defaultSkillEnabled: true, skills: { alpha: true, beta: true } } as Parameters<typeof setSkillsConfig>[0]);
+  setSkillsConfig({ enabled: true, defaultSkillEnabled: true, globalInstall: false, skills: { alpha: true, beta: true } } as Parameters<typeof setSkillsConfig>[0]);
 }
 
 beforeEach(() => {
@@ -300,7 +300,7 @@ test("an embedded Gemini session's home is not refreshed: it reads its folder at
   const skills = join(stateHome, GEMINI_HOME_OVERLAY_DIR, ".gemini", "skills");
   const config: SkillsConfig = {
     enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository", grillFirstKinds: [],
-    defaultSkillEnabled: true, skills: { alpha: false }, generation: 9, generationAt: 0,
+    defaultSkillEnabled: true, globalInstall: false, skills: { alpha: false }, generation: 9, generationAt: 0,
   };
   const catalog = {
     readable: true,

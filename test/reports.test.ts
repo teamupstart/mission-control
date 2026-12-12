@@ -1104,3 +1104,23 @@ test("a Mark all read batch is one transaction: a write that fails partway reads
   const announced = upserts(events.slice(before)).filter((report) => report.readBy === "mark-all").map((report) => report.id);
   assert.deepEqual(announced, ids);
 });
+
+test("Mission Control posts a notice of its own: listed and announced at once, with no session, reply or follow-up", async () => {
+  const { registry, reports, events } = wired();
+  const { MISSION_CONTROL_REPORT_AUTHOR, MISSION_CONTROL_REPORT_SESSION_ID, isMissionControlNotice, replyRefusal, replyTarget } =
+    await import("../src/shared/reports.ts");
+  const notice = reports.postNotice({ title: "Mission Control skills are no longer installed globally", body: "Removed `mission-alpha`." });
+  assert.equal(notice.sessionId, MISSION_CONTROL_REPORT_SESSION_ID);
+  assert.equal(registry.getSession(notice.sessionId), undefined, "the reserved session id names no session");
+  assert.deepEqual([notice.author.key, notice.author.name, notice.taskId, notice.repository, notice.document],
+    [MISSION_CONTROL_REPORT_AUTHOR.key, "Mission Control", null, null, null]);
+  assert.ok(isMissionControlNotice(notice));
+  // No turn to wait out: stamped at once, which is what raises its notification.
+  assert.equal(notice.announcedAs, "back");
+  assert.ok(registry.reportsToRead().some((report) => report.id === notice.id));
+  assert.ok(upserts(events).some((report) => report.id === notice.id && report.announcedAs === "back"));
+  const target = replyTarget(notice, [mkSession({ id: MISSION_CONTROL_REPORT_SESSION_ID })], []);
+  assert.deepEqual(target, { kind: "notice" }, "even a session that took the reserved id is never offered a reply");
+  assert.match(replyRefusal({ kind: "notice" }, "Mission Control"), /no one to reply to/);
+  assert.throws(() => reports.postNotice({ title: "", body: "x" }));
+});

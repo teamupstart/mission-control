@@ -2,7 +2,7 @@ import { Fragment } from "react";
 import { ENFORCEMENT_LABEL, enforcementHint, PULL_REQUEST_SKILL } from "@shared/skills.ts";
 import { agentList } from "@shared/agent.ts";
 import { capabilitiesFor, skillLoadingAgents, skillsAgents, visibleAgentTypes } from "@shared/harness-capabilities.ts";
-import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { GEMINI_INTEGRATION_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import type { SettingsScopeId } from "@shared/settings-registry.ts";
 import type { AgentType, SkillRow, SkillsView } from "@shared/types.ts";
@@ -77,14 +77,17 @@ function deliveryWords(row: { session: boolean; global: boolean }): string {
 
 /**
  * The global install switch and each harness's delivery, drawn only while the
- * session-scoped-skills preview is on (`view.delivery` is null otherwise).
+ * session-scoped-skills preview is on. The switch follows the browser's flag, the same gate
+ * the settings palette indexes it under, so a jump to `skills/global-install` lands even
+ * before the first poll answers (disabled until it does). The delivery list waits for the
+ * daemon's `view.delivery`, which is null while the preview is off on its side.
  */
 function GlobalInstall({
   view,
   dirs,
   update,
 }: {
-  view: SkillsView & { delivery: NonNullable<SkillsView["delivery"]> };
+  view: SkillsView | null;
   dirs: readonly string[];
   update: SkillsState["update"];
 }): React.JSX.Element {
@@ -113,22 +116,24 @@ function GlobalInstall({
               <input
                 id="skills-global-install"
                 type="checkbox"
-                checked={view.globalInstall}
-                disabled={!view.enabled}
+                checked={view?.globalInstall ?? false}
+                disabled={!view?.enabled}
                 onChange={(e) => void update({ globalInstall: e.target.checked })}
               />
             </span>
           </Tooltip>
         </div>
       </div>
-      <ul className="skills-delivery" aria-label="Skill delivery by harness">
-        {view.delivery.map((row) => (
-          <li key={row.agent}>
-            <span className="skills-delivery-agent">{AGENT_IDENTITY[row.agent].label}</span>
-            <span className="skills-delivery-how">{deliveryWords(row)}</span>
-          </li>
-        ))}
-      </ul>
+      {view?.delivery && (
+        <ul className="skills-delivery" aria-label="Skill delivery by harness">
+          {view.delivery.map((row) => (
+            <li key={row.agent}>
+              <span className="skills-delivery-agent">{AGENT_IDENTITY[row.agent].label}</span>
+              <span className="skills-delivery-how">{deliveryWords(row)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
     </>
   );
 }
@@ -220,6 +225,7 @@ function SkillRowView({
 export function SkillsPanel({ state }: { state: SkillsState }): React.JSX.Element {
   const { view, update, error } = state;
   const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
+  const sessionScopedSkills = useFeatureFlag(SESSION_SCOPED_SKILLS_FLAG_ID);
   const audience = skillsAudience(geminiEnabled);
   const { unskilled } = audience;
   const draftPreference = (
@@ -292,9 +298,7 @@ export function SkillsPanel({ state }: { state: SkillsState }): React.JSX.Elemen
         </label>
       </Tooltip>
 
-      {view?.delivery && (
-        <GlobalInstall view={{ ...view, delivery: view.delivery }} dirs={audience.skilledDirs} update={update} />
-      )}
+      {sessionScopedSkills && <GlobalInstall view={view} dirs={audience.skilledDirs} update={update} />}
 
       <div className="kb-row" data-anchor="skills/plan-storage">
         <div className="kb-row-text">

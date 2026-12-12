@@ -5,12 +5,11 @@ import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { recordsIn } from "../fixtures/records.ts";
-import { keepGlobalSkillLinks, waitForSessionScopedSkills } from "../fixtures/skills-global-install.ts";
+import { disableSessionScopedSkills, keepGlobalSkillLinks } from "../fixtures/skills-global-install.ts";
 
-// Session-scoped skills (preview), Pi and Gemini CLI.
+// Session-scoped skills, Pi and Gemini CLI.
 //
-// The operator turns the preview on in Settings and dispatches a Pi or Gemini CLI task; the
-// launched agent is handed its own skill folder by the mechanism its harness declares: Pi's
+// Each dispatched session gets a private skill folder through its harness's mechanism: Pi's
 // `--skill` on the terminal and `additionalSkillPaths` in the SDK, Gemini's private
 // `GEMINI_CLI_HOME` on both runtimes. No model tokens: the fake Pi SDK and fake Gemini record
 // what they were given, and a terminal launch is read off the wrapper the scripted terminal
@@ -39,20 +38,6 @@ async function turnOn(page: Page, daemon: DaemonHandle, filter: string, label: R
   await expect(row).toHaveAttribute("aria-pressed", "false");
   await row.click();
   await expect(flags.getByRole("button", { name: onName })).toHaveAttribute("aria-pressed", "true");
-}
-
-async function turnOnPreview(page: Page, daemon: DaemonHandle): Promise<void> {
-  await keepGlobalSkillLinks(daemon);
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const flags = page.getByRole("region", { name: "Feature flags", exact: true });
-  await flags.getByRole("textbox", { name: "Filter feature flags" }).fill("session-scoped");
-  await expect(flags.getByText("Give each Claude, Codex, Pi and Gemini CLI session Mission Control starts or resumes its enabled skills from a private folder of its own.", { exact: false })).toBeVisible();
-  await turnOn(page, daemon, "session-scoped", /^Session-scoped skills:/, "Session-scoped skills: on");
-  if (process.env.MC_E2E_EVIDENCE) {
-    mkdirSync(EVIDENCE, { recursive: true });
-    await page.screenshot({ path: join(EVIDENCE, "flag-row-on.png") });
-  }
-  await waitForSessionScopedSkills(daemon);
 }
 
 async function useRuntime(daemon: DaemonHandle, agent: "pi" | "gemini", runtime: "sdk" | "terminal"): Promise<void> {
@@ -139,11 +124,11 @@ test.describe("Pi", () => {
   const runtimes = (daemon: DaemonHandle) =>
     recordsIn<CreateRuntime>(join(daemon.recordDir, "pi-sdk"), (file) => file.startsWith("create-runtime-"));
 
-  test("with the preview on, a dispatched Pi SDK session's loader is handed its own skill folder", async ({ dashboard, daemon }) => {
+  test("a dispatched Pi SDK session's loader is handed its own skill folder", async ({ dashboard, daemon }) => {
     await installPiIntegration(dashboard, daemon);
     await useRuntime(daemon, "pi", "sdk");
     const skill = await firstSkill(daemon);
-    await turnOnPreview(dashboard, daemon);
+    await keepGlobalSkillLinks(daemon);
     await dropLinks(daemon, skill, ["pi-skills", "codex-skills"]);
     await dispatch(dashboard, daemon, "pi", "Summarize the readme", "amazon-bedrock/deepseek.v3.2");
 
@@ -161,11 +146,11 @@ test.describe("Pi", () => {
     await evidence("pi-sdk", { created, manifest });
   });
 
-  test("with the preview on, a dispatched Pi terminal is launched with --skill on its own folder", async ({ dashboard, daemon }) => {
+  test("a dispatched Pi terminal is launched with --skill on its own folder", async ({ dashboard, daemon }) => {
     await installPiIntegration(dashboard, daemon);
     await useRuntime(daemon, "pi", "terminal");
     const skill = await firstSkill(daemon);
-    await turnOnPreview(dashboard, daemon);
+    await keepGlobalSkillLinks(daemon);
     await dropLinks(daemon, skill, ["pi-skills", "codex-skills"]);
     await dispatch(dashboard, daemon, "pi", "Draft release notes");
 
@@ -182,7 +167,8 @@ test.describe("Pi", () => {
     await evidence("pi-terminal", { folder, held: listed(folder), manifest });
   });
 
-  test("with the preview off, a Pi SDK session is handed no skill folder", async ({ dashboard, daemon }) => {
+  test("with the flag explicitly off, a Pi SDK session is handed no skill folder", async ({ dashboard, daemon }) => {
+    await disableSessionScopedSkills(daemon);
     await installPiIntegration(dashboard, daemon);
     await useRuntime(daemon, "pi", "sdk");
     await dispatch(dashboard, daemon, "pi", "Count the files", "amazon-bedrock/deepseek.v3.2");
@@ -220,11 +206,11 @@ test.describe("Gemini CLI", () => {
     await turnOn(page, daemon, "gemini", /^Gemini CLI and SDK:/, "Gemini CLI and SDK: on");
   }
 
-  test("with the preview on, a dispatched Gemini ACP session loads its own skills beside the operator's", async ({ dashboard, daemon }) => {
+  test("a dispatched Gemini ACP session loads its own skills beside the operator's", async ({ dashboard, daemon }) => {
     const operatorSkills = operatorSkill(daemon);
     await turnOnGemini(dashboard, daemon);
     const skill = await firstSkill(daemon);
-    await turnOnPreview(dashboard, daemon);
+    await keepGlobalSkillLinks(daemon);
     await dropLinks(daemon, skill, ["gemini-skills", "codex-skills"]);
     await dispatch(dashboard, daemon, "gemini", "Summarize the readme");
 
@@ -249,7 +235,7 @@ test.describe("Gemini CLI", () => {
     await turnOnGemini(dashboard, daemon);
     await useRuntime(daemon, "gemini", "terminal");
     const skill = await firstSkill(daemon);
-    await turnOnPreview(dashboard, daemon);
+    await keepGlobalSkillLinks(daemon);
     await dropLinks(daemon, skill, ["gemini-skills", "codex-skills"]);
     await dispatch(dashboard, daemon, "gemini", "Draft release notes");
 
@@ -287,7 +273,8 @@ test.describe("Gemini CLI", () => {
     expect(listed(folder)).not.toContain(`mission-${skill.id}`);
   });
 
-  test("with the preview off, a Gemini ACP session loads the operator's skills as before and no folder is made", async ({ dashboard, daemon }) => {
+  test("with the flag explicitly off, a Gemini ACP session loads the operator's skills as before and no folder is made", async ({ dashboard, daemon }) => {
+    await disableSessionScopedSkills(daemon);
     operatorSkill(daemon);
     await turnOnGemini(dashboard, daemon);
     await dispatch(dashboard, daemon, "gemini", "Count the files");

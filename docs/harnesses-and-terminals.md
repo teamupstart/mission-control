@@ -545,11 +545,11 @@ wins](dispatch-and-backlog.md#default-model).
 
 ## Session skill delivery
 
-`HARNESS_CAPABILITIES.sessionSkills` says how a harness receives a private per-session skill
-folder behind the `session-scoped-skills` preview flag (see
-[Session-scoped skills](skills-and-settings.md#session-scoped-skills-preview)). It is declared
-only when every runtime the harness has is covered, and launchers read it rather than naming
-an agent.
+`HARNESS_CAPABILITIES.sessionSkills` describes how each harness receives its private skill
+folder on terminal and embedded launches. This delivery is on by default. The global link
+column lists the folders each harness reads when global links are present, including when
+**Also install for sessions Mission Control didn't start** is on.
+[Session-scoped skills](skills-and-settings.md#session-scoped-skills)
 
 | Harness | Terminal | Agent SDK | Reads global links of | Measured |
 | --- | --- | --- | --- | --- |
@@ -560,8 +560,8 @@ an agent.
 
 ## Resident skill isolation
 
-`HARNESS_CAPABILITIES.skillSelection` is distinct from the existing `skills` capability for
-installing and invoking global skills. Its value is `null` for Claude Code and Codex until a
+`HARNESS_CAPABILITIES.skillSelection` handles resident skill selection separately from
+delivery and invocation of the Mission Control catalog. Its value is `null` for Claude Code and Codex until a
 real installation passes exact-set isolation at launch and resume, including native additions,
 edits, deletions and built-in changes. Pi is outside the resident scope and also records `null`.
 

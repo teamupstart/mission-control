@@ -4,6 +4,10 @@
 
 Approved on 2026-08-24. This document plans the change and does not implement it. The operator chose to stop after the approved plan, so no phased implementation plan or task was created.
 
+Product rule 6 (machine-wide delivery) was superseded by
+[Session-scoped skills](../session-scoped-skills/plan.md). Default-on skills now reach sessions
+Mission Control starts or resumes, with machine-wide delivery available as an opt-in.
+
 ## Outcome
 
 Mission Control starts a truly unconfigured installation with every valid shipped skill enabled across every harness that declares a native skills directory. The first Plan or Scout dispatch therefore needs no Settings detour.

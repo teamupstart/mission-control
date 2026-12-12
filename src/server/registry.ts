@@ -2205,6 +2205,11 @@ export class Registry extends EventEmitter {
     if (featureEnabled(COPILOT_FLAG_ID)) this.emitEvent(event);
   }
 
+  /** Copilot's pending tip changed (`copilot_tip`, C9), only while its flag is on. Never replayed. */
+  emitCopilotTip(tip: import("@shared/copilot.ts").CopilotPendingTip | null): void {
+    if (featureEnabled(COPILOT_FLAG_ID)) this.emitEvent({ type: "copilot_tip", tip });
+  }
+
   emitVoiceCard(card: VoiceCard): void {
     if (featureEnabled(VOICE_FLAG)) this.emitEvent({ type: "voice_card", card });
   }

@@ -9,7 +9,12 @@ function failure(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
 }
 
-export function ResidentState({ profileId, profileName }: { profileId: string; profileName: string }): React.JSX.Element {
+export function ResidentState({ profileId, profileName, system = false }: {
+  profileId: string;
+  profileName: string;
+  /** A system resident (Copilot): its reset completes the live run, clears the folder and launches again. */
+  system?: boolean;
+}): React.JSX.Element {
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<ResidentStateView | null>(null);
   const [preview, setPreview] = useState<ResidentStatePreview | null>(null);
@@ -63,7 +68,7 @@ export function ResidentState({ profileId, profileName }: { profileId: string; p
     <Tooltip label="Browse this profile’s saved notes, watermarks and auto-memory">
       <button type="button" className="btn btn-ghost" disabled={busy} aria-haspopup="dialog" onClick={openViewer}>View state</button>
     </Tooltip>
-    <Tooltip label="Clear saved notes, watermarks and auto-memory after closing all runs">
+    <Tooltip label={system ? "End the current run, clear saved notes and auto-memory, and start again" : "Clear saved notes, watermarks and auto-memory after closing all runs"}>
       <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setConfirm(true)}>Reset state</button>
     </Tooltip>
     </div>
@@ -82,7 +87,9 @@ export function ResidentState({ profileId, profileName }: { profileId: string; p
     {/* Portaled like the viewer, and opened after it, so a reset reached from the keyboard while
         the viewer is up stacks above it instead of rendering, unclickable, beneath it. */}
     {confirm && createPortal(<WorkflowConfirmModal onClose={() => setConfirm(false)} request={{
-      title: "Reset resident state", body: "Permanently delete this profile’s saved notes, watermarks and auto-memory. Complete and close all its runs first; pausing is not enough. Profile settings and run history are kept.",
+      title: "Reset resident state", body: system
+        ? `This completes ${profileName}’s current conversation, permanently deletes its saved notes, learner record and auto-memory, and starts ${profileName} again. Profile settings and run history are kept.`
+        : "Permanently delete this profile’s saved notes, watermarks and auto-memory. Complete and close all its runs first; pausing is not enough. Profile settings and run history are kept.",
       confirmLabel: "Delete saved state", confirmHint: "Permanently clear this profile’s durable state", danger: true,
       onConfirm: () => {
         setConfirm(false);

@@ -164,11 +164,17 @@ test("the flag on starts Copilot, shown only in its own section of the Residents
   await expect(page.getByRole("region", { name: "Live run of Copilot" })).toContainText("Revision 1");
   await capture(page.locator("main.residents-page"), "03-copilot-section");
 
-  // Reset state is refused while its run is live, and says why.
+  // Reset state on Copilot, whose run is always live, ends that run, clears its state and starts
+  // it again (Phase 4): it is no longer refused.
+  const before = liveCopilotRuns(daemon)[0]!.id;
   await editor.getByRole("button", { name: "Reset state" }).click();
-  await page.getByRole("dialog", { name: "Reset resident state" }).getByRole("button", { name: "Delete saved state" }).click();
-  await expect(editor.getByRole("alert").filter({ hasText: /Complete and close every run/ })).toBeVisible();
-  await capture(editor, "04-reset-state-refused");
+  const confirm = page.getByRole("dialog", { name: "Reset resident state" });
+  await expect(confirm).toContainText("starts Copilot again");
+  await confirm.getByRole("button", { name: "Delete saved state" }).click();
+  await expect.poll(() => liveCopilotRuns(daemon).map((run) => run.id), { timeout: 60_000 }).not.toContain(before);
+  await expect.poll(() => liveCopilotRuns(daemon).length, { timeout: 60_000 }).toBe(1);
+  await expect(editor.getByRole("alert").filter({ hasText: /Complete and close every run/ })).toHaveCount(0);
+  await capture(editor, "04-reset-state-restarts");
 
   // Launching it by hand is refused at the daemon too.
   const launch = await fetch(`${daemon.baseURL}/api/residents/profiles/${encodeURIComponent(PROFILE_ID)}/launch`, {

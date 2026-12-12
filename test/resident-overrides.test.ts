@@ -62,3 +62,19 @@ test("the editor marks each overridden field", () => {
     ["execution.agent", "execution.model", "loop.iterationCap", "loop.spendCapUsd"],
   );
 });
+
+test("Copilot's own settings (Phase 4) are override keys only: validated, kept by compact, and never a revision section", async () => {
+  const { copilotSettingsOverride, COPILOT_SETTINGS_OVERRIDE_KEYS } = await import("../src/shared/resident-overrides.ts");
+  const overrides = { tips: { enabled: false, perDay: 1 as const }, dailyWake: { time: "08:30" }, teachingLevel: "advanced" as const };
+  assert.equal(ResidentProfileOverridesSchema.safeParse(overrides).success, true);
+  for (const bad of [{ tips: { perDay: 3 } }, { dailyWake: { time: "8:30" } }, { dailyWake: { time: "24:00" } }, { teachingLevel: "guru" }, { tips: { quiet: true } }]) {
+    assert.equal(ResidentProfileOverridesSchema.safeParse(bad).success, false, JSON.stringify(bad));
+  }
+  assert.deepEqual(compactProfileOverrides({ ...overrides, tips: { enabled: false, perDay: undefined } }), {
+    tips: { enabled: false }, dailyWake: { time: "08:30" }, teachingLevel: "advanced",
+  });
+  assert.deepEqual(copilotSettingsOverride({ loop: { enabled: false }, ...overrides }), overrides);
+  assert.deepEqual([...COPILOT_SETTINGS_OVERRIDE_KEYS], ["tips", "dailyWake", "teachingLevel"]);
+  // None of them changes the settings a run launches with, so none restarts Copilot.
+  assert.deepEqual(applyProfileOverrides(defaults, overrides), defaults);
+});

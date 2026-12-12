@@ -17,6 +17,10 @@ import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
 import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { CopilotSupervisor } from "./copilot/supervisor.ts";
+import { CopilotMemory } from "./copilot/memory.ts";
+import { readCopilotMemorySettings } from "./copilot/settings.ts";
+import { copilotDailyWakeAt } from "@shared/copilot.ts";
+import { isSystemResident } from "@shared/residents.ts";
 import { announceShaperFolder } from "./shaping/discovery.ts";
 import { wireShapingConfigEvents } from "./shaping/events.ts";
 import { startShaperSignIns } from "./shaping/sign-in/index.ts";
@@ -747,17 +751,13 @@ const residentLoop = new ResidentLoop({
   registry,
   sdk: sdkSessions,
   refreshSession: (session) => refreshRuntimeMeta(registry, session),
+  // Copilot's daily wake fires at its `dailyWake.time` when one is set (`docs/copilot.md#the-daily-wake`).
+  wakeAt: (run, dueAt, now) => {
+    if (!isSystemResident(run)) return undefined;
+    const time = readCopilotMemorySettings(run.profileId).settings.dailyWake.time;
+    return time ? copilotDailyWakeAt(time, run.settings.schedule.timeZone, dueAt, now) : undefined;
+  },
   returnToPrimary: (run, stillIdle): Promise<boolean> => residentFallback.returnAtWake(run, stillIdle),
-});
-// A resident's model fallback: it moves a run to its fallback when its provider runs out of
-// usage, and back at a later wake. Every move goes through `residents.launch`.
-const residentFallback: ResidentFallback = new ResidentFallback({
-  registry,
-  residents,
-  pause: (runId, reason) => residentLoop.pause(runId, reason),
-  resume: (runId) => residentLoop.resume(runId),
-  submit: (sessionId: string, text: string) => pendingTurns.submit(sessionId, text),
-  completeTask: (taskId: string, outcome: string): Promise<unknown> => tasks.complete(taskId, outcome),
 });
 // Keeps Copilot, the one system resident, running while its preview flag is on. It writes rows,
 // so it starts after the port is won and the resident loop has started, below.
@@ -768,6 +768,26 @@ const copilot = new CopilotSupervisor({
   completeTask: (taskId, outcome) => tasks.complete(taskId, outcome),
   enabled: () => featureEnabled(COPILOT_FLAG_ID),
   onFlagsChanged: (listener) => onFeatureFlagsChanged(() => listener()),
+  // Copilot always runs on the SDK runtime; a state reset stops the ended run's session first.
+  stopSession: async (sessionId) => { if (registry.getSession(sessionId)?.runtime === "sdk") await sdkSessions.stop(sessionId); },
+});
+// Copilot's memory: the learner record's one daemon writer, the feature-use counters and the tip
+// engine. Never calls a model. Starts with the supervisor, below.
+const copilotMemory = new CopilotMemory({
+  registry,
+  enabled: () => featureEnabled(COPILOT_FLAG_ID),
+  read: () => readCopilotMemorySettings(),
+  flagEnabled: (id) => featureEnabled(id),
+});
+// A resident's model fallback: it moves a run to its fallback when its provider runs out of
+// usage, and back at a later wake. Every move goes through `residents.launch`.
+const residentFallback: ResidentFallback = new ResidentFallback({
+  registry,
+  residents,
+  pause: (runId, reason) => residentLoop.pause(runId, reason),
+  resume: (runId) => residentLoop.resume(runId),
+  submit: (sessionId: string, text: string) => pendingTurns.submit(sessionId, text),
+  completeTask: (taskId: string, outcome: string): Promise<unknown> => tasks.complete(taskId, outcome),
 });
 tasks.registerResidentLaunch(
   (task, repository, runtime) => residents.composeLaunch(task, repository, runtime),
@@ -1145,6 +1165,7 @@ const app = buildApp({
   residents,
   residentLoop,
   copilot,
+  copilotMemory,
   ensembles,
   sdkSessions,
   sessionActions,
@@ -1263,7 +1284,10 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
       // Every native session must be restored before claim reconciliation reads its transcript.
       residentLoop.start();
       residentFallback.start();
-      if (!shutdownStarted) copilot.start();
+      if (!shutdownStarted) {
+        copilot.start();
+        copilotMemory.start();
+      }
       return startPoller(registry);
     },
     () => shutdownStarted,
@@ -1520,6 +1544,7 @@ async function shutdown(): Promise<void> {
   // Ask every embedded session's driver to close before we go. An SDK subprocess is OUR
   // child, unlike an agent in a tmux pane that outlives us, so this is the difference
   // between a harness closing its session file cleanly and it being killed mid-turn.
+  copilotMemory.stop();
   const stoppingCopilot = copilot.stop();
   const stoppingResidentFallback = residentFallback.stop();
   const stoppingResidentLoop = residentLoop.stop();

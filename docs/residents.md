@@ -181,8 +181,12 @@ changed, so a new default model reaches it unless you chose one. Setting a field
 shipped value removes that override. **Reset to defaults** removes them all. Each save restarts
 Copilot when it is next idle.
 
-**View state** reads its durable notes like any resident's. **Reset state** is refused while its
-run is live, which is always while the flag is on.
+**View state** reads its durable notes like any resident's. Its run is always live while the flag
+is on, so **Reset state** does not wait for you to close it: it ends Copilot's current
+conversation, stops that run's session, clears the state folder (its notes, its learner record and
+its auto-memory) and starts Copilot again, also when launch failures had stopped it. With the flag
+off it only clears the folder. Only a dashboard window may reset it. See
+[Copilot's memory](copilot.md#memory).
 
 ## Launching a resident
 
@@ -1303,7 +1307,9 @@ editor. It shows the directory path, lists the files, and previews one at a time
 `MEMORY.md` opens first when it exists, Markdown files are rendered, and any other file is shown
 verbatim. **Refresh** reloads the list and keeps the open file. Viewing never changes the files.
 **Reset state** asks before permanently clearing the files, including auto-memory. Complete and close every run first;
-pausing a loop leaves its session alive, so reset refuses it. Reset keeps profile settings and
+pausing a loop leaves its session alive, so reset refuses it. Copilot, whose run is always live, is
+the exception: its reset restarts it with the state cleared (see
+[Copilot, the system resident](#copilot-the-system-resident)). Reset keeps profile settings and
 run history. Run completion, pauses, daemon restarts and profile archival retain the state.
 Profiles are archived rather than hard-deleted, so archival retains their state too.
 

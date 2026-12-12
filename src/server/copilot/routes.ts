@@ -1,7 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { Context, Hono } from "hono";
-import { COPILOT_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { CopilotReadDocInputSchema, CopilotSearchDocsInputSchema } from "@shared/copilot.ts";
+import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import {
+  CopilotFeatureUseSchema,
+  CopilotForgetSchema,
+  CopilotReadDocInputSchema,
+  CopilotRecordLearningInputSchema,
+  CopilotSearchDocsInputSchema,
+  CopilotTipActionSchema,
+} from "@shared/copilot.ts";
 import {
   COPILOT_PAGE_TARGETS,
   COPILOT_SHOW_NOT_FOUND,
@@ -21,6 +28,8 @@ import type { Registry } from "../registry.ts";
 import { sessionControlCallerRefusal } from "../session-control.ts";
 import { copilotCaller } from "./caller.ts";
 import { CopilotDocsIndexUnavailable, readDocSection, searchDocs } from "./docs-index.ts";
+import type { CopilotMemory, CopilotRecordOutcome } from "./memory.ts";
+import { copilotProgress } from "./settings.ts";
 import { copilotWakeTurn } from "./tool-gate.ts";
 
 /**
@@ -162,4 +171,85 @@ function answer(c: Context, read: () => Response): Response {
     if (error instanceof CopilotDocsIndexUnavailable) return c.json({ error: "docs_index_unavailable", message: error.message }, 503);
     throw error;
   }
+}
+
+/**
+ * Copilot's memory (Phase 4, `docs/copilot.md#memory`), behind the `copilot` preview.
+ *
+ * Copilot's own tools, through `copilotCaller` (C3): `copilot_get_learner` reads the learner
+ * record, `copilot_record_learning` writes one entry, and `copilot_get_achievements` reads the
+ * person's progress, behind the `achievements` preview too. A wake turn may record only the
+ * `pendingTip` rewrite: the wake can only rewrite a tip.
+ *
+ * The dashboard's routes, for the operator alone (any agent or session is refused): What Copilot
+ * knows about you, Forget, the tip card's buttons, and the feature uses only a window sees.
+ */
+export function registerCopilotMemoryRoutes(app: Hono, registry: Registry, memory: CopilotMemory | undefined): void {
+  const gate = requireFeature(COPILOT_FLAG_ID);
+  const unavailable = (c: Context) => c.json({ error: "Copilot's memory is unavailable" }, 503);
+  const outcome = (c: Context, result: CopilotRecordOutcome) =>
+    result.ok ? c.json({ ok: true, message: result.message }) : c.json({ error: result.error }, result.status);
+
+  app.post("/mcp/copilot/learning/read", gate, (c) => {
+    const refused = refuseCaller(c, registry, "read Copilot's learner record");
+    if (refused) return refused;
+    if (!memory) return unavailable(c);
+    return c.json(memory.view());
+  });
+
+  app.post("/mcp/copilot/learning", gate, async (c) => {
+    const refused = refuseCaller(c, registry, "record what the person has learned");
+    if (refused) return refused;
+    if (!memory) return unavailable(c);
+    const parsed = await parseBody(c, CopilotRecordLearningInputSchema);
+    if (!parsed.ok) return parsed.res;
+    if (parsed.data.kind !== "pendingTip" && copilotWakeTurn(c, registry)) {
+      return c.json({
+        code: COPILOT_WAKE_CANNOT_ACT,
+        error: "On a wake turn Copilot may only rewrite the pending tip (kind pendingTip). Record lessons and preferences when the person talks to you.",
+      }, 403);
+    }
+    return outcome(c, memory.record(parsed.data));
+  });
+
+  app.post("/mcp/copilot/progress", gate, requireFeature(ACHIEVEMENTS_FLAG_ID), (c) => {
+    const refused = refuseCaller(c, registry, "read the person's progress");
+    if (refused) return refused;
+    const progress = copilotProgress();
+    if (!progress) return c.json({ error: "The person has switched this off in Settings." }, 404);
+    return c.json(progress);
+  });
+
+  const operatorOnly = (c: Context): Response | null =>
+    sessionControlCallerRefusal(c) !== null ? c.json({ error: "Only the person's own dashboard can do this." }, 403) : null;
+
+  app.get("/api/copilot/learner", gate, (c) => operatorOnly(c) ?? (memory ? c.json(memory.view()) : unavailable(c)));
+
+  app.post("/api/copilot/learner/forget", gate, async (c) => {
+    const refused = operatorOnly(c);
+    if (refused) return refused;
+    if (!memory) return unavailable(c);
+    const parsed = await parseBody(c, CopilotForgetSchema);
+    if (!parsed.ok) return parsed.res;
+    return outcome(c, memory.forget(parsed.data.kind, parsed.data.id));
+  });
+
+  app.post("/api/copilot/tips/:ruleId", gate, async (c) => {
+    const refused = operatorOnly(c);
+    if (refused) return refused;
+    if (!memory) return unavailable(c);
+    const parsed = await parseBody(c, CopilotTipActionSchema);
+    if (!parsed.ok) return parsed.res;
+    return outcome(c, memory.tipAction(c.req.param("ruleId"), parsed.data.action));
+  });
+
+  app.post("/api/copilot/feature-use", gate, async (c) => {
+    const refused = operatorOnly(c);
+    if (refused) return refused;
+    if (!memory) return unavailable(c);
+    const parsed = await parseBody(c, CopilotFeatureUseSchema);
+    if (!parsed.ok) return parsed.res;
+    memory.noteUses([parsed.data.feature]);
+    return c.body(null, 204);
+  });
 }

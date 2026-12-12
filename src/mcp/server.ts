@@ -36,6 +36,7 @@ import {
   missionMcpCallRefusal,
   missionMcpCallTag,
   missionMcpToolOffered,
+  MISSION_MCP_PROBE_ENV,
   parseMissionMcpAllowedCalls,
 } from "@shared/mission-mcp-calls.ts";
 import { setTimeout as delay } from "node:timers/promises";
@@ -48,7 +49,7 @@ import {
 import { reviewToolResult } from "@shared/review-item.ts";
 import { OUTCOME_LEDGER_FLAG_ID, RETRO_REPORT_MAX_COMMITS, RETRO_REPORT_RESULTS } from "@shared/outcome-ledger.ts";
 import { ENSEMBLE_LIMITS } from "@shared/ensemble.ts";
-import { COPILOT_SEARCH_LIMIT, CopilotReadDocInputSchema, CopilotSearchDocsInputSchema, type CopilotDocMatch, type CopilotDocPage } from "@shared/copilot.ts";
+import { COPILOT_FEATURES, COPILOT_SEARCH_LIMIT, COPILOT_TIP_RULE_IDS, CopilotReadDocInputSchema, CopilotSearchDocsInputSchema, type CopilotDocMatch, type CopilotDocPage } from "@shared/copilot.ts";
 import { COPILOT_PAGE_TARGETS, COPILOT_SHOW_TOURS, CopilotShowFieldsSchema } from "@shared/copilot-show.ts";
 import { SCOUT_REPORT_PATH_SHAPE, SCOUT_SUBMISSION_LIMITS } from "@shared/scouts.ts";
 import {
@@ -389,7 +390,7 @@ const server = new McpServer(
   const register = server.registerTool.bind(server) as (name: string, config: unknown, handler: (...args: unknown[]) => unknown) => unknown;
   // A restricted server (`ALLOWED_CALLS`) does not offer a tool its allowed calls never name.
   (server as unknown as { registerTool: typeof register }).registerTool = (name, config, handler) =>
-    missionMcpToolOffered(ALLOWED_CALLS, name)
+    missionMcpToolOffered(ALLOWED_CALLS, name, process.env[MISSION_MCP_PROBE_ENV] === "1")
       ? register(name, config, (...args: unknown[]) => currentToolCall.run(missionMcpCallTag(name, args[0]), () => handler(...args)))
       : undefined;
 }
@@ -1831,6 +1832,96 @@ server.registerTool(
       const body = (await res.json().catch(() => ({}))) as { outcome?: string; message?: string; error?: string; code?: string };
       if (!res.ok) return textResult(`Not shown (${res.status}): ${body.message ?? body.error ?? "unknown refusal"}`, true);
       return textResult(body.message ?? `The dashboard answered: ${body.outcome ?? "nothing"}.`);
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+// Copilot's memory (docs/copilot.md#memory): what the person has learned, the tips Mission
+// Control raised for them, and their progress. Copilot only. A wake may read, and may record only
+// a rewrite of the pending tip.
+server.registerTool(
+  "copilot_get_learner",
+  {
+    title: "Read what you know about the person",
+    description:
+      "Read the learner record: the lessons you taught and whether each landed, the tips Mission Control raised " +
+      "and their state, the features the person has used (counts and times only), their stated preferences, " +
+      "the tip pending in the console, and the teaching level to answer at. Read it at the start of every " +
+      "conversation and before teaching anything.",
+    inputSchema: {},
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async () => {
+    try {
+      const res = await http("/mcp/copilot/learning/read", "POST", {}, true, AbortSignal.timeout(30_000));
+      const body = (await res.json().catch(() => ({}))) as { error?: string; status?: string };
+      if (!res.ok) return textResult(`Not read (${res.status}): ${body.error ?? "unknown refusal"}`, true);
+      const repair = body.status === "repair"
+        ? "The learner record needs repair, so it reads as empty. Tell the person they can reset it from What Copilot knows about you.\n\n"
+        : "";
+      return textResult(`${repair}${JSON.stringify(body, null, 2)}`);
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+server.registerTool(
+  "copilot_record_learning",
+  {
+    title: "Record what the person has learned",
+    description:
+      "Record one entry in the learner record. kind lesson: a topic you taught (taught), that landed (learned) or that " +
+      "the person does not want (dismissed), with an optional short evidence note and the feature that shows it landed. " +
+      "kind preference: set or clear a stated preference. kind tip: mark a tip's rule learned or dismissed. " +
+      "kind pendingTip: rewrite the text of the tip pending for a rule into one personalized suggestion, at most " +
+      "280 characters; it never creates a tip. Never record message text, names or anything secret. On a wake, only " +
+      "pendingTip is accepted.",
+    inputSchema: {
+      kind: z.enum(["lesson", "preference", "tip", "pendingTip"]).describe("What to record"),
+      state: z.enum(["taught", "learned", "dismissed"]).optional().describe("lesson: taught, learned or dismissed. tip: learned or dismissed"),
+      topic: z.string().max(80).optional().describe("lesson: the topic, a few words"),
+      evidence: z.string().max(120).optional().describe("lesson: what showed it, at most 120 characters, never quoted message text"),
+      feature: z.enum(COPILOT_FEATURES).optional().describe("lesson: the feature use that will show it landed"),
+      action: z.enum(["set", "clear"]).optional().describe("preference: set or clear"),
+      key: z.string().max(40).optional().describe("preference: a short key such as verbosity"),
+      value: z.string().max(120).optional().describe("preference: the value to set"),
+      ruleId: z.enum(COPILOT_TIP_RULE_IDS).optional().describe("tip and pendingTip: the tip's rule"),
+      text: z.string().max(280).optional().describe("pendingTip: the personalized suggestion"),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async (input) => {
+    try {
+      const body = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
+      const res = await http("/mcp/copilot/learning", "POST", body, true, AbortSignal.timeout(30_000));
+      const answer = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+      if (!res.ok) return textResult(`Not recorded (${res.status}): ${answer.error ?? "unknown refusal"}`, true);
+      return textResult(answer.message ?? "Recorded.");
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+server.registerTool(
+  "copilot_get_achievements",
+  {
+    title: "Read the person's progress",
+    description:
+      "Read the person's progress in Mission Control: their level and its name, each unlock with when it happened, " +
+      "and each ladder's value. Use it to judge what to suggest next. Refused while the person has it switched off.",
+    inputSchema: {},
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async () => {
+    try {
+      const res = await http("/mcp/copilot/progress", "POST", {}, true, AbortSignal.timeout(30_000));
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) return textResult(`Not read (${res.status}): ${body.error ?? "unknown refusal"}`, true);
+      return textResult(JSON.stringify(body, null, 2));
     } catch (err) {
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);
     }

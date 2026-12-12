@@ -20,7 +20,8 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-ensemble-review-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { ENSEMBLE_HARD_LIMITS, readReviewAttemptReceipt } = await import("../src/shared/ensemble.ts");
+const { ENSEMBLE_HARD_LIMITS, ensembleReviewChargeCounts, readReviewAttemptReceipt } = await import("../src/shared/ensemble.ts");
+const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
 const { openDb } = await import("../src/server/db.ts");
 const { EnsembleStore, clearEnsembleTables } = await import("../src/server/ensembles/store.ts");
 const { EnsembleEngine, MAX_REVIEW_INFRA_ATTEMPTS } = await import("../src/server/ensembles/engine.ts");
@@ -686,6 +687,45 @@ test("each infrastructure retry waits longer than the last, on a durable receipt
     ["owed", "owed", null],
     "the last attempt owes no retry: that is the durable fact that says it is blocked",
   );
+});
+
+test("a review refused at the live deadline preserves its budgets and resumes from the same evidence", async (t) => {
+  let admitting = true;
+  let refuse = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const { store, gateway, engine, modelCalls } = harness({
+    runModel: (prompt) => {
+      if (!refuse) return validResponse(prompt);
+      admitting = false;
+      throw new LiveRunDraining();
+    },
+  });
+  const run = makeRun(store, bestOfNPlan(2));
+  await submitEveryMember(engine, gateway, store, run.id);
+
+  for (let i = 1; i <= ENSEMBLE_HARD_LIMITS.maxStageAttempts; i++) {
+    await waitFor(() => reviewAttempts(store, run.id).length === i && store.getRun(run.id)?.status === "waiting");
+    const stageId = reviewAttempts(store, run.id)[0]!.stageId;
+    assert.deepEqual(ensembleReviewChargeCounts(store.listStageAttempts(run.id), stageId), { model: 0, infrastructure: 0 });
+    assert.equal(readReviewAttemptReceipt(reviewAttempts(store, run.id).at(-1)!.output).kind, "draining");
+    assert.equal(modelCalls(), i);
+    assert.ok(store.listEvaluations(run.id).every((evaluation) => evaluation.status === "interrupted"));
+    assert.ok(store.listLlmCalls(run.id).every((call) => call.state === "interrupted" && call.errorCode === "live_run_draining"));
+    await engine.wake(run.id);
+    assert.equal(await engine.retryStage(run.id, stageId), false);
+    assert.equal(reviewAttempts(store, run.id).length, i);
+
+    // A new daemon can start the next attempt. Intentional drain never counts as a crash loop.
+    if (i === ENSEMBLE_HARD_LIMITS.maxStageAttempts) refuse = false;
+    admitting = true;
+    await engine.recover(run.id);
+  }
+
+  await waitFor(() => store.getRun(run.id)?.status === "awaiting_decision");
+  const evaluations = store.listEvaluations(run.id);
+  assert.equal(new Set(evaluations.map((evaluation) => evaluation.inputFingerprint)).size, 1);
+  assert.equal(reviewAttempts(store, run.id).at(-1)?.status, "succeeded");
+  assert.equal(liveRun.inFlight, 0);
 });
 
 test("a provider that always throws parks the run for an operator instead of failing it", async () => {

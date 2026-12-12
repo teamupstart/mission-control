@@ -276,6 +276,7 @@ export interface ClaudeSdkOneShotQueryOptions {
 export interface ClaudeSdkDeps {
   /** A failed constructor reports outstanding child lifetimes separately from its rejection. */
   query(params: {
+    assertCanStart?: () => void;
     childOwner?: import("../types.ts").SdkChildOwner;
     /** Start the CLI path as a script on this runtime: the voice practice agent. */
     scriptedRuntime?: import("../types.ts").ScriptedAgentLaunch["runtime"];
@@ -320,6 +321,7 @@ export interface ClaudeSdkOneShotQuery extends AsyncIterable<ClaudeSdkMessage> {
 /** The same vendor seam, narrowed to the one-shot call shape. */
 export interface ClaudeSdkOneShotDeps {
   query(params: {
+    assertCanStart?: () => void;
     prompt: string | AsyncIterable<ClaudeSdkUserMessage>;
     options: ClaudeSdkOneShotQueryOptions;
   }): Promise<ClaudeSdkOneShotQuery>;

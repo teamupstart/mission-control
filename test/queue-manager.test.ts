@@ -16,6 +16,7 @@ process.env.MISSION_HOME = home;
 const { openDb, getQueueItem } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
+const { liveRun } = await import("../src/server/live-run.ts");
 
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -201,6 +202,46 @@ test("a round-0 send stamps sentAt at the `sending` write, before anything is ty
     T1,
     "the send attempt is stamped before the tmux write, which is what a crash leaves behind",
   );
+});
+
+test("a confirmed drain refusal restores only the matching resend's prior pickup time", (t) => {
+  let draining = false;
+  t.mock.getter(liveRun, "state", () => draining ? "draining" : "live");
+  const registry = new Registry();
+  const queues = new QueueManager(registry);
+  seedSession(registry, "s-resend-drain", "agent-resend-drain");
+  const item = queues.add("s-resend-drain", "do the thing", 100)!;
+  assert.ok(queues.setState(item.id, { state: "sending", sendAttempts: 1 }, 110).ok);
+  const sent = queues.markSent(item.id, "sha", 0, 120);
+  assert.ok(sent.ok);
+  assert.equal(sent.item.state, "awaiting_pickup");
+  const resend = queues.setState(item.id, { state: "sending", sendAttempts: 2 }, 200);
+  assert.ok(resend.ok);
+  assert.equal(resend.item.sentAt, 200);
+  assert.equal(queues.setState(item.id, { refundDrainedResendAt: 200 }, 210).ok, false);
+  draining = true;
+  assert.equal(queues.setState(item.id, { refundDrainedResendAt: 120 }, 211).ok, false);
+  const restored = queues.setState(item.id, { refundDrainedResendAt: 200 }, 212);
+  assert.ok(restored.ok);
+  assert.equal(restored.item.state, "awaiting_pickup");
+  assert.equal(restored.item.sentAt, sent.item.sentAt);
+  assert.equal(restored.item.sendAttempts, 1);
+});
+
+test("crash recovery carries a normal resend's latest prewrite timestamp", () => {
+  const registry = new Registry();
+  const queues = new QueueManager(registry);
+  seedSession(registry, "s-resend-crash", "agent-resend-crash");
+  const item = queues.add("s-resend-crash", "do the thing", 100)!;
+  assert.ok(queues.setState(item.id, { state: "sending", sendAttempts: 1 }, 110).ok);
+  assert.ok(queues.markSent(item.id, "sha", 0, 120).ok);
+  assert.ok(queues.setState(item.id, { state: "sending", sendAttempts: 2 }, 200).ok);
+
+  const recovered = new QueueManager(registry).recover(item.id, 210);
+  assert.ok(recovered.ok);
+  assert.equal(recovered.item.sentAt, 200);
+  assert.equal(recovered.item.recoveredAt, 210);
+  assert.equal(recovered.item.sendAttempts, 2);
 });
 
 test("a reorder cannot move an in-flight item's recorded send time", () => {

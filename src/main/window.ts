@@ -32,6 +32,10 @@ export function stopWindowStartup(): void {
   startup?.stop();
 }
 
+export function showLiveDurationRefusal(): void {
+  void startup?.fail("live-duration-refused");
+}
+
 /**
  * Told when the window - and with it the renderer - is destroyed.
  *

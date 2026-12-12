@@ -26,6 +26,7 @@ import type {
 } from "../src/server/harness/claude/sdk-types.ts";
 import type { SdkEvent } from "../src/server/harness/types.ts";
 import { CompactionError } from "../src/server/harness/compaction.ts";
+import { LiveRun, LiveRunDraining } from "../src/server/live-run.ts";
 
 // What is at stake: this adapter is the only thing standing between the vendor's message
 // stream and every surface in the app. If a permission callback is projected wrongly, a
@@ -193,6 +194,28 @@ function launchOpts(over: Record<string, unknown> = {}) {
     ...over,
   } as Parameters<ReturnType<typeof claudeSdkSpec>["launch"]>[0];
 }
+
+test("expiry while resolving the Claude executable prevents the query from starting", async () => {
+  let now = 0;
+  const run = new LiveRun(1000, () => now);
+  const { deps } = fakeDeps();
+  const executable = deps.executable;
+  deps.executable = async () => {
+    now = 1000;
+    return executable();
+  };
+  let queries = 0;
+  const query = deps.query;
+  deps.query = async (params) => {
+    queries += 1;
+    return query(params);
+  };
+  await assert.rejects(
+    claudeSdkSpec(deps).launch(launchOpts({ assertCanStart: () => run.assertCanStart() })),
+    LiveRunDraining,
+  );
+  assert.equal(queries, 0);
+});
 
 test("resident compaction waits for the observed native boundary and result", async () => {
   const { deps, started } = fakeDeps();
@@ -1203,6 +1226,70 @@ test("an authentication failure the CLI never closes still ends the turn and rec
   assert.equal(starts[1]!.options.resume, "agent-auth-wedged");
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(starts[1]!.turns[0]?.message.content, "continue after claude login");
+});
+
+test("expiry while stopping a stale Claude query prevents its authentication relaunch", async (t) => {
+  let now = 0;
+  const run = new LiveRun(1000, () => now);
+  const { starts, deps } = wedgedAuthDeps({ staleIgnoresInputClose: true });
+  const startQuery = deps.query;
+  deps.query = async (params) => {
+    params.assertCanStart?.();
+    return startQuery(params);
+  };
+  const handle = await claudeSdkSpec(deps).launch(launchOpts({
+    prompt: "",
+    assertCanStart: () => run.assertCanStart(),
+  }));
+  t.after(() => handle.stop());
+
+  const stale = starts[0]!.query;
+  const stopStale = stale.return.bind(stale);
+  stale.return = () => {
+    now = 1000;
+    return stopStale();
+  };
+  stale.emit(INIT("agent-auth-expiring"));
+  await collect(handle.events, event => event.kind === "bound");
+  stale.emit(NOT_LOGGED_IN("agent-auth-expiring"));
+  await collect(handle.events, event => event.kind === "turn_done");
+  let ended = false;
+  const exit = collect(handle.events, event => event.kind === "exited").then((events) => {
+    ended = true;
+    return events;
+  });
+
+  await assert.rejects(handle.sendIfIdle({ text: "continue after claude login" }), LiveRunDraining);
+  assert.deepEqual(stale.control, ["return"]);
+  assert.equal(starts.length, 1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(ended, false, "auth deferral leaves the conversation owned until daemon shutdown");
+  await handle.stop();
+  assert.ok((await exit).some(event => event.kind === "exited"));
+});
+
+test("expiry during a Claude replacement query's startup prevents its first submitted input", async (t) => {
+  let now = 0;
+  const run = new LiveRun(1000, () => now);
+  const { starts, deps } = wedgedAuthDeps({ staleIgnoresInputClose: false });
+  const startQuery = deps.query;
+  deps.query = async (params) => {
+    params.assertCanStart?.();
+    const query = await startQuery(params);
+    if (params.options.resume === "agent-auth-handoff") now = 1000;
+    return query;
+  };
+  const assertCanSubmit = () => run.assertCanStart();
+  const handle = await claudeSdkSpec(deps).launch(launchOpts({ prompt: "", assertCanStart: assertCanSubmit }));
+  t.after(() => handle.stop());
+  starts[0]!.query.emit(INIT("agent-auth-handoff"));
+  await collect(handle.events, event => event.kind === "bound");
+  starts[0]!.query.emit(NOT_LOGGED_IN("agent-auth-handoff"));
+  await collect(handle.events, event => event.kind === "turn_done");
+
+  await assert.rejects(handle.send({ text: "continue after claude login" }, assertCanSubmit), LiveRunDraining);
+  assert.equal(starts.length, 2, "the already-admitted replacement query started");
+  assert.equal(starts[1]!.turns.length, 0, "the new query never received the refused turn");
 });
 
 test("authentication recovery resumes even when the stale process never drains after return()", async (t) => {

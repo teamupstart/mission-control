@@ -1,3 +1,4 @@
+import { liveRun, LiveRunDraining } from "./live-run.ts";
 import { transferForNote, transferHold } from "./session-transfers/store.ts";
 import { randomUUID } from "node:crypto";
 import type { MessageSendDisposition, PendingTurn, ServerEvent, Session, SdkSendDisposition, TurnOrigin } from "@shared/types.ts";
@@ -318,7 +319,7 @@ export class PendingTurnManager {
   private readonly settlementRetries = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly idleTimers = new Map<string, ArmedDrain>();
   private readonly pickup = new Map<string, PickupCandidate>();
-  private readonly terminalDrainBoundaries = new Map<string, TerminalDrainBoundary>();
+  private readonly terminalDrainBoundaries = new Map<string, Set<TerminalDrainBoundary>>();
   private readonly sdkHandoffs = new Map<string, SdkHandoff>();
   private readonly interruptions = new Map<string, { turn: PendingTurn; cancel: () => void }>();
   private readonly interruptHolds = new Map<string, number>();
@@ -395,6 +396,43 @@ export class PendingTurnManager {
     this.steerScans.clear();
   }
 
+  /** Retain submitted turns until pickup and completion are observed or their owner leaves. */
+  hasInFlightTerminalWork(): boolean {
+    return this.pickup.size > 0 || this.terminalDrainBoundaries.size > 0;
+  }
+
+  /** Register before writing and return a release for a confirmed refusal of this paste. */
+  retainTerminalSubmission(sessionId: string, writeBoundaryAt: number): (() => void) | undefined {
+    if (this.stopped || liveRun.deadline === null) return;
+    const session = this.registry.getSession(sessionId);
+    if (!session || session.runtime !== "terminal") return;
+    const key = noteKeyFor(session);
+    const boundary: TerminalDrainBoundary = { sessionId, writeBoundaryAt, activityObservedAt: null };
+    this.addTerminalDrainBoundary(key, boundary);
+    this.cancelIdleTimer(key);
+    return () => {
+      const currentKey = this.knownKeys.get(sessionId) ?? key;
+      if (this.removeTerminalDrainBoundaries(currentKey, entry => entry === boundary)) this.scheduleDrain(currentKey);
+    };
+  }
+
+  private addTerminalDrainBoundary(key: string, boundary: TerminalDrainBoundary): void {
+    const boundaries = this.terminalDrainBoundaries.get(key) ?? new Set<TerminalDrainBoundary>();
+    boundaries.add(boundary);
+    this.terminalDrainBoundaries.set(key, boundaries);
+  }
+
+  private removeTerminalDrainBoundaries(key: string, remove: (boundary: TerminalDrainBoundary) => boolean): boolean {
+    const boundaries = this.terminalDrainBoundaries.get(key);
+    if (!boundaries) return false;
+    const size = boundaries.size;
+    for (const boundary of boundaries) {
+      if (remove(boundary)) boundaries.delete(boundary);
+    }
+    if (!boundaries.size) this.terminalDrainBoundaries.delete(key);
+    return boundaries.size !== size;
+  }
+
   /**
    * Establish reset as a delivery boundary before reset policy clears durable rows.
    *
@@ -412,7 +450,7 @@ export class PendingTurnManager {
     }
     this.resetPreserve.set(sessionId, preserve);
     this.cancelIdleTimer(key);
-    this.terminalDrainBoundaries.delete(key);
+    this.removeTerminalDrainBoundaries(key, entry => entry.sessionId === sessionId);
 
     const active = this.activeDeliveries.get(sessionId);
     if (active) {
@@ -427,7 +465,7 @@ export class PendingTurnManager {
     const current = this.registry.getSession(sessionId);
     // An accepted turn may have installed this boundary just before the reset marker became
     // visible. Reset owns all later work, so an old turn must not hold its new outbox closed.
-    this.terminalDrainBoundaries.delete(key);
+    this.removeTerminalDrainBoundaries(key, entry => entry.sessionId === sessionId);
     for (const turn of current?.pendingTurns ?? []) {
       if (turn.state === "uncertain") preserve.add(turn.id);
     }
@@ -806,9 +844,7 @@ export class PendingTurnManager {
       const key = this.knownKeys.get(event.id);
       this.knownKeys.delete(event.id);
       if (key) {
-        if (this.terminalDrainBoundaries.get(key)?.sessionId === event.id) {
-          this.terminalDrainBoundaries.delete(key);
-        }
+        this.removeTerminalDrainBoundaries(key, boundary => boundary.sessionId === event.id);
         const owner = this.registry.sessionForNoteKey(key);
         if (owner) this.observeSession(owner);
         else if (!transferForNote(key)) this.registry.forgetSteers(key);
@@ -881,29 +917,11 @@ export class PendingTurnManager {
     if (sdkHandoff && sdkHandoff.sessionId !== session.id && session.state !== "exited") {
       sdkHandoff.ownershipUncertain = true;
     }
-    const drainBoundary = this.terminalDrainBoundaries.get(key);
-    if (drainBoundary) {
-      if (drainBoundary.sessionId !== session.id || session.state === "exited") {
-        this.terminalDrainBoundaries.delete(key);
-      } else {
-        const observedAt = this.pickupActivityAt(session, drainBoundary.writeBoundaryAt);
-        if (observedAt !== null) {
-          drainBoundary.activityObservedAt = Math.max(
-            drainBoundary.activityObservedAt ?? drainBoundary.writeBoundaryAt, observedAt,
-          );
-        }
-        // One passive read can contain both the start and completion of a fast turn.
-        if (
-          drainBoundary.activityObservedAt !== null && session.stateConfirmed &&
-          session.state === "idle" &&
-          (session.lastActivity ?? 0) >= drainBoundary.activityObservedAt
-        ) {
-          this.terminalDrainBoundaries.delete(key);
-        } else {
-          this.cancelIdleTimer(key);
-          return;
-        }
-      }
+    this.removeTerminalDrainBoundaries(key, boundary =>
+      boundary.sessionId === session.id && this.terminalBoundarySettled(session, boundary));
+    if (this.terminalDrainBoundaries.has(key)) {
+      this.cancelIdleTimer(key);
+      return;
     }
     const candidate = this.pickup.get(key);
     if (candidate && candidate.sessionId !== session.id && session.state !== "exited") {
@@ -939,23 +957,41 @@ export class PendingTurnManager {
       : null;
   }
 
+  private terminalBoundarySettled(session: Session, boundary: TerminalDrainBoundary): boolean {
+    if (session.state === "exited") return false;
+    const observedAt = this.pickupActivityAt(session, boundary.writeBoundaryAt);
+    if (observedAt !== null) {
+      boundary.activityObservedAt = Math.max(boundary.activityObservedAt ?? boundary.writeBoundaryAt, observedAt);
+    }
+    // One passive read can contain both the start and completion of a fast turn.
+    return boundary.activityObservedAt !== null && session.stateConfirmed && session.state === "idle" &&
+      (session.lastActivity ?? 0) >= boundary.activityObservedAt;
+  }
+
+  private moveTerminalDrainBoundaries(sessionId: string, fromKey: string, toKey: string): void {
+    this.removeTerminalDrainBoundaries(fromKey, boundary => {
+      if (boundary.sessionId !== sessionId) return false;
+      this.addTerminalDrainBoundary(toKey, boundary);
+      return true;
+    });
+  }
+
   private moveConversationKey(sessionId: string, fromKey: string, toKey: string): void {
     this.cancelIdleTimer(fromKey);
     const candidate = this.pickup.get(fromKey);
     const sdkHandoff = this.sdkHandoffs.get(fromKey);
-    const drainBoundary = this.terminalDrainBoundaries.get(fromKey);
     if (
       (candidate && candidate.sessionId !== sessionId) ||
       (sdkHandoff && sdkHandoff.sessionId !== sessionId)
     ) {
       if (candidate) candidate.ownershipUncertain = true;
       if (sdkHandoff) sdkHandoff.ownershipUncertain = true;
+      // The other session owns the queue, but the moving session still owns its drain holds.
+      this.moveTerminalDrainBoundaries(sessionId, fromKey, toKey);
       return;
     }
     if (!rekeyPendingTurns(fromKey, toKey, this.deps.now())) {
-      if (drainBoundary?.sessionId === sessionId) {
-        this.terminalDrainBoundaries.delete(fromKey);
-      }
+      this.removeTerminalDrainBoundaries(fromKey, boundary => boundary.sessionId === sessionId);
       return;
     }
     if (candidate) {
@@ -968,10 +1004,7 @@ export class PendingTurnManager {
       sdkHandoff.turn.noteKey = toKey;
       this.sdkHandoffs.set(toKey, sdkHandoff);
     }
-    if (drainBoundary?.sessionId === sessionId) {
-      this.terminalDrainBoundaries.delete(fromKey);
-      this.terminalDrainBoundaries.set(toKey, drainBoundary);
-    }
+    this.moveTerminalDrainBoundaries(sessionId, fromKey, toKey);
     this.registry.refreshPendingTurns(fromKey);
     this.registry.refreshPendingTurns(toKey);
   }
@@ -988,10 +1021,10 @@ export class PendingTurnManager {
    * driver events are the only thing that ever pokes its card, would never ask again.
    */
   private canDrain(session: Session): boolean {
-    const drainBoundary = this.terminalDrainBoundaries.get(noteKeyFor(session));
+    const drainBoundaries = this.terminalDrainBoundaries.get(noteKeyFor(session));
     return (
       !this.stopped &&
-      drainBoundary?.sessionId !== session.id &&
+      !Array.from(drainBoundaries ?? []).some(boundary => boundary.sessionId === session.id) &&
       session.stateConfirmed &&
       session.state === "idle" &&
       // `activePaneDialog`, not the raw field, because that helper is where this codebase
@@ -1160,6 +1193,8 @@ export class PendingTurnManager {
   }
 
   private async drainOne(key: string): Promise<void> {
+    if (!liveRun.allowsStart()) return;
+    using _operation = liveRun.track();
     if (this.stopped || this.draining.has(key) || this.pickup.has(key) || transferForNote(key)) return;
     const session = this.registry.sessionForNoteKey(key);
     if (!session) return;
@@ -1554,10 +1589,11 @@ export class PendingTurnManager {
         );
         // Withdrawn only when the refusal came before the acceptance boundary (see above).
         if (!handoff.acceptanceBoundaryCrossed) withdrawPersonDelivery(personSend);
-      } else if (handoff.acceptanceBoundaryCrossed) {
+      } else if (handoff.acceptanceBoundaryCrossed && !(err instanceof LiveRunDraining)) {
         // Once the supervisor crossed its serialized acceptance guard, a thrown
         // transport response is not proof of refusal: Codex may already have written
-        // `turn/start`. Keep fail-closed uncertainty instead of automatically replaying
+        // `turn/start`. A typed drain refusal proves the driver never submitted the turn.
+        // Keep fail-closed uncertainty for every other error instead of automatically replaying
         // the same text on the next idle transition. markBoundaryUncertain also carries
         // the row through a concurrent reset.
         this.markBoundaryUncertain(
@@ -1597,6 +1633,7 @@ export class PendingTurnManager {
     let spokenRefusal: string | null = null;
     let spokenEcho: HumanEchoTicket | null = null;
     const beforeWrite = (): string | null => {
+      if (!boundaryCrossed && !liveRun.allowsStart()) return new LiveRunDraining().message;
       const current = this.registry.getSession(session.id);
       if (
         !current ||
@@ -1644,12 +1681,12 @@ export class PendingTurnManager {
 
     let result: InjectResult;
     try {
-      result = await this.deps.inject(session, turn.text, undefined, beforeWrite);
+      result = await this.deps.inject(session, turn.text, undefined, beforeWrite, () => liveRun.assertCanStart());
     } catch (err) {
       result = {
         ok: false,
         error: errorMessage(err),
-        pasted: true,
+        pasted: !(err instanceof LiveRunDraining),
         submitVerified: false,
       };
     }
@@ -1751,6 +1788,7 @@ export class PendingTurnManager {
   }
 
   private acceptanceBlocker(handoff: SdkHandoff, steer = false): string | null {
+    if (!liveRun.allowsStart()) return new LiveRunDraining().message;
     const current = this.registry.getSession(handoff.sessionId);
     if (current && transferHold(current)) return transferHold(current);
     if (
@@ -1879,6 +1917,7 @@ export class PendingTurnManager {
       const interrupt = async (): Promise<void> => {
         try {
           const beforeInterrupt = (): string | null => {
+            if (!liveRun.allowsStart()) return new LiveRunDraining().message;
             const blocker = guard();
             if (blocker) return blocker;
             const current = this.registry.getSession(session.id)!;
@@ -1951,7 +1990,7 @@ export class PendingTurnManager {
     // is observed and a later idle transition proves that work finished. When a hook or
     // passive read already supplied pickup evidence, carry that evidence into the boundary
     // so only the corresponding idle transition remains.
-    this.terminalDrainBoundaries.set(turn.noteKey, {
+    this.addTerminalDrainBoundary(turn.noteKey, {
       sessionId,
       writeBoundaryAt: candidate.boundaryAt,
       activityObservedAt: candidate.pickupObservedAt,

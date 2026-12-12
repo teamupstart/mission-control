@@ -619,6 +619,7 @@ export const PersonaWorkloadResultSchema = z.discriminatedUnion("status", [
       "invalid_request",
       "artifact_unavailable",
       "provider_unavailable",
+      "live_run_draining",
       "invalid_verdict",
       "audit_unavailable",
       "cancelled",

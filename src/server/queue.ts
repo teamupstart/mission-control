@@ -6,6 +6,7 @@ import type { SetWorkItemState, Wrapup } from "@shared/protocol.ts";
 import { isTerminalItem } from "./registry.ts";
 import type { Registry } from "./registry.ts";
 import { nextQueueSeq } from "./db.ts";
+import { liveRun } from "./live-run.ts";
 
 /**
  * Work-item states that move an item forward on the session's behalf. While the item's note
@@ -19,6 +20,14 @@ const BLOCKER_HELD_ITEM_STATES: ReadonlySet<WorkItem["state"]> = new Set<WorkIte
   "sending", "awaiting_pickup", "in_progress", "verifying", "verified",
 ]);
 const BLOCKER_HELD_ERROR = "the session is blocked on someone else; its queue is held until the blocker is cleared";
+
+interface ResendAttempt {
+  attemptedAt: number;
+  pickupAt: number;
+  round: number;
+  sendAttempts: number;
+  deliveryRuntime: WorkItem["deliveryRuntime"];
+}
 
 /**
  * Owns the session work-queue lifecycle: the batch of work you load up for one
@@ -34,6 +43,10 @@ const BLOCKER_HELD_ERROR = "the session is blocked on someone else; its queue is
  */
 export class QueueManager {
   constructor(private registry: Registry) {}
+
+  /** A confirmed refusal can restore this anchor only within the same daemon. A crash still
+   * recovers from the latest durable sending stamp, while the write's outcome is unknown. */
+  private readonly resendAttempts = new Map<string, ResendAttempt>();
 
   /** A session's full queue (items + wrap-up state), or null when it has none. */
   get(sessionId: string): SessionQueue | null {
@@ -239,6 +252,9 @@ export class QueueManager {
   ): { ok: true; item: WorkItem } | { ok: false; error: string } {
     const item = this.registry.getQueueItem(itemId);
     if (!item) return { ok: false, error: "no such item" };
+    if (patch.refundDrainedResendAt !== undefined) {
+      return this.refundDrainedResend(item, patch.refundDrainedResendAt, now);
+    }
     if (patch.state && BLOCKER_HELD_ITEM_STATES.has(patch.state) && this.registry.hasBlockerForKey(item.noteKey)) {
       return { ok: false, error: BLOCKER_HELD_ERROR };
     }
@@ -284,7 +300,35 @@ export class QueueManager {
       updatedAt: now,
       completedAt: isTerminalItem(state) ? item.completedAt ?? now : null,
     };
-    return this.write(next);
+    const resend = state === "sending" && item.state === "awaiting_pickup" && item.sentAt !== null
+      && liveRun.state !== "unbounded"
+      && item.round === next.round && item.sendAttempts + 1 === next.sendAttempts
+      ? {
+          attemptedAt: now,
+          pickupAt: item.sentAt,
+          round: next.round,
+          sendAttempts: next.sendAttempts,
+          deliveryRuntime: item.deliveryRuntime,
+        }
+      : undefined;
+    return this.write(next, resend);
+  }
+
+  private refundDrainedResend(item: WorkItem, attemptedAt: number, now: number) {
+    const resend = this.resendAttempts.get(item.id);
+    if (liveRun.state !== "draining" || item.state !== "sending" || !resend
+      || item.sentAt !== attemptedAt || resend.attemptedAt !== attemptedAt
+      || item.round !== resend.round || item.sendAttempts !== resend.sendAttempts) {
+      return { ok: false as const, error: "this drained resend is no longer current" };
+    }
+    return this.write({
+      ...item,
+      state: "awaiting_pickup",
+      sentAt: resend.pickupAt,
+      sendAttempts: resend.sendAttempts - 1,
+      deliveryRuntime: resend.deliveryRuntime,
+      updatedAt: now,
+    });
   }
 
   /**
@@ -297,9 +341,11 @@ export class QueueManager {
    * "the daemon fell over". Catching it here keeps the guarantee and makes it
    * legible.
    */
-  private write(item: WorkItem): { ok: true; item: WorkItem } | { ok: false; error: string } {
+  private write(item: WorkItem, resend?: ResendAttempt): { ok: true; item: WorkItem } | { ok: false; error: string } {
     try {
       this.registry.putQueueItem(item);
+      if (resend) this.resendAttempts.set(item.id, resend);
+      else this.resendAttempts.delete(item.id);
       recordAutomationTransition(`${item.id}:${item.round}`, { feature: "queues", action: "queue_item",
         outcome: automationOutcome(item.state), coverage: "owner_transition" },
         operationObservation.getStore()?.context.actor ?? { kind: "unknown", origin: "daemon", basis: "unknown" });

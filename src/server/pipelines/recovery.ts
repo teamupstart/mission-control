@@ -92,6 +92,7 @@ export async function preparePipelineRetry(input: {
   lifecycle: PipelineEngineerLifecycle;
   capabilities: PipelineEngineerCapabilities;
   authorized: () => boolean;
+  beforeReserve?: () => string | null;
 }): Promise<PipelineRecoveryResult> {
   if (!input.authorized()) return fail("task_conflict", CONSENT_WITHDRAWN);
   if (!input.capabilities.readiness || !input.capabilities.ownedAttempts ||
@@ -130,6 +131,8 @@ export async function preparePipelineRetry(input: {
     }
   }
   if (!input.authorized()) return fail("task_conflict", CONSENT_WITHDRAWN);
+  const blocked = input.beforeReserve?.();
+  if (blocked) return fail("task_conflict", blocked);
   const reserved = reservePipelineCommissionRetry({
     guard: input.guard,
     launchKey: randomUUID(),

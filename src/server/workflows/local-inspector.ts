@@ -2,6 +2,7 @@ import { InspectorVerdictSchema, DEFAULT_LOCAL_INSPECTOR_SEVERITY, type LocalIns
 import { approvedPath } from "@shared/repository-policy.ts";
 import { checkBlockedReason, effectiveWorkflowCommandTimeoutMs, emptyWorkflowCommandView, type WorkflowCheckOutcome } from "@shared/workflow.ts";
 import { resolveMaxDiffBytes } from "../inspector/review-core.ts";
+import { LiveRunDraining } from "../live-run.ts";
 import { planLocalReview, SEVERITY_RANK } from "../inspector/verdict.ts";
 import { buildLocalReviewPrompt } from "../inspector/prompt.ts";
 import { renderLocalInspectorFindings } from "../inspector/findings-text.ts";
@@ -165,6 +166,7 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
         : "Local Inspector found no unresolved issues.",
     } };
   } catch (error) {
+    if (error instanceof LiveRunDraining) throw error;
     return block(`Local Inspector could not complete repository review. ${scrubSecrets(error instanceof Error ? error.message : "Retry after checking repository access and provider setup.").slice(0, 1000)}`);
   } finally {
     // A review that threw may still have returned from its provider: a repository adapter

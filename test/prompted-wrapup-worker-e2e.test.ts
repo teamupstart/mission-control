@@ -10,8 +10,10 @@ import { fileURLToPath } from "node:url";
 import { getRequestListener } from "@hono/node-server";
 import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
 import { VERIFY_FAILURE_CAP } from "../src/server/foreman/queue-machine.ts";
+import { LIVE_RUN_DRAINING_CODE } from "../src/shared/daemon-protocol.ts";
+import { FOREMAN_LIVE_REMAINING_MS_HEADER } from "../src/shared/protocol.ts";
 import { isWrapupPayload } from "../src/shared/queue.ts";
-import type { Session, SessionDiff, SessionQueue } from "../src/shared/types.ts";
+import type { Session, SessionDiff, SessionQueue, WorkItem } from "../src/shared/types.ts";
 import type { WorkflowStagedEvidenceList } from "../src/shared/workflow.ts";
 import { mkMuxHandle, mkTaskSummary } from "./helpers/session-fixture.ts";
 import { waitForWorkerObservation } from "./helpers/worker-observation.ts";
@@ -154,9 +156,11 @@ async function startStub(
       const routed = route(req, url, raw);
       if (typeof routed === "function") return routed(req, res);
       // Existing fixture routes use a generic 200/null for unmodelled reads.
-      const answer = url.pathname.endsWith("/workflow-input-decisions") && (!routed || (routed.status === 200 && routed.json === null))
-        ? { status: 200, json: [] }
-        : routed;
+      let answer = routed;
+      if (!routed || (routed.status === 200 && routed.json === null)) {
+        if (url.pathname === "/api/health") answer = { status: 200, json: { ok: true } };
+        if (url.pathname.endsWith("/workflow-input-decisions")) answer = { status: 200, json: [] };
+      }
       const status = answer?.status ?? 200;
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(answer ? answer.json : null));
@@ -387,6 +391,137 @@ function cfg(over: Record<string, unknown> = {}): Record<string, unknown> {
 // independent idle windows. The bound matches the E2E per-host ceiling and avoids a process
 // burst when this file runs beside the rest of the unit suite.
 describe("prompted wrap-up worker", { concurrency: 4 }, () => {
+
+test("a queued Foreman send holds daemon admission through its drain refund without invoking a model", async t => {
+  const repo = tmp("foreman-drain-queue-");
+  const fake = mkFakeClaude({ fail: false });
+  const item: WorkItem = {
+    id: "queued-item", noteKey: "agent-1", seq: 0, intent: "Add retry handling.", state: "queued",
+    round: 1, baseSha: null, transcriptAnchor: null, gaps: [], sendAttempts: 2, verifyFailures: 0,
+    escalationReason: null, lastVerdict: null, approvedAt: null, proposedPayload: null,
+    recoveredAt: null, revision: 0, createdAt: 0, updatedAt: 0, sentAt: null, completedAt: null,
+  };
+  const session = mkSession(repo, { queue: {
+    openCount: 1, totalCount: 1, inFlightState: null, inFlightIntent: null, round: 1,
+    blockingGaps: 0, verifiedCount: 0, escalatedCount: 0, drained: false,
+    wrapupAskedAt: null, wrapupAnswered: false, updatedAt: 0,
+  } });
+  const queue = mkQueue(repo, { items: [item] });
+  const order: string[] = [];
+  let grant: ServerResponse | null = null;
+  let grantedId: string | undefined;
+  let drained = false;
+  let released = false;
+  const stub = await startStub((_req, url, raw) => {
+    const path = url.pathname;
+    if (path === "/api/foreman/config") return { status: 200, json: cfg({ mode: "live", repoAllowlist: [repo] }) };
+    if (path === "/api/foreman/heartbeat") {
+      const request = JSON.parse(raw) as { liveWork?: { kind: string; id: string } };
+      if (!request.liveWork) return { status: 200, json: { leader: true, liveRun: drained ? "draining" : "live" } };
+      if (request.liveWork.kind === "acquire") {
+        if (drained) return { status: 409, json: { code: LIVE_RUN_DRAINING_CODE } };
+        order.push("acquire");
+        grantedId = request.liveWork.id;
+        return (_incoming, res) => {
+          grant = res;
+          res.writeHead(200, { [FOREMAN_LIVE_REMAINING_MS_HEADER]: "10000" });
+          res.write("\n");
+        };
+      }
+      order.push(request.liveWork.id === grantedId && grant ? "release" : "unowned release");
+      grant?.end();
+      released = true;
+      return { status: 204, json: null };
+    }
+    if (path === "/api/sessions") return { status: 200, json: [session] };
+    if (path === "/api/reviews" || path === "/api/queues") return { status: 200, json: [] };
+    if (path.endsWith("/goal")) return { status: 200, json: goalRecord };
+    if (path.endsWith("/queue")) return { status: 200, json: queue };
+    if (path.endsWith("/state")) {
+      const patch = JSON.parse(raw) as { state: WorkItem["state"]; sendAttempts: number };
+      order.push(`${patch.state}:${patch.sendAttempts}:${grant ? "owned" : "unowned"}`);
+      item.state = patch.state;
+      item.sendAttempts = patch.sendAttempts;
+      return { status: 200, json: item };
+    }
+    if (path.endsWith("/inject")) {
+      order.push("inject");
+      drained = true;
+      return { status: 409, json: { error: "timed drain", code: LIVE_RUN_DRAINING_CODE, pasted: false } };
+    }
+    if (path.endsWith("/diff")) return { status: 200, json: { ok: true, headSha: "head", patch: "", truncated: false } };
+    if (path.endsWith("/transcript")) return { status: 200, json: { messages: [], truncated: false } };
+    return { status: 200, json: null };
+  });
+  t.after(stub.close);
+  const output = await runWorker({ port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 15_000, until: () => released });
+  assert.deepEqual(order, ["acquire", "sending:3:owned", "inject", "queued:2:owned", "release"], output);
+  assert.equal(readFileSync(fake.log, "utf8"), "", output);
+});
+
+test("automatic queue wrap-up holds daemon admission until its answer is saved", async t => {
+  const repo = tmp("foreman-drain-wrapup-");
+  const fake = mkFakeClaude({ fail: false });
+  const item: WorkItem = {
+    id: "completed-item", noteKey: "agent-1", seq: 0, intent: "Add retry handling.", state: "verified",
+    round: 1, baseSha: null, transcriptAnchor: null, gaps: [], sendAttempts: 1, verifyFailures: 0,
+    escalationReason: null, lastVerdict: null, approvedAt: null, proposedPayload: null,
+    recoveredAt: null, revision: 0, createdAt: 0, updatedAt: 0, sentAt: 0, completedAt: 1,
+  };
+  const queue = mkQueue(repo, { items: [item] });
+  const session = mkSession(repo, { queue: {
+    openCount: 0, totalCount: 1, inFlightState: null, inFlightIntent: null, round: 1,
+    blockingGaps: 0, verifiedCount: 1, escalatedCount: 0, drained: true,
+    wrapupAskedAt: null, wrapupAnswered: false, updatedAt: 0,
+  } });
+  const order: string[] = [];
+  let grant: ServerResponse | undefined;
+  let grantedId: string | undefined;
+  let expired = false;
+  const stub = await startStub((req, url, raw) => {
+    const path = url.pathname;
+    if (path === "/api/foreman/config") return { status: 200, json: cfg({
+      mode: "live", repoAllowlist: [repo], wrapupTriggers: ["drain"], wrapup: "pr",
+    }) };
+    if (path === "/api/foreman/heartbeat") {
+      const { liveWork } = JSON.parse(raw) as { liveWork?: { kind: string; id: string } };
+      if (!liveWork) return { status: 200, json: { leader: true, liveRun: expired ? "draining" : "live" } };
+      if (liveWork.kind === "acquire") {
+        if (expired) return { status: 409, json: { code: LIVE_RUN_DRAINING_CODE } };
+        order.push("acquire");
+        grantedId = liveWork.id;
+        return (_incoming, res) => {
+          grant = res;
+          res.writeHead(200, { [FOREMAN_LIVE_REMAINING_MS_HEADER]: "10000" });
+          res.write("\n");
+        };
+      }
+      order.push(liveWork.id === grantedId ? "release" : "unowned release");
+      grant?.end();
+      return { status: 204, json: null };
+    }
+    if (path === "/api/sessions") return { status: 200, json: [session] };
+    if (path === "/api/reviews" || path === "/api/queues") return { status: 200, json: [] };
+    if (path.endsWith("/goal")) return { status: 200, json: goalRecord };
+    if (path.endsWith("/queue") && req.method === "GET") return { status: 200, json: queue };
+    if (path.endsWith("/workflow-completion")) return { status: 200, json: { claimed: false, reason: "no_binding" } };
+    if (path.endsWith("/queue/wrapup/drain")) {
+      order.push("mark");
+      queue.wrapupAskedAt = Date.now();
+    }
+    if (path.endsWith("/inject")) {
+      order.push("inject");
+      expired = true;
+    }
+    if (path.endsWith("/queue/wrapup") && req.method === "PUT") order.push(grant ? "owned answer" : "unowned answer");
+    return { status: 200, json: null };
+  });
+  t.after(stub.close);
+  const output = await runWorker({ port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 15_000,
+    until: () => order.includes("release") || order.includes("unowned answer") });
+  assert.deepEqual(order, ["acquire", "mark", "inject", "owned answer", "release"], output);
+  assert.equal(readFileSync(fake.log, "utf8"), "", output);
+});
 
 test("a daemon blip on the queue read never double-fires a wrap-up, and never stalls triage", async () => {
   // The bug this pins: `client.queue()` used to coerce a throw to `null`, and `null` is

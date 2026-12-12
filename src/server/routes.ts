@@ -1,3 +1,4 @@
+import { liveRun, LiveRunDraining } from "./live-run.ts";
 import { admitWorkStart } from "./voice/direct-answer-playback.ts";
 import { deliveredAnswerLevel, operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
 import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
@@ -391,7 +392,7 @@ import {
   UpdateWorkflowBindingSchema,
   WrapupSchema,
 } from "@shared/protocol.ts";
-import { advertisedDaemonCapabilities } from "@shared/daemon-protocol.ts";
+import { advertisedDaemonCapabilities, LIVE_RUN_DRAINING_CODE } from "@shared/daemon-protocol.ts";
 import {
   HEADLESS_MODE_FLAG_ID,
   LEFTOVER_CHECKOUTS_FLAG_ID,
@@ -513,6 +514,7 @@ import {
   foremanPlannerControl,
   foremanStatus,
   getForemanConfig,
+  holdsForemanLease,
   recordForemanPlannerHealth,
   recordForemanHealth,
   dismissForemanHealthIssues,
@@ -520,6 +522,7 @@ import {
   requestForemanPlannerRetry,
   setForemanConfig,
 } from "./foreman/config.ts";
+import { holdForemanLiveWork, releaseForemanLiveWork } from "./foreman/live-admission.ts";
 import { getBacklogPlan, setBacklogPlan } from "./backlog.ts";
 import { getAwayConfig, setAwayConfig } from "./away/config.ts";
 import { buildDigest } from "./away/digest.ts";
@@ -2102,6 +2105,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     c.json({
       ok: true,
       service: "mission-control",
+      liveRun: liveRun.state,
       version: SERVICE_VERSION,
       pid: process.pid,
       capabilities: advertisedDaemonCapabilities({ headlessMode: featureEnabled(HEADLESS_MODE_FLAG_ID) }),
@@ -6856,6 +6860,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (result.ok && result.pendingTurn) retainTurnOperation(result.pendingTurn.id, promptActor(origin, c.req.raw.headers));
       return c.json(result, result.ok ? 200 : 409);
     }
+    // A literal newline can submit a terminal prompt even without the trailing Enter.
+    const literalSubmit = /[\r\n]/.test(parsed.data.text);
+    const startsTerminalTurn = session.runtime === "terminal" && (parsed.data.submit || literalSubmit);
+    const draining = () => ({
+      ok: false as const, pasted: false as const, error: new LiveRunDraining().message, code: LIVE_RUN_DRAINING_CODE,
+    });
+    if (startsTerminalTurn && !liveRun.allowsStart()) return c.json(draining(), 409);
     // These words may race a delegated send of the same ones; say so before they are written.
     // An unsubmitted draft counts too: the operator's Enter turns it into a message outside
     // Mission Control, so it stays in flight until the race window closes.
@@ -6911,13 +6922,29 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         sent.ok ? 200 : 500,
       );
     }
-    const r = await sendText(
-      session,
-      parsed.data.text,
-      parsed.data.submit,
-      undefined,
-      () => foremanBlockedNow(registry, session.id, origin) ?? registry.promptResourceBlockerForSession(session.id),
-    );
+    using _operation = startsTerminalTurn ? liveRun.track() : undefined;
+    let admitted = false;
+    let drainRefused = false;
+    let releaseSubmission: (() => void) | undefined;
+    const r = await sendText(session, parsed.data.text, parsed.data.submit, undefined, phase => {
+      const blocker = foremanBlockedNow(registry, session.id, origin) ?? registry.promptResourceBlockerForSession(session.id);
+      if (blocker) return blocker;
+      if (startsTerminalTurn && !admitted) {
+        if (!liveRun.allowsStart()) {
+          drainRefused = true;
+          return draining().error;
+        }
+        admitted = true;
+      }
+      if (startsTerminalTurn && (phase === "submit" || literalSubmit)) {
+        releaseSubmission ??= pendingTurns?.retainTerminalSubmission(session.id, Date.now());
+      }
+      return null;
+    });
+    if (r.pasted === false) {
+      releaseSubmission?.();
+      if (drainRefused && otherSend) withdrawOtherSend(otherSend);
+    }
     // Refused before anything reached the pane (no handle, the pane lock held, a guard): the
     // person's words never landed. A write that was attempted, even one whose Enter failed and
     // left a draft, keeps the announcement.
@@ -6931,6 +6958,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       actor: promptActor(origin, c.req.raw.headers),
       operationId: resolveOperationContext(c.req.raw.headers).operationId ?? undefined,
     });
+    if (drainRefused) return c.json(draining(), 409);
     return c.json(r, r.ok ? 200 : 500);
   });
 
@@ -7352,6 +7380,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
           ?? codeRabbitGuard() ?? stackGuard() ?? foremanBlockedNow(registry, session.id, origin)
           ?? registry.promptResourceBlockerForSession(session.id),
         origin,
+        (sessionId, boundaryAt) => pendingTurns?.retainTerminalSubmission(sessionId, boundaryAt),
       )
     ).catch((error: unknown) => ({ ok: false, error: String(error), pasted: undefined }))
       .finally(() => {
@@ -7414,7 +7443,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         return c.json({ ...r, amendmentError: "Could not file the Goal amendment confirmation." });
       }
     }
-    return c.json(r, r.ok ? 200 : 500);
+    return c.json(r, r.ok ? 200 : "code" in r && r.code === LIVE_RUN_DRAINING_CODE ? 409 : 500);
   });
 
   // Ask a session to run its own retrospective, or create the appropriate follow-up Task.
@@ -8716,7 +8745,24 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.post("/api/foreman/heartbeat", async (c) => {
     const parsed = await parseBody(c, ForemanHeartbeatSchema);
     if (!parsed.ok) return parsed.res;
-    return c.json(claimForemanLease(parsed.data.workerId));
+    const { workerId, liveWork } = parsed.data;
+    if (!liveWork) return c.json({ ...claimForemanLease(workerId), liveRun: liveRun.state });
+    if (liveWork.kind === "release") {
+      releaseForemanLiveWork(workerId, liveWork.id);
+      return c.body(null, 204);
+    }
+    // Work admission is subordinate to the existing lease. It cannot acquire leadership.
+    if (!holdsForemanLease(workerId)) return c.json({ error: "that worker does not hold the Foreman lease" }, 409);
+    if (!liveRun.allowsStart()) {
+      return c.json({ error: new LiveRunDraining().message, code: LIVE_RUN_DRAINING_CODE }, 409);
+    }
+    const remainingMs = liveRun.remainingMs;
+    if (remainingMs === null) return c.body(null, 204);
+    if (remainingMs <= 0) {
+      return c.json({ error: new LiveRunDraining().message, code: LIVE_RUN_DRAINING_CODE }, 409);
+    }
+    return holdForemanLiveWork(workerId, liveWork.id, c.req.raw.signal, remainingMs)
+      ?? c.json({ error: "that Foreman live grant is unavailable" }, 409);
   });
 
   // A leader handing the lease back on a clean shutdown, so a standby takes over
@@ -10561,6 +10607,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         task: alongside ? createWithin(create, alongside) : create(),
       };
     } catch (error) {
+      if (error instanceof LiveRunDraining) {
+        return { ok: false, status: 409, body: { error: `${error.message} Use Add to backlog to save this task.` } };
+      }
       if (error instanceof TaskDependencyError || error instanceof PlanStoreError) {
         return { ok: false, status: 409, body: { error: error.message } };
       }

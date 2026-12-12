@@ -21,6 +21,10 @@ const COPY: Record<StartupScreen, { title: string; description: string }> = {
     title: "Reconnecting to Mission Control",
     description: "The dashboard could not load. We will keep trying, or you can retry now.",
   },
+  "live-duration-refused": {
+    title: "Timed live run could not start",
+    description: "Check daemon.log for the startup error. Set MISSION_LIVE_DURATION to a valid duration such as 45s, or unset it for an untimed run. Then reopen Mission Control.",
+  },
 };
 
 /**
@@ -38,9 +42,10 @@ export function startupPage(
 ): string {
   const warning = launchWarning ? escapeText(launchWarning) : null;
   const { title, description } = COPY[screen];
-  return localShellPage(`<div class="mark" aria-hidden="true"></div><div role="status"><h1>${title}</h1><p>${description}</p></div>
+  const refused = screen === "live-duration-refused";
+  return localShellPage(`${refused ? "" : '<div class="mark" aria-hidden="true"></div>'}<div role="${refused ? "alert" : "status"}"><h1>${title}</h1><p>${description}</p></div>
 ${warning ? `<p class="warning" role="alert">${warning}</p>` : ""}
-${screen === "starting" ? "" : `<a href="${STARTUP_RETRY_URL}">Retry now</a><p class="hint">If this continues, quit and reopen Mission Control.</p>`}`, false, background);
+${screen === "starting" || refused ? "" : `<a href="${STARTUP_RETRY_URL}">Retry now</a><p class="hint">If this continues, quit and reopen Mission Control.</p>`}`, false, background);
 }
 
 /** An installation choice cannot start the daemon just to draw its confirmation. */

@@ -148,8 +148,10 @@ export interface DaemonHandle {
   crash(): Promise<void>;
   /** Gracefully suspend SDK sessions, retaining the home and database for restart(). */
   shutdown(): Promise<void>;
+  /** Wait for an autonomous graceful shutdown without signalling the daemon. */
+  waitForShutdown(): Promise<void>;
   /**
-   * Boot a fresh daemon on the same port and home after `crash()` or `shutdown()`.
+   * Boot a fresh daemon on the same port and home after the previous process exits.
    *
    * `envChanges` alters the successor's environment - an `undefined` value removes a variable -
    * for the states a different launch produces on the same installation, such as a Mac its
@@ -869,7 +871,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   };
 
   const restart = async (envChanges: Record<string, string | undefined> = {}): Promise<void> => {
-    if (!exited) throw new Error("restart() is for a dead daemon - call crash() or shutdown() first");
+    if (!exited) throw new Error("restart() requires the previous daemon process to have exited");
     for (const [key, value] of Object.entries(envChanges)) {
       if (value === undefined) delete isolatedEnv[key];
       else isolatedEnv[key] = value;
@@ -883,12 +885,18 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     await awaitBoot();
   };
 
+  const waitForShutdown = async (): Promise<void> => {
+    const { code, signal } = exited ?? await new Promise<{ code: number | null; signal: string | null }>(resolve => {
+      child.once("exit", (code, signal) => resolve({ code, signal }));
+    });
+    if (code !== 0 || signal !== null) {
+      throw new Error(`daemon did not shut down gracefully (code ${code}, signal ${signal}):\n${log}`);
+    }
+  };
+
   const shutdown = async (): Promise<void> => {
     if (exited) throw new Error("shutdown() requires a running daemon");
-    const gone = new Promise<void>((resolve, reject) => child.once("exit", (code, signal) => {
-      if (code === 0 && signal === null) resolve();
-      else reject(new Error(`daemon did not shut down gracefully (code ${code}, signal ${signal}):\n${log}`));
-    }));
+    const gone = waitForShutdown();
     child.kill("SIGTERM");
     await gone;
   };
@@ -933,6 +941,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     startForeman,
     crash,
     shutdown,
+    waitForShutdown,
     restart,
     desktopLaunchConfig: () => {
       if (!exited) throw new Error("Crash the fixture daemon before transferring its home to Electron");

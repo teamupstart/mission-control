@@ -49,6 +49,7 @@ import {
   flushPendingSpend,
   loadSpendOutbox,
   sweepSpendOutbox,
+  withForemanLiveSettlement,
 } from "./client.ts";
 import { setLlmSpendSink } from "../llm/spend.ts";
 import { ForemanHealthTracker, ForemanHealthPublisher } from "./health.ts";
@@ -128,7 +129,8 @@ import { BacklogPlannerCircuit } from "./planner-circuit.ts";
 import { verifyItem } from "./queue-verify.ts";
 import type { RegisteredEvidenceInput, RegisteredEvidenceItem } from "./queue-prompt.ts";
 import type { StandardsBundle } from "../standards.ts";
-import { DEFAULT_LLM_RUNNER_ID, llmRunner } from "../llm/index.ts";
+import { configureLlmAdmission, DEFAULT_LLM_RUNNER_ID, llmRunner } from "../llm/index.ts";
+import { LiveRunDraining } from "../live-run.ts";
 import { configureClaudeRunnerTransport } from "../llm/claude.ts";
 import { configureCodexRunnerTransport } from "../llm/codex.ts";
 import { configureGeminiRunnerTransport } from "../llm/gemini.ts";
@@ -392,6 +394,7 @@ function noteDecisionLogWrite(error: string | null): void {
 const WORKER_ID = `${process.pid}-${randomUUID().slice(0, 8)}`;
 /** Whether we currently hold the worker lease. Owned by the renewal timer. */
 let isLeader = false;
+let foremanDraining = false;
 
 /**
  * Renew the lease on a BACKGROUND TIMER, not from the loop. This is the
@@ -413,6 +416,7 @@ function startLeaseRenewal(client: ForemanClient): void {
     // A daemon we cannot reach means we CANNOT claim leadership: assuming it
     // because the ask failed is exactly how two workers end up draining the queue.
     isLeader = r?.leader ?? false;
+    if (r) foremanDraining = r.liveRun === "draining";
     if (was && !isLeader) log("lost the lease - standing by");
     if (!was && isLeader) log("acquired the lease - this worker is the leader");
     // A heartbeat republishes even unchanged diagnostics after a daemon restart.
@@ -422,11 +426,21 @@ function startLeaseRenewal(client: ForemanClient): void {
   setInterval(() => void beat(), LEASE_RENEW_MS).unref?.();
 }
 
+async function runAdmittedForemanWork<T>(client: ForemanClient, run: (signal?: AbortSignal) => Promise<T>): Promise<T> {
+  try {
+    return await client.runWithLiveAdmission(WORKER_ID, run);
+  } catch (error) {
+    if (error instanceof LiveRunDraining) foremanDraining = true;
+    throw error;
+  }
+}
+
 async function main(): Promise<void> {
   // A standalone Foreman has no Electron parent to enrich its environment. Initialize the
   // same contract before any model runner can resolve or launch an agent CLI.
   await initializeExecutableEnvironment();
   const client = new ForemanClient();
+  configureLlmAdmission((run) => runAdmittedForemanWork(client, run));
   healthPublisher = new ForemanHealthPublisher(workerHealth, async (snapshot) => {
     if (!isLeader) throw new Error("not the Foreman leader");
     await client.reportHealth(WORKER_ID, snapshot);
@@ -547,7 +561,7 @@ async function main(): Promise<void> {
     // workers double-answering a needs-you prompt is a real harm too, and
     // pendingStillLive narrows that window without closing it (both can pass the
     // re-check and then both send).
-    if (!isLeader) {
+    if (!isLeader || foremanDraining) {
       await sleep(IDLE_MS);
       continue;
     }
@@ -594,12 +608,14 @@ async function main(): Promise<void> {
     // exactly backwards: the pass where the whole fleet is quiet is the pass most likely
     // to have capacity to launch into.
     try {
-      if (await workerHealth.observe({ operation: "autopilot" }, () => runBacklogAutopilot(client, cfg))) advanced = true;
+      if (await workerHealth.observe({ operation: "autopilot" }, () =>
+        withForemanLiveSettlement(() => runBacklogAutopilot(client, cfg)))) advanced = true;
     } catch (err) {
-      log(`backlog autopilot failed (${String(err)})`);
+      if (!(err instanceof LiveRunDraining)) log(`backlog autopilot failed (${String(err)})`);
     } finally {
       await publishBacklogPlannerHealth(client);
     }
+    if (foremanDraining) continue;
 
     // A fleet-level loop over external engine halts. The Conductor switch is independent of
     // backlog autopilot, but the worker lease and Foreman's own master switch still gate it.
@@ -634,11 +650,12 @@ async function main(): Promise<void> {
     // ownership/current-state check immediately before delivery and remains unknown on a
     // lost response, so a worker restart cannot turn uncertainty into a double-send.
     try {
-      const recovered = await workerHealth.observe({ operation: "ship-recovery" }, () => runShipShepherd(client, cfg, nudgedThisPass, previews));
+      const recovered = await workerHealth.observe({ operation: "ship-recovery" }, () =>
+        withForemanLiveSettlement(() => runShipShepherd(client, cfg, nudgedThisPass, previews)));
       for (const id of recovered) nudgedThisPass.add(id);
       if (recovered.size > 0) advanced = true;
     } catch (err) {
-      log(`pre-PR ship recovery failed (${String(err)})`);
+      if (!(err instanceof LiveRunDraining)) log(`pre-PR ship recovery failed (${String(err)})`);
     }
 
     if (targets.length === 0) {
@@ -657,11 +674,13 @@ async function main(): Promise<void> {
       } catch {
         break;
       }
-      if (!cfg.enabled || !isLeader) break;
+      if (!cfg.enabled || !isLeader || foremanDraining) break;
 
       try {
-        if (await workerHealth.observe({ operation: "session", session }, () => processTarget(client, cfg, session, reviews, nudgedThisPass, previews))) advanced = true;
+        if (await workerHealth.observe({ operation: "session", session }, () =>
+          withForemanLiveSettlement(() => processTarget(client, cfg, session, reviews, nudgedThisPass, previews)))) advanced = true;
       } catch (err) {
+        if (err instanceof LiveRunDraining) break;
         log(`error processing ${session.name} (${session.id}): ${String(err)}`);
       }
       await sleep(BETWEEN_MS);
@@ -2270,13 +2289,11 @@ async function processTarget(
     !sessionIntentMatches(await client.goal(fresh.id).catch(() => null), action.intentGuard)
   ) return false;
 
-  const outcome = await applyQueueAction(
-    actions,
-    fresh,
-    action,
-    qcfg,
-    Date.now(),
-  );
+  const apply = () => applyQueueAction(actions, fresh, action, qcfg, Date.now());
+  // Keep the grant through a delivery's receipt or the refund of a refused send.
+  const outcome = action.kind === "send" || action.kind === "resend" || action.kind === "auto-wrapup"
+    ? await runAdmittedForemanWork(client, apply)
+    : await apply();
   if (outcome.kind === "sent") log(`${fresh.name}: sent item "${oneLine(outcome.item.intent)}"`);
   else if (outcome.kind === "proposed")
     log(`${fresh.name}: drafted item "${oneLine(outcome.item.intent)}" (awaiting Approve)`);

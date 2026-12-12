@@ -100,6 +100,7 @@ const {
   readGeminiEnvelope,
 } = await import("../src/server/llm/gemini.ts");
 const { GEMINI_SDK_NO_CREDENTIAL, geminiAcceptsZeroThinking } = await import("../src/server/llm/gemini-sdk.ts");
+const { LiveRunDraining, withLiveRunAdmission } = await import("../src/server/live-run.ts");
 const { ProviderFailure } = await import("../src/server/llm/provider-failure.ts");
 const { setLlmSpendSink } = await import("../src/server/llm/spend.ts");
 const { GEMINI_PRICE_VERSION } = await import("../src/shared/gemini-pricing.ts");
@@ -197,6 +198,36 @@ test("the registry files Gemini under its own id with every capability stated", 
     assert.ok(dir.endsWith("/chats"));
   }
   assert.equal(typeof runner.killLiveRuns, "function");
+});
+
+test("headless Gemini rechecks admission after executable discovery", async () => {
+  clearRecording();
+  let expired = false;
+  const run = withLiveRunAdmission(() => {
+    if (expired) throw new LiveRunDraining();
+  }, () => runner.run("work", { model: "gemini-2.5-flash" }));
+  expired = true;
+  await assert.rejects(run, LiveRunDraining);
+  assert.equal(existsSync(RUN_ARGS), false);
+});
+
+test("SDK Gemini rechecks admission after client creation", async () => {
+  const fake = fakeGenAi();
+  let expired = false;
+  await withSdk({
+    ...fake.deps,
+    createClient: async auth => {
+      await Promise.resolve();
+      expired = true;
+      return fake.deps.createClient(auth);
+    },
+  }, async () => {
+    await assert.rejects(withLiveRunAdmission(() => {
+      if (expired) throw new LiveRunDraining();
+    }, () => runner.run("work", { model: "gemini-2.5-flash" })), LiveRunDraining);
+  });
+  assert.equal(fake.auths.length, 1);
+  assert.deepEqual(fake.requests, []);
 });
 
 test("a headless run starts fresh, with no tools, in its own empty directory", async () => {

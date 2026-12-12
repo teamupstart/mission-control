@@ -300,6 +300,43 @@ depends on how the daemon was started:
 The daemon reads its environment once, when it starts, so a variable set or changed afterwards
 reaches shapers only after a restart. `GET /api/shaping` reports it as `unset` until then.
 
+
+## Timed live runs
+
+Start the daemon with `MISSION_LIVE_DURATION=1h30m npm start` to opt into a timed run.
+The daemon reads the environment variable at startup. It accepts composed integer `h`,
+`m`, `s` units, such as `45s`, `90m`, `2h` or `1h30m`, from one second through 30 days.
+An invalid value prevents startup. Leave the variable unset for an unbounded run.
+Only the operator can configure the duration through the process environment.
+When its daemon refuses a timed launch, the desktop shows the configuration error and
+leaves the daemon stopped. The exact reason is recorded in `daemon.log`.
+
+One monotonic deadline bounds the instance's admission window from process startup.
+Restarting an internal scheduler does not renew it. At expiry, `/api/health` reports
+`liveRun: "draining"` and the daemon logs that it is draining. Queued tasks, workflow
+attempts, pending messages and capacity retries stop starting. Launch preparation rechecks
+the deadline before handing work to a runtime. Queued and retryable work remains available
+for the next daemon startup; expiry does not fail or complete it.
+
+Active turns and workflow executions finish, record their ordinary results and release
+resources. Ensemble finalizations already in progress save their results or recovery state.
+Foreman uses the daemon's deadline for model calls, queued deliveries and automatic queue wrap-up.
+The daemon waits while Foreman records an admitted result or restores a refused delivery to its
+prior queue state. A workflow check still preparing its checkout defers a dependency claim that has
+yet to begin. A terminal prompt submitted before expiry can still await acknowledgement from its
+worker. Initial task dispatch keeps observing that worker even after its last acknowledgement
+timeout, until the worker acknowledges the prompt, exits, or the operator settles the task.
+If the operator already started a turn in a terminal whose task prompt was deferred, the
+terminal and its checkout are kept. A failed cleanup can also leave a checkout on the queued
+task. Reclaim any retained terminal or checkouts before dispatching or assigning the task
+again, or before changing its repositories.
+Once those operations have settled, the daemon follows its existing clean
+shutdown path, including when idle at expiry. A standalone daemon exits 0. When the desktop app
+owns the daemon, the app quits after the daemon exits. There is no forced drain timeout.
+A task waiting for human input can therefore keep a run draining indefinitely. SIGINT,
+SIGTERM and desktop Quit retain their existing immediate shutdown behavior.
+
+
 ## Shaper sign-in storage
 
 A shaper's sign-in is kept in the macOS Keychain, or in the daemon's memory where there is

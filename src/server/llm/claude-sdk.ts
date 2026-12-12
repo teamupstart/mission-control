@@ -14,6 +14,7 @@ import { validateLlmImages } from "./images.ts";
 import { claudeProviderFailure, ProviderFailure } from "./provider-failure.ts";
 import { cleanupAgentSubprocessEnv } from "../agent-subprocess-env.ts";
 import { setAwakeTimeout } from "../host-suspend.ts";
+import { liveRun, LiveRunDraining } from "../live-run.ts";
 
 // One SDK query per app-owned call. Human sessions are owned by harness/claude/sdk.ts.
 
@@ -242,7 +243,9 @@ export async function runClaudeSdkOneShot(
     // resolves the same value before sweeping. Passing the unresolved spelling would make
     // the test seam and the pruner disagree about where this run belongs.
     subprocessEnv = deps.env(cwd);
+    liveRun.assertCanStart();
     const query = await deps.query({
+      assertCanStart: () => liveRun.assertCanStart(),
       prompt: images.length === 0
         ? prompt
         : oneUserMessage(claudeImageUserMessage(prompt, images)),
@@ -345,6 +348,7 @@ export async function runClaudeSdkOneShot(
     return await Promise.race([execute(), cancelled]);
   } catch (error) {
     if (cancelError) throw cancelError;
+    if (error instanceof LiveRunDraining) throw error;
     throw diagnostic(error, stderr);
   } finally {
     timer.clear();

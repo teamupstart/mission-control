@@ -19,6 +19,9 @@ import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { tempDir } from "./temp-root.mjs";
+import { mkSession } from "./helpers/session-fixture.ts";
+import type { BoundPane } from "../src/server/terminal/registry.ts";
+import { LIVE_RUN_DRAINING_CODE } from "../src/shared/daemon-protocol.ts";
 
 const home = tempDir("mission-inject-authorship-");
 process.env.MISSION_HOME = home;
@@ -28,6 +31,8 @@ const { openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
+const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+const { injectPromptForRuntime } = await import("../src/server/sdk/deliver.ts");
 const { claimInjectionEcho, forgetInjections, originOf } = await import(
   "../src/server/injections.ts"
 );
@@ -155,6 +160,100 @@ test("a refused delivery leaves nothing on file to silence a later turn", async 
 
   assert.equal(originOf(id, PACKET), undefined, "the reservation was given back");
   assert.equal(claimInjectionEcho(id, PACKET), undefined);
+});
+
+test("the inject route distinguishes a late driver drain refusal without attaching attribution", async () => {
+  const { id, inject } = harness(async () => { throw new LiveRunDraining(); });
+  const response = await inject(PACKET, "foreman");
+  assert.equal(response.status, 409);
+  assert.partialDeepStrictEqual(await response.json(), { ok: false, pasted: false, code: LIVE_RUN_DRAINING_CODE });
+  assert.equal(claimInjectionEcho(id, PACKET), undefined);
+});
+
+for (const expiresBeforePaste of [true, false]) test(
+  expiresBeforePaste ? "expiry during terminal paste preparation refuses the write" : "an admitted terminal paste finishes submission during drain",
+  async (t) => {
+    let admitting = true;
+    const writes: string[] = [];
+    t.mock.method(liveRun, "allowsStart", () => admitting);
+    const ok = { ok: true, outcomeUnknown: false } as const;
+    const pane: BoundPane = {
+      kind: "multiplexer", backend: "tmux", label: "tmux", token: "drain-pane",
+      capture: null, mode: null,
+      write: {
+        text: async () => assert.fail("inject must not use the literal writer"),
+        paste: async (text, beforePaste) => {
+          await Promise.resolve();
+          if (expiresBeforePaste) admitting = false;
+          beforePaste?.();
+          writes.push(text);
+          admitting = false;
+          return { ...ok, submitted: false };
+        },
+        keys: async (keys) => { writes.push(...keys); return ok; },
+      },
+    };
+    const result = await injectPromptForRuntime(undefined, mkSession(), "queued work", {
+      pane: () => pane, capture: async () => null, sleep: async () => {},
+    });
+    assert.equal(result.ok, !expiresBeforePaste);
+    assert.equal(result.pasted, !expiresBeforePaste);
+    assert.equal(result.code, expiresBeforePaste ? LIVE_RUN_DRAINING_CODE : undefined);
+    assert.deepEqual(writes, expiresBeforePaste ? [] : ["queued work", "enter"]);
+  },
+);
+
+test("terminal sends refuse to submit during drain, including literal newlines", async (t) => {
+  const { defaultPaneDeps } = await import("../src/server/actions.ts");
+  const { registry, app } = harness(async () => assert.fail("terminal sends do not use the SDK"));
+  const session = mkSession({ id: "terminal:raw-drain" });
+  t.mock.method(registry, "getSession", () => session);
+  let admitting = false;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const writes: string[] = [];
+  const ok = { ok: true, outcomeUnknown: false } as const;
+  let expireOnProbe = true;
+  const pane: BoundPane = {
+    kind: "multiplexer", backend: "tmux", label: "tmux", token: "raw-drain",
+    capture: null,
+    mode: async () => {
+      if (expireOnProbe) admitting = false;
+      return null;
+    },
+    write: {
+      text: async text => {
+        writes.push(text);
+        admitting = false;
+        return ok;
+      },
+      keys: async keys => { writes.push(...keys); return ok; },
+      paste: async () => assert.fail("send uses literal typing"),
+    },
+  };
+  t.mock.method(defaultPaneDeps, "pane", () => pane);
+  const request = async (text: string, submit: boolean) =>
+    await app.request(`/api/sessions/${session.id}/send`, {
+      method: "POST",
+      headers: HEADERS,
+      body: JSON.stringify({ text, submit, origin: "workflow" }),
+    });
+  for (const [text, submit] of [["plain", true], ["line\nline", false]] as const) {
+    const response = await request(text, submit);
+    assert.equal(response.status, 409);
+    assert.partialDeepStrictEqual(await response.json(), { ok: false, pasted: false, code: LIVE_RUN_DRAINING_CODE });
+  }
+  admitting = true;
+  const lateRefusal = await request("expires during the pane probe", true);
+  assert.equal(lateRefusal.status, 409);
+  assert.partialDeepStrictEqual(await lateRefusal.json(), { ok: false, pasted: false, code: LIVE_RUN_DRAINING_CODE });
+  assert.deepEqual(writes, []);
+  assert.equal((await request("single-line draft", false)).status, 200);
+  assert.deepEqual(writes, ["single-line draft"]);
+
+  expireOnProbe = false;
+  admitting = true;
+  assert.equal((await request("admitted before expiry", true)).status, 200);
+  assert.deepEqual(writes, ["single-line draft", "admitted before expiry", "enter"]);
 });
 
 test("a human's own turn is never claimed, whatever the route does with it", async () => {

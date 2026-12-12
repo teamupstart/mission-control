@@ -2089,3 +2089,58 @@ test("lease-owned slot state: the engine reports a proved run's verdict instead 
     await h.settle();
   }
 });
+
+test("a check that crosses the live deadline during lease preparation releases its tree without spawning", { skip: !SUPPORTED }, async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  const f = fixture();
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const acquire = f.leases.acquireForAttempt.bind(f.leases);
+  t.mock.method(f.leases, "acquireForAttempt", async (...args: Parameters<typeof acquire>) => {
+    const path = await acquire(...args);
+    admitting = false;
+    return path;
+  });
+  const { ref, result } = run(f, { command: [process.execPath, "-e", "throw new Error('must not run')"] });
+  await assert.rejects(result, LiveRunDraining);
+  assert.equal(leaseRows.get(ref.attemptId), null);
+  assert.deepEqual(f.pool.trees.filter(tree => tree.state === "leased"), []);
+});
+
+test("expiry while opening the supervisor gate returns the lease and leaves the same check retryable", { skip: !SUPPORTED }, async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  const f = fixture();
+  const outputRoot = join(home, `deferred-command-output-${seq++}`);
+  const artifacts = new WorkflowCommandArtifactService(db, outputRoot);
+  const runtime = new CheckRuntime(f.leases, { artifacts, leaseStore: leaseRows, teardown: TEARDOWN, timeoutMs: 30_000 });
+  const marker = join(f.repoRoot, "command-ran");
+  let admitting = true;
+  let deferredPid: number | undefined;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const record = f.leases.processes.record.bind(f.leases.processes);
+  t.mock.method(f.leases.processes, "record", (...args: Parameters<typeof record>) => {
+    record(...args);
+    if (deferredPid === undefined) {
+      deferredPid = args[1];
+      admitting = false;
+    }
+  });
+  const ref = { ...attemptRef(), runId: `run-deferred-command-${seq++}` };
+  const request = { command: [process.execPath, "-e", "require('node:fs').writeFileSync(process.argv[1], 'ran')", marker], ref };
+  await assert.rejects(run({ ...f, runtime }, request).result, LiveRunDraining);
+  assert.ok(deferredPid, "the supervisor reached the gate");
+  assert.equal(processStartIdentity(deferredPid), null, "the unreleased supervisor has stopped");
+  assert.equal(existsSync(marker), false, "the gate did not release the command");
+  assert.equal(leaseRows.get(ref.attemptId), null, "no returned lease can block retrying this attempt");
+  assert.ok(f.pool.calls.some(call => call.cmd === "return"), "the provider confirmed the lease was returned");
+  assert.deepEqual(f.pool.trees.filter(tree => tree.state === "leased"), []);
+  assert.deepEqual(artifacts.listForAttempt(ref.attemptId), []);
+  assert.deepEqual(readdirSync(join(outputRoot, ".tmp")), []);
+  assert.equal(db.prepare("SELECT 1 FROM workflow_command_artifact_reservations WHERE attempt_id = ?").get(ref.attemptId), undefined);
+
+  admitting = true;
+  const retry = await run({ ...f, runtime }, request).result;
+  assert.equal(retry.kind, "exited");
+  assert.ok(existsSync(marker), "the deferred command ran after admission reopened");
+  assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
+});

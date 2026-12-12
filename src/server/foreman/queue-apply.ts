@@ -1,4 +1,5 @@
 import type { ForemanConfig } from "@shared/protocol.ts";
+import { LIVE_RUN_DRAINING_CODE } from "@shared/daemon-protocol.ts";
 import type { Session, SessionQueue, WorkItem } from "@shared/types.ts";
 import { reportBucket } from "@shared/session.ts";
 import { isInFlightState } from "@shared/queue.ts";
@@ -37,7 +38,7 @@ export class InjectError extends Error {
    */
   readonly paneBlocked: boolean;
 
-  constructor(message: string, mayHaveLanded: boolean, paneBlocked = false) {
+  constructor(message: string, mayHaveLanded: boolean, paneBlocked = false, readonly code?: typeof LIVE_RUN_DRAINING_CODE) {
     super(message);
     this.name = "InjectError";
     this.mayHaveLanded = mayHaveLanded;
@@ -50,7 +51,7 @@ export interface QueueActions {
   sessions(): Promise<Session[]>;
   getConfig(): Promise<ForemanConfig>;
   queue(sessionId: string): Promise<SessionQueue | null>;
-  setItemState(sessionId: string, itemId: string, patch: Record<string, unknown>): Promise<unknown>;
+  setItemState(sessionId: string, itemId: string, patch: Record<string, unknown>): Promise<Pick<WorkItem, "sentAt"> | void>;
   inject(sessionId: string, text: string): Promise<void>;
   markSent(
     sessionId: string,
@@ -451,7 +452,7 @@ export async function applyQueueAction(
 
       // Mark `sending` BEFORE the tmux write. That's what makes a crash detectable
       // at all - and why the machine adopts rather than retries such an item.
-      await actions.setItemState(target.id, action.item.id, {
+      const sending = await actions.setItemState(target.id, action.item.id, {
         state: "sending",
         round: action.round,
         sendAttempts: action.item.sendAttempts + 1,
@@ -468,22 +469,37 @@ export async function applyQueueAction(
         // path already refuses to gamble on (see the `recoveredAt` branch): absence
         // of evidence is not evidence, so hand it to the human instead of guessing.
         //
-        // ON THE DRIVER RUNTIME THIS ARM AND THE NEXT ARE UNREACHABLE, and that is a
+        // ON THE DRIVER RUNTIME THIS ARM IS UNREACHABLE, and that is a
         // property of the delivery rather than a case handled below. `send()` resolves
         // only when the harness ACCEPTED the turn, so there is no half-landed state to be
         // uncertain about: the daemon reports `pasted: false` on every failure
         // (`sdk/deliver.ts`), which is the one thing `InjectError` reads as positive
         // evidence that nothing was written, and it never reports `paneBlocked` because
-        // there is no pane for a human to be scrolling. So an embedded delivery lands on
-        // the ordinary counted-attempt arm at the bottom: it spends one of the item's
-        // rationed attempts, re-queues, and escalates at the cap - a definite failure,
-        // never limbo and never an unbounded park-and-retry.
+        // there is no pane for a human to be scrolling. Ordinary embedded send failures
+        // still spend one of the item's rationed delivery attempts.
         if (mayHaveLanded(err)) {
           await actions.setItemState(target.id, action.item.id, {
             state: "escalated",
             escalationReason: `Foreman couldn't tell whether this item reached the pane - check it before retrying (${String(err)})`,
           });
           return { kind: "aborted", why: "send failed and may have half-landed; escalated" };
+        }
+
+        if (err instanceof InjectError && err.code === LIVE_RUN_DRAINING_CODE) {
+          if (action.kind === "resend") {
+            const attemptedAt = sending ? sending.sentAt : undefined;
+            if (typeof attemptedAt !== "number" || !Number.isSafeInteger(attemptedAt) || attemptedAt < 0) {
+              return { kind: "aborted", why: "the drained resend could not be matched to its sending stamp" };
+            }
+            await actions.setItemState(target.id, action.item.id, { refundDrainedResendAt: attemptedAt });
+          } else {
+            await actions.setItemState(target.id, action.item.id, {
+              state: "queued",
+              round: action.item.round,
+              sendAttempts: action.item.sendAttempts,
+            });
+          }
+          return { kind: "aborted", why: "the daemon is draining; delivery will wait for the next startup" };
         }
 
         // A pane in a tmux mode refused it, and nothing was written. This is a PERSON

@@ -1,5 +1,6 @@
 import type { Registry } from "../registry.ts";
 import type { TaskManager } from "../tasks.ts";
+import { LiveRunDraining } from "../live-run.ts";
 import {
   MemberLaunchHeldError,
   type EnsembleTaskGateway,
@@ -59,6 +60,7 @@ export class TaskManagerGateway implements EnsembleTaskGateway {
       overridePauseHold: request.overridePauseHold === true,
     });
     if (!outcome.ok) {
+      if (outcome.draining) throw new LiveRunDraining();
       const why = outcome.error ?? `dispatch of member Task ${request.taskId} was refused`;
       // The launch hold is a wait, not a failure; the engine tells them apart by this type.
       throw outcome.launchHeld ? new MemberLaunchHeldError(why) : new Error(why);

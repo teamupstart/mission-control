@@ -5,6 +5,7 @@ import { locateExecutable } from "../executables/locator.ts";
 import { run, type RunResult } from "../util/exec.ts";
 import { readToken } from "../../shared/harness-runtime.mjs";
 import { cleanupAgentSubprocessEnv } from "../agent-subprocess-env.ts";
+import { LiveRunDraining } from "../live-run.ts";
 import { scrubCheckEnv } from "./check-env.ts";
 import { FULL_SHA } from "./commit-id.ts";
 import { resolveReviewComparison } from "./review-comparison.ts";
@@ -243,6 +244,10 @@ export async function runCodeRabbit(input: RunCheckInput, deps: CheckRunDeps): P
       ...(execution.handBack ? { handBack: execution.handBack } : {}),
     } };
   } catch (error) {
+    if (error instanceof LiveRunDraining) {
+      chargeRun = false;
+      throw error;
+    }
     // Raw exception messages and names can contain credentials, paths or vendor output.
     workflowLog("error", { event: "coderabbit_exception", state: failureStage,
       error: error instanceof SyntaxError ? "SyntaxError" : error instanceof TypeError ? "TypeError" : error instanceof Error ? "Error" : "unknown" });

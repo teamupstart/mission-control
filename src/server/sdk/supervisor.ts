@@ -1,3 +1,4 @@
+import { liveRun, LiveRunDraining } from "../live-run.ts";
 import { createSdkChildOwner } from "./child-lifetime.ts";
 import { managedRestoreState, managedDeparture } from "../managed-episodes.ts";
 import { ResumeDeferred } from "../harness/restore-deferred.ts";
@@ -231,6 +232,10 @@ class SessionFrozenError extends Error {}
 /** The refusal an automated turn meets on a paused session, held or frozen. */
 const SESSION_HELD = "this session is paused - its automated turns wait until it resumes";
 
+interface TurnAcceptance {
+  capacityFailure?: { reason: string; continuing: boolean; retryScheduled: boolean };
+}
+
 // `ps lstart` has whole-second resolution, and Linux derives it from boot time plus elapsed
 // ticks, so a driver's own start can read up to a second after the moment it was observed.
 const PROCESS_START_SLACK_MS = 2_000;
@@ -257,7 +262,12 @@ export class SdkSupervisor {
   /** Disposable state owned until the corresponding driver event stream ends. */
   private stateHomes = new Map<string, string>();
   private unfinishedTurns = new Map<string, number>();
-  private acceptingTurns = new Set<string>();
+
+  hasInFlightWork(): boolean {
+    return this.startOwnership.size > 0 || this.acceptingTurns.size > 0
+      || [...this.unfinishedTurns.values()].some(count => count > 0);
+  }
+  private acceptingTurns = new Map<string, TurnAcceptance>();
   /**
    * Accepted launch-window prompts held until the driver reports their native Goal key, each
    * with its follow-up's expected-echo ticket (none for the launch prompt itself).
@@ -428,14 +438,15 @@ export class SdkSupervisor {
    * no card ever appearing leaves the task `running` for ever with nothing to look at.
    */
   async restore(): Promise<void> {
+    using _operation = liveRun.track();
     this.prepareRestore();
-    if (this.restorePromise) return this.restorePromise;
+    if (this.restorePromise) return await this.restorePromise;
     const rows = this.preparedRestoreRows!;
     const restoring = (async () => {
       for (const row of rows) {
         // Shutdown owns the in-flight row below. It must also prevent the next prepared row
         // from launching, which is why this check sits immediately before each serial step.
-        if (this.shuttingDown) break;
+        if (this.shuttingDown || !liveRun.allowsStart()) break;
         // BEFORE the resume, so the card this row produces is recognised as a continuation
         // rather than reported as a session somebody just started. An inert restoring
         // projection is not yet a usable session, and the two must not share one count.
@@ -476,9 +487,10 @@ export class SdkSupervisor {
           // bundle is mid-rebuild - would otherwise spend the whole bound without the bundle
           // ever being checked in a calm restore. That row is simply left live, as shutdown
           // leaves every row it does not finish.
+          const draining = err instanceof LiveRunDraining;
           const counted = err instanceof ResumeDeferred && !this.shuttingDown;
           const deferrals = counted ? noteSdkSessionResumeDeferred(row.id) : 0;
-          const deferred = err instanceof ResumeDeferred && (this.shuttingDown || deferrals < MAX_RESUME_DEFERRALS);
+          const deferred = draining || (err instanceof ResumeDeferred && (this.shuttingDown || deferrals < MAX_RESUME_DEFERRALS));
           const why = err instanceof ResumeDeferred && !deferred ? `${reason} (after ${deferrals} restores)` : reason;
           if (!deferred) console.error(`[sdk] could not resume ${row.id}: ${why}`);
           observeSessionRestore({
@@ -489,7 +501,7 @@ export class SdkSupervisor {
             // failed - and `claude` is the catalog's fallback rather than a claim about
             // which harness it was; the outcome is what the fact is for.
             agent: row.agent ?? "claude",
-            outcome: "failed",
+            outcome: draining ? "interrupted" : "failed",
             durationMs: Date.now() - restoreStartedAt,
             turnInProgress: row.turnInProgress,
             workUnitId,
@@ -499,7 +511,7 @@ export class SdkSupervisor {
             // same treatment a row shutdown interrupted gets, rather than lose the conversation.
             setSdkSessionStatus(row.id, "suspended");
             console.warn(
-              `[sdk] left ${row.id} suspended for the next restore (${counted ? `${deferrals} of ${MAX_RESUME_DEFERRALS}` : "shutting down, not counted"}): ${why}`,
+              `[sdk] left ${row.id} suspended for the next restore (${counted ? `${deferrals} of ${MAX_RESUME_DEFERRALS}` : draining ? "draining, not counted" : "shutting down, not counted"}): ${why}`,
             );
           } else if (!this.shuttingDown) {
             // A deferral that has not cleared in `MAX_RESUME_DEFERRALS` restores is no longer
@@ -515,7 +527,7 @@ export class SdkSupervisor {
       }
     })();
     this.restorePromise = restoring;
-    return restoring;
+    return await restoring;
   }
 
   /**
@@ -611,6 +623,8 @@ export class SdkSupervisor {
     gitRoot?: string | null;
     repoRoot?: string | null;
   }): Promise<Session & SdkLaunchReceipt> {
+    using _operation = liveRun.track();
+    liveRun.assertCanStart();
     const extraDirs = (input.extraDirs ?? []).map((path) => canonicalWorktreePath(resolve(input.cwd, path)));
     using reservation = reserveWorktreeUse([input.cwd, ...extraDirs]);
     if (!reservation) throw new Error("automatic cleanup currently owns this checkout");
@@ -645,16 +659,19 @@ export class SdkSupervisor {
       const sessionSkills = prepareSessionSkills(input.agent, "sdk", { kind: "session", sessionId: id });
       const undeliveredSkills = undeliveredSkillProblem(input.agent, sessionSkills, input.requiredSkills ?? []);
       if (undeliveredSkills) throw new Error(undeliveredSkills);
+      const residentCompaction = await residentNativeCompactionForTask(input.taskId);
+      liveRun.assertCanStart();
       handle = await spec.launch({
         childOwner,
         ...(scriptedAgent ? { scriptedAgent } : {}),
         cwd: input.cwd,
         stateHome,
         prompt: input.prompt,
+        assertCanStart: () => liveRun.assertCanStart(),
         residentStateDir,
         ...(builtinTools ? { builtinTools } : {}),
         namedEnvironment,
-        residentCompaction: await residentNativeCompactionForTask(input.taskId),
+        residentCompaction,
         model: input.model,
         effort: input.effort,
         advisorModel: input.advisorModel,
@@ -937,15 +954,18 @@ export class SdkSupervisor {
       return Promise.reject(new Error("its conversation is still being reopened. Send again once it has resumed"));
     }
     return this.serialize(id, async (handle) => {
+      liveRun.assertCanStart();
       const blocked = transferForSource(id) ? TRANSFER_HOLD_REASON : beforeSend?.();
       if (blocked) throw new Error(blocked);
       const unfinished = this.unfinishedTurns.get(id) ?? 0;
+      const deferredRecovery = unfinished === 0 && getSdkSession(id)?.turnInProgress === true;
       // Cross the durable boundary BEFORE the driver can accept the turn. If this write
       // fails, delivery must reject without invoking the driver; accepting first leaves a
       // crash window where restart reads an idle row and silently drops acknowledged work.
       setSdkSessionTurnInProgress(id, true);
       this.unfinishedTurns.set(id, unfinished + 1);
-      this.acceptingTurns.add(id);
+      const acceptance: TurnAcceptance = {};
+      this.acceptingTurns.set(id, acceptance);
       let humanEcho: HumanEchoTicket | null = null;
       try {
         // A human follow-up has a second door: the agent's prompt hook reports the same text
@@ -961,20 +981,31 @@ export class SdkSupervisor {
             cycle: this.registry.getSession(id)?.workCycle,
           });
         }
-        const disposition = await handle.send(turn);
+        const disposition = await handle.send(turn, () => liveRun.assertCanStart());
         // A delivered turn resumes the work, so a retry waiting on the same session would
         // only repeat it. Cancelled only once the driver took the turn: a refused send must
         // leave the retry in place, or nothing would ever finish the failed turn.
-        this.cancelCapacityRetry(id);
+        // A steer acknowledged after a capacity result needs its retry unless another turn
+        // has since started.
+        if (disposition !== "steered" || !acceptance.capacityFailure || acceptance.capacityFailure.continuing) {
+          this.cancelCapacityRetry(id);
+        }
         if (acceptedGoal) this.captureAcknowledgedGoal(id, acceptedGoal, humanEcho, disposition);
         if (disposition === "steered") {
-          // Steering joins the active turn instead of creating another completion to wait
-          // for. Release this send's pessimistic reservation, while conservatively keeping
-          // one outstanding turn if the driver knew it was working before our event pump did.
-          this.unfinishedTurns.set(
-            id,
-            Math.max(1, (this.unfinishedTurns.get(id) ?? 1) - 1),
-          );
+          const outstanding = this.unfinishedTurns.get(id) ?? 0;
+          // A steer uses the active turn's completion. If the driver already began a
+          // continuation after capacity failure, the outstanding reservation now owns it.
+          const remaining = unfinished === 0 || acceptance.capacityFailure?.continuing
+            ? outstanding : Math.max(0, outstanding - 1);
+          this.unfinishedTurns.set(id, remaining);
+          if (remaining === 0 && !this.restoreCapacityRetry(id, handle, acceptance)) {
+            this.recordTurnInProgress(id, false);
+            if (!this.shuttingDown && this.handles.get(id) === handle) {
+              // The event pump already logged the completion. Only restore idle if the
+              // pessimistic reservation caused it to defer that projection.
+              this.registry.applyDriverEvent(id, { kind: "state", state: "idle", activity: null });
+            }
+          }
         }
         return disposition;
       } catch (err) {
@@ -982,9 +1013,8 @@ export class SdkSupervisor {
         if (humanEcho) releaseHumanEcho(humanEcho);
         // The driver rejected the turn, so it will not produce a completion for the slot we
         // reserved. Retire exactly that slot; any older accepted turn remains recoverable.
-        const remaining = Math.max(0, (this.unfinishedTurns.get(id) ?? 1) - 1);
-        this.unfinishedTurns.set(id, remaining);
-        this.recordTurnInProgress(id, remaining > 0);
+        const keepRecovery = err instanceof LiveRunDraining && (deferredRecovery || acceptance.capacityFailure !== undefined);
+        this.rollbackTurnReservation(id, handle, acceptance, keepRecovery);
         throw err;
       } finally {
         this.acceptingTurns.delete(id);
@@ -1009,25 +1039,23 @@ export class SdkSupervisor {
     // row for the next idle transition, which the binding produces.
     if (this.unboundWakes.has(id)) return Promise.resolve(null);
     return this.serialize(id, async (handle) => {
+      liveRun.assertCanStart();
       const blocked = transferForSource(id) ? TRANSFER_HOLD_REASON : beforeSend?.();
       if (blocked) throw new Error(blocked);
       const unfinished = this.unfinishedTurns.get(id) ?? 0;
+      const deferredRecovery = unfinished === 0 && getSdkSession(id)?.turnInProgress === true;
       setSdkSessionTurnInProgress(id, true);
       this.unfinishedTurns.set(id, unfinished + 1);
-      this.acceptingTurns.add(id);
+      const acceptance: TurnAcceptance = {};
+      this.acceptingTurns.set(id, acceptance);
       try {
-        const disposition = await handle.sendIfIdle(turn);
+        const disposition = await handle.sendIfIdle(turn, () => liveRun.assertCanStart());
         if (disposition === "started") this.cancelCapacityRetry(id);
-        if (disposition === null) {
-          const remaining = Math.max(0, (this.unfinishedTurns.get(id) ?? 1) - 1);
-          this.unfinishedTurns.set(id, remaining);
-          this.recordTurnInProgress(id, remaining > 0);
-        }
+        if (disposition === null) this.rollbackTurnReservation(id, handle, acceptance);
         return disposition;
       } catch (err) {
-        const remaining = Math.max(0, (this.unfinishedTurns.get(id) ?? 1) - 1);
-        this.unfinishedTurns.set(id, remaining);
-        this.recordTurnInProgress(id, remaining > 0);
+        const keepRecovery = err instanceof LiveRunDraining && (deferredRecovery || acceptance.capacityFailure !== undefined);
+        this.rollbackTurnReservation(id, handle, acceptance, keepRecovery);
         throw err;
       } finally {
         this.acceptingTurns.delete(id);
@@ -1038,9 +1066,11 @@ export class SdkSupervisor {
   /** Maintenance stays inside the same serialized driver boundary as human and loop input. */
   compact(id: string, focus: string, beforeSend?: () => string | null): Promise<number> {
     return this.serialize(id, async (handle) => {
+      liveRun.assertCanStart();
       const blocked = transferForSource(id) ? TRANSFER_HOLD_REASON : beforeSend?.();
       if (blocked) throw new Error(blocked);
       if (!handle.compact) throw new Error("This harness cannot compact between iterations.");
+      using _operation = liveRun.track();
       const result = await handle.compact(focus);
       const current = this.registry.getSession(id);
       const window = result.contextWindow ?? current?.meta?.contextWindow;
@@ -1380,6 +1410,8 @@ export class SdkSupervisor {
    * row is live again; binding it back to its task is the caller's.
    */
   async wake(id: string, conversation: string, ownerTaskId: string | null = null): Promise<Session> {
+    using _operation = liveRun.track();
+    liveRun.assertCanStart();
     if (this.shuttingDown) throw new Error("Mission Control is shutting down");
     if (this.handles.has(id)) throw new Error("its agent is already running");
     if (this.waking.has(id)) throw new Error("it is already resuming");
@@ -1954,6 +1986,8 @@ export class SdkSupervisor {
       const builtinTools = await residentBuiltinToolsForTask(row.agent, row.taskId);
       const preapproved = preapprovedMissionToolsFor(builtinTools, preapprovedMissionTools);
       const namedEnvironment = await launchAgentEnvironment(!!residentStateDir || task?.kind === "resident");
+      const residentCompaction = await residentNativeCompactionForTask(row.taskId, row.residentCompactionTokenLimit);
+      liveRun.assertCanStart();
       const childOwner = createSdkChildOwner(row.id);
       const scriptedAgent = voicePracticeLaunch(task);
       const handle = await spec.launch({
@@ -1965,9 +1999,10 @@ export class SdkSupervisor {
         // No prompt: this is a continuation, and re-sending the original intent would make the
         // agent start the task over on top of whatever it had already done.
         prompt: "",
+        assertCanStart: () => liveRun.assertCanStart(),
         residentStateDir,
         ...(builtinTools ? { builtinTools } : {}),
-        residentCompaction: await residentNativeCompactionForTask(row.taskId, row.residentCompactionTokenLimit),
+        residentCompaction,
         model: row.model,
         effort: row.effort,
         // From the row, not the task: the relaunch renders the flag layer the first launch
@@ -2059,7 +2094,7 @@ export class SdkSupervisor {
           advisorModel: row.advisorModel,
           agentSessionId: row.agentSessionId,
           turnInProgress: row.turnInProgress,
-          acceptedTurns: 0,
+          acceptedTurns: handle.hasActiveTurn ? 1 : 0,
         },
       });
       adopted = true;
@@ -2095,7 +2130,7 @@ export class SdkSupervisor {
         this.registry.endManagedPipelineLaunch(task.id, row.id);
       }
     }
-    if (row.turnInProgress) {
+    if (row.turnInProgress && liveRun.allowsStart()) {
       // BEFORE the send, not after it. This send is the one non-human delivery in the daemon
       // that was never written down at all: `send` already declines to seed a Goal from it -
       // no `acceptedGoal` is passed - but the agent's own prompt hook echoes the text straight
@@ -2260,8 +2295,10 @@ export class SdkSupervisor {
             this.recordTurnInProgress(id, false);
           }
         }
+        const acceptance = this.acceptingTurns.get(id);
         if (evt.kind === "state" && evt.state === "working") {
-          if ((this.unfinishedTurns.get(id) ?? 0) === 0 && !this.acceptingTurns.has(id)) {
+          if (acceptance?.capacityFailure) acceptance.capacityFailure.continuing = true;
+          if ((this.unfinishedTurns.get(id) ?? 0) === 0 && (!acceptance || acceptance.capacityFailure)) {
             this.unfinishedTurns.set(id, 1);
           }
           this.recordTurnInProgress(id, true);
@@ -2282,6 +2319,10 @@ export class SdkSupervisor {
             // A clean turn, or one that ended for a reason no retry answers (`exhausted`): the
             // capacity episode, if any, is over either way.
             this.capacityAttempts.delete(id);
+          }
+          if (acceptance) {
+            acceptance.capacityFailure = evt.failure?.kind === "capacity" && remaining <= 1 && (holdWorkCycle || retryPending !== null)
+              ? { reason: evt.failure.message, continuing: false, retryScheduled: retryPending !== null } : undefined;
           }
           this.recordTurnInProgress(id, remaining > 0 || retryPending !== null);
           deferIdle = remaining > 0;
@@ -2403,10 +2444,39 @@ export class SdkSupervisor {
     return capacityRetryActivity(plan);
   }
 
+  /** Release only the refused send's own reservation. An admitted retry may have already
+   * left the timer map, and a late drain refusal leaves that older turn for startup. */
+  private rollbackTurnReservation(
+    id: string,
+    handle: SdkSessionHandle,
+    acceptance: TurnAcceptance,
+    preserveDeferredRecovery = false,
+  ): void {
+    const remaining = Math.max(0, (this.unfinishedTurns.get(id) ?? 1) - 1);
+    this.unfinishedTurns.set(id, remaining);
+    if (remaining > 0 || preserveDeferredRecovery || !this.restoreCapacityRetry(id, handle, acceptance)) {
+      this.recordTurnInProgress(id, remaining > 0 || preserveDeferredRecovery);
+    }
+  }
+
+  /** A provisional send can defer a capacity retry before its disposition is known. */
+  private restoreCapacityRetry(id: string, handle: SdkSessionHandle, acceptance: TurnAcceptance): boolean {
+    const failure = acceptance.capacityFailure;
+    if (!failure || this.shuttingDown || this.handles.get(id) !== handle) return false;
+    if (failure.retryScheduled || this.capacityRetries.has(id)) return true;
+    const activity = this.scheduleCapacityRetry(id, handle, failure.reason);
+    if (activity === null) this.settleCapacityRetry(id);
+    else {
+      this.recordTurnInProgress(id, true);
+      this.registry.applyDriverEvent(id, { kind: "state", state: "working", activity });
+    }
+    return true;
+  }
+
   /** Send the continuation, through the same idle-only boundary every automated turn uses. */
   private async fireCapacityRetry(id: string, handle: SdkSessionHandle, token: object): Promise<void> {
     const waiting = this.capacityRetries.get(id);
-    if (waiting?.token !== token) return;
+    if (waiting?.token !== token || !liveRun.allowsStart()) return;
     if ((this.pauseGate(id) || this.heldByPause(id)) && this.handles.get(id) === handle && !this.shuttingDown) {
       // Paused by the operator - frozen, or held where there is no process to freeze (Pi, whose
       // driver runs inside the daemon and so never trips `pauseGate`). The retry is an automated
@@ -2449,6 +2519,8 @@ export class SdkSupervisor {
       // when its guard or the driver refused the turn, and null is the driver declining an
       // idle-only turn because one was already running.
       releaseInjection(id, CAPACITY_CONTINUATION_PROMPT);
+      // No new turn started. Keep the previous turn's persisted continuation for restore.
+      if (err instanceof LiveRunDraining) return;
       // That already-running turn continues the work and its own completion settles the
       // card, so there is nothing left to retry.
       if (err === busy) return;

@@ -22,10 +22,11 @@ const { EnsembleStore, clearEnsembleTables } = await import("../src/server/ensem
 const { EnsembleEngine, MemberLaunchHeldError } = await import("../src/server/ensembles/engine.ts");
 const { EnsembleManager } = await import("../src/server/ensembles/manager.ts");
 const { TaskManagerGateway } = await import("../src/server/ensembles/member-launch.ts");
+const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
 const { createFinalizeDeps } = await import("../src/server/ensembles/finalize-deps.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { EMPTY_PAUSE_STATE } = await import("../src/shared/pause.ts");
-const { FakeGateway, FakeFinalize, stubAdapters, singleWavePlan, decidePlan, runInsert, gitRepo } = await import(
+const { FakeGateway, FakeFinalize, stubAdapters, singleWavePlan, decidePlan, reviewPlan, runInsert, gitRepo } = await import(
   "./ensemble-fixture.ts"
 );
 
@@ -152,6 +153,88 @@ test("a member launch refused because the hold began meanwhile goes back to pend
   assert.equal(attempt!.status, "pending", "back to pending, to launch when the hold lifts");
   assert.equal(member!.status, "launching", "the member did not fail");
   assert.notEqual(store.getRun(run.id)!.status, "failed");
+});
+
+test("a member freed during drain starts only on the next startup", async (t) => {
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const { store, gateway, engine } = harness();
+  const { run } = store.createRun(runInsert(singleWavePlan(2, { maxConcurrentMembers: 1 })));
+  await engine.launch(run.id, { byOperator: true });
+  const firstTask = gateway.dispatched[0]!.taskId;
+
+  admitting = false;
+  await settle(engine, gateway, store, run.id, firstTask);
+  const next = store.listAttempts(run.id).find((attempt) => attempt.taskId !== firstTask)!;
+  assert.equal(next.status, "pending");
+  assert.equal(gateway.dispatched.length, 1);
+
+  admitting = true;
+  await harness({ gateway }).engine.recover(run.id);
+  assert.equal(gateway.dispatched.length, 2);
+  assert.equal(gateway.dispatched[1]!.taskId, next.taskId);
+});
+
+test("expiry during the member handoff preserves the attempt, including for an operator launch", async (t) => {
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  class RefusedAtExpiry extends FakeGateway {
+    refuse = true;
+    override async dispatch(request: MemberDispatchRequest): Promise<void> {
+      if (this.refuse) {
+        admitting = false;
+        throw new LiveRunDraining();
+      }
+      return super.dispatch(request);
+    }
+  }
+  const gateway = new RefusedAtExpiry();
+  const { store, engine } = harness({ gateway });
+  const { run } = store.createRun(runInsert(singleWavePlan(1)));
+  await engine.launch(run.id, { byOperator: true });
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+  const [attempt] = store.listAttempts(run.id);
+  assert.equal(attempt?.status, "pending");
+  assert.equal(store.listMembers(run.id)[0]?.status, "launching");
+  assert.equal(liveRun.inFlight, 0);
+
+  gateway.refuse = false;
+  admitting = true;
+  await harness({ gateway }).engine.recover(run.id);
+  assert.equal(gateway.dispatched.length, 1);
+  assert.equal(gateway.dispatched[0]!.taskId, attempt?.taskId);
+});
+
+test("an operator retry refused during drain resumes after its original member stage succeeded", async (t) => {
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const gateway = new FakeGateway();
+  const { store, engine } = harness({ gateway });
+  const plan = reviewPlan(2, 1);
+  plan.budget.maxMembers = 3;
+  const { run } = store.createRun(runInsert(plan));
+  await engine.launch(run.id);
+  const [first, failed] = gateway.dispatched;
+  await settle(engine, gateway, store, run.id, first!.taskId);
+  const memberId = memberOf(store, run.id, failed!.taskId);
+  gateway.fail(failed!.taskId);
+  await engine.wake(run.id);
+  gateway.vanish(failed!.taskId);
+  assert.equal(store.getRun(run.id)?.status, "evaluating");
+
+  t.mock.method(gateway, "dispatch", async () => {
+    admitting = false;
+    throw new LiveRunDraining();
+  });
+  assert.equal(await engine.retryMember(run.id, memberId), true);
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+  const retry = store.listAttempts(run.id).find((attempt) => attempt.memberId === memberId && attempt.attempt === 2);
+  assert.equal(retry?.status, "pending");
+
+  t.mock.restoreAll();
+  await harness({ gateway }).engine.recover(run.id);
+  assert.equal(gateway.dispatched.length, 3);
+  assert.equal(gateway.dispatched[2]!.taskId, retry?.taskId);
 });
 
 test("a launch refused for the hold is still kept, and launched, when the hold lifted before the refusal was handled", async () => {

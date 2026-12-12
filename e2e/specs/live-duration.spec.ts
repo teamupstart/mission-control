@@ -1,0 +1,49 @@
+import { resolve } from "node:path";
+import { test, expect } from "../fixtures/test.ts";
+
+test.use({ daemonEnv: { MISSION_PI_EXTENSION: resolve("dist/pi-integration/extension.js") } });
+
+test("an untimed startup has no Timed live runs switch", async ({ dashboard: page, daemon }) => {
+  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  await expect(page.getByRole("button", { name: /^Session-scoped skills:/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Timed live runs:/ })).toHaveCount(0);
+  const health = await page.request.get(`${daemon.baseURL}/api/health`);
+  expect((await health.json()).liveRun).toBe("unbounded");
+});
+
+test("dispatch during drain explains the refusal and can still save to backlog", async ({ dashboard: page, daemon }) => {
+  const installed = await page.request.post(`${daemon.baseURL}/api/setup/install`, { data: { id: "pi-integration" } });
+  expect(installed.ok(), await installed.text()).toBe(true);
+  const runtime = await page.request.put(`${daemon.baseURL}/api/harnesses/config`, { data: { sessionRuntime: { pi: "sdk" } } });
+  expect(runtime.ok(), await runtime.text()).toBe(true);
+  await daemon.shutdown();
+  await daemon.restart({ MISSION_LIVE_DURATION: "12s" });
+  const active = await page.request.post(`${daemon.baseURL}/api/tasks`, {
+    data: { repoRoot: daemon.repo, title: "Hold the live run open", intent: "Work SLOWLY", kind: "ship", agent: "pi", workflowId: null },
+  });
+  expect(active.ok(), await active.text()).toBe(true);
+  await expect.poll(async () => {
+    const sessions = await page.request.get(`${daemon.baseURL}/api/sessions`);
+    return (await sessions.json()).some((session: { state: string }) => session.state === "working");
+  }).toBe(true);
+  await page.reload();
+  await page.getByRole("button", { name: "Dispatch" }).click();
+  const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+  await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);
+  await page.keyboard.press("Escape");
+  await dialog.getByPlaceholder("What should this agent do?").fill("Save this task for the next startup");
+  await dialog.locator("select").filter({ hasText: "finish without a Workflow" }).selectOption("__none");
+  await expect.poll(async () => {
+    const health = await page.request.get(`${daemon.baseURL}/api/health`);
+    return (await health.json()).liveRun;
+  }, { timeout: 18_000 }).toBe("draining");
+
+  const response = page.waitForResponse(result => result.request().method() === "POST" && new URL(result.url()).pathname === "/api/tasks");
+  await dialog.getByRole("button", { name: "Dispatch now" }).click();
+  expect((await response).status()).toBe(409);
+  await expect(dialog.getByText(/Mission Control is draining.*Use Add to backlog/)).toBeVisible();
+  const backlog = page.waitForResponse(result => result.request().method() === "POST" && new URL(result.url()).pathname === "/api/tasks");
+  await dialog.getByRole("button", { name: "Add to backlog" }).click();
+  expect((await (await backlog).json()).status).toBe("backlog");
+  await expect(dialog).toBeHidden();
+});

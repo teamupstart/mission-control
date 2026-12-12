@@ -9,6 +9,7 @@ import { ProviderFailure } from "../src/server/llm/provider-failure.ts";
 import { setLlmSpendSink } from "../src/server/llm/spend.ts";
 import { testTempRoot } from "./temp-root.mjs";
 import { withProcessEnv } from "./helpers/process-env.ts";
+import { liveRun, LiveRunDraining } from "../src/server/live-run.ts";
 
 /**
  * What is at stake: this transport is a PARSING change, not a fetching one. `@openai/codex-sdk`
@@ -75,6 +76,32 @@ test("the sdk transport passes a caller's effort as the thread's reasoning effor
   await runCodexSdkOneShot("review", "/opt/homebrew/bin/codex", { model: "gpt-6-sol" }, deps);
   assert.equal(seen[0]?.modelReasoningEffort, "high");
   assert.equal("modelReasoningEffort" in (seen[1] ?? {}), false);
+});
+
+test("the SDK rechecks admission before the first streamed turn event", async t => {
+  let admitting = true;
+  let started = false;
+  let reads = 0;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  await assert.rejects(runCodexSdkOneShot("prepared before expiry", "/bin/codex", {}, {
+    createClient: () => ({
+      startThread: () => ({
+        run: async () => { throw new Error("expected streamed transport"); },
+        async runStreamed() {
+          await Promise.resolve();
+          admitting = false;
+          return {
+            events: (async function* () {
+              reads++;
+              yield { type: "turn.completed", usage: {} };
+            })(),
+          };
+        },
+      }),
+    }),
+  }, () => { started = true; }), LiveRunDraining);
+  assert.equal(started, false);
+  assert.equal(reads, 0);
 });
 
 test("an empty final response is an error rather than an empty answer", async () => {
@@ -341,7 +368,9 @@ test("the runner routes to the sdk only when the transport says so", async () =>
     }),
   });
   try {
-    assert.equal(await codexRunner.run("hello"), "routed");
+    await withProcessEnv({ MISSION_CODEX_BIN: process.execPath }, async () => {
+      assert.equal(await codexRunner.run("hello"), "routed");
+    });
     assert.equal(sdkCalls, 1, "the sdk branch must be the one that ran");
   } finally {
     restore();

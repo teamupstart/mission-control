@@ -2095,6 +2095,13 @@ test("a Code Quality Judge repair must pass before the verified pull request act
       () => h.store.getRun(runId)?.status === "waiting_for_session",
       "the Code Quality Judge failure never returned to the session",
     );
+    // The run reaches waiting_for_session while its repair packet is still `sending`, so wait
+    // for the write to settle before asserting what was typed.
+    await waitFor(
+      () => h.store.listDeliveries(runId).some((delivery) =>
+        delivery.kind === "persona_feedback" && delivery.state === "delivered"),
+      "the Code Quality Judge repair packet was never delivered",
+    );
     assert.equal(
       h.store.listSubmissions(runId)
         .flatMap((submission) => h.store.listAttempts(submission.id))

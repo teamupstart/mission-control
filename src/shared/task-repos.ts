@@ -122,6 +122,12 @@ export function taskHasWorktrees(task: TaskRepoSource): boolean {
   return taskRepoRefs(task).some((ref) => ref.worktreePath !== null);
 }
 
+/** A deferred backlog task may still own a terminal or checkout from a prior dispatch. */
+export function taskHoldsLaunchResources(task: Task): boolean {
+  return task.homeName !== null || task.terminalResourceId !== null
+    || taskRepoRefs(task).some((ref) => ref.worktreePath !== null || ref.worktreeLeaseId !== null);
+}
+
 /**
  * Does this task still hold ANYTHING a cleanup is responsible for releasing?
  *

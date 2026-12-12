@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { PauseState } from "@shared/pause.ts";
 import { PlanPublicationContextSchema, type PlanPublicationContext } from "@shared/plan-publication.ts";
 import {
@@ -12,6 +13,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { BASE_URL, envVar, stateDir } from "@shared/harness-runtime.mjs";
+import { LIVE_RUN_DRAINING_CODE } from "@shared/daemon-protocol.ts";
 import {
   CLAUDE_TRANSPORT_ENV,
   CODEX_TRANSPORT_ENV,
@@ -32,6 +34,7 @@ import { INTENT_MISMATCH_STATES, type IntentMismatchRead, type IntentMismatchSta
 import type { FileIntentMismatch } from "@shared/protocol.ts";
 import { z } from "zod";
 import {
+  FOREMAN_LIVE_REMAINING_MS_HEADER,
   ForemanConfigSchema,
   HARNESS_MODEL_CATALOG_LIMITS,
   ModelIdSchema,
@@ -41,6 +44,7 @@ import {
   TRANSCRIPT_DEFAULT_TAIL_TURNS,
   WorkflowOperatorAnswersSchema,
 } from "@shared/protocol.ts";
+import { LiveRunDraining, withLiveRunAdmission } from "../live-run.ts";
 import type { ForemanHealthSnapshot } from "@shared/foreman-health.ts";
 import type {
   BacklogPlanInput,
@@ -166,23 +170,37 @@ export function availableRunnersFromStatus(runners: unknown): LlmRunnerId[] {
   });
 }
 
-async function get<T>(path: string): Promise<T> {
-  const res = await fetch(BASE_URL + path);
+async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(BASE_URL + path, signal ? { signal } : undefined);
   if (!res.ok) throw new Error(`GET ${path} -> ${res.status}`);
   return (await res.json()) as T;
 }
 
-async function send(method: string, path: string, body?: unknown): Promise<Response> {
+async function send(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
   return fetch(BASE_URL + path, {
     method,
     headers: { ...(body ? { "content-type": "application/json" } : {}),
       "x-mission-operation-id": randomUUID().replaceAll("-", ""),
       "x-mission-operation-surface": "automation", "x-mission-operation-actor": "foreman" },
     body: body ? JSON.stringify(body) : undefined,
+    signal,
   });
 }
 
 const enc = encodeURIComponent;
+
+const liveSettlement = new AsyncLocalStorage<{ done: boolean; releases: Array<() => Promise<void>> }>();
+
+/** Keep completed work owned through the worker operation that publishes its result. */
+export async function withForemanLiveSettlement<T>(run: () => Promise<T>): Promise<T> {
+  const operation = { done: false, releases: [] as Array<() => Promise<void>> };
+  try {
+    return await liveSettlement.run(operation, run);
+  } finally {
+    operation.done = true;
+    await Promise.all(operation.releases.map(release => release()));
+  }
+}
 
 /** The disabled-feature 404 (`requireFeature`), told apart from a missing session by its body. */
 async function isDisabledFeature(res: Response): Promise<boolean> {
@@ -1064,6 +1082,79 @@ export class ForemanClient implements ForemanActions {
     }
   }
 
+  /** Admit one model launch or queued delivery and retain its exact daemon drain claim. */
+  async runWithLiveAdmission<T>(workerId: string, run: (signal?: AbortSignal) => Promise<T>): Promise<T> {
+    const id = randomUUID();
+    const route = "/api/foreman/heartbeat";
+    const startedAt = performance.now();
+    const transport = new AbortController();
+    const timer = setTimeout(() => transport.abort(), 5_000);
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    let deadline: number | undefined;
+    try {
+      const res = await send("POST", route, { workerId, liveWork: { kind: "acquire", id } }, transport.signal);
+      if (res.status === 409) {
+        const refusal = await res.json().catch(() => null) as { code?: unknown } | null;
+        if (refusal?.code === LIVE_RUN_DRAINING_CODE) throw new LiveRunDraining();
+      }
+      if (!res.ok) throw new Error(`Foreman live admission -> ${res.status}`);
+      if (res.status !== 204) {
+        const remaining = res.headers.get(FOREMAN_LIVE_REMAINING_MS_HEADER);
+        if (remaining === null) {
+          // A pre-protocol daemon returns the ordinary lease answer. Retain compatibility
+          // only if health confirms it is not running with a timed deadline.
+          const lease = await res.json() as ForemanLeaseResult | null;
+          if (lease?.leader !== true) throw new Error("that worker does not hold the Foreman lease");
+          const health = await get<{ ok?: boolean; liveRun?: string } | null>("/api/health", transport.signal);
+          if (health?.liveRun === "draining") throw new LiveRunDraining();
+          if (health?.ok !== true || (health.liveRun !== undefined && health.liveRun !== "unbounded")) {
+            throw new Error("the daemon cannot confirm Foreman live admission");
+          }
+        } else {
+          const remainingMs = Number(remaining);
+          if (!Number.isSafeInteger(remainingMs) || remainingMs < 0) throw new Error("invalid Foreman live admission");
+          // Count the round trip against the remaining time, never add time spent
+          // transferring the response to the daemon's deadline.
+          deadline = startedAt + remainingMs;
+          reader = res.body?.getReader();
+          if (!reader || (await reader.read()).done) throw new Error("the Foreman live admission connection closed");
+        }
+      }
+    } catch (error) {
+      transport.abort();
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!reader || deadline === undefined) return await run();
+
+    const liveDeadline = deadline;
+    const grantReader = reader;
+    const connectionLost = new AbortController();
+    let finishing = false;
+    const disconnect = () => {
+      if (!finishing) connectionLost.abort(new Error("the Foreman live admission connection closed"));
+    };
+    void grantReader.read().then(disconnect, disconnect);
+    try {
+      const assertAllowed = () => {
+        connectionLost.signal.throwIfAborted();
+        if (performance.now() >= liveDeadline) throw new LiveRunDraining();
+      };
+      assertAllowed();
+      return await withLiveRunAdmission(assertAllowed, () => run(connectionLost.signal));
+    } finally {
+      const release = async () => {
+        finishing = true;
+        await send("POST", route, { workerId, liveWork: { kind: "release", id } }, AbortSignal.timeout(5_000)).catch(() => {});
+        await grantReader.cancel().catch(() => {});
+      };
+      const operation = liveSettlement.getStore();
+      if (operation && !operation.done) operation.releases.push(release);
+      else await release();
+    }
+  }
+
   /** Process-local retry signal from the daemon; it carries no plan or scheduler state. */
   plannerControl(): Promise<ForemanPlannerControl> {
     return get<ForemanPlannerControl>("/api/foreman/planner/control");
@@ -1433,6 +1524,7 @@ export class ForemanClient implements ForemanActions {
         error?: string;
         pasted?: boolean;
         paneBlocked?: boolean;
+        code?: unknown;
       };
       // `paneBlocked` reads the opposite way round from `pasted`: a MISSING field means
       // false, because only the daemon can know a human is in copy-mode and silence is
@@ -1442,6 +1534,7 @@ export class ForemanClient implements ForemanActions {
         `inject ${id} -> ${res.status}${body.error ? `: ${body.error}` : ""}`,
         body.pasted !== false,
         body.paneBlocked === true,
+        res.status === 409 && body.pasted === false && body.code === LIVE_RUN_DRAINING_CODE ? body.code : undefined,
       );
     }
   }

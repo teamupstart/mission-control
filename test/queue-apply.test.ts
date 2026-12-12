@@ -12,6 +12,7 @@ import type { QueueActions } from "../src/server/foreman/queue-apply.ts";
 import { SEND_ATTEMPT_CAP } from "../src/server/foreman/queue-machine.ts";
 import type { QueueConfig } from "../src/server/foreman/queue-machine.ts";
 import type { ForemanConfig } from "../src/shared/protocol.ts";
+import { LIVE_RUN_DRAINING_CODE } from "../src/shared/daemon-protocol.ts";
 import type { Session, SessionQueue, WorkItem } from "../src/shared/types.ts";
 import { mkMuxHandle } from "./helpers/session-fixture.ts";
 import { QueueManager } from "../src/server/queue.ts";
@@ -755,6 +756,29 @@ test("an aborted RESEND leaves the item in flight, so it is never typed twice", 
     undefined,
     "an already-delivered item must never be demoted to `queued` - that re-types it",
   );
+});
+
+test("a confirmed drain refusal refunds a resend using the acknowledged sending stamp", async () => {
+  const session = mkSession();
+  const item = mkItem({ state: "awaiting_pickup", sentAt: NOW - 50_000, sendAttempts: 1 });
+  const fake = mkFake({
+    session,
+    items: [item],
+    injectFailure: new InjectError("daemon is draining", false, false, LIVE_RUN_DRAINING_CODE),
+  });
+  fake.setItemState = async (_session, itemId, patch) => {
+    fake.states.push({ itemId, patch });
+    return { sentAt: NOW + 1 };
+  };
+
+  const out = await applyQueueAction(fake, session, { kind: "resend", item, payload: "do it", round: 0 }, CFG, NOW);
+
+  assert.equal(out.kind, "aborted");
+  assert.deepEqual(fake.states.map(({ patch }) => patch), [
+    { state: "sending", round: 0, sendAttempts: 2 },
+    { refundDrainedResendAt: NOW + 1 },
+  ]);
+  assert.equal(fake.sentMarks, 0);
 });
 
 test("an aborted send DOES fall back a proposed item - nothing was typed", async () => {

@@ -1,4 +1,5 @@
 import type { SdkSendDisposition, Session, TurnOrigin } from "@shared/types.ts";
+import { LIVE_RUN_DRAINING_CODE } from "@shared/daemon-protocol.ts";
 import {
   injectPrompt,
   type InjectDeps,
@@ -9,9 +10,11 @@ import { noteKeyFor } from "../registry.ts";
 import { sdkFor } from "../harness/index.ts";
 import type { SdkTurn } from "../harness/types.ts";
 import type { SdkSupervisor } from "./supervisor.ts";
+import { liveRun, LiveRunDraining } from "../live-run.ts";
 
 /** The two prompt routes' complete authorship vocabulary. */
 export type PromptOrigin = "human" | TurnOrigin;
+type TerminalSubmissionObserver = (sessionId: string, writeBoundaryAt: number) => (() => void) | undefined;
 
 /**
  * Delivering a turn to an embedded session - the driver arm of `/send` and `/inject`.
@@ -32,13 +35,13 @@ export type PromptOrigin = "human" | TurnOrigin;
  * sessions rather than merely unused. It is stated here, once, so `/send` and `/inject`
  * cannot drift into two answers about the same call.
  */
-export interface SdkDelivery {
-  ok: boolean;
-  error?: string;
-  pasted: boolean;
-  submitVerified: boolean;
+export interface SdkDelivery extends InjectResult {
   /** How the driver accepted the turn; absent on refusal. */
   delivery?: SdkSendDisposition;
+}
+
+function drainRefusal(error: LiveRunDraining): InjectResult {
+  return { ok: false, code: LIVE_RUN_DRAINING_CODE, error: error.message, pasted: false, submitVerified: false };
 }
 
 export async function deliverToDriver(
@@ -71,6 +74,7 @@ export async function deliverToDriver(
     );
     return { ok: true, pasted: true, submitVerified: true, delivery };
   } catch (err) {
+    if (err instanceof LiveRunDraining) return drainRefusal(err);
     return failed(err instanceof Error ? err.message : String(err));
   }
 }
@@ -90,15 +94,38 @@ export async function injectPromptForRuntime(
   deps?: InjectDeps,
   beforeWrite?: PromptWriteGuard,
   origin?: PromptOrigin,
+  onTerminalSubmission?: TerminalSubmissionObserver,
 ): Promise<InjectResult> {
   if (session.runtime !== "sdk") {
-    return injectPrompt(session, text, deps, beforeWrite);
+    using _operation = liveRun.track();
+    let releaseSubmission: (() => void) | undefined;
+    try {
+      liveRun.assertCanStart();
+      // This check runs only before the paste. Once the composer owns the text,
+      // it may finish submitting even if the live window closes.
+      const result = await injectPrompt(session, text, deps, beforeWrite, (phase) => {
+        liveRun.assertCanStart();
+        // A fast turn can start and finish before the paste returns.
+        if (phase === "write") releaseSubmission = onTerminalSubmission?.(session.id, Date.now());
+      });
+      if (result.pasted === false) releaseSubmission?.();
+      return result;
+    } catch (error) {
+      if (error instanceof LiveRunDraining) {
+        releaseSubmission?.();
+        return drainRefusal(error);
+      }
+      throw error;
+    }
   }
   return deliverToDriver(supervisor, session, text, beforeWrite, origin);
 }
 
 /** Bind the daemon's one supervisor into a pane-compatible injector dependency. */
-export function runtimePromptInjector(supervisor: SdkSupervisor | undefined): typeof injectPrompt {
+export function runtimePromptInjector(
+  supervisor: SdkSupervisor | undefined,
+  onTerminalSubmission?: TerminalSubmissionObserver,
+): typeof injectPrompt {
   return (session, text, deps, beforeWrite) =>
-    injectPromptForRuntime(supervisor, session, text, deps, beforeWrite);
+    injectPromptForRuntime(supervisor, session, text, deps, beforeWrite, undefined, onTerminalSubmission);
 }

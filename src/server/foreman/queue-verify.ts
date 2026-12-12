@@ -188,7 +188,7 @@ export type QueueVerifyResult =
 export const DEFAULT_VERIFY_MODEL = FOREMAN_MODEL_SPECS.verify.fallback;
 
 /**
- * Verify one work item with fresh context; never throws.
+ * Verify one work item with fresh context. A timed drain defers the verification.
  *
  * `model` is required and supplied by the caller - see `reviewSession` for why this is
  * a parameter rather than a lookup, and why it must not be optional.
@@ -212,6 +212,8 @@ export async function verifyItem(
     buildVerifyPrompt(input),
     (raw) => parseModelReply(raw, schema),
     "Foreman verify",
+    undefined,
+    { deferOnDrain: true },
   );
   if (r.kind !== "ok") return { kind: "failed", reason: r.reason };
   const verdict = r.value as QueueVerdict;

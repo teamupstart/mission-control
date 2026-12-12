@@ -10,6 +10,8 @@ import "./daemon-log-timestamps.ts";
 // Then, for the migration's reason: it adds the system certificate store to the default TLS
 // roots before any later import can open a connection. See system-trust-startup.ts.
 import "./system-trust-startup.ts";
+import { configureLiveRun, liveRun, parseLiveDuration, watchLiveRun } from "./live-run.ts";
+import { DAEMON_LIVE_DURATION_EXIT_CODE, DAEMON_LIVE_DURATION_REFUSED_EXIT_CODE } from "@shared/daemon-protocol.ts";
 import { reconcileTerminalEnvironmentHandoffs, stopTerminalEnvironmentHandoffs } from "./terminal/environment-handoff.ts";
 import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
 import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
@@ -210,6 +212,23 @@ await initializeExecutableEnvironment();
 // the kernel while leaving the metadata available to explain who owned the previous run.
 const stateOwnership = acquireStateOwnership();
 const database = openDb();
+function refuseLiveDuration(error: unknown): never {
+  if (!process.parentPort) throw error;
+  console.error(error instanceof Error ? error.message : error);
+  closeDb();
+  stateOwnership.release();
+  process.exit(DAEMON_LIVE_DURATION_REFUSED_EXIT_CODE);
+}
+
+function liveDurationAtStartup(): number | undefined {
+  try {
+    return parseLiveDuration(process.env.MISSION_LIVE_DURATION);
+  } catch (error) {
+    refuseLiveDuration(error);
+  }
+}
+configureLiveRun(liveDurationAtStartup());
+
 // A failure is logged where it happens, and the writer falls back to inline checkpoints.
 void walCheckpointMode().then(mode => { if (mode === "worker") console.log("[sqlite] checkpoint worker ready"); });
 confirmPreviousDaemonRuntimeClosures(undefined, stateOwnership);
@@ -688,7 +707,7 @@ const workflows = new WorkflowManager(registry, personas.store, {
     checkRuntime.unresolvedLeaseForNode(submissionId, nodeId),
   checkCleanupAttention: (submissionId, nodeId) =>
     checkRuntime.cleanupAttentionForNode(submissionId, nodeId),
-  inject: runtimePromptInjector(sdkSessions),
+  inject: runtimePromptInjector(sdkSessions, (sessionId, boundaryAt) => pendingTurns.retainTerminalSubmission(sessionId, boundaryAt)),
   // A recheck of a closed-PR block asks GitHub again, because the Inspector sweep never reads
   // a row it retired as closed.
   reobservePullRequest: (prKey) => reobserveInspectorPr(registry, prKey),
@@ -1220,6 +1239,7 @@ function watchDesktopVoice() {
 }
 
 let shutdownStarted = false;
+let stopLiveRun = () => {};
 let telemetry: TelemetryService | null = null;
 let loopWatchdog: LoopWatchdog | null = null;
 
@@ -1250,6 +1270,13 @@ function startDaemonLoopWatchdog(): void {
 }
 
 const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) => {
+  stopLiveRun = watchLiveRun(liveRun, () =>
+    !registry.sessionsObserved()
+      || sdkSessions.hasInFlightWork()
+      || workflows.engine.hasInFlightWork()
+      || pendingTurns.hasInFlightTerminalWork()
+      || registry.hasInFlightTerminalWork(),
+  () => void shutdown("duration"));
   // First, so a stall anywhere in the startup work below is already observed.
   startDaemonLoopWatchdog();
   if (process.platform === "darwin") stopDesktopVoice = watchDesktopVoice();
@@ -1453,9 +1480,10 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
 // does not hold shutdown: the `server.close()` that `shutdown()` awaits closes idle connections.
 holdIdleConnections(server as Server);
 
-async function shutdown(): Promise<void> {
+async function shutdown(reason?: "duration"): Promise<void> {
   if (shutdownStarted) return;
   shutdownStarted = true;
+  stopLiveRun();
   clearInterval(directAnswerScan);
   const shutdownStartedAt = Date.now();
   // Before anything tears a session down, so the departures that follow are attributed to the
@@ -1597,7 +1625,7 @@ async function shutdown(): Promise<void> {
     `[mission-control] shutdown finished in ${Date.now() - shutdownStartedAt}ms` +
       (forced ? ` (requests still open after ${HTTP_CLOSE_GRACE_MS}ms were closed)` : ""),
   );
-  process.exit(0);
+  process.exit(reason === "duration" && process.parentPort ? DAEMON_LIVE_DURATION_EXIT_CODE : 0);
 }
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());

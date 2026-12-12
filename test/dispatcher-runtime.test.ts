@@ -1,6 +1,7 @@
 import { reserveWorktreeCleanup } from "../src/server/worktrees/use-reservation.ts";
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { seedGitRepo } from "./helpers/git-fixture.ts";
@@ -839,3 +840,88 @@ test("a cancel landing mid-launch stops the driver it just started", async () =>
   assert.deepEqual(supervisor.stopped, ["sdk:1"]);
   assert.equal(registry.getTask("task-cancel")?.status, "cancelled");
 });
+
+test("drain leaves queued dispatch untouched and defers a launch whose preparation crosses the deadline", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const registry = new Registry();
+  const repo = seedRepo("duration-repo");
+  const task = mkTask({ id: "duration-preparing", status: "dispatching", repoRoot: repo, title: "Deadline preparation" });
+  registry.upsertTask(task);
+  const supervisor = fakeSupervisor(registry);
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  let branch: string | null = null;
+  const worktrees = new WorktreeManager(undefined, {
+    resolvePolicy: () => ({ enabled: false, maxSlots: 1, setupArgv: null }),
+  });
+  const dispatcher = new Dispatcher(registry, undefined, {
+    supervisor,
+    worktrees,
+    missionMcpDescriptor: async () => {
+      if (branch === null) {
+        const provisioned = registry.getTask(task.id);
+        assert.equal(provisioned?.provider, "git");
+        branch = provisioned?.branch ?? null;
+        admitting = false;
+      }
+      return MISSION_DESCRIPTOR;
+    },
+    verifyMissionMcpTools: async () => ({ ok: true }),
+  });
+  await dispatcher.dispatch(task.id);
+  assert.ok(branch, "a real fallback branch was created before expiry");
+  assert.equal(registry.getTask(task.id)?.worktreePath, null);
+  assert.equal(execFileSync("git", ["-C", repo, "branch", "--list", branch], { encoding: "utf8" }), "");
+  assert.equal(registry.getTask(task.id)?.status, "backlog");
+  assert.equal(registry.getTask(task.id)?.error, task.error);
+  assert.deepEqual(supervisor.starts, [], "no SDK driver starts after preparation exceeds the deadline");
+  const before = registry.getTask(task.id);
+  await dispatcher.dispatch(task.id);
+  assert.deepEqual(registry.getTask(task.id), before, "queued work is preserved throughout drain");
+  assert.equal(liveRun.inFlight, 0);
+  admitting = true;
+  await dispatcher.dispatch(task.id);
+  assert.equal(registry.getTask(task.id)?.status, "running", "restart can recreate the fallback branch");
+  assert.equal(supervisor.starts.length, 1);
+});
+
+for (const scheduled of [false, true]) {
+  for (const expiresDuringPreparation of [false, true]) {
+    test(`drain ${scheduled ? "defers scheduled" : "records an interrupted manual"} chat ${expiresDuringPreparation ? "during preparation" : "before dispatch"}`, async t => {
+      const { liveRun } = await import("../src/server/live-run.ts");
+      const registry = new Registry();
+      const id = `drain-chat-${scheduled}-${expiresDuringPreparation}`;
+      const repo = seedRepo(id);
+      const task = mkTask({ id, kind: "chat", status: "dispatching", repoRoot: repo,
+        scheduleId: scheduled ? "chat-mission" : null });
+      registry.upsertTask(task);
+      const supervisor = fakeSupervisor(registry);
+      let admitting = expiresDuringPreparation;
+      let prepared = false;
+      t.mock.method(liveRun, "allowsStart", () => admitting);
+      const dispatcher = new Dispatcher(registry, undefined, {
+        supervisor,
+        resolveRuntime: () => "sdk",
+        worktrees: new WorktreeManager(undefined, {
+          resolvePolicy: () => ({ enabled: false, maxSlots: 1, setupArgv: null }),
+        }),
+        missionMcpDescriptor: async () => {
+          prepared = true;
+          admitting = false;
+          return MISSION_DESCRIPTOR;
+        },
+        verifyMissionMcpTools: async () => ({ ok: true }),
+      });
+      await dispatcher.dispatch(id);
+      assert.equal(prepared, expiresDuringPreparation);
+      assert.deepEqual(supervisor.starts, []);
+      const result = registry.getTask(id);
+      assert.equal(result?.status, scheduled ? "backlog" : "failed");
+      if (scheduled) assert.equal(result?.error, task.error);
+      else {
+        assert.match(result?.error ?? "", /draining after its live duration/);
+        assert.ok(result?.launchFailure);
+      }
+    });
+  }
+}

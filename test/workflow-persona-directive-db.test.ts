@@ -172,4 +172,21 @@ test("an upgraded run persists feedback and snapshots each later Persona attempt
   assert.equal(removed?.removed, true);
   assert.deepEqual(removed?.run.personaDirectives, []);
   assert.equal(store.getAttempt("attempt-2")?.operatorDirective?.revision, 2);
+
+  // A claim deferred without an execution must not pin a superseded directive.
+  const directive = (feedback: string, now: number) => store.setRunPersonaDirective(
+    "run", "judge", feedback, { kind: "persona_directive_set", payload: { nodeId: "judge", requestId: `drain-${now}` } }, now,
+  );
+  assert.ok(directive("Before the deadline", 12));
+  store.insertAttempt({
+    id: "deferred-attempt", submissionId: "submission-2", nodeId: "judge", attempt: 2,
+    state: "queued", persona: JSON.parse(persona), inputFingerprint: "drain-fp", now: 13,
+  });
+  const initial = store.getAttempt("deferred-attempt")!;
+  assert.equal(initial.operatorDirective, null);
+  const claim = () => store.claimAttempt("deferred-attempt", "claude", "fake-model", 14);
+  assert.equal(claim()?.operatorDirective?.feedback, "Before the deadline");
+  store.deferAttempt(initial.id, initial);
+  assert.ok(directive("After the deadline", 15));
+  assert.equal(claim()?.operatorDirective?.feedback, "After the deadline");
 });

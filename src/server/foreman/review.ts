@@ -29,7 +29,7 @@ export type ReviewResult =
 export const DEFAULT_REVIEW_MODEL = FOREMAN_MODEL_SPECS.review.fallback;
 
 /**
- * Review one session with fresh context; never throws (returns `failed` instead).
+ * Review one session with fresh context. A timed drain defers the review.
  *
  * `model` is REQUIRED, and passed rather than resolved here, for the same reason
  * `planBacklog` takes one: this module is the prompt-and-parse half, and the config that
@@ -48,6 +48,8 @@ export async function reviewSession(
     buildReviewPrompt(input),
     (raw) => parseModelReply(raw, VerdictSchema),
     "Foreman review",
+    undefined,
+    { deferOnDrain: true },
   );
   return r.kind === "ok" ? { kind: "verdict", verdict: r.value } : { kind: "failed", reason: r.reason };
 }

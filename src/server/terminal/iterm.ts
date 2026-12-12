@@ -235,16 +235,17 @@ export function itermEmulator(
   exec: TerminalExec = defaultExec,
   spawnMarkerFactory: SpawnMarkerFactory = createSpawnMarker,
 ): TerminalEmulator {
-  const osa = (script: string, timeoutMs: number) =>
-    exec(FIXED_OS_EXECUTABLES.osascript, [], { input: script, timeoutMs });
-  const command = async (script: string, fallback: string) =>
-    actionResult(await osa(script, ACTION_TIMEOUT_MS), fallback);
+  const osa = (script: string, timeoutMs: number, beforeSpawn?: () => void) =>
+    exec(FIXED_OS_EXECUTABLES.osascript, [], { input: script, timeoutMs, ...(beforeSpawn ? { beforeSpawn } : {}) });
+  const command = async (script: string, fallback: string, beforeSpawn?: () => void) =>
+    actionResult(await osa(script, ACTION_TIMEOUT_MS, beforeSpawn), fallback);
 
-  const writeExpressions = (target: EmulatorTarget, expressions: readonly string[], fallback: string) => {
+  const writeExpressions = (target: EmulatorTarget, expressions: readonly string[], fallback: string, beforeSpawn?: () => void) => {
     if (expressions.length === 0) return Promise.resolve({ ok: true, outcomeUnknown: false });
     return command(
       targetScript(target, expressions.map((expr) => `  write targetSession text (${expr}) newline no`).join("\n")),
       fallback,
+      beforeSpawn,
     );
   };
 
@@ -279,12 +280,13 @@ export function itermEmulator(
       },
       keys: (target, keys) =>
         writeExpressions(target, keys.map((key) => KEY_EXPRESSIONS[key]), "iTerm2 could not send keys to that session"),
-      paste: async (target, text) =>
+      paste: async (target, text, beforePaste) =>
         heldInComposer(
           await writeExpressions(
             target,
             [`(character id 27) & "[200~" & ${appleScriptText(text)} & (character id 27) & "[201~"`],
             "iTerm2 could not paste into that session",
+            beforePaste,
           ),
         ),
     },
@@ -322,9 +324,10 @@ export function itermEmulator(
         const script = `tell application id "${BUNDLE_ID}"
   create window with default profile command ${appleScriptString(launch)}
 end tell`;
-        const result = await osa(script, ACTION_TIMEOUT_MS);
         let paneId: string | null;
+        let result;
         try {
+          result = await osa(script, ACTION_TIMEOUT_MS, spec.beforeSpawn);
           paneId = await readSpawnSessionId(marker);
         } finally {
           marker.cleanup();

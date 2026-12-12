@@ -345,6 +345,55 @@ test("a repository the pool cannot identify still runs its claim in the cold fal
 });
 
 for (const pooled of [true, false]) {
+  test(`expiry during lease preparation defers the claim and returns the tree (${pooled ? "pool slot" : "cold fallback"})`, async (t) => {
+    const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+    const { clone, sha } = repository(`mission-check-claim-drain-${pooled}-`);
+    let admitting = true;
+    let expireDuringPreparation = true;
+    let slotReleases = 0;
+    let spawns = 0;
+    let disposablePath: string | undefined;
+    t.mock.method(liveRun, "allowsStart", () => admitting);
+    const fake = steps(() => ok);
+    const manager = worktrees(LOCK_CLAIM, fake.runClaimStep, pooled, {
+      treeBlobs: async () => {
+        if (expireDuringPreparation) admitting = false;
+        return { ok: true, value: [] };
+      },
+    });
+    const claimDisposableTree = manager.claimDisposableTree.bind(manager);
+    t.mock.method(manager, "claimDisposableTree", async (input: Parameters<typeof claimDisposableTree>[0]) => {
+      assert.equal(leaseRows.get(input.owner.key)?.provider, "git", "the fallback has pinned its checkout");
+      disposablePath = input.path;
+      if (expireDuringPreparation) admitting = false;
+      return claimDisposableTree(input);
+    });
+    const leases = checkLeases(manager);
+    const runtime = new CheckRuntime(leases, {
+      platform: () => ({ supported: true, note: "" }),
+      leaseStore: leaseRows,
+      supervise: async () => { spawns += 1; throw new Error("unexpected Command"); },
+    });
+    const ref = { ...attempt(), checkSlot: {
+      release: () => { slotReleases += 1; }, reacquire: async () => {},
+    } };
+    await assert.rejects(runtime.executorFor(ref)({ ...REQUEST, repoRoot: clone, headSha: sha }), LiveRunDraining);
+    assert.equal(spawns, 0);
+    assert.equal(fake.ran.length, 0, "the dependency setup never starts after expiry");
+    assert.equal(slotReleases, 0, "a deferred claim never borrows the check slot");
+    assert.equal(leaseRows.get(ref.attemptId), null, "a confirmed return frees the attempt id for retry");
+    if (!pooled) assert.ok(disposablePath && !existsSync(disposablePath));
+    assert.deepEqual(leases.pinnedPaths(), []);
+    assert.ok(manager.store.slots().every(slot => slot.state === "available"));
+
+    expireDuringPreparation = false;
+    admitting = true;
+    const retryPath = await leases.acquireForAttempt({ ...ref, repoRoot: clone, headSha: sha });
+    assert.equal(fake.ran.length, 1, "the same attempt can run its claim in the next window");
+    assert.equal(fake.ran[0]!.cwd, retryPath);
+    assert.deepEqual(await leases.releaseForAttempt(ref.attemptId), { outcome: "returned" });
+  });
+
   test(`an attempt that asks for no claim runs none (${pooled ? "pool slot" : "cold fallback"})`, async () => {
     const { clone, sha } = repository(`mission-check-claim-none-${pooled}-`);
     const fake = steps(() => ok);

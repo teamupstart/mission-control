@@ -1,3 +1,4 @@
+import { liveRun as instanceRun, LiveRunDraining } from "../live-run.ts";
 import { RESIDENT_LOOP_OFF_REFUSAL, RESIDENT_NEEDS_YOU_PAUSE_REASON, RESIDENT_OPERATOR_PAUSE_REASON, ScheduleNextIterationSchema, residentLoops, residentCompactionFocus, residentRunSummary, type ResidentPacingRequest, type ResidentRun } from "@shared/residents.ts";
 import { reportBucket } from "@shared/session.ts";
 import type { Session } from "@shared/types.ts";
@@ -179,6 +180,7 @@ export class ResidentLoop {
     }
     if (cycle?.completedAt !== null && cycle?.completedAt !== undefined &&
         completeResidentGeneration(id, cycle.generation, cycle.completedAt)) this.publish(id);
+    if (!instanceRun.allowsStart()) { this.cancelTimer(id); return; }
     const current = getResidentRun(id)!.run;
     // Loop off: never armed. The one thing done while it stands by is compacting a conversation
     // that ended a turn above the threshold, so the operator's next message lands in it compacted.
@@ -245,6 +247,7 @@ export class ResidentLoop {
     const run = liveRun(id);
     if (!residentLoops(run.settings.loop)) throw new ResidentLoopRefusal("This resident's loop is off. Message it to have it act.");
     if (this.stopped) throw new ResidentLoopRefusal("The resident loop is restoring or shutting down.");
+    if (!instanceRun.allowsStart()) throw new ResidentLoopRefusal(new LiveRunDraining().message);
     const session = this.session(run);
     if (!session) throw new ResidentLoopRefusal("The resident session is unavailable.");
     const busy = session.state !== "idle" || !!session.workCycle?.active || session.pendingTurns.length > 0 ||
@@ -303,6 +306,15 @@ export class ResidentLoop {
     return blocked;
   }
   private async deliver(id: string, trigger: "loop" | "run_now"): Promise<void> {
+    if (!instanceRun.allowsStart()) {
+      const run = getResidentRun(id)?.run;
+      if (trigger === "run_now" && run?.endedAt === null && run.loopState !== "paused" && run.runRequestedAt === null) {
+        requestResidentRun(id, this.now());
+        this.publish(id);
+      }
+      return;
+    }
+    using _operation = instanceRun.track();
     let run = liveRun(id);
     if (run.loopState === "paused" || claimedIteration(id)) return;
     // A scheduled wake never goes out while the resident sleeps, compaction included: the
@@ -333,7 +345,13 @@ export class ResidentLoop {
     // A human turn that takes over during an await below gets priority, not the request: it
     // is put back, so the run still follows that turn. Pausing paths drop it, as a pause does.
     const queuedAt = getResidentRun(id)?.run.runRequestedAt ?? null;
-    const restore = () => { if (queuedAt !== null) { requestResidentRun(id, queuedAt); this.publish(id); } };
+    const restore = (forDrain = false) => {
+      const requestedAt = queuedAt ?? (forDrain && trigger === "run_now" ? this.now() : null);
+      const current = getResidentRun(id)?.run;
+      if (requestedAt === null || current?.endedAt !== null || current.loopState === "paused") return;
+      requestResidentRun(id, requestedAt);
+      this.publish(id);
+    };
     if (clearResidentRunRequest(id)) this.publish(id);
     const cap = residentGuardrail(run, this.now());
     if (cap) { this.pause(id, cap); return; }
@@ -348,6 +366,18 @@ export class ResidentLoop {
       try {
         compactedPct = await this.deps.sdk.compact(session.id, residentCompactionFocus(run.settings.loop.compactionFocus), () => this.blocker(run, session));
       } catch (error) {
+        if (error instanceof LiveRunDraining) {
+          // The driver took nothing. Keep the wake owed without spending a failure or
+          // leaving a compacting row that restart would have to pause as interrupted.
+          retryResidentCompaction(id, {
+            delaySeconds: 0, at: this.now(), reason: error.message,
+            generation: session.workCycle?.generation ?? null,
+            idle: session.state === "idle" && !session.workCycle?.active,
+          });
+          restore(true);
+          this.publish(id);
+          return;
+        }
         run = liveRun(id);
         // A delivered human turn moved the loop to working; its completion schedules the next wake.
         if (run.loopState !== "compacting") { if (run.loopState === "working") restore(); return; }
@@ -374,6 +404,7 @@ export class ResidentLoop {
       }
       completeResidentCompaction(id, current.workCycle?.generation ?? null);
     }
+    if (!instanceRun.allowsStart()) { restore(true); this.publish(id); return; }
     const blockedAfterCompaction = this.blocker(run, session);
     if (blockedAfterCompaction) { if (blockedAfterCompaction === BUSY_BLOCKER) restore(); return; }
     // The window can close while a compaction runs: recheck before the wake is claimed, so the
@@ -409,9 +440,12 @@ export class ResidentLoop {
       settleResidentClaim(claim, accepted === null ? "released" : "sent", this.now());
       if (accepted) recordInjection(session.id, text, "resident");
       else releaseInjection(session.id, text);
-    } catch {
-      settleResidentClaim(claim, crossed ? "unconfirmed" : "released", this.now());
-      if (reserved && !crossed) releaseInjection(session.id, text);
+    } catch (error) {
+      const draining = error instanceof LiveRunDraining;
+      const unconfirmed = crossed && !draining;
+      settleResidentClaim(claim, unconfirmed ? "unconfirmed" : "released", this.now());
+      if (reserved && !unconfirmed) releaseInjection(session.id, text);
+      if (draining) restore(true);
     }
     this.publish(id);
   }

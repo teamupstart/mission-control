@@ -15,6 +15,7 @@ import type { LlmImageInput } from "@shared/llm.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import type { ThinkingLevel } from "@shared/types.ts";
 import { setAwakeTimeout, type AwakeTimeout } from "./host-suspend.ts";
+import { liveRun } from "./live-run.ts";
 
 // Runs ONE headless `claude -p` and hands back its output, so every caller starts
 // from a clean context. Two very different callers share it, which is why it lives
@@ -192,6 +193,8 @@ async function runClaudeRaw(
   opts: ClaudeRunOptions,
   outputFormat: ClaudeOutputFormat,
 ): Promise<{ stdout: string; envelope: Record<string, unknown> | null; cliVersion?: string }> {
+  liveRun.assertCanStart();
+  using _operation = liveRun.track();
   const executable = await locateExecutable("claude");
   if (!executable) throw new Error('agent binary "claude" not found in the executable environment');
   return await new Promise((resolve, reject) => {
@@ -272,6 +275,7 @@ async function runClaudeRaw(
     if (opts.thinking === "off") env.MAX_THINKING_TOKENS = "0";
     const child = (() => {
       try {
+        liveRun.assertCanStart();
         return spawn(executable.path, args, {
           cwd: opts.cwd ?? HEADLESS_CWD,
           stdio: ["pipe", "pipe", "pipe"],

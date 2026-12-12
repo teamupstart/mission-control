@@ -33,7 +33,7 @@ import { showStartupNoticeWindow } from "./startup-notice-window.ts";
 import { holdQuitUntilDrained } from "./quit-drain.ts";
 import { startForeman, type ForemanController } from "./foreman.ts";
 import { foremanLogPath } from "../server/foreman/decision-log.ts";
-import { createWindow, getMainWindow, onMainWindowClosed, onMainWindowLoaded, showWindow, stopWindowStartup } from "./window.ts";
+import { createWindow, getMainWindow, onMainWindowClosed, onMainWindowLoaded, showLiveDurationRefusal, showWindow, stopWindowStartup } from "./window.ts";
 import { voiceRevealHandler } from "./voice-reveal.ts";
 import { installAppMenu, setRendererOwnsNumberRow } from "./menu.ts";
 import { createTray, destroyTray, setTrayVoice } from "./tray.ts";
@@ -331,7 +331,7 @@ app.on("activate", () => {
 
 // The window hides on close and stays resident (menu bar), so we intentionally
 // do NOT quit when all windows are gone - the tray keeps the app (and alerts)
-// alive until the user explicitly quits.
+// alive until the app is asked to quit.
 app.on("window-all-closed", () => {
   /* keep running for the tray */
 });
@@ -438,6 +438,12 @@ app.whenReady().then(async () => {
         // Logs live beside the daemon's own state (honors MISSION_HOME), matching where
         // it keeps its db + token.
         logPath: join(stateDir(), "daemon.log"),
+        onLiveDurationComplete: () => { if (!isQuitting()) app.quit(); },
+        onLiveDurationRefused: () => {
+          if (isQuitting()) return;
+          showLiveDurationRefusal();
+          void backgroundStart?.stop();
+        },
         requireFresh: requireFreshDaemon,
         ...(runningBundle ? { app: { executable: process.execPath, appRoot } } : {}),
       }),

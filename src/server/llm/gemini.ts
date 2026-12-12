@@ -19,6 +19,7 @@ import { reportLlmSpend, spendReportIsRecordable } from "./spend.ts";
 import { ProviderFailure, type ProviderFailureKind } from "./provider-failure.ts";
 import { isGeminiUnsupportedAccountText } from "../harness/gemini/auth-diagnosis.ts";
 import { setAwakeTimeout } from "../host-suspend.ts";
+import { liveRun } from "../live-run.ts";
 import {
   agentSubprocessEnv,
   cleanupAgentSubprocessEnv,
@@ -391,6 +392,7 @@ async function runHeadless(prompt: string, opts: LlmRunOptions): Promise<string>
     }
     let child: ReturnType<typeof spawn>;
     try {
+      liveRun.assertCanStart();
       child = spawn(executable.path, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env, detached: true });
     } catch (error) {
       cleanupAgentSubprocessEnv(env);

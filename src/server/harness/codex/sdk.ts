@@ -316,6 +316,7 @@ const ACTIVITY_CAP = 120;
  * dashboard produces - so in practice nothing is forgotten at all.
  */
 const RETIRED_THREAD_CAP = 64;
+const COMPLETED_TURN_CAP = 64;
 const THREAD_PARENT_CAP = 512;
 
 /** Insert, then drop the oldest entries past `cap`. Insertion order is Map/Set order. */
@@ -411,6 +412,8 @@ class CodexSdkSession implements SdkSessionHandle {
    * as a precondition and FAILS if it has moved.
    */
   private activeTurnId: string | null = null;
+  /** A completed turn's delayed start response must not make it active again. */
+  private readonly completedTurns = new Map<string, true>();
   /** The turn paired with the latest `thread/status: active` notification. */
   private statusActiveTurnId: string | null = null;
   /** The most recent per-turn token usage, reported with `turn_done`. */
@@ -451,6 +454,10 @@ class CodexSdkSession implements SdkSessionHandle {
 
   get runtimeClosed(): Promise<void> | undefined { return this.client.runtimeClosed; }
 
+  get hasActiveTurn(): boolean {
+    return this.activeTurnId !== null;
+  }
+
   get recoveryProcessId(): number | null {
     return this.client.pid;
   }
@@ -466,7 +473,7 @@ class CodexSdkSession implements SdkSessionHandle {
    * comes back as an error and rejects here - the turn moved under the caller, exactly the
    * 409 a re-read pane menu produces.
    */
-  async send(turn: SdkTurn): Promise<SdkSendDisposition> {
+  async send(turn: SdkTurn, assertCanSubmit?: () => void): Promise<SdkSendDisposition> {
     const threadId = this.requireThread();
     const finished = this.subagents.finishedRuns();
     const input = turnInput(turn);
@@ -474,11 +481,12 @@ class CodexSdkSession implements SdkSessionHandle {
     if (active) {
       const params: TurnSteerParams = { threadId, input, expectedTurnId: active,
         ...(turn.clientMessageId && { clientUserMessageId: turn.clientMessageId }) };
+      assertCanSubmit?.();
       await this.client.request<TurnSteerResponse>("turn/steer", params);
       this.foldSubagents(finished);
       return "steered";
     }
-    await this.startTurn(threadId, input, turn.clientMessageId);
+    await this.startTurn(threadId, input, turn.clientMessageId, assertCanSubmit);
     this.foldSubagents(finished);
     return "started";
   }
@@ -504,11 +512,11 @@ class CodexSdkSession implements SdkSessionHandle {
     return completed;
   };
 
-  async sendIfIdle(turn: SdkTurn): Promise<"started" | null> {
+  async sendIfIdle(turn: SdkTurn, assertCanSubmit?: () => void): Promise<"started" | null> {
     const threadId = this.requireThread();
     if (this.activeTurnId) return null;
     const finished = this.subagents.finishedRuns();
-    await this.startTurn(threadId, turnInput(turn), turn.clientMessageId);
+    await this.startTurn(threadId, turnInput(turn), turn.clientMessageId, assertCanSubmit);
     this.foldSubagents(finished);
     return "started";
   }
@@ -529,7 +537,7 @@ class CodexSdkSession implements SdkSessionHandle {
    * one this file invented. See `setPermissionMode` for what that costs and why it is the
    * right trade.
    */
-  private async startTurn(threadId: string, input: UserInput[], clientUserMessageId?: string): Promise<void> {
+  private async startTurn(threadId: string, input: UserInput[], clientUserMessageId?: string, assertCanSubmit?: () => void): Promise<void> {
     const posture = codexPosture(this.config.permissionMode);
     const effort = codexEffort(this.config.effort);
     const params: TurnStartParams = {
@@ -545,7 +553,9 @@ class CodexSdkSession implements SdkSessionHandle {
           }
         : {}),
     };
+    assertCanSubmit?.();
     const started = await this.client.request<TurnStartResponse>("turn/start", params);
+    if (this.completedTurns.has(started.turn.id)) return;
     // Recorded from the RESPONSE as well as from `turn/started`, so a second `send` racing
     // the notification cannot see an idle thread and start a turn that never runs.
     // Notifications can also overtake the response. Preserve state if `turn/started` and
@@ -1238,6 +1248,8 @@ class CodexSdkSession implements SdkSessionHandle {
       this.finalAnswerCompletion = null;
     }
     if (this.statusActiveTurnId === turnId) this.statusActiveTurnId = null;
+    this.completedTurns.set(turnId, true);
+    capped(this.completedTurns, COMPLETED_TURN_CAP);
     this.activeTurnId = null;
     this.out.emit({ kind: "turn_done", usage: this.lastUsage, ...(failure ? { failure } : {}) });
     this.compaction.finish();
@@ -1845,7 +1857,10 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
         // nothing else to send it is turn one by itself, for the same reason the standing block is.
         const turnOne = standingFellBackToPrompt ? opts.standingInstructionsPrompt : opts.prompt;
         const seeded = routingFellBackToPrompt ? appendBeforeRequestLine(turnOne ?? "", MISSION_CONTROL_REVIEW_INSTRUCTION) : turnOne;
-        if (seeded) await session.seed(seeded);
+        if (seeded) {
+          opts.assertCanStart?.();
+          await session.seed(seeded);
+        }
         if (unexpectedServer) {
           throw new Error(`this resident's Codex session started the MCP server ${unexpectedServer}, which is not in its snapshot`);
         }

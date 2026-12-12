@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { backlogModel } from "../src/server/foreman/backlog-plan.ts";
 import { ForemanClient } from "../src/server/foreman/client.ts";
+import { InjectError } from "../src/server/foreman/queue-apply.ts";
+import { LIVE_RUN_DRAINING_CODE } from "../src/shared/daemon-protocol.ts";
 import { resolveForemanModel } from "../src/shared/foreman-models.ts";
 import { withProcessEnv } from "./helpers/process-env.ts";
 
@@ -25,6 +27,16 @@ async function withDaemon<T>(body: unknown, fn: () => Promise<T>, ok = true): Pr
 }
 
 const client = new ForemanClient();
+
+test("inject preserves drain only when the HTTP refusal confirms nothing landed", async (t) => {
+  let pasted = false;
+  t.mock.method(globalThis, "fetch", async () => Response.json({ code: LIVE_RUN_DRAINING_CODE, pasted }, { status: 409 }));
+  await assert.rejects(client.inject("session", "queued work"), (error: unknown) =>
+    error instanceof InjectError && !error.mayHaveLanded && error.code === LIVE_RUN_DRAINING_CODE);
+  pasted = true;
+  await assert.rejects(client.inject("session", "queued work"), (error: unknown) =>
+    error instanceof InjectError && error.mayHaveLanded && error.code === undefined);
+});
 
 test("Foreman resolves deep and balanced roles from the daemon's Codex catalog", async () => {
   const liveIds = ["gpt-6.1-sol", "gpt-6.10-sol"];

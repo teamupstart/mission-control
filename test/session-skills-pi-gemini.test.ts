@@ -48,8 +48,14 @@ const { HARNESS_CAPABILITIES } = await import("../src/shared/harness-capabilitie
 const { GEMINI_HOME_OVERLAY_DIR, prepareGeminiHomeOverlay } = await import("../src/server/harness/gemini/home-overlay.ts");
 const { geminiTerminalMissionLaunch } = await import("../src/server/harness/gemini/launch.ts");
 const { geminiResumeStandingInstructions } = await import("../src/server/harness/resume-tools.ts");
+const { closeDb } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+// Skill toggles here write the skills config, so the database is open: close it before removing
+// its home, or the checkpoint worker can still be writing the WAL there (ENOTEMPTY).
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const IDS = ["alpha", "beta"];
 

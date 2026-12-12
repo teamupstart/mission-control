@@ -489,6 +489,8 @@ export async function runAgyOneShot(
         prompt: [{ type: "text", text: prompt }],
       }, "session/prompt")) ?? {};
       answered = true;
+      // The budget covers the generation; the close after it is already bounded on its own.
+      timer.clear();
       const usage = agyPromptUsage(modelId, answer.usage);
       // Reported before any refusal below: a turn that answered nothing still spent.
       report(sessionId || randomUUID(), usage ? [usage] : []);

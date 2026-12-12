@@ -85,6 +85,7 @@ async function prompt(id, sessionId, text) {
     chunk(sessionId, "done", "step-1");
     return send({ id, result: { stopReason: "end_turn", usage } });
   }
+  await new Promise((resolve) => setTimeout(resolve, Number(process.env.SCRIPTED_PROMPT_DELAY_MS || 0)));
   chunk(sessionId, "scripted answer", "step-1");
   send({ id, result: { stopReason: "end_turn", usage } });
 }
@@ -592,6 +593,12 @@ test("an agy that never acknowledges session/close still returns its answer, ins
 
 test("agy exiting during the close, with its output held open, does not discard the answer", async () => {
   const { value } = await withScriptedAgy({ SCRIPTED_EXIT_ON_CLOSE: "1" }, () => runner.run("plain", { timeoutMs: 20_000 }));
+  assert.equal(value, "scripted answer");
+});
+
+test("an answer that arrives near the end of the budget survives an unacknowledged close", async () => {
+  const { value } = await withScriptedAgy({ SCRIPTED_PROMPT_DELAY_MS: "2000", SCRIPTED_NO_CLOSE_ACK: "1" }, () =>
+    runner.run("plain", { timeoutMs: 3_000 }));
   assert.equal(value, "scripted answer");
 });
 

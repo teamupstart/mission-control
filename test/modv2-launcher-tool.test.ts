@@ -8,6 +8,7 @@ import {
   CONFIRM_UNKNOWN,
   LAUNCHER_TOOL_DESCRIPTION,
   LAUNCHER_TOOL_SCHEMA,
+  NEEDS_BRIEF,
   confirmCodeFrom,
   confirmRefusal,
   confirmationText,
@@ -35,9 +36,41 @@ test("the tool promises a summary the person confirms in the conversation before
   assert.match(LAUNCHER_TOOL_DESCRIPTION, /never create the task another way/, "a failure must not fall back to create_task, which skips the person's confirmation");
   assert.match(LAUNCHER_TOOL_DESCRIPTION, /only when the person asks/);
   assert.match(LAUNCHER_TOOL_DESCRIPTION, /Never offer it unprompted/);
-  assert.match(LAUNCHER_TOOL_DESCRIPTION, /words about the task unchanged as `brief`/);
-  assert.match(LAUNCHER_TOOL_DESCRIPTION, /Never put secrets in `context`/);
+  assert.match(LAUNCHER_TOOL_DESCRIPTION, /`brief`/);
+  assert.match(LAUNCHER_TOOL_DESCRIPTION, /Never put secrets in `brief` or `context`/);
   assert.doesNotMatch(LAUNCHER_TOOL_DESCRIPTION, /\/mission-dispatch/, "Claude never sends the person to a command; the tool is its own way in");
+});
+
+test("a go-ahead conversation files the agreed spec as the description, with the supporting detail kept in context", () => {
+  // The model's call after "...go ahead": brief is the summary of what was agreed, never the go-ahead.
+  const spec = "Add a --dry-run flag to the export command that prints the rows it would write, with a test.";
+  const proposal = proposalFrom({ brief: spec, context: "src/export.ts; agreed over three turns", title: "Add export dry run" });
+  assert.equal(proposal?.words, spec, "the filed description is the spec");
+  assert.equal(proposal?.context, "src/export.ts; agreed over three turns", "supporting detail stays in context");
+  assert.notEqual(proposal?.words, "go ahead");
+});
+
+test("the tool text tells the model brief is the work to do, summarised when the person only said go ahead", () => {
+  const rule = LAUNCHER_TOOL_DESCRIPTION.indexOf("pass what the task should do as `brief`");
+  const goAhead = LAUNCHER_TOOL_DESCRIPTION.indexOf("only a go-ahead");
+  const summary = LAUNCHER_TOOL_DESCRIPTION.indexOf("summary of what was agreed");
+  const context = LAUNCHER_TOOL_DESCRIPTION.indexOf("in `context`");
+  assert.ok(rule >= 0 && rule < goAhead && goAhead < summary && summary < context, "the brief rule, its go-ahead case, then context");
+  assert.match(LAUNCHER_TOOL_DESCRIPTION, /\("go ahead", "yes, run it"\)/);
+  assert.match(LAUNCHER_TOOL_DESCRIPTION, /use their own words unchanged/);
+  assert.doesNotMatch(LAUNCHER_TOOL_DESCRIPTION, /the person's words about the task unchanged/);
+  const { brief, context: contextField } = LAUNCHER_TOOL_SCHEMA.properties;
+  assert.match(brief.description, /what the task should do/);
+  assert.match(brief.description, /own words/);
+  assert.match(brief.description, /summary of what was agreed/);
+  assert.match(brief.description, /go-ahead/);
+  assert.match(contextField.description, /supporting detail/);
+  assert.doesNotMatch(contextField.description, /person's words point to/);
+});
+
+test("a call with no brief is told the brief is what the task should do", () => {
+  assert.equal(NEEDS_BRIEF, "start_dispatch needs a brief: what the task should do.");
+  assert.equal(proposalFrom({ context: "only context" }), null);
 });
 
 test("the schema offers exactly the kinds the launcher can file, and requires nothing a confirm leaves out", () => {

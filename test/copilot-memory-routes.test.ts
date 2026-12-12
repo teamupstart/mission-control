@@ -176,6 +176,9 @@ test("the operator's memory routes refuse every agent, and serve the dashboard",
   assert.equal((await app.request("/api/copilot/learner", { headers: { "x-harness-token": ensureToken() } })).status, 403);
 
   const dashboard = { "content-type": "application/json" };
+  // This test's own lesson to forget, recorded by Copilot on a person's turn.
+  human();
+  assert.equal((await post("/mcp/copilot/learning", "copilot_record_learning", { kind: "lesson", state: "taught", topic: "Dispatch" })).status, 200);
   const view = await app.request("/api/copilot/learner");
   assert.equal(view.status, 200);
   assert.equal(((await view.json()) as { status: string }).status, "ok");

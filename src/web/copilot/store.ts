@@ -158,6 +158,8 @@ export interface CopilotConsoleSession {
   notice: string | null;
   /** Bumped to ask the console to put the caret in its composer. */
   focusNonce: number;
+  /** Bumped when the event stream reconnects: a `copilot_tip` sent during the gap was lost, so re-read the learner. */
+  learnerNonce: number;
 }
 
 export type CopilotSessionAction =
@@ -165,9 +167,10 @@ export type CopilotSessionAction =
   | { type: "read" }
   | { type: "notice"; text: string | null }
   | { type: "tip"; tip: CopilotPendingTip | null }
-  | { type: "focus-composer" };
+  | { type: "focus-composer" }
+  | { type: "learner-stale" };
 
-export const COPILOT_SESSION_INITIAL: CopilotConsoleSession = { unread: 0, pendingTip: null, notice: null, focusNonce: 0 };
+export const COPILOT_SESSION_INITIAL: CopilotConsoleSession = { unread: 0, pendingTip: null, notice: null, focusNonce: 0, learnerNonce: 0 };
 
 export function copilotSessionReducer(state: CopilotConsoleSession, action: CopilotSessionAction): CopilotConsoleSession {
   switch (action.type) {
@@ -181,6 +184,8 @@ export function copilotSessionReducer(state: CopilotConsoleSession, action: Copi
       return state.pendingTip === action.tip ? state : { ...state, pendingTip: action.tip };
     case "focus-composer":
       return { ...state, focusNonce: state.focusNonce + 1 };
+    case "learner-stale":
+      return { ...state, learnerNonce: state.learnerNonce + 1 };
     default: {
       const unhandled: never = action;
       return unhandled;

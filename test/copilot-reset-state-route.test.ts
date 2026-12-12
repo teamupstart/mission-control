@@ -31,12 +31,13 @@ seedResidentRun("task-copilot");
 const { getResidentProfile } = await import("../src/server/residents/store.ts");
 for (const id of ["builtin:copilot", "builtin:agent-shepherd"]) registry.upsertResidentProfile(getResidentProfile(id)!);
 
-function harness(result: { ok: true } | { ok: false; error: string } = { ok: true }) {
+function harness(result: { ok: true } | { ok: false; error: string } = { ok: true }, enabled = true) {
   const restarts: Array<{ id: string; reason: string; options: unknown }> = [];
   const resets: string[] = [];
   let cleared = 0;
   const copilot = {
     restartSystemResident: async (id: string, reason: string, options: unknown) => { restarts.push({ id, reason, options }); return result; },
+    status: () => ({ enabled }),
   } as unknown as CopilotSupervisor;
   const residents = {
     resetState: async (id: string) => { resets.push(id); throw new Error("A resident's state cannot be reset while it runs"); },
@@ -93,4 +94,21 @@ test("any other resident's reset still goes to the plain reset, refused while it
   assert.deepEqual(h.resets, ["builtin:agent-shepherd"]);
   assert.deepEqual(h.restarts, []);
   assert.equal(h.cleared(), 0);
+});
+
+// Last: these end Copilot's live run.
+test("a stopped Copilot (no live run, still on) is reset through the supervisor, which launches it again", async () => {
+  db.openDb().prepare("UPDATE resident_runs SET system_live_slot = NULL").run();
+  const h = harness();
+  const res = await h.reset("builtin:copilot");
+  assert.equal(res.status, 200);
+  assert.deepEqual(h.restarts, [{ id: "builtin:copilot", reason: "reset", options: { resetState: true } }]);
+  assert.deepEqual(h.resets, []);
+});
+
+test("with Copilot off and no live run, its reset only clears the state", async () => {
+  const h = harness({ ok: true }, false);
+  await h.reset("builtin:copilot");
+  assert.deepEqual(h.restarts, []);
+  assert.deepEqual(h.resets, ["builtin:copilot"]);
 });

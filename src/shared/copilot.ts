@@ -330,6 +330,8 @@ export const CopilotFeatureUseRecordSchema = z.object({ firstAt: stamp, lastAt: 
 export type CopilotFeatureUseRecord = z.infer<typeof CopilotFeatureUseRecordSchema>;
 
 const PreferenceKeySchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/);
+/** How many stated preferences the record keeps, so it stays well under the state reader's size limit. */
+export const COPILOT_PREFERENCES_MAX = 50;
 
 /**
  * `$RESIDENT_STATE_DIR/copilot-learner.json` (C8). Written only by `src/server/copilot/learner.ts`,
@@ -342,7 +344,8 @@ export const CopilotLearnerSchema = z.looseObject({
   lessons: z.array(CopilotLessonSchema).max(200),
   tips: z.array(CopilotTipSchema).max(100),
   featuresUsed: z.record(z.string(), CopilotFeatureUseRecordSchema),
-  preferences: z.record(PreferenceKeySchema, z.string().max(COPILOT_EVIDENCE_CHARS)),
+  preferences: z.record(PreferenceKeySchema, z.string().max(COPILOT_EVIDENCE_CHARS))
+    .refine((preferences) => Object.keys(preferences).length <= COPILOT_PREFERENCES_MAX, `at most ${COPILOT_PREFERENCES_MAX} preferences`),
   /** When each preview flag was first seen, 0 for those already shipped when the record began. */
   previewFlagsSeen: z.record(z.string(), stamp).default({}),
 });

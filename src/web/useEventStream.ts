@@ -535,6 +535,8 @@ export function useEventStream(): MissionState {
       // reconciled, refused, or pruned while the channel is down, and a mounted Archives page
       // would otherwise go on showing the page it had before the gap.
       setArchivesRevision((n) => n + 1);
+      // Copilot's tip rides no snapshot either: a `copilot_tip` sent during the gap is re-read.
+      dispatchCopilotSession({ type: "learner-stale" });
     };
     es.onerror = () => {
       if (esRef.current !== es) return;

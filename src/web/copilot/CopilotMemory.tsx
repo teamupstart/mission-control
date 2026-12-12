@@ -16,9 +16,13 @@ import { dispatchCopilotSession } from "./store.ts";
  * chip and menu read, the tip card, and What Copilot knows about you.
  */
 
-/** The learner view, read on mount and again whenever `key` changes. It also feeds the pending tip to the store. */
-export function useCopilotLearner(key: unknown): [CopilotLearnerView | null, () => void] {
+/**
+ * The learner view, read on mount and again whenever `key` changes. It also feeds the pending tip
+ * to the store. The third value is why the last read failed, or null.
+ */
+export function useCopilotLearner(key: unknown): [CopilotLearnerView | null, () => void, string | null] {
   const [view, setView] = useState<CopilotLearnerView | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
   useEffect(() => {
     let live = true;
@@ -26,12 +30,15 @@ export function useCopilotLearner(key: unknown): [CopilotLearnerView | null, () 
       .then((next) => {
         if (!live) return;
         setView(next);
+        setError(null);
         dispatchCopilotSession({ type: "tip", tip: next.pendingTip });
       })
-      .catch(() => {});
+      .catch((cause: unknown) => {
+        if (live) setError(cause instanceof Error ? cause.message : "Copilot's memory could not be read.");
+      });
     return () => { live = false; };
   }, [key, nonce]);
-  return [view, useCallback(() => setNonce((value) => value + 1), [])];
+  return [view, useCallback(() => setNonce((value) => value + 1), []), error];
 }
 
 /** The tip card, pinned at the top of the console while a tip waits. */
@@ -83,8 +90,10 @@ function tipLabel(ruleId: string): string {
 }
 
 /** What Copilot knows about you: the learner record in plain words, with Forget on each row and Reset. */
-export function CopilotMemoryView({ view, onChanged, onBack }: {
+export function CopilotMemoryView({ view, loadError = null, onChanged, onBack }: {
   view: CopilotLearnerView | null;
+  /** Why the last read failed, shown with Try again while there is nothing to list. */
+  loadError?: string | null;
   onChanged: () => void;
   onBack: () => void;
 }): React.JSX.Element {
@@ -122,7 +131,15 @@ export function CopilotMemoryView({ view, onChanged, onBack }: {
           <p>Copilot's learner record could not be read, so Copilot treats it as empty. Reset clears it.</p>
         </div>
       )}
-      {view === null ? <p role="status">Loading…</p> : (
+      {view === null && loadError !== null ? (
+        <div className="copilot-memory-repair" role="alert">
+          <p className="copilot-state-title">Copilot's memory could not be read</p>
+          <p>{loadError}</p>
+          <Tooltip label="Read Copilot's memory again">
+            <button type="button" className="btn btn-ghost" onClick={onChanged}>Try again</button>
+          </Tooltip>
+        </div>
+      ) : view === null ? <p role="status">Loading…</p> : (
         <>
           <MemoryGroup title="Lessons" empty="Copilot hasn't taught you anything yet.">
             {learner!.lessons.map((lesson) => (

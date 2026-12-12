@@ -2,6 +2,7 @@ import { FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
 import type { FeatureFlagId } from "@shared/feature-flags.ts";
 import {
   COPILOT_LANDING_WINDOW_MS,
+  COPILOT_PREFERENCES_MAX,
   copilotLessonId,
   copilotTeachingLevel,
   type CopilotFeature,
@@ -224,7 +225,7 @@ export class CopilotMemory {
         for (const use of uses) next = withFeatureUse(next, use.feature, use.at);
         next = this.withPreviewFlagsSeen(next, now);
         next = withLandedLessons(next, now) ?? next;
-        next = withStalePendingRetired(next, this.records(next, now)) ?? next;
+        next = withStalePendingRetired(next, this.records(next, now), !live.settings.tips.enabled || !live.loopEnabled) ?? next;
         const rule = nextCopilotTip(this.records(next, now), next, live.settings, level, live.loopEnabled);
         if (rule) next = withRaisedTip(next, rule, now);
         return next === learner ? null : next;
@@ -424,6 +425,10 @@ export class CopilotMemory {
             const { [input.key]: _cleared, ...preferences } = learner.preferences;
             return { ...learner, preferences };
           }
+          if (!(input.key in learner.preferences) && Object.keys(learner.preferences).length >= COPILOT_PREFERENCES_MAX) {
+            refusal = { ok: false, status: 409, error: `At most ${COPILOT_PREFERENCES_MAX} preferences are kept. Clear one the person no longer needs first.` };
+            return null;
+          }
           return { ...learner, preferences: { ...learner.preferences, [input.key]: input.value! } };
         }
         case "tip": {
@@ -462,6 +467,8 @@ export class CopilotMemory {
 
   /** The record was cleared (Reset state): nothing is pending any more. */
   cleared(): void {
+    // A use noticed before the reset belongs to the record that was cleared.
+    this.pendingUses = [];
     this.announce(null);
     this.schedule(COPILOT_TIP_SETTLE_MS);
   }

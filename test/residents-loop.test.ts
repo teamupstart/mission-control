@@ -75,7 +75,7 @@ test("the inbox draws no row for a stale needs-you hold, while a guardrail pause
   assert.equal(row?.kind === "session_blocked" ? row.activity : null, "Spend guardrail reached");
 });
 
-function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, launched = true, schedule?: Partial<ResidentScheduleSection>, start = 1_800_000_000_000, extra: { execution?: object; returnToPrimary?: (run: ResidentRun) => Promise<boolean> } = {}) {
+function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, launched = true, schedule?: Partial<ResidentScheduleSection>, start = 1_800_000_000_000, extra: { execution?: object; returnToPrimary?: (run: ResidentRun) => Promise<boolean>; wakeAt?: (run: ResidentRun, dueAt: number, now: number) => number | undefined } = {}) {
   let now = start;
   const profileId = "settings" in options ? options.id : "profile";
   const settings = "settings" in options ? options.settings : ResidentProfileRevisionSchema.parse({ identity: { name: "Watcher" }, persona: { personaId: "p" }, loop: options, ...(schedule ? { schedule } : {}), ...(extra.execution ? { execution: extra.execution } : {}) });
@@ -138,7 +138,7 @@ function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, 
       transcript += turn.text;
       return "started" as const;
     },
-  }, ...(extra.returnToPrimary ? { returnToPrimary: extra.returnToPrimary } : {}) };
+  }, ...(extra.returnToPrimary ? { returnToPrimary: extra.returnToPrimary } : {}), ...(extra.wakeAt ? { wakeAt: extra.wakeAt } : {}) };
   function loop() { const value = new ResidentLoop(deps); loops.push(value); value.start(); return value; }
   const emit = () => { for (const fn of listeners) fn({ type: "session_upsert", session }); };
   return { loop, calls, focuses, published, settings, get session() { return session; }, get now() { return now; }, advance: (ms: number) => { now += ms; },
@@ -778,6 +778,20 @@ test("each scheduled compaction retry fires on its own at its backoff, with no o
   await elapse(3_600_000);
   assert.equal(f.calls.length, 4, "a paused resident schedules nothing more");
   assert.equal(f.run().iteration, 1);
+});
+
+test("a compaction retry keeps its backoff when a chosen wake time would move an ordinary wake", async (t) => {
+  // Copilot's daily wake moves an ordinary wake to its chosen time, a day away here.
+  const f = fixture({}, true, undefined, undefined, { wakeAt: (_run, dueAt) => dueAt + 86_400_000 });
+  const loop = f.loop(); await flush(); f.patch({ meta: meta({ contextPct: 80 }) }); await flush();
+  f.setCompact(async () => { f.calls.push("compact"); throw new CompactionError(STALLED); });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)); };
+  const elapse = async (ms: number) => { f.advance(ms); t.mock.timers.tick(ms); await settle(); };
+  await loop.runNow("run"); await settle();
+  assert.deepEqual(f.calls, ["compact"]);
+  await elapse(60_000);
+  assert.equal(f.calls.length, 2, "the retry fires after its 60-second backoff, not at the chosen time");
 });
 
 test("a compaction that could not be interrupted pauses at once", async () => {

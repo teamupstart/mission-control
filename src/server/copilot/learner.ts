@@ -89,14 +89,20 @@ function malformed(why: string, content: string, now: number): CopilotLearnerRea
 }
 
 /** Validate and write the record atomically: a fresh temporary file, synced, then renamed into place. */
+/** The largest record the writer keeps: the state reader refuses a file over 256 KiB. */
+export const COPILOT_LEARNER_MAX_BYTES = 256 * 1024;
+
 export function writeCopilotLearner(learner: CopilotLearner, profileId = PROFILE_ID): CopilotLearner {
   const valid = CopilotLearnerSchema.parse(learner);
+  const text = `${JSON.stringify(valid, null, 2)}\n`;
+  // Never write what the reader would refuse: it reads state files up to 256 KiB.
+  if (Buffer.byteLength(text) > COPILOT_LEARNER_MAX_BYTES) throw new Error(`The learner record would exceed ${COPILOT_LEARNER_MAX_BYTES} bytes, so it was not written.`);
   const directory = ensureResidentState(profileId);
   const temporary = join(directory, `.${COPILOT_LEARNER_FILE}.${randomUUID()}.tmp`);
   // Exclusive and no-follow: a name planted in the folder is never written through.
   const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try {
-    writeSync(fd, `${JSON.stringify(valid, null, 2)}\n`);
+    writeSync(fd, text);
     fsyncSync(fd);
   } catch (error) {
     closeSync(fd);

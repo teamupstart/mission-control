@@ -278,7 +278,8 @@ did not land may come back once, at least 14 days later.
   answered, the resident resumed) leaves the console on its own.
 - At most two a day, at least four hours apart. The `tips.perDay` setting lowers it to one. A
   rule you told Copilot you already know, before any tip raised it, does not count.
-- **Quiet mode** in the menu stops tips. Turning the daily wake off stops them too.
+- **Quiet mode** in the menu stops tips, and a tip already waiting leaves the console. Turning the
+  daily wake off does both too.
 
 ## The daily wake
 

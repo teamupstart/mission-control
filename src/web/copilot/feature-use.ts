@@ -25,7 +25,7 @@ export function reportCopilotFeatureUse(feature: CopilotDashboardFeature): void 
 
 /**
  * Turn the reports on while `on`, and count a keydown that matches one of the bindings outside a
- * text field as a shortcut used, and the inbox's binding as the inbox opened by key.
+ * text field as a shortcut used. The inbox opened by key is reported where App accepts that key.
  */
 export function useCopilotFeatureReports(on: boolean, bindings: Readonly<Record<string, string>>): void {
   useEffect(() => {
@@ -37,7 +37,6 @@ export function useCopilotFeatureReports(on: boolean, bindings: Readonly<Record<
       const chord = chordFromEvent(event);
       if (!chord || !chords.has(chord)) return;
       reportCopilotFeatureUse("shortcut-used");
-      if (chord === bindings.inbox) reportCopilotFeatureUse("inbox-opened-by-key");
     };
     window.addEventListener("keydown", onKey);
     return () => {

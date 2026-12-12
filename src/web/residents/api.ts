@@ -169,13 +169,14 @@ export function forgetCopilotMemory(kind: "lesson" | "tip" | "preference", id: s
 export function copilotTipAction(ruleId: string, action: "show" | "hide" | "dismiss"): Promise<{ ok: true }> {
   return residentRequest(`/api/copilot/tips/${encodeURIComponent(ruleId)}`, { method: "POST", body: JSON.stringify({ action }) });
 }
-/** A feature use only a dashboard window sees. Fire and forget. */
-export function reportCopilotFeatureUseRequest(feature: CopilotDashboardFeature): Promise<unknown> {
-  return actionFetch("/api/copilot/feature-use", {
+/** A feature use only a dashboard window sees. Rejects on a refusal, so the caller reports it again. */
+export async function reportCopilotFeatureUseRequest(feature: CopilotDashboardFeature): Promise<void> {
+  const response = await actionFetch("/api/copilot/feature-use", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ feature }),
   });
+  if (!response.ok) throw new Error(`feature use not recorded (${response.status})`);
 }
 /** Reset Copilot's memory: completes its run, clears its state folder and launches it again. */
 export function resetCopilotMemory(): Promise<{ ok: true }> {
@@ -190,7 +191,15 @@ export function resetCopilotMemory(): Promise<{ ok: true }> {
 export async function updateCopilotSettings(patch: CopilotSettingsOverride & { dailyWakeOn?: boolean }): Promise<ResidentProfileOverridesView> {
   const view = await fetchResidentOverrides(COPILOT_PROFILE);
   const { dailyWakeOn, ...settings } = patch;
-  const next: ResidentProfileOverrides = { ...view.overrides, ...copilotSettingsOverride({ ...copilotSettingsOverride(view.overrides), ...settings }) };
+  const current = copilotSettingsOverride(view.overrides);
+  // `tips` and `dailyWake` are objects: a patch naming one field keeps the others (Quiet mode keeps perDay).
+  const merged: CopilotSettingsOverride = {
+    ...current,
+    ...settings,
+    ...(settings.tips ? { tips: { ...current.tips, ...settings.tips } } : {}),
+    ...(settings.dailyWake ? { dailyWake: { ...current.dailyWake, ...settings.dailyWake } } : {}),
+  };
+  const next: ResidentProfileOverrides = { ...view.overrides, ...copilotSettingsOverride(merged) };
   if (dailyWakeOn !== undefined) {
     const loop = { ...view.overrides.loop };
     // On is the shipped default: stating it would only pin it.

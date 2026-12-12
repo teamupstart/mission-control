@@ -13,7 +13,7 @@ import { residentAwakeAt, residentSleepingUntil } from "@shared/resident-schedul
 import {
   ResidentLoopRefusal, beginResidentCompaction, claimResidentWake, claimedIteration, clearResidentRunRequest, completeResidentCompaction,
   completeResidentGeneration, humanResidentTurn, liveRun, markResidentCompacted, paceResident, pauseResident, pruneResidentLoop,
-  recordResidentCompactionFailure, requestResidentRun, residentClaims, residentGuardrail, residentRestatementOwed, residentWakeTextFor,
+  recordResidentCompactionFailure, requestResidentRun, residentCompactionRetryPending, residentClaims, residentGuardrail, residentRestatementOwed, residentWakeTextFor,
   releaseResidentReviewPause, residentOwedRestatementEpoch, resumeResident, retryResidentCompaction, settleIdleResidentCompaction,
   settleResidentClaim, settleResidentRestatement, type ResidentIteration,
 } from "./loop-store.ts";
@@ -201,7 +201,8 @@ export class ResidentLoop {
     // Outside its active hours the resident sleeps: the wake stays due, and fires when the next
     // window opens. Nothing durable changes, so turning the feature off sends it on time.
     const now = this.now();
-    const due = this.deps.wakeAt?.(current, current.nextWakeAt, now) ?? current.nextWakeAt;
+    // A compaction retry keeps its own backoff: only an ordinary wake moves to a chosen time.
+    const due = (residentCompactionRetryPending(id) ? undefined : this.deps.wakeAt?.(current, current.nextWakeAt, now)) ?? current.nextWakeAt;
     const fireAt = residentSleepingUntil(current.settings.schedule, due, now) ?? due;
     const timer = setTimeout(() => {
       this.timers.delete(id);

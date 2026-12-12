@@ -21,6 +21,7 @@ import {
 } from "../src/web/copilot/store.ts";
 import { copilotRouteResolves, runCopilotShow, type CopilotShowDeps, type CopilotShowEvent } from "../src/web/copilot/show.ts";
 import { COPILOT_PAGE_TARGETS } from "../src/shared/copilot-show.ts";
+import { CopilotMemoryView } from "../src/web/copilot/CopilotMemory.tsx";
 import {
   CopilotGreeting,
   copilotAskNotRunning,
@@ -260,4 +261,19 @@ test("copilot_show opens only a route the dashboard has, and reports a made-up o
   const beside = showDeps();
   assert.equal(await runCopilotShow(show({ target: "board", route: "#/billing" }), beside.deps), "not_found");
   assert.ok(!beside.calls.some((call) => call.startsWith("navigate:") || call.startsWith("highlight:")));
+});
+
+test("a reconnect marks the learner stale so the console reads it again", () => {
+  const state = copilotSessionReducer(COPILOT_SESSION_INITIAL, { type: "learner-stale" });
+  assert.equal(state.learnerNonce, COPILOT_SESSION_INITIAL.learnerNonce + 1);
+});
+
+test("a failed memory read says so and offers Try again, instead of loading forever", () => {
+  const failed = renderToStaticMarkup(createElement(CopilotMemoryView, { view: null, loadError: "network down", onChanged: () => {}, onBack: () => {} }));
+  assert.match(failed, /role="alert"/);
+  assert.match(failed, /Copilot&#x27;s memory could not be read/);
+  assert.match(failed, /Try again/);
+  assert.doesNotMatch(failed, /Loading…/);
+  const loading = renderToStaticMarkup(createElement(CopilotMemoryView, { view: null, onChanged: () => {}, onBack: () => {} }));
+  assert.match(loading, /Loading…/);
 });

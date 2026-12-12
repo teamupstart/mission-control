@@ -4660,7 +4660,11 @@ export function App(): React.JSX.Element {
       ) {
         e.preventDefault();
         setPaletteOpen((open) => {
-          if (!open) paletteInvokerRef.current = captureFocusBookmark(document.activeElement);
+          if (!open) {
+            paletteInvokerRef.current = captureFocusBookmark(document.activeElement);
+            // Throttled per feature, so a repeated updater call still counts one use.
+            reportCopilotFeatureUse("palette-opened");
+          }
           return !open;
         });
         return;
@@ -4772,6 +4776,7 @@ export function App(): React.JSX.Element {
         const conversationId = route.page === "fleet" ? residentKeysRef.current.detailId : null;
         if (conversationId) openInboxOn(conversationId);
         else setInbox({ focusSessionId: null });
+        reportCopilotFeatureUse("inbox-opened-by-key");
         return;
       }
       // Shift+C opens Copilot's console from every page (and closes it), standing down while

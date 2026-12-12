@@ -203,7 +203,7 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
   const [status, refreshStatus] = useSupervisorStatus(layout.open && session === null);
   // The learner view: read on load (it carries the pending tip for the tab's dot), whenever the
   // pending tip or Copilot's run changes, and after a menu or memory change.
-  const [learner, refreshLearner] = useCopilotLearner(`${local.pendingTip?.ruleId ?? ""}:${local.pendingTip?.text ?? ""}:${run?.id ?? ""}`);
+  const [learner, refreshLearner, learnerError] = useCopilotLearner(`${local.pendingTip?.ruleId ?? ""}:${local.pendingTip?.text ?? ""}:${run?.id ?? ""}:${local.learnerNonce}`);
   const [pane, setPane] = useState<"conversation" | "memory">("conversation");
   const regionRef = useRef<HTMLElement>(null);
   const transcriptRef = useRef<TranscriptHandle>(null);
@@ -262,6 +262,8 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
   const focusComposerRef = useRef(focusComposer);
   focusComposerRef.current = focusComposer;
   const focusSoon = useCallback((report?: ComposerFocusReport): (() => void) => {
+    // A request to type returns to the conversation, whose composer the attempts below wait for.
+    setPane("conversation");
     let frames = 0;
     let handle = 0;
     const attempt = (): void => {
@@ -463,7 +465,7 @@ export function CopilotConsole({ session, run, onOpenSettings }: CopilotConsoleP
       {effective.size !== "peek" && (
         <div className="copilot-body">
           {pane === "memory" ? (
-            <CopilotMemoryView view={learner} onChanged={refreshLearner} onBack={() => setPane("conversation")} />
+            <CopilotMemoryView view={learner} loadError={learnerError} onChanged={refreshLearner} onBack={() => setPane("conversation")} />
           ) : session === null ? (
             <SupervisorState status={status} onTryAgain={() => { void restartCopilot().then(refreshStatus, refreshStatus); }} />
           ) : firstRun ? (

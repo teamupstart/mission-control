@@ -1,4 +1,5 @@
 import type { CopilotLearnerView } from "../../src/shared/copilot.ts";
+import type { ResidentProfileOverridesView } from "../../src/shared/resident-overrides.ts";
 import { COPILOT_PROFILE_ID, copilotRegion, daemonApi, evidence, startCopilot, waitForCopilotIdle } from "../fixtures/copilot.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
@@ -97,8 +98,12 @@ test("the menu sets Quiet mode, the daily wake and a pinned teaching level", asy
   // The longer menu still fits the window at Half: its last item is on screen in full.
   await expect(menu.getByRole("menuitem", { name: "Restart" })).toBeInViewport({ ratio: 1 });
   await capture(page, "04-menu");
+  // A daily cap set beforehand survives Quiet mode: the menu's patch names only `enabled`.
+  const path = `/api/residents/profiles/${encodeURIComponent(COPILOT_PROFILE_ID)}/overrides`;
+  const view = await daemonApi<ResidentProfileOverridesView>(daemon, path);
+  await daemonApi(daemon, path, { expectedRevision: view.revision, expectedOverridesRevision: view.overridesRevision, overrides: { ...view.overrides, tips: { perDay: 1 } } }, "PUT");
   await menu.getByRole("menuitemcheckbox", { name: "Quiet mode" }).click();
-  await expect.poll(async () => (await learner()).settings.tips.enabled).toBe(false);
+  await expect.poll(async () => (await learner()).settings.tips).toEqual({ enabled: false, perDay: 1 });
 
   menu = await openMenu();
   await menu.getByRole("menuitemradio", { name: "Expert" }).click();
@@ -113,4 +118,14 @@ test("the menu sets Quiet mode, the daily wake and a pinned teaching level", asy
   await expect(menu.getByRole("menuitemcheckbox", { name: "Quiet mode" })).toHaveAttribute("aria-checked", "true");
   await menu.getByRole("menuitemcheckbox", { name: "Daily wake" }).click();
   await expect.poll(async () => (await learner()).dailyWakeOn, { timeout: 30_000 }).toBe(false);
+
+  // Asking to type while the memory view is up returns to the conversation, caret in the composer.
+  menu = await openMenu();
+  await menu.getByRole("menuitem", { name: "What Copilot knows about you" }).click();
+  await expect(console.getByRole("region", { name: "What Copilot knows about you" })).toBeVisible();
+  await console.getByRole("button", { name: "Close Copilot" }).click();
+  await expect(console).toHaveCount(0);
+  await page.keyboard.press("Shift+C");
+  await expect(copilotRegion(page).getByRole("textbox", { name: "Message Copilot" })).toBeFocused();
+  await expect(copilotRegion(page).getByRole("region", { name: "What Copilot knows about you" })).toHaveCount(0);
 });

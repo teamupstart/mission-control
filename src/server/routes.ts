@@ -11010,11 +11010,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
     const parsed = await parseBody(c, ResetResidentStateSchema);
     if (!parsed.ok) return parsed.res;
-    // A system resident always has a live run, so its reset completes that run, clears the folder
-    // and launches again (C6). Every other resident's reset is refused while a run is live.
+    // While Copilot is on, its reset completes the live run (if any, as after launch failures stop
+    // it), clears the folder and launches again (C6). With it off the state is only cleared. Every
+    // other resident's reset is refused while a run is live.
     const id = c.req.param("id");
     const profile = registry.listResidentProfiles().find((candidate) => candidate.id === id);
-    if (profile && isSystemResident(profile) && deps.copilot && liveSystemResidentRunId(id)) {
+    if (profile && isSystemResident(profile) && deps.copilot && (deps.copilot.status().enabled || liveSystemResidentRunId(id))) {
       if (sessionControlCallerRefusal(c) !== null) return c.json({ error: "Only the operator can reset this resident's state." }, 403);
       const reset = await deps.copilot.restartSystemResident(id, "reset", { resetState: true });
       deps.copilotMemory?.cleared();

@@ -16,7 +16,7 @@ ensureNativeStateLockAddon();
 const learnerModule = await import("../src/server/copilot/learner.ts");
 const { copilotLearnerPath, emptyCopilotLearner, readCopilotLearner, updateCopilotLearner, writeCopilotLearner } = learnerModule;
 const { CopilotMemory } = await import("../src/server/copilot/memory.ts");
-const { CopilotLearnerSchema, copilotSettings } = await import("../src/shared/copilot.ts");
+const { COPILOT_PREFERENCES_MAX, CopilotLearnerSchema, copilotSettings } = await import("../src/shared/copilot.ts");
 const { removeResidentState, residentStateDir } = await import("../src/server/residents/state.ts");
 const db = await import("../src/server/db.ts");
 const { mkTask } = await import("./helpers/session-fixture.ts");
@@ -170,6 +170,41 @@ test("recording a rule Mission Control never raised takes no place in the day's 
   // The next real tip is raised at once, not four hours later.
   h.memory.evaluate();
   assert.equal(h.tips.at(-1)?.ruleId, "first-dispatch");
+});
+
+test("turning on Quiet mode retires the waiting tip, so no card or dot stays", () => {
+  const h = harness();
+  h.memory.evaluate();
+  assert.equal(h.tips.at(-1)?.ruleId, "first-dispatch");
+  h.settings.override = { tips: { enabled: false } };
+  h.memory.evaluate();
+  assert.equal(h.tips.at(-1), null);
+  assert.equal(readCopilotLearner(h.now()).learner.tips.find((tip) => tip.ruleId === "first-dispatch")?.state, "shown");
+});
+
+test("a reset drops the feature uses noticed before it", () => {
+  const h = harness();
+  h.memory.noteUses(["palette-opened"]);
+  h.memory.cleared();
+  h.memory.evaluate();
+  assert.equal(readCopilotLearner(h.now()).learner.featuresUsed["palette-opened"], undefined);
+});
+
+test("preferences are capped, and the writer never keeps a record the reader would refuse", () => {
+  const h = harness();
+  for (let i = 0; i < COPILOT_PREFERENCES_MAX; i++) {
+    assert.equal(h.memory.record({ kind: "preference", action: "set", key: `pref-${i}`, value: "v" }).ok, true);
+  }
+  const over = h.memory.record({ kind: "preference", action: "set", key: "one-more", value: "v" });
+  assert.equal(over.ok, false);
+  assert.equal(h.memory.record({ kind: "preference", action: "set", key: "pref-0", value: "changed" }).ok, true, "an existing key can still change");
+  const huge = { ...emptyCopilotLearner(T0), lessons: Array.from({ length: 200 }, (_, i) => ({
+    id: `l-${i}`, topic: "t".repeat(80), state: "taught" as const, taughtAt: T0, updatedAt: T0, evidence: "e".repeat(120), feature: null, offeredAgainAt: null,
+  })), tips: [], featuresUsed: {}, preferences: {} };
+  // 200 lessons fit; a record past the limit is refused before anything is written.
+  writeCopilotLearner(huge);
+  assert.throws(() => writeCopilotLearner({ ...huge, previewFlagsSeen: Object.fromEntries(Array.from({ length: 20_000 }, (_, i) => [`flag-${i}`, T0])) }), /would exceed/);
+  assert.equal(readCopilotLearner(T0).status, "ok");
 });
 
 test("Quiet mode and the daily wake off raise nothing", () => {

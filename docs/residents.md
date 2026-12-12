@@ -184,7 +184,8 @@ Copilot when it is next idle.
 **View state** reads its durable notes like any resident's. Its run is always live while the flag
 is on, so **Reset state** does not wait for you to close it: it ends Copilot's current
 conversation, stops that run's session, clears the state folder (its notes, its learner record and
-its auto-memory) and starts Copilot again. Only a dashboard window may reset it. See
+its auto-memory) and starts Copilot again, also when launch failures had stopped it. With the flag
+off it only clears the folder. Only a dashboard window may reset it. See
 [Copilot's memory](copilot.md#memory).
 
 ## Launching a resident

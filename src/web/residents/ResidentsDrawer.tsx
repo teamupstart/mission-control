@@ -20,6 +20,7 @@ import {
 import { ResidentChip } from "./ResidentChip.tsx";
 import { ResidentControlStatus, residentControlBadge } from "./ResidentControlStatus.tsx";
 import { ResidentModeChip } from "./ResidentModeChip.tsx";
+import { ResidentFallbackChip } from "./ResidentFallbackChip.tsx";
 import { ResidentLoopControls, ResidentLoopStatusLine, type ResidentLoopFeedback, type ResidentLoopFeedbackBinding } from "./ResidentLoopControls.tsx";
 import { residentLoopActions, residentLoopSearchFields } from "./loop-presentation.ts";
 import { ResidentProfileLaunchList } from "./ResidentProfileLaunchList.tsx";
@@ -483,6 +484,7 @@ function ResidentDrawerCard({ entry, selected, collapsed, onSelect, onOpen, onOp
           {session && <RepoGroupCaret />}
         </button>
       </Tooltip>
+      <ResidentFallbackChip fallback={run.fallback} />
       {session ? (
         <ResidentDrawerCardBody
           session={session}

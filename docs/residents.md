@@ -860,6 +860,84 @@ Sent and released delivery rows are retained for seven days. Unresolved claims a
 before pruning, and uncertain deliveries stay until the run ends. Pruning never decreases the
 cumulative iteration or reuses a sequence. Pacing receipts remain for the run's lifetime.
 
+## Model fallback (preview)
+
+Behind the **Resident model fallback** preview flag (`resident-model-fallback`), a profile can
+name a second harness, model and effort for its resident to run on when its primary cannot. The
+profile editor offers it with the profile's harness, model and effort. The fallback must use a
+different harness from the primary. A profile saved before the preview reads as having no
+fallback, and the profile keeps a saved fallback while the flag is off.
+
+Two things move a resident to its fallback, and the profile can turn off either:
+
+- **The primary harness is unavailable at launch.** Its executable is not installed, or, for
+  Claude Code, `claude auth status` reports it signed out. The launch starts on the fallback
+  instead and says why.
+- **The primary runs out of usage mid-run.** A turn that ends because the account hit its usage
+  or spend limit (Claude's usage limit, including a `blocking_limit` turn whatever its wording,
+  and Codex's `usageLimitExceeded` and spend limits) ends the run and launches the same profile
+  revision on the fallback. A prompt that outgrew the model's context window is not a usage
+  limit and moves nothing, even when Claude Code closes it as `blocking_limit`. The message you
+  sent that the exhausted turn never answered is sent again, once, to the new conversation,
+  including when that turn ended before the message's delivery was recorded. If the new
+  conversation refuses it, the daemon logs why and keeps it as that conversation's unanswered
+  message rather than marking it sent.
+
+A move ends the run it replaces only once the replacement has launched. The launch path's own
+checks run first, then whether the target's harness is installed and signed in, then the loop's
+iteration and spend caps for a move to the fallback. When any refuses, the run stays as it was, still waking, with your message in its conversation, and the
+daemon logs why. Otherwise the run is paused while its replacement launches. If that launch
+fails, for example because its task cannot be dispatched, the move resumes the run, its task
+stays open, a run whose resume is refused (by its caps, most often) is paused for that reason
+as a wake would pause it, and a return that fails lets the wake go ahead on the fallback. A daemon restart in
+the middle of a move finishes it at the next start: the paused run ends if its replacement
+launched and resumes if it did not.
+
+A conversation cannot move between harnesses, so a fallback run always starts a new
+conversation, as [Restart on new profile](#resident-profiles) does. Its new run pins the replaced run's
+revision, keeps its repositories and run instructions, and the replaced task is completed with
+the reason. The fallback run's MCP servers are those its harness can launch: the primary
+harness's own global servers are dropped, and a custom server is kept only when it applies to the
+fallback harness.
+
+A run on its fallback wears an amber chip on its Board card, its Console band, the Residents
+drawer and the dock, such as "On fallback: GPT-5.6 Terra, Claude Code usage limit".
+
+**Returning.** A fallback run returns to its primary at a later wake, never in the middle of a
+turn and never because you sent a message:
+
+- At each scheduled wake, the daemon first asks whether the primary is available again: it is
+  installed, signed in, and no usage window it used up is still to reset. When it is, the
+  resident relaunches on its primary instead of waking, and the new run takes the wake. The
+  wake's iteration and spend caps are checked first, so a capped resident pauses rather than
+  returning. The armed and daemon-start checks below skip a capped resident's return too. A run that takes a turn while the primary is checked stays where it is.
+- A run that moved because of a usage limit records when the limit was hit. Its return waits for
+  a usage reading taken after that moment. Until one arrives, it waits for the stored five-hour
+  window's reset, or five hours from the limit when the stored reset is older than the limit.
+  A cached reading from before the limit cannot send it straight back to a primary that is
+  still refusing it. A harness that stores no usage windows is held five hours from the limit.
+- A fallback run with no wake to return at (on call, or no wake scheduled) arms a return check
+  at the used-up window's reset, or hourly when none is stored. The daemon also checks every
+  fallback run once when it starts. A check that finds a turn in progress or a queued message
+  waits for the run's next idle moment.
+- A run you paused holds its return until you resume it, including a pause that lands while
+  the primary is being checked. A check that finishes after the daemon began stopping launches
+  nothing.
+
+**Guardrails span the move.** A move between the primary and the fallback is the same standing
+task, so the loop's 24-hour iteration cap and spend cap count every run the moves linked: the
+fallback run and the primary run it replaced, and the other way round after a return. A move
+never gives the resident a fresh cap. Launch and Restart on new profile start a new count, as
+before.
+
+A fallback model with no price list has no measurable spend. Saving and launching such a profile
+is allowed, and the editor warns that the spend cap is unavailable. That run's unpriced usage is
+left out of the count rather than pausing the resident on the one harness it has left; its priced
+usage, and the primary's, still count against the cap.
+
+Without the flag, a stored fallback is ignored at launch and at the end of a turn, and the
+editor hides it. A run already on its fallback keeps its chip and still returns to its primary.
+
 ## Changing instructions from the conversation
 
 A resident can propose changes to its own standing instructions, so a rule you work out with it

@@ -13,7 +13,7 @@ const home = tempDir("mission-resident-recovery-upgrade-");
 process.env.MISSION_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
 
-const { openDb, closeDb, upsertTask } = await import("../src/server/db.ts");
+const { CURRENT_DATABASE_SCHEMA_VERSION, openDb, closeDb, upsertTask } = await import("../src/server/db.ts");
 const { upsertSdkSession, sdkSessionEndedUnexpectedly } = await import("../src/server/sdk/store.ts");
 const { mkTask } = await import("./helpers/session-fixture.ts");
 
@@ -39,7 +39,7 @@ test("the upgrade marks residents an older build left recoverable, and nothing e
   raw.close();
 
   const upgraded = openDb();
-  assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 133);
+  assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, CURRENT_DATABASE_SCHEMA_VERSION);
   assert.equal(sdkSessionEndedUnexpectedly("sdk:stranded-resident"), true);
   assert.equal(sdkSessionEndedUnexpectedly("sdk:stranded-ship"), false, "a task that may ship keeps Session history");
   assert.equal(sdkSessionEndedUnexpectedly("sdk:completed-resident"), false);

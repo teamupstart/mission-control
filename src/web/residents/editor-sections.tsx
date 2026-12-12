@@ -47,6 +47,7 @@ import { SPEAKER_VOICE_IDS, speakerVoiceName, VOICE_SPOKEN_REPLIES_FLAG } from "
 import { useSpeaker } from "../components/SpeakerToggle.tsx";
 import { residentAccentStyle } from "./marker.ts";
 import { McpAllSourcesConfirm } from "./McpAllSourcesConfirm.tsx";
+import { ResidentFallbackFields } from "./ResidentFallbackFields.tsx";
 import { RESIDENT_MODES } from "./ResidentModeChip.tsx";
 import { residentMcpRefTarget, residentMcpSelectable, useResidentMcpCatalog } from "./mcp-catalog.ts";
 
@@ -310,7 +311,7 @@ function ExecutionSection({ draft, update, changeHarness, useMcpDefault, disable
       changeHarness(next, "pinned");
     }
   };
-  return (
+  return (<>
     <div className="resident-fields resident-fields-row">
       <label className="field">
         <span className="field-label">Harness</span>
@@ -380,7 +381,12 @@ function ExecutionSection({ draft, update, changeHarness, useMcpDefault, disable
         />
       )}
     </div>
-  );
+    <ResidentFallbackFields draft={draft} disabled={disabled}
+      onChange={(fallback) => {
+        const { fallback: _previous, ...execution } = draft.execution;
+        update("execution", fallback ? { ...execution, fallback } : execution);
+      }} />
+  </>);
 }
 
 function WorkspaceSection({ draft, update, disabled }: ResidentEditorSectionProps): React.JSX.Element {

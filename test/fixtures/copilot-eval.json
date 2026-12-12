@@ -289,7 +289,7 @@
       "question": "How do I turn on a skill for my agents?",
       "expected": "Open the **Skills** catalog in Settings and switch it on; it applies to every session whose harness has a skills directory.",
       "citations": [
-        "docs/skills-and-settings.md#skills-every-session-mixed-reload-behavior"
+        "docs/skills-and-settings.md#skills"
       ]
     },
     {

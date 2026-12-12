@@ -16,6 +16,10 @@ type Request = (method: string, params?: Record<string, unknown>) => Promise<unk
 
 interface FactorySessionOptions extends FactoryConnectionOptions {
   resumeId?: string;
+  /** Exact ID from the local Droid catalog. On resume this is an assertion. */
+  model?: string;
+  /** A level supported by the selected model. On resume this is an assertion. */
+  reasoningEffort?: string;
 }
 
 interface FactorySession {
@@ -52,14 +56,27 @@ const frameSchema = z.object({
   result: z.unknown().optional(),
   error: z.unknown().optional(),
 });
-const modelsSchema = z.object({
-  models: z.array(z.object({ id: z.string().min(1), displayName: z.string() })).max(1000),
+const catalogEffortsSchema = z.array(z.string()).max(64).optional();
+const modelSchema = z.object({
+  id: z.string().min(1),
+  displayName: z.string(),
+  disabled: z.boolean().optional(),
+  supportedReasoningEfforts: catalogEffortsSchema,
+  disabledReasoningEfforts: catalogEffortsSchema,
+});
+const modelsSchema = z.object({ models: z.array(modelSchema).max(1000) });
+type FactoryModel = z.infer<typeof modelSchema>;
+
+const selectionSchema = z.object({
+  modelId: z.string().min(1),
+  reasoningEffort: z.string().optional(),
 });
 const initializedSchema = z.object({
   sessionId: z.string().min(1),
   worktree: z.object({ path: z.string().min(1) }).optional(),
+  settings: z.unknown().optional(),
 });
-const resumedSchema = z.object({ cwd: z.string().min(1) });
+const resumedSchema = z.object({ cwd: z.string().min(1), settings: z.unknown().optional() });
 const sessionOptions = { autoRejectPermissionRequests: true, disableBuiltinSkills: true };
 const notificationSchema = z.object({
   sessionId: z.string().optional(),
@@ -71,6 +88,8 @@ const textDeltaSchema = z.object({
   textDelta: z.string(),
 });
 const turnAcknowledgmentSchema = z.object({});
+
+class FactorySelectionError extends Error {}
 
 /** One Droid process, with serial JSON-RPC calls and an optional session observer. */
 async function withFactoryTransport<T>(
@@ -181,8 +200,9 @@ async function withFactoryTransport<T>(
         return () => { listener = undefined; };
       },
     });
-  } catch {
+  } catch (error) {
     // Protocol frames, launch failures and stderr can carry vendor or credential data.
+    if (error instanceof FactorySelectionError) throw error;
     throw new Error(failure);
   } finally {
     stop();
@@ -190,12 +210,26 @@ async function withFactoryTransport<T>(
   }
 }
 
+async function readFactoryModels(request: Request): Promise<FactoryModel[]> {
+  return modelsSchema.parse(await request("droid.list_models")).models;
+}
+
 export async function listFactoryModels(options: FactoryConnectionOptions) {
   return withFactoryTransport(
     options,
     "Factory model discovery failed. Check the Droid CLI version, API key, and network.",
-    async ({ request }) => modelsSchema.parse(await request("droid.list_models")).models,
+    ({ request }) => readFactoryModels(request),
   );
+}
+
+function validateFactoryModel(models: FactoryModel[], id: string, effort: string | undefined): void {
+  const model = models.find((entry) => entry.id === id);
+  if (!model || model.disabled) {
+    throw new FactorySelectionError("The selected Factory model is unavailable in Droid's catalog.");
+  }
+  if (effort !== undefined && (!model.supportedReasoningEfforts?.includes(effort) || model.disabledReasoningEfforts?.includes(effort))) {
+    throw new FactorySelectionError("The selected reasoning effort is unavailable for the Factory model.");
+  }
 }
 
 /** Bind one local Droid process to a verified checkout for the lifetime of the callback. */
@@ -204,33 +238,48 @@ export async function withFactorySession<T>(
   operation: (session: FactorySession) => Promise<T>,
 ): Promise<T> {
   const cwd = await realpath(options.cwd);
-  const resumeId = options.resumeId;
+  const { resumeId, model: modelId, reasoningEffort } = options;
   const failure = resumeId
     ? "Factory session resume failed or restored a different directory."
     : "Factory session creation or operation failed.";
   return withFactoryTransport({ ...options, cwd }, failure, async (transport) => {
     const { request } = transport;
+    const models = modelId !== undefined || reasoningEffort !== undefined ? await readFactoryModels(request) : undefined;
+    if (models && modelId !== undefined) validateFactoryModel(models, modelId, reasoningEffort);
     let id: string;
     let reportedCwd: string | undefined;
+    let settings: unknown;
     if (resumeId) {
       const result = await request("droid.load_session", { sessionId: resumeId, ...sessionOptions });
       id = resumeId;
-      reportedCwd = resumedSchema.parse(result).cwd;
+      ({ cwd: reportedCwd, settings } = resumedSchema.parse(result));
     } else {
-      const result = await request("droid.initialize_session", { machineId: "default", cwd, ...sessionOptions });
+      const result = await request("droid.initialize_session", {
+        machineId: "default", cwd, ...sessionOptions, modelId, reasoningEffort,
+      });
       const session = initializedSchema.parse(result);
       id = session.sessionId;
       reportedCwd = session.worktree?.path;
+      settings = session.settings;
     }
     try {
       if (reportedCwd === undefined) {
         // Initialization can omit the directory. Reload the fresh session in
         // the same child to read its cwd without changing checkout trust.
         const result = await request("droid.load_session", { sessionId: id, ...sessionOptions });
-        reportedCwd = resumedSchema.parse(result).cwd;
+        ({ cwd: reportedCwd, settings } = resumedSchema.parse(result));
       }
       if (await realpath(reportedCwd) !== cwd) {
         throw new Error("Factory session opened in an unexpected directory.");
+      }
+      if (models) {
+        const reported = selectionSchema.safeParse(settings);
+        if (!reported.success || (modelId !== undefined && reported.data.modelId !== modelId)
+          || (reasoningEffort !== undefined && reported.data.reasoningEffort !== reasoningEffort)) {
+          throw new FactorySelectionError("Droid did not confirm the requested Factory model settings.");
+        }
+        // For an effort-only selection, the active model is known once Droid opens the session.
+        if (modelId === undefined) validateFactoryModel(models, reported.data.modelId, reasoningEffort);
       }
       return await operation({ id, cwd, sendText: factoryTextSender(transport, id) });
     } finally {

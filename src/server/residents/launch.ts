@@ -240,25 +240,61 @@ export async function residentNativeCompactionForTask(taskId: string | null, tok
 }
 
 /**
- * The built-in tools a task's SDK launch keeps, re-derived from durable run ownership for fresh
- * launches and every SDK restore: Copilot's list for a system resident's run, undefined for every
- * other task. Throws for a system resident on a harness that cannot withhold its built-ins, so its
- * read-only boundary is never launched without them withheld.
+ * How a system resident's own harness tools are kept inside its read-only boundary. On its
+ * primary, a harness that removes them (`builtinToolAllowlist`) launches with Copilot's list
+ * (`builtinTools`). On its fallback, a harness that cannot remove them may run it inside a
+ * read-only sandbox with no network (`systemResidentSandbox`), by the operator's choice for
+ * Copilot's GPT Terra fallback (Phase 5): its shell can read but cannot write or reach the daemon.
  */
-export async function residentBuiltinToolsForTask(agent: AgentType, taskId: string | null): Promise<readonly string[] | undefined> {
+export type SystemResidentBoundary =
+  | { kind: "builtin-tools"; runId: string; builtinTools: readonly string[] }
+  | { kind: "read-only-sandbox"; runId: string };
+
+/**
+ * A task's system resident boundary, re-derived from durable run ownership for fresh launches
+ * and every SDK restore; undefined for every other task. Throws for a system resident on a
+ * harness that can hold its tools neither way, so its boundary is never launched without them held.
+ */
+export async function residentSystemBoundaryForTask(agent: AgentType, taskId: string | null): Promise<SystemResidentBoundary | undefined> {
   if (!taskId) return undefined;
   const { residentRunForTask } = await import("./store.ts");
   const run = residentRunForTask(taskId)?.run;
   if (!run || !isSystemResident(run)) return undefined;
-  const problem = systemResidentHarnessProblem(agent);
+  const problem = systemResidentHarnessProblem(agent, run.executionSlot);
   if (problem) throw new Error(problem);
-  return COPILOT_BUILTIN_TOOLS;
+  return capabilitiesFor(agent).builtinToolAllowlist
+    ? { kind: "builtin-tools", runId: run.id, builtinTools: COPILOT_BUILTIN_TOOLS }
+    : { kind: "read-only-sandbox", runId: run.id };
 }
 
-/** Why a system resident cannot run on `agent`, or null when its built-in tools can be withheld. */
-export function systemResidentHarnessProblem(agent: AgentType): string | null {
-  return capabilitiesFor(agent).builtinToolAllowlist
-    ? null
+/**
+ * The per-call refusal a system resident's launch carries (`SdkLaunchOptions.refuseToolCall`): on
+ * a wake turn (C10), every tool that is not one of Mission Control's own. Those are its
+ * connectors, which can act outside Mission Control and which the daemon's Mission MCP gate never
+ * sees. Mission Control's own tools are refused on a wake by that gate. The turn's origin is read
+ * at call time, so a turn the person starts may use a connector they allowed.
+ */
+export async function systemResidentWakeToolRefusal(runId: string, missionServer: string): Promise<(toolName: string) => string | null> {
+  const { residentTurnOrigin } = await import("./loop-store.ts");
+  const own = `mcp__${missionServer}__`;
+  return (toolName) => {
+    if (toolName.startsWith(own)) return null;
+    return residentTurnOrigin(runId) === "wake"
+      ? `Copilot may not call ${toolName} on a wake turn: a wake only suggests, and never acts through a connector. Keep it as a suggestion for the next time the person talks to you.`
+      : null;
+  };
+}
+
+/**
+ * Why a system resident cannot run on `agent` in `slot`, or null. Its primary runs only where its
+ * built-in tools can be withheld; its fallback also where they can be held in a read-only sandbox.
+ */
+export function systemResidentHarnessProblem(agent: AgentType, slot: "primary" | "fallback" = "primary"): string | null {
+  const capabilities = capabilitiesFor(agent);
+  if (capabilities.builtinToolAllowlist) return null;
+  if (slot === "fallback" && capabilities.systemResidentSandbox) return null;
+  return slot === "fallback"
+    ? `${AGENT_IDENTITY[agent].label} cannot run a system resident: its built-in tools can be neither limited to the resident's read-only list nor held in a read-only sandbox`
     : `${AGENT_IDENTITY[agent].label} cannot run a system resident: its built-in tools cannot be limited to the resident's read-only list`;
 }
 

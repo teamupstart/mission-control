@@ -329,6 +329,24 @@ export type CopilotTip = z.infer<typeof CopilotTipSchema>;
 export const CopilotFeatureUseRecordSchema = z.looseObject({ firstAt: stamp, lastAt: stamp, count: z.number().int().positive() });
 export type CopilotFeatureUseRecord = z.infer<typeof CopilotFeatureUseRecordSchema>;
 
+/** A connector's name as Copilot's profile lists it (an MCP server name), for its grant. */
+const ConnectorNameSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._ -]{0,79}$/);
+/** How many connector grants the record keeps. */
+export const COPILOT_CONNECTOR_GRANTS_MAX = 50;
+
+/**
+ * The person's answer to Copilot's first use of a connector (R3.6, Phase 5): asked once through
+ * `request_input`, then remembered here. The grant rests on Copilot's Persona, with the same trust
+ * model as Sidekick's notes: it is visible and revocable in What Copilot knows about you.
+ */
+export const CopilotConnectorGrantSchema = z.looseObject({
+  connector: ConnectorNameSchema,
+  grantedAt: z.number().int().nonnegative(),
+  /** What the person allowed, in a few words of Copilot's own ("read my calendar"). */
+  scope: z.string().max(COPILOT_EVIDENCE_CHARS).default(""),
+});
+export type CopilotConnectorGrant = z.infer<typeof CopilotConnectorGrantSchema>;
+
 const PreferenceKeySchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/);
 /** How many stated preferences the record keeps, so it stays well under the state reader's size limit. */
 export const COPILOT_PREFERENCES_MAX = 50;
@@ -348,6 +366,8 @@ export const CopilotLearnerSchema = z.looseObject({
     .refine((preferences) => Object.keys(preferences).length <= COPILOT_PREFERENCES_MAX, `at most ${COPILOT_PREFERENCES_MAX} preferences`),
   /** When each preview flag was first seen, 0 for those already shipped when the record began. */
   previewFlagsSeen: z.record(z.string(), stamp).default({}),
+  /** The connectors the person allowed Copilot to use (Phase 5). Optional: no schema version change. */
+  connectorGrants: z.array(CopilotConnectorGrantSchema).max(COPILOT_CONNECTOR_GRANTS_MAX).default([]),
 });
 export type CopilotLearner = z.infer<typeof CopilotLearnerSchema>;
 
@@ -399,6 +419,11 @@ export const CopilotRecordLearningInputSchema = z.discriminatedUnion("kind", [
     state: z.enum(["learned", "dismissed"]),
   }),
   z.strictObject({
+    kind: z.literal("connectorGrant"),
+    connector: ConnectorNameSchema,
+    scope: EvidenceInputSchema.optional(),
+  }),
+  z.strictObject({
     kind: z.literal("pendingTip"),
     ruleId: z.enum(COPILOT_TIP_RULE_IDS),
     text: z.string().trim().min(1).max(COPILOT_TIP_TEXT_CHARS),
@@ -430,7 +455,7 @@ export interface CopilotLearnerView {
 
 /** What the operator's Forget removes: one row of What Copilot knows about you. */
 export const CopilotForgetSchema = z.strictObject({
-  kind: z.enum(["lesson", "tip", "preference"]),
+  kind: z.enum(["lesson", "tip", "preference", "connector"]),
   id: z.string().min(1).max(80),
 });
 

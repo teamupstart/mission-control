@@ -948,9 +948,24 @@ export interface SdkLaunchOptions {
    * The only built-in tools this launch keeps; absent keeps the harness's own set. A system
    * resident launches with Copilot's list (`COPILOT_BUILTIN_TOOLS`, none today), on launch and on
    * every resume. Set only for a harness that declares `builtinToolAllowlist`: the supervisor
-   * refuses the launch on any other (`residentBuiltinToolsForTask`).
+   * refuses the launch on any other (`residentSystemBoundaryForTask`).
    */
   builtinTools?: readonly string[];
+  /**
+   * Run this launch, and every turn and resume of it, inside a read-only sandbox with no network
+   * and no approvals to leave it, and refuse a session that reports any other sandbox. A system
+   * resident on its fallback launches this way on a harness that declares `systemResidentSandbox`,
+   * which cannot remove its built-in tools (`residentSystemBoundaryForTask`).
+   */
+  systemSandbox?: true;
+  /**
+   * Asked before every tool call this session makes, at call time; a reason refuses the call and
+   * is what the model reads. A system resident's launch sets it so a wake turn cannot call a
+   * connector, which the daemon's Mission MCP gate never sees (`systemResidentWakeToolRefusal`).
+   * A harness with no per-call hook ignores it, so such a launch withholds connectors instead
+   * (`residentFallbackSettings`).
+   */
+  refuseToolCall?: (toolName: string) => string | null;
   residentCompaction?: { threshold: number; /** Previously measured native limit, replayed on resume. */ tokenLimit?: number };
   cwd: string;
   /** Disposable Mission Control state home shared by this session's agent and MCP children. */

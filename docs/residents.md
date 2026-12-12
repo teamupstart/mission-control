@@ -172,8 +172,9 @@ change some of its settings:
 - **Customizable:** its name, reference name and voice, its instructions, its harness (one that
   can withhold its built-in tools, Claude Code today), model and effort, its mode, cadence, iterations, spend cap and compaction, its active hours, and its MCP
   servers.
-- **Fixed:** its Persona and knowledge, its workspace, board presence and authority. Their cards
-  are shown read-only.
+- **Fixed:** its Persona and knowledge, its workspace, board presence and authority, and its
+  [model fallback](copilot.md#model-fallback). Their cards are shown read-only, and the fallback
+  has no row.
 
 **Save** stores only the fields you changed, as overrides on the settings it ships with, and each
 changed field is marked **Overridden** on its card. An upgrade updates every field you have not

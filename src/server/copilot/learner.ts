@@ -39,6 +39,7 @@ export function emptyCopilotLearner(at: number): CopilotLearner {
     featuresUsed: {},
     preferences: {},
     previewFlagsSeen: {},
+    connectorGrants: [],
   };
 }
 

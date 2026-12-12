@@ -3,6 +3,7 @@ import type { FeatureFlagId } from "@shared/feature-flags.ts";
 import {
   COPILOT_LANDING_WINDOW_MS,
   COPILOT_PREFERENCES_MAX,
+  COPILOT_CONNECTOR_GRANTS_MAX,
   copilotLessonId,
   copilotTeachingLevel,
   type CopilotFeature,
@@ -359,7 +360,7 @@ export class CopilotMemory {
   }
 
   /** Forget one row of What Copilot knows about you. */
-  forget(kind: "lesson" | "tip" | "preference", id: string): CopilotRecordOutcome {
+  forget(kind: "lesson" | "tip" | "preference" | "connector", id: string): CopilotRecordOutcome {
     let found = false;
     const result = this.update((learner) => {
       switch (kind) {
@@ -378,6 +379,12 @@ export class CopilotMemory {
           found = true;
           const { [id]: _forgotten, ...preferences } = learner.preferences;
           return { ...learner, preferences };
+        }
+        case "connector": {
+          // Forgetting a grant means Copilot asks again before it next uses that connector.
+          const connectorGrants = learner.connectorGrants.filter((grant) => grant.connector !== id);
+          found = connectorGrants.length !== learner.connectorGrants.length;
+          return found ? { ...learner, connectorGrants } : null;
         }
       }
     });
@@ -454,6 +461,17 @@ export class CopilotMemory {
             ...(input.state === "learned" ? { learnedAt: now } : { dismissedAt: now }),
           };
           return tip ? replaceTip(learner, next) : { ...learner, tips: [...learner.tips, next] };
+        }
+        case "connectorGrant": {
+          // The person said yes in the inbox to Copilot's first use of this connector (R3.6).
+          const grant = { connector: input.connector, grantedAt: now, scope: input.scope ?? "" };
+          const others = learner.connectorGrants.filter((existing) => existing.connector !== input.connector);
+          if (others.length >= COPILOT_CONNECTOR_GRANTS_MAX) {
+            refusal = { ok: false, status: 409, error: `At most ${COPILOT_CONNECTOR_GRANTS_MAX} connector grants are kept. Ask the person to forget one first.` };
+            return null;
+          }
+          message = `Recorded: the person allowed ${input.connector}. Do not ask again unless they forget it.`;
+          return { ...learner, connectorGrants: [...others, grant] };
         }
         case "pendingTip": {
           const tip = learner.tips.find((candidate) => candidate.ruleId === input.ruleId && candidate.state === "pending");

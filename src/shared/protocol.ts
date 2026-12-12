@@ -35,6 +35,7 @@ import {
   taskKindPersonaRefusal,
 } from "./task.ts";
 import { LaunchResidentSchema, NewResidentProfileSettingsSchema, ResidentProfileRevisionRequestSchema } from "./residents.ts";
+import { ResidentProfileOverridesSchema } from "./resident-overrides.ts";
 import type { GrillFirstTaskKind, HarnessLaunchedTaskKind } from "./task.ts";
 import {
   PipelineActionRequestSchema,
@@ -59,6 +60,7 @@ import type { StallKind } from "./stall.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { MEANWHILE_MAX_CHARS, oneLine } from "./async-input.ts";
 import { VOICE_UI_DEFAULTS, VoiceRevisionSchema, VoiceUiConfigPatchSchema, VoiceUiConfigSchema } from "./voice.ts";
+import { COPILOT_CONSOLE_DEFAULTS, CopilotConsoleConfigPatchSchema, CopilotConsoleConfigSchema } from "./copilot-console.ts";
 import { SpokenNameSchema } from "./voice-names.ts";
 import { REPORT_GUIDANCE_LIMIT, REPORT_ID_PATTERN, REPORT_LIMITS, REPORT_READ_ALL_BATCH } from "./reports.ts";
 import {
@@ -4975,6 +4977,11 @@ export const UI_CONFIG_DEFAULTS = {
    * status line as the one in-window indicator. Read only while the `voice` flag is on.
    */
   voice: VOICE_UI_DEFAULTS,
+  /**
+   * The Copilot console (`src/shared/copilot-console.ts`): docked at the bottom, at half height,
+   * closed, and 380px wide when docked left. Read only while the `copilot` flag is on.
+   */
+  copilot: COPILOT_CONSOLE_DEFAULTS,
 } as const;
 
 /**
@@ -5284,6 +5291,11 @@ export const UiConfigSchema = z.object({
    * by Settings > Voice. See `src/shared/voice.ts`.
    */
   voice: VoiceUiConfigSchema,
+  /**
+   * The Copilot console's dock side, size, open state and left-dock width, per machine. Owned
+   * whole by the console. Every field reads leniently (`CopilotConsoleConfigSchema`).
+   */
+  copilot: CopilotConsoleConfigSchema,
 });
 export type UiConfig = z.infer<typeof UiConfigSchema>;
 
@@ -5339,6 +5351,8 @@ export const UiConfigPatchSchema = z.preprocess(
       .optional(),
     // Strict for the same reason: an unknown confirmation placement is a 400.
     voice: VoiceUiConfigPatchSchema.optional(),
+    // Strict for the same reason: an unknown size or side is a 400, never a stored default.
+    copilot: CopilotConsoleConfigPatchSchema.optional(),
   }).refine(
     (o) => Object.keys(o).length > 0,
     { message: "empty config update" },
@@ -10537,6 +10551,26 @@ export const UpdateResidentProfileSchema = z
   .strict();
 export type UpdateResidentProfile = z.infer<typeof UpdateResidentProfileSchema>;
 
+/**
+ * `PUT /api/residents/profiles/:id/overrides`: replace a system resident's overrides on its
+ * shipped defaults (C5), compare-and-set on the profile revision the editor read.
+ */
+export const PutResidentProfileOverridesSchema = z
+  .object({
+    expectedRevision: z.number().int().positive(),
+    /** The overrides revision the editor read; omitted, only the profile revision is compared. */
+    expectedOverridesRevision: z.number().int().nonnegative().optional(),
+    overrides: ResidentProfileOverridesSchema,
+  })
+  .strict();
+export type PutResidentProfileOverrides = z.infer<typeof PutResidentProfileOverridesSchema>;
+
+/** `DELETE /api/residents/profiles/:id/overrides`: Reset to defaults. */
+export const ResetResidentProfileOverridesSchema = z
+  .object({ expectedRevision: z.number().int().positive(), expectedOverridesRevision: z.number().int().nonnegative().optional() })
+  .strict();
+export type ResetResidentProfileOverrides = z.infer<typeof ResetResidentProfileOverridesSchema>;
+
 /** `DELETE /api/residents/profiles/:id`: archive, compare-and-set on the revision the editor read. */
 export const ResetResidentStateSchema = z.object({ confirm: z.literal(true) }).strict();
 
@@ -10549,6 +10583,9 @@ export type ArchiveResidentProfile = z.infer<typeof ArchiveResidentProfileSchema
 export const LaunchResidentRequestSchema = LaunchResidentSchema.refine(
   (input) => !input.requestId.startsWith("resident-restart:"),
   { message: "This request ID is reserved for profile restarts.", path: ["requestId"] },
+).refine(
+  (input) => !input.requestId.startsWith("copilot:"),
+  { message: "This request ID is reserved for Mission Control's own Copilot launches.", path: ["requestId"] },
 );
 
 export { ScheduleNextIterationSchema as ScheduleNextIterationRequestSchema } from "./residents.ts";

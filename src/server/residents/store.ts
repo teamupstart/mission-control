@@ -6,7 +6,8 @@ import {
   RESIDENT_LIMITS,
   residentFallbackSettings,
   ResidentPersonaSnapshotSchema,
-  residentProfileFlag,
+  residentProfileFlagFor,
+  isSystemResident,
   BUILTIN_RESIDENT_PROFILE_ID_PREFIX,
   ResidentProfileRevisionSchema,
   canonicalResidentJson,
@@ -22,6 +23,12 @@ import {
   type StoredResidentSettings,
   preserveUnknownResidentSettings,
 } from "@shared/residents.ts";
+import {
+  ResidentProfileOverridesSchema,
+  compactProfileOverrides,
+  resolveProfileOverrides,
+  type ResidentProfileOverrides,
+} from "@shared/resident-overrides.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { openDb } from "../db.ts";
 import { listResidentMcpServers } from "./mcp-store.ts";
@@ -172,13 +179,14 @@ export function getResidentProfile(id: string): ResidentProfile | null {
 }
 
 /** Gate discovery and new launches while retaining revisions for existing runs and upgrades. */
-function residentProfileAvailable(id: string): boolean {
-  const flag = residentProfileFlag(id);
+function residentProfileAvailable(profile: ResidentProfile): boolean {
+  const flag = residentProfileFlagFor(profile);
   return flag === null || featureEnabled(flag);
 }
 
 export function getAvailableResidentProfile(id: string): ResidentProfile | null {
-  return residentProfileAvailable(id) ? getResidentProfile(id) : null;
+  const profile = getResidentProfile(id);
+  return profile && residentProfileAvailable(profile) ? profile : null;
 }
 
 /**
@@ -194,7 +202,9 @@ export function listLiveResidentProfiles(): ResidentProfile[] {
   const builtins = d
     .prepare(`${PROFILE_SELECT} WHERE p.archived_at IS NULL AND ${builtinRow("p.id")} ORDER BY p.id`)
     .all() as unknown as ProfileRow[];
-  return [...operator, ...builtins.filter(row => residentProfileAvailable(row.id))].flatMap((row) => rowToProfile(row) ?? []);
+  return [...operator, ...builtins]
+    .flatMap((row) => rowToProfile(row) ?? [])
+    .filter((profile) => !profile.builtin || residentProfileAvailable(profile));
 }
 
 /**
@@ -496,37 +506,145 @@ export function reconcileBuiltinResidentProfiles(
       if (!isBuiltinResidentProfileId(builtin.id)) {
         throw new Error(`built-in resident id ${builtin.id} must start with builtin:`);
       }
-      const name = builtin.settings.identity.name;
-      const current = d
-        .prepare(`SELECT revision, archived_at FROM resident_profiles WHERE id = ?`)
-        .get(builtin.id) as { revision: number; archived_at: number | null } | undefined;
-      if (!current) {
-        d.prepare(
-          `INSERT INTO resident_profiles (id, name, normalized_name, revision, archived_at, created_at, updated_at)
-           VALUES (?, ?, ?, 1, NULL, ?, ?)`,
-        ).run(builtin.id, name, builtinNormalizedName(builtin.id), at, at);
-        insertRevision(d, builtin.id, 1, builtin.settings, at);
-        written.push(getResidentProfile(builtin.id)!);
-        continue;
-      }
-      const stored = storedResidentSettings(builtin.id, current.revision);
-      // Same when the bytes match, or when they read back as exactly these settings: a field this
-      // build added with a default the shipped copy states anyway (the loop's `enabled: true`) is
-      // no change, so a running built-in is not told its profile changed.
-      const shipped = canonicalResidentJson(builtin.settings);
-      const parsed = stored === null ? null : ResidentProfileRevisionSchema.safeParse(stored);
-      const same = canonicalResidentJson(stored) === shipped || (!!parsed?.success && canonicalResidentJson(parsed.data) === shipped);
-      if (same && current.archived_at === null) continue;
-      const revision = same ? current.revision : current.revision + 1;
-      if (!same) insertRevision(d, builtin.id, revision, builtin.settings, at);
-      d.prepare(
-        `UPDATE resident_profiles
-            SET name = ?, normalized_name = ?, revision = ?, archived_at = NULL, updated_at = ?
-          WHERE id = ?`,
-      ).run(name, builtinNormalizedName(builtin.id), revision, at, builtin.id);
-      written.push(getResidentProfile(builtin.id)!);
+      const profile = writeBuiltinSettings(d, builtin.id, effectiveBuiltinSettings(builtin), at);
+      if (profile) written.push(profile);
     }
     return written;
+  });
+}
+
+/**
+ * What a built-in runs: its shipped settings, and for a system resident the operator's overrides
+ * merged over them field by field (C5). Overrides an upgrade made invalid (a stored effort the new
+ * default harness does not offer) are left stored but not applied, so the profile still launches
+ * on its defaults and the operator can correct or reset them.
+ */
+function effectiveBuiltinSettings(builtin: { id: string; settings: ResidentProfileRevision }): ResidentProfileRevision {
+  if (!isSystemResident(builtin)) return builtin.settings;
+  const overrides = readResidentProfileOverrides(builtin.id);
+  if (!overrides) return builtin.settings;
+  const resolved = resolveProfileOverrides(builtin.settings, overrides.overrides);
+  if (resolved.ok) return resolved.settings;
+  console.error(`[residents] the overrides of ${builtin.id} no longer apply to this build's defaults (${resolved.error}); it runs its defaults until they are corrected or reset`);
+  return builtin.settings;
+}
+
+/**
+ * Install or refresh one built-in's row with `settings`: revision 1 when new, a new revision when
+ * they differ from the current one, nothing when they match. Returns the profile when it wrote.
+ */
+function writeBuiltinSettings(
+  d: DatabaseSync,
+  id: string,
+  settings: ResidentProfileRevision,
+  at: number,
+): ResidentProfile | null {
+  const name = settings.identity.name;
+  const current = d
+    .prepare(`SELECT revision, archived_at FROM resident_profiles WHERE id = ?`)
+    .get(id) as { revision: number; archived_at: number | null } | undefined;
+  if (!current) {
+    d.prepare(
+      `INSERT INTO resident_profiles (id, name, normalized_name, revision, archived_at, created_at, updated_at)
+       VALUES (?, ?, ?, 1, NULL, ?, ?)`,
+    ).run(id, name, builtinNormalizedName(id), at, at);
+    insertRevision(d, id, 1, settings, at);
+    return getResidentProfile(id)!;
+  }
+  const stored = storedResidentSettings(id, current.revision);
+  // Same when the bytes match, or when they read back as exactly these settings: a field this
+  // build added with a default the shipped copy states anyway (the loop's `enabled: true`) is
+  // no change, so a running built-in is not told its profile changed.
+  const shipped = canonicalResidentJson(settings);
+  const parsed = stored === null ? null : ResidentProfileRevisionSchema.safeParse(stored);
+  const same = canonicalResidentJson(stored) === shipped || (!!parsed?.success && canonicalResidentJson(parsed.data) === shipped);
+  if (same && current.archived_at === null) return null;
+  const revision = same ? current.revision : current.revision + 1;
+  if (!same) insertRevision(d, id, revision, settings, at);
+  d.prepare(
+    `UPDATE resident_profiles
+        SET name = ?, normalized_name = ?, revision = ?, archived_at = NULL, updated_at = ?
+      WHERE id = ?`,
+  ).run(name, builtinNormalizedName(id), revision, at, id);
+  return getResidentProfile(id)!;
+}
+
+// ---- overrides on a system resident's shipped defaults (C5) ----
+
+/** A system resident's stored overrides, or null when it has none (or they cannot be read). */
+export interface StoredResidentProfileOverrides {
+  overrides: ResidentProfileOverrides;
+  revision: number;
+  updatedAt: number;
+}
+
+export function readResidentProfileOverrides(profileId: string): StoredResidentProfileOverrides | null {
+  const row = openDb()
+    .prepare(`SELECT overrides_json, revision, updated_at FROM resident_profile_overrides WHERE profile_id = ?`)
+    .get(profileId) as { overrides_json: string; revision: number; updated_at: number } | undefined;
+  if (!row) return null;
+  try {
+    const parsed = ResidentProfileOverridesSchema.safeParse(JSON.parse(row.overrides_json));
+    if (!parsed.success) return null;
+    return { overrides: parsed.data, revision: row.revision, updatedAt: row.updated_at };
+  } catch {
+    return null;
+  }
+}
+
+export type ResidentOverridesWrite =
+  | { status: "ok"; profile: ResidentProfile; changed: boolean }
+  | { status: "not_found" }
+  | { status: "not_system"; profile: ResidentProfile }
+  | { status: "stale"; profile: ResidentProfile }
+  | { status: "invalid"; profile: ResidentProfile; error: string };
+
+/**
+ * Replace (or, with null, remove: Reset to defaults) a system resident's overrides and append the
+ * revision they produce, in one transaction, compare-and-set on the profile revision the editor
+ * read. `defaults` is this build's shipped settings for the profile. Only system residents accept
+ * overrides; every other profile keeps its own edit path, and every other built-in stays read-only.
+ * `problem` checks the settings the overrides resolve to before anything is written, so a save that
+ * could not launch is refused rather than stored.
+ */
+export function writeResidentProfileOverrides(input: {
+  id: string;
+  expectedRevision: number;
+  /** The stored overrides' revision the editor read (0 for none), compared when given. */
+  expectedOverridesRevision?: number | undefined;
+  defaults: ResidentProfileRevision;
+  overrides: ResidentProfileOverrides | null;
+  at: number;
+  problem?: (settings: ResidentProfileRevision) => string | null;
+}): ResidentOverridesWrite {
+  const d = openDb();
+  return inTransaction(d, () => {
+    const current = getResidentProfile(input.id);
+    if (!current) return { status: "not_found" };
+    if (!isSystemResident(current)) return { status: "not_system", profile: current };
+    if (current.revision !== input.expectedRevision) return { status: "stale", profile: current };
+    if (input.expectedOverridesRevision !== undefined) {
+      const stored = d.prepare(`SELECT revision FROM resident_profile_overrides WHERE profile_id = ?`)
+        .get(input.id) as { revision: number } | undefined;
+      if ((stored?.revision ?? 0) !== input.expectedOverridesRevision) return { status: "stale", profile: current };
+    }
+    const overrides = input.overrides === null ? null : compactProfileOverrides(input.overrides);
+    const resolved = overrides === null ? { ok: true as const, settings: input.defaults } : resolveProfileOverrides(input.defaults, overrides);
+    if (!resolved.ok) return { status: "invalid", profile: current, error: resolved.error };
+    const problem = overrides === null ? null : input.problem?.(resolved.settings) ?? null;
+    if (problem) return { status: "invalid", profile: current, error: problem };
+    if (overrides === null || Object.keys(overrides).length === 0) {
+      d.prepare(`DELETE FROM resident_profile_overrides WHERE profile_id = ?`).run(input.id);
+    } else {
+      d.prepare(
+        `INSERT INTO resident_profile_overrides (profile_id, overrides_json, revision, updated_at)
+         VALUES (?, ?, 1, ?)
+         ON CONFLICT(profile_id) DO UPDATE SET overrides_json = excluded.overrides_json,
+           revision = resident_profile_overrides.revision + 1, updated_at = excluded.updated_at`,
+      ).run(input.id, canonicalResidentJson(overrides), input.at);
+    }
+    const written = writeBuiltinSettings(d, input.id, resolved.settings, input.at);
+    return { status: "ok", profile: written ?? current, changed: written !== null };
   });
 }
 
@@ -707,6 +825,12 @@ export function residentRunForTask(taskId: string): StoredResidentRun | null {
   return row ? rowToRun(row) : null;
 }
 
+/** Whether a task is a system resident's run (C1): what replaces its launch requirement with Copilot's tools. */
+export function isSystemResidentTask(taskId: string): boolean {
+  const run = residentRunForTask(taskId)?.run;
+  return !!run && isSystemResident(run);
+}
+
 /** Runs still owed a launch outcome. */
 export function listPendingResidentRuns(): StoredResidentRun[] {
   const rows = openDb()
@@ -744,6 +868,11 @@ export interface ReserveResidentRunInput {
   /** When its primary reported its usage limit, for a fallback launched because of it. */
   usageExhaustedAt?: number | null;
   at: number;
+  /**
+   * A system resident's profile id, written to `system_live_slot` in the same insert, so SQLite
+   * refuses a second open run of it. Null or absent for every other profile.
+   */
+  systemLiveSlot?: string | null;
 }
 
 /**
@@ -753,15 +882,17 @@ export interface ReserveResidentRunInput {
  * id both reach this line, exactly one inserts, and the other reads `reserved: false` instead
  * of a raw SQLite constraint error. The caller re-reads the winner and compares.
  */
-export function reserveResidentRun(input: ReserveResidentRunInput): { reserved: boolean } {
-  const info = openDb()
+export function reserveResidentRun(input: ReserveResidentRunInput): { reserved: true } | { reserved: false; systemLive?: string } {
+  let info;
+  try {
+    info = openDb()
     .prepare(
       `INSERT INTO resident_runs (
          id, profile_id, profile_revision, task_id, launch_request_id, launch_input,
          launch_repo_spelling, launch_extra_repo_spellings, launch_state, launch_error,
          persona_snapshot, run_instructions, created_at, ended_at, workspace_dir, execution_slot, fallback_reason,
-         usage_exhausted_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?, NULL, ?, ?, ?, ?)
+         usage_exhausted_at, system_live_slot
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
        ON CONFLICT(launch_request_id) DO NOTHING`,
     )
     .run(
@@ -780,16 +911,34 @@ export function reserveResidentRun(input: ReserveResidentRunInput): { reserved: 
       input.executionSlot ?? "primary",
       input.executionSlot === "fallback" ? input.fallbackReason ?? null : null,
       input.executionSlot === "fallback" ? input.usageExhaustedAt ?? null : null,
+      input.systemLiveSlot ?? null,
     );
-  return { reserved: info.changes > 0 };
+  } catch (error) {
+    // The partial unique index on the slot: another run of this system resident is still open.
+    // `ON CONFLICT(launch_request_id)` names only the request index, so this one throws.
+    if (input.systemLiveSlot && error instanceof Error && /UNIQUE constraint failed: resident_runs\.system_live_slot/.test(error.message)) {
+      return { reserved: false, systemLive: liveSystemResidentRunId(input.systemLiveSlot) ?? "" };
+    }
+    throw error;
+  }
+  return info.changes > 0 ? { reserved: true } : { reserved: false };
+}
+
+/** The open run holding a system resident's live slot, or null. */
+export function liveSystemResidentRunId(profileId: string): string | null {
+  const row = openDb()
+    .prepare(`SELECT id FROM resident_runs WHERE system_live_slot = ?`)
+    .get(profileId) as { id: string } | undefined;
+  return row?.id ?? null;
 }
 
 /** Pending -> launched, once. False when the run already settled. */
 export function markResidentRunLaunched(id: string, endedAt: number | null, at = Date.now()): boolean {
   return inResidentTransaction(() => {
     const info = openDb().prepare(`UPDATE resident_runs SET launch_state = 'launched', launch_error = NULL,
-      ended_at = ?, loop_state = CASE WHEN ? IS NULL THEN 'working' ELSE 'ended' END
-      WHERE id = ? AND launch_state = 'pending'`).run(endedAt, endedAt, id);
+      ended_at = ?, loop_state = CASE WHEN ? IS NULL THEN 'working' ELSE 'ended' END,
+      system_live_slot = CASE WHEN ? IS NULL THEN system_live_slot ELSE NULL END
+      WHERE id = ? AND launch_state = 'pending'`).run(endedAt, endedAt, endedAt, id);
     if (info.changes > 0) adoptResidentLaunch(id, at, true);
     return info.changes > 0;
   });
@@ -811,7 +960,8 @@ export function adoptResidentLaunch(id: string, at: number, justLaunched = false
 export function markResidentRunFailed(id: string, error: string, at: number): boolean {
   const info = openDb()
     .prepare(
-      `UPDATE resident_runs SET launch_state = 'failed', launch_error = ?, ended_at = ?, loop_state = 'ended'
+      `UPDATE resident_runs SET launch_state = 'failed', launch_error = ?, ended_at = ?, loop_state = 'ended',
+          system_live_slot = NULL
         WHERE id = ? AND launch_state = 'pending'`,
     )
     .run(error, at, id);
@@ -823,7 +973,7 @@ export function endResidentRun(id: string, at: number): boolean {
   return inResidentTransaction(() => {
     const d = openDb();
     const info = d.prepare(`UPDATE resident_runs SET ended_at = ?, loop_state = 'ended', next_wake_at = NULL,
-      wake_request_delay_s = NULL, wake_request_reason = NULL, wake_request_generation = NULL
+      wake_request_delay_s = NULL, wake_request_reason = NULL, wake_request_generation = NULL, system_live_slot = NULL
       WHERE id = ? AND ended_at IS NULL AND launch_state = 'launched'`).run(at, id);
     if (info.changes) {
       d.prepare("DELETE FROM resident_pacing_calls WHERE run_id = ?").run(id);

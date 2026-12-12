@@ -26,6 +26,7 @@ const db = await import("../src/server/db.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
 const { mkTask } = await import("./helpers/session-fixture.ts");
+const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
 const { maintainScoutSessionCredentials } = await import("../src/server/scouts/session-credentials.ts");
 const { sessionScoutCredentialLocator } = await import("../src/server/scouts/submission-auth.ts");
 const { sessionScoutCredentialPath } = await import("../src/shared/harness-runtime.mjs");
@@ -45,10 +46,14 @@ const setFlag = (enabled: boolean) =>
   assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: COPILOT_FLAG_ID, enabled }).ok, true);
 beforeEach(() => setFlag(true));
 
-/** A live SDK session with a running task, and the signed credential its MCP bridge sends. */
-function liveCaller(name: string): Record<string, string> {
+/**
+ * A live SDK session with a running task, and the signed credential its MCP bridge sends. With
+ * `copilot` (the default) the task is Copilot's open resident run, the one caller the tools serve.
+ */
+function liveCaller(name: string, { copilot = true }: { copilot?: boolean } = {}): Record<string, string> {
   const session = registry.registerSdkSession({ id: `sdk:${name}`, agent: "claude", name, cwd: `/wt/${name}`, agentSessionId: `agent:${name}` });
-  registry.upsertTask(mkTask({ id: `task-${name}`, sessionId: session.id, status: "running", worktreePath: session.cwd }));
+  registry.upsertTask(mkTask({ id: `task-${name}`, sessionId: session.id, status: "running", worktreePath: session.cwd, ...(copilot ? { kind: "resident" as const } : {}) }));
+  if (copilot) seedResidentRun(`task-${name}`);
   const path = sessionScoutCredentialPath(`session:${sessionScoutCredentialLocator(session.id)}`);
   const credential = readFileSync(path, "utf8").trim();
   return { "content-type": "application/json", "x-harness-token": ensureToken(), "x-mission-scout-credential": credential };
@@ -143,6 +148,21 @@ test("only a live registered session may look things up", async () => {
   assert.equal((await post("/mcp/copilot/docs/search", { query: "voice" }, token)).status, 403, "the machine token alone is not a caller");
   assert.equal((await post("/mcp/copilot/docs/read", { path: "docs/voice.md", anchor: "turning-voice-on" }, token)).status, 403);
   assert.equal((await post("/mcp/copilot/docs/search", { query: "voice" }, { ...token, "x-mission-scout-credential": "forged" })).status, 403);
+});
+
+test("copilotCaller refuses every live session but Copilot's own", async () => {
+  // An ordinary task's session, signed and live, is not Copilot.
+  const plain = liveCaller("plain-session", { copilot: false });
+  assert.equal((await post("/mcp/copilot/docs/search", { query: "voice" }, plain)).status, 403);
+  // Nor is another resident's: Agent Shepherd is a built-in, but not a system resident.
+  const session = registry.registerSdkSession({ id: "sdk:shepherd", agent: "claude", name: "shepherd", cwd: "/wt/shepherd", agentSessionId: "agent:shepherd" });
+  registry.upsertTask(mkTask({ id: "task-shepherd", kind: "resident", sessionId: session.id, status: "running", worktreePath: session.cwd }));
+  seedResidentRun("task-shepherd", "builtin:agent-shepherd");
+  const credential = readFileSync(sessionScoutCredentialPath(`session:${sessionScoutCredentialLocator(session.id)}`), "utf8").trim();
+  const shepherd = { "content-type": "application/json", "x-harness-token": ensureToken(), "x-mission-scout-credential": credential };
+  assert.equal((await post("/mcp/copilot/docs/search", { query: "voice" }, shepherd)).status, 403);
+  // Copilot's own session is served.
+  assert.equal((await post("/mcp/copilot/docs/search", { query: "voice" })).status, 200);
 });
 
 test("both routes answer 404 while the copilot preview is off", async () => {

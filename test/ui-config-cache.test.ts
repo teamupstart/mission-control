@@ -103,6 +103,8 @@ test("nothing stored anywhere reads as the shipped defaults", () => {
   assert.deepEqual(config.compactTopbarItems, []);
   // Voice's half: the floating pill, and the status line as the one indicator.
   assert.deepEqual(config.voice, { confirmation: "pill", indicators: ["status-line"] });
+  // The Copilot console: closed, at half height, docked at the bottom, 380px when docked left.
+  assert.deepEqual(config.copilot, { dock: "bottom", size: "half", open: false, leftWidth: 380, heightPercent: null });
 });
 
 test("a written cache round-trips", () => {
@@ -184,8 +186,11 @@ test("a written cache round-trips", () => {
     achievementsChime: false,
     // Off both defaults, so only a copied field round-trips it.
     voice: { confirmation: "toast", indicators: ["topbar", "edge"] },
+    // Off every default, so only a copied field round-trips it.
+    copilot: { dock: "left", size: "tall", open: true, leftWidth: 512, heightPercent: 70 },
   });
   const config = readCache();
+  assert.deepEqual(config.copilot, { dock: "left", size: "tall", open: true, leftWidth: 512, heightPercent: 70 });
   assert.equal(config.layout, "console");
   assert.equal(config.residentPlacement, "fleet");
   assert.equal(config.residentDrawerPinned, true);

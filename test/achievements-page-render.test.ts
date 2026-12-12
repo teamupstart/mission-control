@@ -63,11 +63,18 @@ await loadAchievements();
 test("the page leads with your level, the track and the next stop", () => {
   const html = page();
   assert.match(html, /<p class="workflow-eyebrow achievements-eyebrow">Achievements<\/p><h2>Your track<\/h2>/);
-  // The count is over what is on offer (First pipeline hidden): 38 one-offs and 36 tiers.
-  assert.match(html, /Level 1 of 4 · 4 of 74 earned\. Kept on this machine only\./);
+  // The count is over what is on offer (First pipeline hidden): 40 one-offs and 42 tiers.
+  assert.match(html, /Level 1 of 5 · 4 of 82 earned\. Kept on this machine only\./);
+  assert.match(html, /<div class="level-track" style="--level-count:6"><div class="level-rail"/);
   assert.match(html, /<ol class="level-stations" aria-label="Level track">/);
   assert.match(html, /<li class="level-station is-current" aria-current="step">/);
-  assert.match(html, /Levels 1 to 4 follow Steve Yegge&#x27;s levels 5 to 8/);
+  assert.match(html, /Levels 1 to 4 follow Steve Yegge&#x27;s levels 5 to 8, the levels about coding agents, and level 5 goes beyond them\./);
+  // Level 0 sits below Yegge's levels and Maestro beyond them; neither reads as a Yegge number.
+  assert.match(html, /<span class="level-yegge">Below Yegge 5<\/span>/);
+  assert.match(html, /<span class="level-yegge">Yegge 8<\/span><span class="level-yegge-line">Building your own orchestrator<\/span>/);
+  assert.match(html, /Maestro<span class="sr-only">, ahead<\/span><\/span><span class="level-yegge">Beyond Yegge 8<\/span><span class="level-yegge-line">Conducting ensembles and residents by voice, across repositories<\/span>/);
+  assert.doesNotMatch(html, /Yegge (level )?null/);
+  assert.match(html, /<ul class="level-gates" aria-label="What Maestro needs">.*?Ensembles run · 5.*?All stations.*?Spoken messages · 500.*?Cross-repository ship/);
   // Next stop: Squad and its three gates, the ladder gate with progress toward its tier.
   assert.match(html, /<h3 id="next-stop-title">2 · Squad<\/h3>/);
   assert.match(html, /PRs shipped · 50/);
@@ -77,7 +84,7 @@ test("the page leads with your level, the track and the next stop", () => {
 
 test("ladders and groups list every offered achievement, locked or unlocked", () => {
   const html = page();
-  assert.match(html, /<h3 id="achievement-group-ladders">Ladders<\/h3><span class="achievement-group-count">2 of 36 tiers<\/span>/);
+  assert.match(html, /<h3 id="achievement-group-ladders">Ladders<\/h3><span class="achievement-group-count">2 of 42 tiers<\/span>/);
   assert.match(html, /<h3 id="achievement-group-first-time">First time per task kind<\/h3><span class="achievement-group-count">2 of 7<\/span>/);
   assert.match(html, /<h3 id="achievement-group-discovery">Discovery<\/h3>/);
   assert.match(html, /<h3 id="achievement-group-craft">Craft<\/h3>/);
@@ -115,7 +122,7 @@ test("with achievements off the page shows its off state and a way back to Setti
 test("Settings > Achievements: the preview note, the chime row with Hear it, and where to find them", () => {
   assert.equal(achievementsSwitchShown(), false, "the flag is still a preview");
   const html = renderToStaticMarkup(createElement(AchievementsSettingsPanel, { onNavigate: () => {} }));
-  assert.match(html, /Goals to reach by using Mission Control, and your level from 0 to 4\./);
+  assert.match(html, /Goals to reach by using Mission Control, and your level from 0 to 5\./);
   // During the preview the off switch is a note pointing at the Feature flags row.
   assert.match(html, /data-anchor="achievements\/show"/);
   assert.match(html, /Achievements is a preview\./);

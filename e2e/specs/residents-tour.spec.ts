@@ -175,6 +175,8 @@ test("the tour advertises Agent Shepherd, walks authoring, and hands over the op
   await expect(step).toBeVisible();
   await expect(step).toContainText("Step 1 of 10");
   await expect(step).toContainText("A resident is a long-running agent with a standing role.");
+  // A loop is optional now: the opening names both ways a resident works.
+  await expect(step).toContainText("keeps working on its own loop or stands by on call until you talk to it");
   // Behind the opening card is the page the next six stops read: the built-in, read-only.
   await expect.poll(() => hash(page)).toBe(SHEPHERD_HASH);
 
@@ -193,6 +195,7 @@ test("the tour advertises Agent Shepherd, walks authoring, and hands over the op
   step = tourStep(page, "A profile is the resident's role");
   await expect(step).toBeVisible();
   await expect(step).toContainText("Loop and guardrails");
+  await expect(step).toContainText("Keeps working on a loop, or Wakes only when I talk to it, which is on call.");
   const editor = page.getByRole("region", { name: "Resident profile Agent Shepherd" });
   await expectSpotlight(editor.locator(".resident-editor-head"));
   await expect(editor).toContainText("ships with Mission Control and is read-only");
@@ -217,9 +220,17 @@ test("the tour advertises Agent Shepherd, walks authoring, and hands over the op
   await shoot(page, "residents-tour-new");
 
   await step.getByRole("button", { name: "Next" }).click();
-  step = tourStep(page, "How a resident keeps working");
+  step = tourStep(page, "On a loop or on call");
   await expect(step).toBeVisible();
-  await expectSpotlight(editor.getByRole("region", { name: "Loop and guardrails" }));
+  // The stop explains both modes and says which the built-ins use.
+  await expect(step).toContainText("The Mode card chooses how a resident works.");
+  await expect(step).toContainText("offers Talk to it in place of Pause, Resume and Run now");
+  await expect(step).toContainText("Agent Shepherd keeps working on a loop; Sidekick ships on call");
+  // It stands on the Mode card, whose read-only choice shows Agent Shepherd on a loop.
+  const mode = editor.getByRole("region", { name: "Mode", exact: true });
+  await expectSpotlight(mode);
+  await expect(mode.getByRole("radio", { name: /Keeps working on a loop/ })).toBeChecked();
+  await expect(mode.getByRole("radio", { name: /Wakes only when I talk to it/ })).not.toBeChecked();
   await shoot(page, "residents-tour-loop");
 
   await step.getByRole("button", { name: "Next" }).click();
@@ -242,8 +253,11 @@ test("the tour advertises Agent Shepherd, walks authoring, and hands over the op
   await expect(step).toBeVisible();
   await expect(drawer(page)).toBeVisible();
   await expectSpotlight(drawer(page));
+  await expect(step).toContainText("an on-call one is standing by, with Open and Talk to it");
   // The drawer lists Agent Shepherd's profile to launch, and the tour launched nothing.
   await expect(drawer(page).getByRole("button", { name: /Launch/ }).first()).toBeVisible();
+  // The profiles list carries no mode chip, so each row keeps its Launch beside the name.
+  await expect(drawer(page).locator(".residents-pop-profiles .resident-mode-chip")).toHaveCount(0);
   await shoot(page, "residents-tour-sidebar");
 
   // Back puts away the drawer the tour opened, and Next opens it again.
@@ -300,7 +314,7 @@ test("under Board and Console the tour borrows the drawer and gives it back", as
     "A profile is the resident's role",
     "Make Agent Shepherd your own",
     "Or author one from scratch",
-    "How a resident keeps working",
+    "On a loop or on call",
     "Launch it",
     "Open the Residents sidebar",
     "Every resident at a glance",
@@ -437,7 +451,7 @@ test("dismissing the tour midway shows it again in the next window, and seeing i
     "A profile is the resident's role",
     "Make Agent Shepherd your own",
     "Or author one from scratch",
-    "How a resident keeps working",
+    "On a loop or on call",
     "Launch it",
     "Open the Residents sidebar",
     "Every resident at a glance",

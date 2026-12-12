@@ -6,6 +6,7 @@ import { sessionMessages, type SessionMessages } from "../harness/index.ts";
 import type { ReplyEvidencePage } from "../harness/types.ts";
 import type { Registry } from "../registry.ts";
 import { openDb } from "../db.ts";
+import { noteAchievementActivity } from "../achievements/activity.ts";
 import type { Session, TranscriptMessage } from "@shared/types.ts";
 import { directAnswerLine, finalReceiptLine, parseRequestLine, parseWrittenReply, writtenReplyReceipt, type DirectAnswerPolicy, type SpokenAnswerLevel, type SpokenReplyKind, type SpokenReplyInput, type SpokenReplyOutcome } from "@shared/voice-direct-answers.ts";
 
@@ -165,8 +166,11 @@ function settleFinal(identity: string, recordId: string, receipt: string | null,
   const row = openDb().prepare(`UPDATE OR IGNORE operator_request_deliveries
     SET final_record_id = ?, final_evidence = ?, settle_blocker = NULL, settle_blocker_at = NULL
     WHERE caller_identity = ? AND receipt IS ? AND (staged_at IS NULL) = (? = 'unstaged-single-input') AND (? IS NULL OR request_id = ?)
-      AND ${pendingDelivery} RETURNING request_id`)
-    .get(recordId, evidence, identity, receipt, evidence, requestId ?? null, requestId ?? null) as { request_id: string } | undefined;
+      AND ${pendingDelivery} RETURNING request_id, channel = 'voice' AND resident_run_id IS NOT NULL AS spokenToResident`)
+    .get(recordId, evidence, identity, receipt, evidence, requestId ?? null, requestId ?? null) as
+    { request_id: string; spokenToResident: number } | undefined;
+  // A resident answering a spoken message raises no registry event, and it is what All stations counts.
+  if (row?.spokenToResident) noteAchievementActivity();
   return row?.request_id ?? null;
 }
 

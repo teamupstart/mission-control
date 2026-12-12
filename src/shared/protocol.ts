@@ -8,6 +8,7 @@ import { TASK_RETENTION_DEFAULT_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MA
 import { PLAN_APPROVAL_DECISION, PlanIdentitySchema, PlanReviewInputSchema, TaskPlanInputChangeSchema, TaskPlanInputsSchema } from "./managed-plans.ts";
 import { workflowFindingReason } from "./workflow-reasons.ts";
 import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "./builtin-workflow.ts";
+import { INTENT_PROPOSAL_DECISION } from "./intent.ts";
 import { z } from "zod";
 import { ModelIdSchema } from "./model-id.ts";
 import { boundedRecord, partialPatch } from "./zod-shapes.ts";
@@ -34,6 +35,7 @@ import {
   taskKindPersonaRefusal,
 } from "./task.ts";
 import { LaunchResidentSchema, NewResidentProfileSettingsSchema, ResidentProfileRevisionRequestSchema } from "./residents.ts";
+import { ResidentProfileOverridesSchema } from "./resident-overrides.ts";
 import type { GrillFirstTaskKind, HarnessLaunchedTaskKind } from "./task.ts";
 import {
   PipelineActionRequestSchema,
@@ -50,6 +52,7 @@ import { dependencyKey as dependencyInputKey } from "./task-dependency.ts";
 import { CHEAP_ACTIONS, DIVERGENCE_KINDS, SKIP_REASONS } from "./foreman.ts";
 import { FOREMAN_MODEL_ROLES } from "./foreman-models.ts";
 import { LLM_JOB_IDS } from "./llm-jobs.ts";
+import { INTENT_MISMATCH_GAP_MAX, INTENT_MISMATCH_GAPS_MAX, INTENT_MISMATCH_REASON_MAX, INTENT_MISMATCH_TRIGGERS } from "./intent.ts";
 import { CLAUDE_TRANSPORTS, CODEX_TRANSPORTS, GEMINI_TRANSPORTS, LLM_RUNNER_IDS } from "./llm.ts";
 import { RASTER_IMAGE_MIME_TYPES } from "./images.ts";
 import { REVIEW_SNOOZE_DELAY_IDS } from "./review-snooze.ts";
@@ -57,6 +60,7 @@ import type { StallKind } from "./stall.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { MEANWHILE_MAX_CHARS, oneLine } from "./async-input.ts";
 import { VOICE_UI_DEFAULTS, VoiceRevisionSchema, VoiceUiConfigPatchSchema, VoiceUiConfigSchema } from "./voice.ts";
+import { COPILOT_CONSOLE_DEFAULTS, CopilotConsoleConfigPatchSchema, CopilotConsoleConfigSchema } from "./copilot-console.ts";
 import { SpokenNameSchema } from "./voice-names.ts";
 import { REPORT_GUIDANCE_LIMIT, REPORT_ID_PATTERN, REPORT_LIMITS, REPORT_READ_ALL_BATCH } from "./reports.ts";
 import {
@@ -774,6 +778,12 @@ export const CreateReviewSchema = z
     message: "kind 'input' carries at most one decision",
     path: ["decisions"],
   })
+  // Reserved for intent cards, which Mission Control files itself (`fileIntentProposal`): a review
+  // carrying it is read as a card, so no caller may file one.
+  .refine((r) => !r.decisions?.some((d) => d.id === INTENT_PROPOSAL_DECISION), {
+    message: `decision id '${INTENT_PROPOSAL_DECISION}' is reserved for Mission Control's intent cards`,
+    path: ["decisions"],
+  })
   .superRefine((r, ctx) => {
     if (r.kind !== "input") return;
     const decision = r.decisions?.[0];
@@ -1136,6 +1146,15 @@ export const ResolveReviewSchema = z.object({
    * only beside `action: "answer"`.
    */
   approveFutureBundles: z.boolean().optional(),
+  /**
+   * An intent card's answer (docs/plans/editable-intent, plan section 4): the text in the card's
+   * box, which **Accept** applies. Checked against `INTENT_MAX` when parsed (declared further down).
+   */
+  intentText: z.string().refine((text) => text.length <= INTENT_MAX, "The intent is too long.").optional(),
+  /** "Stop asking about intent changes for this task", ticked on an intent card. Honoured with either answer. */
+  stopAskingIntent: z.boolean().optional(),
+  /** The request id of a desktop click armed for the card's session (contract C7). Labels the surface only. */
+  intentClick: z.uuid().optional(),
 }).transform((resolution) => ({
   ...resolution,
   response: resolution.action === "dismiss" ? null : resolution.response,
@@ -4958,6 +4977,11 @@ export const UI_CONFIG_DEFAULTS = {
    * status line as the one in-window indicator. Read only while the `voice` flag is on.
    */
   voice: VOICE_UI_DEFAULTS,
+  /**
+   * The Copilot console (`src/shared/copilot-console.ts`): docked at the bottom, at half height,
+   * closed, and 380px wide when docked left. Read only while the `copilot` flag is on.
+   */
+  copilot: COPILOT_CONSOLE_DEFAULTS,
 } as const;
 
 /**
@@ -5267,6 +5291,11 @@ export const UiConfigSchema = z.object({
    * by Settings > Voice. See `src/shared/voice.ts`.
    */
   voice: VoiceUiConfigSchema,
+  /**
+   * The Copilot console's dock side, size, open state and left-dock width, per machine. Owned
+   * whole by the console. Every field reads leniently (`CopilotConsoleConfigSchema`).
+   */
+  copilot: CopilotConsoleConfigSchema,
 });
 export type UiConfig = z.infer<typeof UiConfigSchema>;
 
@@ -5322,6 +5351,8 @@ export const UiConfigPatchSchema = z.preprocess(
       .optional(),
     // Strict for the same reason: an unknown confirmation placement is a 400.
     voice: VoiceUiConfigPatchSchema.optional(),
+    // Strict for the same reason: an unknown size or side is a 400, never a stored default.
+    copilot: CopilotConsoleConfigPatchSchema.optional(),
   }).refine(
     (o) => Object.keys(o).length > 0,
     { message: "empty config update" },
@@ -6076,6 +6107,50 @@ export const IntentEditSchema = z.union([
 export type IntentEdit = z.infer<typeof IntentEditSchema>;
 
 /**
+ * `PUT /api/tasks/:id/intent-stop-asking` (plan section 5): turn the task's stop-asking grant on or
+ * off. `sessionId` names the conversation whose History records the change; `intentClick` labels a
+ * desktop click (contract C7). `mctl` sends `{ enabled }` to `POST /dispatch/tasks/:taskId/intent-stop-asking`.
+ */
+export const IntentStopAskingSchema = z.strictObject({
+  enabled: z.boolean(),
+  sessionId: z.string().min(1).max(200),
+  intentClick: z.uuid().optional(),
+});
+export type IntentStopAskingRequest = z.infer<typeof IntentStopAskingSchema>;
+export const DispatchIntentStopAskingSchema = z.strictObject({ enabled: z.boolean() });
+
+/**
+ * `POST /api/workflow-runs/:id/adopt-intent` (plan section 6): apply the conversation's current
+ * intent to a run in progress that is behind. `expectedObjectiveVersion` must still be the Goal's;
+ * `intentClick` labels a desktop click armed for the run's session (contract C7). `mctl` sends
+ * `{ expectedObjectiveVersion }` to `POST /dispatch/tasks/:taskId/adopt-intent`.
+ */
+export const IntentAdoptSchema = z.strictObject({
+  expectedObjectiveVersion: z.number().int().nonnegative(),
+  intentClick: z.uuid().optional(),
+});
+export type IntentAdoptRequest = z.infer<typeof IntentAdoptSchema>;
+export const DispatchIntentAdoptSchema = z.strictObject({
+  expectedObjectiveVersion: z.number().int().nonnegative(),
+});
+
+/** The most a session's reason for proposing an intent change may hold. */
+export const INTENT_PROPOSAL_REASON_MAX = 2000;
+
+/** `POST /mcp/intent/read`: the calling session's own intent (`get_intent`). */
+export const McpIntentReadSchema = z.object({
+  env: EnvSchema,
+  sessionId: z.string().nullable().optional().default(null),
+  cwd: z.string().nullable().optional().default(null),
+});
+
+/** `POST /mcp/intent/propose`: the calling session proposes a new intent (`propose_intent_change`). */
+export const McpIntentProposeSchema = McpIntentReadSchema.extend({
+  proposedIntent: z.string().trim().min(1).max(INTENT_MAX),
+  reason: z.string().trim().min(1).max(INTENT_PROPOSAL_REASON_MAX),
+});
+
+/**
  * Cap on one repo-relative path in a request. The OS won't hand out a longer one -
  * this matches the tightest mainstream PATH_MAX (darwin's 1024; linux allows 4096) -
  * and these are relative to the repo root, so a real path has room to spare.
@@ -6266,6 +6341,36 @@ const SessionIntentGuardSchema = z.object({
   (intent) => intent.episodeKey === `intent:${intent.objectiveVersion}:${intent.promptRevision}`,
   { message: "Intent episode key does not match its revisions" },
 );
+
+/**
+ * The intent Foreman's mismatch card judged, exactly as `resolvedSessionIntent` gave it: the daemon
+ * compares it whole with the Goal's, so it is neither trimmed nor held to the editor's `INTENT_MAX`
+ * (a resolved objective is not). The ceiling only bounds the request.
+ */
+const MISMATCH_INTENT_OBJECTIVE_MAX = 1_000_000;
+const MismatchIntentGuardSchema = z.object({
+  objective: z.string().min(1).max(MISMATCH_INTENT_OBJECTIVE_MAX),
+  objectiveVersion: z.number().int().min(1),
+  promptRevision: z.number().int().min(1),
+  episodeKey: z.string().min(1).max(200),
+}).refine(
+  (intent) => intent.episodeKey === `intent:${intent.objectiveVersion}:${intent.promptRevision}`,
+  { message: "Intent episode key does not match its revisions" },
+);
+
+/**
+ * `POST /api/sessions/:id/intent/mismatch` (docs/plans/editable-intent, phase 4): Foreman files its
+ * mismatch card. `expectedIntent` is the intent it judged; the daemon refuses the filing once that is
+ * no longer the Goal's. Only Foreman's own client may send it.
+ */
+export const FileIntentMismatchSchema = z.strictObject({
+  expectedIntent: MismatchIntentGuardSchema,
+  trigger: z.enum(INTENT_MISMATCH_TRIGGERS),
+  reason: z.string().trim().min(1).max(INTENT_MISMATCH_REASON_MAX),
+  gaps: z.array(z.string().trim().min(1).max(INTENT_MISMATCH_GAP_MAX)).max(INTENT_MISMATCH_GAPS_MAX),
+  proposedIntent: z.string().trim().min(1).max(INTENT_MAX),
+});
+export type FileIntentMismatch = z.infer<typeof FileIntentMismatchSchema>;
 
 /**
  * Stamp the wrap-up ask.
@@ -8645,6 +8750,7 @@ export const WorkflowCheckOutcomeSchema = z.object({
   timeoutMs: z.number().int().min(WORKFLOW_COMMAND_TIMEOUT_MIN_MS)
     .max(WORKFLOW_COMMAND_TIMEOUT_MAX_MS).nullable().optional().default(null),
   note: z.string().min(1).max(WORKFLOW_EXECUTION_LIMITS.verdictSummary),
+  handBack: z.object({ ok: z.literal(false), reason: z.string().max(2_000) }).optional(),
 });
 
 export const ReadWorkflowCommandOutputSchema = z.object({
@@ -10438,6 +10544,26 @@ export const UpdateResidentProfileSchema = z
   .strict();
 export type UpdateResidentProfile = z.infer<typeof UpdateResidentProfileSchema>;
 
+/**
+ * `PUT /api/residents/profiles/:id/overrides`: replace a system resident's overrides on its
+ * shipped defaults (C5), compare-and-set on the profile revision the editor read.
+ */
+export const PutResidentProfileOverridesSchema = z
+  .object({
+    expectedRevision: z.number().int().positive(),
+    /** The overrides revision the editor read; omitted, only the profile revision is compared. */
+    expectedOverridesRevision: z.number().int().nonnegative().optional(),
+    overrides: ResidentProfileOverridesSchema,
+  })
+  .strict();
+export type PutResidentProfileOverrides = z.infer<typeof PutResidentProfileOverridesSchema>;
+
+/** `DELETE /api/residents/profiles/:id/overrides`: Reset to defaults. */
+export const ResetResidentProfileOverridesSchema = z
+  .object({ expectedRevision: z.number().int().positive(), expectedOverridesRevision: z.number().int().nonnegative().optional() })
+  .strict();
+export type ResetResidentProfileOverrides = z.infer<typeof ResetResidentProfileOverridesSchema>;
+
 /** `DELETE /api/residents/profiles/:id`: archive, compare-and-set on the revision the editor read. */
 export const ResetResidentStateSchema = z.object({ confirm: z.literal(true) }).strict();
 
@@ -10450,6 +10576,9 @@ export type ArchiveResidentProfile = z.infer<typeof ArchiveResidentProfileSchema
 export const LaunchResidentRequestSchema = LaunchResidentSchema.refine(
   (input) => !input.requestId.startsWith("resident-restart:"),
   { message: "This request ID is reserved for profile restarts.", path: ["requestId"] },
+).refine(
+  (input) => !input.requestId.startsWith("copilot:"),
+  { message: "This request ID is reserved for Mission Control's own Copilot launches.", path: ["requestId"] },
 );
 
 export { ScheduleNextIterationSchema as ScheduleNextIterationRequestSchema } from "./residents.ts";

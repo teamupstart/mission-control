@@ -56,7 +56,16 @@ import {
   type NativeSlotStatus,
 } from "./manager.ts";
 import { ignoredSweepMode, leaseOwnedSlotState } from "./native-lease-return.ts";
-import { depsCutOff, quarantineAutoRecoverable, type WorktreeSlotRow } from "./store.ts";
+import {
+  countsTowardCapacity,
+  depsCutOff,
+  quarantineAutoRecoverable,
+  rebuildOutlook,
+  REBUILD_HISTORY_MS,
+  REBUILD_NOTICE_THRESHOLD,
+  type WorktreePoolRow,
+  type WorktreeSlotRow,
+} from "./store.ts";
 import {
   isLeftoverRequest,
   LeftoverRefusal,
@@ -193,6 +202,16 @@ function compact(value: string | null, max = WORKTREE_INVENTORY_LIMITS.textBytes
   return normalized.length <= max ? normalized : `${normalized.slice(0, max - 1)}…`;
 }
 
+/**
+ * The pool rebuild notice: three or more automatic rebuilds in the last day, counted from the
+ * pool's own record of them because the rebuilt slots' rows are gone. Null below the threshold.
+ */
+export function poolRebuildNotice(pool: Pick<WorktreePoolRow, "recentRebuilds">, now: number): { count: number; since: number } | null {
+  const recent = pool.recentRebuilds.filter((rebuild) => rebuild.at > now - REBUILD_HISTORY_MS);
+  if (recent.length < REBUILD_NOTICE_THRESHOLD) return null;
+  return { count: recent.length, since: Math.min(...recent.map((rebuild) => rebuild.at)) };
+}
+
 function digest(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
@@ -215,6 +234,20 @@ function taskIdentity(key: string): { id: string; position: number } | null {
   const position = Number(key.slice(split + 1));
   if (!Number.isSafeInteger(position) || position < 0) return null;
   return { id: key.slice(0, split), position };
+}
+
+/**
+ * Whether a slot's task, the owner of its active lease or else its last one, no longer exists.
+ * The same durable lookup `TaskManager` makes before it rebuilds a deleted task's slot, so the
+ * card never says a slot waits for an archive nobody will capture.
+ */
+function taskOwnerGone(slot: WorktreeSlotRow): boolean {
+  const active = slot.activeLeaseId !== null;
+  const kind = active ? slot.activeOwnerKind : slot.lastReleasedOwnerKind;
+  const key = active ? slot.activeOwnerKey : slot.lastReleasedOwnerKey;
+  if (kind !== "task" || !key) return false;
+  const parsed = taskIdentity(key);
+  return parsed !== null && !getTask(parsed.id);
 }
 
 /** Only the pool's own proven path can be orphaned: anything else stays exactly as blocked. */
@@ -498,6 +531,14 @@ export class WorktreeOperationsService {
     }
     const running = new Map(this.manager.claims.list().map((claim) => [claim.slotId, claim]));
     const leaseOwned = leaseOwnedSlotState();
+    // A slot the rebuild would refuse for a mounted volume needs its operator, not a promise:
+    // a maintenance rebuild, or a task slot's once its archive is captured, which refuses too.
+    const mountBlocked = leaseOwned
+      ? await this.manager.rebuildsBlockedByMounts(shown
+        .flatMap((pool) => pool.slots.slice(0, WORKTREE_INVENTORY_LIMITS.slotsPerRepository))
+        .filter((entry) => entry.slot.state === "quarantined" && rebuildOutlook(entry.slot, taskOwnerGone(entry.slot)) !== "operator")
+        .map((entry) => entry.slot.path))
+      : new Set<string>();
     const repositories: WorktreeRepositoryView[] = [];
     for (const pool of shown) {
       const slots = pool.slots
@@ -562,6 +603,12 @@ export class WorktreeOperationsService {
             orphaned,
             actions,
             ...(preparedLayer && { preparedLayer }),
+            // A deleted task has no archive left to wait for: its slot is rebuilt, never held.
+            ...(leaseOwned && entry.slot.state === "quarantined" && entry.slot.heldReason !== null && !taskOwnerGone(entry.slot) &&
+              { heldReason: compact(entry.slot.heldReason) ?? entry.slot.heldReason }),
+            ...(leaseOwned && entry.slot.state === "quarantined" && {
+              rebuildOutlook: mountBlocked.has(entry.slot.path) ? "operator" as const : rebuildOutlook(entry.slot, taskOwnerGone(entry.slot)),
+            }),
             dependencies: slotDependencies({
               hasClaim: Boolean(pool.policy.claim),
               slot: entry.slot,
@@ -576,8 +623,10 @@ export class WorktreeOperationsService {
         leased: pool.slots.filter((entry) => entry.slot.state === "leased").length,
         available: pool.slots.filter((entry) => entry.slot.state === "available").length,
         quarantined: pool.slots.filter((entry) => entry.slot.state === "quarantined").length,
-        overCapacity: Math.max(0, pool.slots.length - pool.policy.maxSlots),
+        overCapacity: Math.max(0,
+          pool.slots.filter((entry) => countsTowardCapacity(entry.slot, leaseOwned)).length - pool.policy.maxSlots),
       };
+      const rebuildNotice = leaseOwned ? poolRebuildNotice(pool.pool, this.deps.now()) : null;
       repositories.push({
         id: pool.pool.id,
         name: basename(pool.pool.mainCheckoutRoot),
@@ -597,6 +646,7 @@ export class WorktreeOperationsService {
         diskBytes: null,
         lastReconciledAt: pool.pool.lastReconciledAt,
         reconciliationError: compact(pool.pool.reconciliationError),
+        ...(rebuildNotice && { rebuildNotice }),
         status: !pool.identityValid || !pool.markerValid
           ? "unavailable"
           : counts.quarantined > 0 || counts.overCapacity > 0
@@ -1226,7 +1276,7 @@ export class WorktreeOperationsService {
         });
       }
       if (candidates.length === 0) blockers.push("No clean, merged, process-free, unreferenced slots are safe to prune.");
-      if (pool.slots.length > pool.policy.maxSlots) {
+      if (pool.slots.filter((entry) => countsTowardCapacity(entry.slot, leaseOwnedSlotState())).length > pool.policy.maxSlots) {
         risks.push(risk("over-capacity", "Pool is above its configured capacity", false));
       }
       consequences.push("Removes only the fixed safe candidate set shown here; leased or uncertain slots are preserved.");

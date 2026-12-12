@@ -87,6 +87,28 @@ test("with card fill on, unnamed speech answers the focused question after a str
   expect(review.selections[0].selected).toEqual(["postgres"]);
 });
 
+test("with card fill off, unnamed speech still leaves a real agent's focused question alone", async ({ dashboard: page, daemon }) => {
+  // Only a voice practice agent's question takes the option alone without the preview.
+  await setupCards(page, daemon, 1);
+  const steve = await runningAgent(page, daemon, "Steve");
+  const title = "Red or blue for the banner?";
+  const posted = await page.request.post(daemon.baseURL + "/mcp/reviews", { headers: { "x-harness-token": voiceToken(daemon) },
+    data: { kind: "input", env: {}, cwd: steve.cwd, title, body: title, decisions: [{ id: "q", question: title,
+      options: [{ id: "red", label: "Red" }, { id: "blue", label: "Blue" }] }] } });
+  expect(posted.ok(), await posted.text()).toBe(true);
+  const id = (await posted.json()).id as string;
+  const dialog = await openInbox(page, id);
+  const card = dialog.locator(".review").filter({ has: page.getByRole("heading", { name: title }) });
+  await expect(card.locator(".vh-foot")).toContainText("Steve");
+  await say(daemon, "option B");
+  await expect.poll(async () => {
+    const { entries } = await (await page.request.get(daemon.baseURL + "/api/voice/heard")).json();
+    return entries.find((e: { text: string }) => e.text === "option B")?.outcome;
+  }).toBe("ignored");
+  await expect(card.getByRole("radio", { name: /Blue/ })).not.toBeChecked();
+  expect((await (await page.request.get(daemon.baseURL + "/api/reviews/" + id)).json()).status).toBe("pending");
+});
+
 test("a two-option checkbox hint names only its options, and saying it ticks both", async ({ dashboard: page, daemon }) => {
   await enableCardFill(page, daemon, 1);
   const steve = await runningAgent(page, daemon, "Steve");

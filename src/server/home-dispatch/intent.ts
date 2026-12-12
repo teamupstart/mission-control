@@ -1,10 +1,11 @@
 import type { Context, Handler } from "hono";
 import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { IntentEditSchema } from "@shared/protocol.ts";
+import { DispatchIntentAdoptSchema, DispatchIntentStopAskingSchema, IntentEditSchema } from "@shared/protocol.ts";
 import { disabledFeatureResponse } from "../feature-flags/index.ts";
 import { parseBody } from "../http-body.ts";
 import { editIntent } from "../intent/edit.ts";
 import { readSessionIntent } from "../intent/read.ts";
+import { setIntentStopAsking } from "../intent/stop-asking.ts";
 import { isCliRequest, resolveCaller } from "./caller.ts";
 import { reach } from "./chat.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
@@ -15,6 +16,7 @@ import type { HomeDispatchDeps } from "./stub.ts";
 // the dashboard's `PUT /api/sessions/:id/intent` calls, with actor and surface `mctl`. The `/api`
 // door refuses the harness token `mctl` authenticates with, so this is its only way in. A home
 // session is an agent, and is refused. Behind `editable-intent` as well as `headless-mode`.
+// Phase 3 adds `POST /dispatch/tasks/{taskId}/adopt-intent`, `mctl`'s **Apply to this run**.
 
 type Gate =
   | { ok: true; sessionId: string }
@@ -49,4 +51,36 @@ export const intentEditHandler = (deps: HomeDispatchDeps): Handler => async (c) 
   return result.ok
     ? c.json({ goal: result.goal, change: result.change, notice: result.notice })
     : c.json({ error: result.error, ...(result.goal ? { goal: result.goal } : {}) }, result.status);
+};
+
+/**
+ * `POST /dispatch/tasks/{taskId}/intent-stop-asking`: turn the task's stop-asking grant on or off
+ * (phase 2), recorded in the task's live conversation with actor and surface `mctl`.
+ */
+export const intentStopAskingHandler = (deps: HomeDispatchDeps): Handler => async (c) => {
+  const gate = await intentGate(deps, c);
+  if (!gate.ok) return gate.res;
+  const parsed = await parseBody(c, DispatchIntentStopAskingSchema);
+  if (!parsed.ok) return parsed.res;
+  const result = setIntentStopAsking(deps.registry, c.req.param("taskId") ?? "", gate.sessionId, parsed.data.enabled,
+    { actor: "mctl", surface: "mctl" });
+  return result.ok
+    ? c.json({ stopAsking: result.stopAsking, change: result.change })
+    : c.json({ error: result.error }, result.status);
+};
+
+/**
+ * `POST /dispatch/tasks/{taskId}/adopt-intent`: **Apply to this run** for every run in progress of
+ * the task's conversation that is behind (phase 3), recorded with actor and surface `mctl`. Body:
+ * `{ expectedObjectiveVersion }`, which must still be the conversation's intent version.
+ */
+export const intentAdoptHandler = (deps: HomeDispatchDeps): Handler => async (c) => {
+  const gate = await intentGate(deps, c);
+  if (!gate.ok) return gate.res;
+  const parsed = await parseBody(c, DispatchIntentAdoptSchema);
+  if (!parsed.ok) return parsed.res;
+  if (!deps.workflows) return c.json({ error: "Workflow manager unavailable" }, 503);
+  const result = deps.workflows.adoptIntentForSession(gate.sessionId, parsed.data.expectedObjectiveVersion,
+    { actor: "mctl", surface: "mctl" });
+  return result.ok ? c.json({ adoptions: result.adoptions }) : c.json({ error: result.error }, result.status);
 };

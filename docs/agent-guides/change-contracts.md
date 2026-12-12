@@ -698,6 +698,41 @@ A workflow run copies the human's ask - raw goal, refined goal, and human decisi
 that run is reviewed against the copy. The session Goal remains live and remains the
 conversation's displayed objective; it is simply not what a review is judged by.
 
+The copy changes only when the operator approves a new intent (editable intent, behind the
+`editable-intent` preview). `workflow_runs.intent_json` and `run_criteria_json` stay write-once:
+they are the intent the run was created with. Each later intent the operator applied to the run
+is a row of the append-only `workflow_run_intent_adoptions`, keyed by `(run_id, sequence)`: the
+full snapshot, its criteria once compacted, the change-log row that caused it, the actor, the
+surface, the round it took effect after, and the time.
+
+- **The newest adoption is the run's intent.** `WorkflowStore` reads it beside every run row
+  (`withIntentAdoption`), and `parseWorkflowRunRow` hands `readRunIntent` the adoption's two
+  halves in place of the creation columns, so every consumer of `run.intent` and `run.criteria`,
+  `duplicatePublicationProof` included, reads the approved intent with no change of its own. A
+  run with no adoption parses exactly as it did before adoptions existed.
+- **A clicked change that alters the text writes an adoption for every live frozen run of the
+  conversation, inside its own transaction.** `Registry.prepareIntentChange` asks the one writer
+  the workflow manager registers (`setIntentAdoptionWriter`, contract C3) for prepared adoptions,
+  built before the transaction from the Goal about to be written, as run creation reads its
+  snapshot before inserting. Their `persist` runs inside the change's `persist`, after the log
+  row, so the Goal, the log row and the adoptions commit or roll back together. A run whose
+  conversation cannot be read, or whose snapshot could not be stored, gets no adoption and shows
+  as behind. With the preview off the writer prepares nothing.
+- **An unclicked change writes none, and a relayed amendment writes none.** The Intent tab and
+  the run's Intent pane show the run is behind (`runIntentCurrency`) and offer **Apply to this
+  run**: `POST /api/workflow-runs/:id/adopt-intent` for the operator and
+  `POST /dispatch/tasks/:taskId/adopt-intent` for `mctl`, each with the expected intent version.
+  A finished run, a run that never froze its intent, and a run already current are refused.
+- **Criteria are compacted once per adoption.** The claim key is the run and its adoption
+  sequence, and `freezeRunCriteria` writes the newest adoption's `criteria_json` under the same
+  compare-and-set. A capture whose basis moved while it ran (an adoption landed mid-capture)
+  neither stores criteria nor reads the new adoption's: it finishes on the basis it started with.
+- **No judge pass earned before an adoption is reused.** `priorPassedJudge` reuses only a pass
+  from a round after the newest adoption's `after_round`. Rounds start at 1, so a run with no
+  adoption is unaffected.
+- **An adoption starts no round.** A parked run whose checkout is unchanged is not withheld from
+  resuming only for that reason when an adoption is newer than its last judged round.
+
 The hazard this closes is not hypothetical and not a hook bug. `captureHookGoalPrompt` reports
 every prompt typed into the pane, and a workflow's own repair packets are typed into the pane, so
 the Goal is a channel Mission Control writes to itself. Reading it per submission let one run
@@ -750,8 +785,8 @@ than by the code under review.
   author claim ids onto the run's criteria, so they live on the submission's context snapshot and
   are reconciled on every capture, against the previous submission's claims and mappings so a
   rephrased claim for an unchanged criterion still matches.
-- **There is no fingerprint comparison on the run-level reuse path.** Frozen intent cannot move,
-  so a comparison could only ever be true - and where a seam or a legacy row made it false, being
+- **There is no fingerprint comparison on the run-level reuse path.** Frozen intent moves only
+  by an adoption, which carries its own criteria column, so a comparison could only ever be true - and where a seam or a legacy row made it false, being
   false would silently restore per-submission compaction, which is the drift this replaced. The
   fingerprint is recorded WITH the criteria as provenance instead, and stamped onto every
   submission from the frozen snapshot rather than re-derived from the captured context.
@@ -1243,6 +1278,42 @@ The callers after phase 1 of `docs/plans/editable-intent`:
   `src/server/operator-caller.ts`): an agent, a session acting through session control and
   Foreman are refused. A desktop click armed with `intentClick` labels the change `desktop`;
   otherwise it is `browser`.
+- The carry-over seed (phase 5), in `Registry.captureAcceptedPrompt` through
+  `seedCarriedIntent`: with `editable-intent` on, a conversation with no objective whose session
+  has a task starts from `newestTaskIntentChange` (the task's newest row from another
+  conversation, other than a stop-asking row) when that row is newer than `tasks.intent_edited_at`,
+  or than the task's creation when the prompt was never edited. Origin `carry_over`, actor
+  `daemon`, unclicked, version 1, followed by an intent notice. It never writes `tasks.intent`.
+  When the first instruction is the task's dispatched prompt (the launch marker's echo
+  fingerprint, or `Task.intent`), its revision is resolved as steering in the same write, with
+  the rationale prefix `Carried over:`. Otherwise it stays queued and the refiner classifies it
+  without forcing `initial`, because `Registry.intentCarriedOver` reads the conversation's first
+  row as `carry_over`.
+
+Phase 2 (`src/server/intent/proposals.ts`) adds these:
+
+- An accepted intent card, `resolveIntentProposal` through `prepareAccept`: `proposal_accepted`,
+  the card's source (`classifier` or `session`), actor `human` or `mctl`, clicked, the
+  operator-confirmed fields set. A classifier card's instruction resolves with it and the
+  instructions queued behind it resume. It is the one answer path for the
+  `decide-intent-proposal` decision, from the dashboard's resolve route and `mctl`'s
+  `/dispatch/answers` alike; an editable-intent operator test (`isIntentOperator`) guards the
+  `/api` door, and any actor but the operator or `mctl` is refused with 403.
+- A session's own proposal under the task's stop-asking grant, `proposeSessionIntent`:
+  `proposal_auto_approved`, source `session`, actor `session:<id>`, unclicked.
+- `editIntent` closes the conversation's open card as superseded in the transaction of its write.
+
+Two writes change no objective and so log no row through the writer: `Registry.prepareIntentKeep`
+(a card's **Keep**, a dismissal, or Accept with the current text; for a classifier card it records
+the instruction as one steering note with the rationale prefix `Kept by you:`, and it sets the
+operator-confirmed fields), and the refiner's `unclear` verdict under a stop-asking grant, which
+resolves as steering with the prefix `Kept automatically:` and no operator-confirmed fields. While
+an intent card is open for a conversation the refiner classifies nothing for it, and for a judged
+session with the preview on a `replace` or `unclear` verdict files a card instead of writing. A
+stop-asking grant or revoke writes its row directly through `insertSessionIntentChange`
+(`stop_asking_granted`, `stop_asking_revoked`, equal versions, clicked), from the card's answer
+or `setIntentStopAsking` in `src/server/intent/stop-asking.ts`. With the preview on, the accept
+route answers 409 while an intent card is open for the conversation.
 
 After an operator's edit or revert the session is sent an intent notice through
 `sendIntentNotice` (`src/server/intent/notice.ts`), the only sender of a turn with origin
@@ -1613,6 +1684,22 @@ These rules hold across phases:
    transaction. Foreman and `session:` actors are refused before the answer settles. Never add an
    agent-facing route or tool that writes `resident_profile_revisions` or a Persona's guidance
    directly; a live run still reads only its pinned revision (rule 2).
+9. **An unexpected exit recovers only through `ResidentRecovery`** (`src/server/residents/recovery.ts`).
+   It acts only on a session `SdkSupervisor.endedUnexpectedly` names, which reads the durable
+   `sdk_sessions.ended_unexpectedly_at`. That covers a driver that ended with no stop,
+   hibernation, handoff or shutdown in progress, and a live managed row that a dead daemon left
+   behind for `prepareRestore`. Adoption clears the mark. The migration that added the column
+   backfilled it once, for resident episodes an older build left recoverable with their task
+   still running. A deliberate end is never in that set, so
+   recovery can never undo one. It reopens in place only after
+   `TaskManager.managedRuntimeDepartureBlocker` clears and `claimEpisodeInPlaceReopen` wins the
+   episode. Otherwise it relaunches through `ResidentManager.launch` with
+   `residentRecoveryRequestId(oldRunId)`, so it relaunches at most once, and then completes the
+   old episode. The departure wait is a deadline per run with one retry timer, never a count of
+   scans, because a scan runs on every `session_remove`. A run reopened `DEFAULT_REOPEN_LIMIT`
+   times inside the window is left in Session history instead of reopened or relaunched. A
+   relaunch never consumes a Launch click (rule 5). `prepareRestore` keeps the
+   guarded behaviour for every managed episode, so never add a resident branch there.
 
 Repo-less residents use the existing workspace section and resident creation capability.
 `tasks.workspace_kind = resident-workspace` is interpreted only by `taskHasRepository`; null

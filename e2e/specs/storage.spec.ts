@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import type { IdleCachePlan, StorageView } from "../../src/shared/storage-health.ts";
 import type { WorktreeInventory } from "../../src/shared/worktrees.ts";
@@ -22,6 +22,38 @@ import { tempDir } from "../../test/temp-root.mjs";
  */
 
 const EVIDENCE = artifactsDir("storage");
+
+/**
+ * The e2e daemon's HOME is its state directory, so for a while after it starts listening the fake
+ * agents its startup probes run create `.claude` and `.codex` there and add to `agent-records`. A
+ * walk that overlaps those changes is rightly unverifiable (a root directory changed under it), so
+ * there is no walk for a ledger to adopt and the page stays on "Running estimate." Start each test
+ * once the state home's directory entries and directory change times have held still.
+ */
+async function settledStateHome(home: string, quietMs = 1_000, timeoutMs = 30_000): Promise<void> {
+  const signature = () => {
+    const entries = readdirSync(home, {withFileTypes: true}).filter(entry => entry.isDirectory()).map(entry => {
+      const stat = statSync(join(home, entry.name));
+      return `${entry.name}:${stat.ino}:${stat.ctimeMs}`;
+    });
+    return `${statSync(home).ctimeMs}|${entries.sort().join("|")}`;
+  };
+  const deadline = Date.now() + timeoutMs;
+  let last = signature();
+  let since = Date.now();
+  while (Date.now() - since < quietMs) {
+    if (Date.now() > deadline) throw new Error(`the state home ${home} kept changing for ${timeoutMs}ms`);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const next = signature();
+    if (next !== last) { last = next; since = Date.now(); }
+  }
+}
+
+// After the dashboard has loaded: loading it starts more of those probes.
+test.beforeEach(async ({daemon, dashboard}) => {
+  await expect(dashboard.locator("body")).toBeVisible();
+  await settledStateHome(daemon.home);
+});
 
 async function shoot(page: Page, name: string): Promise<void> {
   if (process.env.MC_E2E_EVIDENCE !== "1") return;

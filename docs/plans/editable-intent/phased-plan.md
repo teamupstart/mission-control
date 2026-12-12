@@ -150,6 +150,7 @@ Phase 3 takes the next for `workflow_run_intent_adoptions`. Phases 4 and 5 add n
 Phase 1 landed as schema **127**: `main` took 123 to 126 (`merge_commit_sha`, the lease-owned
 slot layer, held voice replies and voice replies in the inbox) while phase 1 was open, so phases 2
 and 3 take the next free version after 127.
+Phase 2 takes **131**: phase 1 took 127, and `main` took 128 for spoken answer length, 129 for voice Reply answers and 130 for lease-owned slot state.
 `tasks.intent_edited_at` is written from phase 1 and first read in phase 5, so the timestamp
 is accurate for edits made between the two.
 

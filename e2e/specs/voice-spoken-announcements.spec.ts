@@ -191,7 +191,7 @@ test("the resident editor offers the ten built-in voices, saves a choice into th
   await page.setViewportSize({ width: 1500, height: 1100 });
   await enableVoice(daemon);
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice-spoken-replies", enabled: true }, "PUT");
-  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Release Captain", description: "Cuts the weekly release" },
     persona: { personaId: "builtin:code-risk-reviewer" },
   } });
@@ -226,7 +226,7 @@ test("the resident editor offers the ten built-in voices, saves a choice into th
 
 async function launchResidentWithPinnedVoice(daemon: DaemonHandle) {
   const launchVoice = "supertonic-3/M5";
-  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Release Captain", voice: launchVoice }, persona: { personaId: "builtin:code-risk-reviewer" },
     workspace: { defaultRepoRoot: daemon.repo },
   } });

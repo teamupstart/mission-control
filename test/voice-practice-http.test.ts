@@ -191,3 +191,10 @@ test("a practice agent the practice closed leaves the roster at once, unlike a f
   const closed = computeVoiceRoster({ profiles: [], runs: [], tasks: [cancelled], liveSessions: [], now: 2_000, stoppedAt: () => 1_500 });
   assert.deepEqual(closed.roster, []);
 });
+
+test("only a practice agent's roster row is marked practice, the one flag the router and the inbox hint read", () => {
+  const echo = { ...practiceTask, status: "running" as const, dispatchedAt: 10, sessionId: "sdk:Echo" };
+  const ordinary = mkTask({ id: "t-otto", callSign: "Otto", status: "running", dispatchedAt: 10, sessionId: "sdk:Otto" });
+  const { roster } = computeVoiceRoster({ profiles: [], runs: [], tasks: [echo, ordinary], liveSessions: [], now: 2_000, stoppedAt: () => 1_500 });
+  assert.deepEqual(roster.map((entry) => [entry.name, entry.practice ?? false]), [["Echo", true], ["Otto", false]]);
+});

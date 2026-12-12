@@ -1,5 +1,6 @@
 import { taskSpokenNameKey } from "@shared/voice-names.ts";
 import type { HeardEntry } from "@shared/voice-routing.ts";
+import type { TourStopDetail } from "../tour/contracts.ts";
 import { VOICE_PRACTICE_STEPS, type VoicePracticeStepId } from "../tour/tours/voice-practice.ts";
 
 /**
@@ -67,6 +68,23 @@ export function settlePracticeStep(progress: VoicePracticeProgress, step: VoiceP
   return { ...progress, skipped: [...progress.skipped, step] };
 }
 
+/**
+ * Where Next goes from `step`, and the progress it leaves: a step left without passing is skipped,
+ * so it stays unpassed until the operator comes back and does it. Null from the last step, which
+ * only Finish leaves.
+ */
+export function practiceStepForward(progress: VoicePracticeProgress, step: VoicePracticeStepId):
+  { step: VoicePracticeStepId; progress: VoicePracticeProgress } | null {
+  const next = VOICE_PRACTICE_STEPS[VOICE_PRACTICE_STEPS.indexOf(step) + 1];
+  return next ? { step: next, progress: settlePracticeStep(progress, step, "skipped") } : null;
+}
+
+/** Where Back goes from `step`: the step before it, or null from the first. Progress is unchanged. */
+export function practiceStepBack(step: VoicePracticeStepId): VoicePracticeStepId | null {
+  const at = VOICE_PRACTICE_STEPS.indexOf(step);
+  return at > 0 ? VOICE_PRACTICE_STEPS[at - 1]! : null;
+}
+
 /** The names the copy's placeholders stand for in this practice run. */
 export interface PracticeNames {
   /** The practice agent's call sign, usually Echo. */
@@ -77,9 +95,33 @@ export interface PracticeNames {
   separator: string;
 }
 
-/** Authored copy with `{agent}`, `{absent}` and `{separator}` filled in. */
-export function practiceCopy(text: string, names: PracticeNames): string {
-  return text.replace(/\{(agent|absent|separator)\}/gu, (_, key: keyof PracticeNames) => names[key]);
+/** What `{hotkey}` reads while no push-to-talk key is bound. */
+export const PRACTICE_NO_HOTKEY = "your push-to-talk key";
+
+/**
+ * Authored copy with `{agent}`, `{absent}` and `{separator}` filled in, and `{hotkey}` with the
+ * push-to-talk key (or `PRACTICE_NO_HOTKEY` while none is bound).
+ */
+export function practiceCopy(text: string, names: PracticeNames, hotkey: string | null = null): string {
+  return text.replace(/\{(agent|absent|separator|hotkey)\}/gu, (_, key: keyof PracticeNames | "hotkey") =>
+    key === "hotkey" ? hotkey ?? PRACTICE_NO_HOTKEY : names[key]);
+}
+
+/** The listening modes a step's list may be written for (`<!-- mode: … -->` in the tour copy). */
+export type PracticeListeningMode = "always-on" | "push-to-talk";
+export const PRACTICE_LISTENING_MODES: readonly PracticeListeningMode[] = ["always-on", "push-to-talk"];
+
+/** A step's list as the page shows it in `mode`: entries written for the other mode are left out. */
+export function practiceLines(details: readonly TourStopDetail[] | undefined, mode: PracticeListeningMode): readonly TourStopDetail[] {
+  return (details ?? []).filter((line) => line.mode === undefined || line.mode === mode);
+}
+
+/**
+ * Whether the list is a Push-to-talk sequence: lines written for Push-to-talk alone, where each
+ * spoken line is its own press of the key. The page numbers it and heads it with that rule.
+ */
+export function isPushToTalkSequence(lines: readonly TourStopDetail[]): boolean {
+  return lines.some((line) => line.mode === "push-to-talk");
 }
 
 /** Heard outcomes that mean the words reached the agent, or are waiting in its outbox for it. */
@@ -99,6 +141,12 @@ export interface PracticeObservation {
   draftSentAt: number | null;
   /** The practice agent's written replies, each with the turn it answers (`practiceReplies`). */
   replies: readonly PracticeReply[];
+  /**
+   * When the practice agent last thanked the operator for answering its question
+   * (`isPracticeAnsweredText`), or null. It is written however the answer went: by voice, with
+   * or without the agent's name, or in the inbox.
+   */
+  answeredAt: number | null;
 }
 
 /** One written reply: when it was written, and when the user turn it answers was, or null. */
@@ -188,7 +236,7 @@ export function checkPracticeStep(step: VoicePracticeStepId, observation: Practi
     case "focus": {
       const focused = observation.focusedAt !== null && observation.focusedAt >= observation.since;
       if (focused && observation.draftSentAt !== null && observation.draftSentAt >= observation.focusedAt!) return { passed: true };
-      return short(focused ? "The box has the caret. Speak a short draft, then press Return." : null);
+      return short(focused ? "The box has the caret. Speak a short draft, then press Enter or choose Send." : null);
     }
     case "reply": {
       const asked = entries.find(delivered);
@@ -215,10 +263,12 @@ export function checkPracticeStep(step: VoicePracticeStepId, observation: Practi
       return short(null);
     }
     case "question": {
-      const answered = entries.find(entry => delivered(entry) && entry.rule === "voice-answer");
-      if (answered) return { passed: true };
+      // The agent's own thanks is the proof: a voice answer said without a name matches no agent
+      // in Recently heard, and an answer submitted in the inbox is never heard at all.
+      if (observation.answeredAt !== null && observation.answeredAt >= observation.since) return { passed: true };
+      if (entries.some(entry => entry.rule === "voice-answer" && DELIVERED.has(entry.outcome))) return short("Answer sent. Waiting for the agent.");
       const asked = entries.some(entry => delivered(entry) && entry.rule !== "voice-answer");
-      return short(asked ? "When the question card appears, answer it with the option." : null);
+      return short(asked ? "When the question opens in the inbox, answer it with the option." : null);
     }
     case "heard":
     case "settings":

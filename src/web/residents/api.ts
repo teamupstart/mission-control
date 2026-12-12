@@ -7,6 +7,8 @@ import type {
 import type { ResidentSkillIndex, ResidentSkillSources } from "@shared/resident-skills.ts";
 import { actionFetch } from "../lib/experience.ts";
 import type { ResidentProfile, ResidentProfileRevision } from "@shared/residents.ts";
+import type { ResidentProfileOverrides, ResidentProfileOverridesView } from "@shared/resident-overrides.ts";
+import type { CopilotStatus } from "@shared/copilot.ts";
 
 /** A refused profile write, carrying the current profile when the daemon sent one. */
 export class ResidentRequestError extends Error {
@@ -64,8 +66,12 @@ export function archiveResidentProfile(id: string, expectedRevision: number): Pr
 }
 
 export type ResidentControlAction = "pause" | "resume" | "run-now" | "cancel-run-now" | "restart";
-export function controlResident(id: string, action: ResidentControlAction): Promise<unknown> {
-  return residentRequest(`/api/residents/runs/${encodeURIComponent(id)}/${action}`, { method: "POST" });
+/** `expectedRevision` (restart only): refuse unless the replacement would launch exactly this revision. */
+export function controlResident(id: string, action: ResidentControlAction, expectedRevision?: number): Promise<unknown> {
+  return residentRequest(`/api/residents/runs/${encodeURIComponent(id)}/${action}`, {
+    method: "POST",
+    ...(expectedRevision !== undefined ? { body: JSON.stringify({ expectedRevision }) } : {}),
+  });
 }
 export function fetchResidentSkills(): Promise<ResidentSkillIndex> {
   return residentRequest("/api/residents/skills", { method: "GET" });
@@ -105,4 +111,38 @@ export function fetchResidentStateFile(id: string, path: string): Promise<{ text
 }
 export function resetResidentState(id: string): Promise<{ ok: true }> {
   return residentRequest(`/api/residents/profiles/${encodeURIComponent(id)}/state/reset`, { method: "POST", body: JSON.stringify({ confirm: true }) });
+}
+
+/** A system resident's shipped defaults and the operator's overrides on them (C5). */
+export function fetchResidentOverrides(id: string): Promise<ResidentProfileOverridesView> {
+  return residentRequest(`/api/residents/profiles/${encodeURIComponent(id)}/overrides`, { method: "GET" });
+}
+export function saveResidentOverrides(
+  id: string,
+  expectedRevision: number,
+  expectedOverridesRevision: number,
+  overrides: ResidentProfileOverrides,
+): Promise<ResidentProfileOverridesView> {
+  return residentRequest(`/api/residents/profiles/${encodeURIComponent(id)}/overrides`, {
+    method: "PUT",
+    body: JSON.stringify({ expectedRevision, expectedOverridesRevision, overrides }),
+  });
+}
+/** Reset to defaults: remove every override. */
+export function resetResidentOverrides(
+  id: string,
+  expectedRevision: number,
+  expectedOverridesRevision: number,
+): Promise<ResidentProfileOverridesView> {
+  return residentRequest(`/api/residents/profiles/${encodeURIComponent(id)}/overrides`, {
+    method: "DELETE",
+    body: JSON.stringify({ expectedRevision, expectedOverridesRevision }),
+  });
+}
+export function fetchCopilotStatus(): Promise<CopilotStatus> {
+  return residentRequest("/api/copilot/status", { method: "GET" });
+}
+/** The console's Try again: start Copilot afresh after its supervisor stopped relaunching. */
+export function restartCopilot(): Promise<CopilotStatus> {
+  return residentRequest("/api/copilot/restart", { method: "POST", body: "{}" });
 }

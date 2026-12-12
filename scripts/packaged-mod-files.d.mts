@@ -1,4 +1,4 @@
-/** Each file a built v2 plugin's manifest names that the app must carry, relative to `dist/modv2`. */
+/** Each file a built mod's manifest names that the app must carry, relative to `dist/mod`. */
 export function modManifestFiles(modRoot: string): Promise<string[]>;
 /** Copy the manifest-named mod files into the packed app root, then fail if any is still missing. */
 export function restorePackagedModFiles(appRoot: string, sourceRoot?: string): Promise<string[]>;

@@ -1,8 +1,10 @@
 import { amendmentDetails, loadAmendmentProposal } from "./goal/amendment-proposal.ts";
 import { isGoalAmendmentReview, resolvedSessionIntent } from "@shared/goal.ts";
 import {
-  INTENT_CHANGE_ORIGINS, INTENT_HISTORY_LIMIT, INTENT_NOTICE_STATUSES, INTENT_PROPOSAL_SOURCES, INTENT_SURFACES,
-  isIntentActor, type IntentNoticeStatus, type SessionIntentChange,
+  INTENT_CHANGE_ORIGINS, INTENT_HISTORY_LIMIT, INTENT_LEDGER_LIMIT, INTENT_NOTICE_STATUSES, INTENT_PROPOSAL_STORED_ALTERNATIVES_MAX, distinctIntentAlternatives,
+  INTENT_MISMATCH_TRIGGERS, INTENT_PROPOSAL_OUTCOMES, INTENT_PROPOSAL_SOURCES, INTENT_SURFACES, isIntentActor, isIntentProposalReview,
+  type IntentNoticeStatus, type IntentProposalAlternative, type IntentProposalDetails, type IntentProposalOutcome,
+  type IntentProposalSource, type IntentStopAsking, type IntentSurface, type SessionIntentChange,
 } from "@shared/intent.ts";
 import { repositoryProbeEvidence } from "./workflows/repository-probe-evidence.ts";
 import { isWorkDependency, type WorkDependency } from "@shared/task-dependency.ts";
@@ -36,6 +38,7 @@ import {
   type AppConfigValue,
 } from "@shared/app-config-entries.ts";
 import { DB_PATH, envVar } from "./config.ts";
+import { startWalCheckpointer, type WalCheckpointer, type WalCheckpointMode } from "./wal-checkpointer.ts";
 import { adoptedPrCount, automationRoles, automationWindow, installFleetUsageTotals, installPrAdoptionTotals, sessionWindow } from "./fleet-usage-totals.ts";
 import { restoreMismatchedSessionSpend, sessionHasNoAutomationTwin } from "./fleet-session-attribution.ts";
 import { installSessionUsageTotals } from "./session-usage-totals.ts";
@@ -153,9 +156,10 @@ import {
   type PromptedCompletionDisposition,
   type PromptedRecoveryClaim,
   type PromptedRecoveryDelivery,
+  INTENT_MAX,
 } from "@shared/protocol.ts";
 import { shipRecoveryMarker } from "@shared/ship-recovery.ts";
-import { clampPrompt } from "./util/prompt-text.ts";
+import { clampPrompt, clampPromptWithin } from "./util/prompt-text.ts";
 import { isInspectorLegacyPosted } from "@shared/inspector-findings.ts";
 import { INSPECTOR_MAX_EXTRA_REVIEWS } from "@shared/inspector.ts";
 import { nextShipRecoveryAt } from "./foreman/ship-shepherd.ts";
@@ -228,6 +232,8 @@ import {
  * session event log.
  */
 let db: DatabaseSync | undefined;
+/** Checkpoints `db`'s write-ahead log off the event loop. Opened and closed with it. */
+let checkpointer: WalCheckpointer | undefined;
 
 /**
  * The durable marker for the forward migration contract below.
@@ -443,7 +449,32 @@ let db: DatabaseSync | undefined;
 // 128: spoken answer length (`voice-answer-length`): nullable `pending_turns.answer_level` and
 //      `operator_request_deliveries.answer_level`, the length a direct-answer candidate was given
 //      when queued. No backfill: a row without it reads as Brief.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 128;
+// 129: a voice Reply's answers (`voice-inbox-replies`): the nullable `voice_replies.follow_up_task_id`
+//      a Start a follow-up task records, and `voice_replies.reply_request_id`, the operator request a
+//      sent reply became, whose answer inherits the Reply's scope. No backfill: neither existed.
+// 130: `worktree_slots.held_reason`, why a quarantined task slot waits for its task's archive,
+//      `worktree_pools.recent_rebuilds`, the pool's automatic rebuilds of the last day, and
+//      `worktree_pools.replacements_owed`, the warm replacements those rebuilds still owe. Null
+//      or 0 on every existing row and written only while `lease-owned-slot-state` is on.
+// 131: intent cards (`intent_proposals`) and stop-asking grants (`intent_standing_approvals`), two
+//      new empty tables written only while the `editable-intent` flag is on.
+// 132: run intent adoptions (`workflow_run_intent_adoptions`), a new empty append-only table
+//      written only while the `editable-intent` flag is on.
+// 133: `sdk_sessions.ended_unexpectedly_at`, when a session's runtime went away without anybody
+//      asking, and its one-time backfill for resident episodes an older build left recoverable
+//      while their task still runs. Added and backfilled in one transaction.
+// 134: resident model fallback (`resident-model-fallback`): `resident_runs.execution_slot`, which
+//      of its profile's executions a run launched on (`primary` or `fallback`), and the nullable
+//      `resident_runs.fallback_reason` saying why it is on its fallback, and the nullable
+//      `resident_runs.usage_exhausted_at` (epoch ms) when a fallback run's primary reported its
+//      usage limit, which holds its return. Every existing run reads as `primary`, with neither.
+//      No backfill.
+// 135: system residents (Copilot): `resident_profile_overrides` and `system_resident_supervision`,
+//      two new empty tables, and the nullable `resident_runs.system_live_slot` with its partial
+//      unique index. No existing run belongs to a system resident, so every slot stays NULL.
+// 136: the per-turn origin of a resident run (`resident_runs.turn_origin`, `wake` or `human`), a
+//      nullable column (C10 in `docs/plans/copilot/phased-plan.md`). Existing rows stay NULL.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 136;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -513,8 +544,16 @@ export function openDb(): DatabaseSync {
   }
   createdOnOpen = !existingDatabase;
   ranMigrationOnOpen = pendingMigration;
+  // After migrations, which run before any request can be waiting on the event loop.
+  checkpointer = startWalCheckpointer(opened);
   db = opened;
   return opened;
+}
+
+/** Whether the open connection's write-ahead log is checkpointed by the worker or, after a failure, inline. */
+export function walCheckpointMode(): Promise<WalCheckpointMode> {
+  openDb();
+  return checkpointer!.mode;
 }
 
 let createdOnOpen = false;
@@ -612,7 +651,8 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   // utility process rather than in-process. `scripts/db-shell.mjs` opens the file `-readonly`,
   // which in WAL allows the daemon to keep writing. The daemon serializes operations on
   // its cached writer connection. The fleet worker's read-only WAL transaction sees one
-  // snapshot across its queries, even when the writer commits between them.
+  // snapshot across its queries, even when the writer commits between them. The checkpoint
+  // worker (`wal-checkpointer.ts`) copies committed pages from the log and writes no rows.
   //
   // The daemon entry acquires the state-directory ownership lock before reaching this call,
   // so the one-writer contract does not depend on the API port. A second daemon pointed at
@@ -1469,6 +1509,10 @@ function createSchemaObjects(d: DatabaseSync): void {
       setup_history_known    INTEGER NOT NULL DEFAULT 0,
       last_reconciled_at     INTEGER,
       reconciliation_error  TEXT,
+      -- Lease-owned slot state: the pool's automatic rebuilds of the last day, and the warm
+      -- replacements they still owe. Also added by \`migrate\` for an existing database.
+      recent_rebuilds        TEXT,
+      replacements_owed      INTEGER NOT NULL DEFAULT 0,
       created_at             INTEGER NOT NULL,
       updated_at             INTEGER NOT NULL
     );
@@ -1520,6 +1564,9 @@ function createSchemaObjects(d: DatabaseSync): void {
       returned_install_proof    TEXT,
       deps_claimed_at           INTEGER,
       deps_last_error           TEXT,
+      -- Lease-owned slot state's one hold: why a quarantined task slot waits for its task's
+      -- archive. Also added by \`migrate\` for an existing database.
+      held_reason               TEXT,
       created_at                INTEGER NOT NULL,
       updated_at                INTEGER NOT NULL
     );
@@ -4314,6 +4361,8 @@ function withTopLevelLiteral(text: string, key: string, from: string, to: string
 /** Close the daemon's singleton connection before releasing state-directory ownership. */
 export function closeDb(): void {
   if (!db) return;
+  checkpointer?.close();
+  checkpointer = undefined;
   db.close();
   db = undefined;
   taskTitleLookup = undefined;
@@ -4681,6 +4730,25 @@ function migrate(d: DatabaseSync): void {
   // the standing task after. Zero on every existing run, which owes nothing until it compacts.
   addColumn(d, "resident_runs", "compaction_epoch", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "resident_runs", "reanchored_epoch", "INTEGER NOT NULL DEFAULT 0");
+  // Schema 134: which execution a run launched on, and why it is its fallback. Every run before
+  // the model fallback existed launched on its primary. Then when the primary reported its usage
+  // limit, for a run that moved to its fallback because of it, which holds the return while no
+  // usage reading newer than it says the window has reset. One commit for the three, not one each
+  // (`test/db-schema-commits.test.ts`).
+  if (!hasColumn(d, "resident_runs", "usage_exhausted_at")) {
+    d.exec("BEGIN IMMEDIATE;");
+    try {
+      addColumn(d, "resident_runs", "execution_slot", "TEXT NOT NULL DEFAULT 'primary'");
+      addColumn(d, "resident_runs", "fallback_reason", "TEXT");
+      addColumn(d, "resident_runs", "usage_exhausted_at", "INTEGER");
+      d.exec("COMMIT;");
+    } catch (error) {
+      try {
+        d.exec("ROLLBACK;");
+      } catch {}
+      throw error;
+    }
+  }
   // A wake's exact text when it restated the standing task, and the compaction it restated
   // after. NULL on every other wake, whose text is still its marker and the loop prompt.
   addColumn(d, "resident_iterations", "wake_text", "TEXT");
@@ -4749,6 +4817,15 @@ function migrate(d: DatabaseSync): void {
   // leases while Lease-owned slot state is on. Null is "unknown": every ignored entry is then
   // lease output, and the slot's next lease runs its setup and claim and records a fresh layer.
   addColumn(d, "worktree_slots", "prepared_layer", "TEXT");
+  // Lease-owned slot state's one hold: why a quarantined slot whose last lease was a task waits
+  // for that task's completion archive. Null whenever the slot is not held.
+  addColumn(d, "worktree_slots", "held_reason", "TEXT");
+  // Lease-owned slot state's automatic rebuilds of this pool's slots in the last day, a JSON
+  // array of `{ at, ordinal, finding }`. The rows they describe are gone, so the pool keeps it.
+  addColumn(d, "worktree_pools", "recent_rebuilds", "TEXT");
+  // How many warm replacements those rebuilds still owe the pool. Durable, so a replacement that
+  // failed, or was interrupted by a restart, is made by a later maintenance pass.
+  addColumn(d, "worktree_pools", "replacements_owed", "INTEGER NOT NULL DEFAULT 0");
 
   // HTML preview comments originally persisted only a line-wide quote. When compact HTML
   // puts several elements on one line, that cannot distinguish a paragraph from its inline
@@ -4801,6 +4878,7 @@ function migrate(d: DatabaseSync): void {
   // every older row, which is what they all were.
   addColumn(d, "sdk_sessions", "resume_deferrals", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "sdk_sessions", "extra_dirs_json", "TEXT");
+  migrateSdkUnexpectedEnds(d);
 
   // Phase 3 pins the compatibility facts used by explicit reattachment and records the
   // actual provider/model selected when each Persona attempt starts. Existing Phase 1/2
@@ -6553,6 +6631,10 @@ function migrate(d: DatabaseSync): void {
   `);
 
   migrateIntentChangeLog(d);
+  migrateIntentProposals(d);
+  migrateRunIntentAdoptions(d);
+  migrateSystemResidents(d);
+  migrateResidentTurnOrigin(d);
 
   // Spoken replies held during a call (schema 125, `src/server/voice/call-holds.ts`, the one
   // writer). One row per line a session or resident would have spoken while a call was detected,
@@ -6654,6 +6736,20 @@ function migrate(d: DatabaseSync): void {
   try {
     addColumn(d, "reports", "request_id", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_reports_request ON reports(request_id) WHERE request_id IS NOT NULL");
+    d.exec("COMMIT;");
+  } catch (error) {
+    try { d.exec("ROLLBACK;"); } catch {}
+    throw error;
+  }
+  // Schema 129: a Reply's follow-up task and the request its sent reply became (`ReplyManager`).
+  // Nullable, no backfill: a Reply filed before this has neither and offers both answers. One
+  // transaction, so the two columns and their indexes land together.
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    addColumn(d, "voice_replies", "follow_up_task_id", "TEXT");
+    addColumn(d, "voice_replies", "reply_request_id", "TEXT");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_follow_up ON voice_replies(follow_up_task_id) WHERE follow_up_task_id IS NOT NULL");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_reply_request ON voice_replies(reply_request_id) WHERE reply_request_id IS NOT NULL");
     d.exec("COMMIT;");
   } catch (error) {
     try { d.exec("ROLLBACK;"); } catch {}
@@ -6821,6 +6917,151 @@ function rebuildDerivedPartialIndexIfStale(
         `${label}); keeping the previous index: ${String(err)}`,
     );
   }
+}
+
+/**
+ * Intent cards and stop-asking grants (schema 131, docs/plans/editable-intent phase 2).
+ *
+ * `intent_proposals` is one row per intent card, keyed by its review. It holds what the card was
+ * filed against (the conversation, the intent version and, for a classifier card, the instruction's
+ * revision), the proposed text, up to three alternative wordings that joined it, and how it ended
+ * (`outcome`: `INTENT_PROPOSAL_OUTCOMES` ids, null while open). `episode_key`, `mismatch_trigger`
+ * and `gaps` are Foreman's (phase 4) and stay null until then; at most one Foreman card is filed
+ * per intent episode. `intent_standing_approvals` is one row per task that stopped the prompts:
+ * revoking deletes it, and deleting the task does too.
+ */
+function migrateIntentProposals(d: DatabaseSync): void {
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    d.exec(`
+      CREATE TABLE IF NOT EXISTS intent_proposals (
+        review_id          TEXT NOT NULL PRIMARY KEY,
+        note_key           TEXT NOT NULL,
+        session_id         TEXT NOT NULL,
+        task_id            TEXT,
+        source             TEXT NOT NULL,
+        objective_version  INTEGER NOT NULL,
+        prompt_revision    INTEGER,
+        relationship       TEXT,
+        episode_key        TEXT,
+        mismatch_trigger   TEXT,
+        gaps               TEXT,
+        instruction        TEXT,
+        proposed           TEXT NOT NULL,
+        alternatives       TEXT NOT NULL DEFAULT '[]',
+        outcome            TEXT,
+        answered_at        INTEGER,
+        created_at         INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_intent_proposals_note ON intent_proposals(note_key, outcome);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_intent_proposals_foreman_episode
+        ON intent_proposals(note_key, episode_key) WHERE source = 'foreman';
+      CREATE TABLE IF NOT EXISTS intent_standing_approvals (
+        task_id     TEXT NOT NULL PRIMARY KEY,
+        granted_by  TEXT NOT NULL,
+        surface     TEXT,
+        review_id   TEXT,
+        granted_at  INTEGER NOT NULL
+      );
+    `);
+    d.exec("COMMIT;");
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK;");
+    } catch {}
+    throw error;
+  }
+}
+
+/**
+ * Schema 135: system residents (C5 and C6 in `docs/plans/copilot/phased-plan.md`).
+ *
+ * - `resident_profile_overrides`: one row per system resident the operator customized, the
+ *   overrides as canonical JSON (`ResidentProfileOverridesSchema`). Only system residents accept
+ *   them; Reset to defaults deletes the row. `revision` counts writes of the row itself.
+ * - `resident_runs.system_live_slot`: the profile id on a system resident's open run, NULL on
+ *   every other run and cleared when the run ends or fails. The partial unique index is what
+ *   refuses a second live run of a system resident, whichever launch path asks.
+ * - `system_resident_supervision`: the supervisor's durable state per system resident - the
+ *   request id of the launch attempt in flight (reused by a retry after a crash), the consecutive
+ *   failures, why relaunching stopped, and the hash of the launch inputs (knowledge digest,
+ *   version and Persona guidance) the live run launched with.
+ *
+ * Additive: an upgraded database gains two empty tables and a NULL column, in one transaction.
+ */
+function migrateSystemResidents(d: DatabaseSync): void {
+  // One transaction, so a fresh database pays one commit for all four statements, not four.
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    d.exec(`
+      CREATE TABLE IF NOT EXISTS resident_profile_overrides (
+        profile_id     TEXT PRIMARY KEY NOT NULL,
+        overrides_json TEXT NOT NULL,
+        revision       INTEGER NOT NULL,
+        updated_at     INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS system_resident_supervision (
+        profile_id      TEXT PRIMARY KEY NOT NULL,
+        request_id      TEXT,
+        request_reason  TEXT,
+        failures        INTEGER NOT NULL DEFAULT 0,
+        stopped_reason  TEXT,
+        stopped_at      INTEGER,
+        run_id          TEXT,
+        run_digest_hash TEXT,
+        updated_at      INTEGER NOT NULL
+      );
+    `);
+    addColumn(d, "resident_runs", "system_live_slot", "TEXT");
+    d.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_resident_runs_system_live_slot
+      ON resident_runs(system_live_slot) WHERE system_live_slot IS NOT NULL`);
+    d.exec("COMMIT;");
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK;");
+    } catch {}
+    throw error;
+  }
+}
+
+/**
+ * Schema 136: `resident_runs.turn_origin` (C10 in `docs/plans/copilot/phased-plan.md`), the origin
+ * of the turn a resident run is in NOW, not of the run: `wake` when the loop claimed a wake, `human`
+ * once a human message is delivered. A run is one long conversation in which the two interleave.
+ * Read through `residentTurnOrigin`, where NULL fails closed for a system resident: Copilot's tools
+ * that act on the dashboard are refused on a wake turn. Additive: existing rows stay NULL.
+ */
+function migrateResidentTurnOrigin(d: DatabaseSync): void {
+  addColumn(d, "resident_runs", "turn_origin", "TEXT");
+}
+
+/**
+ * Run intent adoptions (schema 132, docs/plans/editable-intent phase 3). Append-only: one row per
+ * later intent the operator applied to a run in progress, numbered by `sequence` within the run.
+ * `workflow_runs.intent_json` stays the write-once intent the run was created with; a run reads its
+ * newest adoption instead when it has one (`WorkflowStore.getRun`). `intent_json` is the snapshot
+ * `freezeWorkflowRunIntent` minted, `criteria_json` is null until the first round after the
+ * adoption compacts it (compare-and-set, like `run_criteria_json`), `change_id` is the change-log row
+ * that caused it, and `after_round` is the run's newest round when it was written: no judge pass
+ * from that round or earlier is reused. Rows are never rewritten except for their criteria, and go
+ * with their run.
+ */
+function migrateRunIntentAdoptions(d: DatabaseSync): void {
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS workflow_run_intent_adoptions (
+      run_id             TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+      sequence           INTEGER NOT NULL,
+      intent_json        TEXT NOT NULL,
+      criteria_json      TEXT,
+      objective_version  INTEGER NOT NULL,
+      change_id          INTEGER,
+      actor              TEXT NOT NULL,
+      surface            TEXT,
+      after_round        INTEGER NOT NULL,
+      created_at         INTEGER NOT NULL,
+      PRIMARY KEY (run_id, sequence)
+    );
+  `);
 }
 
 /**
@@ -7019,6 +7260,35 @@ function hasColumn(d: DatabaseSync, table: string, column: string): boolean {
  * Add `legacy_posted` and run its backfill in one transaction. `addColumn` answers "added" only
  * once, so a column committed without its backfill would leave every legacy row NULL for good.
  */
+/**
+ * Schema 133: when this session's runtime went away without anybody asking
+ * (`markSdkSessionEndedUnexpectedly`), which is what lets resident recovery act on it after any
+ * number of restarts. Older builds recorded no such fact. On the upgrade itself, a resident whose
+ * episode an older build left recoverable while its task still runs is marked. Residents ship
+ * nothing, and that state is exactly the stranded one recovery exists to clear. Nothing else is
+ * backfilled.
+ *
+ * One transaction, so the column never commits without its backfill: the next start skips a
+ * column that already exists, and a backfill lost between the two would never run.
+ */
+function migrateSdkUnexpectedEnds(d: DatabaseSync): void {
+  try {
+    d.exec("BEGIN IMMEDIATE;");
+    if (addColumn(d, "sdk_sessions", "ended_unexpectedly_at", "INTEGER")) {
+      d.prepare(`UPDATE sdk_sessions SET ended_unexpectedly_at = ? WHERE status IN ('exited','failed') AND id IN (
+        SELECT e.session_id FROM managed_episodes e JOIN tasks t ON t.id = e.task_id AND t.session_id = e.session_id
+        WHERE e.state = 'recoverable' AND e.refusal IS NULL AND e.disposition IS NULL AND e.receipt IS NULL
+          AND t.kind = 'resident' AND t.status IN ('dispatching','running'))`).run(Date.now());
+    }
+    d.exec("COMMIT;");
+  } catch (err) {
+    try {
+      d.exec("ROLLBACK;");
+    } catch {}
+    throw err;
+  }
+}
+
 function migrateInspectorLegacyPosted(d: DatabaseSync): void {
   try {
     d.exec("BEGIN IMMEDIATE;");
@@ -7229,11 +7499,13 @@ function rowToReview(r: ReviewRow): ReviewItem {
   const status = r.status as ReviewStatus;
   const decisions = parseJsonArray<PlanDecision>(r.decisions);
   const proposal = isGoalAmendmentReview({ kind, decisions }) ? loadAmendmentProposal(openDb(), r.id) : null;
+  const intentProposal = isIntentProposalReview({ kind, decisions }) ? loadIntentProposal(r.id) : null;
   return {
     id: r.id,
     sessionId: r.session_id,
     kind,
     ...(proposal ? { goalAmendment: amendmentDetails(proposal) } : {}),
+    ...(intentProposal ? { intentProposal: intentProposalDetails(intentProposal) } : {}),
     title: r.title,
     body: r.body,
     status,
@@ -7591,6 +7863,12 @@ const CONTINUATION_ACTOR_SQL = (() => {
             OR (wait_mode = 'message' AND resolved_by IN (${sqlLiterals(messageWait.actors)})))`;
 })();
 const CONTINUATION_STATUS_SQL = `status IN (${sqlLiterals(HUMAN_REVIEW_STATUSES)})`;
+/**
+ * `deliversContinuation`'s intent-card exclusion, in SQL: an intent card's answer reaches its
+ * session as an intent notice, never as an answer message (docs/plans/editable-intent, F5).
+ */
+// Correlated, not `NOT IN`: one NULL in the subquery would make `NOT IN` exclude every review.
+const NOT_AN_INTENT_CARD_SQL = "NOT EXISTS (SELECT 1 FROM intent_proposals WHERE intent_proposals.review_id = reviews.id)";
 
 /**
  * SQL for "settled by a home session or mctl", built from the same list `isHomeDispatchActor` reads
@@ -7610,6 +7888,7 @@ export function loadReviewContinuationCandidates(id?: string): ReviewItem[] {
       `SELECT * FROM reviews
         WHERE mcp_wait_detached_at IS NOT NULL
           AND continuation_queued_at IS NULL
+          AND ${NOT_AN_INTENT_CARD_SQL}
           AND ${CONTINUATION_ACTOR_SQL}
           AND ${CONTINUATION_STATUS_SQL}${suffix}
         ORDER BY resolved_at ASC, created_at ASC`,
@@ -7636,6 +7915,7 @@ export function createReviewContinuationPendingTurn(input: ReviewPendingTurnInpu
     turnId: `${mode?.wait_mode === "message" ? MESSAGE_ANSWER_TURN_PREFIX : REVIEW_MESSAGE_TURN_PREFIX}${input.reviewId}`,
     eligible: `mcp_wait_detached_at IS NOT NULL
             AND continuation_queued_at IS NULL
+            AND ${NOT_AN_INTENT_CARD_SQL}
             AND ${CONTINUATION_ACTOR_SQL}
             AND ${CONTINUATION_STATUS_SQL}`,
     stamp: "continuation_queued_at",
@@ -7787,6 +8067,12 @@ export function transferPendingReviews(sourceId: string, successorId: string, no
   // A snoozed question is as unanswered as a pending one, so it moves with the session too.
   const rows = db.prepare(`UPDATE reviews SET session_id = ?, mcp_wait_detached_at = COALESCE(mcp_wait_detached_at, ?)
     WHERE session_id = ? AND status IN ('pending', 'snoozed') RETURNING *`).all(successorId, now, sourceId) as unknown as ReviewRow[];
+  // An intent card's proposal moves with its review, so the adopted conversation can still answer
+  // it; its conversation key and objective version stay as they are.
+  if (rows.length) {
+    db.prepare(`UPDATE intent_proposals SET session_id = ? WHERE session_id = ? AND review_id IN (${rows.map(() => "?").join(", ")})`)
+      .run(successorId, sourceId, ...rows.map((row) => row.id));
+  }
   return withStandingApprovalEligibility(rows.map(rowToReview));
 }
 
@@ -8832,7 +9118,34 @@ function rowsToTasks(rows: TaskRow[]): Task[] {
   // automatic cleanup is mid-retry has a row that projects to anything.
   const cleanup = taskAutomaticCleanupSummaries(rows.map((r) => r.id));
   const restarts = taskResidentRestartSummaries(rows.map((r) => r.id));
-  return rows.map((r) => rowToTask(r, byTask.get(r.id) ?? [], cleanup.get(r.id) ?? null, restarts.get(r.id) ?? null));
+  const system = systemResidentTaskIds();
+  return rows.map((r) => withSystemResidentMark(
+    rowToTask(r, byTask.get(r.id) ?? [], cleanup.get(r.id) ?? null, restarts.get(r.id) ?? null),
+    system,
+  ));
+}
+
+/**
+ * Every task a system resident's run owns, ended runs included (`Task.systemResident`). Read from
+ * the revision each run launched on, so it holds after the run ends and needs no column of its
+ * own. Only built-in profiles can carry the system mark, and Copilot's runs are few.
+ */
+export function systemResidentTaskIds(): Set<string> {
+  const rows = openDb().prepare(
+    `SELECT DISTINCT u.task_id AS task_id
+       FROM resident_runs u
+       JOIN resident_profile_revisions r ON r.profile_id = u.profile_id AND r.revision = u.profile_revision
+      WHERE u.profile_id LIKE 'builtin:%' AND json_extract(r.settings_json, '$.identity.system') = 1`,
+  ).all() as Array<{ task_id: string }>;
+  return new Set(rows.map((row) => row.task_id));
+}
+
+/** `task` with `systemResident` set when `system` holds its id, and without the key otherwise. */
+export function withSystemResidentMark(task: Task, system: ReadonlySet<string>): Task {
+  if (system.has(task.id)) return task.systemResident ? task : { ...task, systemResident: true };
+  if (!("systemResident" in task)) return task;
+  const { systemResident: _dropped, ...rest } = task;
+  return rest;
 }
 
 const TerminalLaunchSchema = z.object({ resourceId: z.string().min(1), sessionId: z.string().min(1) });
@@ -9483,12 +9796,13 @@ export function getTask(id: string): Task | undefined {
     | TaskRow
     | undefined;
   if (!r) return undefined;
-  return rowToTask(
+  const task = rowToTask(
     r,
     taskReposFor(r.id),
     taskAutomaticCleanupSummaries([r.id]).get(r.id) ?? null,
     taskResidentRestartSummaries([r.id]).get(r.id) ?? null,
   );
+  return task.kind === "resident" ? withSystemResidentMark(task, systemResidentTaskIds()) : task;
 }
 
 export function taskIdForSession(sessionId: string): string | null {
@@ -11386,6 +11700,8 @@ export function deleteTask(id: string): boolean {
     d.prepare(`DELETE FROM task_skill_prompts WHERE task_id = ?`).run(id);
     // A task's intent history lives exactly as long as the task (schema 127).
     d.prepare(`DELETE FROM session_intent_changes WHERE task_id = ?`).run(id);
+    // And so does its stop-asking grant (schema 131).
+    d.prepare(`DELETE FROM intent_standing_approvals WHERE task_id = ?`).run(id);
     const deleted = Number(d.prepare(`DELETE FROM tasks WHERE id = ?`).run(id).changes) > 0;
     if (ownsTransaction) d.exec("COMMIT");
     taskTitleCache.delete(id);
@@ -15684,9 +16000,256 @@ export function getSessionIntentChange(id: number): SessionIntentChange | null {
   return r ? rowToIntentChange(r) : null;
 }
 
+/**
+ * The newest change for a task from a conversation other than `exceptNoteKey`, other than a
+ * stop-asking row (which changes no text): the intent a new conversation for the task may carry
+ * over (phase 5). Null when the task has no such row this build can read. Newest by insertion
+ * order, like `loadSessionIntentChanges`: a clock that steps back must not carry a superseded text.
+ */
+export function newestTaskIntentChange(taskId: string, exceptNoteKey: string): SessionIntentChange | null {
+  const rows = openDb().prepare(`SELECT * FROM session_intent_changes
+      WHERE task_id = ? AND note_key <> ? AND origin NOT IN ('stop_asking_granted', 'stop_asking_revoked')
+      ORDER BY id DESC LIMIT 20`)
+    .all(taskId, exceptNoteKey) as unknown as SessionIntentChangeRow[];
+  for (const r of rows) {
+    const change = rowToIntentChange(r);
+    if (change) return change;
+  }
+  return null;
+}
+
+/**
+ * A conversation's first log row by insertion order, or null: a `carry_over` here marks a
+ * carried-over conversation.
+ */
+export function firstSessionIntentChange(noteKey: string): SessionIntentChange | null {
+  const r = openDb().prepare(`SELECT * FROM session_intent_changes WHERE note_key = ?
+      ORDER BY id ASC LIMIT 1`).get(noteKey) as unknown as SessionIntentChangeRow | undefined;
+  return r ? rowToIntentChange(r) : null;
+}
+
+/**
+ * The fleet-wide list's rows (phase 5): changes applied without the operator's click, other than
+ * `opening` seeds, across every conversation, newest first, at most `INTENT_LEDGER_LIMIT`. Ordered
+ * by clock on `idx_session_intent_changes_clicked`, since the order is only shown: Revert reads
+ * each conversation's History through `loadSessionIntentChanges`, which orders by insertion.
+ */
+export function recentUnclickedIntentChanges(limit = INTENT_LEDGER_LIMIT): SessionIntentChange[] {
+  const rows = openDb().prepare(`SELECT * FROM session_intent_changes WHERE clicked = 0 AND origin <> 'opening'
+      ORDER BY created_at DESC, id DESC LIMIT ?`)
+    .all(Math.max(1, Math.min(limit, INTENT_LEDGER_LIMIT))) as unknown as SessionIntentChangeRow[];
+  return rows.flatMap((r) => rowToIntentChange(r) ?? []);
+}
+
 /** Record an intent notice's outcome on its row, once: a later attempt never overwrites it. */
 export function markIntentNotice(id: number, status: IntentNoticeStatus): void {
   openDb().prepare(`UPDATE session_intent_changes SET notice = ? WHERE id = ? AND notice IS NULL`).run(status, id);
+}
+
+// ---- intent cards and stop-asking grants (schema 131) ----
+
+/** One intent card's stored proposal (`intent_proposals`), as the daemon reads it. */
+export interface IntentProposalRecord {
+  reviewId: string;
+  noteKey: string;
+  sessionId: string;
+  taskId: string | null;
+  source: IntentProposalSource;
+  objectiveVersion: number;
+  /** A classifier card's instruction revision: the card is current while it heads the queue. */
+  promptRevision: number | null;
+  relationship: string | null;
+  episodeKey: string | null;
+  mismatchTrigger: string | null;
+  gaps: string[] | null;
+  instruction: string | null;
+  proposed: string;
+  alternatives: IntentProposalAlternative[];
+  outcome: IntentProposalOutcome | null;
+  answeredAt: number | null;
+  createdAt: number;
+}
+
+interface IntentProposalRow {
+  review_id: string;
+  note_key: string;
+  session_id: string;
+  task_id: string | null;
+  source: string;
+  objective_version: number;
+  prompt_revision: number | null;
+  relationship: string | null;
+  episode_key: string | null;
+  mismatch_trigger: string | null;
+  gaps: string | null;
+  instruction: string | null;
+  proposed: string;
+  alternatives: string;
+  outcome: string | null;
+  answered_at: number | null;
+  created_at: number;
+}
+
+/** A row a newer build wrote with a source this build does not know reads as absent. */
+function rowToIntentProposal(r: IntentProposalRow): IntentProposalRecord | null {
+  const source = readPersistedEnum(INTENT_PROPOSAL_SOURCES, r.source);
+  if (!source) return null;
+  const alternatives = (parseJsonArray<IntentProposalAlternative>(r.alternatives) ?? [])
+    .filter((a) => a && typeof a.text === "string" && readPersistedEnum(INTENT_PROPOSAL_SOURCES, a.source))
+    .slice(0, INTENT_PROPOSAL_STORED_ALTERNATIVES_MAX);
+  const gaps = r.gaps === null ? null : (parseJsonArray<string>(r.gaps) ?? []).filter((g) => typeof g === "string");
+  return {
+    reviewId: r.review_id,
+    noteKey: r.note_key,
+    sessionId: r.session_id,
+    taskId: r.task_id,
+    source,
+    objectiveVersion: r.objective_version,
+    promptRevision: r.prompt_revision,
+    relationship: r.relationship,
+    episodeKey: r.episode_key,
+    mismatchTrigger: r.mismatch_trigger,
+    gaps,
+    instruction: r.instruction,
+    proposed: r.proposed,
+    alternatives,
+    outcome: readPersistedEnum(INTENT_PROPOSAL_OUTCOMES, r.outcome),
+    answeredAt: r.answered_at,
+    createdAt: r.created_at,
+  };
+}
+
+export type NewIntentProposal = Omit<IntentProposalRecord, "outcome" | "answeredAt">;
+
+/** Store a card's proposal, inside the transaction that inserts its review (`persistWith`). */
+export function insertIntentProposal(p: NewIntentProposal): void {
+  // The card offers this text for Accept as is, which `INTENT_MAX` validates again: count the
+  // elision marker inside the cap so an over-long objective still answers.
+  const clamp = (text: string): string => clampPromptWithin(text, INTENT_MAX);
+  openDb().prepare(`INSERT INTO intent_proposals
+      (review_id, note_key, session_id, task_id, source, objective_version, prompt_revision, relationship,
+       episode_key, mismatch_trigger, gaps, instruction, proposed, alternatives, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(p.reviewId, p.noteKey, p.sessionId, p.taskId, p.source, p.objectiveVersion, p.promptRevision, p.relationship,
+      p.episodeKey, p.mismatchTrigger, p.gaps === null ? null : JSON.stringify(p.gaps),
+      p.instruction === null ? null : clampPrompt(p.instruction), clamp(p.proposed),
+      JSON.stringify(p.alternatives.slice(0, INTENT_PROPOSAL_STORED_ALTERNATIVES_MAX)), p.createdAt);
+}
+
+/**
+ * An intent card: the card's decision id AND a stored proposal. A review that only carries the
+ * decision id (one filed before the id was reserved) is an ordinary question everywhere.
+ */
+export function isStoredIntentCard(review: Pick<ReviewItem, "id" | "kind" | "decisions">): boolean {
+  return isIntentProposalReview(review) && loadIntentProposal(review.id) !== null;
+}
+
+export function loadIntentProposal(reviewId: string): IntentProposalRecord | null {
+  const r = openDb().prepare(`SELECT * FROM intent_proposals WHERE review_id = ?`).get(reviewId) as
+    | unknown as IntentProposalRow | undefined;
+  return r ? rowToIntentProposal(r) : null;
+}
+
+/**
+ * The conversation's open intent card: its proposal has no outcome and its review is still
+ * unanswered. Newest first, though the filing rule keeps at most one open.
+ */
+export function loadOpenIntentProposal(noteKey: string): IntentProposalRecord | null {
+  const r = openDb().prepare(`SELECT p.* FROM intent_proposals p JOIN reviews r ON r.id = p.review_id
+      WHERE p.note_key = ? AND p.outcome IS NULL AND r.status IN ('pending', 'snoozed')
+      ORDER BY p.created_at DESC LIMIT 1`).get(noteKey) as unknown as IntentProposalRow | undefined;
+  return r ? rowToIntentProposal(r) : null;
+}
+
+/**
+ * The Foreman card filed for one intent episode of a conversation, open or settled, with its review's
+ * status (phase 4). The unique index allows at most one.
+ */
+export function loadForemanIntentProposal(noteKey: string, episodeKey: string): (IntentProposalRecord & { reviewStatus: string | null }) | null {
+  const r = openDb().prepare(`SELECT p.*, r.status AS review_status FROM intent_proposals p LEFT JOIN reviews r ON r.id = p.review_id
+      WHERE p.note_key = ? AND p.episode_key = ? AND p.source = 'foreman' LIMIT 1`).get(noteKey, episodeKey) as
+    | unknown as (IntentProposalRow & { review_status: string | null }) | undefined;
+  const p = r ? rowToIntentProposal(r) : null;
+  return p ? { ...p, reviewStatus: r!.review_status } : null;
+}
+
+/**
+ * Every card the operator answered with Keep at one intent version, so a session is not asked
+ * twice. Scoped by version rather than capped by count: a cap applied before the text is matched
+ * would let an old kept wording through once enough newer ones were kept. Each row took an
+ * operator's answer, so the set stays small.
+ */
+export function loadKeptSessionProposals(noteKey: string, objectiveVersion: number): IntentProposalRecord[] {
+  const rows = openDb().prepare(`SELECT * FROM intent_proposals WHERE note_key = ? AND outcome = 'kept'
+      AND objective_version = ? ORDER BY created_at DESC`).all(noteKey, objectiveVersion) as unknown as IntentProposalRow[];
+  return rows.flatMap((r) => rowToIntentProposal(r) ?? []);
+}
+
+/** A later proposal joins an open card: its wording as an alternative, its instruction appended. */
+export function joinIntentProposal(reviewId: string, alternatives: IntentProposalAlternative[], instruction: string | null): boolean {
+  return Number(openDb().prepare(`UPDATE intent_proposals SET alternatives = ?, instruction = ?
+      WHERE review_id = ? AND outcome IS NULL`)
+    .run(JSON.stringify(alternatives.slice(0, INTENT_PROPOSAL_STORED_ALTERNATIVES_MAX)),
+      instruction === null ? null : clampPrompt(instruction), reviewId).changes) > 0;
+}
+
+/** Record how a card ended, once: a card that already has an outcome keeps it. */
+export function setIntentProposalOutcome(reviewId: string, outcome: IntentProposalOutcome, at: number): boolean {
+  return Number(openDb().prepare(`UPDATE intent_proposals SET outcome = ?, answered_at = ?
+      WHERE review_id = ? AND outcome IS NULL`).run(outcome, at, reviewId).changes) > 0;
+}
+
+/** What an intent card shows, read from its stored proposal and the conversation's Goal. */
+export function intentProposalDetails(p: IntentProposalRecord): IntentProposalDetails {
+  return {
+    source: p.source,
+    taskId: p.taskId,
+    objectiveVersion: p.objectiveVersion,
+    currentIntent: getSessionGoal(p.noteKey)?.objective ?? null,
+    instruction: p.instruction,
+    proposed: p.proposed,
+    alternatives: distinctIntentAlternatives(p.proposed, p.alternatives),
+    // The grant covers classifier and session cards (plan D7). A session with no task has nowhere to keep it.
+    canStopAsking: p.taskId !== null && p.source !== "foreman",
+    outcome: p.outcome,
+    gaps: p.source === "foreman" ? p.gaps ?? [] : null,
+    mismatchTrigger: p.source === "foreman" ? readPersistedEnum(INTENT_MISMATCH_TRIGGERS, p.mismatchTrigger) : null,
+  };
+}
+
+interface IntentStopAskingRow {
+  task_id: string;
+  granted_by: string;
+  surface: string | null;
+  review_id: string | null;
+  granted_at: number;
+}
+
+/** A task's stop-asking grant. A null task reads as no grant. */
+export function loadIntentStopAsking(taskId: string | null): IntentStopAsking {
+  if (!taskId) return { taskId: null, enabled: false, grantedAt: null };
+  const r = openDb().prepare(`SELECT * FROM intent_standing_approvals WHERE task_id = ?`).get(taskId) as
+    | unknown as IntentStopAskingRow | undefined;
+  return { taskId, enabled: !!r, grantedAt: r?.granted_at ?? null };
+}
+
+/** Every task with a stop-asking grant, read once by the Registry to mark its task summaries. */
+export function loadIntentStopAskingTaskIds(): string[] {
+  return (openDb().prepare(`SELECT task_id FROM intent_standing_approvals`).all() as unknown as { task_id: string }[])
+    .map((r) => r.task_id);
+}
+
+/** Grant stop-asking for a task. False when it was already granted: nothing is written. */
+export function insertIntentStopAsking(
+  taskId: string, grantedBy: "human" | "mctl", surface: IntentSurface | null, reviewId: string | null, at: number,
+): boolean {
+  return Number(openDb().prepare(`INSERT INTO intent_standing_approvals (task_id, granted_by, surface, review_id, granted_at)
+      VALUES (?, ?, ?, ?, ?) ON CONFLICT(task_id) DO NOTHING`).run(taskId, grantedBy, surface, reviewId, at).changes) > 0;
+}
+
+/** Revoke a task's grant. False when there was none. */
+export function deleteIntentStopAsking(taskId: string): boolean {
+  return Number(openDb().prepare(`DELETE FROM intent_standing_approvals WHERE task_id = ?`).run(taskId).changes) > 0;
 }
 
 /** All goals, reloaded into the registry on start so a card keeps its Goal across one. */

@@ -50,7 +50,7 @@ test("a session's ask appears only in the inbox; the browser cannot accept it, a
     const asked = client.callTool({ name: "request_session_control", arguments: { reason: LONG_REASON } }, undefined, { timeout: 120_000 });
 
     const card = await openRequestInbox(dashboard, "browser");
-    await expect(card.getByRole("heading", { name: "Asker asks to control your other sessions" })).toBeVisible();
+    await expect(card.getByRole("heading", { name: "Asks to control your other sessions" })).toBeVisible();
     await expect(card).toContainText(REASON);
     const accept = card.getByRole("button", { name: "Accept", exact: true });
     await expect(accept).toBeDisabled();

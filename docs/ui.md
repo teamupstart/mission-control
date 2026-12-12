@@ -822,14 +822,19 @@ predate it. It advertises the built-in **Agent Shepherd**, shows how a resident 
 then where running residents live. Ten stops, in two halves. The first seven stand on the
 Residents page with Agent Shepherd's read-only profile open:
 
-1. **Agents that stay on the job** is a centered card over that page: what a resident is.
+1. **Agents that stay on the job** is a centered card over that page: what a resident is, and
+   that it either keeps working on a loop or stands by on call until you talk to it.
 2. **Agent Shepherd ships ready to launch** spotlights its row under **Built-in** in the rail,
    with what it does as a definition list, and names Sidekick, the built-in listed beside it.
 3. **A profile is the resident's role** spotlights the editor's head and lists what a profile
-   decides.
+   decides, starting with its **Mode**.
 4. **Make Agent Shepherd your own** spotlights **Duplicate to edit**.
 5. **Or author one from scratch** spotlights the rail's **New**.
-6. **How a resident keeps working** spotlights the profile's **Loop and guardrails** section.
+6. **On a loop or on call** spotlights the profile's **Mode** card, which shows Agent Shepherd
+   on a loop. It explains both [modes](residents.md#on-call-residents): a loop's cadence and caps,
+   and an on-call resident standing by, with **Talk to it** in place of **Pause**, **Resume** and
+   **Run now**, and the **loop** or **on call** chip. It says Agent Shepherd keeps working on a
+   loop and that Sidekick and every new profile start on call.
 7. **Launch it** spotlights **Launch**.
 
 The last three are the drawer:
@@ -839,8 +844,9 @@ The last three are the drawer:
    **Settings > Display > Top bar** can minimize it to its ⌂ but cannot hide it. The stop's
    copy also names Shift+H, the palette and the edge tab, and says that under **Board and
    Console** placement the button and Shift+H open the Residents dock instead.
-9. **Every resident at a glance** opens the drawer and spotlights it. Back puts away a drawer
-   the tour opened.
+9. **Every resident at a glance** opens the drawer and spotlights it. Its copy says what a
+   looping card offers and what an on-call card offers. Back puts away a drawer the tour
+   opened.
 10. **Pin it open** spotlights the drawer's **Pin** and finishes.
 
 **It shows the drawer in either placement.** Under **Board and Console** the tour borrows the
@@ -854,7 +860,7 @@ the top bar's **Residents** button. That button exists in both placements, after
 and in every top-bar layout, minimized or not, so the landing always has a target.
 The tour is read-only: no profile is duplicated or saved, nothing launches, and Pin is the
 operator's to press. Its one write is giving its announcement back when it is dismissed midway,
-so the startup picker shows it again in the next window. Agent Shepherd's row and the Loop section resolve inside the registered
+so the startup picker shows it again in the next window. Agent Shepherd's row and the Mode card resolve inside the registered
 rail and editor; the **Residents** button is registered by App rather than by the dock that draws
 it, because **Settings > Display** draws a preview top bar whose dock would take the
 registration over.
@@ -1502,7 +1508,9 @@ in Board and Console.
 answers to while Always-on is listening or the Push-to-talk shortcut is held: **Subtitle line** (the default), **Trailing badge**,
 **Leading chip**, **Edge tab** or **Off**. The card keeps the session's title in every style. It is
 offered while the Voice addressing preview is on, and a second preview card redraws as you pick.
-See [Call signs on cards](voice.md#call-signs-on-cards).
+See [Call signs on cards](voice.md#call-signs-on-cards). The attention inbox does not follow this
+choice: its rows and headers name the session and draw the call sign beside it in one fixed
+layout, described in [Session names in the inbox](attention-and-alerts.md#session-names-in-the-inbox).
 
 ## Chip and popover
 
@@ -2178,6 +2186,8 @@ names the layouts where a shortcut's target exists:
 | <kbd>⇧</kbd><kbd>F10</kbd> or the Menu key | Open the [context menu](#context-menus) for the focused item or text field | Anywhere |
 | <kbd>e</kbd> | Open the [attention inbox](attention-and-alerts.md) from the Board when **to answer** is shown. From an open conversation, start at its first pending question in the inbox, or open the inbox at the top if that conversation has no question there. When the inbox shortcut is unavailable, the key still reaches the session review queue or a resident in the drawer that needs you. | Board with items to answer, a conversation with inbox items available, or a session or resident waiting for input |
 | <kbd>i</kbd> | Open or close the [Inbox](attention-and-alerts.md#inbox-in-the-title-bar-preview). From a conversation it opens on that session's first pending item, or at the top row if it has none. Does nothing while you type or while another dialog is open. Rebind it in **Settings → Keyboard** | Anywhere, with the `inbox-title-bar` preview on |
+| <kbd>Shift+C</kbd> | Open or close the [Copilot console](copilot.md#the-console), with the caret in its message box; <kbd>Esc</kbd> inside it closes it and puts focus back. Does nothing while you type, while renaming or while a dialog is open. Rebind it in **Settings → Keyboard** | Anywhere, with the `copilot` preview on |
+| <kbd>J</kbd> / <kbd>↓</kbd>, <kbd>K</kbd> / <kbd>↑</kbd> | Open the next or previous row of the [attention inbox](attention-and-alerts.md). Works from the tabs, the list, the pane and the Close button, and focus follows to the selected row; not while you type, with a modifier held, or in a control that uses the arrows itself | The open attention inbox |
 | <kbd>v</kbd> | On the **Board** overview, show the selected card's full workflow or collapse it back to the active-rung preview. This is the keyboard equivalent of **Show full workflow** / **Collapse workflow** and never opens Conversation or another session-detail tab. Unclaimed while **Workflow details** is unchecked, which is how it ships - there is no disclosure to drive | Selected Board card with a workflow, with **Workflow details** on |
 | <kbd>g</kbd> | Show the selected session's conversation. **Console / Board drill-in** reveals the Conversation tab; the **Board** overview opens the drill-in, which starts there | Selected session |
 | <kbd>u</kbd> / <kbd>d</kbd> | Page the open conversation up or down, from either the session rail or the reader. Conversation claims <kbd>d</kbd> before the global Delete action | Console or Board drill-in with Conversation open |
@@ -2321,6 +2331,8 @@ icon-only Delete controls name it in their tooltip. They
 show the *resolved* chord, so a rebind moves what they say and an unset action shows no keycap.
 A narrow Console or Board detail is the one place they come off on their own: the tabs' keycaps
 are the first thing that row gives up to stay on one line, and the chords keep working.
+
+Feedback from the footer buttons appears in a dismissible notice above the footer.
 
 **Settings → Keyboard → Show keybindings on buttons** turns them off once you've learnt
 them. Small icon-only controls (such as the ⚙ gear) never

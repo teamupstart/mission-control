@@ -64,14 +64,23 @@ A settled card stays visible while one of its controls has focus or its action i
 progress, including when the dashboard reconnects to the daemon. Once both end, the card
 gives you another eight seconds to read the result or retry.
 When a queued message changes to Sent, its reading interval starts again before the card fades.
-Click anywhere on a **Sent to**, **Queued** or **Cancelled** receipt, on the dashboard, the pill or the tray popover, to
-dismiss it at once. That includes a Cancelled card that names where a resend took its words (“Resent to Luna”).
-The receipt is also one **Dismiss** button that Tab reaches, as does
+Click anywhere on a card that only reports a status to dismiss it at once, on the dashboard, the pill or the tray popover.
+That is every settled card with no action of its own: **Sent to**, **Queued**, **Cancelled** (including one that names
+where a resend took its words, “Resent to Luna”), **Failed to send**, an unavailable recipient, a submitted voice answer
+or inbox action, and every notice that leads with a sentence, such as “Not sent. No recipients are running.”, the other
+push-to-talk **Not sent** notices, the resend, plan-form and focus notices and a capture that ran too long.
+A card for a recipient that took nothing (“Nova has finished”, “Sidekick isn't running”) also dismisses on a click.
+Its **Relaunch** or **Start a follow-up task** button is only an offer: pressing it runs that action without
+dismissing the card first. The card closes as soon as the relaunch is accepted or the follow-up draft opens. A relaunch
+that is refused keeps the card with its reason, so you can retry. A card for a stopped resident also clears itself
+once that resident is running again, however it was started.
+A notice that shows a hold's words keeps them selectable: drag across them to copy, and the drag does not dismiss the card.
+The words also stay in Recently heard after the card closes. A **Recently heard** link on a notice opens it, not the dismissal.
+Each of these cards is also one **Dismiss** button that Tab reaches, as does
 **⌘⌥V** (**View > Focus Voice Confirmation**) on a floating card; press Return or Space.
-Only that receipt closes: the cards around it close the gap and keep their own countdowns and
-reading intervals. Cards still counting down, choosing a recipient, held or offering a recovery
-action do not dismiss on click. Neither does a notice that keeps a hold's words on screen to copy,
-such as “Not sent. No recipients are running.” Every settled card, Cancelled included, also leaves on its own after its reading interval.
+Only that card closes: the cards around it close the gap and keep their own countdowns and
+reading intervals. Cards that still need you do not dismiss on click: those counting down or sending, working out
+or choosing a recipient (**Who is this for?**), held (**Open question**, **Cancel message**) or stopping. Every settled card also leaves on its own after its reading interval.
 If a blocking question opens while the message is still queued, the dashboard shows a Held
 card with **Open question** and **Cancel message**, even if the Queued card has already faded.
 If you remove the task’s call sign, its held turn remains recallable after a daemon restart or after you switch Voice off and back on.
@@ -250,8 +259,9 @@ An explicit denial is sent in the hello and exits with status 2. The first-time 
 prompt belongs to the desktop launcher in [phase 10](plans/voice-addressing-for-agents/phase-10-shell-and-tray.md).
 
 On startup and every ten seconds, the helper posts to `/voice/listener/hello`. The Swift
-helper advertises version 4.3 when it has the desktop's private hold pipe and 4.2 otherwise.
-The response carries the daemon's protocol version. With 4.2 on both sides, FluidAudio
+helper advertises version 4.3 when it has the desktop's private hold pipe and 4.2 otherwise, and
+sets `boostsVocabulary` to receive [custom words](#custom-words-preview). The Linux listener sends the
+daemon's own version, 4.4, with the same capability. The response carries the daemon's protocol version. With 4.2 on both sides, FluidAudio
 can capture a minute and report overflow. Updated helpers also advertise `configurableCapture`.
 A supporting daemon sends `captureSeconds` in their directives. Its absence keeps the original
 negotiated limit. Changing the setting replaces the capture grant. Against a 4.0 or 4.1 daemon, the helper keeps
@@ -726,7 +736,8 @@ sessions. The most recently addressed recipient comes first. Click a recipient o
 start the ordinary cancel window with the whole capture as the message. Nothing is sent until then.
 Voice displays **Not sent** with the transcript instead when no recipient is running, when five
 unsure cards are already open or when all 50 delivery slots are taken. A bare name with no message
-(“Mm. Sidekick.”) and an ambiguous spoken pick also get a notice. Recently heard records the rule
+(“Mm. Sidekick.”) and an ambiguous spoken pick also get a notice. A click on a notice hides it, and a
+drag across its words selects them without hiding it. Recently heard keeps the words and records the rule
 `unaddressed-hold` (“push-to-talk without a clear recipient”). The same words in Always-on are
 ignored, as before.
 
@@ -948,7 +959,7 @@ over. That entry is then judged in this order, and the first rule that applies d
 | --- | --- | --- |
 | `resend-nothing` | Recently heard holds no message | “Nothing to resend. No unsent voice message since Mission Control started.” (or “since Voice was turned on”, “since Recently heard was cleared at 14:03”, or “in Recently heard” once its messages have aged out of the 50-entry list) |
 | `resend-stop` | It is an addressed stop | “Not resent. Your last message was a stop. Say “Luna, stop” to stop Luna.” |
-| `resend-in-flight` | A part is pending, resolving, queued or held, or a split card waits | “Still on its way. Your last message is counting down to Steve. Say “cancel” first, then send it again.” |
+| `resend-in-flight` | A part is pending, resolving, queued or held, or a split card waits. A card counting down only to agents that cannot receive it (stopped, as delivery would find them now) is not in flight: its words are resent | “Still on its way. Your last message is counting down to Steve. Say “cancel” first, then send it again.” |
 | `resend-duplicate` | It already has a resend choosing, counting down or delivered | “Already resent. That message was resent to Luna 20 seconds ago.” |
 | `resend-delivered` | Every part was sent | “Already delivered. Your last message went to Steve. Nothing was sent to Luna.” |
 | `resend-two-parts` | Two parts were not delivered | “Not resent. Your last message had two unsent parts. Say each again.” |
@@ -966,6 +977,7 @@ The words sent are the original message words with the spoken address removed:
 | Push-to-talk “Not sent” (no recipient running, or the cards full) | The whole utterance |
 | An open **Who is this for?** card | The message it holds. The card closes as cancelled, “Resent to Luna” |
 | Cancelled, failed, not running or unavailable | The card's message words |
+| A card still counting down to a stopped agent (“Nova, check the build” with Nova stopped) | The card's message words. That card ends at once as not running, “Nova isn't running. Nothing was sent.” |
 | A split with one part sent | The undelivered part's words |
 
 **The card.** A resend card reads “Resend to Luna”, the words, and one line on where they came
@@ -1027,10 +1039,13 @@ Voice practice is a hands-on tour of everything voice does with an agent, on a p
 `#/voice/practice`. Start it from **Explore Mission Control**, from Settings > Help & tours, or
 with **Start Practice voice** in the palette. The page asks for one thing at a time:
 
-1. **Say the name first.** "Echo, hello".
-2. **Cancel before it sends.** "Echo, test", then "cancel" while its card counts down.
+1. **Say the name first.** "Echo, hello". The step first shows how voice listens, Always-on or
+   Push-to-talk, with Settings > Voice's own Listening mode control and, in Push-to-talk, its
+   hotkey row, so the key can be bound before practising.
+2. **Cancel before it sends.** "Echo, test", then "cancel" while its card counts down. In
+   Push-to-talk the step says these are two separate inputs, one press of the key for each.
 3. **Focus, then dictate.** "focus Echo" puts the caret in the page's message box, then a short
-   spoken draft is typed there and Return sends it.
+   spoken draft is typed there and Enter or the box's **Send** button sends it.
 4. **Hear the answer.** "Echo, what time is it on the moon? Answer aloud." Echo's written answer
    appears on the page. With [Direct spoken answers](#direct-spoken-answers-preview) and Speak
    replies aloud on, you also hear it.
@@ -1038,9 +1053,13 @@ with **Start Practice voice** in the palette. The page asks for one thing at a t
    [resends it](#resending-a-lost-message).
 6. **See what voice heard.** Recently heard is shown on the page. **I found it** goes on.
 7. **Two messages in one breath.** "Echo, one, bagel, Echo, two", with the
-   separator word from Settings > Voice. In Push-to-talk the page says to skip this step.
-8. **Answer a question.** "Echo, ask me a question" files a real question card, and
-   "Echo, option B" [answers it](#answer-a-question-by-voice).
+   separator word from Settings > Voice. In Push-to-talk a bold note says the separator is an
+   ordinary word there, and to skip this step.
+8. **Answer a question.** "Echo, ask me a question" files a real question. The inbox opens with it
+   selected, and "option B" [answers it](#answer-a-question-by-voice), or choosing Blue and
+   submitting does. A practice agent's question takes the option alone even with
+   [card fill](#card-fill-without-a-name-preview) off. Once Echo has the answer, the inbox closes
+   and the page goes on to the last step.
 9. **Make it yours.** A pointer to Settings > Voice and to call signs. **Finish** closes the
    practice agents.
 
@@ -1111,10 +1130,13 @@ after the day a stopped agent's name is normally kept.
 
 A step passes on what the router itself recorded in Recently heard: a delivered message to Echo,
 a cancelled one beside a spoken cancel, a resend of the message Nova missed, two delivered parts
-of one capture, a delivered voice answer. Focus passes when the page's box takes the caret and a
-draft is sent from it, and the reply step also waits for Echo's answer in its transcript. See what
-voice heard and Make it yours are confirmed with a button. After three misses on a step, or while
-voice cannot hear (off, not listening or muted), **Skip** appears. Progress is kept in this
+of one capture. Focus passes when the page's box takes the caret and a draft is sent from it, the
+reply step also waits for Echo's answer in its transcript, and the question step passes when Echo
+thanks you for the answer, however it was given (`isPracticeAnsweredText`). See what voice heard
+and Make it yours are confirmed with a button. **Next** and **Back** are on every step but the
+last and the first: Next leaves a step that has not passed as skipped, and Back changes no
+progress. After three misses on a step, or while voice cannot hear (off, not listening or muted),
+Next is the primary button. Progress is kept in this
 browser's `localStorage` under `mission-control.voice-practice.progress`, and **Reset progress**
 clears it. Coming back to the page launches the agents again and resumes at the first step neither
 passed nor skipped.
@@ -1254,7 +1276,8 @@ The listener validates the recording before claiming
 the daemon lease, so a rejected file can be corrected and retried immediately. With capture
 permission from the daemon, it detects speech and posts timed utterances. When a field has
 focus, Sherpa decodes the growing phrase during playback and replaces the preview with the
-final transcript. Outside a field, it applies roster hotwords and routes the completed phrase.
+final transcript. Outside a field, it applies roster hotwords and routes the completed phrase. Custom
+words are scored hotwords in both cases.
 If the daemon cannot confirm editor focus, Sherpa skips that phrase and continues listening to the recording.
 The selected pause still applies after 20 seconds of speech. If a command exceeds the 30-second
 capture limit before the pause completes, Sherpa drops the command and resumes at the next phrase. During
@@ -1390,6 +1413,7 @@ the utterance and the word is ordinary speech.
 | Separator word | Listening | `separatorWord` | `bagel` |
 | Cancel window (duration or Off) | Listening | `cancelWindow { enabled, seconds }` | on, 4 seconds |
 | When unsure (Ask or Show) | Names & routing | `whenUnsure` | `show` |
+| Custom words (preview) | Names & routing | `customWords [{ word, heardAs, boost }]` | none |
 | Speak replies aloud | Spoken replies | `speech.playback` | on |
 | Work started (preview) | Spoken replies | `spokenReplies.workStarted` | off |
 | Completion acknowledgment (preview) | Spoken replies | `spokenReplies.completionAcknowledgment` | off |
@@ -1403,6 +1427,140 @@ the utterance and the word is ordinary speech.
 | Hold spoken replies during calls (preview) | Spoken replies | `spokenReplies.holdDuringCalls` | on |
 | Plan forms by voice | Spoken replies | `planFormsByVoice` | on |
 | Keep a log of what voice heard | Recently heard | `heardLog` | on |
+
+### Custom words (preview)
+
+Turn on **Voice custom words** (`voice-custom-words`) in Settings > Feature flags. A **Custom
+words** group then appears on the **Names & routing** tab, below **Who you can address**. It
+lists words voice mishears and what speech-to-text writes instead, such as **MySQL** heard as
+“my sequel”. Voice writes the word wherever it hears one of its forms: in dictation into a focused
+field, in routed messages, and in the live preview.
+
+- **Add word** opens an editor with **Word**, **Heard as** (up to five forms, separated by
+  commas) and **Boost** (**Gentle**, **Normal** or **Strong**, default **Normal**). **Edit** and
+  **Remove** act on one row. The list holds at most 100 words; a word or form is 1 to 40
+  characters of letters, numbers, single spaces and `' . + # & -`.
+- The replacement is exact. A form matches whole words, case-insensitively, with nothing but
+  spacing between its words. There is no fuzzy or phonetic matching, so “my sequels” and “my
+  seequel” are left alone. Marks around a form stay where they were: “My sequel?” becomes
+  “MySQL?”. A word with any capital is written exactly as spelled wherever it is heard, so “My
+  sequel” and “my sequel” both become “MySQL”: speech-to-text capitalizes only sentence openings,
+  and following its case would lowercase a name mid-sentence. An all-lowercase word takes a capital
+  only where the heard form had one, so “Cube control get pods” becomes “Kubectl get pods” and
+  “run cube control” becomes “run kubectl”. `+`, `#` and `&`
+  are part of a spelling, never marks around it: a form “C++” matches only “C++”, and a form “c”
+  never matches inside “C++” or “C#”. A form is compared with every character it holds, so a
+  form “c-” matches “c-” and never a plain “c”. A longer form wins over a shorter one, and among forms of
+  the same length the word higher in the list wins. Replaced text is never read again.
+- “cancel” and the focus command's verbs (“focus”, “switch”, “swap”) are never replaced, so a
+  form that contains one is refused, and a word that is one is refused too. A stored list that
+  holds one anyway still never rewrites it.
+- **Check** warns, without blocking a save, when a form is how an agent is addressed, when the
+  word is already a name in Who you can address, when a word or form is the separator word, when
+  a form is an everyday word (`src/shared/voice-common-words.ts`), and when another word already
+  claims the form.
+- **Import or export** shows the list as text, one word per line, as `Word: heard as, heard as`.
+  Copy it out, or paste lines and press **Import**: a line naming a listed word replaces its forms
+  and keeps its boost, a new word is added, and nothing is removed. A refused line names its line
+  number and nothing is imported. Blank lines and lines starting with `#` are skipped.
+- **Try a word** runs the same replacement on what you type and shows what voice writes.
+- In **Recently heard**, each row has **Fix a word**. Select the misheard words in the row, then
+  press it: the Names & routing tab opens a new word with those words as its form, ready for the
+  right spelling.
+
+The daemon applies the list before anything reads a transcript, in `src/server/voice/custom-words.ts`:
+the final transcript and its word timings on `POST /voice/utterances` (so the separator split,
+routing, Recently heard, the decision model and dictation all see the corrected words), the
+dictation preview on `POST /voice/listener/speech`, and the live transcript on
+`POST /voice/listener/transcript`. `POST /voice/listener/dictation` carries only counts, never
+words. A typed line in voice practice is not speech and is left alone. A replaced form of several
+words becomes one timing spanning them, so the router's timing checks still line up.
+
+The list is stored in the `voice` app config entry on this machine and included in settings
+snapshots. It is never sent to a decision model, telemetry or an issue report; a decision model
+sees only the corrected text. Sessions reach it through `mission_settings` as `voice.customWords`,
+a versioned replacement of the whole list.
+
+**Boost** also makes the listener favor the word while it listens, so a word the recognizer would
+otherwise miss altogether can come out right; the exact replacements above still run afterwards.
+The daemon sends the list in the listener directive as `vocabulary` (word, heard-as forms and
+boost; protocol 4.4), only while the preview is on, the list has words, and the listener's hello
+sets `boostsVocabulary`. The FluidAudio listener keeps reporting 4.3 or 4.2 because its minor
+already names the local hold pipe, so the hello capability, not the version, says it boosts. An
+older listener gets the directive it always got. An edit reaches an open Always-on capture as a
+live edit, without closing the microphone, from its next phrase.
+
+- **macOS (FluidAudio).** The listener primes the custom words beside the roster, each word with
+  its heard-as forms as aliases, in one CTC rescoring session per boost level in use. Unlike the
+  roster, which corrects only the opening address, the custom words rescore the whole phrase, in
+  word-aligned windows of at most 15 seconds, for every phrase of a capture and for dictation into
+  a field. The thresholds are dictation-safe, far stricter than FluidAudio's recall-first defaults
+  (bias 4.5): **Gentle** needs the word to beat the heard words by 1 on acoustics alone with a
+  spelling similarity of 0.8, **Normal** is FluidAudio's own dictation setting (bias 0, similarity
+  0.7), and **Strong** allows a bias of 1 with similarity 0.6. A rescored word follows the same case
+  rule and keeps the heard words' outer punctuation, and is never written over Cancel, a focus
+  verb, the separator word, a roster name or the opening address the roster may correct. Live
+  previews are not rescored.
+- **Linux (sherpa-onnx).** Each word is appended to the decode's hotword string as written,
+  lowercased and with its first letter in either case, scored `:1.0`, `:1.5` or `:2.0` for
+  Gentle, Normal and Strong (roster names keep the default 1.5). Heard-as forms are never boosted.
+  The hotwords apply to the routed final, the field-focused dictation decode, and live previews.
+
+#### Custom word measurements
+
+False replacements were measured before the preview shipped boosting, in a local run on
+2026-12-11 on an Apple silicon Mac. The figures below are from that run. They are not checked by
+CI, so measure again after changing a boost's thresholds or hotword scores.
+
+The corpus is synthetic speech from `scripts/voice-custom-words/corpus.py`, written to the ignored
+`.tmp/voice-custom-words/audio`: eight custom words with their heard-as forms (kubectl, Nginx,
+MySQL, PyTorch, Supabase, Vercel, Hono, Zod) spoken in 32 clips by two macOS voices (Samantha and
+Daniel), and 41 clips that name none. Those include sound-alikes such as “my sequel to the novel”,
+“apple pie and a torch”, “an honor” and “lay the sod”, Cancel and focus commands, roster
+addresses, and the recorded fixture `test/fixtures/voice/steve-check-the-build.wav`. Each clip is
+decoded without and with the custom words at each boost. A control clip that decodes differently
+counts as a false replacement, and so does a word clip that changes anything besides writing its
+word. No word clip did, on either platform, at any boost.
+
+To reproduce:
+
+```sh
+python3 scripts/voice-custom-words/corpus.py
+# macOS: the release listener's recognizer, with the installed FluidAudio models. The subshell
+# keeps the next command at the checkout root.
+(cd native/voice-listener && MISSION_VOICE_MODEL_DIR=<fluidaudio model dir> \
+  MISSION_CUSTOM_WORDS_CORPUS="$PWD/../../.tmp/voice-custom-words/audio" \
+  MISSION_CUSTOM_WORDS_REPORT=/tmp/custom-words-macos.json \
+  swift test --filter ListenerTests/testCustomWordFalseReplacementsOnRecordedSpeech)
+# Linux path: sherpa-onnx with the listener's scored hotwords
+node --import tsx scripts/voice-custom-words/sherpa-measure.ts <sherpa model dir> \
+  .tmp/voice-custom-words/audio /tmp/custom-words-linux.json
+```
+
+On macOS (FluidAudio, Parakeet TDT 0.6b v2 with the CTC 110M rescoring model):
+
+| Boost | Clips without a custom word changed | Clips with the word written (plain decode: 17 of 32) |
+| --- | --- | --- |
+| Gentle | 0 of 41 | 19 of 32 |
+| Normal | 0 of 41 | 20 of 32 |
+| Strong | 0 of 41 | 23 of 32 |
+
+Boosting rescued spellings such as “super bass” and “supper base” (Supabase), “Varecell” (Vercel)
+and “ho-no” (Hono). The remaining misses, such as “cube control”, are what the heard-as
+replacement is for.
+
+On the Linux path, the clips were decoded by the pinned test recognizer the Linux recognizer job
+uses (NVIDIA Parakeet tdt_ctc-110m through sherpa-onnx):
+
+| Boost | Clips without a custom word changed | Clips with the word written (plain decode: 12 of 32) |
+| --- | --- | --- |
+| Gentle | 0 of 41 | 18 of 32 |
+| Normal | 0 of 41 | 19 of 32 |
+| Strong | 0 of 41 | 19 of 32 |
+
+In CI, the Linux recognizer job plays the recorded fixture with near-miss custom words (Stevia,
+Bilder) at Strong and requires the transcript to stay unchanged
+(`test/voice-sherpa-recognizer.test.ts`).
 
 ### Faster routing
 
@@ -1821,8 +1979,9 @@ With the **Voice replies in the inbox** preview (`voice-inbox-replies`, off by d
 with Voice addressing and **Spoken inbox announcements**, the written reply to a voice request is
 filed under **Replies** in the inbox whenever it was not fully spoken. "Finch, fix CI." Finch
 works and writes its final. If the line Mission Control speaks is the generic cue, it says "My
-reply is in your inbox." and a row appears under **Replies** with Finch's name, the age and the
-written reply.
+reply is in your inbox." and a row appears under **Replies** naming Finch's session beside its
+call sign, with the age and the written reply. See
+[Session names in the inbox](attention-and-alerts.md#session-names-in-the-inbox).
 
 **When a reply counts as fully spoken.** The agent attests it: `spoken_reply` takes an optional
 `covers: true` when the spoken takeaway carries the whole reply, and the request line asks for it
@@ -1864,7 +2023,10 @@ decide what operator reply text is stored and for how long.
 | Keep replies for (days) | `voice.spokenReplies.replyRetentionDays` | whole days, 1 to 30 | 7 |
 
 A typed request is cued when its start or final line was handed to a listener. **All operator
-requests** includes a dispatch's first prompt. The group also lists **Muted replies** with
+requests** includes a dispatch's first prompt. A reply you send from a Reply inherits the scope of
+the Reply it answers: its answer is in scope whenever that Reply's own request is under the current
+setting, so the answer to a typed inbox reply files under the default, and so on down a chain of
+replies. A Reply deleted at its cap passes nothing on. The group also lists **Muted replies** with
 **Unmute** for each agent.
 
 **On a Reply.** **Play** speaks the stored takeaway again in the voice recorded on the Reply,
@@ -1878,6 +2040,16 @@ first.". **Mute Finch's replies** hides that agent's Replies from the section an
 figure without marking them read; filing continues. Report mutes never hide Replies. A Reply opens
 and plays after its session exits. Replies raise no notification: the spoken line already named
 the inbox.
+
+**Answering a Reply.** A Reply is answered the way a report is (see
+[Answering a Reply](attention-and-alerts.md#answering-a-reply)). While its agent can take a message,
+**Send reply** delivers your words through its outbox as your own request, naming and restating
+the Reply, and removes the Reply at once; the agent's answer files as a fresh Reply. Once a
+standard session has ended, **Start a follow-up task** files and dispatches a task in the recorded
+repository with your words and the written reply, and **Retry** dispatches it again after a failed
+dispatch. A resident that is not running is named in text. The Reply records the follow-up task
+and the request its reply became (`follow_up_task_id`, `reply_request_id`), so both survive a
+restart.
 
 **Report replacement.** When a session posts a report while it has exactly one open operator
 request from the last day, the report is bound to that request. A bound request files no Reply,
@@ -1901,10 +2073,13 @@ a second later the write-ahead log is checkpointed and truncated, so the deleted
 database files too. Another connection's read blocks that checkpoint; it is tried again every 30
 seconds until it succeeds, and the daemon schedules one at every start, so a checkpoint the
 previous daemon could not finish is not lost. Deleted text can remain in [full-database recovery points](database-and-migrations.md#full-database-recovery-points) until they rotate.
+The sweep deletes only the `voice_replies` row. A Send reply restates the written reply in the
+agent's conversation, and a follow-up task copies it into the task's intent; those copies belong
+to the conversation and the task, so they outlive the cap.
 
 | Content | Stored | Passes through | Never reaches |
 | --- | --- | --- | --- |
-| Written reply | `voice_replies`, until the cap | the inbox snapshot and events | logs, telemetry, `voice_announcements`, the heard log |
+| Written reply | `voice_replies`, until the cap. Copies outlive it: the restated reply a Send reply delivers stays in the agent's conversation, and a follow-up task's intent stays with the task | the inbox snapshot and events | logs, telemetry, `voice_announcements`, the heard log |
 | Spoken version | `voice_replies`, until the cap | synthesis on a final line or Play | the dashboard, logs, telemetry, `voice_announcements` |
 | Audio | nowhere | the listener | disk, logs |
 
@@ -2221,7 +2396,9 @@ session's own title, and its Open button is named by that title (`voiceCardsShow
   still matches it, and voice still routes to it.
 
 The Console rail row has room for one compact pill after its title, which it draws for every
-style but Off. Each style reads "Call sign Juniper" to a screen reader. The choice is
+style but Off. The attention inbox draws the call sign its own way whatever the style: a chip
+before the session's name in each row, and first on the line under the name in an open item's
+header (see [Session names in the inbox](attention-and-alerts.md#session-names-in-the-inbox)). Each style reads "Call sign Juniper" to a screen reader. The choice is
 `callSignCardStyle` in the UI config (`CALL_SIGN_CARD_STYLES` in `src/shared/protocol.ts`), stored
 and searchable like the other Display choices, and applies to both listening modes. The decision and its
 four variants were picked from mock-ups with the operator; the variants were kept as choices.
@@ -2833,7 +3010,12 @@ bare name, lone noise words, a name glued on as the sixth word and a mention tha
 [`e2e/specs/voice-local-holds.spec.ts`](../e2e/specs/voice-local-holds.spec.ts) covers Push-to-talk.
 It checks the reported messages after a released hold, the **Who is this for?** picker, and the
 **Not sent** notices with no recipient, a bare name and full cards. The same words in Always-on
-are ignored. “Uh Stevie check the build” asks for Steve in a hold, and opens no card in Always-on
+are ignored.
+[`e2e/specs/voice-notice-dismiss.spec.ts`](../e2e/specs/voice-notice-dismiss.spec.ts) covers dismissing those
+notices on a click, on the dashboard, the pill and the tray popover, while a drag selects their words and a countdown
+or **Who is this for?** card beside them ignores a click. It also covers a finished session's card and a stopped
+resident's card: each hides on a click, a follow-up or accepted relaunch closes it, a refused relaunch keeps it with its
+reason, and the resident's card clears once the resident runs again. “Uh Stevie check the build” asks for Steve in a hold, and opens no card in Always-on
 until it is said with commas (“Uh, Stevie, check the build.”).
 [`e2e/specs/voice-hold-without-capture.spec.ts`](../e2e/specs/voice-hold-without-capture.spec.ts) covers a dedicated hold during
 a call and a hold whose grant is revoked while the key is down.
@@ -3429,7 +3611,9 @@ A window that cannot confirm its state during a companion submit must answer a f
 ### Card fill without a name (preview)
 
 Turn on **Voice card fill without a name** (`voice-card-fill`, in Settings > Feature flags, off by
-default) to answer the focused card without a call sign. With a question or plan card focused in
+default) to answer the focused card without a call sign. A [voice practice](#voice-practice)
+agent's question takes an answer without a name with the preview off as well, and its card's hint
+says so: the practice teaches “option B” as the answer to its own question. With a question or plan card focused in
 the dashboard, speech that does not start with a call sign answers that card, as “reply, …” does:
 “first one A, second one B”, “option two”, “pick B”, “Postgres” or “my answer is Postgres”, which
 answers “Postgres”. On a plan card a plain “submit” sends the plan instead of filling it; an explicit answer never submits, so “my answer is submit” only fills. A choice phrase
@@ -3487,7 +3671,7 @@ use addressed speech for messages while filling plans by hand. It starts on.
 
 ### Act on an inbox card by voice
 
-An open report or Stuck row lists its available phrases at the foot of the card. For example,
+An open report, Reply or Stuck row lists its available phrases at the foot of the card. For example,
 “Steve, mark read” marks Steve's open unread report, including one posted during an earlier
 session of the same task. With his reports closed, the command marks his current session’s
 only unread report. For a resident it uses the resident’s reports across runs. When the
@@ -3497,7 +3681,9 @@ keyboard focus. If several open cards offer the same command, focus the one you 
 A named inbox command that needs a visible control gives an unavailable notice when no
 matching card is open, including when the inbox is closed.
 Say “reply, …” with a card
-focused to use its reply, follow-up, or message control. A dictated reply or follow-up keeps
+focused to use its reply, follow-up, or message control. On a Reply card (`voice-inbox-replies`)
+“reply, …” or “Steve, …” sends a reply while Steve can take one, and “Steve, follow up, …” starts a
+follow-up task once its session has ended, each through the card's own button. A dictated reply or follow-up keeps
 any different text you have typed in the report. The cancel window applies to
 inbox actions. The voice card confirms the action after the dashboard invokes the button.
 If the card closes or the control disappears before then, the voice card reports that the
@@ -3511,6 +3697,10 @@ caret at the end of its message box: “focus Steve”, “um, focus potato”, 
 draft. The command sends nothing and never clears or replaces a draft. It needs only the `voice`
 preview flag. “switch to” and “swap to” are there because a recognizer mishears “focus” more often,
 depending on the speaker's accent.
+
+“focus Copilot” is the one exception to opening a conversation in place of the page: Copilot's
+conversation lives in the [Copilot console](copilot.md#the-console), so the console opens on the
+page you are on, with the caret in its message box, and nothing navigates.
 
 The grammar is `[lead] verb [","] name [courtesy] [end]`:
 

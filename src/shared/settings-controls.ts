@@ -1,5 +1,5 @@
 import { SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
-import { FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
@@ -25,6 +25,7 @@ import { CONDUCTOR_INTEGRATION_ENABLED } from "@shared/conductor-integration.ts"
 import { ACTIONS } from "./keyboard-settings.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
+import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import {
@@ -696,6 +697,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupNotApplicable("derived-status"),
   },
   {
+    id: "voice-custom-words",
+    label: "Custom words",
+    description: "Words voice mishears and how to write them, applied to dictation, routed messages and the live preview.",
+    category: "voice",
+    anchor: "voice/custom-words",
+    keywords: ["vocabulary", "misheard", "spelling", "replace", "heard as", "jargon", "boost", "import", "export", "try a word"],
+    kind: "jump",
+    featureFlag: VOICE_CUSTOM_WORDS_FLAG,
+    backup: backupDomains("voice"),
+  },
+  {
     id: "voice-confirmation",
     label: "Confirmation card",
     description: "Choose where routed voice messages appear.",
@@ -1259,6 +1271,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["episode", "decision", "answered", "escalated", "shadow", "ledger", "history"],
     kind: "jump",
     backup: backupNotApplicable("derived-status"),
+  },
+  {
+    id: "foreman-intent-changes",
+    label: "Intent changes",
+    description: "Intent changes applied without your click, across every session, newest first, with Diff and Revert.",
+    category: "foreman",
+    anchor: "foreman/intent-changes",
+    keywords: ["intent", "goal", "objective", "classifier", "carried over", "revert", "no click", "ledger", "history"],
+    kind: "jump",
+    backup: backupNotApplicable("derived-status"),
+    featureFlag: EDITABLE_INTENT_FLAG_ID,
   },
   {
     id: "workflow-live-delivery",

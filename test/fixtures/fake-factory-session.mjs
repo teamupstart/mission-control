@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 
 assert.equal(process.env.FACTORY_API_KEY, "synthetic-droid-test");
 assert.equal(process.env.TMPDIR, process.env.HOME);
@@ -68,6 +69,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     write({ id, result: {} });
   } else if (method === "droid.interrupt_session") {
     notify({ type: "agent_turn_completed", turnId, reason: "cancelled" });
+    if (mode === "gate-interrupt") {
+      writeFileSync("completion-sent", "");
+      while (!existsSync("release-interrupt")) await delay(10);
+    }
     write({ id, result: {} });
   } else if (method === "droid.close_session") {
     write({ id, result: {} });

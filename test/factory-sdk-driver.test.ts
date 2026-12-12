@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { chmod, copyFile, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { createFactorySdk } from "../src/server/factory-droid/sdk.ts";
 import { factoryMessages } from "../src/server/factory-droid/transcript.ts";
 import type { SdkEvent, SdkLaunchOptions } from "../src/server/harness/types.ts";
@@ -110,6 +111,25 @@ test("binds the selected model and verifies the saved model and effort before re
   assert.equal(restored.bound.modelId, selection.model);
   await restored.handle.stop();
   assert.equal((await calls()).some((call) => call.method === "droid.add_user_message"), false);
+});
+
+test("completion cannot release the turn before the interrupt acknowledgement", async (t) => {
+  const { launch, opts } = await fixture(t, "gate-interrupt");
+  const { handle, next } = await launch({ prompt: "hold" });
+  assert.equal((await next("state")).state, "working");
+  const done = next("turn_done");
+  const interrupted = handle.interrupt();
+  try {
+    await t.waitFor(() => stat(join(opts.cwd, "completion-sent")), { timeout: 5000 });
+    assert.equal(await Promise.race([done, delay(100, "pending")]), "pending");
+    assert.equal(await handle.sendIfIdle({ text: "too early" }), null);
+  } finally {
+    await writeFile(join(opts.cwd, "release-interrupt"), "");
+    await interrupted;
+  }
+  assert.equal((await done).usage, null);
+  assert.equal((await next("state")).state, "idle");
+  assert.equal(await handle.sendIfIdle({ text: "after acknowledgement" }), "started");
 });
 
 test("resume reuses the native home, verifies the checkout, and never replays the prompt", async (t) => {

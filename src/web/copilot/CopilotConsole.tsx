@@ -853,7 +853,10 @@ function SupervisorState({ status, onTryAgain }: { status: CopilotStatus | null;
         <p className="copilot-state-detail">{status.stoppedReason}</p>
         <p className="copilot-state-detail">
           When neither its model nor its fallback can start, check that Claude Code and Codex are installed and signed in
-          in <a href="#/settings/setup">Settings &gt; Setup</a>.
+          in{" "}
+          <Tooltip label="Open Settings > Setup to check Claude Code and Codex">
+            <a href="#/settings/setup">Settings &gt; Setup</a>
+          </Tooltip>.
         </p>
         <Tooltip label="Start Copilot again">
           <button type="button" className="btn" onClick={onTryAgain}>Try again</button>

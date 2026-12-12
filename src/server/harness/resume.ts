@@ -43,6 +43,12 @@ export interface ResumeContext {
    * agent appears. Omitted or null resumes with none.
    */
   workUnitId?: string | null;
+  /**
+   * Why this conversation may not reopen in a terminal at all, decided by the owner that resolved
+   * the task. A system resident's: its built-in tools are withheld only by its Agent SDK launch
+   * (`builtinTools`), and a terminal would hand them back. Omitted or null allows the resume.
+   */
+  terminalRefusal?: string | null;
 }
 /**
  * What a managed terminal resume reads of the conversation it reopens - and nothing else, so
@@ -105,6 +111,7 @@ export function resumeGuardArgv(runtimeCommand: string, guard: string, lease: Pi
 
 /** All fallible provisioning, including the final wrapper, precedes SDK stop. */
 export async function prepareTerminalResume(session: ResumeSource, context: ResumeContext): Promise<PreparedResume> {
+  if (context.terminalRefusal) throw new Error(context.terminalRefusal);
   if (!session.cwd || !session.agentSessionId) throw new Error("this conversation has no checkout or native identity to resume");
   const argv = await resumeArgvFor(session.agent, session.agentSessionId, session.permissionMode);
   if (!argv) throw new Error(`${session.agent} cannot reopen a conversation`);

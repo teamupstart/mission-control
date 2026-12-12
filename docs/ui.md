@@ -1508,7 +1508,9 @@ in Board and Console.
 answers to while Always-on is listening or the Push-to-talk shortcut is held: **Subtitle line** (the default), **Trailing badge**,
 **Leading chip**, **Edge tab** or **Off**. The card keeps the session's title in every style. It is
 offered while the Voice addressing preview is on, and a second preview card redraws as you pick.
-See [Call signs on cards](voice.md#call-signs-on-cards).
+See [Call signs on cards](voice.md#call-signs-on-cards). The attention inbox does not follow this
+choice: its rows and headers name the session and draw the call sign beside it in one fixed
+layout, described in [Session names in the inbox](attention-and-alerts.md#session-names-in-the-inbox).
 
 ## Chip and popover
 
@@ -2184,6 +2186,8 @@ names the layouts where a shortcut's target exists:
 | <kbd>⇧</kbd><kbd>F10</kbd> or the Menu key | Open the [context menu](#context-menus) for the focused item or text field | Anywhere |
 | <kbd>e</kbd> | Open the [attention inbox](attention-and-alerts.md) from the Board when **to answer** is shown. From an open conversation, start at its first pending question in the inbox, or open the inbox at the top if that conversation has no question there. When the inbox shortcut is unavailable, the key still reaches the session review queue or a resident in the drawer that needs you. | Board with items to answer, a conversation with inbox items available, or a session or resident waiting for input |
 | <kbd>i</kbd> | Open or close the [Inbox](attention-and-alerts.md#inbox-in-the-title-bar-preview). From a conversation it opens on that session's first pending item, or at the top row if it has none. Does nothing while you type or while another dialog is open. Rebind it in **Settings → Keyboard** | Anywhere, with the `inbox-title-bar` preview on |
+| <kbd>Shift+C</kbd> | Open or close the [Copilot console](copilot.md#the-console), with the caret in its message box; <kbd>Esc</kbd> inside it closes it and puts focus back. Does nothing while you type, while renaming or while a dialog is open. Rebind it in **Settings → Keyboard** | Anywhere, with the `copilot` preview on |
+| <kbd>J</kbd> / <kbd>↓</kbd>, <kbd>K</kbd> / <kbd>↑</kbd> | Open the next or previous row of the [attention inbox](attention-and-alerts.md). Works from the tabs, the list, the pane and the Close button, and focus follows to the selected row; not while you type, with a modifier held, or in a control that uses the arrows itself | The open attention inbox |
 | <kbd>v</kbd> | On the **Board** overview, show the selected card's full workflow or collapse it back to the active-rung preview. This is the keyboard equivalent of **Show full workflow** / **Collapse workflow** and never opens Conversation or another session-detail tab. Unclaimed while **Workflow details** is unchecked, which is how it ships - there is no disclosure to drive | Selected Board card with a workflow, with **Workflow details** on |
 | <kbd>g</kbd> | Show the selected session's conversation. **Console / Board drill-in** reveals the Conversation tab; the **Board** overview opens the drill-in, which starts there | Selected session |
 | <kbd>u</kbd> / <kbd>d</kbd> | Page the open conversation up or down, from either the session rail or the reader. Conversation claims <kbd>d</kbd> before the global Delete action | Console or Board drill-in with Conversation open |

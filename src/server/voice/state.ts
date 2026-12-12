@@ -52,6 +52,7 @@ import {
   type VoiceState,
 } from "@shared/voice.ts";
 import type { SpokenName } from "@shared/voice-names.ts";
+import { VOICE_CUSTOM_WORDS_FLAG, type VoiceListenerVocabulary } from "@shared/voice-custom-words.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "../feature-flags/index.ts";
 import { getVoiceConfig, onVoiceConfigChanged, setVoiceConfig } from "./config.ts";
 import { voiceHostTimeUs } from "./host-clock.ts";
@@ -129,6 +130,15 @@ function speechListenerBlock(hello: VoiceListenerHello | null, supervised: boole
  * `VOICE_SHELL_REPORT_LAPSE_MS`; a timer set at the next lapse publishes the change a lapse
  * makes, so a listener that stops sending turns the mode to `unavailable` with no request.
  */
+
+/**
+ * The custom words a listener favors while it decodes: only to a listener whose hello says it
+ * can, only while the preview is on, and never an empty list. Only the spellings travel.
+ */
+function listenerVocabulary(hello: VoiceListenerHello | undefined, words: VoiceConfig["customWords"], enabled: boolean): VoiceListenerVocabulary | undefined {
+  if (!enabled || !hello?.boostsVocabulary || words.length === 0) return undefined;
+  return words.map(({ word, heardAs, boost }) => ({ word, heardAs: [...heardAs], boost }));
+}
 export class VoiceStateStore {
   private recorder?: string;
   private hotkeyTrial?: { id: string; chord: string; previous: string | null; requestedAtUs: number; expiresAt: number };
@@ -596,16 +606,18 @@ export class VoiceStateStore {
     const separator = automatic ? separatorWord : undefined;
     // The first-preview hold is Always-on only: a hold's preview shows as before.
     const firstPreviewVoicedMs = automatic && this.deps.enabled(VOICE_FIRST_PREVIEW_HOLD_FLAG) ? VOICE_FIRST_PREVIEW_VOICED_MS : undefined;
+    const vocabulary = listenerVocabulary(hello, config.customWords, this.deps.enabled(VOICE_CUSTOM_WORDS_FLAG));
     if (sameCapture && (!canUpdateTiming || (last.directive.endOfSpeechMs === endOfSpeechMs &&
-        last.directive.separator === separator && last.directive.firstPreviewVoicedMs === firstPreviewVoicedMs))) return last.directive;
-    // A timing, separator or preview-hold edit wakes pollers but keeps the same authorization for automatic audio already captured.
+        last.directive.separator === separator && last.directive.firstPreviewVoicedMs === firstPreviewVoicedMs &&
+        JSON.stringify(last.directive.vocabulary) === JSON.stringify(vocabulary)))) return last.directive;
+    // A timing, separator, preview-hold or vocabulary edit wakes pollers but keeps the same authorization for automatic audio already captured.
     const previousGrant = sameCapture ? last.directive.captureRevision : undefined;
     const captureRevision = automatic ? previousGrant ?? randomUUID() : undefined;
     this.timingRevision = sameCapture ? this.timingRevision + 1 : 0;
     const localHold = armed ? previousLocal ?? { session: state.pushToTalkSession!, grant: randomUUID(),
       ...(state.holdLimitMs !== undefined && { holdLimitMs: state.holdLimitMs }) } : undefined;
     const directive = { ...(localHold && { localHold }), capture, speak: null, inputDevice, ...(captureSeconds && { captureSeconds }), endOfSpeechMs, ...(separator && { separator }),
-      ...(firstPreviewVoicedMs && { firstPreviewVoicedMs }), roster: state.roster.map(entry => entry.name),
+      ...(firstPreviewVoicedMs && { firstPreviewVoicedMs }), ...(vocabulary && { vocabulary }), roster: state.roster.map(entry => entry.name),
       pauseMs: null, revision: captureRevision ? `${captureRevision}:${this.timingRevision}` : localHold && press !== null ? `${localHold.grant}:${press}` : randomUUID(),
       ...(captureRevision && { captureRevision }) };
     // Only successive key presses and releases share pending delivery rights.

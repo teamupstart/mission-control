@@ -33,7 +33,7 @@ import type {
   SessionRequestAnswer,
 } from "../types.ts";
 import { AppServerClient } from "./app-server/client.ts";
-import { isProviderCapacityMessage } from "../../llm/provider-failure.ts";
+import { isProviderCapacityMessage, isUsageExhaustion } from "../../llm/provider-failure.ts";
 import type {
   AskForApproval,
   ApprovalsReviewer,
@@ -993,7 +993,7 @@ class CodexSdkSession implements SdkSessionHandle {
         // over an earlier capacity notice. The held `error` frame fills in only when the
         // completed turn carries no error at all.
         let failure: SdkTurnFailure | null | undefined = null;
-        if (turn.status === "failed") failure = turn.error ? codexCapacityFailure(turn.error) : undefined;
+        if (turn.status === "failed") failure = turn.error ? codexTurnFailure(turn.error) : undefined;
         this.finishTurn(turn.id, failure);
         return;
       }
@@ -1085,7 +1085,7 @@ class CodexSdkSession implements SdkSessionHandle {
       case "error": {
         const err = params as ErrorNotification;
         const message = err.error?.message?.trim();
-        const failure = err.willRetry ? null : codexCapacityFailure(err.error);
+        const failure = err.willRetry ? null : codexTurnFailure(err.error);
         if (failure && this.isCurrentThread(params) && err.turnId) {
           this.turnFailure = { turnId: err.turnId, failure };
         }
@@ -1373,6 +1373,36 @@ export function codexCapacityFailure(error: TurnError | null | undefined): SdkTu
     return { kind: "capacity", message: said || "Selected model is at capacity." };
   }
   return null;
+}
+
+/** Codex's structured answers for an account out of usage, as opposed to one conversation's context. */
+const CODEX_USAGE_EXHAUSTED = new Set([
+  "usageLimitExceeded",
+  "sessionBudgetExceeded",
+  "apiKeySpendLimitExceeded",
+  "projectSpendLimitExceeded",
+  "organizationSpendLimitExceeded",
+]);
+
+/**
+ * The usage exhaustion a Codex turn error describes, or null: a structured spend or usage limit,
+ * or a message `isUsageExhaustion` reads as the account out of usage.
+ * A context-window overflow is never usage exhaustion.
+ */
+export function codexExhaustionFailure(error: TurnError | null | undefined): SdkTurnFailure | null {
+  if (!error) return null;
+  const said = error.message?.trim() ?? "";
+  const info = typeof error.codexErrorInfo === "string" ? error.codexErrorInfo : null;
+  if (info === "contextWindowExceeded") return null;
+  if ((info && CODEX_USAGE_EXHAUSTED.has(info)) || (said && isUsageExhaustion(said))) {
+    return { kind: "exhausted", message: said || "Codex usage limit reached." };
+  }
+  return null;
+}
+
+/** What a Codex turn error lets the daemon act on: capacity first, then usage exhaustion. */
+export function codexTurnFailure(error: TurnError | null | undefined): SdkTurnFailure | null {
+  return codexCapacityFailure(error) ?? codexExhaustionFailure(error);
 }
 
 function frameThreadId(params: unknown): string | null {

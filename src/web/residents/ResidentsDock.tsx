@@ -1,7 +1,8 @@
 import { ResidentLoopControls, ResidentLoopStatusLine } from "./ResidentLoopControls.tsx";
 import { ResidentModeChip } from "./ResidentModeChip.tsx";
+import { ResidentFallbackChip } from "./ResidentFallbackChip.tsx";
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
-import type { ResidentProfile, ResidentRunSummary } from "@shared/residents.ts";
+import { withoutSystemResidents, type ResidentProfile, type ResidentRunSummary } from "@shared/residents.ts";
 import type { Session } from "@shared/types.ts";
 import { stateDisplay } from "../lib/format.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
@@ -64,7 +65,10 @@ export interface ResidentsDockProps {
  * replays that launch, never a second.
  */
 export function ResidentsDock(props: ResidentsDockProps): React.JSX.Element {
-  const { runs, profiles, sessions, compact = false, openRequest, defaultOpen = false } = props;
+  const { sessions, compact = false, openRequest, defaultOpen = false } = props;
+  // Copilot, the system resident, is never in the dock: it has its own Residents page section.
+  const runs = withoutSystemResidents(props.runs);
+  const profiles = withoutSystemResidents(props.profiles);
   const [open, setOpen] = useState(defaultOpen);
   const ref = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -201,6 +205,7 @@ export function ResidentsDock(props: ResidentsDockProps): React.JSX.Element {
                           </button>
                         </Tooltip>
                       </div>
+                      <ResidentFallbackChip fallback={run.fallback} />
                       <ResidentLoopStatusLine loop={run} session={session} tags />
                       <div className="residents-pop-card-foot">
                         <ResidentLoopControls mark={mark} sessionId={session?.id ?? null} onTalk={() => {

@@ -43,7 +43,7 @@ function run(loop: Record<string, unknown>, schedule: Record<string, unknown> = 
     id: "run", profileId: "profile", profileRevision: 1, taskId: "task", launchRequestId: "req", launchState: "launched", launchError: null,
     persona: null, runInstructions: "", settings, control: { authorizedAt: null, conversationId: null, cwd: null, episodeId: null },
     createdAt: 0, endedAt: null, workspaceDir: null, loopState: "waiting", iteration: 1, lastSeq: 1, nextWakeAt: null,
-    consumedGeneration: null, pauseReason: null, wakeReason: null, runRequestedAt: null,
+    consumedGeneration: null, pauseReason: null, wakeReason: null, runRequestedAt: null, executionSlot: "primary" as const, fallbackReason: null, usageExhaustedAt: null,
   };
 }
 

@@ -1,4 +1,5 @@
 import { mkdirSync } from "node:fs";
+import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
@@ -20,6 +21,10 @@ import type { Session, Task } from "../../src/shared/types.ts";
  * - Settings > Achievements shows the preview note, the chime row and its Hear it button.
  * - Turned off in Settings (`achievementsEnabled`), the page shows its off state and the glyph and
  *   palette row go; with the flag off, there is no glyph, route, category or palette row.
+ * - A completed ensemble a guided tour ran counts toward neither Ensemble conductor nor the
+ *   Ensembles run ladder; only the real one does. With only the tour's run, both stay at zero.
+ * - At level 4 the track's sixth station is Maestro, "Beyond Yegge 8", with the rail running
+ *   from the first station to it, and the next stop lists its gates with the voice how-to.
  * - In each of the five skins the page renders and its item text keeps 4.5:1 contrast.
  *
  * Unlocks are seeded straight into the daemon's database in a `celebrated` batch (contract 6), so
@@ -116,7 +121,7 @@ test("the ✦ glyph opens the Career track, and a completed chat task unlocks Fi
   await expect(main).toBeVisible();
   await expect(glyph(page)).toHaveAttribute("aria-current", "page");
 
-  await expect(main).toContainText(/Level 1 of 4 · 4 of \d+ earned\. Kept on this machine only\./);
+  await expect(main).toContainText(/Level 1 of 5 · 4 of \d+ earned\. Kept on this machine only\./);
   const track = main.getByRole("list", { name: "Level track" });
   await expect(track.getByRole("listitem").filter({ hasText: "Newcomer" }).first()).toBeVisible();
   await expect(track.locator("[aria-current=step]")).toContainText("Solo");
@@ -153,6 +158,146 @@ test("the ✦ glyph opens the Career track, and a completed chat task unlocks Fi
   await expect(firstChat).toContainText("Just now");
   await expect(firstChat).not.toContainText("How:");
   await expect(page).toHaveURL(/#\/achievements$/);
+});
+
+/**
+ * Level 4, Orchestrator, with progress toward Maestro: every gate through level 4 and Ensembles
+ * run · 5, with 120 spoken messages, seeded as a celebrated backfill before the flag turns on.
+ */
+function seedOrchestrator(daemon: DaemonHandle): void {
+  const at = Date.now() - 3 * 86_400_000;
+  const keys = [
+    "first-ship", "three-at-once", "prs-shipped:1", "prs-shipped:10", "prs-shipped:50", "on-the-calendar",
+    "ten-at-once", "prs-shipped:100", "prs-shipped:250", "standing-orders",
+    "command-deck", "your-own-resident", "workflow-author", "ensembles-run:1", "ensembles-run:5",
+    "spoken-messages:10", "spoken-messages:50", "spoken-messages:100",
+  ];
+  withDaemonDb(daemon, (db) => {
+    db.prepare(`INSERT INTO achievement_batches (id, kind, status, created_at, level_before, level_reached, merged_into)
+      VALUES ('e2e-seed', 'backfill', 'celebrated', ?, 0, 4, NULL)`).run(at);
+    const unlock = db.prepare("INSERT INTO achievement_unlocks (key, unlocked_at, source, batch_id) VALUES (?, ?, 'backfill', 'e2e-seed')");
+    for (const key of keys) unlock.run(key, at);
+    const progress = db.prepare("INSERT INTO achievement_progress (key, value, updated_at) VALUES (?, ?, ?)");
+    for (const [ladder, value] of [["prs-shipped", 260], ["ensembles-run", 5], ["spoken-messages", 120]] as const) progress.run(ladder, value, at);
+    db.prepare("INSERT OR IGNORE INTO achievement_meta (key, value) VALUES ('first_enabled_at', ?)").run(String(at));
+  });
+}
+
+test("at level 4 the track's sixth station is Maestro, Beyond Yegge 8, and its next stop says how", async ({ dashboard: page, daemon }) => {
+  seedOrchestrator(daemon);
+  await setFlag(daemon, true);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await page.goto(`${daemon.baseURL}/#/achievements`);
+  const main = achievementsPage(page);
+  await expect(main).toContainText(/Level 4 of 5 · \d+ of \d+ earned\./);
+
+  const track = main.getByRole("list", { name: "Level track" });
+  const stations = track.locator(":scope > li");
+  await expect(stations).toHaveCount(6);
+  const station = (name: string) => stations.filter({ hasText: name });
+  await expect(track.locator("[aria-current=step]")).toContainText("Orchestrator");
+  // Level 0 sits below Yegge's levels and Maestro beyond them; neither reads as a Yegge number.
+  await expect(station("Newcomer").locator(".level-yegge")).toHaveText("Below Yegge 5");
+  await expect(station("Orchestrator").locator(".level-yegge")).toHaveText("Yegge 8");
+  await expect(station("Maestro").locator(".level-yegge")).toHaveText("Beyond Yegge 8");
+  await expect(station("Maestro")).toContainText("Conducting ensembles and residents by voice, across repositories");
+  await expect(main).not.toContainText(/Yegge (level )?null/);
+  const gates = main.getByRole("list", { name: "What Maestro needs" });
+  await expect(gates.getByRole("listitem")).toHaveText([
+    /^✓Ensembles run · 5, done$/, /^○All stations, still needed$/, /^○Spoken messages · 500120\/500, still needed$/,
+    /^○Cross-repository ship, still needed$/,
+  ]);
+
+  // The rail runs from the first station's centre to the sixth's, at a wide window and a narrower one.
+  const centre = async (locator: Locator) => { const box = (await locator.boundingBox())!; return box.x + box.width / 2; };
+  for (const width of [1400, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    const rail = (await main.locator(".level-rail").boundingBox())!;
+    expect(Math.abs(rail.x - await centre(station("Newcomer").locator(".level-dot"))), `rail start at ${width}px`).toBeLessThanOrEqual(2);
+    expect(Math.abs(rail.x + rail.width - await centre(station("Maestro").locator(".level-dot"))), `rail end at ${width}px`).toBeLessThanOrEqual(2);
+    // Maestro's gate chips stay inside its column.
+    const column = (await station("Maestro").boundingBox())!;
+    const chips = (await gates.boundingBox())!;
+    expect(chips.x >= column.x && chips.x + chips.width <= column.x + column.width + 0.5, `gates inside the column at ${width}px`).toBe(true);
+    await capture(main.locator(".level-track").first(), `track-${width}`);
+  }
+  await page.setViewportSize({ width: 1400, height: 900 });
+
+  const nextStop = main.getByRole("region", { name: "5 · Maestro" });
+  await expect(nextStop).toContainText("Beyond Yegge 8: conducting ensembles and residents by voice, across repositories");
+  // Voice addressing is off here, so the voice gate says to turn it on first.
+  await expect(nextStop).toContainText("How: Turn on Voice addressing in Settings > Feature flags first. Then, within 15 minutes, speak to three residents");
+  await expect(nextStop).toContainText("380 more to reach 500: messages you spoke that were delivered to an agent.");
+  await expect(nextStop).toContainText("120 of 500");
+  await expect(nextStop).toContainText("Attach two or more repositories to one task, and merge the pull request it opens in each.");
+  const ladder = main.getByRole("region", { name: "Ladders" }).getByRole("listitem").filter({ hasText: "Spoken messages" });
+  await expect(ladder).toContainText("120 / 250");
+  await expect(item(page, "All stations")).toContainText("How: Turn on Voice addressing");
+  await expect(item(page, "Cross-repository ship")).toContainText("Locked");
+  await capture(page, "page-level-4-maestro-next", 2200);
+});
+
+/** Insert one row, filling every NOT NULL column without a default that `values` leaves out. */
+function insertRow(db: DatabaseSync, table: string, values: Record<string, SQLInputValue>): void {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string; type: string; notnull: number; dflt_value: unknown }>;
+  const row: Record<string, SQLInputValue> = {};
+  for (const column of columns) {
+    if (column.name in values) row[column.name] = values[column.name]!;
+    else if (column.notnull && column.dflt_value === null) row[column.name] = /INT|REAL|NUM/i.test(column.type) ? 0 : "";
+  }
+  const names = Object.keys(row);
+  db.prepare(`INSERT INTO ${table} (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")})`).run(...names.map((name) => row[name]!));
+}
+
+/**
+ * Completed ensemble runs in history: one a guided tour ran, whose member's task carries the
+ * tour's `tour-demo` label, and, unless `tourOnly`, a real one beside it.
+ */
+function seedEnsembles(daemon: DaemonHandle, tourOnly = false): void {
+  const at = Date.now() - 5 * 86_400_000;
+  const runs: Array<readonly [string, string | null]> = [["e2e-ensemble-tour", JSON.stringify(["tour-demo"])]];
+  if (!tourOnly) runs.push(["e2e-ensemble-real", null]);
+  withDaemonDb(daemon, (db) => {
+    for (const [id, labels] of runs) {
+      insertRow(db, "tasks", {
+        id: `${id}-member`, title: `${id} member`, intent: "One attempt of an ensemble.", kind: "ship", agent: "claude",
+        repo_root: daemon.repo, status: "done", labels, created_at: at, updated_at: at,
+      });
+      insertRow(db, "ensemble_runs", { id, source_kind: "manual", source_key: id, status: "completed", created_at: at, updated_at: at, completed_at: at });
+      insertRow(db, "ensemble_members", {
+        id: `${id}-m`, run_id: id, role_key: "a", role_label: "A", ordinal: 0, wave: 0, task_id: `${id}-member`, status: "completed",
+        created_at: at, updated_at: at,
+      });
+    }
+  });
+}
+
+test("an ensemble a guided tour ran counts toward neither Ensemble conductor nor Ensembles run", async ({ dashboard: page, daemon }) => {
+  seedEnsembles(daemon);
+  await setFlag(daemon, true);
+  await page.goto(`${daemon.baseURL}/#/achievements`);
+  const main = achievementsPage(page);
+  await expect(main).toBeVisible();
+  // Only the real run counts: one ensemble, not two.
+  const ladder = main.getByRole("region", { name: "Ladders" }).getByRole("listitem").filter({ hasText: "Ensembles run" });
+  await expect(ladder.locator(".ladder-card-value")).toContainText(/^1\s*\/ 5/);
+  await expect(item(page, "Ensemble conductor")).toContainText("An ensemble run completed.");
+  const view = await api<{ ladders: Record<string, number> }>(daemon, "/api/achievements");
+  expect(view.ladders["ensembles-run"]).toBe(1);
+});
+
+test("an ensemble only a guided tour ran earns neither Ensemble conductor nor an Ensembles run tier", async ({ dashboard: page, daemon }) => {
+  seedEnsembles(daemon, true);
+  await setFlag(daemon, true);
+  await page.goto(`${daemon.baseURL}/#/achievements`);
+  const main = achievementsPage(page);
+  await expect(main).toBeVisible();
+  await expect(item(page, "Ensemble conductor")).toContainText("Locked");
+  await expect(item(page, "Ensemble conductor")).not.toContainText("An ensemble run completed.");
+  const ladder = main.getByRole("region", { name: "Ladders" }).getByRole("listitem").filter({ hasText: "Ensembles run" });
+  await expect(ladder.locator(".ladder-card-value")).toContainText(/^0\s*\/ 1/);
+  const view = await api<{ ladders: Record<string, number> }>(daemon, "/api/achievements");
+  expect(view.ladders["ensembles-run"] ?? 0).toBe(0);
 });
 
 test("a View link's item scrolls into view and is highlighted", async ({ dashboard: page, daemon }) => {

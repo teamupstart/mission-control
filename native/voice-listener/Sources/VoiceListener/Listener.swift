@@ -72,6 +72,17 @@ struct Directive: Decodable {
     /// is shown. Present only while the daemon's first-preview hold preview is on; absent, every
     /// preview shows as it always has. It never changes what is decoded or delivered as the final.
     let firstPreviewVoicedMs: Int?
+    /// The operator's custom words, present only while the daemon's preview is on and the list has
+    /// words. Every phrase is rescored for them, dictation included; absent, decoding is unchanged.
+    var vocabulary: [VocabularyWord]?
+}
+
+/// One custom word as the directive carries it: the spelling to write, the forms it is misheard
+/// as, and how strongly to favor it.
+struct VocabularyWord: Decodable, Equatable {
+    let word: String
+    let heardAs: [String]
+    let boost: String
 }
 
 struct Hello: Encodable {
@@ -80,6 +91,9 @@ struct Hello: Encodable {
     let configurableCapture = true
     let reportsSpeechOnset = true
     let reconcilesDirectOnsets: Bool? = hasHoldPipe ? true : nil
+    /// Protocol 4.4: the directive's custom `vocabulary` is rescored. The version above keeps
+    /// naming the hold pipe, so this capability says it instead of a minor bump.
+    let boostsVocabulary = true
     let backend = "fluidaudio"
     let devices = Array(Device.inputs().prefix(64))
     let modelLoaded: Bool
@@ -569,6 +583,8 @@ protocol SegmentTranscriber {
     var separator: String?
     /// The first-preview hold in force for this Always-on capture, or nil for none. Follows live edits.
     var firstPreviewVoicedMs: Int?
+    /// The custom words in force. Follows live edits: the next decode primes the new list.
+    var vocabulary: [VocabularyWord] = []
 
     let daemon: Daemon
     /// A push-to-talk hold: one message, which a discard reports to Recently heard.
@@ -612,11 +628,12 @@ protocol SegmentTranscriber {
     /// effect for speech that has not been decoded yet, and the first-preview hold from the next
     /// preview pass. Returns false when the capture must reopen.
     func applyLiveEdit(captureRevision: String?, held: Bool, endOfSpeechMs: Int, separator: String?,
-                       firstPreviewVoicedMs: Int?) -> Bool {
+                       firstPreviewVoicedMs: Int?, vocabulary: [VocabularyWord]? = nil) -> Bool {
         guard !held, let captureRevision, captureRevision == revision, let mic, mic.isRunning else { return false }
         mic.updateEndOfSpeechMs(endOfSpeechMs)
         self.separator = separator
         self.firstPreviewVoicedMs = firstPreviewVoicedMs
+        self.vocabulary = vocabulary ?? []
         return true
     }
 
@@ -997,7 +1014,8 @@ protocol SegmentTranscriber {
                 if capture {
                     guard (1...30_000).contains(duration) else { throw CaptureError.format }
                     if current?.applyLiveEdit(captureRevision: next.captureRevision, held: held, endOfSpeechMs: duration,
-                                              separator: next.separator, firstPreviewVoicedMs: next.firstPreviewVoicedMs) == true {
+                                              separator: next.separator, firstPreviewVoicedMs: next.firstPreviewVoicedMs,
+                                              vocabulary: next.vocabulary) == true {
                         revision = next.revision
                         continue
                     }
@@ -1039,6 +1057,7 @@ protocol SegmentTranscriber {
         batch.separator = held ? nil : next.separator
         // Push-to-talk previews are never held: a hold shows its words as before.
         batch.firstPreviewVoicedMs = held ? nil : next.firstPreviewVoicedMs
+        batch.vocabulary = next.vocabulary ?? []
         current = batch
         let limit = try next.limit(fallback: captureLimit)
         // Both callbacks run on the audio tap, inside the microphone's lock.
@@ -1100,7 +1119,8 @@ protocol SegmentTranscriber {
             }
             await previous?.value
             guard !Task.isCancelled else { return }
-            let boosting = try? await recognizer.prime(next.roster)
+            var primedWords = batch.vocabulary
+            var boosting = try? await recognizer.prime(next.roster, words: primedWords)
             // Posts one message: a segment of automatic speech, or every phrase of a released hold.
             @MainActor func deliver(_ buffered: [Segment]) async {
                 guard let first = buffered.first else { return }
@@ -1126,8 +1146,14 @@ protocol SegmentTranscriber {
                             // Every word came after key-up: nothing of this message was said in the hold.
                             guard !phrases.isEmpty else { note("clipped", "after-release"); return }
                         }
-                        // Only the opening phrase can carry the address the roster primes.
-                        let primed = daemon.isDictating(onset, revision: batch.revision) ? nil : boosting
+                        // A live edit changed the custom words: prime them again before this decode.
+                        if batch.vocabulary != primedWords {
+                            primedWords = batch.vocabulary
+                            boosting = try? await recognizer.prime(next.roster, words: primedWords)
+                        }
+                        // Only the opening phrase can carry the address the roster primes. The custom words
+                        // apply to every phrase, dictation included.
+                        let primed = daemon.isDictating(onset, revision: batch.revision) ? boosting?.withoutAddress : boosting
                         var transcripts: [(segment: Segment, transcript: Recognizer.Transcript?)] = []
                         decoded.removeLast(max(0, decoded.count - phrases.count))
                         for (index, phrase) in phrases.enumerated() {
@@ -1135,7 +1161,8 @@ protocol SegmentTranscriber {
                                 transcripts.append((phrase, decoded[index].transcript))
                                 continue
                             }
-                            let words = try await batch.transcribe(phrase, using: recognizer, boosting: index == 0 ? primed : nil)
+                            let words = try await batch.transcribe(phrase, using: recognizer,
+                                                                   boosting: index == 0 ? primed : primed?.withoutAddress)
                             try Task.checkCancellation()
                             decoded.removeLast(decoded.count - index)
                             decoded.append((phrase.endedAt, words))

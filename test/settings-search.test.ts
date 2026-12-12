@@ -192,15 +192,16 @@ function renderedAnchors(): Set<string> {
     }));
     for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
   }
-  // Voice shows one tab at a time too, selected during render by a deep link.
+  // Voice shows one tab at a time too, selected during render by a deep link. Its previews are
+  // on, as the page's are, so a preview's group (Custom words) is rendered with its tab.
   for (const tab of VOICE_SETTINGS_TABS) {
-    const html = renderToStaticMarkup(createElement(VoiceSettingsPanel, {
+    const html = renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: FLAGS_ON }, createElement(VoiceSettingsPanel, {
       state: VOICE_STATE,
       voice: null,
       onNavigate: () => {},
       jumpAnchor: tab.anchors[0],
       jumpRequestId: 1,
-    }));
+    })));
     for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
   }
   return anchors;

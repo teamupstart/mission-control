@@ -369,6 +369,7 @@ export function upsertSdkSession(write: SdkSessionWrite, now = Date.now()): stri
          resident_compaction_token_limit = COALESCE(excluded.resident_compaction_token_limit, sdk_sessions.resident_compaction_token_limit),
          recovery_process_json = NULL, driver_instance = excluded.driver_instance, tracked_child_daemon = excluded.tracked_child_daemon, runtime_closed_at = NULL, observed_boot = NULL,
          retired_child_earliest = NULL, retired_child_latest = NULL, retired_owner_json = NULL,
+         ended_unexpectedly_at = NULL,
          updated_at = excluded.updated_at`,
     )
     .run(
@@ -418,6 +419,24 @@ export function setSdkSessionConversation(id: string, agentSessionId: string, no
   openDb()
     .prepare(`UPDATE sdk_sessions SET agent_session_id = ?, updated_at = ? WHERE id = ?`)
     .run(agentSessionId, now, id);
+}
+
+/**
+ * Record that this session's runtime went away without anybody asking: a driver that ended
+ * with no stop, hibernation, handoff or shutdown in progress, or a live row a dead daemon left.
+ * Durable, so a resident a previous daemon run left recoverable is still recognised. The first
+ * mark is kept. Adoption clears it (`upsertSdkSession`), and so does `clearSdkSessionUnexpectedEnd`.
+ */
+export function markSdkSessionEndedUnexpectedly(id: string, now = Date.now()): void {
+  openDb().prepare("UPDATE sdk_sessions SET ended_unexpectedly_at = COALESCE(ended_unexpectedly_at, ?) WHERE id = ?").run(now, id);
+}
+
+export function clearSdkSessionUnexpectedEnd(id: string): void {
+  openDb().prepare("UPDATE sdk_sessions SET ended_unexpectedly_at = NULL WHERE id = ? AND ended_unexpectedly_at IS NOT NULL").run(id);
+}
+
+export function sdkSessionEndedUnexpectedly(id: string): boolean {
+  return !!openDb().prepare("SELECT 1 FROM sdk_sessions WHERE id = ? AND ended_unexpectedly_at IS NOT NULL").get(id);
 }
 
 export function setSdkSessionStatus(

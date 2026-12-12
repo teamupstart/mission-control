@@ -67,6 +67,7 @@ follow the dashboard's feature and build gates.
 | `voice-focus-spoken` | 3 | Read/write | `voice.focusSpoken` speaks one short line after a voice focus, in Mission Control's voice, while Speak replies aloud is on. On by default. |
 | `voice-plan-forms` | 3 | Read/write | `voice.planFormsByVoice` controls form filling. Submission still requires a separate operator gesture. |
 | `voice-heard-log` | 3 | Read/write and action | `voice.heardLog` keeps the text of what voice heard for seven days. A session can turn it off. Turning it on requires the operator because it keeps ambient speech. Clear log is an operator action in Settings > Voice. |
+| `voice-custom-words` | 3 | Read/write | `voice.customWords` is a versioned replacement of the whole custom word list: each entry's `word`, up to five `heardAs` forms and a `boost` of `gentle`, `normal` or `strong`. Available while the `voice` and `voice-custom-words` flags are on. A write states the voice config revision it replaces. |
 | `grill-first-defaults` | 2 | Read/write | `skills.grillFirstKinds`, a versioned replacement of the task-kind list |
 | `worktree-policy` | 2 | Read/write | `worktrees.enabled`, `worktrees.taskRetentionDays`, `worktrees.recoveryDiffRetentionDays` and `worktrees.maxSlots`. Existing repository records expose their enabled and slot-cap leaves under a stable hashed repository key. |
 | `native-worktree-pools` | 3 | Status and actions | Worktree manager leases, adopted directories and pool operations. Cache preferences are under Storage |
@@ -146,7 +147,7 @@ follow the dashboard's feature and build gates.
 
 | Surface | Phase | Disposition | Owner and leaves |
 | --- | --- | --- | --- |
-| Display and dashboard chrome | 2 | Read/write | Installation-wide UI config `keybindingHints`, dock and fold state (`residentDrawerPinned`, `conversationRailCollapsed`, `blockedFrameCollapsed`, `collapsedBoardColumns`, `sessionRailFolded`), and individual alerts preferences. Expanded Board columns and per-conversation view overrides are window-local. |
+| Display and dashboard chrome | 2 | Read/write | Installation-wide UI config `keybindingHints`, dock and fold state (`residentDrawerPinned`, `conversationRailCollapsed`, `blockedFrameCollapsed`, `collapsedBoardColumns`, `sessionRailFolded`), the Copilot console's `copilot.dock` and `copilot.size` while the `copilot` preview is on, and individual alerts preferences. Expanded Board columns and per-conversation view overrides are window-local. The console's open state, left-dock width and dragged height are saved in `ui.copilot` by the console itself, with no search entries. |
 | Keyboard | 3 | Operational | Reset all shortcuts replaces the full map. Per-chord settings are assigned to phase 2. |
 | Setup and tours | 3 | Read/write and protected | `ui.showToursOnStartup` and `dispatch.launcher.prompt` use their existing owners. The desktop updater owns Alpha, which can enable multiple previews, and install/restart. Tour launch, dismissal and announcements are runtime state. |
 | Setup integrations | 3 | Protected and operational | Connection, repair, installation, provider login, model refresh and diagnostics stay with the operator. |

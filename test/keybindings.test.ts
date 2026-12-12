@@ -362,6 +362,9 @@ test("file actions own Shift+F, Shift+O, and l and every default round-trips fro
     // Shift+I, the session's Intent tab (the `editable-intent` preview). The same "i" as the
     // Inbox's, so shift has to survive the round trip for the two to be different keys.
     chordFromEvent(key("I", { shift: true })),
+    // Shift+C, the Copilot console (the `copilot` preview). The same "c" as the bare `complete`
+    // chord and ⌃C, so shift has to survive the round trip for all three to differ.
+    chordFromEvent(key("C", { shift: true })),
   ]);
   for (const a of ACTIONS) assert.ok(producible.has(a.defaultBinding), `${a.id} unreachable`);
 });
@@ -579,7 +582,7 @@ test("inbox is a global toggle defaulting to i, gated by the inbox-title-bar fla
   // `e` keeps its contextual behaviour beside it.
   assert.equal(ACTIONS.find((a) => a.id === "review")?.defaultBinding, "e");
   // The gated actions: no other shortcut changes with a flag.
-  assert.deepEqual(ACTIONS.filter((a) => a.featureFlag).map((a) => a.id), ["inbox", "sessionIntent"]);
+  assert.deepEqual(ACTIONS.filter((a) => a.featureFlag).map((a) => a.id), ["inbox", "copilotConsole", "sessionIntent"]);
 
   setBinding("inbox", "shift+u");
   assert.equal(stored().inbox, "shift+u");

@@ -4,7 +4,7 @@ import { isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/h
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt, MissionReport } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
-import { EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
+import { COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
 import { featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
 import { recordSessionRetroCorrection } from "./outcome-ledger/store.ts";
 import type { VoiceRouter } from "./voice/router.ts";
@@ -189,7 +189,7 @@ import {
   reduceHookSubagents,
   type HookSubagentState,
 } from "./harness/hook-subagents.ts";
-import type { HookSpec } from "./harness/types.ts";
+import type { HookSpec, SdkTurnFailure } from "./harness/types.ts";
 // Who typed a given user turn, reserved at delivery by every non-human sender. Read here so
 // a packet this daemon typed is never captured as the human's Goal - see
 // `isDaemonAuthoredPrompt`. The CONSUMING reader: one delivery buys one suppression, so the
@@ -310,6 +310,8 @@ import {
   taskWorkEpisodeForTask,
   taskAutomaticCleanupSummaries,
   taskResidentRestartSummaries,
+  systemResidentTaskIds,
+  withSystemResidentMark,
   taskSessionClosureForSession,
   getTaskSessionClosure,
   listTaskSessionClosures,
@@ -454,11 +456,20 @@ export interface SessionCompacted {
   sessionId: string;
 }
 
+/** A driver-run session's turn ended. See `Registry.onDriverTurnDone`. */
+export interface DriverTurnDone {
+  sessionId: string;
+  /** Why the provider ended it early, or null for an ordinary end. */
+  failure: SdkTurnFailure | null;
+}
+
 /** One pending turn's bytes positively reached the agent. See `Registry.onTurnDelivered`. */
 export interface TurnDelivered {
   sessionId: string;
   /** The `pending_turns` row id returned by `submit()`. */
   turnId: string;
+  /** The operator's own words, when a person wrote the turn rather than the daemon. */
+  humanText?: string;
   deliveredAt: number;
   /** For a spoken message, the work-cycle generation observed at handoff. */
   spoken?: { generation: number };
@@ -2189,6 +2200,11 @@ export class Registry extends EventEmitter {
     if (featureEnabled(VOICE_FLAG)) this.emitEvent(event);
   }
 
+  /** Copilot's `copilot_show` (C9), only while its flag is on. Never replayed: a reconnect carries none. */
+  emitCopilotShow(event: Extract<ServerEvent, { type: "copilot_show" }>): void {
+    if (featureEnabled(COPILOT_FLAG_ID)) this.emitEvent(event);
+  }
+
   emitVoiceCard(card: VoiceCard): void {
     if (featureEnabled(VOICE_FLAG)) this.emitEvent({ type: "voice_card", card });
   }
@@ -2863,6 +2879,17 @@ export class Registry extends EventEmitter {
   onCompacted(fn: (e: SessionCompacted) => void): () => void {
     this.on("session_compacted", fn);
     return () => this.off("session_compacted", fn);
+  }
+
+  /**
+   * A driver-run session's turn ended, with the failure its provider reported, if any. Internal,
+   * like `onCompacted`: a resident's model fallback relaunches on an `exhausted` one, and an
+   * ordinary end tells it the last human message was answered (`src/server/residents/fallback.ts`).
+   * Listeners must not throw.
+   */
+  onDriverTurnDone(fn: (e: DriverTurnDone) => void): () => void {
+    this.on("driver_turn_done", fn);
+    return () => this.off("driver_turn_done", fn);
   }
 
   /** Internal Inspector-to-workflow wakeup. This is deliberately not browser SSE. */
@@ -4338,6 +4365,9 @@ export class Registry extends EventEmitter {
           this.applyWorkCycleOnly(s, "turn_completed", now, now);
         }
         this.recordDriverTurnUsage(s, evt.usage, now, evt.usageSnapshot);
+        // After the idle transition above, so a listener that relaunches the session's work
+        // elsewhere reads it idle. Nothing else changes: an exhausted turn ends like any other.
+        this.emit("driver_turn_done", { sessionId: id, failure: evt.failure ?? null } satisfies DriverTurnDone);
         return;
       case "rate_limits":
         this.recordRateLimits(evt.rateLimits);
@@ -8217,10 +8247,13 @@ export class Registry extends EventEmitter {
   lineSummaryNow(now = Date.now(), fleetCost = this.fleetCostNow(now)): LineSummary {
     const sources = getTaskSourcesConfig().sources;
     const status = new Map(taskSourceStatuses(sources).map((s) => [s.sourceId, s]));
+    // Copilot, the system resident, runs out of sight, so the strip leaves its sessions and tasks
+    // out, live or ended, just as the dashboard's fleet surfaces do (`Task.systemResident`).
+    const hidden = new Set([...this.tasks.values()].filter((task) => task.systemResident).map((task) => task.id));
     return foldLineSummary({
       now,
-      sessions: [...this.sessions.values()],
-      tasks: [...this.tasks.values()],
+      sessions: [...this.sessions.values()].filter((session) => !(session.task && hidden.has(session.task.id))),
+      tasks: [...this.tasks.values()].filter((task) => !hidden.has(task.id)),
       backlogPlan: getBacklogPlan(),
       schedules: [...this.schedules.values()],
       taskSources: sources.map((source) => ({ source, status: status.get(source.id) })),
@@ -9376,8 +9409,12 @@ export class Registry extends EventEmitter {
     // Re-derived on every resident write rather than trusted from the caller. A writer that
     // built its row from a copy taken before Restart ended the run would otherwise broadcast it
     // without the record, and the replaced session would silently lose its Complete offer.
+    // The system mark likewise: from the task's durable run, so it holds after the run ends.
     const published: Task = written.kind === "resident"
-      ? { ...written, residentRestart: taskResidentRestartSummaries([written.id]).get(written.id) ?? null }
+      ? withSystemResidentMark(
+        { ...written, residentRestart: taskResidentRestartSummaries([written.id]).get(written.id) ?? null },
+        systemResidentTaskIds(),
+      )
       : written;
     const previous = this.tasks.get(published.id);
     const workUnitId = this.publishedWorkUnitId(published, previous);

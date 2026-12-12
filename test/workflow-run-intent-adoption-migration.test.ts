@@ -27,12 +27,13 @@ test("a schema 131 database gains the empty run intent adoption table", () => {
   db.closeDb();
 
   const upgraded = db.openDb();
-  assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 132);
-  assert.equal(db.CURRENT_DATABASE_SCHEMA_VERSION, 132);
+  // Later schemas build on this one: it upgrades all the way to the current version.
+  assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, db.CURRENT_DATABASE_SCHEMA_VERSION);
+  assert.ok(db.CURRENT_DATABASE_SCHEMA_VERSION >= 132);
   assert.ok(tables().includes("workflow_run_intent_adoptions"));
   assert.equal((upgraded.prepare("SELECT COUNT(*) AS n FROM workflow_run_intent_adoptions").get() as { n: number }).n, 0);
   assert.deepEqual(new WorkflowStore().listRunIntentAdoptions("run-none"), []);
 
   db.closeDb();
-  assert.equal((db.openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 132);
+  assert.equal((db.openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version, db.CURRENT_DATABASE_SCHEMA_VERSION);
 });

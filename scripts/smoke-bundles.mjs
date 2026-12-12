@@ -171,6 +171,17 @@ async function smokeDaemon() {
           await new Promise((r) => setTimeout(r, POLL_MS));
         }
         console.log("[smoke] event-loop watchdog worker loads from the build");
+        // Same for the WAL checkpoint worker: a missing bundle only moves checkpoints back onto
+        // the event loop, so the daemon keeps serving and only this line can notice.
+        while (!/\[sqlite\] checkpoint worker ready/.test(output)) {
+          if (/\[sqlite\] checkpoint worker failed/.test(output) || Date.now() > readyBy || exited) {
+            fail("the daemon's WAL checkpoint worker did not report ready from the build");
+            console.error(output.trimEnd());
+            return;
+          }
+          await new Promise((r) => setTimeout(r, POLL_MS));
+        }
+        console.log("[smoke] WAL checkpoint worker loads from the build");
         await smokeForeman(home);
         return;
       }

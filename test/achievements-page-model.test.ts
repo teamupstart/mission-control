@@ -88,10 +88,10 @@ test("an item says what you did once unlocked, and how to unlock it while locked
   assert.equal(chat.when, "Locked");
 });
 
-test("Call sign and Speak up tell you to turn Voice on first while it is off", () => {
+test("Call sign, Speak up and All stations tell you to turn Voice on first while it is off", () => {
   const off = achievementsModel(view(), context).groups.flatMap((group) => group.items);
   const on = achievementsModel(view(), { ...context, voice: true }).groups.flatMap((group) => group.items);
-  for (const id of ["call-sign", "speak-up"]) {
+  for (const id of ["call-sign", "speak-up", "all-stations"]) {
     assert.match(off.find((item) => item.def.id === id)!.text, /^Turn on Voice addressing/);
     assert.doesNotMatch(on.find((item) => item.def.id === id)!.text, /Voice addressing/);
     // Untagged either way: voice achievements are never hidden or marked as a preview.
@@ -112,14 +112,15 @@ test("dates: backfilled unlocks say Before the enable day, live ones Just now or
 
 test("stations list the gates in plan.md, with ladder progress, and the next stop follows the level", () => {
   const unlocked = new Set(["first-ship", "three-at-once", "on-the-calendar", "prs-shipped:50"]);
-  const stations = stationModels(2, unlocked, { "prs-shipped": 61 });
-  assert.deepEqual(stations.map((station) => station.state), ["done", "done", "current", "next", "future"]);
+  const stations = stationModels(2, unlocked, { "prs-shipped": 61 }, false);
+  assert.deepEqual(stations.map((station) => station.state), ["done", "done", "current", "next", "future", "future"]);
   assert.deepEqual(stations.map((station) => station.gates.map((gate) => gate.label)), [
     [],
     ["First ship"],
     ["Three at once", "PRs shipped · 50", "On the calendar"],
     ["Ten at once", "PRs shipped · 250", "Standing orders"],
     ["Command deck", "Your own resident", "Workflow author"],
+    ["Ensembles run · 5", "All stations", "Spoken messages · 500", "Cross-repository ship"],
   ]);
   const fleet = stations[3]!;
   const prs = fleet.gates.find((gate) => gate.key === "prs-shipped:250")!;
@@ -129,11 +130,25 @@ test("stations list the gates in plan.md, with ladder progress, and the next sto
 
   const model = achievementsModel(view({ level: 2, unlocks: [...unlocked].map((key) => ({ key, unlockedAt: NOW, source: "live" as const })), ladders: { "prs-shipped": 61 } }), context);
   assert.equal(model.next?.level.name, "Fleet");
-  // Two whole levels and a sliver of the third: 61/250 of one gate out of three.
-  assert.ok(Math.abs(model.railFill - ((2 + 61 / 250 / 3) / 4) * 100) < 1e-9);
-  const top = achievementsModel(view({ level: 4 }), context);
+  // Two whole levels and a sliver of the third: 61/250 of one gate out of three, of five spans.
+  assert.ok(Math.abs(model.railFill - ((2 + 61 / 250 / 3) / 5) * 100) < 1e-9);
+
+  // At level 4, Maestro is the next stop; its voice gate says to turn Voice on first while the
+  // preview is off, and its Spoken messages gate counts toward 500.
+  const orchestrator = achievementsModel(view({ level: 4, ladders: { "spoken-messages": 120, "ensembles-run": 5 } }), context);
+  assert.equal(orchestrator.next?.level.name, "Maestro");
+  const gate = (key: string) => orchestrator.next!.gates.find((candidate) => candidate.key === key)!;
+  assert.match(gate("all-stations").how, /^Turn on Voice addressing in Settings > Feature flags first\. Then, within 15 minutes/);
+  assert.deepEqual(gate("spoken-messages:500").progress, { value: 120, tier: 500 });
+  assert.equal(gate("spoken-messages:500").how, "380 more to reach 500: messages you spoke that were delivered to an agent.");
+  const voiceOn = stationModels(4, new Set(), {}, true)[5]!.gates.find((candidate) => candidate.key === "all-stations")!;
+  assert.match(voiceOn.how, /^Within 15 minutes, speak to three residents/);
+  // Four whole spans of five, plus Maestro's share: Ensembles run at its tier, 120/500 spoken.
+  assert.ok(Math.abs(orchestrator.railFill - ((4 + (1 + 120 / 500) / 4) / 5) * 100) < 1e-9);
+
+  const top = achievementsModel(view({ level: 5 }), context);
   assert.equal(top.next, null);
-  assert.equal(railFill(4, top.stations), 100);
+  assert.equal(railFill(5, top.stations), 100);
 });
 
 test("ladder ticks are log-spaced, labelled, and mark the tiers a level needs", () => {

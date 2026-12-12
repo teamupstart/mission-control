@@ -1158,8 +1158,9 @@ test("Pi terminal uses an absolute extension path and sends pinned instructions 
   const intent = "THE-OPERATOR-REQUEST";
   const baseline = await terminalDispatch({ agent: "pi", repo, taskId: "pi-none", intent });
   assert.equal(baseline.env[MISSION_PI_DISPATCH_INSTRUCTIONS_ENV], "");
-  assert.equal(baseline.argv[1], resolve("pi-relative-extension-dir", "mission-control.js"));
-  assert.deepEqual(baseline.argv, ["--extension", baseline.argv[1], "--session-id", baseline.argv[3],
+  // The private skill path precedes the extension arguments.
+  const extension = resolve("pi-relative-extension-dir", "mission-control.js");
+  assert.deepEqual(baseline.argv.slice(-5), ["--extension", extension, "--session-id", baseline.argv.at(-2),
     withTaskKindContract(registryTask(baseline, "pi-none"), intent, {
       planDiscovery: await taskPlanDiscovery(registryTask(baseline, "pi-none")),
     })]);
@@ -1169,7 +1170,7 @@ test("Pi terminal uses an absolute extension path and sends pinned instructions 
   const expectedPrompt = withTaskKindContract(registryTask(run, "pi-rule"), intent, {
     planDiscovery: await taskPlanDiscovery(registryTask(run, "pi-rule")),
   });
-  assert.deepEqual(run.argv, ["--extension", baseline.argv[1], "--session-id", run.argv[3], expectedPrompt]);
+  assert.deepEqual(run.argv.slice(-5), ["--extension", extension, "--session-id", run.argv.at(-2), expectedPrompt]);
   assert.equal(run.env[MISSION_PI_DISPATCH_INSTRUCTIONS_ENV], BLOCK);
   assert.equal(run.prompt, expectedPrompt);
   assert.equal(run.prompt.includes(RULE), false);

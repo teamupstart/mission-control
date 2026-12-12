@@ -229,9 +229,12 @@ test("the Skills panel names Gemini CLI's skills directory only while its previe
 }) => {
   await page.goto(`${daemon.baseURL}/#/settings/skills`);
   const blurb = page.locator(".skills-blurb");
-  await expect(blurb).toContainText("~/.claude/skills");
+  const globalInstall = page.locator(".kb-row").filter({
+    has: page.getByRole("checkbox", { name: "Also install for sessions Mission Control didn't start" }),
+  });
+  await expect(globalInstall).toContainText("~/.claude/skills");
   // Off: the reconciler writes nothing into ~/.gemini/skills, so the panel does not claim it.
-  await expect(blurb).not.toContainText("~/.gemini/skills");
+  await expect(globalInstall).not.toContainText("~/.gemini/skills");
   await expect(blurb).not.toContainText("Gemini CLI");
 
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
@@ -240,7 +243,7 @@ test("the Skills panel names Gemini CLI's skills directory only while its previe
   await expect(flag).toHaveAccessibleName("Gemini CLI and SDK: on");
 
   await page.goto(`${daemon.baseURL}/#/settings/skills`);
-  await expect(blurb).toContainText("~/.gemini/skills");
+  await expect(globalInstall).toContainText("~/.gemini/skills");
   await expect(blurb).toContainText("Dispatched, identity-bound Pi or Gemini CLI sessions also reload at idle");
   await shoot(page, "skills-panel-gemini-on");
 });

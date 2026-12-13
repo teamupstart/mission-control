@@ -17,7 +17,7 @@
  * Every assertion here is the INVERSE of the stall this replaced: where a `manual` version
  * still waits (and must), that is asserted too.
  */
-import { after, test } from "node:test";
+import { after, afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -49,6 +49,17 @@ import { tempDir } from "./temp-root.mjs";
 // why every server import below is dynamic - a static import would be hoisted above this line.
 const home = tempDir("workflow-resumption-");
 process.env.MISSION_HOME = home;
+// A running observer can still query SQLite after its test has returned.
+const managers = new Set<Harness["manager"]>();
+afterEach(async () => {
+  await Promise.all(Array.from(managers, async manager => {
+    await manager.stop();
+    await manager.settleBackgroundWork();
+    // stop clears the retention timer but the startup reconciliation may still be reading.
+    await waitFor(() => !manager["retentionRunning"], "workflow retention did not finish");
+  }));
+  managers.clear();
+});
 after(() => {
   closeDb();
   rmSync(home, { recursive: true, force: true });
@@ -351,6 +362,7 @@ function harness(
       }),
     },
   });
+  managers.add(manager);
   const app = buildApp({
     authorizeWorkflowDecision: async input => "reviewId" in input
       && input.requestId === "a2345678-1234-4234-8234-123456789abc",

@@ -88,8 +88,11 @@ export function serviceJobs({ executable, appRoot, stateDir, env = {} }) {
     MISSION_APP_ROOT: appRoot,
     [SERVICE_MARKER_KEY]: "1",
   };
-  if (env.MISSION_HOME) base.MISSION_HOME = env.MISSION_HOME;
-  if (env.MISSION_PORT) base.MISSION_PORT = env.MISSION_PORT;
+  // The resolved state directory, not whichever override was set: an install configured through FLEET_HOME or
+  // HARNESS_HOME must keep its data when launchd, not the shell, starts the daemon.
+  base.MISSION_HOME = stateDir;
+  const port = env.MISSION_PORT ?? env.FLEET_PORT ?? env.HARNESS_PORT;
+  if (port) base.MISSION_PORT = port;
   return [
     { label: DAEMON_LABEL, role: "daemon", executable, entry: join(appRoot, SERVER_ENTRY), workingDirectory: appRoot,
       env: { ...base, MISSION_WEB_DIR: join(appRoot, "dist", "web") }, logPath: join(stateDir, "daemon.log") },
@@ -104,6 +107,28 @@ export function classifyPlist(text) {
   if (text.includes(SERVICE_MARKER_KEY)) return "owned";
   if (text.includes(LEGACY_ENTRY)) return "legacy";
   return "foreign";
+}
+
+/**
+ * An older-label plist is ours to replace only when it plainly runs the `install-service` entry the older
+ * scripts wrote. Anything else there (a customised job) is somebody else's and is left alone.
+ */
+export function classifyOlderPlist(text) {
+  if (text === null) return "absent";
+  return text.includes(LEGACY_ENTRY) || /scripts\/start-service|src\/server\/index\.ts/.test(text) ? "legacy" : "foreign";
+}
+
+/** One value from a plist's EnvironmentVariables, or null. */
+export function plistEnv(text, key) {
+  const m = new RegExp("<key>" + key + "</key>\\s*<string>([^<]*)</string>").exec(text ?? "");
+  return m ? unxml(m[1]) : null;
+}
+
+/** The port and state home an installed service of ours runs with, so a shell started without them can find it. */
+export function installedEndpoint(home) {
+  const text = readPlist(plistPathFor(home, DAEMON_LABEL));
+  if (classifyPlist(text) !== "owned") return null;
+  return { port: plistEnv(text, "MISSION_PORT"), stateDir: plistEnv(text, "MISSION_HOME") };
 }
 
 function readPlist(path) {
@@ -145,7 +170,12 @@ export function launchd({ uid = process.getuid?.() ?? 501, run = realLaunchctl }
 const isLoaded = async (ld, label) => (await ld.print(label)).loaded;
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Every job's file and launchd state, and the one word that summarizes them. */
+/**
+ * Every job's file and launchd state, and the one word that summarizes them. `loaded` needs a running process
+ * for both jobs, not just a registration: a job whose daemon cannot take the state lock (the app owns it) is
+ * loaded with no pid. `health` is handed the daemon pid launchd owns, so an answer from some other daemon
+ * on the port (the app's own) does not read as the service being healthy.
+ */
 export async function serviceStatus({ home, ld = launchd(), health }) {
   const jobs = [];
   for (const label of SERVICE_LABELS) {
@@ -160,9 +190,10 @@ export async function serviceStatus({ home, ld = launchd(), health }) {
   if (daemon.kind === "legacy") state = "legacy";
   else if (jobs.every((j) => j.kind === "absent")) state = "not-installed";
   else if (jobs.some((j) => j.kind === "owned" && j.executable && !existsSync(j.executable))) state = "app-missing";
-  else if (jobs.every((j) => j.kind === "owned" && j.loaded)) state = "loaded";
-  else state = "installed-not-loaded";
-  const healthy = health && state === "loaded" ? await health() : null;
+  else if (!jobs.every((j) => j.kind === "owned" && j.loaded)) state = "installed-not-loaded";
+  else if (jobs.some((j) => j.pid === null)) state = "not-running";
+  else state = "loaded";
+  const healthy = health && state === "loaded" ? await health(daemon.pid) : null;
   return { state, jobs, daemon, foreman, healthy };
 }
 
@@ -175,34 +206,72 @@ async function bootoutAndWait(ld, label, sleep, attempts = 120) {
   return false;
 }
 
+const failure = (label, r) => ({ label, message: String(r.stderr || r.stdout).trim() || "launchctl exited " + r.code });
+
 /**
- * Write both plists and load them.
- * Refuses when a label holds somebody else's plist, or the npm `install-service` plist unless `replaceLegacy`.
+ * Write both plists and load them, all or nothing.
+ *
+ * Refuses, before touching anything, when a label holds somebody else's plist, or the `npm run install-service`
+ * plist (or an older label's) without `replaceLegacy`. An older label is replaced only when it verifiably is that
+ * old job. If any step fails, what this call did is undone: new jobs are booted out and their plists removed, and
+ * every plist and loaded job it replaced is put back.
  */
 export async function installService({ home, executable, appRoot, stateDir, env = {}, ld = launchd(), replaceLegacy = false, sleep = realSleep }) {
   const jobs = serviceJobs({ executable, appRoot, stateDir, env });
+  const older = [];
   for (const job of jobs) {
     const path = plistPathFor(home, job.label);
     const kind = classifyPlist(readPlist(path));
     if (kind === "foreign") return { ok: false, reason: "foreign", message: path + " was not written by Mission Control, so it was left alone. Move it aside to install the service." };
     if (kind === "legacy" && !replaceLegacy) return { ok: false, reason: "legacy", message: "The " + job.label + " LaunchAgent from `npm run install-service` is installed. It runs the daemon from a repository clone and never runs Foreman. Re-run with --replace-legacy to replace it." };
   }
-  // Older labels always go: they would hold the port too.
-  for (const old of OLDER_LABELS) {
-    const path = plistPathFor(home, old);
-    if (existsSync(path)) { await bootoutAndWait(ld, old, sleep); rmSync(path, { force: true }); }
+  for (const label of OLDER_LABELS) {
+    const path = plistPathFor(home, label);
+    const text = readPlist(path);
+    const kind = classifyOlderPlist(text);
+    if (kind === "absent") continue;
+    if (kind === "foreign") return { ok: false, reason: "foreign", message: path + " is not a job Mission Control recognises, so it was left alone. If it is not needed, remove it, then install the service." };
+    if (!replaceLegacy) return { ok: false, reason: "legacy", message: "An older Mission Control LaunchAgent (" + label + ") is installed and would hold the port. Re-run with --replace-legacy to replace it." };
+    older.push({ label, path, text, wasLoaded: await isLoaded(ld, label) });
   }
-  mkdirSync(stateDir, { recursive: true });
-  const written = [];
+  const snapshots = [];
   for (const job of jobs) {
     const path = plistPathFor(home, job.label);
-    // A job already loaded (ours or the legacy one) is unloaded first so launchd re-reads the file.
-    if (await isLoaded(ld, job.label)) await bootoutAndWait(ld, job.label, sleep);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, renderPlist(job));
-    const r = await ld.bootstrap(path);
-    if (r.code !== 0) return { ok: false, reason: "launchctl", message: "launchctl could not load " + job.label + ": " + (String(r.stderr || r.stdout).trim() || "exit " + r.code) };
-    written.push(path);
+    snapshots.push({ label: job.label, path, text: readPlist(path), wasLoaded: await isLoaded(ld, job.label) });
+  }
+
+  const rollback = async () => {
+    for (const snap of [...snapshots].reverse()) {
+      if (await isLoaded(ld, snap.label)) await bootoutAndWait(ld, snap.label, sleep);
+      if (snap.text === null) rmSync(snap.path, { force: true });
+      else writeFileSync(snap.path, snap.text);
+    }
+    for (const old of older) writeFileSync(old.path, old.text);
+    for (const snap of [...snapshots, ...older]) {
+      if (snap.wasLoaded && snap.text !== null) await ld.bootstrap(snap.path);
+    }
+  };
+
+  mkdirSync(stateDir, { recursive: true });
+  const written = [];
+  try {
+    for (const old of older) {
+      if (old.wasLoaded && !(await bootoutAndWait(ld, old.label, sleep))) throw new Error(old.label + " would not stop");
+      rmSync(old.path, { force: true });
+    }
+    for (const job of jobs) {
+      const path = plistPathFor(home, job.label);
+      // A job already loaded (ours or the legacy one) is unloaded first so launchd re-reads the file.
+      if (await isLoaded(ld, job.label) && !(await bootoutAndWait(ld, job.label, sleep))) throw new Error(job.label + " would not stop");
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, renderPlist(job));
+      const r = await ld.bootstrap(path);
+      if (r.code !== 0) throw Object.assign(new Error("launchctl could not load " + job.label + ": " + failure(job.label, r).message), { launchctl: true });
+      written.push(path);
+    }
+  } catch (error) {
+    await rollback().catch(() => undefined);
+    return { ok: false, reason: "launchctl", message: (error instanceof Error ? error.message : String(error)) + ". Nothing was left installed." };
   }
   return { ok: true, plists: written };
 }
@@ -210,42 +279,46 @@ export async function installService({ home, executable, appRoot, stateDir, env 
 /**
  * Unload and delete both plists. State, token and logs stay. Idempotent. A legacy or foreign plist is left alone.
  *
- * This can run inside the daemon it stops (Settings > Turn off, answered by the service's own daemon), and
- * booting that job out kills the caller. So everything that must survive that is done first: Foreman goes
- * (it is not the caller), then the daemon's plist is deleted, and only then is the daemon booted out. The
- * shell's takeover watches for that plist, and a plist that stayed behind would bring the service back at
- * the next login.
+ * A plist is deleted only once its job is confirmed gone, so a job that would not stop stays visible to status
+ * and to the next uninstall. The daemon is the exception: this can run inside the daemon it stops (Settings >
+ * Turn off), where booting it out ends the caller, so its plist goes first and is put back if the daemon is
+ * still loaded when the bootout returns. The shell's takeover watches that plist, and one left behind would
+ * bring the service back at the next login.
  */
 export async function uninstallService({ home, ld = launchd(), sleep = realSleep }) {
   const removed = [];
+  const failures = [];
   for (const label of [FOREMAN_LABEL, DAEMON_LABEL]) {
     const path = plistPathFor(home, label);
-    if (classifyPlist(readPlist(path)) !== "owned") continue;
-    if (label === DAEMON_LABEL) {
-      rmSync(path, { force: true });
-      removed.push(path);
-      await bootoutAndWait(ld, label, sleep);
-    } else {
-      await bootoutAndWait(ld, label, sleep);
-      rmSync(path, { force: true });
-      removed.push(path);
+    const text = readPlist(path);
+    if (classifyPlist(text) !== "owned") continue;
+    if (label === DAEMON_LABEL) rmSync(path, { force: true });
+    const stopped = await bootoutAndWait(ld, label, sleep);
+    if (!stopped) {
+      if (label === DAEMON_LABEL) writeFileSync(path, text);
+      failures.push({ label, message: label + " is still loaded after launchctl bootout" });
+      continue;
     }
+    rmSync(path, { force: true });
+    removed.push(path);
   }
-  return { ok: true, removed };
+  return { ok: failures.length === 0, removed, failures };
 }
 
 /**
- * Restart both jobs in place (kickstart -k), loading any that are installed but not loaded.
- * Foreman first and the daemon last: when the caller is the daemon, its own kickstart ends it, so nothing may follow.
+ * Restart both jobs in place (kickstart -k), loading any that are installed but not loaded. A launchctl refusal
+ * is returned, not dropped. Foreman first and the daemon last: when the caller is the daemon, its own kickstart
+ * ends it, so nothing may follow.
  */
 export async function restartService({ home, ld = launchd() }) {
+  const failures = [];
   for (const label of [FOREMAN_LABEL, DAEMON_LABEL]) {
     const path = plistPathFor(home, label);
     if (classifyPlist(readPlist(path)) !== "owned") continue;
-    if (await isLoaded(ld, label)) await ld.kickstart(label, true);
-    else await ld.bootstrap(path);
+    const r = (await isLoaded(ld, label)) ? await ld.kickstart(label, true) : await ld.bootstrap(path);
+    if (r.code !== 0) failures.push(failure(label, r));
   }
-  return { ok: true };
+  return { ok: failures.length === 0, failures };
 }
 
 /**
@@ -265,10 +338,11 @@ export async function suspendService({ home, ld = launchd(), sleep = realSleep }
 
 /**
  * Bring the jobs back after a swap or a rollback. When the app paths are given and a plist points
- * elsewhere it is rewritten first. Daemon before Foreman.
+ * elsewhere it is rewritten first. Daemon before Foreman. A job launchd refuses is returned in `failures`.
  */
 export async function resumeService({ home, labels = SERVICE_LABELS, ld = launchd(), executable, appRoot, stateDir, env = {} }) {
   const jobs = executable && appRoot && stateDir ? serviceJobs({ executable, appRoot, stateDir, env }) : [];
+  const failures = [];
   for (const label of [DAEMON_LABEL, FOREMAN_LABEL]) {
     if (!labels.includes(label)) continue;
     const path = plistPathFor(home, label);
@@ -276,7 +350,10 @@ export async function resumeService({ home, labels = SERVICE_LABELS, ld = launch
     if (classifyPlist(text) !== "owned") continue;
     const job = jobs.find((j) => j.label === label);
     if (job && plistExecutable(text) !== executable) writeFileSync(path, renderPlist(job));
-    if (!(await isLoaded(ld, label))) await ld.bootstrap(path);
+    if (!(await isLoaded(ld, label))) {
+      const r = await ld.bootstrap(path);
+      if (r.code !== 0) failures.push(failure(label, r));
+    }
   }
-  return { ok: true };
+  return { ok: failures.length === 0, failures };
 }

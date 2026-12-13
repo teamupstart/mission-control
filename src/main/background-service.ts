@@ -3,7 +3,7 @@ import { dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BASE_URL, resolveStateDir } from "@shared/harness-runtime.mjs";
 import {
-  DAEMON_LABEL, classifyPlist, installService, plistPathFor, restartService, serviceStatus, uninstallService,
+  DAEMON_LABEL, classifyPlist, installService, installedEndpoint, plistPathFor, restartService, serviceStatus, uninstallService,
   type AppPaths, type InstallResult, type Launchd, type ServiceStatus,
 } from "../../scripts/launchd-service.mjs";
 import { readFileSync } from "node:fs";
@@ -47,19 +47,39 @@ export function resolveServiceApp(
   return { ok: true, app: { executable: exe, appRoot: root, stateDir, env } };
 }
 
-/** Whether the daemon answers `/api/health`. With `env`, the port is that environment's `MISSION_PORT`. */
-export async function daemonAnswers(timeoutMs = 1500, env?: Readonly<Record<string, string | undefined>>): Promise<boolean> {
+/** `env` with the port an installed service runs on, unless the caller named one: a shell opened from Finder has neither. */
+export function withServiceEndpoint(
+  env: Readonly<Record<string, string | undefined>>,
+  home: string,
+): Readonly<Record<string, string | undefined>> {
+  if (env.MISSION_PORT ?? env.FLEET_PORT ?? env.HARNESS_PORT) return env;
+  const port = installedEndpoint(home)?.port;
+  return port ? { ...env, MISSION_PORT: port } : env;
+}
+
+/**
+ * Whether the daemon answers `/api/health`. With `env`, the port is that environment's `MISSION_PORT`. With
+ * `expectPid`, the answer must come from that process: the app's own daemon on the same port is not the service.
+ */
+export async function daemonAnswers(
+  timeoutMs = 1500,
+  env?: Readonly<Record<string, string | undefined>>,
+  expectPid?: number | null,
+): Promise<boolean> {
   try {
     const base = env ? daemonBaseUrl(env) : BASE_URL;
     const res = await fetch(base + "/api/health", { signal: AbortSignal.timeout(timeoutMs) });
-    return res.ok;
+    if (!res.ok) return false;
+    if (expectPid == null) return true;
+    const body = (await res.json().catch(() => null)) as { pid?: unknown } | null;
+    return typeof body?.pid !== "number" || body.pid === expectPid;
   } catch {
     return false;
   }
 }
 
 export function readServiceStatus(e: ServiceEnv): Promise<ServiceStatus> {
-  return serviceStatus({ home: serviceHome(e), ...(e.ld ? { ld: e.ld } : {}), health: e.health ?? (() => daemonAnswers(1500, e.env)) });
+  return serviceStatus({ home: serviceHome(e), ...(e.ld ? { ld: e.ld } : {}), health: e.health ? (() => e.health!()) : ((pid) => daemonAnswers(1500, withServiceEndpoint(e.env, serviceHome(e)), pid)) });
 }
 
 export async function installBackgroundService(e: ServiceEnv, options: { replaceLegacy?: boolean } = {}): Promise<InstallResult> {
@@ -99,11 +119,11 @@ export interface AttachOptions {
  * stops anything: when the service does not come up in time the window's own health polling keeps
  * showing the starting screen, and Quit still only quits the UI.
  */
-export async function attachToService(options: AttachOptions): Promise<{ adopted: true; stop: () => Promise<void> }> {
+export async function attachToService(options: AttachOptions): Promise<{ adopted: true; answered: boolean; stop: () => Promise<void> }> {
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const deadline = Date.now() + (options.timeoutMs ?? 45_000);
   const log = options.log ?? (() => undefined);
-  const controller = { adopted: true as const, stop: async () => {} };
+  const controller = { adopted: true as const, answered: true, stop: async () => {} };
   let first = await options.compatibility();
   if (first === "compatible") return controller;
   try {
@@ -118,7 +138,7 @@ export async function attachToService(options: AttachOptions): Promise<{ adopted
     await sleep(500);
   }
   log("background service: the daemon did not answer in time; the window keeps waiting");
-  return controller;
+  return { ...controller, answered: false };
 }
 
 /** Nothing for the shell to own: the Foreman job belongs to launchd. */
@@ -148,4 +168,31 @@ export function watchServiceRemoval(options: {
   }, options.intervalMs ?? 2000);
   timer.unref?.();
   return () => { done = true; clearInterval(timer); };
+}
+
+export type RecoveryChoice = "restart" | "turn-off" | "wait";
+
+/**
+ * The desktop's own way out when a registered service never answers. The Settings controls call the daemon's
+ * HTTP routes, which cannot help when that daemon is the thing that is down, so this asks the person (before
+ * the dashboard has anything to show) and acts through launchd directly. Turning the service off removes its
+ * plist, which the shell's removal watcher turns into the app starting its own processes.
+ */
+export async function recoverUnavailableService(options: {
+  choose: () => Promise<RecoveryChoice>;
+  restart: () => Promise<{ ok: boolean; failures?: ReadonlyArray<{ label: string; message: string }> }>;
+  uninstall: () => Promise<{ ok: boolean; failures?: ReadonlyArray<{ label: string; message: string }> }>;
+  /** Waits for the daemon after a restart and says whether it answered. */
+  answered: () => Promise<boolean>;
+  log?: (line: string) => void;
+}): Promise<"answered" | "turned-off" | "waiting"> {
+  const log = options.log ?? (() => undefined);
+  for (;;) {
+    const choice = await options.choose();
+    if (choice === "wait") return "waiting";
+    const result = await (choice === "restart" ? options.restart() : options.uninstall());
+    for (const failure of result.failures ?? []) log("background service: " + failure.label + ": " + failure.message);
+    if (choice === "turn-off") return result.ok ? "turned-off" : "waiting";
+    if (await options.answered()) return "answered";
+  }
 }

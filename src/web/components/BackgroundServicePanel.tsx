@@ -21,6 +21,7 @@ const WORDS: Record<BackgroundServiceRead["state"], { pill: string; tone: "satis
   "not-installed": { pill: "Not installed", tone: "missing", detail: "The daemon and Foreman run only while the app is open. Quitting the app stops them." },
   legacy: { pill: "Legacy job", tone: "unknown", detail: "The daemon runs from the older `npm run install-service` job, which never runs Foreman. In a terminal, `mctl service install --yes --replace-legacy` replaces it. The button below works only when the app started this daemon." },
   "app-missing": { pill: "App not found", tone: "missing", detail: "The service points at an app that is gone. Reinstall Mission Control, or remove the service." },
+  "not-running": { pill: "Not running", tone: "missing", detail: "The jobs are loaded but at least one has no running process. If the app is running its own daemon, quit the app, or restart the service." },
   "installed-not-loaded": { pill: "Not running", tone: "missing", detail: "The service is installed but not loaded. Restart it to load it." },
   loaded: { pill: "Running", tone: "satisfied", detail: "The daemon and Foreman run in the background, with or without the app. Quitting the app leaves them running." },
 };
@@ -43,7 +44,7 @@ export function BackgroundServiceView({
   const idle = busy === null;
   const state = read?.state ?? null;
   const words = state ? WORDS[state] : null;
-  const installed = state === "loaded" || state === "installed-not-loaded" || state === "app-missing";
+  const installed = state === "loaded" || state === "not-running" || state === "installed-not-loaded" || state === "app-missing";
   const unhealthy = state === "loaded" && read?.healthy === false;
   return (
     <section className="settings-section background-service" aria-label="Background service" data-anchor="setup/background-service">

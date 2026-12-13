@@ -46,6 +46,11 @@ export const command: CommandSpec = {
 
     if (sub === "uninstall") {
       const result = await uninstallBackgroundService(e);
+      for (const failure of result.failures) io.stderr("mctl service uninstall: " + failure.message + "\n");
+      if (!result.ok) {
+        io.stderr("mctl service uninstall: some jobs are still loaded and their plists were kept, so run it again or check `mctl service status`\n");
+        return 1;
+      }
       io.stdout(result.removed.length
         ? "Stopped and removed the background service. Your data, token and logs were left in place.\n"
         : "The background service is not installed.\n");
@@ -58,7 +63,11 @@ export const command: CommandSpec = {
         io.stderr("mctl service restart: the background service is not installed (run `mctl service install --yes`)\n");
         return 1;
       }
-      await restartBackgroundService(e);
+      const result = await restartBackgroundService(e);
+      if (!result.ok) {
+        for (const failure of result.failures) io.stderr("mctl service restart: " + failure.label + ": " + failure.message + "\n");
+        return 1;
+      }
       io.stdout("Restarted the background service.\n");
       return 0;
     }
@@ -72,7 +81,8 @@ export const command: CommandSpec = {
       "not-installed": "not installed",
       legacy: "the legacy `npm run install-service` job is installed; `mctl service install --yes --replace-legacy` replaces it",
       "app-missing": "installed, but the app it runs cannot be found",
-      loaded: status.healthy === false ? "loaded, but the daemon does not answer" : "loaded and healthy",
+      loaded: status.healthy === false ? "loaded, but the launchd daemon does not answer" : "loaded and healthy",
+      "not-running": "loaded, but a job has no running process (if the app runs its own daemon, quit the app or run `mctl service restart`)",
       "installed-not-loaded": "installed but not loaded (run `mctl service restart`)",
     };
     io.stdout("service: " + summary[status.state] + "\n");

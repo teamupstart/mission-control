@@ -378,7 +378,8 @@ export function realApplyOperations(
           const executable = old ? join(appPath, "Contents", "MacOS", basename(old)) : null;
           if (executable && existsSync(executable)) paths = { executable, appRoot: join(appPath, "Contents", "Resources", "app"), stateDir: dirname(logPath) };
         } catch { /* keep the plists as they are */ }
-        await resumeService({ home, labels, ...paths });
+        const resumed = await resumeService({ home, labels, ...paths });
+        for (const failed of resumed.failures ?? []) log(`could not restart the background service job ${failed.label}: ${failed.message}`);
       } catch (error) { log(`could not restart the background service: ${error?.message ?? error}`); }
     },
     log,

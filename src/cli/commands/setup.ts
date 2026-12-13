@@ -1,6 +1,6 @@
 import { runSetup } from "../setup-steps/run.ts";
 import type { DoctorCheck, SetupStepOptions } from "../setup-steps/types.ts";
-import { SERVICE_CONSENT, daemonAnswers, installBackgroundService } from "../../main/background-service.ts";
+import { SERVICE_CONSENT, daemonAnswers, installBackgroundService, withServiceEndpoint } from "../../main/background-service.ts";
 import type { CommandSpec } from "./types.ts";
 
 // Owner: P14. Runs the setup steps in order; a failed step does not stop the rest.
@@ -58,7 +58,7 @@ export const command: CommandSpec = {
       }
       io.stdout("ok    service: installed and started the background service\n");
       // Setup reads the daemon next, so give the service a moment to answer.
-      for (let i = 0; i < 40 && !(await daemonAnswers(500, io.env)); i += 1) await new Promise((r) => setTimeout(r, 500));
+      for (let i = 0; i < 40 && !(await daemonAnswers(500, withServiceEndpoint(io.env, io.env.HOME ?? ""))); i += 1) await new Promise((r) => setTimeout(r, 500));
     }
     // The environment comes from the caller, so the steps see what `mctl` was started with.
     const options: SetupStepOptions = { live: false, off, cwd: io.cwd, deps: { env: io.env, runCache: {} } };

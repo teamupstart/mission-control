@@ -5,7 +5,7 @@ import { readInstalledMod } from "./checks.ts";
 import { SHIPPED_MOD, modPluginId } from "@shared/mod-plugins.ts";
 import type { SetupDeps } from "./context.ts";
 import { serviceStatus } from "../../../scripts/launchd-service.mjs";
-import { daemonAnswers } from "../../main/background-service.ts";
+import { daemonAnswers, withServiceEndpoint } from "../../main/background-service.ts";
 import type { DoctorCheck } from "./types.ts";
 
 /**
@@ -212,7 +212,7 @@ export async function checkForemanLaunchAgent(deps: SetupDeps): Promise<DoctorCh
   const status = await serviceStatus({
     home: deps.home,
     ...(deps.serviceLaunchd ? { ld: deps.serviceLaunchd } : {}),
-    health: deps.serviceHealth ?? (() => daemonAnswers(1500, deps.env)),
+    health: deps.serviceHealth ? (() => deps.serviceHealth!()) : ((pid) => daemonAnswers(1500, withServiceEndpoint(deps.env, deps.home), pid)),
   });
   const jobs = `${status.daemon.label} and ${status.foreman.label}`;
   switch (status.state) {
@@ -222,11 +222,13 @@ export async function checkForemanLaunchAgent(deps: SetupDeps): Promise<DoctorCh
       return warn(name, "the daemon runs from the legacy `npm run install-service` job, which never runs Foreman", "Replace it with `mctl service install --yes --replace-legacy`.");
     case "app-missing":
       return warn(name, `the background service points at an app that is gone (${status.daemon.executable ?? "unknown"})`, "Reinstall Mission Control, then run `mctl service install --yes`, or run `mctl service uninstall`.");
+    case "not-running":
+      return warn(name, `the background service is loaded but has no running process (daemon pid ${status.daemon.pid ?? "none"}, Foreman pid ${status.foreman.pid ?? "none"}); the daemon may be held by the app's own`, "Quit the app, or run `mctl service restart`, then check daemon.log in your Mission Control state folder.");
     case "installed-not-loaded":
       return warn(name, `the background service is installed but ${jobs} are not all loaded`, "Run `mctl service restart`.");
     case "loaded":
       return status.healthy === false
-        ? warn(name, "the background service is loaded, but the daemon does not answer", "Run `mctl service restart`, then check the daemon log in your Mission Control state folder.")
+        ? warn(name, "the background service is loaded, but the daemon launchd owns does not answer", "Run `mctl service restart`, then check the daemon log in your Mission Control state folder.")
         : ok(name, `the background service is loaded and healthy (daemon pid ${status.daemon.pid ?? "unknown"}, Foreman pid ${status.foreman.pid ?? "unknown"})`);
   }
 }

@@ -11,7 +11,7 @@ export const BACKGROUND_SERVICE_ROUTES = {
   uninstall: "/api/service/uninstall",
 } as const;
 
-export const BACKGROUND_SERVICE_STATES = ["not-installed", "legacy", "app-missing", "loaded", "installed-not-loaded"] as const;
+export const BACKGROUND_SERVICE_STATES = ["not-installed", "legacy", "app-missing", "loaded", "not-running", "installed-not-loaded"] as const;
 
 /** What the consent dialog says. One list, shared by the CLI, the dashboard and the server's check. */
 export const BACKGROUND_SERVICE_CONSENT = [

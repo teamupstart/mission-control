@@ -1,3 +1,5 @@
+// First, on purpose: it fills the installed service's port and state home before harness-runtime reads them.
+import "./service-endpoint.ts";
 import { logMain } from "./main-log.ts";
 import { observeUpdateLaunch, unmanagedLaunchMessage } from "./launch-health.ts";
 import { removeMigrationSourceLogin } from "./migration-integration-ports.ts";
@@ -21,7 +23,10 @@ import { join } from "node:path";
 import { stateDir, PORT, BASE_URL } from "@shared/harness-runtime.mjs";
 import { featureFlagsAt, stageBundledModAtStart } from "./headless-mod-stage.ts";
 import { daemonCompatibility, startDaemon } from "./daemon.ts";
-import { attachToService, attachedForeman, restartBackgroundService, serviceRegistered, watchServiceRemoval } from "./background-service.ts";
+import {
+  attachToService, attachedForeman, recoverUnavailableService, restartBackgroundService, serviceRegistered,
+  uninstallBackgroundService, watchServiceRemoval, type RecoveryChoice,
+} from "./background-service.ts";
 import type { DaemonController } from "./daemon.ts";
 import {
   BACKGROUND_DRAIN_TIMEOUT_MS,
@@ -433,6 +438,36 @@ app.whenReady().then(async () => {
   const attachedService = !process.env.MISSION_DEV_SERVER_URL && serviceRegistered(process.env.HOME ?? homedir());
   if (attachedService) logMain("background service registered: attaching instead of starting the daemon and Foreman");
   const serviceEnv = { env: process.env };
+  const requireRestarted = async (): Promise<void> => {
+    const result = await restartBackgroundService(serviceEnv);
+    if (!result.ok) throw new Error(result.failures.map((f) => `${f.label}: ${f.message}`).join("; "));
+  };
+  // The Settings controls call the very daemon that is down, so a service that never answers gets a desktop
+  // choice that works before any dashboard has loaded.
+  const offerServiceRecovery = (): Promise<unknown> => recoverUnavailableService({
+    choose: async (): Promise<RecoveryChoice> => {
+      const { response } = await dialog.showMessageBox({
+        type: "warning",
+        title: "Mission Control",
+        message: "The background service is not answering",
+        detail: "Mission Control is set to use its background service, but the daemon has not started. Restart the service, or turn it off and let this app run its own daemon and Foreman.",
+        buttons: ["Restart service", "Turn off service and run in the app", "Keep waiting"],
+        defaultId: 0,
+        cancelId: 2,
+      });
+      return response === 0 ? "restart" : response === 1 ? "turn-off" : "wait";
+    },
+    restart: () => restartBackgroundService(serviceEnv),
+    uninstall: () => uninstallBackgroundService(serviceEnv),
+    answered: async () => {
+      for (let i = 0; i < 40; i += 1) {
+        if (await daemonCompatibility() === "compatible") return true;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      return false;
+    },
+    log: logMain,
+  }).catch((error: unknown) => logMain(`background service recovery failed: ${error instanceof Error ? error.message : String(error)}`));
   const ownProcesses = (): BackgroundStartOwnership<DaemonController, ForemanController> => ownElectronBackgroundStart(
     process.env.MISSION_DEV_SERVER_URL,
     () => startDaemon({
@@ -452,9 +487,13 @@ app.whenReady().then(async () => {
       process.env.MISSION_DEV_SERVER_URL,
       () => attachToService({
         compatibility: () => daemonCompatibility(),
-        load: async () => { await restartBackgroundService(serviceEnv); },
-        restart: async () => { await restartBackgroundService(serviceEnv); },
+        // launchd's refusals are thrown so the attach log says which job and why.
+        load: async () => { await requireRestarted(); },
+        restart: async () => { await requireRestarted(); },
         log: logMain,
+      }).then((attached) => {
+        if (!attached.answered) void offerServiceRecovery();
+        return attached;
       }),
       async () => attachedForeman,
     )

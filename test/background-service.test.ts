@@ -43,7 +43,7 @@ const noSleep = async () => {};
 
 test("the plists run the app binary as Node on the bundled entries and are kept alive only while the app exists", () => {
   const f = fixture();
-  const [daemon, foreman] = serviceJobs({ executable: f.executable, appRoot: f.appRoot, stateDir: f.stateDir, env: { MISSION_HOME: "/state" } });
+  const [daemon, foreman] = serviceJobs({ executable: f.executable, appRoot: f.appRoot, stateDir: f.stateDir, env: { FLEET_HOME: "/state" } });
   assert.equal(daemon!.label, "com.mission-control.daemon");
   assert.equal(foreman!.label, "com.mission-control.foreman");
   const text = renderPlist(daemon!);
@@ -52,7 +52,7 @@ test("the plists run the app binary as Node on the bundled entries and are kept 
   assert.match(renderPlist(foreman!), /dist\/server\/foreman-worker\.mjs/);
   assert.match(text, /<key>RunAtLoad<\/key>\s*<true\/>/);
   assert.match(text, /<key>PathState<\/key>/, "KeepAlive follows the app binary so a deleted app does not crash-loop");
-  assert.match(text, /MISSION_HOME<\/key>\s*<string>\/state</);
+  assert.match(text, /MISSION_HOME<\/key>\s*<string>[^<]*\.mission-control</, "the state home is always written under MISSION_HOME, even when it came from an older name");
   assert.equal(plistExecutable(text), f.executable);
 });
 
@@ -120,9 +120,9 @@ test("older labels are cleared on install so they cannot double-bind the port", 
   const f = fixture();
   const old = plistPathFor(f.home, "com.fleet-control.daemon");
   mkdirSync(join(f.home, "Library", "LaunchAgents"), { recursive: true });
-  writeFileSync(old, "<plist/>");
+  writeFileSync(old, "<plist><string>/repo/scripts/start-service.mjs</string></plist>");
   f.fake.loaded.add("com.fleet-control.daemon");
-  await installService({ ...f, ld: f.fake.ld, sleep: noSleep });
+  await installService({ ...f, ld: f.fake.ld, replaceLegacy: true, sleep: noSleep });
   assert.equal(existsSync(old), false);
   assert.equal(f.fake.loaded.has("com.fleet-control.daemon"), false);
 });

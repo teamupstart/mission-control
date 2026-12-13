@@ -72,7 +72,8 @@ function machine() {
 
 test("mctl service installs, reports loaded and healthy, restarts and uninstalls", async () => {
   const m = machine();
-  const daemon = createFakeDaemon();
+  // The fake launchctl reports pid 4242, and the service only counts as healthy when that process answers.
+  const daemon = createFakeDaemon({ routes: { "GET /api/health": () => ({ body: { ok: true, pid: 4242 } }) } });
   const { port } = await daemon.listen();
   try {
     const live = { MISSION_PORT: String(port) };
@@ -92,7 +93,7 @@ test("mctl service installs, reports loaded and healthy, restarts and uninstalls
 
     const silent = await m.run({ MISSION_PORT: "1" }, "service", "status");
     assert.equal(silent.code, 1);
-    assert.match(silent.out, /service: loaded, but the daemon does not answer/);
+    assert.match(silent.out, /service: loaded, but the launchd daemon does not answer/);
 
     const restarted = await m.run(live, "service", "restart");
     assert.equal(restarted.code, 0);

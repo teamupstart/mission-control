@@ -279,23 +279,21 @@ for (const runtime of ["sdk", "terminal"] as const) {
   });
 }
 
-test("conversation mode: a pasted terminal Start switches guidance from the SDK only after pickup", async t => {
+async function startTerminalSwitch(t: TestContext, f: ReturnType<typeof terminalFixture>) {
   const { setUiConfig } = await import("../src/server/ui-config.ts");
   for (const id of ["voice", "voice-spoken-replies"] as const) {
     applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
     t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
   }
-  const name = "name-terminal-pickup";
-  const f = terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: false }), 10_000);
   t.after(() => f.manager.stop());
-  const sdk = "sdk:name-before-pickup";
-  f.registry.registerSdkSession({ id: sdk, name: "first", agent: "claude", cwd: home, agentSessionId: "before-pickup" });
+  const sdk = "sdk:" + f.key;
+  f.registry.registerSdkSession({ id: sdk, name: "first", agent: "claude", cwd: home, agentSessionId: "first-" + f.key });
   idle(f.registry, sdk);
   const delivered = new Set<string>();
   t.after(f.registry.onTurnDelivered(event => delivered.add(event.turnId)));
   const sendSdk = async (words: string) => {
     const index = f.sdkCalls.length;
-    const turn = f.manager.submitSpoken(sdk, words, "sdk-pickup-" + index).pendingTurn!;
+    const turn = f.manager.submitSpoken(sdk, words, sdk + "-" + index).pendingTurn!;
     await until(() => delivered.has(turn.id), "SDK delivery of " + words);
     assert.match(f.sdkCalls[index]!, /mission-control:spoken-reply/);
     return f.sdkCalls[index]!;
@@ -304,9 +302,16 @@ test("conversation mode: a pasted terminal Start switches guidance from the SDK 
   setUiConfig({ operatorName: "Avery" });
   assert.match(await sendSdk("Start conversation mode"), /"Avery"/);
   setUiConfig({ operatorName: "Sam" });
-  const start = f.manager.submitSpoken(f.id, "Start conversation mode", "pickup-start").pendingTurn!;
+  const start = f.manager.submitSpoken(f.id, "Start conversation mode", f.id + "-start").pendingTurn!;
   await until(() => f.injected.length === 1, "terminal Start paste");
   assert.match(f.injected[0]!, /"Sam"/);
+  return { start, delivered, sendSdk };
+}
+
+test("conversation mode: a pasted terminal Start switches guidance from the SDK only after pickup", async t => {
+  const name = "name-terminal-pickup";
+  const f = terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: false }), 10_000);
+  const { start, delivered, sendSdk } = await startTerminalSwitch(t, f);
   const pending = await sendSdk("Any updates?");
   assert.match(pending, /"Avery"/);
   assert.doesNotMatch(pending, /Sam/);
@@ -323,6 +328,28 @@ test("conversation mode: a pasted terminal Start switches guidance from the SDK 
   userPromptHook(f.registry, name);
   await until(() => delivered.has(followup.id), "terminal follow-up pickup");
   assert.doesNotMatch(await sendSdk("Anything else?"), /Conversation mode is on|Avery|Sam/);
+});
+
+test("conversation mode: a terminal Start pickup timeout leaves SDK guidance active and the terminal without guidance", async t => {
+  const f = terminalFixture("name-terminal-timeout", async text => ({
+    ok: true, pasted: true, submitVerified: text.startsWith("What changed?"),
+  }), 10);
+  const { start, delivered, sendSdk } = await startTerminalSwitch(t, f);
+  const startRow = () => listPendingTurns(f.key).find(row => row.id === start.id);
+  await until(() => startRow()?.state === "uncertain", "terminal Start pickup deadline");
+  const expired = startRow()!;
+  assert.match(expired.lastError ?? "", /could not confirm/);
+  assert.equal(delivered.has(start.id), false);
+  const continued = await sendSdk("Any updates?");
+  assert.match(continued, /"Avery"/);
+  assert.doesNotMatch(continued, /Sam/);
+
+  // Resolve the uncertain row without replaying Start so the next terminal turn can drain.
+  assert.ok(f.manager.resolve(f.id, expired.id, expired.revision));
+  const followup = f.manager.submitSpoken(f.id, "What changed?", "timeout-followup").pendingTurn!;
+  await until(() => delivered.has(followup.id), "ordinary terminal follow-up after timeout");
+  assert.match(f.injected[1]!, /^What changed\?[\s\S]*mission-control:spoken-reply/);
+  assert.doesNotMatch(f.injected[1]!, /Conversation mode is on|Avery|Sam/);
 });
 
 test("conversation mode: only a confirmed activation switches the name guidance to another session", async t => {

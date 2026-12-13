@@ -131,13 +131,11 @@ const CAPACITY_ERROR =
   "API Error: Repeated 529 Overloaded errors. The API is at capacity - this is usually temporary. Try again in a moment.";
 let authenticationExpired = false;
 /**
- * Ends its turn the way Claude Code does when the account's plan window is spent: an assistant
- * frame tagged `rate_limit` carrying the usage-limit sentence, then an error `result` whose
- * `terminal_reason` is `blocking_limit`. Every later prompt in the same process is refused the
- * same way, as the real CLI keeps refusing until the window resets.
+ * Reports a spent weekly window in the tagged assistant frame. The closing result leaves
+ * out the diagnostic so the test exercises fallback from the assistant error itself.
  */
 const USAGE_LIMIT_TURN = "E2E_CLAUDE_USAGE_LIMIT";
-const USAGE_LIMIT_ERROR = "You've hit your usage limit · resets 3pm (UTC)";
+const USAGE_LIMIT_ERROR = "You've hit your weekly limit · resets Dec 17 at 3am (America/New_York)";
 let usageLimitReached = false;
 
 // An explicit dispatch model is echoed by the real CLI's init frame. Keep the mock label
@@ -1754,8 +1752,6 @@ function answerUsageLimit() {
     type: "result",
     subtype: "success",
     is_error: true,
-    terminal_reason: "blocking_limit",
-    result: USAGE_LIMIT_ERROR,
     session_id: SESSION_ID,
     ...turnUsage(),
   });
@@ -2099,6 +2095,35 @@ async function withMissionMcp(work) {
  */
 const COPILOT_SHOW_TURN = "E2E_COPILOT_SHOW";
 const COPILOT_LINK_TURN = "E2E_COPILOT_LINK";
+/** Copilot's memory specs: a turn that records what the person learned through `copilot_record_learning`. */
+const COPILOT_RECORD_TURN = "E2E_COPILOT_RECORD";
+async function runCopilotRecord(prompt) {
+  const args = JSON.parse(prompt.slice(prompt.indexOf(COPILOT_RECORD_TURN) + COPILOT_RECORD_TURN.length).trim() || "{}");
+  return withMissionMcp(async (request) => {
+    const called = await request("tools/call", { name: "copilot_record_learning", arguments: args });
+    const text = called.result?.content?.map((part) => part.text).join("\n") ?? called.error?.message ?? "no answer";
+    return `copilot_record_learning answered: ${text}`;
+  });
+}
+/**
+ * Copilot acting for you (Phase 5): a person's turn that calls any Mission Control tool through
+ * the real MCP server, `{ "name": ..., "arguments": ... }` after the marker, and answers with what
+ * it returned. `E2E_COPILOT_SAY` answers with the text after it, so a spec can script a reply (the
+ * Sidekick hand-off) without a model call.
+ */
+const COPILOT_CALL_TURN = "E2E_COPILOT_CALL";
+const COPILOT_SAY_TURN = "E2E_COPILOT_SAY";
+/** Copilot's wake fixture: its instructions name a tool call it makes on a wake turn, which the daemon must refuse. */
+const COPILOT_WAKE_CALL = /^Fixture wake call: (.+)$/m;
+let copilotWakeCalled = false;
+async function runCopilotCall(json) {
+  const { name, arguments: args } = JSON.parse(json.trim() || "{}");
+  return withMissionMcp(async (request) => {
+    const called = await request("tools/call", { name, arguments: args ?? {} });
+    const text = called.result?.content?.map((part) => part.text).join("\n") ?? called.error?.message ?? "no answer";
+    return `${name} answered: ${text}`;
+  });
+}
 async function runCopilotShow(prompt) {
   const args = JSON.parse(prompt.slice(prompt.indexOf(COPILOT_SHOW_TURN) + COPILOT_SHOW_TURN.length).trim() || "{}");
   return withMissionMcp(async (request) => {
@@ -2316,6 +2341,31 @@ rl.on("line", (line) => {
       MODEL = frame.request.model;
       ok(frame.request_id, {});
       return;
+    }
+    if (process.env.MC_E2E_RESIDENT_WORKSPACE === "1") {
+      const dirs = process.argv.flatMap((arg, i) => arg === "--add-dir" ? [process.argv[i + 1]]
+        : arg.startsWith("--add-dir=") ? [arg.slice("--add-dir=".length)] : []);
+      if (frame.request?.subtype === "get_settings") {
+        ok(frame.request_id, { effective: { sandbox: {
+          enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false,
+          allowUnsandboxedCommands: false, excludedCommands: [],
+          network: { allowedDomains: [], strictAllowlist: true },
+          filesystem: { allowWrite: [process.env.RESIDENT_STATE_DIR] },
+        } } });
+        return;
+      }
+      if (frame.request?.subtype === "list_permission_rules") {
+        const allowed = (argvValue("--allowedTools") ?? "").split(/[,\s]+/).filter(Boolean);
+        ok(frame.request_id, { state: {
+          originalCwd: process.cwd(),
+          workspaceDirectories: dirs.map(path => ({ path, source: "cliArg" })),
+          rules: [
+            ...allowed.map(rule => ({ rule, behavior: "allow", source: "cliArg" })),
+            ...DISALLOWED_TOOLS.map(rule => ({ rule, behavior: "deny", source: "cliArg" })),
+          ],
+        } });
+        return;
+      }
     }
     // Every other subtype gets a success. `get_usage` arrives repeatedly (once per init and
     // per result) and the driver .catch()es a missing answer, but answering keeps the log
@@ -2543,6 +2593,25 @@ rl.on("line", (line) => {
     }
     if (prompt.includes(COPILOT_SHOW_TURN)) {
       beginHeldTurn(runCopilotShow(prompt));
+      return;
+    }
+    if (prompt.includes(COPILOT_RECORD_TURN)) {
+      beginHeldTurn(runCopilotRecord(prompt));
+      return;
+    }
+    if (prompt.includes(COPILOT_CALL_TURN)) {
+      beginHeldTurn(runCopilotCall(prompt.slice(prompt.indexOf(COPILOT_CALL_TURN) + COPILOT_CALL_TURN.length)));
+      return;
+    }
+    if (prompt.includes(COPILOT_SAY_TURN)) {
+      beginHeldTurn(Promise.resolve(prompt.slice(prompt.indexOf(COPILOT_SAY_TURN) + COPILOT_SAY_TURN.length).trim()));
+      return;
+    }
+    // The opening turn of a system resident's run, like a loop wake, is a wake: nobody asked.
+    const wakeCall = COPILOT_WAKE_CALL.exec(appendedSystemPrompt);
+    if (wakeCall && !copilotWakeCalled) {
+      copilotWakeCalled = true;
+      beginHeldTurn(runCopilotCall(wakeCall[1]));
       return;
     }
 

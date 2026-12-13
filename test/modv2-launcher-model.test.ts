@@ -333,3 +333,27 @@ test("a collapsed paste is cleared by what the box held, while the expanded text
   const filed = run(sent.state, { type: "filed", line: "Filed" });
   assert.deepEqual(filed.effects.find((e) => e.type === "clearPrompt"), { type: "clearPrompt", text: collapsed });
 });
+
+test("a launcher summoned past the preview flag carries that on its task, and a plain summon never does", () => {
+  const skipping = run(HIDDEN, { type: "summon", kind: "bugfix", skipsLauncherFlag: true }).state;
+  assert.equal(skipping.phase === "chip" && skipping.task.skipsLauncherFlag, true);
+  const plain = run(HIDDEN, { type: "summon", kind: "bugfix" }).state;
+  assert.equal(plain.phase === "chip" && plain.task.skipsLauncherFlag, undefined);
+
+  // Menu to chip, chip to filing, and the file effect all keep it; Esc back to the menu and a second pick keep it too.
+  const menu = run(HIDDEN, { type: "summon", skipsLauncherFlag: true }).state;
+  const row = launcherMenuRows().find((candidate) => candidate.id !== "chat")!;
+  const chip = run(menu, { type: "pick", row, index: 0 }).state;
+  assert.equal(chip.phase === "chip" && chip.task.skipsLauncherFlag, true);
+  const submitted = run(chip, { type: "submit", words: "fix it" });
+  const file = submitted.effects.find((effect) => effect.type === "file");
+  assert.equal(file?.type === "file" && file.task.skipsLauncherFlag, true);
+  const back = run(chip, { type: "cancel" }).state;
+  const again = run(back, { type: "pick", row, index: 0 }).state;
+  assert.equal(again.phase === "chip" && again.task.skipsLauncherFlag, true);
+
+  // A menu opened plainly after it does not inherit it.
+  const fresh = run(run(HIDDEN, { type: "summon", skipsLauncherFlag: true }).state, { type: "ended" }).state;
+  const next = run(fresh, { type: "summon", kind: "scout" }).state;
+  assert.equal(next.phase === "chip" && next.task.skipsLauncherFlag, undefined);
+});

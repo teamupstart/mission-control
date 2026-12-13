@@ -131,7 +131,8 @@ export function roundsLine(run: Pick<NonNullable<HomeDispatchInboxItem["run"]>, 
  * finished run): the workflow and where it is, in words.
  */
 function workflowWords(run: NonNullable<HomeDispatchInboxItem["run"]>, columns: number): PaneSpan[] {
-  const stuck = run.status === "blocked" || run.status === "failed";
+  // `blockedReason` is set only while a person owes the run something, so a self-clearing wait is not drawn as stuck.
+  const stuck = run.blockedReason !== null || run.status === "failed";
   const where = run.blockedReason ?? run.phase ?? run.status;
   return [span(clip(dotted([plain(run.slug), plain(where)]), columns), stuck ? "blocked" : "workflow")];
 }

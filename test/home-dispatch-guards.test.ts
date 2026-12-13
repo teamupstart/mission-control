@@ -183,10 +183,23 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The Copilot console adds POST /api/copilot/restart, which answers 503 with no supervisor, and
   // copilot_show's POST /mcp/copilot/show and POST /api/copilot/show/:requestId, which answer 404
   // with `copilot` off; GET /api/ui/config's default body adds the console's `copilot` layout.
+  // Copilot's memory adds GET /api/copilot/learner, POST /api/copilot/feature-use, POST
+  // /api/copilot/learner/forget, POST /api/copilot/tips/:ruleId and the MCP routes POST
+  // /mcp/copilot/learning, POST /mcp/copilot/learning/read and POST /mcp/copilot/progress, which
+  // answer 404 with `copilot` off.
+  // Copilot acting adds POST /mcp/copilot/settings (update_copilot_settings), which answers 404
+  // with `copilot` off, and POST /mcp/schedules/:id/update (update_schedule), which answers 401
+  // without the machine token.
+  // Session-scoped skills adds `globalInstall` and `delivery` to GET /api/skills.
+  // With Phase 5 the default response lists per-session delivery for Claude, Codex and Pi.
+  // GET /api/task-sources/config's default body gains `repositories: []`, what each source's blank
+  // Repository field resolves to, for the editor's hint (no new route).
+  // Antigravity retires the Gemini MCP trust service from POST /api/setup/service.
+  // The listener's POST /voice/listener/inbox-rewrite answers 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 581);
+  assert.equal(others.length, 591);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "4c485b37182f2eeb632866ba3f8dd231a5b4c1472dc5611fa8e746302bcc18bd");
+    "b64c8a3914c15cd788a3ea01a5945965ce017b986b3e7d1645803c336d67bd1d");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -101,6 +101,30 @@ but neither a source comment nor a file-level exemption can grant that boundary.
 must be absolute entries in `FIXED_OS_EXECUTABLES`; a command that can vary by installation does
 not belong there.
 
+### GitHub CLI calls name their repository
+
+A `gh` call that names no repository resolves through gh's own choice, which on a fork reaches
+the parent, and a parent organization that enforces SAML SSO refuses it. So a new `gh` call in
+`src/` or `scripts/` names its repository: `--repo` from `checkoutGitHubRepository`, a GitHub
+URL, or an explicit `repos/<owner>/<repo>` path. Only `auth status`, `--version` and `api user`
+may name none. Agent instructions follow the same rule: open a pull request with
+`openPullRequestCommand` and never name `gh pr create`, even in prose; name a pull request or
+issue by URL, never by number; and read origin, or set `$repo`, only with an exact copy of
+`originRepositoryShell` rather than gh's `{owner}/{repo}` placeholders.
+
+`test/github-repo-targeting.test.ts` holds both halves. It finds `gh` calls by syntax tree,
+starting from a `"gh"` literal, a `ghBin()` call, a function or method that passes its argv
+straight to `gh` (`runGh`), and a `gh` command in a shell command line (`exec`, a literal
+shell's `-c`, `shell: true`). It fails on a call missing from its inventory, which names how each
+call targets a repository. Every reference it follows - to a `gh` binary, `ghBin`, a wrapper or a
+shell runner, including through an import alias, a namespace, destructuring, an exported binding
+or `promisify` - must reach a call, only test the binary, be followed in turn, or be declared by
+hand, so a shape it cannot follow fails rather than passing unread. In the shell scripts under
+`scripts/` and `skills/`, and in any shell command line in code, each `gh` command is a call, and
+any other `gh` (a `"${GH_CMD:-gh}"` or `"${GH-gh}"` default, `"$GH"`) or a `gh` command that
+forwards `"$@"` fails the same way. A program it never sees as `gh` - a shell named by a
+variable, or a value produced by code it does not read - is outside a syntax scan's reach.
+
 ## Managed plan changes
 
 Keep `managed-plans.ts`, daemon plan storage, attributed MCP schemas, required launch tools,
@@ -1603,7 +1627,8 @@ them and never edits another phase's entry:
   An older build never drops what a newer one wrote: request bodies stay strictly validated, the
   store carries every stored section or field the request does not know forward on edit
   (`preserveUnknownResidentSettings`), and settings snapshots carry and restore each revision as
-  stored.
+  stored. The store clears a fallback that uses the primary harness when reading a revision
+  written by the earlier buggy save or when merging an omitted fallback.
 - `RESIDENT_EDITOR_SECTIONS` (`src/web/residents/editor-sections.tsx`) - how each section is
   edited on `#/residents`, keyed by the same section id. The editor and create API use the
   section registry and share the MCP creation default. A new profile defaults to all native

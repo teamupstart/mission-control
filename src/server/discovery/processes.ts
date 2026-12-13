@@ -1,4 +1,7 @@
-import { run, unansweredOutcome, type RunResult } from "../util/exec.ts";
+import { unansweredOutcome, type run, type RunResult } from "../util/exec.ts";
+import type { ReadOptions } from "../process-inspection/contract.ts";
+import { processInspector } from "../process-inspection/index.ts";
+import { createPosixProcessInspector, defaultCommandRunner } from "../process-inspection/posix.ts";
 import { normTty } from "./tty.ts";
 import { allHarnesses, harnessFor } from "../harness/index.ts";
 import type { Harness } from "../harness/types.ts";
@@ -271,38 +274,8 @@ export function daemonOwnedPids(procs: Proc[], daemonPid: number = process.pid):
   return owned;
 }
 
-/**
- * Snapshot every process on the system with pid/ppid/tty/start and full argv.
- *
- * Two `ps` passes because macOS `ps` has no field delimiter: pass A puts the
- * multi-token `lstart` at the tail (uid, pid, ppid, state, and tty are single tokens before it);
- * pass B puts the multi-token `command` at the tail. We join on pid.
- */
-/**
- * How long a SYSTEM-WIDE `ps` may take before we stop believing its answer.
- *
- * `run`'s four-second default is sized for the small, targeted discovery commands it was
- * written for. These two are neither: their cost grows with the machine's whole process
- * table and with the argv length of everything on it, and the answer is consumed by
- * `unknownReason`, which destructive worktree decisions correctly treat as a refusal.
- *
- * So impatience here does not degrade gracefully - it becomes "native worktree release
- * refused: process listing failed", an operator watching Clean up decline to release a
- * checkout that nothing is actually holding. Measured, `ps -A` answers in about 40ms on a
- * thousand-process machine and stays under 300ms with forty of these running at once, so
- * the four seconds was never about `ps` being slow. It is about the DAEMON: under real
- * load its event loop stalls, and a timer that fires during the stall kills a read that had
- * already finished. A wider window costs nothing on the normal path and takes that whole
- * class of false refusal off the table, while leaving the fail-closed rule intact.
- */
-const PS_TIMEOUT_MS = 30_000;
-
 /** How a read runs. `timeoutScale` multiplies its usual timeout, for a caller's retry. */
-export interface ReadOptions {
-  timeoutScale?: number;
-  /** Request unambiguous wall-clock births for comparisons with persisted UTC timestamps. */
-  utcStart?: boolean;
-}
+export type { ReadOptions };
 
 /**
  * Which way a `ps` read failed, in words an operator can act on.
@@ -342,70 +315,47 @@ export interface ProcessSnapshot {
  * partial rows, but destructive worktree decisions must treat `unknownReason` as a refusal.
  */
 export async function listProcessesSnapshot(
-  runCommand: typeof run = run,
+  // A test's command runner: the POSIX inspector's reads, issued through it.
+  runCommand?: typeof run,
   options?: ReadOptions,
 ): Promise<ProcessSnapshot> {
-  const timeoutMs = PS_TIMEOUT_MS * (options?.timeoutScale ?? 1);
-  const identityEnv = options?.utcStart ? { ...process.env, TZ: "UTC0", LC_ALL: "C" } : undefined;
-  const [a, b] = await Promise.all([
-    runCommand("ps", ["-Ao", "uid=,pid=,ppid=,state=,tty=,lstart="], { timeoutMs, env: identityEnv }),
-    runCommand("ps", ["-ww", "-A", "-o", "pid=,command="], { timeoutMs }),
-  ]);
-
-  const commands = new Map<number, string>();
-  for (const line of b.stdout.split("\n")) {
-    const m = line.match(/^\s*(\d+)\s+(.*)$/);
-    if (!m) continue;
-    commands.set(Number(m[1]), (m[2] ?? "").trim());
-  }
-
+  const inspector = runCommand
+    ? createPosixProcessInspector({ ...defaultCommandRunner, run: runCommand })
+    : processInspector();
+  const table = await inspector.listProcesses(options);
   const procs: Proc[] = [];
-  let incompleteLifetimes = false;
+  // A nonempty identity row the listing could not parse, or a start it could not date.
+  let incompleteLifetimes = table.incompleteRows === true;
   const cwdScopePids: number[] = [];
   const effectiveUid = typeof process.geteuid === "function" ? process.geteuid() : null;
-  for (const line of a.stdout.split("\n")) {
-    // uid pid ppid state tty <lstart: Www Mmm DD HH:MM:SS YYYY>
-    const m = line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/);
-    if (!m) {
-      if (line.trim()) incompleteLifetimes = true;
-      continue;
-    }
-    const uid = Number(m[1]);
-    const pid = Number(m[2]);
-    const state = m[4] ?? "";
-    if (effectiveUid !== null && uid === effectiveUid && !state.startsWith("Z")) cwdScopePids.push(pid);
-    const startMs = parseStart(m[6]!.trim() + (options?.utcStart ? " UTC" : ""));
+  for (const row of table.rows) {
+    if (effectiveUid !== null && row.uid === effectiveUid && !row.state.startsWith("Z")) cwdScopePids.push(row.pid);
+    const startMs = parseStart(row.start + (options?.utcStart ? " UTC" : ""));
     if (startMs <= 0) incompleteLifetimes = true;
-    const command = commands.get(pid) ?? "";
-    const match = matchAgent(command);
+    const match = matchAgent(row.command);
     procs.push({
-      pid,
-      ppid: Number(m[3]),
-      tty: normTty(m[5] ?? ""),
-      startRaw: (m[6] ?? "").trim(),
+      pid: row.pid,
+      ppid: row.ppid,
+      tty: normTty(row.tty),
+      startRaw: row.start,
       startMs,
-      ...(state.startsWith("Z") ? {zombie: true} : {}),
-      command,
+      ...(row.state.startsWith("Z") ? {zombie: true} : {}),
+      command: row.command,
       agent: match?.agent ?? null,
       agentNative: match?.native ?? false,
     });
   }
-  const failed = [a, b].find(
-    (result) => result.code !== 0 || result.outcomeUnknown || result.overflowed,
-  );
   return {
     processes: procs,
     incompleteLifetimes,
-    unknownReason: failed
-      ? `process listing failed: ${describeFailure(failed)}`
+    unknownReason: table.failure
+      ? `process listing failed: ${describeFailure(table.failure)}`
       : effectiveUid === null
         ? "process listing failed: effective user identity is unavailable"
         : null,
-    overflowed: a.overflowed || b.overflowed,
+    overflowed: table.overflowed ?? table.failure?.overflowed === true,
     cwdScopePids,
-    completedCollectorPids: [a.childPid, b.childPid].filter(
-      (pid): pid is number => Number.isInteger(pid) && (pid ?? 0) > 0,
-    ),
+    completedCollectorPids: table.collectorPids,
   };
 }
 

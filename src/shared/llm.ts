@@ -135,16 +135,17 @@ export function isCodexTransport(value: string): value is CodexTransport {
 /**
  * The two ways one headless Gemini call can be made.
  *
- * `headless` spawns the operator's own `gemini` CLI with `-p` and reads its one JSON
- * envelope, so the call reuses whatever sign-in that CLI already holds (Google OAuth, an API
- * key, or Vertex AI) and needs nothing else configured. `sdk` calls the Gen AI API in-process
- * through `@google/genai`, which needs `GEMINI_API_KEY` (or Vertex AI environment) in the
- * daemon's environment and buys a provider-enforced JSON Schema, native image parts and an
- * abort that needs no process kill.
+ * `headless` runs the operator's own Antigravity CLI (`agy`) for one prompt: a one-shot
+ * `agy acp --disable-telemetry` session in a private `--gemini-dir`, so the call reuses the
+ * Google login agy already holds and needs nothing else configured. The id predates agy (it
+ * once meant `gemini -p`) and is kept because transport ids are persisted and append-only.
+ * `sdk` calls the Gen AI API in-process through `@google/genai`, which needs `GEMINI_API_KEY`
+ * (or Vertex AI environment) in the daemon's environment and buys a provider-enforced JSON
+ * Schema, native image parts and an abort that needs no process kill.
  *
- * Unlike Codex's `sdk`, the two transports here do NOT run the same thing: one is the CLI's
- * agent loop with its tools switched off, the other a bare model request. That is why the
- * runner reports a structured-output guarantee for `sdk` only.
+ * Unlike Codex's `sdk`, the two transports here do NOT run the same thing: one is agy's agent
+ * loop with every tool call it asks about refused, the other a bare model request. That is why the runner
+ * reports a structured-output guarantee for `sdk` only.
  */
 export const GEMINI_TRANSPORTS = ["headless", "sdk"] as const;
 
@@ -153,7 +154,7 @@ export type GeminiTransport = (typeof GEMINI_TRANSPORTS)[number];
 /**
  * The transport used when neither config nor the environment pins one.
  *
- * `headless`, because it is the one that works on any machine where `gemini` is signed in;
+ * `headless`, because it is the one that works on any machine where `agy` is signed in;
  * `sdk` needs an API credential in the daemon's environment that most installs do not have.
  */
 export const DEFAULT_GEMINI_TRANSPORT: GeminiTransport = "headless";
@@ -451,8 +452,10 @@ export interface LlmRunOptions {
   thinking?: "off";
   /**
    * A system prompt that REPLACES the provider's own default one, for a call that needs no agent
-   * framing. A runner whose provider has no system prompt slot puts it ahead of the prompt.
-   * Omit for the provider's default, which is every other caller's behaviour.
+   * framing. A runner whose provider has no system prompt slot puts it ahead of the prompt. Gemini's
+   * `headless` transport (agy) offers only a slot that appends to agy's own instructions, so there
+   * it is appended, not a replacement. Omit for the provider's default, which is every other
+   * caller's behaviour.
    */
   systemPrompt?: string;
   /** Wall-clock budget for the whole call. Omit to take the runner's own default. */

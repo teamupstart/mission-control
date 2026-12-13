@@ -36,7 +36,8 @@ const LEGACY_SESSION_RUNTIMES: HarnessesConfig["sessionRuntime"] = {
   claude: "terminal",
   codex: "terminal",
   pi: "terminal",
-  gemini: "terminal",
+  // Gemini runs on `agy acp` alone (D12): an upgrade carries its SDK runtime, not a terminal.
+  gemini: "sdk",
 };
 
 function isPreRuntimeHarnessesConfig(value: unknown): value is Record<string, unknown> {

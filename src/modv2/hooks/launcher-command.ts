@@ -30,6 +30,19 @@ export const LAUNCHER_COMMAND = {
   isTerminalOnly: true,
 } as const;
 
+/**
+ * `/mission-control-dispatch`: the same launcher, named like the other `/mission-control-*` commands.
+ * It is behind Headless mode alone: the daemon refuses the registration with that flag off, and
+ * unlike `/mission-dispatch` it does not also need `modv2-launcher`, so it works as soon as setup
+ * has installed the mod. It takes the same arguments.
+ */
+export const CONTROL_DISPATCH_COMMAND = {
+  name: "mission-control-dispatch",
+  description: "Open the Mission Control task launcher, or dispatch a task",
+  argumentHint: LAUNCHER_COMMAND.argumentHint,
+  isTerminalOnly: true,
+} as const;
+
 export type LauncherCommand =
   | { type: "launcher"; kind?: TaskKind; words?: string }
   | { type: "inbox" }

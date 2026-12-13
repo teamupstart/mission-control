@@ -11,7 +11,6 @@
           "bin.ts",
           "control.ts",
           "detect.ts",
-          "hooks.ts",
           "model-catalog.ts",
           "transcript.ts"
         ],
@@ -24,15 +23,22 @@
       "must": [
         {
           "name": "harness-sdk-modules",
-          "description": "Require sdk.ts and sdk-deps.ts for adapters that ship an embedded SDK driver. Gemini declares sdk as null in Phase 1 until Phase 2 lands its ACP driver.",
-          "excludeFiles": ["src/server/harness/gemini"],
+          "description": "Require sdk.ts and sdk-deps.ts: every adapter ships an embedded SDK driver.",
           "must": {
             "haveFiles": ["sdk.ts", "sdk-deps.ts"]
           }
         },
         {
+          "name": "harness-hooks-module",
+          "description": "Require hooks.ts for adapters that ingest lifecycle hooks. Gemini runs on agy acp, whose driver reports its own events, and declares hooks as null in the harness registry.",
+          "excludeFiles": ["src/server/harness/gemini"],
+          "must": {
+            "haveFiles": ["hooks.ts"]
+          }
+        },
+        {
           "name": "harness-usage-module",
-          "description": "Require usage.ts for adapters that track usage. Claude and Phase 1 Gemini declare usage as null in the harness registry.",
+          "description": "Require usage.ts for adapters that track usage from their own files. Claude declares usage as null in the harness registry, and Gemini's agy driver records per-turn tokens itself.",
           "excludeFiles": ["src/server/harness/claude", "src/server/harness/gemini"],
           "must": {
             "haveFiles": ["usage.ts"]
@@ -40,8 +46,8 @@
         },
         {
           "name": "harness-launch-module",
-          "description": "Require launch.ts for adapter launch preparation. Claude uses the dispatcher and shared harness launch-argument renderers.",
-          "excludeFiles": ["src/server/harness/claude"],
+          "description": "Require launch.ts for adapter launch preparation. Claude uses the dispatcher and shared harness launch-argument renderers, and Gemini has no terminal launch: its agy acp arguments live in acp-launch.ts.",
+          "excludeFiles": ["src/server/harness/claude", "src/server/harness/gemini"],
           "must": {
             "haveFiles": ["launch.ts"]
           }

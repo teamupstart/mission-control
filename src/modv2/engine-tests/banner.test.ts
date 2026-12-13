@@ -90,7 +90,7 @@ test("a healthy daemon: the dashboard's counts, the daemon's address as a link, 
       expect(await ui.find({ type: "Text", text: /Open app/ })).toBeDefined();
     }
     expect(await ui.find({ type: "Text", text: /^Foreman$/ })).toBeDefined();
-    expect(await ui.find({ type: "Text", text: /1 needs you/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /2 needs you/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /backlog 2/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /all clear/ })).toBeUndefined();
     expect(await ui.find({ type: "Text", text: /ship 2/ })).toBeDefined();
@@ -143,7 +143,7 @@ test("a daemon that needs a newer mod says so, names the rebuild, and is not pol
 
   const ui = await $.ui.mount(banner("terminal"));
   expect(await ui.find({ type: "Text", text: /needs a newer mod · run npm run build:modv2/ })).toBeDefined();
-  expect(await ui.find({ type: "Text", text: /1 needs you/ })).toBeUndefined();
+  expect(await ui.find({ type: "Text", text: /2 needs you/ })).toBeUndefined();
   await ui.unmount();
   expect(toasts.filter((text) => /needs a newer mod/.test(text)).length).toBe(1);
   expect(inboxFetches).toBe(0);
@@ -226,7 +226,7 @@ test("/clear does not stop the banner's polling", async ($, on) => {
 
   expect(inboxFetches).toBeGreaterThan(before);
   const ui = await $.ui.mount(banner("terminal"));
-  expect(await ui.find({ type: "Text", text: /1 needs you/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /2 needs you/ })).toBeDefined();
   await ui.unmount();
 });
 

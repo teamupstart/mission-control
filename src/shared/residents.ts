@@ -434,36 +434,27 @@ function graphemes(text: string): string[] {
     .map((part) => part.segment);
 }
 
+/** A system wake must never reach a connector. Without a per-call gate the
+ * fallback runs without connectors on every turn, even in a read-only sandbox. */
+export function residentFallbackWithholdsMcp(settings: ResidentProfileRevision): boolean {
+  const fallback = settings.execution.fallback;
+  return settings.identity.system === true && !!fallback && !HARNESS_CAPABILITIES[fallback.agent].builtinToolAllowlist;
+}
+
 /**
  * The pinned revision as a run on its fallback reads it: the fallback's harness, model and
- * effort in place of the primary's, and an MCP section that harness can launch.
- *
- * The profile chose its MCP servers for the primary harness, and a selected global server is
- * named by the harness whose configuration holds it, so none of those carries over. The fallback
- * keeps the profile's custom servers that apply to its harness (`customApplies`, which only the
- * daemon can answer; without it every custom server is kept), inherits its own harness's
- * defaults when the profile inherits the primary's, and imports all native sources only when the
- * profile does and the fallback harness offers it. Every other section is the revision's own.
+ * effort. Keep the primary selections as provenance. The daemon pins their resolved
+ * definitions and checks portability before dispatch, never importing target defaults.
  */
-export function residentFallbackSettings(
-  settings: ResidentProfileRevision,
-  customApplies: (serverId: string, agent: ResidentAgent) => boolean = () => true,
-): ResidentProfileRevision {
+export function residentFallbackSettings(settings: ResidentProfileRevision): ResidentProfileRevision {
   const fallback = settings.execution.fallback;
   if (!fallback) return settings;
-  const control = HARNESS_CAPABILITIES[fallback.agent].mcpSelection;
-  const importsAll = settings.mcp.nativeSources === "all" && !!control?.allNativeSources;
-  const mcp: ResidentMcpSection = control === null
-    ? { ...settings.mcp, nativeSources: "pinned", inheritDefaults: true, selected: [] }
-    : {
-        ...settings.mcp,
-        nativeSources: importsAll ? "all" : "pinned",
-        selected: settings.mcp.selected.filter((ref) => ref.source === "custom" && customApplies(ref.id, fallback.agent)),
-      };
+  const mcp = settings.mcp;
+  const withheld = residentFallbackWithholdsMcp(settings);
   return {
     ...settings,
     execution: { agent: fallback.agent, model: fallback.model, effort: fallback.effort, fallback },
-    mcp,
+    mcp: withheld ? { ...mcp, nativeSources: "pinned", inheritDefaults: false, selected: [] } : mcp,
   };
 }
 
@@ -740,6 +731,8 @@ export interface ResidentProfile {
  */
 export const BUILTIN_RESIDENT_PROFILE_ID_PREFIX = "builtin:";
 export const BUG_FIX_INSPECTOR_PROFILE_ID = `${BUILTIN_RESIDENT_PROFILE_ID_PREFIX}bug-fix-inspector`;
+/** The built-in Sidekick's profile id: Copilot's console offers to open or launch it (`docs/copilot.md#copilot-and-sidekick`). */
+export const SIDEKICK_PROFILE_ID = `${BUILTIN_RESIDENT_PROFILE_ID_PREFIX}sidekick`;
 
 /**
  * The preview flag a built-in resident profile follows, or null for one that is always offered.
@@ -933,18 +926,14 @@ export function residentRestartRequestId(runId: string): string {
   return `resident-restart:${runId}`;
 }
 
-/**
- * The launch request id a model fallback's relaunch uses: one fallback run per replaced run, so a
- * replayed relaunch - a second exhausted turn, a daemon restart mid-switch - answers with the
- * same run instead of starting another.
- */
-export function residentFallbackRequestId(runId: string): string {
-  return `resident-fallback:${runId}`;
+/** Preserve the original key. Each retry names the reservation it follows. */
+export function residentFallbackRequestId(runId: string, afterFailure?: string): string {
+  return `resident-fallback:${runId}${afterFailure ? `:retry:${afterFailure}` : ""}`;
 }
 
-/** The launch request id a fallback run's return to its primary uses: one per fallback run. */
-export function residentReturnRequestId(runId: string): string {
-  return `resident-return:${runId}`;
+/** The original return key stays stable. A retry names the reservation it follows. */
+export function residentReturnRequestId(runId: string, afterFailure?: string): string {
+  return `resident-return:${runId}${afterFailure ? `:retry:${afterFailure}` : ""}`;
 }
 
 /** The pause reason a run ended by its move to the fallback, or back, records. Never reworded. */

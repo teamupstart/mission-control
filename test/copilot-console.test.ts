@@ -21,10 +21,14 @@ import {
 } from "../src/web/copilot/store.ts";
 import { copilotRouteResolves, runCopilotShow, type CopilotShowDeps, type CopilotShowEvent } from "../src/web/copilot/show.ts";
 import { COPILOT_PAGE_TARGETS } from "../src/shared/copilot-show.ts";
+import { CopilotMemoryView } from "../src/web/copilot/CopilotMemory.tsx";
 import {
   CopilotGreeting,
   copilotAskNotRunning,
+  copilotMentionsSidekick,
+  copilotModelChip,
   copilotSendFailed,
+  lastReplyText,
   copilotSpendLabel,
   humanTurn,
   transcriptShowsConversation,
@@ -260,4 +264,53 @@ test("copilot_show opens only a route the dashboard has, and reports a made-up o
   const beside = showDeps();
   assert.equal(await runCopilotShow(show({ target: "board", route: "#/billing" }), beside.deps), "not_found");
   assert.ok(!beside.calls.some((call) => call.startsWith("navigate:") || call.startsWith("highlight:")));
+});
+
+test("a copilot_tip event bumps the tip version, so an older learner read cannot restore a cleared tip", () => {
+  const state = copilotSessionReducer(COPILOT_SESSION_INITIAL, { type: "tip-event", tip: null });
+  assert.equal(state.tipVersion, COPILOT_SESSION_INITIAL.tipVersion + 1);
+  assert.equal(copilotSessionReducer(state, { type: "tip", tip: null }).tipVersion, state.tipVersion, "a read's own answer does not bump it");
+});
+
+test("a reconnect marks the learner stale so the console reads it again", () => {
+  const state = copilotSessionReducer(COPILOT_SESSION_INITIAL, { type: "learner-stale" });
+  assert.equal(state.learnerNonce, COPILOT_SESSION_INITIAL.learnerNonce + 1);
+});
+
+test("a failed memory read says so and offers Try again, instead of loading forever", () => {
+  const failed = renderToStaticMarkup(createElement(CopilotMemoryView, { view: null, loadError: "network down", onChanged: () => {}, onBack: () => {} }));
+  assert.match(failed, /role="alert"/);
+  assert.match(failed, /Copilot&#x27;s memory could not be read/);
+  assert.match(failed, /Try again/);
+  assert.doesNotMatch(failed, /Loading…/);
+  const loading = renderToStaticMarkup(createElement(CopilotMemoryView, { view: null, onChanged: () => {}, onBack: () => {} }));
+  assert.match(loading, /Loading…/);
+  // A failed refresh shows beside the memory already read, with Try again.
+  const cached = { status: "ok", learner: { lessons: [], tips: [], preferences: {}, featuresUsed: {} } } as unknown as Parameters<typeof CopilotMemoryView>[0]["view"];
+  const stale = renderToStaticMarkup(createElement(CopilotMemoryView, { view: cached, loadError: "network down", onChanged: () => {}, onBack: () => {} }));
+  assert.match(stale, /could not be refreshed/);
+  assert.match(stale, /Try again/);
+  assert.match(stale, /Lessons/);
+});
+
+test("the model chip names the fallback model and why while Copilot runs on it", () => {
+  assert.deepEqual(copilotModelChip(null, "Sonnet 5.5"), { text: "Sonnet 5.5", fallback: false, tooltip: "The model Copilot runs on" });
+  assert.equal(copilotModelChip({ fallback: null }, null), null);
+  const chip = copilotModelChip({ fallback: { agent: "codex", model: "gpt-5.6-terra", reason: "Claude Code reached its usage limit." } }, "Sonnet 5.5");
+  assert.equal(chip?.text, "GPT-5.6 Terra (fallback)");
+  assert.equal(chip?.fallback, true);
+  assert.match(chip?.tooltip ?? "", /because of: Claude Code reached its usage limit\./);
+  // A fallback with no catalog model is named by its harness.
+  assert.equal(copilotModelChip({ fallback: { agent: "codex", model: null, reason: null } }, null)?.text, "Codex (fallback)");
+});
+
+test("the Sidekick footer follows Copilot's latest reply, not the person's message", () => {
+  assert.equal(copilotMentionsSidekick("Watching CI all week is Sidekick's job."), true);
+  assert.equal(copilotMentionsSidekick("Your sidekicks are fine."), false);
+  assert.equal(copilotMentionsSidekick(null), false);
+  assert.equal(lastReplyText([
+    { role: "assistant", text: "Ask Sidekick." },
+    { role: "user", text: "What about Sidekick?" },
+  ]), "Ask Sidekick.");
+  assert.equal(lastReplyText([{ role: "user", text: "Sidekick?" }, { role: "assistant", text: "  " }]), null);
 });

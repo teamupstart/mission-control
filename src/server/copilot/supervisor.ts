@@ -1,5 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { RESIDENT_RESTART_PAUSE_REASON } from "@shared/residents.ts";
+import {
+  RESIDENT_FALLBACK_PAUSE_REASON,
+  RESIDENT_RESTART_PAUSE_REASON,
+  RESIDENT_RETURN_PAUSE_REASON,
+  type ResidentRun,
+} from "@shared/residents.ts";
 import type { ServerEvent, Session } from "@shared/types.ts";
 import type { CopilotStatus } from "@shared/copilot.ts";
 import type { Registry } from "../registry.ts";
@@ -10,6 +15,7 @@ import {
   getAvailableResidentProfile,
   getResidentRun,
   liveSystemResidentRunId,
+  residentMoveAttempt,
   residentRunIdentityByRequest,
 } from "../residents/store.ts";
 import { COPILOT_DIGEST_HASH } from "./knowledge.generated.ts";
@@ -58,6 +64,11 @@ export interface CopilotSupervisorDeps {
   clearTimer?: (timer: ReturnType<typeof setTimeout>) => void;
   /** How long a state reset waits for the ended run's runtime to stop. */
   resetWait?: { attempts: number; intervalMs: number };
+  /**
+   * Stop a session's runtime. Completing a task leaves its session open, and a state reset is
+   * refused while any run's session is, so a reset stops the ended run's session first.
+   */
+  stopSession?: (sessionId: string) => Promise<void>;
 }
 
 /**
@@ -76,6 +87,18 @@ export function copilotLaunchInputsHash(
   return createHash("sha256")
     .update(JSON.stringify([inputs.digestHash, inputs.version, inputs.personaGuidance]))
     .digest("hex");
+}
+
+/** Whether a model-fallback move ended this run to launch its replacement (`src/server/residents/fallback.ts`). */
+function movedRun(run: ResidentRun): boolean {
+  return run.pauseReason === RESIDENT_FALLBACK_PAUSE_REASON || run.pauseReason === RESIDENT_RETURN_PAUSE_REASON;
+}
+
+/** Whether `run` is the replacement a model-fallback move launched for `replacedRunId`. */
+function replacedBy(run: ResidentRun, replacedRunId: string): boolean {
+  // Older moves identify the direction only in the request key.
+  return run.launchRequestId === residentMoveAttempt(replacedRunId, "fallback")
+    || run.launchRequestId === residentMoveAttempt(replacedRunId, "primary");
 }
 
 function sessionIdle(session: Session | undefined): boolean {
@@ -169,14 +192,29 @@ export class CopilotSupervisor {
    * restart already happened, so a second request for the same run leaves the replacement alone.
    * `expectedRevision`, when given, must still be the profile's revision, checked before anything
    * ends. A replacement the manager refuses is answered as a refusal; its retries stay scheduled.
+   *
+   * `self-edit` is Copilot changing its own settings (`update_copilot_settings`, Phase 5) from inside
+   * a turn: ending the run then would cut that turn off mid-call, so the restart waits until the
+   * live run is idle, at the end of the current turn, then completes it and launches as any restart
+   * does. It answers once the restart is arranged, not once it happened.
    */
   restartSystemResident(
     profileId: string,
-    reason: "restart" | "reset",
+    reason: "restart" | "reset" | "self-edit",
     options: { resetState?: boolean; runId?: string; expectedRevision?: number } = {},
   ): Promise<{ ok: true } | { ok: false; error: string }> {
     if (profileId !== this.profileId) return Promise.resolve({ ok: false, error: "not a supervised system resident" });
     if (!this.deps.enabled()) return Promise.resolve({ ok: false, error: "Copilot is turned off" });
+    if (reason === "self-edit") {
+      return this.serial(async () => {
+        if (this.stopped) return { ok: false as const, error: "Mission Control is shutting down." };
+        const live = liveSystemResidentRunId(this.profileId);
+        if (!live || (options.runId && live !== options.runId)) return { ok: true as const };
+        this.waitingForIdle = "restart";
+        this.tryIdleAction();
+        return { ok: true as const };
+      });
+    }
     return this.serial(async () => {
       // Shutdown leaves the live run alone, even for a restart that was already queued.
       if (this.stopped) return { ok: false as const, error: "Mission Control is shutting down." };
@@ -189,9 +227,20 @@ export class CopilotSupervisor {
       this.cancelTimer();
       this.waitingForIdle = null;
       writeSystemResidentSupervision(this.profileId, { failures: 0, stoppedReason: null, stoppedAt: null }, this.now());
+      const ending = live ? getResidentRun(live)?.run : undefined;
+      const endingSession = ending ? this.deps.registry.getTask(ending.taskId)?.sessionId ?? null : null;
       await this.endLiveRun(reason === "reset" ? "Restarted with its state reset." : "Restarted by Mission Control.");
       let resetError: string | null = null;
-      if (options.resetState) resetError = await this.resetState();
+      if (options.resetState) {
+        if (endingSession && this.deps.stopSession) {
+          try {
+            await this.deps.stopSession(endingSession);
+          } catch (error) {
+            console.error("[copilot] could not stop the ended run's session before the state reset:", error);
+          }
+        }
+        resetError = await this.resetState();
+      }
       const refused = await this.launchNow(reason);
       const error = resetError ?? refused;
       return error ? { ok: false as const, error } : { ok: true as const };
@@ -220,6 +269,14 @@ export class CopilotSupervisor {
     if (!run || run.profileId !== this.profileId || this.endingOwnRun) return;
     this.waitingForIdle = null;
     if (!this.deps.enabled()) return;
+    // A model-fallback move (to the fallback, or back to the primary) ended this run to launch its
+    // replacement: not a failure and not an ordinary end. The relaunch timer is only the safety net
+    // for a replacement that did not launch; when it fires with the replacement live, the
+    // reconcile adopts it (`stale`) and launches nothing.
+    if (movedRun(run)) {
+      this.schedule(COPILOT_RELAUNCH_DELAY_MS);
+      return;
+    }
     if (run.launchState === "failed") {
       this.recordFailure(run.launchError ?? "the launch failed", run.id);
       return;
@@ -269,6 +326,13 @@ export class CopilotSupervisor {
     if (!run || !profile) return false;
     if (run.profileRevision < profile.revision) return true;
     const stored = readSystemResidentSupervision(this.profileId);
+    // A run a model-fallback move launched to replace the supervisor's own is adopted with the
+    // launch inputs of the run it replaced: the move keeps the revision and composes the same
+    // knowledge, so it is no more stale than that run was.
+    if (stored?.runId && stored.runId !== runId && replacedBy(run, stored.runId)) {
+      writeSystemResidentSupervision(this.profileId, { runId }, this.now());
+      return stored.runDigestHash !== this.digestHash;
+    }
     // A run this supervisor did not record launching has an unknown digest: treat it as stale.
     return stored?.runId !== runId || stored.runDigestHash !== this.digestHash;
   }

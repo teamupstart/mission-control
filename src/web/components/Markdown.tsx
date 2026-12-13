@@ -1,4 +1,4 @@
-import { createElement, memo, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, createElement, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { CODE_BLOCK_COPY_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import type { PluggableList } from "unified";
@@ -48,6 +48,9 @@ const CHAT_REMARK_PLUGINS: PluggableList = [...MARKDOWN_REMARK_PLUGINS, remarkBr
 /** A checkout listing the caller has, or nothing yet - see `rehypeWorkspacePaths`. */
 export type WorkspacePaths = ReadonlySet<string> | null;
 
+/** Keep the file link hint accurate when a reader opens links in place. */
+export const PreviewLinksContext = createContext(false);
+
 function WorkspaceAnchor({
   href,
   onLink,
@@ -56,6 +59,7 @@ function WorkspaceAnchor({
 }: React.AnchorHTMLAttributes<HTMLAnchorElement> & {
   onLink: WorkspaceLinkHandler;
 }): React.JSX.Element {
+  const previewLinks = useContext(PreviewLinksContext);
   const handler = useRef(onLink);
   handler.current = onLink;
   const [claim, setClaim] = useState<{ href: string; value: boolean } | null>(null);
@@ -92,7 +96,7 @@ function WorkspaceAnchor({
     <Tooltip
       label={
         claimed || marked
-          ? `Open ${href} in this session's files`
+          ? previewLinks ? `Preview ${href} here` : `Open ${href} in this session's files`
           : (href || "Blocked link")
       }
     >

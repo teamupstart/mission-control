@@ -16,12 +16,15 @@ const { NativeWorktreeGit } = await import("../src/server/worktrees/git.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { worktreeSlotPath } = await import("../src/server/dispatcher.ts");
-const { getTaskWorktreeRetention } = await import("../src/server/db.ts");
+const { closeDb, getTaskWorktreeRetention } = await import("../src/server/db.ts");
 const {
   createDaemonRetentionObserver, subscribeNativeLeaseReturns, backgroundWorktreeRetentionStatus, RETENTION_WINDOW_MS: WEEK,
 } = await import("../src/server/task-worktree-retention.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 let sequence = 0;
 

@@ -106,9 +106,12 @@ function seedLegacyDb(): void {
 
 seedLegacyDb();
 
-const { openDb, getTask, loadActiveTasks, upsertTask } = await import("../src/server/db.ts");
+const { closeDb, openDb, getTask, loadActiveTasks, upsertTask } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("openDb migrates pre-rename 'queued' tasks to 'backlog'", () => {
   openDb();

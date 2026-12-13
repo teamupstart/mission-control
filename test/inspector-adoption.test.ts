@@ -16,6 +16,7 @@ const home = tempDir("mission-inspector-adoption-");
 process.env.HARNESS_HOME = join(home, "state");
 
 const {
+  closeDb,
   openDb,
   getInspectorPr,
   loadInspectorInspections,
@@ -36,7 +37,10 @@ const { opensPullRequest, openPullRequestCommand } = await import("../src/shared
 const { Registry, SDK_SESSION_ID_PREFIX } = await import("../src/server/registry.ts");
 const { mkMuxHandle } = await import("./helpers/session-fixture.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 // A row in `inspector_prs` IS the permission to write on someone's pull request. Nothing
 // else grants it: the tick only ever iterates this table, so whatever gets in here is

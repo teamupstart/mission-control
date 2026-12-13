@@ -195,6 +195,7 @@ const CATALOG_ROWS = [
     ? [["gpt-e2e-unpriced-live", "Unpriced live model", "Discovered test model.", false]]
     : []),
   ["gpt-6-astra", "GPT-6-Astra", "Our most capable model for complex, demanding work.", false],
+  ["gpt-6.1-terra", "GPT-6.1 Terra", "Balanced agentic work.", false],
   ["gpt-6-sol", "GPT-6-Sol", "Strong model for complex coding and agentic workflows.", false],
   ["gpt-6-luna", "GPT-6-Luna", "Efficient model for focused tasks.", false],
   ["gpt-5.6-sol", "GPT-5.6-Sol", "Reliable agentic workhorse for everyday tasks.", false],

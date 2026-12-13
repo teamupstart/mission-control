@@ -34,7 +34,7 @@ const { mkTask, mkSession, mkEmuHandle } = await import("./helpers/session-fixtu
 const { launchedArgv, launchedCommand } = await import("./helpers/isolated-launch.ts");
 const { getSdkSession, upsertSdkSession } = await import("../src/server/sdk/store.ts");
 const { TaskManager: RealTaskManager } = await import("../src/server/tasks.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { setTelemetryConfig } = await import("../src/server/telemetry/config.ts");
 const { registerBuiltinTelemetry } = await import("../src/server/telemetry/service.ts");
 const { attachSessionTelemetry, resetSessionTelemetryForTesting } = await import("../src/server/telemetry/sessions.ts");
@@ -51,6 +51,7 @@ type Session = import("../src/shared/types.ts").Session;
 after(() => {
   if (previousClaudeBin === undefined) delete process.env.MISSION_CLAUDE_BIN;
   else process.env.MISSION_CLAUDE_BIN = previousClaudeBin;
+  closeDb();
   rmSync(home, { recursive: true, force: true });
 });
 

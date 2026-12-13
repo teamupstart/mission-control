@@ -17,11 +17,14 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-workflow-commands-store-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { WorkflowStore, clearWorkflowTables } = await import("../src/server/workflows/store.ts");
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function store() {
   clearWorkflowTables(db);

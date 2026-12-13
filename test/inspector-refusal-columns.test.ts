@@ -11,7 +11,10 @@ import { tempDir } from "./temp-root.mjs";
 // the pair would hand a draft GitHub keeps refusing a fresh three tries.
 const home = tempDir("mission-inspector-refusals-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 // `inspector_comments` as the build before this change left it: posting columns migrated, no
 // refusal columns.

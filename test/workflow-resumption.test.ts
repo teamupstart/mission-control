@@ -49,9 +49,13 @@ import { tempDir } from "./temp-root.mjs";
 // why every server import below is dynamic - a static import would be hoisted above this line.
 const home = tempDir("workflow-resumption-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const {
+  closeDb,
   adoptInspectorPr,
   openDb,
   upgradeDatabaseToCurrentSchema,

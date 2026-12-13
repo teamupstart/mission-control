@@ -31,7 +31,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-writeback-http-");
 process.env.HARNESS_HOME = home;
 
-const { openDb, enqueueWriteback, countWritebacks, settleWriteback } = await import(
+const { closeDb, openDb, enqueueWriteback, countWritebacks, settleWriteback } = await import(
   "../src/server/db.ts"
 );
 const { Registry } = await import("../src/server/registry.ts");
@@ -39,7 +39,10 @@ const { TaskManager } = await import("../src/server/tasks.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { setTaskSourcesConfig } = await import("../src/server/task-sources/config.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const SOURCE_ID = "src-gh";
 

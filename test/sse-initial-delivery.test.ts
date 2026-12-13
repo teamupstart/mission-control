@@ -15,7 +15,11 @@ const { repoIndexIdentity } = await import("../src/server/repos.ts");
 type RestoringSession = import("../src/shared/types.ts").RestoringSession;
 type ServerEvent = import("../src/shared/types.ts").ServerEvent;
 
-test.after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+test.after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const row: RestoringSession = {
   id: "sdk:sse-restore",

@@ -33,7 +33,7 @@ import type {
   ThinkingLevel,
 } from "@shared/types.ts";
 import type { Registry, SdkSessionRegistration } from "../registry.ts";
-import type { ResidentMcpLaunch, LaunchedSdkSession, SdkLaunchReceipt, SdkSessionHandle, SdkTurn, SessionRequestAnswer } from "../harness/types.ts";
+import type { ResidentMcpLaunch, LaunchedSdkSession, SdkLaunchReceipt, SdkModelSelector, SdkSessionHandle, SdkTurn, SessionRequestAnswer } from "../harness/types.ts";
 import { sdkFor } from "../harness/index.ts";
 import {
   COPILOT_MISSION_MCP_TOOLS,
@@ -1130,35 +1130,40 @@ export class SdkSupervisor {
       if (!session || modelBelongsToAnotherHarness(session.agent, model)) {
         throw new Error("this model is not available for this session's harness");
       }
-      if (!handle.setModel) {
-        throw new Error("this session's embedded driver cannot change model");
-      }
-      // A prior partial acceptance may have published an unsaved runtime choice.
-      // Only the durable row tells us which model a restart can actually restore.
-      const durable = getSdkSession(id);
-      if (!durable) throw new Error("this session has no saved model configuration");
-      const previous = durable.model;
-      await handle.setModel(model);
-      try {
-        setSdkSessionModel(id, model);
-      } catch (cause) {
-        // Keep compensation inside the session's control queue, before another turn
-        // can use a model whose persistence failed. A failed rollback is not a refusal.
-        let restored: string | null = null;
-        if (previous) {
-          try {
-            await handle.setModel(previous);
-            restored = previous;
-          } catch { /* Publish the accepted runtime choice below instead of claiming rollback. */ }
+      const change = async (selectModel: SdkModelSelector) => {
+        // A prior partial acceptance may have published an unsaved runtime choice.
+        // Only the durable row tells us which model a restart can actually restore.
+        const durable = getSdkSession(id);
+        if (!durable) throw new Error("this session has no saved model configuration");
+        const previous = durable.model;
+        const select = async (modelId: string) => {
+          const selection = await selectModel(modelId);
+          return { modelId: selection?.modelId ?? modelId, effort: selection?.effort };
+        };
+        const accepted = await select(model);
+        try {
+          setSdkSessionModel(id, model);
+        } catch (cause) {
+          // Keep compensation inside the session's control queue, before another turn
+          // can use a model whose persistence failed. A failed rollback is not a refusal.
+          let restored: typeof accepted | null = null;
+          if (previous) {
+            try {
+              restored = await select(previous);
+            } catch { /* Publish the accepted runtime choice below instead of claiming rollback. */ }
+          }
+          if (restored) {
+            this.registry.recordConfiguredModel(id, restored.modelId, restored.effort);
+            throw new Error("The model change could not be saved. The previous model was restored.", { cause });
+          }
+          this.registry.recordConfiguredModel(id, accepted.modelId, accepted.effort);
+          throw new Error("The model changed in this session but could not be saved, and the previous model could not be restored. A restart may use the previous model. Retry the selection to save it.", { cause });
         }
-        if (restored) {
-          this.registry.recordConfiguredModel(id, restored);
-          throw new Error("The model change could not be saved. The previous model was restored.", { cause });
-        }
-        this.registry.recordConfiguredModel(id, model);
-        throw new Error("The model changed in this session but could not be saved, and the previous model could not be restored. A restart may use the previous model. Retry the selection to save it.", { cause });
-      }
-      this.registry.recordConfiguredModel(id, model);
+        this.registry.recordConfiguredModel(id, accepted.modelId, accepted.effort);
+      };
+      if (handle.withModelChange) return handle.withModelChange(change);
+      if (handle.setModel) return change(handle.setModel.bind(handle));
+      throw new Error("this session's embedded driver cannot change model");
     });
   }
 

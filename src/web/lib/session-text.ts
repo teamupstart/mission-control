@@ -43,7 +43,7 @@ export function costChipText(cost: SessionCost | null): string | null {
   if (!cost) return null;
   if (cost.costUsd === null) {
     const total = cost.input + cost.cacheRead + cost.cacheWrite + cost.output;
-    return total > 0 ? `${compactTokens(total)} tok` : null;
+    return total > 0 ? `${compactTokens(total)} tok${cost.basis === "quota-only" ? " · quota only" : ""}` : null;
   }
   return cost.costUsd > 0 ? `≈${fmtUsd(cost.costUsd)}` : null;
 }

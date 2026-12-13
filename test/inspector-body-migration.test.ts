@@ -9,7 +9,10 @@ import { tempDir } from "./temp-root.mjs";
 // repair packets need the exact already-scrubbed detail that Inspector reviewed.
 const home = tempDir("mission-inspector-body-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const legacy = new DatabaseSync(join(home, "harness.db"));
 legacy.exec(`
@@ -41,6 +44,7 @@ legacy.exec(`
 legacy.close();
 
 const {
+  closeDb,
   loadInspectorComments,
   openDb,
   upsertInspectorComment,

@@ -17,7 +17,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-builtin-personas-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { WorkflowStore, clearWorkflowTables } = await import("../src/server/workflows/store.ts");
 const { PersonaManager } = await import("../src/server/workflows/personas.ts");
@@ -34,7 +34,10 @@ const generatedPath = join(root, "src", "server", "workflows", "builtin-personas
 
 const db = openDb();
 const store = new WorkflowStore(db);
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearWorkflowTables(db));
 
 function insert(id: string, name: string, guidanceMarkdown = "# Judge\n\nA role.\n") {

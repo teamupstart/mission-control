@@ -37,8 +37,11 @@ function seedPreFeatureDb(): void {
 
 seedPreFeatureDb();
 
-const { openDb, getTask, upsertTask, CURRENT_DATABASE_SCHEMA_VERSION } = await import("../src/server/db.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb, openDb, getTask, upsertTask, CURRENT_DATABASE_SCHEMA_VERSION } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 openDb();
 
 test("an upgraded database gains the column, and an older task reads as having no Persona", () => {

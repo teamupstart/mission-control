@@ -16,6 +16,7 @@ const home = tempDir("mission-session-blocker-");
 process.env.MISSION_HOME = home;
 
 const {
+  closeDb,
   openDb, loadSessionBlockers, markWorkCycleActive, completeWorkCycle, workCycleFor, getQueueRow,
 } = await import("../src/server/db.ts");
 const { resolvedSessionIntent } = await import("../src/shared/goal.ts");
@@ -28,7 +29,10 @@ const { ensureToken } = await import("../src/server/auth.ts");
 type ReviewManagerT = import("../src/server/reviews.ts").ReviewManager;
 type TaskManager = import("../src/server/tasks.ts").TaskManager;
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 openDb();
 
 let seq = 0;

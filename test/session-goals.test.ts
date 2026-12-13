@@ -12,11 +12,14 @@ import { seedGoal } from "./helpers/goal-seed.ts";
 // Isolate the db in a throwaway home before config.ts resolves the state dir.
 const home = tempDir("mission-goals-");
 process.env.HARNESS_HOME = home;
-const { openDb, getSessionGoal, loadSessionGoals, upsertSessionGoal, pruneSessionGoals, readSessionGoalSteering } = await import("../src/server/db.ts");
+const { closeDb, openDb, getSessionGoal, loadSessionGoals, upsertSessionGoal, pruneSessionGoals, readSessionGoalSteering } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { foremanStatus } = await import("../src/server/foreman/config.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function mkDiscovered(over: Partial<DiscoveredSession> = {}): DiscoveredSession {
   return {

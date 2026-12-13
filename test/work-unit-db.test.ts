@@ -9,7 +9,10 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-work-unit-db-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const {
   openDb, closeDb, getTask, upsertTask, claimTaskWorkUnitId, storedTaskWorkUnitId,

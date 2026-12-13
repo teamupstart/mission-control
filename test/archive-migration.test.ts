@@ -31,7 +31,10 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-archive-migration-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const PRODUCER = "7aa704fd-d2ab-48b3-a726-0c2643ed91d2";
 const ARCHIVE = "9f5db6c8-79f5-4f9e-84aa-8b5dc15362f8";
@@ -172,7 +175,7 @@ function seedPreRenameDb(): void {
 
 seedPreRenameDb();
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { ArchiveCaptureStore } = await import("../src/server/archives/capture-store.ts");
 const db = openDb();
 

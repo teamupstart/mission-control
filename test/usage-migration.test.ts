@@ -39,10 +39,13 @@ raw.exec(`
 `);
 raw.close();
 
-const { openDb, sessionCostFor, automationSpendSince, fleetEstimatedCostSince } = await import(
+const { closeDb, openDb, sessionCostFor, automationSpendSince, fleetEstimatedCostSince } = await import(
   "../src/server/db.ts"
 );
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("legacy usage rows gain truthful reported-cost defaults", () => {
   const db = openDb();

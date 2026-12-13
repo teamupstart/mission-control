@@ -11,7 +11,10 @@ import type { RunCheckInput, CheckRunDeps } from "../src/server/workflows/checks
 import { withProcessEnv } from "./helpers/process-env.ts";
 import { tempDir } from "./temp-root.mjs";
 const home=tempDir("mc-cr-integration-");process.env.MISSION_HOME=home;
-after(()=>rmSync(home,{recursive:true,force:true}));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 const { runCheck }=await import("../src/server/workflows/checks.ts");
 const { codeRabbitReadiness, resolveCodeRabbitComparison }=await import("../src/server/workflows/coderabbit.ts");
 const { reviewChangedPaths }=await import("../src/server/workflows/review-comparison.ts");
@@ -22,7 +25,7 @@ const { WorkflowCommandManager }=await import("../src/server/workflows/commands.
 const { Registry }=await import("../src/server/registry.ts");
 const { BUILTIN_WORKFLOWS }=await import("../src/server/workflows/builtin-workflows.ts");
 const { stubRun }=await import("../src/server/util/exec.ts");
-const { openDb }=await import("../src/server/db.ts");
+const { closeDb, openDb }=await import("../src/server/db.ts");
 const { ensureToken }=await import("../src/shared/harness-runtime.mjs");
 const { WorkflowCheckOutcomeSchema }=await import("../src/shared/protocol.ts");
 const enabled=parseCodeRabbitConfig(Buffer.from('reviews: {auto_review: {enabled: true}}'));

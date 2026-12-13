@@ -28,9 +28,12 @@ const home = tempDir("mission-note-retire-");
 process.env.HARNESS_HOME = home;
 const { formDelivered } = await import("../src/server/actions.ts");
 const { Registry } = await import("../src/server/registry.ts");
-const { episodesFor } = await import("../src/server/db.ts");
+const { closeDb, episodesFor } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function mkDiscovered(over: Partial<DiscoveredSession> = {}): DiscoveredSession {
   return {

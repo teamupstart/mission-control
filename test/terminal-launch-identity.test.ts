@@ -19,7 +19,10 @@ const { Registry } = await import("../src/server/registry.ts");
 const { correlate } = await import("../src/server/discovery/correlate.ts");
 const { pollOnce } = await import("../src/server/discovery/poller.ts");
 const db = await import("../src/server/db.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const proc = (pid: number, ppid: number, startMs = 1000): Proc => ({
   pid, ppid, startMs, startRaw: "", tty: "ttys1", command: "fixture",

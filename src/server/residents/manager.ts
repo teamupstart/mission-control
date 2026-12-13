@@ -45,6 +45,7 @@ import {
   residentLaunchInput,
   residentRoleProblem,
   residentGrantScope,
+  residentSessionMenuScope,
   type SessionGrantScope,
   residentRunControlRecorded,
   residentRepoSetProblem,
@@ -1581,6 +1582,21 @@ export class ResidentManager {
     if (!episode || !session.agentSessionId || !session.cwd) return "waiting";
     if (registry.taskForSession(sessionId, session.cwd)?.id !== taskId) return null;
     return { conversationId: session.agentSessionId, cwd: session.cwd, episodeId: episode.episodeId };
+  }
+
+  /** Use the live task's pinned authority for a trusted click on its session menu. */
+  sessionControlMenuScope(sessionId: string): SessionGrantScope | null {
+    const { registry } = this.deps;
+    const session = registry.getSession(sessionId);
+    const task = registry.taskForSession(sessionId, session?.cwd ?? null);
+    // The supervisor writes the SDK row before publishing the live task binding.
+    const sdkTaskId = session?.runtime === "sdk" ? getSdkSession(sessionId)?.taskId : null;
+    const sdkRun = sdkTaskId ? residentRunForTask(sdkTaskId)?.run : null;
+    const run = sdkRun ?? (task?.kind === "resident" ? residentRunForTask(task.id)?.run : null);
+    if (!run) return task?.kind === "resident" ? null : "control";
+    return task?.id === run.taskId && task.sessionId === sessionId
+      ? residentSessionMenuScope(run.settings.authority)
+      : null;
   }
 
   refreshMovePermissions(sessionId: string): Promise<string | null> | undefined {

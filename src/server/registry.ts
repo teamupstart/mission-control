@@ -63,6 +63,7 @@ import type {
   RateLimits,
   RateLimitWindow,
   RateLimitSource,
+  AccountRateLimitWindow,
   PrChecks,
   PrState,
   FileCommentReview,
@@ -140,7 +141,7 @@ import type {
 import { inFlightItem as inFlightItemOf, isTerminalState } from "@shared/queue.ts";
 import { noteAwaitsYou } from "@shared/foreman.ts";
 import { agentActive, hasBlocker, isAwaiting, reportBucket } from "@shared/session.ts";
-import { INTENT_CARRIED_OVER_RATIONALE, intentChangedNotice, isIntentProposalReview, type IntentActor, type IntentChangeOrigin, type IntentProposalSource, type IntentSurface, type SessionIntentChange } from "@shared/intent.ts";
+import { INTENT_CARRIED_OVER_RATIONALE, intentChangedNotice, isIntentProposalReview, type IntentActor, type IntentChangeOrigin, type IntentProposalDetails, type IntentProposalSource, type IntentSurface, type SessionIntentChange } from "@shared/intent.ts";
 import { sendIntentNotice } from "./intent/notice.ts";
 import { GOAL_ACCEPTED_RATIONALE, GOAL_KEPT_AS_STEERING_RATIONALE, goalLine, isGoalAmendmentReview, isHandoffReleaseOnlyGoal, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import { fullTaskTitle } from "@shared/title.ts";
@@ -720,7 +721,7 @@ const QUEUE_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
  * exists only so a QUIET fleet still rolls "today" over at midnight and lets the recent
  * rate decay instead of freezing at the last export's value.
  */
-const FLEET_COST_IDLE_INTERVAL_MS = 30 * 1000;
+export const FLEET_COST_IDLE_INTERVAL_MS = 30 * 1000;
 // How long the fleet strip reuses ledger figures between commits.
 const FLEET_LEDGER_CACHE_MS = 15 * 1000;
 /**
@@ -1010,6 +1011,15 @@ export interface InboxFiguresSources {
   now: () => number;
 }
 
+
+export type IntentPair = Pick<IntentProposalDetails, "currentIntent" | "proposed">;
+type IntentSummaryUpdate =
+  | { summaryState: "loading"; summary?: never }
+  | { summary: string | null; summaryState?: never };
+
+function sameIntentPair(a: IntentPair, b: IntentPair): boolean {
+  return a.currentIntent === b.currentIntent && a.proposed === b.proposed;
+}
 
 /** Every field a Goal write may carry: the shared patch plus provenance only the daemon sets. */
 type GoalPatch = SetGoal & {
@@ -4471,8 +4481,7 @@ export class Registry extends EventEmitter {
       agentSessionId,
       transcriptPath,
       // A bound driver knows the actual model before the passive file reader does. Seed
-      // only that fact: context and effort still come from the transcript/rollout and can
-      // replace this driver-sourced placeholder on their next ordinary poll.
+      // the confirmed level too when the driver owns the live effort setting.
       meta: modelId
         ? metaFromRead(
             {
@@ -4496,6 +4505,10 @@ export class Registry extends EventEmitter {
     };
     if (this.clearEffortTrackingOnRebind(s, next) && next.meta) {
       next.meta = { ...next.meta, thinkingLevel: null };
+    }
+    if (evt.effort !== undefined && next.meta) {
+      next.meta = { ...next.meta, thinkingLevel: evt.effort };
+      next.effortBaselineReady = evt.effort !== null || !!capabilitiesFor(s.agent).effort?.driverOwnsEffort;
     }
     if (noteKeyFor(next) !== noteKeyFor(s)) {
       next.workCycle = workCycleForBoundSession(next.id, noteKeyFor(next)) ?? undefined;
@@ -8026,6 +8039,7 @@ export class Registry extends EventEmitter {
       turnId: usage.turnId,
       ts: now,
       models: usage.models,
+      quotaOnly: usage.quotaOnly,
       snapshot,
     });
     // The third canonical writer, observed on the same terms as the other two: AFTER the
@@ -8203,7 +8217,7 @@ export class Registry extends EventEmitter {
       rateLimits: unexpiredRateLimits(this.latestRateLimits, now),
       lastKnownRateLimits: this.latestRateLimits,
       rateLimitSources: [...this.latestRateLimitSources.values()]
-        .map((source) => ({ ...source, windows: source.windows.filter((w) => w.resetsAt * 1000 > now) }))
+        .map((source) => ({ ...source, windows: source.windows.filter((w) => w.resetsAt === null || w.resetsAt * 1000 > now) }))
         .filter((source) => source.windows.length > 0),
       updatedAt,
     };
@@ -8354,6 +8368,10 @@ export class Registry extends EventEmitter {
       }
       return;
     }
+    // An ACP transcript records the last answer, not the session's current controls.
+    if (s.runtime === "sdk" && s.meta && capabilitiesFor(s.agent).effort?.driverOwnsEffort) {
+      read = { ...read, modelId: s.meta.modelId ?? read.modelId, thinkingLevel: s.meta.thinkingLevel };
+    }
     const guarded = this.guardEffortFreshness(
       sessionId,
       s.meta?.thinkingLevel ?? null,
@@ -8392,11 +8410,17 @@ export class Registry extends EventEmitter {
     if (changed) this.emitSession(next);
   }
 
-  /** Publish only after the supervisor's driver and durable model write have succeeded. */
-  recordConfiguredModel(sessionId: string, model: string): void {
+  /** Publish the settled selection. Only drivers reporting live effort update the running header. */
+  recordConfiguredModel(sessionId: string, model: string, effort?: ThinkingLevel | null): void {
     const session = this.sessions.get(sessionId);
-    if (!session || session.runtime !== "sdk" || session.configuredModel === model) return;
+    if (!session || session.runtime !== "sdk") return;
+    if (session.configuredModel === model && (effort === undefined ||
+      (session.meta?.modelId === model && session.meta.thinkingLevel === effort))) return;
     const next = { ...session, configuredModel: model };
+    if (effort !== undefined && session.meta) {
+      next.meta = { ...session.meta, modelId: model, model: modelLabel(model), thinkingLevel: effort };
+      next.effortBaselineReady = effort !== null || !!capabilitiesFor(session.agent).effort?.driverOwnsEffort;
+    }
     this.sessions.set(sessionId, next);
     this.emitSession(next);
   }
@@ -8790,6 +8814,17 @@ export class Registry extends EventEmitter {
     return !isInactiveGoalAmendment(this, review) && !isInactiveIntentProposal(this, review);
   }
 
+  /** Recheck the current card and publish its stale notice once, independent of model work.
+   * An answer publishing its own Goal change is already committed and about to settle. */
+  refreshIntentProposalApplicability(review: ReviewItem, expected?: IntentPair): boolean {
+    if (!review.intentProposal || review.status !== "pending" || review.id === this.publishingCommittedReview
+      || this.reviews.get(review.id) !== review || review.intentProposal.summaryState === "stale") return false;
+    if (expected && !sameIntentPair(review.intentProposal, expected)) return false;
+    if (this.reviewStillApplies(review)) return true;
+    this.publishIntentSummary(review, { summaryState: "stale" });
+    return false;
+  }
+
   /**
    * The pending reviews a person can still act on, optionally narrowed to one session: `pendingReviews`
    * without the inactive daemon-filed cards. A question an agent asked while it kept working is kept,
@@ -8824,23 +8859,60 @@ export class Registry extends EventEmitter {
 
   /** Make the whole committed batch visible before synchronous listeners can answer any member. */
   upsertReviews(reviews: ReviewItem[]): void {
-    for (const review of reviews) this.storeReview(review);
-    for (const review of reviews) {
+    const stored = reviews.map(review => this.storeReview(review));
+    for (const review of stored) {
       if (this.reviews.get(review.id) === review) this.publishReview(review);
     }
   }
 
   upsertReview(review: ReviewItem): void {
-    this.storeReview(review);
-    this.publishReview(review);
+    this.publishReview(this.storeReview(review));
   }
 
-  private storeReview(review: ReviewItem): void {
+  /** A matching pair can still belong to an obsolete objective, especially before the restore scan. */
+  setIntentSummary(id: string, expected: IntentPair, state: IntentSummaryUpdate): boolean {
+    const current = this.reviews.get(id);
+    if (!current || !this.refreshIntentProposalApplicability(current, expected)) return false;
+    this.publishIntentSummary(current, state);
+    return true;
+  }
+
+  /** Disabling the feature cancels work without making the pending proposal permanently stale. */
+  cancelIntentSummary(id: string, expected: IntentPair): void {
+    const current = this.reviews.get(id);
+    if (current?.status !== "pending" || current.intentProposal?.summaryState !== "loading"
+      || !sameIntentPair(current.intentProposal, expected)) return;
+    this.publishIntentSummary(current, {});
+  }
+
+  /** Presentation only. Re-filing a question here would clear a new wait and notify voice again. */
+  private publishIntentSummary(current: ReviewItem, state: Pick<IntentProposalDetails, "summary" | "summaryState">): void {
+    if (!current.intentProposal) return;
+    const { summary, summaryState } = state;
+    const review = { ...current, intentProposal: { ...current.intentProposal, summary, summaryState } };
+    this.reviews.set(current.id, review);
+    this.emitEvent({ type: "review_upsert", review });
+  }
+
+  private storeReview(review: ReviewItem): ReviewItem {
     const previous = this.reviews.get(review.id);
+    // Database reloads (including joined alternatives) omit the in-memory comparison.
+    // Carry it across only for the same pair of texts, never onto a replacement draft.
+    const before = previous?.intentProposal;
+    const next = review.intentProposal;
+    if (before && next) {
+      const same = previous.status === "pending" && review.status === "pending" && sameIntentPair(before, next);
+      review = { ...review, intentProposal: {
+        ...next,
+        summary: same ? before.summary : undefined,
+        summaryState: same ? before.summaryState : undefined,
+      } };
+    }
     this.reviews.set(review.id, review);
     if (this.voiceRouter && review.kind === "input" && featureEnabled(VOICE_FLAG)) {
       this.voiceRouter.observeQuestion(review, previous);
     }
+    return review;
   }
 
   private publishReview(review: ReviewItem): void {
@@ -12671,6 +12743,9 @@ export class Registry extends EventEmitter {
       const next = { ...s, goal: summary, pendingReviews };
       this.sessions.set(id, next);
       this.emitSession(next);
+      if (s.goal?.objectiveVersion !== summary?.objectiveVersion) {
+        for (const review of this.pendingReviews(id)) this.refreshIntentProposalApplicability(review);
+      }
     }
   }
 
@@ -14047,7 +14122,7 @@ function rateLimitSourcesEqual(a: RateLimitSource[] | undefined, b: RateLimitSou
 }
 
 /** Two rate-limit windows compared on what a human can see, ignoring when we read them. */
-export function rateWindowEqual(a: RateLimitWindow | null, b: RateLimitWindow | null): boolean {
+export function rateWindowEqual(a: AccountRateLimitWindow | null, b: AccountRateLimitWindow | null): boolean {
   if (!a || !b) return a === b;
   return a.usedPercentage === b.usedPercentage && a.resetsAt === b.resetsAt;
 }

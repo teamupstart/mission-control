@@ -42,9 +42,10 @@ const { CODEX_HOOK_EVENTS, codexHooks } = await import("../src/server/harness/co
 const { Registry, sessionEqual, sessionKey } = await import("../src/server/registry.ts");
 const { Dispatcher } = await import("../src/server/dispatcher.ts");
 const { codexHookOverride, prepareCodexLaunch } = await import("../src/server/harness/codex/launch.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   delete process.env.HARNESS_DISPATCH_HOOK_READY_MS;
   delete process.env.HARNESS_DISPATCH_SETTLE_MS;

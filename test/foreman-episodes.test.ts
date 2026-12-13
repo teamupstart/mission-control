@@ -14,12 +14,15 @@ import { tempDir } from "./temp-root.mjs";
 // Isolate the db in a throwaway home before config.ts resolves the state dir.
 const home = tempDir("mission-episodes-");
 process.env.HARNESS_HOME = home;
-const { openDb, recordEpisode, resolveEpisode, episodesFor, pruneEpisodes } = await import(
+const { closeDb, openDb, recordEpisode, resolveEpisode, episodesFor, pruneEpisodes } = await import(
   "../src/server/db.ts"
 );
 const { Registry } = await import("../src/server/registry.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 /** First row, asserting there is one - the repo compiles with strict index access. */
 function first<T>(rows: T[]): T {

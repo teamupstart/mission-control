@@ -32,7 +32,10 @@ const { ReviewManager } = await import("../src/server/reviews.ts");
 const { ReportManager, ReportRefusal, reportDocumentDir } = await import("../src/server/reports.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 let checkoutCount = 0;
 /** A checkout directory for one session, so a document can be attached from inside it. */

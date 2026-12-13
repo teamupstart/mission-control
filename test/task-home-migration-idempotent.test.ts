@@ -65,9 +65,12 @@ function seedMigratedDb(): void {
 
 seedMigratedDb();
 
-const { openDb, getTask } = await import("../src/server/db.ts");
+const { closeDb, openDb, getTask } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("openDb does not re-run the backfill when home_name already exists", () => {
   openDb();

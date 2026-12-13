@@ -26,7 +26,11 @@ const { prepareTaskRepositories } = await import("../src/server/task-repository-
 const { missionToolsAvailability } = await import("../src/server/mission-tools.ts");
 const { setHarnessesConfig } = await import("../src/server/harnesses.ts");
 const roots: string[] = [home];
-after(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  for (const root of roots) rmSync(root, { recursive: true, force: true });
+});
 
 function repo() {
   const fixture = mkOriginAndClone("mission-tools-repo-");

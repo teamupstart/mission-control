@@ -20,6 +20,7 @@ execFileSync("git", ["add", "README.md"], { cwd: repo });
 execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "fixture"], { cwd: repo });
 
 const {
+  closeDb,
   openDb,
   markWorkCycleActive,
   completeWorkCycle,
@@ -35,7 +36,10 @@ const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { setForemanConfig } = await import("../src/server/foreman/config.ts");
 
-after(() => rmSync(root, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(root, { recursive: true, force: true });
+});
 openDb();
 
 const registry = new Registry();

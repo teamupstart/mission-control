@@ -102,6 +102,7 @@ async function openForemanCard(dashboard: Page, daemon: DaemonHandle, sessionId:
   const modal = dashboard.getByRole("dialog", { name: "Review request" });
   await expect(modal).toBeVisible();
   await expect(modal.getByRole("heading", { name: "Foreman thinks this session's intent is out of date" })).toBeVisible();
+  await modal.getByText("Advanced", { exact: true }).click();
   return { modal, detail, intentTab };
 }
 
@@ -167,7 +168,7 @@ test("accepting Foreman's card with edited text writes a new version tagged your
   const { modal, detail, intentTab } = await openForemanCard(dashboard, daemon, sessionId, logStart);
   const edited = "Build the lexer and its tests instead of the parser";
   await modal.getByLabel("Proposed intent").fill(edited);
-  await modal.getByRole("button", { name: "Accept", exact: true }).click();
+  await modal.getByRole("button", { name: "Approve change" }).click();
   await expect(modal).toBeHidden();
   await expect.poll(async () => (await intentRead(daemon, sessionId)).goal.objective).toBe(edited);
 

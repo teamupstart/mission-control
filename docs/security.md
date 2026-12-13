@@ -391,8 +391,16 @@ inherited servers can return with an empty set.
 Bug Fix Inspector uses the same trusted launch click with a read-only scope pinned to its profile
 revision. The Registry binds that scope to the same identity and restores it on the same terms.
 It permits cross-session reads of sessions, transcripts, workflow runs and command output.
-Delegated session actions and workflow mutations require a separate full control grant.
 The session control menu shows **Read-only** and **Off** revokes the grant.
+
+An inspection-only resident's session control menu grants the read scope from its pinned
+revision on both its primary and fallback harnesses. Its full-control requests are refused.
+
+When an automatic move leaves a replacement without access, wait for Mission Control to bind
+the replacement conversation to its live resident task, then grant access with a fresh desktop
+click. A menu grant can follow a verified move as described above. It ends when you choose
+**Off**, the session's conversation identity changes, or the daemon restarts. The restart
+restoration rules below apply to launch grants.
 
 - **The click.** Inside the click, before the launch request is sent, the dashboard arms a
   single-use authorization bound to that launch's request id, the profile id and the profile
@@ -415,8 +423,8 @@ The session control menu shows **Read-only** and **Off** revokes the grant.
   is cleared, so the launch reports that it started without control. A launch that answers
   before the session has a full identity reports the grant as not granted yet; if the daemon
   restarts before it is applied, the consumed click is cleared and the run stays ungranted.
-- **After a restart.** This is the one grant that survives a daemon restart, and only for the
-  same conversation. After SDK restore it is applied again only when all four recorded fields are
+- **After a restart.** A launch grant can be restored for the same run and conversation.
+  After SDK restore it is applied again only when all four recorded fields are
   set and the restored session's conversation, working directory, work episode and task all
   match them. The process id is the only part of the identity a restart changes, and the only
   part not compared. A clear, a new conversation, a changed working directory, a replacement work

@@ -43,7 +43,7 @@ process.env.HOME = operatorHome;
 process.env.MISSION_REPOS_SCAN_TIMEOUT_MS = "3000";
 for (const name of WORKSPACE_ENV_NAMES) delete process.env[name];
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { invalidateReposCache } = await import("../src/server/repos.ts");
 
@@ -93,6 +93,7 @@ beforeEach(() => {
 });
 
 after(() => {
+  closeDb();
   rmSync(root, { recursive: true, force: true });
   if (previousHome === undefined) delete process.env.HOME;
   else process.env.HOME = previousHome;

@@ -9,7 +9,10 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-home-dispatch-upgrade-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { openDb, closeDb, CURRENT_DATABASE_SCHEMA_VERSION } = await import("../src/server/db.ts");
 const dbPath = join(home, "harness.db");

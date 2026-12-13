@@ -1689,3 +1689,64 @@ test("a run launched before the reference was understood stops sending its empty
   assert.deepEqual(redeem("kept"), { "X-Work-Unit-Id": "operator-literal" }, "a non-empty stored value is sent as stored");
   assert.deepEqual(mcpStore.runMcpSecretValues(runId, "global", "remote"), before, "the stored copy is not rewritten");
 });
+
+test("automatic moves carry the source servers and secrets both ways, with fresh isolated tickets", async () => {
+  const server = create({
+    name: "linear", harnesses: ["claude", "codex"],
+    transport: { type: "stdio", command: "linear-mcp", args: [], env: [{ name: "TOKEN", secret: true, value: SECRET }] },
+  });
+  const primary = profile({ selected: [{ source: "custom", id: server.id }, { source: "global", agent: "claude", name: "remote" }] });
+  const target = profile({ agent: "codex" });
+  const deps = {
+    globals: async () => globalsOf("claude", {
+      remote: { type: "sse", url: "https://example.org/events", headers: { Authorization: SECRET } },
+      inherited: { command: "old-command" },
+    }),
+    custom: mcpStore.listResidentMcpServers,
+    customSecrets: mcpStore.customSecretValues,
+  };
+  const initial = await launch.resolveMoveMcp(primary, target, deps);
+  assert.ok(initial.ok && initial.servers);
+  const ids = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+  seedRun(ids[0]!, initial.servers);
+  deps.globals = async () => assert.fail("a move must not re-read either catalog");
+  for (const index of [1, 2]) {
+    const previous = ids[index - 1]!;
+    const id = ids[index]!;
+    const moved = await launch.resolveMoveMcp(primary, index === 1 ? target : primary, deps, previous);
+    assert.ok(moved.ok && moved.servers);
+    seedRun(id, moved.servers);
+    const start = launch.residentMcpLaunchForRun(id)!.forStart();
+    assert.deepEqual(start.map(entry => entry.name).sort(), ["inherited", "linear", "remote"]);
+    assert.ok(!JSON.stringify(start).includes(SECRET));
+    for (const entry of start) {
+      assert.ok(entry.shape === "launcher");
+      const { ticket } = JSON.parse(readFileSync(entry.args.at(-1)!, "utf8"));
+      const request = { ticket, server: entry.name, runId: id };
+      const result = launch.redeemResidentMcpTicket(request);
+      assert.ok(result.ok);
+      assert.equal(launch.redeemResidentMcpTicket(request).ok, false);
+      if (entry.name === "remote") assert.ok(result.definition.transport === "sse" && result.definition.headers.Authorization === SECRET);
+      if (entry.name === "linear") assert.ok(result.definition.transport === "stdio" && result.definition.env.TOKEN === SECRET);
+      if (entry.name === "inherited") assert.ok(result.definition.transport === "stdio" && result.definition.command === "old-command");
+    }
+  }
+});
+
+test("a move refuses native logins, tool filters, missing secrets and unauthorized custom servers", async () => {
+  const deps = { globals: async () => globalsOf("claude", {}), custom: mcpStore.listResidentMcpServers, customSecrets: mcpStore.customSecretValues };
+  const cases: [Resolved, RegExp][] = [
+    [{ ...HTTP_SERVER, source: "global", harnessLogin: true }, /login/],
+    [{ ...GLOBAL_SERVER, options: { codex: { enabledTools: ["read"] } } }, /tool filters/],
+    [{ ...GLOBAL_SERVER, options: {}, secrets: new Map() }, /missing secrets/],
+    [PLAIN_SERVER, /Authorize/],
+  ];
+  for (const [server, reason] of cases) {
+    const id = crypto.randomUUID();
+    seedRun(id, [server]);
+    const result = await launch.resolveMoveMcp(profile(), profile({ agent: "codex" }), deps, id);
+    assert.ok(!result.ok);
+    assert.match(result.error, reason);
+    assert.ok(!result.error.includes(SECRET));
+  }
+});

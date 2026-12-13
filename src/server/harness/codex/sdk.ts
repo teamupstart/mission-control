@@ -437,6 +437,7 @@ interface Pending {
 
 /** What a launch was configured with, kept so `clearContext` can start an identical thread. */
 interface LaunchConfig {
+  residentWorkspace?: { roots: readonly string[]; enforce: boolean };
   residentCompactionTokenLimit?: number;
   cwd: string;
   model: string | null;
@@ -527,6 +528,11 @@ class CodexSdkSession implements SdkSessionHandle {
    * agent is actually running under rather than on what we last asked for.
    */
   private appliedSandbox: SandboxMode | null = null;
+  private workspaceVerified = false;
+  get residentWorkspaceApplied(): boolean {
+    return !this.stopped && this.workspaceVerified && this.appliedSandbox === "workspace-write"
+      && this.config.permissionMode === "approveForMe";
+  }
   private stopped = false;
   /** Why a system sandbox ended its own session, reported as the exit reason. */
   private boundaryBreach: string | null = null;
@@ -896,6 +902,24 @@ class CodexSdkSession implements SdkSessionHandle {
     if (this.config.systemSandbox) {
       const problem = codexSystemSandboxProblem(thread.sandbox);
       if (problem) throw new Error(problem);
+    }
+    this.appliedSandbox = null;
+    this.workspaceVerified = false;
+    if (this.config.residentWorkspace) {
+      const { roots, enforce } = this.config.residentWorkspace;
+      // Validate the applied policy before turn/start. Managed settings may
+      // override a requested sandbox or route approvals to another reviewer.
+      const sandbox = thread.sandbox;
+      if (sandbox?.type !== "workspaceWrite" || sandbox.networkAccess !== false
+        || !Array.isArray(sandbox.writableRoots) || sandbox.writableRoots.some(root => !roots.includes(root))
+        || roots.slice(1).some(root => !sandbox.writableRoots.some(path => path === root))) {
+        if (enforce) throw new Error("Codex could not confirm workspace-only writes and restricted network. Check sandbox_workspace_write and the resident's attached directories.");
+      } else if (thread.approvalPolicy !== CODEX_POSTURES.approveForMe.approvalPolicy
+        || thread.approvalsReviewer !== CODEX_POSTURES.approveForMe.approvalsReviewer) {
+        if (enforce) throw new Error("Codex could not confirm on-request automatic review. Restore Approve for me before moving.");
+      } else {
+        this.workspaceVerified = true;
+      }
     }
     const activeTurn = [...thread.thread.turns]
       .reverse()
@@ -1767,6 +1791,7 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
         },
       );
       const config: LaunchConfig = {
+        ...(opts.residentWorkspace ? { residentWorkspace: { roots: [opts.cwd, ...writableDirs], enforce: opts.residentWorkspace === true } } : {}),
         residentCompactionTokenLimit: compactLimit,
         cwd: opts.cwd,
         model: opts.model,
@@ -1962,7 +1987,8 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
         // nothing else to send it is turn one by itself, for the same reason the standing block is.
         const turnOne = standingFellBackToPrompt ? opts.standingInstructionsPrompt : opts.prompt;
         const seeded = routingFellBackToPrompt ? appendBeforeRequestLine(turnOne ?? "", MISSION_CONTROL_REVIEW_INSTRUCTION) : turnOne;
-        if (seeded) await session.seed(seeded);
+        if (seeded && opts.deferResidentOpening) opts.deferResidentOpening(seeded);
+        else if (seeded) await session.seed(seeded);
         if (unexpectedServer) {
           throw new Error(`this resident's Codex session started the MCP server ${unexpectedServer}, which is not in its snapshot`);
         }

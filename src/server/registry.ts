@@ -1379,7 +1379,7 @@ export class Registry extends EventEmitter {
   private workflowReset: ((noteKey: string) => void) | null = null;
   private checkWorkflowReset: ((noteKey: string) => string | null) | null = null;
   /** Explicit grants, bounded by live sessions and never persisted. */
-  private sessionControlGrants = new Map<string, { identity: string; scope: SessionGrantScope }>();
+  private sessionControlGrants = new Map<string, { identity: string; scope: SessionGrantScope; grantId: string }>();
   /**
    * Each session's pending ask for a grant, keyed by session id. `SessionControlRequests` is
    * the only writer; the registry only decorates it onto every session it emits, as it does
@@ -2196,7 +2196,7 @@ export class Registry extends EventEmitter {
     this.emitEvent({ type: "voice_indicators", ...selection, voiceIndicatorVersion: voiceIndicatorVersion(selection) });
   }
 
-  emitQuestionEvent(event: Extract<ServerEvent, { type: "voice_dictation_probe" | "voice_dictation" | "voice_focus_session" | "voice_form_fill" | "voice_form_submit" | "voice_inbox_action" | "voice_answer" | "voice_open_question" | "voice_confirm_focus" | "voice_card_remove" }>): void {
+  emitQuestionEvent(event: Extract<ServerEvent, { type: "voice_dictation_probe" | "voice_dictation" | "voice_focus_session" | "voice_form_fill" | "voice_form_submit" | "voice_inbox_action" | "voice_answer" | "voice_open_question" | "voice_open_inbox" | "voice_confirm_focus" | "voice_card_remove" }>): void {
     if (featureEnabled(VOICE_FLAG)) this.emitEvent(event);
   }
 
@@ -2406,12 +2406,20 @@ export class Registry extends EventEmitter {
     return valid && (required === "read" || grant.scope === "control");
   }
 
-  setSessionControlEnabled(id: string, enabled: boolean, scope: SessionGrantScope = "control"): boolean {
+  /** Comparison only. A menu grant is a new issuance even on the same
+   * conversation. A verified resident launch restores its one run-bound grant. */
+  sessionControlGrant(id: string): { scope: SessionGrantScope; grantId: string } | null {
+    if (!this.sessionControlEnabled(id, "read")) return null;
+    const { scope, grantId } = this.sessionControlGrants.get(id)!;
+    return { scope, grantId };
+  }
+
+  setSessionControlEnabled(id: string, enabled: boolean, scope: SessionGrantScope = "control", residentRunId?: string): boolean {
     const session = this.sessions.get(id);
     if (!session || session.state === "exited" || session.state === "stopping") return false;
     const identity = this.sessionControlIdentity(id);
     if (enabled && !identity) return false;
-    if (enabled) this.sessionControlGrants.set(id, { identity: identity!, scope });
+    if (enabled) this.sessionControlGrants.set(id, { identity: identity!, scope, grantId: residentRunId ?? randomUUID() });
     else this.sessionControlGrants.delete(id);
     const next = { ...session, sessionControlEnabled: enabled && scope === "control", sessionInspectionOnly: enabled && scope === "read" };
     this.sessions.set(id, next);

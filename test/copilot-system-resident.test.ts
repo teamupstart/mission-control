@@ -902,11 +902,11 @@ test("on a fallback that cannot withhold its built-in tools, Copilot runs with n
   assert.deepEqual(residentFallbackSettings(ordinary).mcp.selected, [{ source: "custom", id: "github" }]);
 });
 
-test("a move that does not launch hands Copilot's unanswered message to the next run its supervisor launches", async (t) => {
+test("a failed move leaves Copilot in its original live slot", async (t) => {
   const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
   const { RESIDENT_MODEL_FALLBACK_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
   const { ResidentFallback } = await import("../src/server/residents/fallback.ts");
-  const { mkSession, mkTaskSummary } = await import("./helpers/session-fixture.ts");
+  const loopStore = await import("../src/server/residents/loop-store.ts");
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
   // Claude Code reads as present and signed in, so Copilot starts on its primary, wherever this runs.
   const available = { present: async () => true, accountProblem: async () => null, usageBlockedUntil: async () => null };
@@ -915,23 +915,24 @@ test("a move that does not launch hands Copilot's unanswered message to the next
   s.supervisor.start();
   await settle();
   const first = liveRuns()[0]!;
+  const taskId = store.getResidentRun(first.id)!.run.taskId;
+  const task = h.registry.getTask(taskId)!;
+  h.registry.registerSdkSession({ id: `sdk:${taskId}`, taskId, name: task.title, agent: task.agent, cwd: "/copilot",
+    agentSessionId: "native-copilot", initialState: "idle" });
+  h.registry.upsertTask({ ...task, sessionId: `sdk:${taskId}` });
   const submitted: Array<{ sessionId: string; text: string }> = [];
   const completedTasks: string[] = [];
   const fallback = new ResidentFallback({
     registry: {
       getTask: (id) => h.registry.getTask(id),
-      // The dispatcher stand-in binds a session id to the task; the fallback reads it as a session.
-      getSession: (id) => {
-        const task = h.registry.listTasks().find((candidate) => candidate.sessionId === id);
-        return task ? mkSession({ id, runtime: "sdk", state: "idle", terminals: [], pendingTurns: [], task: mkTaskSummary({ id: task.id, kind: "resident" }) }) : undefined;
-      },
+      getSession: id => h.registry.getSession(id),
       subscribe: (fn) => h.registry.subscribe(fn),
       onDriverTurnDone: () => () => {},
       onTurnDelivered: () => () => {},
     },
     residents: h.residents,
-    pause: () => {},
-    resume: () => {},
+    pause: (id, reason) => loopStore.pauseResident(id, reason),
+    resume: id => loopStore.resumeResident(id, false, null, Date.now()),
     submit: (sessionId, text) => { submitted.push({ sessionId, text }); return { ok: true }; },
     completeTask: async (taskId) => { completedTasks.push(taskId); },
     availability: available,
@@ -940,28 +941,12 @@ test("a move that does not launch hands Copilot's unanswered message to the next
   fallback.start();
   t.after(() => fallback.stop());
 
-  // The fallback's launch fails: Copilot's run already ended to free its one live slot.
   h.mode.current = "fail";
   const outcome = await fallback.relaunchOnFallback(first.id, "Claude Code usage limit", "what is blocked right now?", clock);
-  assert.equal(outcome.ok, false, JSON.stringify(outcome));
+  assert.ok(!outcome.ok && "result" in outcome && outcome.result.state === "failed", JSON.stringify(outcome));
   await settle();
-  const firstTask = store.getResidentRun(first.id)!.run.taskId;
-  assert.deepEqual(completedTasks, [firstTask], "the replaced task closes");
-  assert.deepEqual(submitted, [], "nothing to send it to yet");
-
-  // The supervisor's safety-net relaunch starts Copilot again; the held message goes to it.
-  h.mode.current = "start";
-  await s.fire();
-  const next = liveRuns()[0]!;
-  assert.notEqual(next.id, first.id);
-  const nextTask = store.getResidentRun(next.id)!.run.taskId;
-  const deadline = Date.now() + 5_000;
-  while (submitted.length === 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.deepEqual(submitted, [{ sessionId: `sdk-${nextTask}`, text: "what is blocked right now?" }]);
-});
-
-test("the handoff of a failed move's message outlasts every relaunch the supervisor schedules", async () => {
-  const { SYSTEM_HANDOFF_WAIT_MS } = await import("../src/server/residents/fallback.ts");
-  const lastAttempt = COPILOT_RELAUNCH_DELAY_MS + COPILOT_RETRY_DELAYS_MS.reduce((total, ms) => total + ms, 0);
-  assert.ok(SYSTEM_HANDOFF_WAIT_MS > lastAttempt, `${SYSTEM_HANDOFF_WAIT_MS} must exceed ${lastAttempt}`);
+  assert.deepEqual(completedTasks, []);
+  assert.deepEqual(submitted, []);
+  assert.equal(liveRuns()[0]!.id, first.id);
+  assert.equal(store.liveSystemResidentRunId(COPILOT_PROFILE_ID), first.id);
 });

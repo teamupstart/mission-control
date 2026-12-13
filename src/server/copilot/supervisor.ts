@@ -3,8 +3,6 @@ import {
   RESIDENT_FALLBACK_PAUSE_REASON,
   RESIDENT_RESTART_PAUSE_REASON,
   RESIDENT_RETURN_PAUSE_REASON,
-  residentFallbackRequestId,
-  residentReturnRequestId,
   type ResidentRun,
 } from "@shared/residents.ts";
 import type { ServerEvent, Session } from "@shared/types.ts";
@@ -17,6 +15,7 @@ import {
   getAvailableResidentProfile,
   getResidentRun,
   liveSystemResidentRunId,
+  residentMoveAttempt,
   residentRunIdentityByRequest,
 } from "../residents/store.ts";
 import { COPILOT_DIGEST_HASH } from "./knowledge.generated.ts";
@@ -97,7 +96,9 @@ function movedRun(run: ResidentRun): boolean {
 
 /** Whether `run` is the replacement a model-fallback move launched for `replacedRunId`. */
 function replacedBy(run: ResidentRun, replacedRunId: string): boolean {
-  return run.launchRequestId === residentFallbackRequestId(replacedRunId) || run.launchRequestId === residentReturnRequestId(replacedRunId);
+  // Older moves identify the direction only in the request key.
+  return run.launchRequestId === residentMoveAttempt(replacedRunId, "fallback")
+    || run.launchRequestId === residentMoveAttempt(replacedRunId, "primary");
 }
 
 function sessionIdle(session: Session | undefined): boolean {

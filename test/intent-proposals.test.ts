@@ -338,19 +338,20 @@ test("replacing the proposed wording on the same review aborts the old compariso
   assert.equal(registry.getReview(original.id)?.intentProposal?.summary, replacement);
 });
 
-test("registry reloads preserve summaries only for matching intent pairs without re-filing summary updates", (t) => {
+test("registry preserves and publishes summaries only for matching intent pairs without re-filing updates", (t) => {
   const registry = new Registry();
   const s = opened(registry, "summary-reload");
   classifierCard(registry, new ReviewManager(registry), s, "write the docs");
-  const { id } = card(registry, s);
+  const { id, intentProposal: pair } = card(registry, s);
+  assert.ok(pair);
   const clearWait = t.mock.method(registry, "clearAwaiting");
   const published: ReviewItem[] = [];
   t.after(registry.subscribe(event => {
     if (event.type === "review_upsert" && event.review.id === id) published.push(event.review);
   }));
   const summary = "Write documentation instead of shipping the parser.";
-  registry.setIntentSummary(id, { summaryState: "loading" });
-  registry.setIntentSummary(id, { summary });
+  registry.setIntentSummary(id, pair, { summaryState: "loading" });
+  registry.setIntentSummary(id, pair, { summary });
   assert.equal(clearWait.mock.callCount(), 0);
   assert.equal(published.length, 2);
   registry.upsertReviews([db.loadReview(id)!]);
@@ -359,11 +360,22 @@ test("registry reloads preserve summaries only for matching intent pairs without
 
   for (const change of [{ currentIntent: "Ship the lexer" }, { proposed: "Test the parser" }]) {
     registry.upsertReview(db.loadReview(id)!);
-    registry.setIntentSummary(id, { summary });
+    registry.setIntentSummary(id, pair, { summary });
     const original = registry.getReview(id)!;
     registry.upsertReview({ ...original, intentProposal: { ...original.intentProposal!, ...change } });
     assert.equal(published.at(-1)?.intentProposal?.summary, undefined);
-    assert.equal(registry.getReview(id)?.intentProposal?.summary, undefined);
+    const replacement = registry.getReview(id)!.intentProposal!;
+    assert.equal(replacement.summary, undefined);
+
+    // Bypass the worker's cancellation checks and deliver old updates directly.
+    registry.setIntentSummary(id, replacement, { summary: "Replacement summary." });
+    published.length = 0;
+    registry.setIntentSummary(id, pair, { summaryState: "loading" });
+    registry.setIntentSummary(id, pair, { summary });
+    registry.setIntentSummary(id, pair, {});
+    assert.deepEqual(published, []);
+    assert.equal(registry.getReview(id)?.intentProposal?.summary, "Replacement summary.");
+    assert.equal(registry.getReview(id)?.intentProposal?.summaryState, undefined);
   }
 });
 
@@ -459,6 +471,8 @@ test("a running comparison becomes stale before its provider returns and publish
   assert.equal(stale.intentProposal?.summaryState, "stale");
   assert.deepEqual(states, ["stale"]);
   assert.equal(signals[0]?.aborted, true);
+  // Even a matching pair cannot revive a card whose objective version moved.
+  registry.setIntentSummary(review.id, review.intentProposal!, { summary: "Obsolete summary." });
   finish.resolve();
   await new Promise<void>(done => setImmediate(done));
 

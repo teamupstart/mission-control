@@ -140,7 +140,7 @@ import type {
 import { inFlightItem as inFlightItemOf, isTerminalState } from "@shared/queue.ts";
 import { noteAwaitsYou } from "@shared/foreman.ts";
 import { agentActive, hasBlocker, isAwaiting, reportBucket } from "@shared/session.ts";
-import { INTENT_CARRIED_OVER_RATIONALE, intentChangedNotice, isIntentProposalReview, type IntentActor, type IntentChangeOrigin, type IntentProposalSource, type IntentSurface, type SessionIntentChange } from "@shared/intent.ts";
+import { INTENT_CARRIED_OVER_RATIONALE, intentChangedNotice, isIntentProposalReview, type IntentActor, type IntentChangeOrigin, type IntentProposalDetails, type IntentProposalSource, type IntentSurface, type SessionIntentChange } from "@shared/intent.ts";
 import { sendIntentNotice } from "./intent/notice.ts";
 import { GOAL_ACCEPTED_RATIONALE, GOAL_KEPT_AS_STEERING_RATIONALE, goalLine, isGoalAmendmentReview, isHandoffReleaseOnlyGoal, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import { fullTaskTitle } from "@shared/title.ts";
@@ -1010,6 +1010,12 @@ export interface InboxFiguresSources {
   now: () => number;
 }
 
+
+export type IntentPair = Pick<IntentProposalDetails, "currentIntent" | "proposed">;
+
+function sameIntentPair(a: IntentPair, b: IntentPair): boolean {
+  return a.currentIntent === b.currentIntent && a.proposed === b.proposed;
+}
 
 /** Every field a Goal write may carry: the shared patch plus provenance only the daemon sets. */
 type GoalPatch = SetGoal & {
@@ -8783,11 +8789,12 @@ export class Registry extends EventEmitter {
 
   /** Recheck the current card and publish its stale notice once, independent of model work.
    * An answer publishing its own Goal change is already committed and about to settle. */
-  refreshIntentProposalApplicability(review: ReviewItem): boolean {
+  refreshIntentProposalApplicability(review: ReviewItem, expected?: IntentPair): boolean {
     if (!review.intentProposal || review.status !== "pending" || review.id === this.publishingCommittedReview
       || this.reviews.get(review.id) !== review || review.intentProposal.summaryState === "stale") return false;
+    if (expected && !sameIntentPair(review.intentProposal, expected)) return false;
     if (this.reviewStillApplies(review)) return true;
-    this.setIntentSummary(review.id, { summaryState: "stale" });
+    this.setIntentSummary(review.id, review.intentProposal, { summaryState: "stale" });
     return false;
   }
 
@@ -8836,9 +8843,10 @@ export class Registry extends EventEmitter {
   }
 
   /** Presentation only. Re-filing a question here would clear a new wait and notify voice again. */
-  setIntentSummary(id: string, state: Pick<NonNullable<ReviewItem["intentProposal"]>, "summary" | "summaryState">): void {
+  setIntentSummary(id: string, expected: IntentPair, state: Pick<IntentProposalDetails, "summary" | "summaryState">): void {
     const current = this.reviews.get(id);
-    if (current?.status !== "pending" || !current.intentProposal) return;
+    if (current?.status !== "pending" || !current.intentProposal || current.intentProposal.summaryState === "stale"
+      || !sameIntentPair(current.intentProposal, expected)) return;
     const { summary, summaryState } = state;
     const review = { ...current, intentProposal: { ...current.intentProposal, summary, summaryState } };
     this.reviews.set(id, review);
@@ -8852,8 +8860,7 @@ export class Registry extends EventEmitter {
     const before = previous?.intentProposal;
     const next = review.intentProposal;
     if (before && next) {
-      const same = previous.status === "pending" && review.status === "pending"
-        && before.currentIntent === next.currentIntent && before.proposed === next.proposed;
+      const same = previous.status === "pending" && review.status === "pending" && sameIntentPair(before, next);
       review = { ...review, intentProposal: {
         ...next,
         summary: same ? before.summary : undefined,

@@ -5,7 +5,7 @@ import type { ReviewItem } from "@shared/types.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { runJobStructured } from "../llm/jobs.ts";
 import { createLimiter, parseModelJson } from "../llm/structured.ts";
-import type { Registry } from "../registry.ts";
+import type { IntentPair, Registry } from "../registry.ts";
 import { untrustedJsonBlock } from "../review/prompt.ts";
 
 const Summary = z.object({ summary: z.string().trim().min(1).max(280).regex(/^[^\r\n]+$/) });
@@ -34,48 +34,47 @@ export async function summarizeIntentChange(current: string, proposed: string, s
  */
 export function startIntentSummaries(registry: Registry, summarize = summarizeIntentChange): () => void {
   const limit = createLimiter(2);
-  const pending = new Map<string, AbortController>();
+  const pending = new Map<string, { controller: AbortController; pair: IntentPair }>();
 
   function observe(review: ReviewItem): void {
     const { id, intentProposal: details } = review;
     if (!details || review.status !== "pending" || details.summaryState === "stale") {
-      pending.get(id)?.abort();
+      pending.get(id)?.controller.abort();
       return;
     }
     // The registry preserves the state across reloads of the same wording. A new
     // pair of texts on this id supersedes any comparison for the previous pair.
     if (details.summary !== undefined || details.summaryState) return;
-    pending.get(id)?.abort();
-    const current = details.currentIntent;
-    if (!current || current.trim() === details.proposed.trim() || !featureEnabled(EDITABLE_INTENT_FLAG_ID)) return;
+    pending.get(id)?.controller.abort();
+    const { currentIntent, proposed } = details;
+    if (!currentIntent || currentIntent.trim() === proposed.trim() || !featureEnabled(EDITABLE_INTENT_FLAG_ID)) return;
 
+    const pair = { currentIntent, proposed };
     const controller = new AbortController();
-    pending.set(id, controller);
+    pending.set(id, { controller, pair });
     const active = () => {
       if (controller.signal.aborted) return false;
       const latest = registry.getReview(id);
-      if (latest?.status !== "pending" || latest.intentProposal?.currentIntent !== current
-        || latest.intentProposal.proposed !== details.proposed) return false;
-      return registry.refreshIntentProposalApplicability(latest);
+      return !!latest && registry.refreshIntentProposalApplicability(latest, pair);
     };
     // Let every filing listener finish before replacing the review. A listener may
     // have answered the card or replaced its wording in the meantime.
     void Promise.resolve().then(() => {
       if (!active()) return;
-      registry.setIntentSummary(id, { summaryState: "loading" });
+      registry.setIntentSummary(id, pair, { summaryState: "loading" });
       return limit(async () => {
         if (!active()) return;
-        const summary = await summarize(current, details.proposed, controller.signal).catch(() => null);
-        if (active()) registry.setIntentSummary(id, { summary });
+        const summary = await summarize(currentIntent, proposed, controller.signal).catch(() => null);
+        if (active()) registry.setIntentSummary(id, pair, { summary });
       });
     }).catch(() => console.warn("[intent] Could not publish the summary for review", id))
-      .finally(() => { if (pending.get(id) === controller) pending.delete(id); });
+      .finally(() => { if (pending.get(id)?.controller === controller) pending.delete(id); });
   }
 
   function cancelAll(): void {
-    for (const [id, controller] of pending) {
+    for (const [id, { controller, pair }] of pending) {
       controller.abort();
-      if (registry.getReview(id)?.intentProposal?.summaryState === "loading") registry.setIntentSummary(id, {});
+      if (registry.getReview(id)?.intentProposal?.summaryState === "loading") registry.setIntentSummary(id, pair, {});
     }
     pending.clear();
   }
@@ -87,7 +86,7 @@ export function startIntentSummaries(registry: Registry, summarize = summarizeIn
   }
   const unsubscribe = registry.subscribe((event) => {
     if (event.type === "review_upsert") observe(event.review);
-    if (event.type === "review_remove") pending.get(event.id)?.abort();
+    if (event.type === "review_remove") pending.get(event.id)?.controller.abort();
     if (event.type === "feature_flags") {
       if (featureEnabled(EDITABLE_INTENT_FLAG_ID)) scan();
       else cancelAll();

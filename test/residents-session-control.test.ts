@@ -360,6 +360,17 @@ for (const slot of ["primary", "fallback"] as const) test(`the inspector ${slot}
   });
   assert.equal((await authorize()).status, 403);
   armed = true;
+  // The SDK row already names the resident task before the Registry publishes its binding.
+  const boundTask = h.registry.getTask(run.taskId)!;
+  h.registry.upsertTask({ ...boundTask, sessionId: null });
+  const session = h.registry.getSession(sessionId)!;
+  assert.equal(h.registry.taskForSession(sessionId, session.cwd), undefined);
+  assert.notEqual(h.registry.sessionControlIdentity(sessionId), null);
+  const beforeBinding = await authorize();
+  assert.equal(beforeBinding.status, 409);
+  assert.deepEqual(await beforeBinding.json(), { error: "Session control requires a bound resident run" });
+  assert.equal(h.registry.sessionControlEnabled(sessionId, "read"), false);
+  h.registry.upsertTask(boundTask);
   const fullControl = await authorize(randomUUID());
   assert.equal(fullControl.status, 409);
   assert.deepEqual(await fullControl.json(), { error: "Use the desktop session menu to grant read-only inspection" });

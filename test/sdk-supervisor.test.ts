@@ -4184,6 +4184,49 @@ test("a refused stop during the backoff puts the retry back", async (t) => {
   assert.equal(continuations(), 1, "the live session still continues its work");
 });
 
+for (const order of ["acknowledgement first", "interrupt refusal first", "turn completion first"] as const) {
+  test(`a refused interrupt cannot repeat an accepted capacity continuation (${order})`, async t => {
+    const { handle, registry, supervisor, session, continuations } = await startWorking(t);
+    const sending = deferred();
+    const acknowledge = deferred();
+    const refuse = deferred();
+    const send = handle.sendIfIdle.bind(handle);
+    handle.sendIfIdle = async turn => {
+      sending.resolve();
+      await acknowledge.promise;
+      return send(turn);
+    };
+    handle.interrupt = async () => {
+      await refuse.promise;
+      throw new Error("interrupt refused");
+    };
+    handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+    await drain();
+    const delay = capacityRetryPlan(1)!.delayMs;
+    t.mock.timers.tick(delay);
+    await sending.promise;
+    assert.equal(continuations(), 0);
+    const interrupted = assert.rejects(supervisor.interrupt(session.id), /interrupt refused/);
+    const rejectInterrupt = async () => {
+      refuse.resolve();
+      await interrupted;
+    };
+    if (order === "interrupt refusal first") await rejectInterrupt();
+    acknowledge.resolve();
+    await drain();
+    assert.equal(continuations(), 1);
+    if (order === "acknowledgement first") await rejectInterrupt();
+    handle.push({ kind: "turn_done", usage: null });
+    await drain();
+    if (order === "turn completion first") await rejectInterrupt();
+    t.mock.timers.tick(delay);
+    await drain();
+    assert.equal(continuations(), 1);
+    assert.equal(registry.getSession(session.id)?.state, "idle");
+    assert.equal(getSdkSession(session.id)?.turnInProgress, false);
+  });
+}
+
 test("a refused interrupt during the backoff puts the retry back", async (t) => {
   const { handle, registry, supervisor, session, continuations } = await startWorking(t);
   handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });

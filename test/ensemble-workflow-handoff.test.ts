@@ -164,6 +164,18 @@ for (const safeIdle of [true, false]) {
 test("explicit skip after a Live submission refusal releases the claim before one continuation", async () => {
   const finalize = new FakeFinalize();
   const workflow = new FakeWorkflow();
+  const trace: string[] = [];
+  const skip = workflow.skipPending.bind(workflow);
+  workflow.skipPending = bindingId => {
+    const result = skip(bindingId);
+    trace.push("skip");
+    return result;
+  };
+  const deliver = finalize.deliverContinuation.bind(finalize);
+  finalize.deliverContinuation = input => {
+    trace.push("deliverContinuation");
+    return deliver(input);
+  };
   workflow.submitResult = { ok: false, reason: "unavailable", detail: "Live delivery disabled" };
   finalize.workflow = workflow;
   const { store, gateway, engine } = harness(finalize);
@@ -177,6 +189,7 @@ test("explicit skip after a Live submission refusal releases the claim before on
   assert.equal(workflow.submits.length, 1);
   assert.equal(finalize.continuations.length, 0);
   await engine.resolveFinalization(runId, true);
+  assert.deepEqual(trace, ["skip", "deliverContinuation"]);
   assert.deepEqual(workflow.skipped, ["binding-1"]);
   assert.equal(finalize.continuations.length, 1);
   assert.equal(store.getRun(runId)?.workflowHandoff?.state, "skipped");

@@ -291,6 +291,14 @@ export const FEATURE_FLAGS = [
     keywords: ["residents", "reference name", "call sign", "board card", "display"],
   },
   {
+    id: "workflow-persona-model-fallback",
+    label: "Workflow Persona model fallback",
+    description: "Continue a Persona review on Codex when Claude reaches its account usage limit.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["workflows", "persona", "quota", "codex"],
+  },
+  {
     id: RESIDENT_MODEL_FALLBACK_FLAG_ID,
     label: "Resident model fallback",
     description: "Let a resident profile name a second harness and model to run on when Claude Code is missing, signed out or out of usage, and return to its primary at a later wake.",

@@ -10,6 +10,7 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import { dispatch } from "../fixtures/session-control.ts";
 
 const bundle = resolve("dist/server", `e2e-whats-new-${process.pid}-${Date.now()}.mjs`);
 test.beforeAll(() => bundleRegistryDaemon(bundle, "whats-new-registry"));
@@ -206,6 +207,77 @@ test("an upgrade shows unflagged cards immediately and follows feature and short
   await expect(page.getByText("No agent sessions detected")).toBeVisible();
   await expect(stack).toHaveCount(0);
   expect((await config()).whatsNewSeen).toEqual(["board", "tours"]);
+});
+
+test("dismissing before hydration preserves legacy preference adoption", async ({ daemon, page }) => {
+  await daemon.shutdown();
+  withDaemonDb(daemon, db => db.exec(`UPDATE app_config SET value = '{"whatsNewSeen":["tours"]}' WHERE key = 'ui'`));
+  await daemon.restart();
+  await page.addInitScript(() => localStorage.setItem("mission-control.rich-text", "0"));
+  const release = Promise.withResolvers<void>();
+  const config = async () => (await page.request.get(daemon.baseURL + "/api/ui/config")).json();
+  await page.route("**/api/ui/config", async route => {
+    if (route.request().method() === "GET") await release.promise;
+    await route.continue();
+  });
+  try {
+    await page.goto(daemon.baseURL);
+    const board = page.getByRole("article", { name: "Follow work on the Board" });
+    await board.getByRole("button", { name: "Dismiss" }).click();
+    await expect(board).toHaveCount(0);
+    expect(await config()).toMatchObject({ configured: false, config: { whatsNewSeen: ["tours", "board"] } });
+  } finally {
+    release.resolve();
+  }
+  await expect.poll(config).toMatchObject({
+    configured: true, config: { richText: false, whatsNewSeen: ["tours", "board"] },
+  });
+});
+
+test("Tab and Shift+Tab move between card actions with a session selected", async ({ daemon, page }) => {
+  await daemon.shutdown();
+  withDaemonDb(daemon, db => db.exec(`UPDATE app_config
+    SET value = json_set(json_remove(value, '$.whatsNewSeen'), '$.layout', 'console') WHERE key = 'ui'`));
+  await daemon.restart();
+  await dispatch(daemon, "Keyboard navigation");
+  await expect(await page.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: { kind: "flag", id: "setup-tours", enabled: true },
+  })).toBeOK();
+  await page.goto(daemon.baseURL);
+  await page.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: "Keyboard navigation" }).click();
+  await expect(page.locator(".cdetail .detail-body")).toBeVisible();
+  const tours = page.getByRole("article", { name: "Explore guided tours" });
+  const dismiss = tours.getByRole("button", { name: "Dismiss" });
+  const open = tours.getByRole("button", { name: "Open Setup" });
+  await expect(open).toBeEnabled();
+  await dismiss.focus();
+  await page.keyboard.press("Tab");
+  await expect(open).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(dismiss).toBeFocused();
+});
+
+test("a stalled card acknowledgment times out and can be retried", async ({ daemon, page }) => {
+  const board = await openUpgradeWithStream(daemon, page);
+  await expect(await page.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: { kind: "flag", id: "setup-tours", enabled: true },
+  })).toBeOK();
+  const tours = page.getByRole("article", { name: "Explore guided tours" });
+  const dismiss = tours.getByRole("button", { name: "Dismiss" });
+  const open = tours.getByRole("button", { name: "Open Setup" });
+  const held = await holdShortcut(page, open, toursAck);
+  try {
+    await expect(open).toBeDisabled();
+    await expect(dismiss).toBeDisabled();
+    await expect(tours.getByRole("alert")).toContainText("Try again", { timeout: 8_000 });
+    await expect(open).toBeEnabled();
+    await expect(dismiss).toBeEnabled();
+    await expect(board).toBeVisible();
+  } finally {
+    await held.abort();
+  }
+  await dismiss.click();
+  await expect(tours).toHaveCount(0);
 });
 
 test("a late Open Setup acknowledgment preserves Library and keeps Tours dismissed on Fleet", async ({ daemon, page }) => {

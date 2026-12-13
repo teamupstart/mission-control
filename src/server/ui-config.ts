@@ -158,19 +158,19 @@ function persistUiConfig(config: UiConfig, stored: unknown, choosesSkin: boolean
 export function getUiConfig(persistMigration = true): UiConfig {
   const stored = getAppConfig(CONFIG_ENTRY);
   const seed = readUiConfigSeed(stored);
-  if (seed) return UiConfigSchema.parse(seed);
+  if (stored === undefined || seed) {
+    return UiConfigSchema.parse({ ...seed, namePromptSeen: !getAppConfig(APP_CONFIG_ENTRIES.predatesNamePrompt) });
+  }
   // `seedHiddenDisplayItems` is shared rather than written here, for the reason its own
   // comment gives: the browser's `localStorage` copy is what the FIRST PAINT reads, so a
   // migration only the daemon performed would show the item switched on for one frame and
   // then correct itself. Runs on the raw record, like the two above, so the absence of its
   // marker still means "written before this build".
-  const migrated = stored === undefined
-    ? { namePromptSeen: !getAppConfig(APP_CONFIG_ENTRIES.predatesNamePrompt) }
-    : seedHiddenDisplayItems(migrateOnboarding(
-      migrateGuidedTour(migrateHiddenLineDensity(migrateRetiredLayout(stored))),
-    ));
+  const migrated = seedHiddenDisplayItems(migrateOnboarding(
+    migrateGuidedTour(migrateHiddenLineDensity(migrateRetiredLayout(stored))),
+  ));
   const config = UiConfigSchema.parse(migrated);
-  if (persistMigration && migrated !== stored && stored !== undefined) {
+  if (persistMigration && migrated !== stored) {
     persistUiConfig(config, stored, false);
   }
   return config;
@@ -239,7 +239,14 @@ export function setUiConfig(patch: UiConfigPatch & Pick<UiConfig, "whatsNewSeen"
     patch = { ...patch, namePromptSeen: true };
   }
   const next = UiConfigSchema.parse({ ...current, ...patch });
-  persistConfigPatch(CONFIG_ENTRY, current, next, patch, ["alerts", "inbox"]);
+  // A dismissal can arrive before the browser has adopted its legacy preferences.
+  // Keep just the history until the first actual preference write.
+  const history = readUiConfigSeed(patch);
+  if (history && (stored === undefined || readUiConfigSeed(stored))) {
+    setAppConfig(CONFIG_ENTRY, history);
+  } else {
+    persistConfigPatch(CONFIG_ENTRY, current, next, patch, ["alerts", "inbox"]);
+  }
   if (patch.voice) {
     voiceIndicatorVersion(next.voice, true);
     for (const listener of indicatorListeners) {

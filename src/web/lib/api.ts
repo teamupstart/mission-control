@@ -1570,6 +1570,8 @@ export const VOICE_PRACTICE_REQUEST_MS = 60_000;
  */
 export const PRACTICE_CALL_SIGN_REQUEST_MS = 30_000;
 
+const WHATS_NEW_ACK_TIMEOUT_MS = 5_000;
+
 function voiceSpeechRequestOptions(cancel?: AbortSignal): { signal: AbortSignal } {
   const deadline = AbortSignal.timeout(5000);
   return { signal: cancel ? AbortSignal.any([cancel, deadline]) : deadline };
@@ -3092,7 +3094,8 @@ export const api = {
   setCostConfig: (cfg: CostConfigPatch) => put(`/api/cost/config`, cfg),
 
   acknowledgeWhatsNew: (id: string) =>
-    post<ActionResult & Partial<WhatsNewAcknowledgment>>(`/api/whats-new/${encodeURIComponent(id)}/ack`),
+    post<ActionResult & Partial<WhatsNewAcknowledgment>>(`/api/whats-new/${encodeURIComponent(id)}/ack`,
+      undefined, { signal: AbortSignal.timeout(WHATS_NEW_ACK_TIMEOUT_MS) }),
 
   // --- First-run setup reminder ---
   dismissSetupBanner: (snapshotToken: string, acknowledged: SetupRowId[]) =>

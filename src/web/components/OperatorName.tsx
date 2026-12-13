@@ -27,7 +27,9 @@ function useNameEditor(prompt: boolean) {
     setSaving(true);
     setFailed(false);
     const signal = AbortSignal.timeout(5_000);
-    const ok = prompt ? await answerNamePrompt(choice, signal) : await updateUiConfig(choice, signal);
+    const ok = prompt
+      ? await answerNamePrompt(choice, signal)
+      : "operatorName" in choice && await updateUiConfig(choice, signal);
     if (ok) setDraft(null);
     setFailed(!ok);
     setSaving(false);

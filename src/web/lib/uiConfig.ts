@@ -210,13 +210,10 @@ export async function hydrateUiConfig(): Promise<void> {
       // Retain the old one-time flag's upgrade behavior for compatible clients.
       // The independent startup-picker preference keeps its default-on value, and an
       // adopted profile predates every announced tour, so it is owed each of them once.
-      // Legacy storage never held `voice`: `coerce` filled its default, and a patch naming it is
-      // refused while the voice flag is off, which would fail the whole adoption.
-      // Nor did it hold a skin. Leave the current skin alone if a session chose it during hydration.
-      // The legacy cache has no name or acknowledgement. Do not let its filled defaults
-      // settle a prompt that the daemon still owes this installation.
-      const { voice: _filledDefault, skin: _legacySkin, operatorName: _name, namePromptSeen: _seen, ...adopted } = legacy;
-      if (!await updateUiConfig({ ...adopted, guidedTour: false, announcedTours: [] })) {
+      // Only import fields the legacy browser stored. Filled defaults such as Commander
+      // would otherwise look like the operator had chosen them.
+      const { layout, keybindings, alerts, richText } = legacy;
+      if (!await updateUiConfig({ layout, keybindings, alerts, richText, guidedTour: false, announcedTours: [] })) {
         retryHydration();
         return;
       }
@@ -255,6 +252,7 @@ export async function answerNamePrompt(answer: NamePromptAnswer, signal: AbortSi
  * shows a setting that isn't in force. Same contract as `useHarnesses.update`.
  */
 export async function updateUiConfig(patch: UiConfigPatch, signal?: AbortSignal): Promise<boolean> {
+  if ("namePromptSeen" in patch) return false;
   const before = current;
   const optimistic = { ...before, ...patch };
   const generations = new Map<keyof UiConfig, number>();

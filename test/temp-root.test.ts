@@ -7,9 +7,12 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   MARKER,
+  MEMORY_TEMP_DIR,
+  MEMORY_TEMP_MIN_FREE_BYTES,
   ROOT_ENV,
   ROOT_PREFIX,
   listProcesses,
+  memoryTempParent,
   ownerState,
   processesUnder,
   processStartedAt,
@@ -236,6 +239,84 @@ test("only stale files leave a cache", () => {
   assert.ok(existsSync(join(cache, "ab", "old.js")), "a dry run deleted something");
   assert.deepEqual(pruneStaleFiles(cache, { maxAgeMs: 3 * 24 * HOUR }), { bytes: 3, files: 1 });
   assert.deepEqual(readdirSync(cache), ["fresh.js"]);
+});
+
+// ---- memory-backed root -------------------------------------------------------
+
+const TMPFS = 0x01021994;
+const EXT4 = 0xef53;
+const GIB = 1024 ** 3;
+/** A systemd host's mount table: `/dev/shm` is `nosuid,nodev` and may execute. */
+const SYSTEMD_MOUNTS = [
+  "/dev/root / ext4 rw,relatime 0 0",
+  "devtmpfs /dev devtmpfs rw,nosuid,noexec,relatime 0 0",
+  "tmpfs /dev/shm tmpfs rw,nosuid,nodev 0 0",
+].join("\n");
+
+/** A Linux host with an 8 GiB free tmpfs at `/dev/shm`, as GitHub's runners have; `overrides` change one input. */
+function memoryHost(overrides: Partial<NonNullable<Parameters<typeof memoryTempParent>[0]>> = {}) {
+  return memoryTempParent({
+    platform: "linux",
+    env: {},
+    statfs: () => ({ type: TMPFS, bavail: 2 * 1024 ** 2, bsize: 4096 }),
+    access: () => {},
+    mounts: () => SYSTEMD_MOUNTS,
+    ...overrides,
+  });
+}
+
+test("a Linux run on the default temp dir puts its root on a writable, executable tmpfs", () => {
+  // The deepest mount point decides, so `/dev`'s noexec does not reach `/dev/shm`.
+  assert.equal(memoryHost(), MEMORY_TEMP_DIR);
+  assert.equal(MEMORY_TEMP_DIR, "/dev/shm");
+});
+
+test("the memory mount is passed over off Linux, and when the operator chose TMPDIR", () => {
+  assert.equal(memoryHost({ platform: "darwin" }), null);
+  assert.equal(memoryHost({ platform: "win32" }), null);
+  assert.equal(memoryHost({ env: { TMPDIR: "/scratch" } }), null);
+});
+
+test("a memory mount that is not a tmpfs, is short of space, refuses writes or is missing is passed over", () => {
+  assert.equal(memoryHost({ statfs: () => ({ type: EXT4, bavail: 2 * 1024 ** 2, bsize: 4096 }) }), null);
+  assert.equal(memoryHost({ statfs: () => ({ type: TMPFS, bavail: (MEMORY_TEMP_MIN_FREE_BYTES - 1) / 4096, bsize: 4096 }) }), null);
+  assert.equal(memoryHost({ statfs: () => ({ type: TMPFS, bavail: GIB / 4096, bsize: 4096 }), minFreeBytes: GIB }), "/dev/shm");
+  assert.equal(memoryHost({ access: () => { throw Object.assign(new Error("EACCES"), { code: "EACCES" }); } }), null);
+  assert.equal(memoryHost({ statfs: () => { throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); } }), null);
+});
+
+test("a noexec memory mount, as a container's /dev/shm is, is passed over: fixture homes hold binaries the daemon runs", () => {
+  const container = SYSTEMD_MOUNTS.replace("tmpfs /dev/shm tmpfs rw,nosuid,nodev 0 0", "shm /dev/shm tmpfs rw,nosuid,nodev,noexec,relatime,size=65536k 0 0");
+  assert.equal(memoryHost({ mounts: () => container }), null);
+  // Not covered by any listed mount but `/`, which allows execution.
+  assert.equal(memoryHost({ dir: "/run/scratch", mounts: () => "/dev/root / ext4 rw 0 0" }), "/run/scratch");
+  // A mount table that cannot be read cannot show the mount executes.
+  assert.equal(memoryHost({ mounts: () => { throw new Error("no /proc"); } }), null);
+  assert.equal(memoryHost({ mounts: () => "" }), null);
+});
+
+test("a root installed under another parent keeps the machine temp dir for shared state", () => {
+  const parent = tempDir("memory-parent-");
+  const env: Record<string, string | undefined> = { ...process.env };
+  delete env[ROOT_ENV];
+  const child = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { installTempRoot, systemTempDir } from ${JSON.stringify(new URL("./temp-root.mjs", import.meta.url).href)};
+       import { tmpdir } from "node:os";
+       const root = installTempRoot({ kind: "fixture", parent: process.env.PARENT });
+       process.stdout.write(JSON.stringify({ root, tmp: tmpdir(), system: systemTempDir() }));`,
+    ],
+    { encoding: "utf8", env: { ...env, PARENT: parent } },
+  );
+  assert.equal(child.status, 0, child.stderr);
+  const { root, tmp, system } = JSON.parse(child.stdout) as { root: string; tmp: string; system: string };
+  assert.ok(root.startsWith(join(parent, ROOT_PREFIX)), root);
+  assert.equal(tmp, root);
+  assert.equal(system, systemTempDir(), "a host-wide lease or model cache must not move with the root");
+  assert.equal(existsSync(root), false, "the child removed its root on exit");
 });
 
 // ---- whole test processes -----------------------------------------------------

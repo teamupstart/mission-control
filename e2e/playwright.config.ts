@@ -1,14 +1,21 @@
 import { defineConfig, devices } from "@playwright/test";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_SWEEP_MIN_AGE_MS, installTempRoot, pruneStaleFiles, ROOT_ENV, sweepTempRoots } from "../test/temp-root.mjs";
+import { DEFAULT_SWEEP_MIN_AGE_MS, installTempRoot, memoryTempParent, pruneStaleFiles, ROOT_ENV, sweepTempRoots } from "../test/temp-root.mjs";
 
 // The runner evaluates this file first and its workers evaluate it again. Only the runner,
 // which has no inherited root, sweeps dead runs and makes this run's private temp root; the
 // workers, every browser they launch and every daemon a spec boots inherit `TMPDIR` pointing
 // inside it. The runner removes it on exit. See docs/test-temp-dirs.md.
+//
+// On Linux the root goes on the memory mount when one is usable. Every test boots a daemon
+// whose fresh database, fixture repositories and browser profile sync to wherever the root is,
+// and a runner with throttled disk writes once kept a whole shard of daemons from answering
+// `/api/health` in time. None of that state outlives its test, so it does not need the disk.
 if (!process.env[ROOT_ENV]) {
+  const memory = memoryTempParent();
   sweepTempRoots({ minAgeMs: DEFAULT_SWEEP_MIN_AGE_MS });
-  installTempRoot({ kind: "playwright" });
+  if (memory) sweepTempRoots({ tmp: memory, minAgeMs: DEFAULT_SWEEP_MIN_AGE_MS });
+  installTempRoot({ kind: "playwright", ...(memory ? { parent: memory } : {}) });
   // `npm run test:e2e` relocates Playwright's transform cache into this checkout so it no
   // longer accumulates in the shared temp dir. Entries are recreated on demand, so a week
   // without use is enough to drop one.

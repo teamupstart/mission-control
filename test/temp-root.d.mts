@@ -22,11 +22,23 @@ export interface ListedProcess {
 }
 
 export function processStartedAt(): number;
-export function installTempRoot(options: { kind: string }): string;
+export function installTempRoot(options: { kind: string; parent?: string }): string;
 export function testTempRoot(): string;
 export function tempDir(prefix: string): string;
 export function tempDirAsync(prefix: string): Promise<string>;
 export function systemTempDir(): string;
+
+export const MEMORY_TEMP_DIR: string;
+export const MEMORY_TEMP_MIN_FREE_BYTES: number;
+export function memoryTempParent(options?: {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  dir?: string;
+  statfs?: (path: string) => { type: number; bavail: number; bsize: number };
+  access?: (path: string, mode: number) => void;
+  mounts?: () => string;
+  minFreeBytes?: number;
+}): string | null;
 
 export function listProcesses(): ListedProcess[] | null;
 export function ownerState(marker: TempRootMarker, processes: ListedProcess[] | null | undefined): "alive" | "dead" | "unknown";

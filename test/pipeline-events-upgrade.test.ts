@@ -23,7 +23,10 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-pipeline-upgrade-");
 process.env.HARNESS_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const REPO = "/w/demo";
 const SLUG = "a-feature";
@@ -87,7 +90,7 @@ function seedCollapsingLedger(): void {
 
 seedCollapsingLedger();
 
-const { appendPipelineEvents, countPipelineEvents, openDb, pipelineEvents } = await import(
+const { closeDb, appendPipelineEvents, countPipelineEvents, openDb, pipelineEvents } = await import(
   "../src/server/db.ts"
 );
 

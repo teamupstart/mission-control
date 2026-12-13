@@ -19,13 +19,16 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-telemetry-migration-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { CURRENT_DATABASE_SCHEMA_VERSION, upgradeDatabaseToCurrentSchema } = await import(
+const { closeDb, CURRENT_DATABASE_SCHEMA_VERSION, upgradeDatabaseToCurrentSchema } = await import(
   "../src/server/db.ts"
 );
 const { TelemetryConfigSchema } = await import("../src/shared/telemetry.ts");
 const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 /** A database as an older build left it: real settings, no telemetry tables, older marker. */
 function preTelemetryDatabase(): DatabaseSync {

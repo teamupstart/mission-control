@@ -19,7 +19,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-work-unit-launch-");
 process.env.HARNESS_HOME = home;
 
-const { upsertTask, loadLaunchWorkUnits } = await import("../src/server/db.ts");
+const { closeDb, upsertTask, loadLaunchWorkUnits } = await import("../src/server/db.ts");
 const { withWorkUnit, workUnitEnv } = await import("../src/server/agent-work-unit.ts");
 const { agentSubprocessEnv, isolatedAgentArgv } = await import("../src/server/agent-subprocess-env.ts");
 const { launchWorkUnitId, launchWorkUnitFor, sessionWorkUnitId } = await import("../src/server/work-unit.ts");
@@ -40,7 +40,10 @@ const { managedResumeRoot } = await import("../src/server/harness/resume.ts");
 const { createResumeLease, revokeResumeLease } = await import("../src/server/terminal/resume-lease.ts");
 const { missionLaunchAncestorHome, missionLaunchHomeOf, missionLaunchMarkers } = await import("../src/server/terminal/launch-process.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const WU_A = "wu_01JD00000000000000000000AA";
 const WU_B = "wu_01JD00000000000000000000BB";

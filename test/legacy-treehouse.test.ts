@@ -8,7 +8,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = realpathSync(tempDir("mission-legacy-treehouse-"));
 process.env.HARNESS_HOME = home;
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { teardownWorktree } = await import("../src/server/dispatcher.ts");
 const { CheckLeaseManager, CheckLeaseStore } = await import("../src/server/workflows/check-lease.ts");
@@ -31,7 +31,10 @@ const checks = new CheckLeaseStore(db);
 afterEach(() => {
   db.exec("DELETE FROM workflow_check_leases; DELETE FROM task_repos; DELETE FROM tasks;");
 });
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function jsonTree(over: Partial<Record<string, unknown>> = {}): Record<string, unknown> {
   return {

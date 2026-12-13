@@ -26,9 +26,12 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-workflow-external-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { ENSEMBLE_LIVE_REVIEW_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");

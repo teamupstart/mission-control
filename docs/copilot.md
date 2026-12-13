@@ -387,16 +387,16 @@ itself.
 
 ## Model fallback
 
-Copilot ships with a [model fallback](residents.md#model-fallback-preview): GPT-5.6 Terra on Codex,
-at medium effort. Like any resident's, it applies only while the `resident-model-fallback` preview
-flag is on, and it answers two triggers: Claude Code is not usable at launch, or Claude reports its
-usage limit mid-run. Copilot's run then ends and a new one starts on the fallback, pinned to the
-same revision. Copilot retains its live slot until the replacement succeeds. A failed move
-leaves the original available with the unanswered message. A successful move hands the
-message to the new session and closes the old one. It returns to
-Claude Code at its next wake once Claude is usable again.
+Copilot uses the [built-in resident fallback default](residents.md#built-in-residents).
+With the preview on, Copilot can also start on Codex when Claude Code is unavailable at launch,
+including when it is missing or signed out.
 
-While Copilot runs on its fallback, the console's model chip reads **GPT-5.6 Terra (fallback)**, its
+During a handoff, the replacement starts on the same profile revision. Copilot retains its
+live slot until the replacement succeeds. A failed move leaves the original available with
+the unanswered message. A successful move hands the message to the new session and closes
+the old one. Copilot returns to Claude Code at its next wake once Claude is usable again.
+
+While Copilot runs on its fallback, the console's model chip reads **GPT-6.1 Terra (fallback)**, its
 tooltip names the reason, and the collapsed tab carries the same words. When Copilot cannot run at
 all, because neither model is usable or it failed three times in a row, its tab reads **Paused**
 and the console names the reason with a link to **Settings > Setup**.

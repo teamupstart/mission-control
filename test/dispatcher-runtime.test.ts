@@ -46,7 +46,7 @@ const MISSION_DESCRIPTOR = { serverName: "mission-control", command: "/usr/bin/n
 
 const { Registry } = await import("../src/server/registry.ts");
 const { Dispatcher } = await import("../src/server/dispatcher.ts");
-const { openDb, getForemanInvite } = await import("../src/server/db.ts");
+const { closeDb, openDb, getForemanInvite } = await import("../src/server/db.ts");
 const { setHarnessesConfig, resolveDispatchRuntime } = await import("../src/server/harnesses.ts");
 const { MISSION_MCP_TOOLS } = await import("../src/server/mission-mcp.ts");
 const { withTaskKindContract } = await import("../src/server/task-contract.ts");
@@ -66,6 +66,7 @@ type SdkSupervisor = import("../src/server/sdk/supervisor.ts").SdkSupervisor;
 type SessionRuntime = import("../src/shared/types.ts").SessionRuntime;
 
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   delete process.env.MISSION_CLAUDE_BIN;
   delete process.env.MISSION_CODEX_BIN;

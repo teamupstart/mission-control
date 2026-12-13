@@ -27,7 +27,7 @@ const home = tempDir("mission-llm-cfg-");
 // Set before importing anything that resolves the state dir.
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb, setAppConfig } = await import("../src/server/db.ts");
+const { closeDb, openDb, setAppConfig } = await import("../src/server/db.ts");
 const {
   claudeTransportChoice,
   codexTransportChoice,
@@ -58,7 +58,10 @@ const {
 const { LlmConfigPatchSchema } = await import("../src/shared/protocol.ts");
 const { MODEL_CATALOG } = await import("../src/shared/model.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   openDb().exec("DELETE FROM app_config");

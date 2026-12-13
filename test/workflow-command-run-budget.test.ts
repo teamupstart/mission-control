@@ -79,12 +79,15 @@ function seedPreBudgetDb(): void {
 seedPreBudgetDb();
 process.env.HARNESS_HOME = state;
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { WorkflowStore } = await import("../src/server/workflows/store.ts");
 const { runCheck } = await import("../src/server/workflows/checks.ts");
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const REPO = "/repos/thing";
 const ALLOWED: WorkflowPolicy = {

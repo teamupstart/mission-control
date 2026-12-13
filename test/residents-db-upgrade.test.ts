@@ -9,7 +9,10 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-residents-upgrade-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 // A pre-loop database with live, pending, failed and ended Phase 1 runs.
 const raw = new DatabaseSync(join(home, "harness.db"));
@@ -29,7 +32,7 @@ for (const [id, state, ended] of [["live", "launched", null], ["pending", "pendi
 }
 raw.close();
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const store = await import("../src/server/residents/store.ts");
 
 test("an upgraded database preserves Phase 1 runs and gains loop tables with the idempotency key enforced", () => {

@@ -28,7 +28,11 @@ const { startGoalRefiner } = await import("../src/server/goal/refiner.ts");
 const { openDb, closeDb, getSessionGoal, upsertSessionGoalWithSteering, upsertSessionGoalWithSteeringNotes,
   readSessionGoalSteering, pruneSessionGoalSteering, sessionGoalSteeringCovers } = await import("../src/server/db.ts");
 const { reserveInjection, confirmReservedInjection } = await import("../src/server/injections.ts");
-after(() => { restore(); rmSync(home, { recursive: true, force: true }); });
+after(() => {
+  restore();
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function session(id: string) {
   const registry = new Registry();

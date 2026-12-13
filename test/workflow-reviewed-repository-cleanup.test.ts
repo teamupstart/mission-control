@@ -12,8 +12,10 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("reviewed-snapshot-");
 process.env.MISSION_HOME = home;
+const { closeDb } = await import("../src/server/db.ts");
 after(async () => {
   await settleRepositoryArtifacts();
+  closeDb();
   rmSync(home, { recursive: true, force: true });
 });
 const { seed, capture, repository, localExecutor, enableLocalInspector, audit, clean, usage, context, graph } =

@@ -13,7 +13,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-workflow-db-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb, upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
+const { closeDb, openDb, upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
 const {
   WorkflowStore,
   WORKFLOW_TABLES,
@@ -49,7 +49,10 @@ const publishedGraph = graph;
 const policy = JSON.stringify({ kind: "none" });
 const defaults = JSON.stringify({ triggerMode: "manual", deliveryMode: "preview", maxRepairRounds: 5 });
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearWorkflowTables(db));
 
 test("the complete Phase 1 table family and required indexes exist", () => {

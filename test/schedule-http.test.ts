@@ -29,7 +29,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-schedule-http-");
 process.env.MISSION_HOME = home;
 
-const { openDb, getTask } = await import("../src/server/db.ts");
+const { closeDb, openDb, getTask } = await import("../src/server/db.ts");
 const store = await import("../src/server/schedules/store.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
@@ -38,7 +38,10 @@ const { buildApp } = await import("../src/server/routes.ts");
 type ReviewManager = import("../src/server/reviews.ts").ReviewManager;
 type QueueManager = import("../src/server/queue.ts").QueueManager;
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 openDb();
 
 const T0 = Date.parse("2026-07-23T08:00:00Z");

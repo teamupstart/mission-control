@@ -77,6 +77,8 @@ test("a replace opens one intent card that holds the workflow, and Accept writes
   const modal = dashboard.getByRole("dialog", { name: "Review request" });
   await expect(modal).toBeVisible();
   await expect(modal.locator(".review-intent")).toHaveCount(1);
+  await expect(modal.getByText(/Summary unavailable/)).toBeVisible();
+  await modal.getByText("Advanced", { exact: true }).click();
   await expect(modal.getByText("Your message", { exact: true })).toBeVisible();
   await expect(modal.getByRole("group", { name: "Current intent" })).toContainText(OBJECTIVE);
   const box = modal.getByLabel("Proposed intent");
@@ -92,7 +94,7 @@ test("a replace opens one intent card that holds the workflow, and Accept writes
 
   // Edit the proposal and accept it: the operator's text is the new intent, with a click.
   await box.fill(EDITED);
-  await modal.getByRole("button", { name: "Accept", exact: true }).click();
+  await modal.getByRole("button", { name: "Approve change" }).click();
   await expect(modal).toBeHidden();
   await expect.poll(async () => (await intentRead(daemon, sessionId)).goal.objective).toBe(EDITED);
   expect(await openIntentCards(daemon, sessionId)).toBe(0);

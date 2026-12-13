@@ -33,10 +33,13 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-line-sse-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 // A fresh DB per test. `tasks` matters as much as `app_config` here and is easy to miss:
 // `Registry.upsertTask` writes THROUGH to the table, and every `new Registry()` hydrates
 // from it - so without this, each test's registry would open holding every task the tests

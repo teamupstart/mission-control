@@ -22,7 +22,11 @@ const home = tempDir("mission-backlog-plan-");
 process.env.HARNESS_HOME = home;
 const { buildApp } = await import("../src/server/routes.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 // The plan routes read none of the managers - they go straight to app_config.
 const app = buildApp({

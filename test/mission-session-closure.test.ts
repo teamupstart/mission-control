@@ -56,7 +56,10 @@ const {
   MISSION_SESSION_CLOSURE_ESCALATE_MS,
   MISSION_SESSION_CLOSURE_STOP_TIMEOUT_MS,
 } = await import("./helpers/task-manager-fixture.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 db.openDb();
 

@@ -55,6 +55,8 @@ test("a two-repo Gemini task carries Mission's tools, asks in the inbox, writes 
   daemon,
 }) => {
   test.setTimeout(180_000);
+  // Preserve this test's paid-account pricing check. The default fake uses Google plan quota.
+  writeFileSync(join(daemon.recordDir, "fake-agy-state.json"), JSON.stringify({ apiKey: true }));
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   const flag = page.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
   await flag.click();

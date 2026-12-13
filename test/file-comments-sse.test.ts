@@ -17,6 +17,7 @@ const home = tempDir("mission-file-comments-sse-");
 process.env.HARNESS_HOME = join(home, "state");
 
 const {
+  closeDb,
   createFileCommentThread,
   loadFileCommentThread,
   openDb,
@@ -33,7 +34,10 @@ type ServerEvent = import("../src/shared/types.ts").ServerEvent;
 type FileCommentThread = import("../src/shared/types.ts").FileCommentThread;
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function clear(): void {
   db.exec("DELETE FROM file_comment_messages");

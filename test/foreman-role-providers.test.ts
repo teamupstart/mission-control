@@ -28,7 +28,7 @@ const home = tempDir("mission-foreman-providers-");
 // Set before importing anything that resolves the state dir.
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb, setAppConfig } = await import("../src/server/db.ts");
+const { closeDb, openDb, setAppConfig } = await import("../src/server/db.ts");
 const {
   foremanGroupRunner,
   foremanGroupRunnerResolved,
@@ -51,7 +51,10 @@ const { ForemanConfigPatchSchema, InspectorConfigPatchSchema } = await import(
   "../src/shared/protocol.ts"
 );
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   openDb().exec("DELETE FROM app_config");

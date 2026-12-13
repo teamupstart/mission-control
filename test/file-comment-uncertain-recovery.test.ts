@@ -18,6 +18,7 @@ const home = tempDir("mission-file-comment-uncertain-");
 process.env.MISSION_HOME = home;
 
 const {
+  closeDb,
   beginFileCommentDelivery,
   createFileCommentThread,
   loadFileCommentThread,
@@ -29,7 +30,10 @@ const {
 } = await import("../src/server/db.ts");
 const { isOutstandingFileCommentViolation } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 let seq = 0;
 function comment(): { id: string; messageId: string } {

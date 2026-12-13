@@ -60,7 +60,7 @@ process.env.MISSION_WORKSPACE_DIRS = home;
 // operator directory - the one group ranked ahead of every shim.
 process.env.MISSION_EXECUTABLE_PATHS = nodeBinDir;
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { getPipelinesConfig, setPipelinesConfig } = await import(
@@ -96,6 +96,7 @@ after(() => {
   process.env.PATH = originalPath;
   if (originalExecutablePaths === undefined) delete process.env.MISSION_EXECUTABLE_PATHS;
   else process.env.MISSION_EXECUTABLE_PATHS = originalExecutablePaths;
+  closeDb();
   rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 

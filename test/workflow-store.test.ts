@@ -7,14 +7,17 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-workflow-store-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { WorkflowStore, clearWorkflowTables } = await import("../src/server/workflows/store.ts");
 const { registerWorkflowMutationObserver } = await import("../src/server/workflows/mutations.ts");
 const { normalizePersonaName, normalizeWorkflowName } = await import("../src/shared/workflow.ts");
 
 const db = openDb();
 const store = new WorkflowStore(db);
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearWorkflowTables(db));
 
 const draft = {

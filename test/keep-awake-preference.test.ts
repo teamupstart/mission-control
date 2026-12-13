@@ -16,11 +16,14 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-keep-awake-preference-");
 process.env.MISSION_HOME = home;
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { keepAwakePreferenceStore } = await import("../src/server/keep-awake-preference.ts");
 const { KeepAwakeManager } = await import("../src/server/keep-awake.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const ROW = "keepAwake";
 const store = keepAwakePreferenceStore();

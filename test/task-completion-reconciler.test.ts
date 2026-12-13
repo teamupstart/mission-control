@@ -18,7 +18,7 @@ const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { pollAndReconcilePrs } = await import("../src/server/pr.ts");
 const { setShippingConfig } = await import("../src/server/shipping/config.ts");
-const { openDb, replaceSessionWorkEpisode, historicalTaskWorkEpisodeBindingsForTask, taskWorkEpisodeForTask } = await import("../src/server/db.ts");
+const { closeDb, openDb, replaceSessionWorkEpisode, historicalTaskWorkEpisodeBindingsForTask, taskWorkEpisodeForTask } = await import("../src/server/db.ts");
 
 /** A checkout whose origin is on GitHub: `queryPr` asks gh about it with `--repo`, never without. */
 function githubCheckout(name: string): string {
@@ -42,7 +42,10 @@ afterEach(async () => {
     await manager.settleWorktreeReturns();
   }
 });
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 // The real poller gives gh eight seconds, including process startup. Use only shell builtins
 // so a loaded worker can answer without starting another Node runtime.

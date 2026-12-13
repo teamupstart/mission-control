@@ -15,7 +15,7 @@ import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
 import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
-import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { CopilotSupervisor } from "./copilot/supervisor.ts";
 import { CopilotMemory } from "./copilot/memory.ts";
 import { readCopilotMemorySettings } from "./copilot/settings.ts";
@@ -62,7 +62,8 @@ import { RecoveryDiffWorker } from "./recovery/worker.ts";
 import { ManagedReturnCoordinator } from "./recovery/return.ts";
 import { acquireStateOwnership } from "./state-ownership.ts";
 import { ensureToken } from "./auth.ts";
-import { Registry } from "./registry.ts";
+import { Registry, FLEET_COST_IDLE_INTERVAL_MS } from "./registry.ts";
+import { startAgyQuota } from "./harness/gemini/quota.ts";
 import { observeInjections, onAutomatedDelivery, onPersonDelivery } from "./injections.ts";
 import { journalScoutPrompt } from "./scouts/prompt-journal.ts";
 import { allLlmRunners, killLiveLlmRuns, llmRunner } from "./llm/index.ts";
@@ -114,6 +115,7 @@ import { setLlmSpendSink } from "./llm/spend.ts";
 import { recordSpendReport } from "./spend-ledger.ts";
 import { startGoalRefiner } from "./goal/refiner.ts";
 import { refinerIntentHooks } from "./intent/proposals.ts";
+import { startIntentSummaries } from "./intent/summary.ts";
 import { startAwayWatcher } from "./away/watcher.ts";
 import { startAchievementTracker } from "./achievements/tracker.ts";
 import { achievementAwayAlerts } from "./achievements/digest.ts";
@@ -150,7 +152,7 @@ import { ScheduleManager } from "./schedules/manager.ts";
 import { ResidentManager } from "./residents/manager.ts";
 import { ResidentRecovery } from "./residents/recovery.ts";
 import { transferForSource } from "./session-transfers/store.ts";
-import { BUILTIN_RESIDENTS } from "./residents/builtin-residents.ts";
+import { builtinResidentsForFallbackPreview } from "./residents/builtin-residents.ts";
 import { listLiveResidentProfiles, reconcileBuiltinResidentProfiles } from "./residents/store.ts";
 import { ResidentMcpCatalogCache, readGlobalMcp } from "./residents/mcp-catalog.ts";
 import { startScheduleManager } from "./schedules/loop.ts";
@@ -293,11 +295,20 @@ setInterval(reconcileManagedResumeResources, 30_000).unref();
 // Install this build's built-in residents before the Registry reads the profile catalog, so the
 // first snapshot already carries them and an upgrade's new revision. A failure costs the
 // built-ins, never startup: operator profiles are untouched by it.
-try {
-  reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, Date.now());
-} catch (error) {
-  console.error("[residents] could not install the built-in resident profiles:", error);
-}
+let builtinResidentFallbackPreview: boolean | undefined;
+const installBuiltinResidents = () => {
+  const enabled = featureEnabled(RESIDENT_MODEL_FALLBACK_FLAG_ID);
+  if (builtinResidentFallbackPreview === enabled) return false;
+  try {
+    reconcileBuiltinResidentProfiles(builtinResidentsForFallbackPreview(enabled), Date.now());
+    builtinResidentFallbackPreview = enabled;
+    return true;
+  } catch (error) {
+    console.error("[residents] could not install the built-in resident profiles:", error);
+    return false;
+  }
+};
+installBuiltinResidents();
 const registry = new Registry();
 // The outcome ledger reads the live transcript-correction flag at completion, from either
 // writer of `done`, and keeps its durable correction rows for 180 days.
@@ -330,10 +341,11 @@ const seedInbox = () => {
 const stopFeatureFlags = onFeatureFlagsChanged((config) => {
   registry.emitFeatureFlags(config);
   seedInbox();
-  // A flag that gates a built-in resident profile adds or removes it from the catalog.
+  // Preview flags can change a built-in's settings or add or remove it from the catalog.
   const available = featureEnabled(BUG_FIX_INSPECTOR_FLAG_ID);
   const copilot = featureEnabled(COPILOT_FLAG_ID);
-  if (available !== inspectorAvailable || copilot !== copilotAvailable) {
+  const installed = installBuiltinResidents();
+  if (installed || available !== inspectorAvailable || copilot !== copilotAvailable) {
     inspectorAvailable = available;
     copilotAvailable = copilot;
     registry.replaceResidentProfiles(listLiveResidentProfiles());
@@ -965,8 +977,10 @@ const stopRuntimeMeta = startRuntimeMetaPoller(registry);
 // never looked at again. See `retro-worthiness.ts` for why the steady-state cost is a stat.
 const stopRetroWorthiness = startRetroWorthinessPoller(registry);
 const stopUsage = startUsagePoller(registry);
+const stopAgyQuota = startAgyQuota(registry, FLEET_COST_IDLE_INTERVAL_MS);
 // The refiner files intent cards for judged sessions while `editable-intent` is on.
 const stopGoalRefiner = startGoalRefiner(registry, { intent: refinerIntentHooks(registry, reviews) });
+const stopIntentSummaries = startIntentSummaries(registry);
 // The repeat-offender derivation is detail-only (it walks a run's submissions and attempts),
 // so it reaches the alert engine on its own channel rather than by widening the SSE summary.
 const away = startAwayWatcher(registry, undefined, {
@@ -1562,8 +1576,10 @@ async function shutdown(): Promise<void> {
   stopInspector();
   stopRuntimeMeta();
   stopRetroWorthiness();
+  stopAgyQuota();
   stopUsage();
   stopGoalRefiner();
+  stopIntentSummaries();
   // Abort Pi model discovery now, then await its TERM-to-KILL cleanup before exiting.
   // Starting the stop before longer subsystem drains ensures the child cannot be left
   // behind if shutdown reaches the explicit process.exit below.

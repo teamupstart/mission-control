@@ -10,6 +10,9 @@ import type { SdkChildOwner } from "../types.ts";
 import { AgyNotInstalledError, GeminiInteractivePromptError } from "./auth-diagnosis.ts";
 import { processLifetime } from "../../platform/process-lifetime.ts";
 import { requireAgyVersion } from "../../agy/version.ts";
+import { AGY_PROBE_TIMEOUT_MS } from "../../setup/agy.ts";
+import { run } from "../../util/exec.ts";
+import { agyLoginBilling, type AgyBilling } from "./pricing.ts";
 
 // The ONE module that starts an `agy acp` process: the Antigravity CLI's Agent Client Protocol
 // server, which every Gemini session runs on.
@@ -190,7 +193,7 @@ export interface GeminiSdkDeps {
       /** Added to the agent's environment after everything else (`prepareGeminiAcpLaunch`). */
       env?: Record<string, string>;
     },
-  ): Promise<AppServerTransport>;
+  ): Promise<AppServerTransport & { readLoginBilling?: () => Promise<AgyBilling> }>;
   /** How long `initialize` may take before the launch fails; `ACP_INITIALIZE_TIMEOUT_MS` when absent. */
   initializeTimeoutMs?: number;
 }
@@ -226,6 +229,16 @@ export const defaultGeminiSdkDeps: GeminiSdkDeps = {
       options?.workUnitId,
       options?.namedEnvironment,
     );
-    return spawnAcpAgent(await agyExecutable(), args, cwd, { ...env, ...options?.env }, options?.childOwner);
+    const executable = await agyExecutable();
+    const launchEnv = { ...env, ...options?.env };
+    const transport = spawnAcpAgent(executable, args, cwd, launchEnv, options?.childOwner);
+    // login accepts no --gemini-dir. Private ACP homes link the operator's
+    // antigravity-cli store, so both commands see the same settings and credentials.
+    return {
+      ...transport,
+      readLoginBilling: async () => agyLoginBilling(await run(executable, ["login", "--status"], {
+        cwd, env: launchEnv, timeoutMs: AGY_PROBE_TIMEOUT_MS, maxBuffer: 4096,
+      })),
+    };
   },
 };

@@ -17,7 +17,11 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-pause-routes-");
 process.env.HARNESS_HOME = home;
 const { buildApp } = await import("../src/server/routes.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const HEADERS = { host: "127.0.0.1:7317", "content-type": "application/json" };
 

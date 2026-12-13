@@ -36,6 +36,7 @@ const lf = await import("../src/shared/launch-failure.ts");
 const { applySkillsConfig } = await import("../src/server/skills/config.ts");
 
 after(() => {
+  db.closeDb();
   rmSync(home, { recursive: true, force: true });
   delete process.env.MISSION_CLAUDE_BIN;
 });

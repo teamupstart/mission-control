@@ -22,7 +22,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-workflow-commands-http-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { getAppConfig, openDb, setAppConfig } = await import("../src/server/db.ts");
+const { closeDb, getAppConfig, openDb, setAppConfig } = await import("../src/server/db.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { WorkflowCommandManager } = await import("../src/server/workflows/commands.ts");
@@ -31,7 +31,10 @@ const { getWorkflowRetentionForSweep, setWorkflowPolicy } = await import("../src
 const { buildApp } = await import("../src/server/routes.ts");
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function fixture() {
   clearWorkflowTables(db);

@@ -20,7 +20,7 @@ process.env.HARNESS_HOME = join(home, "state");
 
 import { mkMuxHandle, mkTask } from "./helpers/session-fixture.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { EnsembleStore, clearEnsembleTables } = await import("../src/server/ensembles/store.ts");
 const { EnsembleEngine } = await import("../src/server/ensembles/engine.ts");
 const { EnsembleManager } = await import("../src/server/ensembles/manager.ts");
@@ -48,7 +48,10 @@ function discovered(over: Partial<DiscoveredSession> = {}): DiscoveredSession {
 }
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearEnsembleTables(db));
 
 const PINNED: EnsembleWorkflowHandoff = {

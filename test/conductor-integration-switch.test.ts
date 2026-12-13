@@ -45,7 +45,7 @@ const VISIBLE_SETTINGS_CATEGORIES = visibleSettingsCategories(ALL_FLAGS_ON);
 const SETTINGS_CONTROLS = settingsControls(ALL_FLAGS_ON);
 const { parseMissionRoute } = await import("../src/web/workflows/useWorkflowRoute.ts");
 const { familyForAnchor } = await import("../src/web/components/SetupPanel.tsx");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { setPipelinesConfig } = await import("../src/server/pipelines/config.ts");
@@ -78,6 +78,7 @@ const SHIPPED_HIDDEN = {
 };
 after(() => {
   overrideConductorIntegrationForTests(null);
+  closeDb();
   rmSync(home, { recursive: true, force: true });
 });
 

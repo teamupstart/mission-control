@@ -68,22 +68,33 @@ function writeMockups(cwd: string): void {
     [INTENT, "Intent view mock-up"],
     [CARDS, "Inbox cards mock-up"],
   ] as const) {
-    writeFileSync(join(cwd, file), `<!doctype html><title>${heading}</title><h1>${heading}</h1>\n`);
+    const example = file === INTENT ? `
+      <style>
+        body { margin: 6% auto; padding: 0 6%; max-width: 880px; background: #10141a; color: #e7ebf1; font: 15px/1.6 system-ui }
+        section { padding: 24px; background: #171c23; border: 1px solid #303846; border-radius: 12px }
+        small { color: #939eae } a { color: #70b6ff }
+      </style>
+      <section><small>Current objective</small><h2>Review changes before dispatch</h2>
+        <p>Show the original task alongside the proposed edit and keep the decision in the inbox.</p>
+        <a href="inbox-cards.html">Compare inbox cards</a>
+      </section>` : "";
+    writeFileSync(join(cwd, file), `<!doctype html><title>${heading}</title><h1>${heading}</h1>${example}\n`);
   }
 }
 
-async function fileForm(daemon: DaemonHandle, cwd: string): Promise<void> {
+async function fileForm(daemon: DaemonHandle, cwd: string, kind: "plan-decisions" | "input" = "plan-decisions", body = PLAN): Promise<void> {
   const res = await fetch(`${daemon.baseURL}/mcp/reviews`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-harness-token": token(daemon) },
     body: JSON.stringify({
       env: {},
       cwd,
-      kind: "plan-decisions",
+      kind,
       title: "Intent plan: where the Intent view opens",
-      body: PLAN,
+      body,
       decisions: [{
         id: "placement",
+        allowOther: true,
         question: "Where does the Intent view open?",
         options: [{ id: "dialog", label: "A dialog" }, { id: "tab", label: "A tab" }],
       }],
@@ -140,6 +151,347 @@ async function expectPreviewed(page: Page, path: string, heading: string): Promi
   await expect(frame).toHaveAttribute("sandbox", /.*/);
   expect(await frame.getAttribute("sandbox")).not.toContain("allow-same-origin");
   await expect(page.frameLocator(`iframe[title="Preview of ${path}"]`).getByRole("heading", { name: heading })).toBeVisible();
+}
+
+async function openPreviewForm(
+  page: Page,
+  daemon: DaemonHandle,
+  kind: "plan-decisions" | "input",
+  body = PLAN,
+  prepare?: (cwd: string) => void,
+) {
+  const session = await dispatch(daemon);
+  writeMockups(session.cwd!);
+  prepare?.(session.cwd!);
+  await fileForm(daemon, session.cwd!, kind, body);
+  const result = await page.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "inbox-file-previews", enabled: true },
+  });
+  expect(result.ok()).toBe(true);
+  await page.reload();
+  const inbox = await openInbox(page);
+  const preview = page.getByRole("dialog", { name: "Inbox file preview" });
+  const back = preview.getByRole("button", { name: /Back to inbox/ });
+  return { session, inbox, preview, back };
+}
+
+test("inbox previews render images, follow Markdown links to plain text in place and reveal an offscreen source line", async ({ dashboard: page, daemon }) => {
+  const guide = [
+    "# Release guide", "", "[Read the build log](run.txt)", "",
+    ...Array.from({ length: 120 }, (_, index) => `- Check build ${index + 1}`),
+    "",
+  ];
+  const targetLine = guide.length + 1;
+  guide.push("**Review this step**", "", "Confirm the release.");
+  const body = [
+    "[Diagram](diagram.svg)",
+    "[Guide](guide.md)",
+    "[Index](docs/index.md)",
+    `[Source line](guide.md#L${targetLine})`,
+    "[Log](run.txt)",
+  ].join("\n\n");
+  const { inbox, preview, back } = await openPreviewForm(page, daemon, "input", body, cwd => {
+    writeFileSync(join(cwd, "diagram.svg"), '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="green"/></svg>');
+    writeFileSync(join(cwd, "guide.md"), guide.join("\n"));
+    writeFileSync(join(cwd, "docs/index.md"), "[Check the release](guide.md#L42)");
+    writeFileSync(join(cwd, "docs/guide.md"), "\n".repeat(41) + "Release checkpoint");
+    writeFileSync(join(cwd, "run.txt"), "Build finished <successfully>");
+  });
+  const diagram = inbox.getByRole("link", { name: "Diagram" });
+  await diagram.click();
+  await expectContentClearsBorder(preview);
+  const image = preview.getByRole("img", { name: "diagram.svg" });
+  await expect(image).toBeVisible();
+  await expect.poll(() => image.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBe(80);
+  await test.step("Escape from the preview header returns focus to the Diagram link", async () => {
+    await back.focus();
+    await expect(back).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(preview).toBeHidden();
+    await expect(diagram).toBeFocused();
+  });
+  await inbox.getByRole("link", { name: "Guide" }).click();
+  await expect(preview.getByRole("heading", { name: "Release guide" })).toBeVisible();
+  await expect(preview.locator("article strong")).toHaveText("Review this step");
+  const dialog = await preview.elementHandle();
+  await preview.getByRole("link", { name: "Read the build log" }).click();
+  await expect(preview.getByText("run.txt", { exact: true })).toBeVisible();
+  await expect(preview.locator("pre")).toHaveText("Build finished <successfully>");
+  expect(await preview.evaluate((current, original) => current === original, dialog)).toBe(true);
+  await capture(preview, "markdown-link-destination", page);
+  await back.click();
+  await test.step("A relative line link highlights the sibling file, even with a matching root filename", async () => {
+    await inbox.getByRole("link", { name: "Index" }).click();
+    await preview.getByRole("link", { name: "Check the release" }).click();
+    await expect(preview.getByText("docs/guide.md:42", { exact: true })).toBeVisible();
+    await expect(preview.locator("pre mark")).toHaveText("Release checkpoint");
+    await capture(preview, "relative-line", page);
+    await back.click();
+  });
+  await inbox.getByRole("link", { name: "Source line" }).click();
+  await expect(preview.locator("pre")).toContainText("# Release guide");
+  const highlight = preview.locator("pre mark");
+  await expect(highlight).toHaveText("**Review this step**");
+  await expect(highlight).toBeInViewport({ ratio: 1 });
+  // Reconstruct the line's unscrolled position to prove it started below the scrollport.
+  const position = await highlight.evaluate(mark => {
+    const body = mark.closest(".modal-body")!;
+    const top = mark.getBoundingClientRect().top - body.getBoundingClientRect().top;
+    return { initialTop: top + body.scrollTop, height: body.clientHeight };
+  });
+  expect(position.initialTop).toBeGreaterThan(position.height);
+  await capture(preview, "markdown-offscreen-line", page);
+  await back.click();
+  await inbox.getByRole("link", { name: "Log" }).click();
+  await expect(preview.locator("pre")).toBeVisible();
+  await expect(preview.locator("pre")).toHaveText("Build finished <successfully>");
+});
+
+test("Markdown preview wraps bold prose and keeps the draft on missing links while web links open separately", async ({ dashboard: page, daemon }) => {
+  const url = "https://example.com/notes";
+  const { inbox, preview, back } = await openPreviewForm(page, daemon, "input", "[Index](docs/index.md)", cwd => {
+    writeFileSync(join(cwd, "docs/index.md"), [
+      "# Release checklist",
+      `**${"Review the build results before continuing. ".repeat(8).trim()}**`,
+      `[Missing guide](./missing.md) · [Web notes](${url}) · [Source](./guide.md:12) · [Literal](guide.md#L42)`,
+    ].join("\n\n"));
+    writeFileSync(join(cwd, "docs/guide.md"), "\n".repeat(11) + "Sibling checkpoint");
+    writeFileSync(join(cwd, "docs/guide.md#L42"), "Literal filename");
+    writeFileSync(join(cwd, "guide.md"), "Wrong root file");
+  });
+  await page.context().route(url, route => route.fulfill({ contentType: "text/html", body: "<h1>Web notes</h1>" }));
+  const draft = inbox.getByPlaceholder("Other answer, or add context…");
+  await draft.fill("Retain my feedback");
+  const index = inbox.getByRole("link", { name: "Index" });
+  const dashboardUrl = page.url();
+  await index.click();
+  await expectContentClearsBorder(preview);
+  const article = preview.locator("article");
+  await expect(article.getByRole("heading", { name: "Release checklist" })).toBeVisible();
+  const newPages: Page[] = [];
+  const recordPage = (opened: Page) => { newPages.push(opened); };
+  page.context().on("page", recordPage);
+  await test.step("The missing Markdown link opens no tab and keeps the preview in place", async () => {
+    await article.getByRole("link", { name: "Missing guide" }).click();
+    await expect(page).toHaveURL(dashboardUrl);
+    await expect(article.getByRole("heading", { name: "Release checklist" })).toBeVisible();
+    expect(newPages).toHaveLength(0);
+  });
+  expect(await article.locator("strong").evaluate(el => el.getClientRects().length)).toBeGreaterThan(1);
+  expect(await article.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await capture(preview, "markdown-unresolved", page);
+  const opened = page.waitForEvent("popup");
+  await article.getByRole("link", { name: "Web notes" }).click();
+  const popup = await opened;
+  await expect(popup).toHaveURL(url);
+  await popup.close();
+  await article.getByRole("link", { name: "Source" }).click();
+  await expect(preview.getByText("docs/guide.md:12", { exact: true })).toBeVisible();
+  await expect(preview.locator("pre mark")).toHaveText("Sibling checkpoint");
+  await back.click();
+  await index.click();
+  await article.getByRole("link", { name: "Literal" }).click();
+  await expect(preview.getByText("docs/guide.md#L42", { exact: true })).toBeVisible();
+  await expect(preview.locator("pre")).toHaveText("Literal filename");
+  await back.click();
+  await expect(index).toBeFocused();
+  await expect(draft).toHaveValue("Retain my feedback");
+  // Keep observing through the rest of the flow to catch a delayed or short-lived tab.
+  page.context().off("page", recordPage);
+  expect(newPages).toHaveLength(1);
+  expect(newPages[0]).toBe(popup);
+});
+
+test("inbox web links open separately and preview navigation accepts only listed checkout files", async ({ dashboard: page, daemon }) => {
+  const { inbox, preview } = await openPreviewForm(page, daemon, "plan-decisions", PLAN, cwd => {
+    writeFileSync(join(cwd, INTENT), `<a href="#checkout:${CARDS}">Open checkout reference</a>`);
+    writeFileSync(join(cwd, CARDS), `<h1>Cards</h1><a href="#checkout:${GONE}">Missing variant</a>`);
+  });
+  const url = "https://example.com/notes";
+  await page.context().route(url, route => route.fulfill({ contentType: "text/html", body: "<h1>External notes</h1>" }));
+  const opened = page.waitForEvent("popup");
+  await inbox.getByRole("link", { name: "Design notes" }).click();
+  const popup = await opened;
+  await expect(popup).toHaveURL(url);
+  await expect(popup.getByRole("heading", { name: "External notes" })).toBeVisible();
+  await popup.close();
+  await expect(preview).toHaveCount(0);
+  await inbox.getByRole("link", { name: "The Intent view" }).click();
+  await expectContentClearsBorder(preview);
+  const frame = preview.frameLocator("iframe");
+  await frame.getByRole("link", { name: "Open checkout reference" }).click();
+  await expect(preview.getByText(CARDS, { exact: true })).toBeVisible();
+  const heading = frame.getByRole("heading", { name: "Cards" });
+  await expect(heading).toBeVisible();
+  // Wait for the sandbox link message to reach the parent before asserting no navigation.
+  const received = page.evaluate(href => new Promise<void>(resolve => {
+    window.addEventListener("message", function listener(event) {
+      if (event.data?.href !== href) return;
+      window.removeEventListener("message", listener);
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    });
+  }), `#checkout:${GONE}`);
+  await frame.getByRole("link", { name: "Missing variant" }).click();
+  await received;
+  await expect(preview.getByText(CARDS, { exact: true })).toBeVisible();
+  await expect(heading).toBeVisible();
+});
+
+for (const failure of [
+  { name: "returned error", status: 404, json: { error: "This mock-up was removed." }, alert: "This mock-up was removed." },
+  { name: "rejected fetch", alert: "Failed to fetch" },
+  { name: "invalid document", status: 200, json: null, alert: "This file cannot be previewed here." },
+  { name: "document error", status: 200, json: { path: INTENT, error: "File too large." }, alert: "File too large." },
+  { name: "no text or image", status: 200, json: { path: INTENT, text: null }, alert: "This file cannot be previewed here." },
+] as const) {
+  test(`inbox preview reports a file read with ${failure.name} and preserves the draft`, async ({ dashboard: page, daemon }) => {
+    const { session, inbox, preview, back } = await openPreviewForm(page, daemon, "input");
+    const draft = inbox.getByPlaceholder("Other answer, or add context…");
+    await draft.fill("Keep the original layout");
+    const url = `${daemon.baseURL}/api/sessions/${encodeURIComponent(session.id)}/file?path=${encodeURIComponent(INTENT)}`;
+    await page.route(url, route => "status" in failure
+      ? route.fulfill({ status: failure.status, json: failure.json })
+      : route.abort("failed"));
+    await inbox.getByRole("link", { name: "The Intent view" }).click();
+    await expectContentClearsBorder(preview);
+    await expect(preview.getByRole("alert")).toBeVisible();
+    await expect(preview.getByRole("alert")).toHaveText(failure.alert);
+    if (failure.name === "returned error") await capture(preview, "file-read-error", page);
+    if (failure.name === "invalid document") await capture(preview, "invalid-document", page);
+    await back.click();
+    await expect(preview).toBeHidden();
+    await expect(draft).toBeVisible();
+    await expect(draft).toHaveValue("Keep the original layout");
+  });
+}
+
+test("dismissing a pending checkout read keeps the preview closed and restores link focus and draft", async ({ dashboard: page, daemon }) => {
+  const { session, inbox, preview, back } = await openPreviewForm(page, daemon, "input");
+  const draft = inbox.getByPlaceholder("Other answer, or add context…");
+  await draft.fill("Keep the original layout");
+  const link = inbox.getByRole("link", { name: "The Intent view" });
+  const url = `${daemon.baseURL}/api/sessions/${encodeURIComponent(session.id)}/file?path=${encodeURIComponent(INTENT)}`;
+  const held = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.route(url, async route => {
+    const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    held.resolve();
+    await release.promise;
+    if (!route.request().failure()) await route.fulfill({ response });
+  }, { times: 1 });
+  try {
+    await link.click();
+    await held.promise;
+    await expectContentClearsBorder(preview);
+    const loading = preview.getByRole("status");
+    await expect(loading).toBeVisible();
+    await expect(loading).toHaveText(`Loading ${INTENT}…`);
+    await capture(preview, "pending-checkout-read", page);
+    // The browser may abort the read on close or finish it once the response is released.
+    const settled = Promise.race([
+      page.waitForEvent("requestfailed", request => request.url() === url),
+      page.waitForEvent("requestfinished", request => request.url() === url),
+    ]);
+    await back.click();
+    await expect(preview).toHaveCount(0);
+    release.resolve();
+    await settled;
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(preview).toHaveCount(0);
+    await expect(link).toBeFocused();
+    await expect(draft).toHaveValue("Keep the original layout");
+  } finally {
+    release.resolve();
+  }
+});
+
+test("inbox preview closes on live session removal with previews still enabled", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(120_000);
+  const { session, inbox, preview } = await openPreviewForm(page, daemon, "plan-decisions");
+  await inbox.getByRole("link", { name: "The Intent view" }).click();
+  await expectContentClearsBorder(preview);
+  await expect(preview.frameLocator("iframe").getByRole("heading", { name: "Intent view mock-up" })).toBeVisible();
+  await api(daemon, `/api/sessions/${encodeURIComponent(session.id)}/kill`, {});
+  await expect.poll(async () => (await api<Session[]>(daemon, "/api/sessions")).some(s => s.id === session.id),
+    { timeout: 60_000 }).toBe(false);
+  await expect(preview).toHaveCount(0);
+  await expect(inbox).toBeVisible();
+});
+
+for (const kind of ["plan-decisions", "input"] as const) {
+  test(`inbox file previews preserve the ${kind} draft and return focus to the link`, async ({ dashboard: page, daemon }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 1200, height: 560 });
+    const { session, inbox, preview } = await openPreviewForm(page, daemon, kind);
+    const choice = inbox.getByRole("radio", { name: /A dialog/ });
+    await choice.check();
+    const draft = inbox.getByPlaceholder("Other answer, or add context…");
+    await draft.fill("Keep the decision visible");
+    const link = inbox.getByRole("link", { name: "The Intent view" });
+    await link.focus();
+    await expect(link).toHaveAccessibleDescription(`Preview ./${INTENT}#editing here`);
+    const pane = inbox.locator(".inbox-split-pane");
+    const scroll = await pane.evaluate(el => el.scrollTop);
+    expect(scroll).toBeGreaterThan(0);
+    await link.press("Enter");
+    await expectContentClearsBorder(preview);
+    await expect(inbox).toBeVisible();
+    const frame = preview.locator("iframe");
+    await expect(frame).toHaveAttribute("title", `Checkout preview: ${INTENT}`);
+    expect(await frame.getAttribute("sandbox")).not.toContain("allow-same-origin");
+    const heading = frame.contentFrame().getByRole("heading", { name: "Intent view mock-up" });
+    await expect(heading).toBeVisible();
+    await test.step("Preview reaches all four viewport edges within one CSS pixel", async () => {
+      const bounds = (await preview.boundingBox())!;
+      const viewport = page.viewportSize()!;
+      expect(Math.abs(bounds.x)).toBeLessThanOrEqual(1);
+      expect(Math.abs(bounds.x + bounds.width - viewport.width)).toBeLessThanOrEqual(1);
+      expect(Math.abs(bounds.y)).toBeLessThanOrEqual(1);
+      expect(Math.abs(bounds.y + bounds.height - viewport.height)).toBeLessThanOrEqual(1);
+    });
+    if (kind === "plan-decisions") {
+      await capture(page.locator("body"), "full-window-preview", page);
+      await heading.click();
+      await page.keyboard.press("Escape");
+    } else {
+      await test.step("Switching checkout files clears the old frame while the next file loads", async () => {
+        const release = Promise.withResolvers<void>();
+        const url = `${daemon.baseURL}/api/sessions/${encodeURIComponent(session.id)}/file?path=${encodeURIComponent(CARDS)}`;
+        await page.route(url, async route => {
+          await release.promise;
+          await route.continue();
+        }, { times: 1 });
+        try {
+          await frame.contentFrame().getByRole("link", { name: "Compare inbox cards" }).click();
+          await expect(preview.getByRole("status")).toHaveText(`Loading ${CARDS}…`);
+          await expect(frame).toHaveCount(0);
+          await capture(preview, "switch-checkout-file", page);
+        } finally {
+          release.resolve();
+        }
+      });
+      await expect(frame.contentFrame().getByRole("heading", { name: "Inbox cards mock-up" })).toBeVisible();
+      await preview.getByRole("button", { name: /Back to inbox/ }).click();
+    }
+    await expect(preview).toBeHidden();
+    await expect(link).toBeFocused();
+    await expect(choice).toBeChecked();
+    await expect(draft).toHaveValue("Keep the decision visible");
+    expect(await pane.evaluate(el => el.scrollTop)).toBe(scroll);
+    if (kind === "plan-decisions") {
+      await capture(inbox, "returned-to-plan", page);
+      await link.click();
+      await expect(preview).toBeVisible();
+      const disabled = await page.request.put(`${daemon.baseURL}/api/feature-flags`, {
+        data: { kind: "flag", id: "inbox-file-previews", enabled: false },
+      });
+      expect(disabled.ok()).toBe(true);
+      await expect(preview).toBeHidden();
+      await expect(link).toHaveAccessibleDescription(`Open ./${INTENT}#editing in this session's files`);
+      await expect(draft).toHaveValue("Keep the decision visible");
+    }
+  });
 }
 
 test("a mock-up link in a plan-decisions form opens the file in Files, from the inbox and from the review modal", async ({ dashboard: page, daemon }) => {

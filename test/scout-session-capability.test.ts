@@ -16,7 +16,12 @@ const { maintainScoutSessionCredentials } = await import("../src/server/scouts/s
 const { sessionScoutCredentialLocator, verifyScoutSubmissionCredential } = await import("../src/server/scouts/submission-auth.ts");
 const { sessionScoutCredentialPath, readSessionScoutSubmissionCredential } = await import("../src/shared/harness-runtime.mjs");
 const paths = new Set<string>();
-after(() => { for (const path of paths) rmSync(path, { force: true }); rmSync(home, { recursive: true, force: true }); });
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  for (const path of paths) rmSync(path, { force: true });
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 let serial = 0;
 
 function fixture(shared?: InstanceType<typeof Registry>, agent: AgentType = "claude") {

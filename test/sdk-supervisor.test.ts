@@ -1,4 +1,6 @@
 import { writeMcpFixture } from "./helpers/mcp-fixture.ts";
+import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
+import { deferred } from "./helpers/deferred.ts";
 import { reserveWorktreeCleanup } from "../src/server/worktrees/use-reservation.ts";
 import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
@@ -3273,6 +3275,60 @@ test("an interrupt that arrives after the turn ended reports finding nothing", a
   }
 });
 
+test("bound winner restore waits for an SDK send and keeps later turns out of the Git reset", async t => {
+  const { createFinalizeDeps } = await import("../src/server/ensembles/finalize-deps.ts");
+  const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
+  const cwd = tempDir("sdk-winner-");
+  const snapshotSha = seedGitRepo(cwd);
+  writeFileSync(join(cwd, "drift.txt"), "mismatch");
+  const handle = fakeHandle();
+  t.after(withFakeDriver(async () => handle).restore);
+  const registry = new Registry();
+  const sdk = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  const { id } = await sdk.start({ ...START, cwd });
+  const pendingTurns = new PendingTurnManager(registry, sdk);
+  t.after(() => pendingTurns.stop());
+  const finishTurn = async () => {
+    handle.push({ kind: "turn_done", usage: null });
+    await waitFor(() => getSdkSession(id)?.turnInProgress === false);
+  };
+  await finishTurn();
+  const release = deferred();
+  const started = deferred();
+  let nextTurn: Promise<unknown> | undefined;
+  handle.send = async turn => {
+    if (turn.text === "first") {
+      started.resolve();
+      await release.promise;
+    } else {
+      assert.equal(gitIn(cwd, "status", "--porcelain"), "");
+    }
+    return "started";
+  };
+  const deps = createFinalizeDeps({
+    registry, sdk, pendingTurns, tasks: new TaskManager(registry, undefined, sdk),
+    workflows: { externalRestoreIssue: () => {
+      nextTurn = sdk.send(id, { text: "next" });
+      return null;
+    } } as never,
+  });
+  const restore = () => deps.restoreWinner({ sessionId: id, retryBindingId: "winner", snapshotSha, ref: "HEAD" });
+  const first = sdk.send(id, { text: "first" });
+  await started.promise;
+  const attempt = restore();
+  release.resolve();
+  await first;
+  const busy = await attempt;
+  assert.ok(!busy.ok && /turn to finish/.test(busy.detail));
+  assert.equal(nextTurn, undefined);
+  assert.match(gitIn(cwd, "status", "--porcelain"), /drift.txt/);
+  await finishTurn();
+  const restored = await restore();
+  assert.ok(restored.ok, JSON.stringify(restored));
+  assert.ok(nextTurn);
+  await nextTurn;
+});
+
 test("an interrupt is not queued behind the send it exists to cancel", async () => {
   // The whole point, and the thing a `serialize()` here would silently undo: an interrupt
   // that waits for the in-flight delivery to finish arrives after the turn it was meant to
@@ -3844,7 +3900,7 @@ async function startWorking(t: import("node:test").TestContext) {
 }
 
 test("a capacity failure holds the turn open and retries with progressive backoff", async (t) => {
-  const { handle, registry, session, continuations } = await startWorking(t);
+  const { handle, registry, supervisor, session, continuations } = await startWorking(t);
   const generation = registry.getSession(session.id)?.workCycle?.generation;
 
   handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
@@ -3859,6 +3915,9 @@ test("a capacity failure holds the turn open and retries with progressive backof
   t.mock.timers.tick(14_999);
   await drain();
   assert.equal(continuations(), 0, "nothing is sent before the backoff elapses");
+  const restore = t.mock.fn(async () => {});
+  await assert.rejects(supervisor.withIdleCheckout(session.id, restore), /turn to finish/);
+  assert.equal(restore.mock.callCount(), 0);
   t.mock.timers.tick(1);
   await drain();
   assert.equal(continuations(), 1, "the continuation is sent after 15 seconds");
@@ -3882,6 +3941,8 @@ test("a capacity failure holds the turn open and retries with progressive backof
   assert.equal(card?.state, "idle", "a turn that finishes settles the card as usual");
   assert.equal(card?.workCycle?.active, false);
   assert.equal(getSdkSession(session.id)?.turnInProgress, false);
+  await supervisor.withIdleCheckout(session.id, restore);
+  assert.equal(restore.mock.callCount(), 1);
 
   handle.push({ kind: "state", state: "working", activity: null });
   handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
@@ -3891,6 +3952,25 @@ test("a capacity failure holds the turn open and retries with progressive backof
     "Model at capacity - retrying in 15s (attempt 1 of 8)",
     "a successful turn resets the backoff",
   );
+});
+
+test("a queued capacity retry still blocks checkout restore after the timer fires", async t => {
+  const { handle, supervisor, session, continuations } = await startWorking(t);
+  handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+  await drain();
+  const release = deferred();
+  handle.setEffort = () => release.promise;
+  const control = supervisor.setEffort(session.id, "xhigh");
+  const restore = t.mock.fn(async () => {});
+  const refused = assert.rejects(supervisor.withIdleCheckout(session.id, restore), /turn to finish/);
+  t.mock.timers.tick(capacityRetryPlan(1)!.delayMs);
+  await drain();
+  assert.equal(continuations(), 0);
+  release.resolve();
+  await Promise.all([control, refused]);
+  await drain();
+  assert.equal(restore.mock.callCount(), 0);
+  assert.equal(continuations(), 1);
 });
 
 test("a pause that lands while the capacity retry waits its turn keeps the retry instead of settling the turn", async (t) => {
@@ -4190,6 +4270,49 @@ test("a refused stop during the backoff puts the retry back", async (t) => {
   await drain();
   assert.equal(continuations(), 1, "the live session still continues its work");
 });
+
+for (const order of ["acknowledgement first", "interrupt refusal first", "turn completion first"] as const) {
+  test(`a refused interrupt cannot repeat an accepted capacity continuation (${order})`, async t => {
+    const { handle, registry, supervisor, session, continuations } = await startWorking(t);
+    const sending = deferred();
+    const acknowledge = deferred();
+    const refuse = deferred();
+    const send = handle.sendIfIdle.bind(handle);
+    handle.sendIfIdle = async turn => {
+      sending.resolve();
+      await acknowledge.promise;
+      return send(turn);
+    };
+    handle.interrupt = async () => {
+      await refuse.promise;
+      throw new Error("interrupt refused");
+    };
+    handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+    await drain();
+    const delay = capacityRetryPlan(1)!.delayMs;
+    t.mock.timers.tick(delay);
+    await sending.promise;
+    assert.equal(continuations(), 0);
+    const interrupted = assert.rejects(supervisor.interrupt(session.id), /interrupt refused/);
+    const rejectInterrupt = async () => {
+      refuse.resolve();
+      await interrupted;
+    };
+    if (order === "interrupt refusal first") await rejectInterrupt();
+    acknowledge.resolve();
+    await drain();
+    assert.equal(continuations(), 1);
+    if (order === "acknowledgement first") await rejectInterrupt();
+    handle.push({ kind: "turn_done", usage: null });
+    await drain();
+    if (order === "turn completion first") await rejectInterrupt();
+    t.mock.timers.tick(delay);
+    await drain();
+    assert.equal(continuations(), 1);
+    assert.equal(registry.getSession(session.id)?.state, "idle");
+    assert.equal(getSdkSession(session.id)?.turnInProgress, false);
+  });
+}
 
 test("a refused interrupt during the backoff puts the retry back", async (t) => {
   const { handle, registry, supervisor, session, continuations } = await startWorking(t);

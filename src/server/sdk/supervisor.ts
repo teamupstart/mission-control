@@ -239,6 +239,14 @@ export interface SupervisorPause extends PauseRelease {
 /** How often a capacity retry held by a frozen session looks again for the thaw. */
 const PAUSED_RETRY_RECHECK_MS = 15_000;
 
+interface CapacityRetry {
+  /** Null while a control holds this retry, invalidating even a queued send. */
+  token: object | null;
+  timer: ReturnType<typeof setTimeout>;
+  attempt: number;
+  reason: string;
+}
+
 /**
  * A write refused because the operator's pause holds the session - its child stopped, or (for an
  * agent with no process of its own, Pi) held without one. Its own type, so a caller that owns
@@ -298,7 +306,7 @@ export class SdkSupervisor {
   /** Consecutive capacity failures per session; any turn that ends without one clears it. */
   private capacityAttempts = new Map<string, number>();
   /**
-   * A capacity retry waiting for its backoff to elapse.
+   * A capacity retry waiting for backoff or for its serialized send to start.
    *
    * While one is present the failed turn has NOT been reported complete: the card stays
    * working, the durable row keeps `turn_in_progress` so a restart continues the work, and
@@ -306,12 +314,7 @@ export class SdkSupervisor {
    * with half-done work. `token` lets a fired timer tell whether it is still the current one;
    * `attempt` and `reason` let a control that set the retry aside and then failed re-arm it.
    */
-  private capacityRetries = new Map<string, {
-    token: object;
-    timer: ReturnType<typeof setTimeout>;
-    attempt: number;
-    reason: string;
-  }>();
+  private capacityRetries = new Map<string, CapacityRetry>();
   /** Exact readable live rows captured once before HTTP starts serving. */
   private preparedRestoreRows: SdkSessionRow[] | null = null;
   /** One serial startup pass, retained so shutdown can join its ownership boundary. */
@@ -1093,6 +1096,16 @@ export class SdkSupervisor {
     });
   }
 
+  /** Wait behind earlier sends and exclude new turns until the checkout is stable. */
+  withIdleCheckout<T>(id: string, restore: () => Promise<T>): Promise<T> {
+    return this.serialize(id, async () => {
+      if (this.unfinishedTurns.get(id) || this.capacityRetries.has(id)) {
+        throw new Error("Wait for the winning SDK turn to finish before retrying.");
+      }
+      return restore();
+    });
+  }
+
   /** Maintenance stays inside the same serialized driver boundary as human and loop input. */
   compact(id: string, focus: string, beforeSend?: () => string | null): Promise<number> {
     return this.serialize(id, async (handle) => {
@@ -1217,7 +1230,7 @@ export class SdkSupervisor {
       // A retry would continue the conversation being wiped, so it is set aside for the
       // clear. The failed turn is NOT reported finished yet: a completion cannot be taken
       // back, and a refused clear leaves that conversation live with its work unfinished.
-      const held = this.takeCapacityRetry(id);
+      const held = this.holdCapacityRetry(id);
       const session = held ? this.registry.getSession(id) : undefined;
       const oldConversation = session ? noteKeyFor(session) : undefined;
       try {
@@ -1228,7 +1241,7 @@ export class SdkSupervisor {
       }
       // Recorded against the conversation the turn belonged to: the cleared binding may
       // already have moved the card to its replacement.
-      if (held) this.settleCapacityRetry(id, oldConversation);
+      if (held && this.cancelCapacityRetry(id, held)) this.settleCapacityRetry(id, oldConversation);
       return true;
     });
   }
@@ -1286,15 +1299,15 @@ export class SdkSupervisor {
     // A waiting capacity retry IS the session's unfinished work, and the card says working
     // because of it. Stopping it is what the operator asked for; the driver itself is idle,
     // so the failed turn is reported finished here or nothing ever would.
-    const held = this.takeCapacityRetry(id);
+    const held = this.holdCapacityRetry(id);
     try {
       await handle.interrupt();
     } catch (err) {
-      // Nothing was stopped, so the retry still owns the unfinished turn.
+      // The driver may have accepted the continuation while the interrupt was pending.
       if (held) this.rearmCapacityRetry(id, handle, held);
       throw err;
     }
-    if (held) this.settleCapacityRetry(id);
+    if (held && this.cancelCapacityRetry(id, held)) this.settleCapacityRetry(id);
     return running || held ? "interrupted" : "idle";
   }
 
@@ -1600,7 +1613,7 @@ export class SdkSupervisor {
     const handle = this.handles.get(id);
     if (!handle) return Promise.resolve();
     this.stopping.add(id);
-    const heldRetry = this.takeCapacityRetry(id);
+    const heldRetry = this.holdCapacityRetry(id);
     const stopping = (async () => {
       await handle.stop();
       await this.pumps.get(id)?.catch(() => {});
@@ -2359,6 +2372,7 @@ export class SdkSupervisor {
           } else {
             // A clean turn, or one that ended for a reason no retry answers (`exhausted`): the
             // capacity episode, if any, is over either way.
+            this.cancelCapacityRetry(id);
             this.capacityAttempts.delete(id);
           }
           if (acceptance) {
@@ -2528,8 +2542,12 @@ export class SdkSupervisor {
       this.capacityRetries.set(id, { ...waiting, timer });
       return;
     }
-    this.capacityRetries.delete(id);
-    if (this.handles.get(id) !== handle || this.shuttingDown) return;
+    if (this.handles.get(id) !== handle || this.shuttingDown) {
+      this.capacityRetries.delete(id);
+      return;
+    }
+    // The timer has fired, but the retry still owns the turn while its send
+    // waits on the session chain. sendWhenIdle retires it on acceptance.
     // Harness-authored, like the restart continuation: the agent's prompt echo must not be
     // captured as the operator's Goal or read back to a workflow as their words.
     // A reservation refused because its attribution could not be stored
@@ -2539,6 +2557,7 @@ export class SdkSupervisor {
     try {
       reserveInjection(id, CAPACITY_CONTINUATION_PROMPT, "harness");
     } catch (err) {
+      this.capacityRetries.delete(id);
       console.error(
         `[sdk] capacity retry for ${id} could not be delivered:`,
         err instanceof Error ? err.message : String(err),
@@ -2551,6 +2570,7 @@ export class SdkSupervisor {
       // Asked again at send time: the send waits its turn on the session's chain, and a pause can
       // begin meanwhile. Thrown as the paused error, so the catch below re-arms the retry.
       const started = await this.sendWhenIdle(id, { text: CAPACITY_CONTINUATION_PROMPT }, () => {
+        if (this.capacityRetries.get(id)?.token !== token) return "The capacity retry was superseded.";
         if (this.heldByPause(id)) throw new SessionFrozenError(SESSION_HELD);
         return null;
       });
@@ -2560,6 +2580,8 @@ export class SdkSupervisor {
       // when its guard or the driver refused the turn, and null is the driver declining an
       // idle-only turn because one was already running.
       releaseInjection(id, CAPACITY_CONTINUATION_PROMPT);
+      if (this.capacityRetries.get(id)?.token !== token) return;
+      this.capacityRetries.delete(id);
       // No new turn started. Keep the previous turn's persisted continuation for restore.
       if (err instanceof LiveRunDraining) return;
       // That already-running turn continues the work and its own completion settles the
@@ -2569,12 +2591,9 @@ export class SdkSupervisor {
       // interrupted is not over, so the retry is put back at the same attempt to wait for the
       // thaw, exactly as the check above would have, rather than the card being settled.
       if (err instanceof SessionFrozenError && this.handles.get(id) === handle && !this.shuttingDown) {
-        if (!this.capacityRetries.has(id)) {
-          const next = {};
-          const timer = setTimeout(() => void this.fireCapacityRetry(id, handle, next), PAUSED_RETRY_RECHECK_MS);
-          timer.unref?.();
-          this.capacityRetries.set(id, { token: next, timer, attempt: waiting.attempt, reason: waiting.reason });
-        }
+        const timer = setTimeout(() => void this.fireCapacityRetry(id, handle, token), PAUSED_RETRY_RECHECK_MS);
+        timer.unref?.();
+        this.capacityRetries.set(id, { ...waiting, timer });
         return;
       }
       console.error(
@@ -2587,18 +2606,22 @@ export class SdkSupervisor {
     confirmReservedInjection(id, CAPACITY_CONTINUATION_PROMPT, "harness");
   }
 
-  /** Drop a waiting retry, returning what a failed control needs to re-arm it. */
-  private takeCapacityRetry(id: string): { attempt: number; reason: string } | null {
+  /** Keep the held entry visible so an in-flight send acknowledgement or turn completion
+   * can retire it before a failed control tries to re-arm it. */
+  private holdCapacityRetry(id: string): CapacityRetry | null {
     const pending = this.capacityRetries.get(id);
-    if (!pending) return null;
+    if (!pending || pending.token === null) return null;
     clearTimeout(pending.timer);
-    this.capacityRetries.delete(id);
-    return { attempt: pending.attempt, reason: pending.reason };
+    pending.token = null;
+    return pending;
   }
 
-  /** Drop a waiting retry. True when there was one. */
-  private cancelCapacityRetry(id: string): boolean {
-    return this.takeCapacityRetry(id) !== null;
+  private cancelCapacityRetry(id: string, expected?: CapacityRetry): boolean {
+    const pending = this.capacityRetries.get(id);
+    if (!pending || (expected && pending !== expected)) return false;
+    clearTimeout(pending.timer);
+    this.capacityRetries.delete(id);
+    return true;
   }
 
   /**
@@ -2608,9 +2631,9 @@ export class SdkSupervisor {
   private rearmCapacityRetry(
     id: string,
     handle: SdkSessionHandle,
-    held: { attempt: number; reason: string },
+    held: CapacityRetry,
   ): string | null {
-    if (this.handles.get(id) !== handle || this.shuttingDown) return null;
+    if (this.capacityRetries.get(id) !== held || this.handles.get(id) !== handle || this.shuttingDown) return null;
     this.capacityAttempts.set(id, held.attempt - 1);
     return this.scheduleCapacityRetry(id, handle, held.reason);
   }

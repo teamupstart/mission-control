@@ -2265,9 +2265,11 @@ test("an uncommitted submission pins its Commands to the review snapshot, never 
   assert.deepEqual(pinned, [snapshot]);
 });
 
-test("reviewedCommit prefers an observed PR head, then the review snapshot, then the legacy HEAD", () => {
+test("reviewedCommit prefers the PR head, then the review snapshot, full HEAD and legacy abbreviation", () => {
   assert.equal(reviewedCommit("p".repeat(40), { headSha: "abc", reviewCommit: "d".repeat(40) }), "p".repeat(40));
   assert.equal(reviewedCommit(null, { headSha: "abc", reviewCommit: "d".repeat(40) }), "d".repeat(40));
+  assert.equal(reviewedCommit(null, { headSha: "abcdef1", headOid: "abcdef1" + "2".repeat(33) }), "abcdef1" + "2".repeat(33));
+  assert.equal(reviewedCommit(null, { headSha: "abc", headOid: null }), null);
   assert.equal(reviewedCommit(null, { headSha: "abc", reviewCommit: null }), "abc");
   assert.equal(reviewedCommit(null, { headSha: "abc" }), "abc");
 });

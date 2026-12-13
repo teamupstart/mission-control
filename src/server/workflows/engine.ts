@@ -7,6 +7,7 @@ import { LocalInspectorReviewSchema, type LocalInspectorReview } from "@shared/i
 import { getInspectorConfig, liveInspectorExecution } from "../inspector/config.ts";
 import { resolveReviewComparison } from "./review-comparison.ts";
 import { workingTreeStatusDigest } from "./repository-probe-evidence.ts";
+import { capturedHead, matchesCapturedHead } from "./commit-id.ts";
 import type { WorkflowCommandArtifactService } from "./command-artifacts.ts";
 import { RepositoryReview } from "./repository-review.ts";
 import type { PersonaWorkloadExecutor } from "./persona-workload/contracts.ts";
@@ -54,6 +55,7 @@ import {
 } from "@shared/workflow-lifecycle.ts";
 import {
   WORKFLOW_EXECUTION_LIMITS,
+  WORKFLOW_EXTERNAL_SOURCE_KINDS,
   checkOutcomePasses,
   checkRunBudgetSpent,
   isVerdictNode,
@@ -341,9 +343,9 @@ function upstreamNodeIds(
  */
 export function reviewedCommit(
   prHeadSha: string | null,
-  evidence: { headSha: string | null; reviewCommit?: string | null },
+  evidence: Pick<WorkflowContextSnapshot["evidence"], "headSha" | "headOid" | "reviewCommit">,
 ): string | null {
-  return prHeadSha ?? evidence.reviewCommit ?? evidence.headSha;
+  return prHeadSha ?? evidence.reviewCommit ?? capturedHead(evidence);
 }
 
 /** Completed same-submission Check outcomes frozen for one newly-runnable Persona attempt. */
@@ -652,8 +654,19 @@ export class WorkflowEngine {
       }
       return;
     }
-    this.store.setSubmissionState(submission.id, "running", this.now());
-    this.store.setRunState(run.id, "running", "persona_review", null, this.now());
+    const now = this.now();
+    this.store.transact(() => {
+      const active = this.store.setSubmissionState(submission.id, "running", now);
+      const started = this.store.setRunState(run.id, "running", "persona_review", null, now);
+      // Cancellation overwrites the phase. Keep the handoff receipt in the same
+      // transaction as activation, before callbacks or the first graph attempt.
+      if (active.status === "running" && started.status === "running"
+          && submission.round === 1 && submission.segment === 0
+          && (WORKFLOW_EXTERNAL_SOURCE_KINDS as readonly string[]).includes(submission.triggerSource)) {
+        this.store.appendEvent(run.id, "external_submission_activated", { submissionId }, now,
+          `external-activation:${submissionId}`);
+      }
+    });
     try {
       this.onSubmissionActivated(submission.id);
     } catch (error) {
@@ -2203,7 +2216,7 @@ export class WorkflowEngine {
       if (!captured.success) continue;
       const earlier = captured.data.evidence;
       // Recapturing dirty work can mint a new synthetic review commit for the same checkout.
-      if (earlier.headSha !== evidence.headSha
+      if (!matchesCapturedHead(earlier, evidence)
           || earlier.diffFingerprint !== evidence.diffFingerprint
           || earlier.contentTreeOid !== evidence.contentTreeOid
           || workflowPublicationTree(earlier) !== publicationTree

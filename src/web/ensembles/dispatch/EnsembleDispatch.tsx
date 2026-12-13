@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AGENT_TYPES, type AgentType, type ThinkingLevel } from "@shared/types.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { capabilitiesFor, carriesMissionMcp, harnessAvailable } from "@shared/harness-capabilities.ts";
-import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ENSEMBLE_LIVE_REVIEW_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { useFeatureFlag } from "../../useFeatureFlag.ts";
 import { withAttachments } from "@shared/attachments.ts";
 import type { EnsembleLaunchEstimate } from "@shared/ensemble.ts";
@@ -12,6 +12,7 @@ import type {
   WorkflowVersionMetadata,
 } from "@shared/workflow.ts";
 import {
+  externalWorkflowModeIssue,
   personaChoiceLabel,
   personaChoicesForDisplay,
 } from "@shared/workflow.ts";
@@ -86,7 +87,13 @@ export function useEnsembleLaunch({
   uploading: boolean;
   onLaunched?: (runId: string, submitted: EnsembleDispatchDraft) => void;
 }): EnsembleLaunchState {
+  const liveReview = useFeatureFlag(ENSEMBLE_LIVE_REVIEW_FLAG_ID);
   const [preview, setPreview] = useState<EnsemblePreviewResult | null>(null);
+  const [reviewedLiveFlag, setReviewedLiveFlag] = useState<boolean | null>(null);
+  // A flag change invalidates the verdict even if the operator later restores the setting.
+  useEffect(() => {
+    if (reviewedLiveFlag !== null && reviewedLiveFlag !== liveReview) setReviewedLiveFlag(null);
+  }, [reviewedLiveFlag, liveReview]);
   const [previewing, setPreviewing] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
@@ -98,7 +105,8 @@ export function useEnsembleLaunch({
   const intent = withAttachments(compose.intent.trim(), readyAttachments(compose.attachments));
   const createInput = ensemble ? buildEnsembleCreateInput(compose, intent, ensemble) : null;
   const fingerprint = createInput ? ensemblePreviewFingerprint(createInput) : null;
-  const reviewed = ensemble !== undefined && ensemble.previewFingerprint === fingerprint;
+  const reviewed = ensemble !== undefined && ensemble.previewFingerprint === fingerprint
+    && (preview?.workflow?.deliveryMode !== "live" || reviewedLiveFlag === liveReview);
   const descriptor = ensemble ? ENSEMBLE_STRATEGY_INFO[ensemble.strategyId] : null;
   const liveEstimate = ensemble && descriptor ? descriptor.estimate(ensemble.config) : null;
   const hasCompose = compose.repoRoot.trim().length > 0 && compose.intent.trim().length > 0;
@@ -126,6 +134,7 @@ export function useEnsembleLaunch({
     setPreviewing(false);
     const current = ensembleRef.current;
     const currentCompose = composeRef.current;
+    setReviewedLiveFlag(liveReview);
     setPreview(result);
     if (!current) return;
     const currentIntent = withAttachments(
@@ -303,13 +312,19 @@ export function EnsembleDispatch({
         ?? ensemble.workflow.workflowId,
     });
   }
-  const [compatibility, setCompatibility] = useState<Record<string, WorkflowCompatibility>>({});
+  const liveReview = useFeatureFlag(ENSEMBLE_LIVE_REVIEW_FLAG_ID);
+  // Cache the pinned metadata, never the verdict of a switch that can change in another window.
+  const [versionsByKey, setVersionsByKey] = useState<Record<string, WorkflowVersionMetadata | WorkflowCompatibility>>({});
+  const compatibility = Object.fromEntries(Object.entries(versionsByKey).map(([key, value]) => [
+    key, "bindingDefaults" in value ? compatibilityForWorkflowVersion(value, liveReview) : value,
+  ]));
   const [loadingCompatibilityKey, setLoadingCompatibilityKey] = useState<string | null>(null);
   const selectedCompatibility = selectedKey ? compatibility[selectedKey] : undefined;
   const selectedWorkflow = ensemble.workflow;
+  const loaded = selectedCompatibility !== undefined;
 
   useEffect(() => {
-    if (!selectedWorkflow || !selectedKey || selectedCompatibility) {
+    if (!selectedWorkflow || !selectedKey || loaded) {
       setLoadingCompatibilityKey((key) => (key === selectedKey ? null : key));
       return;
     }
@@ -323,19 +338,17 @@ export function EnsembleDispatch({
       .then((versions) => {
         if (!current) return;
         const version = versions.find((item) => item.version === selectedVersion);
-        setCompatibility((known) => ({
+        setVersionsByKey((known) => ({
           ...known,
-          [selectedKey]: version
-            ? compatibilityForWorkflowVersion(version)
-            : {
-                supported: null,
-                reason: `Published workflow version ${selectedVersion} could not be found; the backend will confirm it at Review.`,
-              },
+          [selectedKey]: version ?? {
+            supported: null,
+            reason: `Published workflow version ${selectedVersion} could not be found. Review launch will check again.`,
+          },
         }));
       })
       .catch(() => {
         if (!current) return;
-        setCompatibility((known) => ({
+        setVersionsByKey((known) => ({
           ...known,
           [selectedKey]: {
             supported: null,
@@ -351,7 +364,7 @@ export function EnsembleDispatch({
     return () => {
       current = false;
     };
-  }, [selectedWorkflow, selectedKey, selectedCompatibility]);
+  }, [selectedWorkflow, selectedKey, loaded]);
 
   return (
     <div className="ensemble-dispatch">
@@ -424,8 +437,10 @@ export function EnsembleDispatch({
         />
       </div>
       <p className="ensemble-tune-hint">
-        The comparison recommends; it cannot promote. A workflow reviews the confirmed winner
-        only - it is not part of the candidate comparison.
+        The comparison recommends a candidate. You confirm the winner.
+        {selectedCompatibility?.supported
+          ? " The workflow starts automatically on the confirmed winner."
+          : " A workflow reviews only the confirmed winner."}
         {!workflowResolution && selectedCompatibility?.reason && (
           <span
             className={
@@ -479,7 +494,7 @@ export function EnsembleDispatch({
           ))}
         </ul>
       )}
-      {preview && preview.reason && !preview.ok && (
+      {reviewed && preview && preview.reason && !preview.ok && (
         <p className="ensemble-error" role="alert">
           This launch is refused: {preview.reason}.
         </p>
@@ -1120,22 +1135,10 @@ export function workflowVersionCompatibilityKey(
 
 export function compatibilityForWorkflowVersion(
   version: WorkflowVersionMetadata,
+  liveReview = false,
 ): WorkflowCompatibility {
-  if (version.bindingDefaults.deliveryMode !== "preview") {
-    return {
-      supported: false,
-      reason:
-        "Live delivery is not available for an ensemble handoff on this build; only Preview is",
-    };
-  }
-  if (version.bindingDefaults.triggerMode !== "manual") {
-    return {
-      supported: false,
-      reason:
-        "This workflow's trigger mode is not available for an ensemble handoff on this build",
-    };
-  }
-  return { supported: true, reason: null };
+  const reason = externalWorkflowModeIssue(version.bindingDefaults, liveReview);
+  return { supported: reason === null, reason };
 }
 
 /**

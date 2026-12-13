@@ -72,7 +72,8 @@ export async function daemonAnswers(
     if (!res.ok) return false;
     if (expectPid == null) return true;
     const body = (await res.json().catch(() => null)) as { pid?: unknown } | null;
-    return typeof body?.pid !== "number" || body.pid === expectPid;
+    // The answer has to name the process launchd owns: the app's own daemon on the same port is not the service.
+    return typeof body?.pid === "number" && body.pid === expectPid;
   } catch {
     return false;
   }

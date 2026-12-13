@@ -113,18 +113,25 @@ export function BackgroundServicePanel(): React.JSX.Element {
   }, []);
   useEffect(() => { void refresh(); }, [refresh]);
 
-  /** A restart or removal may stop the daemon that answered, so the re-read waits for it to come back. */
-  const settle = useCallback(async () => {
-    for (let i = 0; i < 20 && alive.current; i += 1) {
+  /**
+   * Restart and removal answer before launchd has finished, so the re-read waits for the outcome the person asked
+   * for (running and answering, or gone) or for a reported failure. An in-between state, such as Foreman still
+   * shutting down, is not an outcome.
+   */
+  const settle = useCallback(async (key: Exclude<Busy, null>) => {
+    const done = (next: BackgroundServiceRead) => key === "uninstall"
+      ? next.state === "not-installed"
+      : next.state === "loaded" && next.healthy === true;
+    for (let i = 0; i < 40 && alive.current; i += 1) {
       await new Promise((r) => setTimeout(r, 500));
       const next = await fetchBackgroundService();
-      if (next && alive.current) {
-        setRead(next);
-        setReadFailed(false);
-        if (next.lastFailure) setError(next.lastFailure);
-        if (next.lastFailure || next.state !== "loaded" || next.healthy !== false) return;
-      }
+      if (!next || !alive.current) continue;
+      setRead(next);
+      setReadFailed(false);
+      if (next.lastFailure) { setError(next.lastFailure); return; }
+      if (done(next)) return;
     }
+    if (alive.current) setError(key === "uninstall" ? "The service is still stopping. Check its status again in a moment." : "The service has not come back and answering yet. Check daemon.log in your Mission Control state folder.");
   }, []);
 
   const run = async (key: Exclude<Busy, null>, work: () => Promise<{ ok: boolean; error?: string; message?: string }>) => {
@@ -133,7 +140,7 @@ export function BackgroundServicePanel(): React.JSX.Element {
     const result = await work();
     if (!result.ok && alive.current) setError(result.message ?? result.error ?? "That did not work.");
     await refresh();
-    if (result.ok) await settle();
+    if (result.ok) await settle(key);
     if (alive.current) setBusy(null);
   };
 

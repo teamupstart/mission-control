@@ -273,3 +273,18 @@ test("a service job ends itself once the app it runs from is gone, and only a se
   cancel?.();
   assert.equal(watchServiceBundle({ env: { MISSION_APP_EXECUTABLE: env.MISSION_APP_EXECUTABLE }, exists: () => false, stop: () => { stops++; } }), null, "an app-owned daemon is never watched");
 });
+
+test("a health answer counts only when it names the process launchd owns", async () => {
+  const { createFakeDaemon } = await import("./helpers/home-dispatch-fakes.ts");
+  const { daemonAnswers } = await import("../src/main/background-service.ts");
+  const daemon = createFakeDaemon({ routes: { "GET /api/health": () => ({ body: { ok: true, pid: 4242 } }) } });
+  const { port } = await daemon.listen();
+  try {
+    const env = { MISSION_PORT: String(port) };
+    assert.equal(await daemonAnswers(1500, env, 4242), true);
+    assert.equal(await daemonAnswers(1500, env, 99), false, "the app's own daemon on the port is not the service");
+    assert.equal(await daemonAnswers(1500, env), true, "without a pid to match, any answer is an answer");
+  } finally {
+    await daemon.close();
+  }
+});

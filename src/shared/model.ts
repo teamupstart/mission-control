@@ -173,6 +173,7 @@ export const MODEL_CATALOG: Record<AgentType, readonly ShippedHarnessModelChoice
   codex: [
     { id: "gpt-6.2-astra", label: "GPT-6.2 Astra", hint: "most capable, hardest end-to-end work", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", hint: "strong everyday workhorse", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
+    { id: "gpt-6.1-terra", label: "GPT-6.1 Terra", hint: "balanced agentic work", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     // Retired for ChatGPT-account Codex on 2026-12-01. Kept so a stored choice stays selectable
     // and accounts that still serve them can pick them.
     { id: "gpt-6-astra", label: "GPT-6 Astra", hint: "previous generation", provider: null, contextWindow: null, reasoning: null, inputModes: [] },

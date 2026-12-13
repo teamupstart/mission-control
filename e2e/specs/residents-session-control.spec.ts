@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -9,6 +9,7 @@ import { buildSync } from "esbuild";
 import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
 
@@ -44,6 +45,7 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
 
 interface LiveSession {
   id: string;
+  agent: string;
   state: string;
   sessionControlEnabled?: boolean;
   sessionInspectionOnly?: boolean;
@@ -376,15 +378,126 @@ test("desktop Launch grants Bug Fix Inspector read-only inspection and Off revok
     await dashboard.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: /Bug Fix Inspector/ }).first().click();
     await detail.getByRole("button", { name: "Session control: Read-only", exact: true }).click();
     const menu = dashboard.getByRole("menu", { name: "Control other sessions" });
-    await expect(menu).toContainText("Inspection can resume after a restart if the same resident run and conversation return.");
-    await expect(menu).toContainText("Choose Off in the desktop app to revoke it.");
+    await expect(menu).toContainText("A launch grant can resume after a restart with the same resident run and conversation.");
+    await expect(menu).toContainText("Choose Off to revoke inspection.");
     await capture(menu, "15-inspector-restored-menu");
     await menu.getByRole("menuitemradio", { name: "Off", exact: true }).click();
     await expect.poll(live).toMatchObject({ sessionInspectionOnly: false, sessionControlEnabled: false });
-    await expect(detail.getByRole("button", { name: "Session control: Off", exact: true })).toBeVisible();
+    await expect(detail.getByRole("group", { name: "Resident Bug Fix Inspector" }).getByRole("button", { name: "Session control: Off", exact: true })).toBeVisible();
     await capture(detail, "14-inspector-revoked");
   } finally {
     await application.evaluate(() => (globalThis as unknown as { stopControlDaemon(): Promise<void> }).stopControlDaemon());
     await application.close();
   }
 });
+
+for (const { name, slug, option, inspection } of [
+  { name: "Agent Shepherd", slug: "agent-shepherd", option: "On", inspection: false },
+  { name: "Bug Fix Inspector", slug: "bug-fix-inspector", option: "Read-only", inspection: true },
+]) {
+  test(`desktop reauthorizes ${name} ${inspection ? "on Codex and after returning to Claude" : "on its Codex fallback"}`, async ({ daemon }) => {
+    test.skip(process.platform !== "darwin", "the real sandboxed desktop fixture requires the macOS GUI");
+    const codexHome = join(daemon.home, ".codex");
+    mkdirSync(codexHome, { recursive: true });
+    writeFileSync(join(codexHome, "models_cache.json"), JSON.stringify({ models: [
+      { slug: "gpt-6.1-terra", context_window: 272_000, effective_context_window_percent: 95 },
+    ] }));
+    await daemon.crash();
+    const application = await launchDesktop(daemon);
+    try {
+      const page = await application.firstWindow();
+      await startDesktopDaemon(application, daemon);
+      await api(daemon, "/api/ui/config", { layout: "console", conversationView: "chat", residentPlacement: "fleet" }, "PUT");
+      await api(daemon, "/api/feature-flags", { kind: "flag", id: "resident-model-fallback", enabled: true }, "PUT");
+      if (inspection) await api(daemon, "/api/feature-flags", { kind: "flag", id: "bug-fix-inspector", enabled: true }, "PUT");
+      await page.goto(`${daemon.baseURL}/#/residents/builtin%3A${slug}`);
+      await page.getByRole("region", { name: `Resident profile ${name}` }).getByRole("button", { name: "Launch" }).click();
+      const dispatch = page.getByRole("dialog", { name: "Dispatch an agent" });
+      await dispatch.getByLabel("Repository").fill(daemon.repo);
+      await page.keyboard.press("Escape");
+      await dispatch.getByRole("button", { name: "Launch resident" }).click();
+      await expect(dispatch).toBeHidden({ timeout: 60_000 });
+
+      const primary = await idleResident(daemon);
+      const grant = { sessionInspectionOnly: inspection, sessionControlEnabled: !inspection };
+      const sessionById = async (id: string) => (await residentSessions(daemon)).find((candidate) => candidate.id === id);
+      await expect.poll(() => sessionById(primary.id)).toMatchObject(grant);
+      const openResident = async () => {
+        await page.goto(`${daemon.baseURL}/#/fleet`);
+        await page.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: new RegExp(name) }).first().click();
+      };
+      await openResident();
+      const reply = page.locator(".console-detail").getByPlaceholder(/^Reply to this session/);
+      await expect(reply).toBeEnabled();
+      await reply.fill("E2E_CLAUDE_USAGE_LIMIT");
+      await reply.press("Enter");
+
+      const replacement = async () => (await residentSessions(daemon)).find((session) => session.id !== primary.id);
+      await expect.poll(replacement, { timeout: 60_000 }).toMatchObject({
+        state: "idle", sessionInspectionOnly: false, sessionControlEnabled: false,
+      });
+      const codex = (await replacement())!;
+      const replacementId = codex.id;
+      const grantRoute = `${daemon.baseURL}/api/sessions/${encodeURIComponent(replacementId)}/session-control`;
+      expect((await fetch(grantRoute, {
+        method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ enabled: true, requestId: crypto.randomUUID() }),
+      })).status).toBe(403);
+
+      await openResident();
+      const resident = page.getByRole("group", { name: `Resident ${name}` });
+      await expect(resident.getByText("On fallback: GPT-6.1 Terra, Claude Code usage limit")).toBeVisible();
+      await resident.getByRole("button", { name: "Session control: Off", exact: true }).click();
+      const menu = page.getByRole("menu", { name: "Control other sessions" });
+      if (inspection) await capture(menu, "inspector-fallback-read-only-menu");
+      await menu.getByRole("menuitemradio", { name: option, exact: true }).click();
+      await expect.poll(() => sessionById(replacementId)).toMatchObject(grant);
+      await expect(resident.getByRole("status").filter({ hasText: inspection ? "Read-only inspection" : "control granted" })).toBeVisible();
+      await capture(resident, `${slug}-authorized-on-fallback`);
+
+      if (inspection) {
+        await expect(page.locator(".console-detail .turn").getByText("Mock reply to: E2E_CLAUDE_USAGE_LIMIT")).toBeVisible();
+        const nextWake = () => withDaemonDb(daemon, (db) => (db.prepare(`SELECT next_wake_at FROM resident_runs
+          WHERE task_id = ? AND loop_state = 'waiting' AND consumed_generation IS NOT NULL`).get(codex.task!.id) as
+          { next_wake_at: number | null } | undefined)?.next_wake_at ?? 0);
+        await expect.poll(nextWake).toBeGreaterThan(Date.now());
+        // Hold the session's wake timer while simulating elapsed time and a fresh Claude
+        // usage reading. Resuming the session re-arms the overdue wake on the same daemon.
+        const codexSession = `/api/sessions/${encodeURIComponent(codex.id)}`;
+        await api(daemon, `${codexSession}/pause`, { mode: "now" });
+        await expect.poll(() => sessionById(codex.id)).toMatchObject({ pause: { phase: "frozen" } });
+        const now = Date.now();
+        withDaemonDb(daemon, (db) => {
+          db.prepare(`INSERT INTO claude_rate_limit_cache (id, reading_json) VALUES (1, ?)
+            ON CONFLICT(id) DO UPDATE SET reading_json = excluded.reading_json`).run(JSON.stringify({
+              fiveHour: { usedPercentage: 0, resetsAt: Math.floor(now / 1000) + 3600, recordedAt: now },
+              sevenDay: null,
+              updatedAt: now,
+            }));
+          expect(db.prepare(`UPDATE resident_runs SET next_wake_at = ?
+            WHERE task_id = ? AND ended_at IS NULL AND execution_slot = 'fallback'`).run(now - 1, codex.task!.id).changes).toBe(1);
+        });
+        await api(daemon, `${codexSession}/resume`, {});
+
+        const returned = async () => (await residentSessions(daemon))
+          .find((session) => session.agent === "claude" && session.id !== primary.id);
+        await expect.poll(returned, { timeout: 30_000 }).toMatchObject({
+          state: "idle", sessionInspectionOnly: false, sessionControlEnabled: false,
+        });
+        const returnedId = (await returned())!.id;
+        await openResident();
+        await resident.getByRole("button", { name: "Session control: Off", exact: true }).click();
+        await expect(menu.getByRole("menuitemradio")).toHaveCount(2);
+        await expect(menu.getByRole("menuitemradio", { name: "Off", exact: true })).toHaveAttribute("aria-checked", "true");
+        await capture(menu, "inspector-returned-to-claude-read-only-menu");
+        await menu.getByRole("menuitemradio", { name: "Read-only", exact: true }).click();
+        await expect.poll(() => sessionById(returnedId)).toMatchObject(grant);
+        await expect(resident.getByRole("status").filter({ hasText: "Read-only inspection" })).toBeVisible();
+        await capture(resident, "inspector-read-only-after-return");
+      }
+    } finally {
+      await application.evaluate(() => (globalThis as unknown as { stopControlDaemon(): Promise<void> }).stopControlDaemon());
+      await application.close();
+    }
+  });
+}

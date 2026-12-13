@@ -156,7 +156,7 @@ function profileIn(h: Harness, controlOtherSessions: boolean) {
   return created.ok ? created.profile : assert.fail(created.error);
 }
 
-async function launched(h: Harness, profileId: string, requestId: string, options?: { mayConsumeControlClick?: boolean }) {
+async function launched(h: Harness, profileId: string, requestId: string, options?: Parameters<Manager["launch"]>[2]) {
   const outcome = await h.residents.launch(profileId, { repoRoot: REPO, requestId }, options ?? { mayConsumeControlClick: true });
   if (!("result" in outcome) || outcome.result.state !== "launched") assert.fail(JSON.stringify(outcome));
   const sessionId = h.registry.getTask(outcome.result.taskId)!.sessionId!;
@@ -324,6 +324,43 @@ test("the inspector desktop click grants only inspection, including after restor
   const after = restart(run);
   assert.equal(after.h.registry.sessionControlEnabled(after.sessionId, "read"), true);
   assert.equal(after.h.registry.sessionControlEnabled(after.sessionId), false);
+});
+
+for (const slot of ["primary", "fallback"] as const) test(`the inspector ${slot} menu requires a desktop click and grants only inspection`, async () => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
+  applyFeatureFlagIntent({ kind: "flag", id: "bug-fix-inspector", enabled: true });
+  const h = harness();
+  store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, Date.now());
+  const { run, sessionId } = await launched(h, "builtin:bug-fix-inspector", randomUUID(), {
+    execution: { slot, reason: slot === "fallback" ? "Claude Code usage limit" : null },
+  });
+  assert.equal(h.registry.sessionControlEnabled(sessionId, "read"), false);
+  const requestId = randomUUID();
+  let armed = false;
+  const app = buildApp({
+    registry: h.registry,
+    reviews: {} as ReviewManager,
+    tasks: {} as import("../src/server/tasks.ts").TaskManager,
+    queues: {} as QueueManager,
+    residents: h.residents,
+    authorizeSessionControl: async (input) =>
+      armed && input.sessionId === sessionId && input.requestId === requestId && input.enabled,
+  });
+  const authorize = (controlRequestId?: string) => app.request(`/api/sessions/${encodeURIComponent(sessionId)}/session-control`, {
+    method: "PUT",
+    headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    body: JSON.stringify({ enabled: true, requestId, controlRequestId }),
+  });
+  assert.equal((await authorize()).status, 403);
+  armed = true;
+  const fullControl = await authorize(randomUUID());
+  assert.equal(fullControl.status, 409);
+  assert.deepEqual(await fullControl.json(), { error: "Use the desktop session menu to grant read-only inspection" });
+  assert.equal((await authorize()).status, 200);
+  assert.equal(h.registry.sessionControlEnabled(sessionId, "read"), true);
+  assert.equal(h.registry.sessionControlEnabled(sessionId), false);
+  assert.deepEqual(control(run.id), { authorizedAt: null, conversationId: null, cwd: null, episodeId: null });
 });
 
 test("Sidekick, like Agent Shepherd: a desktop Launch click grants full session control, and a launch without it starts ungranted", async () => {

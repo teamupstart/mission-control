@@ -26,6 +26,8 @@ const { BUILTIN_RESIDENTS, builtinResidentProfileId, builtinResidentsFrom } =
   await import("../src/server/residents/builtin-residents.ts");
 const { BUILTIN_RESIDENT_SOURCES } = await import("../src/server/residents/builtin-residents.generated.ts");
 const { RESIDENT_LIMITS, ResidentProfileRevisionSchema, residentProfileChoiceName } = await import("../src/shared/residents.ts");
+const { MODEL_CATALOG } = await import("../src/shared/model.ts");
+const { standardTokenPrice } = await import("../src/shared/codex-pricing.ts");
 
 const db = openDb();
 const workflowStore = new WorkflowStore(db);
@@ -36,6 +38,9 @@ beforeEach(() => {
 
 const SHEPHERD = builtinResidentProfileId("agent-shepherd");
 const SIDEKICK = builtinResidentProfileId("sidekick");
+const INSPECTOR = builtinResidentProfileId("bug-fix-inspector");
+const COPILOT = builtinResidentProfileId("copilot");
+const NEW_FALLBACKS = [SHEPHERD, INSPECTOR, SIDEKICK];
 
 function settings(name: string, instructions = "Do the thing.") {
   return ResidentProfileRevisionSchema.parse({ identity: { name }, instructions: { markdown: instructions } });
@@ -95,7 +100,7 @@ test("Bug Fix Inspector ships with a fixed 45-minute cadence and rolling $20 gua
   assert.equal(inspector.builtin, true);
   assert.equal(inspector.name, "Bug Fix Inspector");
   assert.equal(inspector.settings.identity.referenceName, "Bugfix");
-  const { execution, loop, authority } = inspector.settings;
+  const { execution: { fallback: _fallback, ...execution }, loop, authority } = inspector.settings;
   assert.deepEqual(execution, { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" });
   assert.deepEqual([loop.delaySeconds, loop.minDelaySeconds, loop.maxDelaySeconds], [2700, 2700, 2700]);
   assert.equal(loop.spendCapUsd, 20);
@@ -112,6 +117,49 @@ test("Bug Fix Inspector ships with a fixed 45-minute cadence and rolling $20 gua
   assert.equal(authority.inspectOtherSessions, true);
   assert.equal(authority.controlOtherSessions, false);
   assert.equal(manager().settingsProblem(inspector.settings), null);
+});
+
+test("a fresh install gives each Claude-backed built-in a priced Codex fallback", () => {
+  store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 1);
+  const installed = BUILTIN_RESIDENTS.map(({ id }) => store.getResidentProfile(id)!);
+  const claude = installed.filter(({ settings }) => settings.execution.agent === "claude");
+  assert.deepEqual(claude.map(({ id }) => id).sort(), [...NEW_FALLBACKS, COPILOT].sort());
+  for (const { id, revision, settings: { execution } } of claude) {
+    const isCopilot = id === COPILOT;
+    const model = isCopilot ? "gpt-5.6-terra" : "gpt-6.1-terra";
+    assert.equal(revision, 1);
+    assert.deepEqual(execution.fallback, {
+      agent: "codex", model, effort: isCopilot ? "medium" : "xhigh",
+      triggers: isCopilot ? ["harness-unavailable", "provider-exhausted"] : ["provider-exhausted"],
+      returnPolicy: "next-wake",
+    }, id);
+    assert.ok(MODEL_CATALOG.codex.some(({ id }) => id === model), model);
+    assert.ok(standardTokenPrice(model), model);
+  }
+});
+
+test("the fallback upgrade appends built-in revisions and preserves pinned and operator profiles", () => {
+  const beforeUpgrade = BUILTIN_RESIDENTS.map((entry) => {
+    if (entry.id === COPILOT) return entry;
+    const { fallback: _fallback, ...execution } = entry.settings.execution;
+    return { ...entry, settings: { ...entry.settings, execution } };
+  });
+  store.reconcileBuiltinResidentProfiles(beforeUpgrade, 1);
+  const sidekick = store.getResidentProfile(SIDEKICK)!;
+  const copySettings = { ...sidekick.settings, identity: { ...sidekick.settings.identity, name: "Sidekick copy" } };
+  store.createResidentProfile({ id: "sidekick-copy", settings: copySettings, at: 2 });
+  const copy = store.getResidentProfile("sidekick-copy");
+  assert.ok(copy);
+
+  const upgraded = store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 3);
+  assert.deepEqual(upgraded.map(({ id }) => id).sort(), [...NEW_FALLBACKS].sort());
+  for (const { id, revision, settings } of upgraded) {
+    assert.equal(revision, 2);
+    assert.equal(settings.execution.fallback?.model, "gpt-6.1-terra");
+    assert.deepEqual(store.residentProfileRevision(id, 1), beforeUpgrade.find((entry) => entry.id === id)?.settings);
+  }
+  assert.deepEqual(store.getResidentProfile("sidekick-copy"), copy);
+  assert.deepEqual(store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 4), []);
 });
 
 test("the Inspector reference-name upgrade preserves the prior pinned revision", () => {

@@ -105,6 +105,18 @@ unsaved profile named `<name> copy` with the same settings. Your copy is an ordi
 editable, archivable, and never touched by an upgrade. Every saved profile also offers
 **Duplicate**.
 
+With **Settings → Feature flags → Resident model fallback** enabled, Sidekick, Agent Shepherd,
+and Bug Fix Inspector switch to **GPT-6.1 Terra on Codex at extra-high effort** when Claude reports
+an account usage or spend limit during a turn. Claude Code is required for their initial launch.
+[Copilot](copilot.md#model-fallback) uses **GPT-5.6 Terra on Codex at medium effort** and can also
+start on Codex when Claude Code is missing or signed out. Codex must be available to run the
+fallback. See [Model fallback](#model-fallback-preview) for how the resident returns to Claude.
+
+Fresh installs include these defaults. On upgrade, Mission Control adds a new revision to each
+built-in whose settings changed. Use **Restart on new profile** to adopt the new revision in an
+already running resident. Your own profiles, including saved copies of built-ins, keep their
+settings.
+
 Agent Shepherd and Sidekick each ship with a **$40 spend cap per rolling 24 hours**; Sidekick's
 applies only to a copy you put on a loop, because an on-call resident has no caps. New custom
 profiles default to $20.
@@ -934,6 +946,12 @@ revision, keeps its repositories and run instructions, and the replaced task is 
 the reason. The fallback run's MCP servers are those its harness can launch: the primary
 harness's own global servers are dropped, and a custom server is kept only when it applies to the
 fallback harness.
+
+To restore access after a move to the fallback or a return to the primary, open the replacement
+conversation's **Session control** menu in the desktop app. Choose **On** for Agent Shepherd or
+Sidekick to restore session control, or **Read-only** for Bug Fix Inspector to restore inspection
+of sessions and workflows. See [Resident launch grants](security.md#resident-launch-grants) for
+when a fresh click is required and when access expires.
 
 A run on its fallback wears an amber chip on its Board card, its Console band, the Residents
 drawer and the dock, such as "On fallback: GPT-5.6 Terra, Claude Code usage limit".

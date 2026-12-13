@@ -43,6 +43,7 @@ import {
   residentLaunchInput,
   residentRoleProblem,
   residentGrantScope,
+  residentSessionMenuScope,
   type SessionGrantScope,
   residentRunControlRecorded,
   residentRepoSetProblem,
@@ -1496,6 +1497,15 @@ export class ResidentManager {
     if (!episode || !session.agentSessionId || !session.cwd) return "waiting";
     if (registry.taskForSession(sessionId, session.cwd)?.id !== taskId) return null;
     return { conversationId: session.agentSessionId, cwd: session.cwd, episodeId: episode.episodeId };
+  }
+
+  /** Use the live task's pinned authority for a trusted click on its session menu. */
+  sessionControlMenuScope(sessionId: string): SessionGrantScope {
+    const { registry } = this.deps;
+    const session = registry.getSession(sessionId);
+    const task = registry.taskForSession(sessionId, session?.cwd ?? null);
+    const run = task?.kind === "resident" ? residentRunForTask(task.id)?.run : null;
+    return run ? residentSessionMenuScope(run.settings.authority) : "control";
   }
 
   /**

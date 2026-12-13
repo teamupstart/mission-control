@@ -163,18 +163,17 @@ export function sessionControlCallerRefusal(c: Context): string | null {
 
 export function registerSessionControlRoutes(
   app: Hono, registry: Registry, authorize: AuthorizeSessionControl = sessionControlAuthorization(),
-  /**
-   * Called for an authorized revoke BEFORE the live grant is turned off, so every durable copy
-   * of the grant is gone first: nothing that fails after it can leave a record a restart would
-   * apply again. A throw here refuses the revoke with the live grant untouched.
-   */
-  onRevoke: (sessionId: string) => void = () => {},
-  /** A session's own asks for the grant; built here unless a caller needs to hold it. */
-  requests?: SessionControlRequests,
+  options: {
+    /** Clear any durable grant before revoking the live grant. */
+    onRevoke?: (sessionId: string) => void;
+    /** Scope for enabling access from the session menu, derived from the daemon's pinned run. */
+    menuScope?: (sessionId: string) => SessionGrantScope;
+    requests?: SessionControlRequests;
+  } = {},
 ): void {
   // Built on first use, not here: it subscribes to the Registry and the flag store, and an app
   // that never sees an ask - most of the HTTP tests' stub registries among them - owes neither.
-  let asks = requests ?? null;
+  let asks = options.requests ?? null;
   const sessionAsks = (): SessionControlRequests => (asks ??= new SessionControlRequests(registry));
   app.put("/api/sessions/:id/session-control", async (c) => {
     // This is an operator setting. Neither a tool nor an attributed agent request can grant it.
@@ -185,12 +184,14 @@ export function registerSessionControlRoutes(
     const { enabled, requestId, controlRequestId } = parsed.data;
     const sessionId = c.req.param("id");
     if (!requestId) return c.json({ error: SESSION_CONTROL_DESKTOP_REQUIRED }, 403);
+    const scope = enabled ? options.menuScope?.(sessionId) ?? "control" : "control";
     // Accepting a session's ask is this same grant, armed by the same private click. The ask
     // only says which card was on screen: one the session no longer holds - answered, expired,
     // or raised by a conversation since replaced - refuses rather than granting whoever holds
     // the session now. Checked before the click is consumed, so a refusal costs no click.
     if (controlRequestId !== undefined) {
       if (!enabled) return c.json({ error: "Accepting a request can only turn session control on" }, 400);
+      if (scope === "read") return c.json({ error: "Use the desktop session menu to grant read-only inspection" }, 409);
       if (!sessionAsks().isPending(sessionId, controlRequestId)) {
         return c.json({ error: "This session is no longer asking for control" }, 409);
       }
@@ -204,12 +205,13 @@ export function registerSessionControlRoutes(
     if (controlRequestId !== undefined && !sessionAsks().isPending(sessionId, controlRequestId)) {
       return c.json({ error: "This session is no longer asking for control" }, 409);
     }
-    if (!enabled) onRevoke(sessionId);
-    if ((enabled && registry.sessionControlIdentity(sessionId) !== before) || !registry.setSessionControlEnabled(sessionId, enabled)) {
+    if (!enabled) options.onRevoke?.(sessionId);
+    if ((enabled && registry.sessionControlIdentity(sessionId) !== before) || !registry.setSessionControlEnabled(sessionId, enabled, scope)) {
       return c.json({ error: "Session control requires a live, registered conversation" }, 409);
     }
     logEvent(c.req.param("id"), Date.now(), "session_control_grant", {
       enabled: parsed.data.enabled,
+      ...(enabled ? { scope } : {}),
       ...(controlRequestId ? { controlRequestId } : {}),
     });
     return c.json({ ok: true });
@@ -225,6 +227,9 @@ export function registerSessionControlRoutes(
     if (!parsed.ok) return parsed.res;
     const caller = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
     if (!caller) return c.json({ error: "Only a live session Mission Control registered can ask for session control" }, 403);
+    if (options.menuScope?.(caller) === "read") {
+      return c.json({ error: "The operator can grant read-only inspection from the desktop session menu" }, 403);
+    }
     const result = sessionAsks().request(caller, parsed.data.reason);
     if (result.status === "pending") logEvent(caller, Date.now(), "session_control_request", { requestId: result.id });
     return c.json(result);

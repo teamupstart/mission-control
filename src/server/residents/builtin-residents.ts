@@ -70,6 +70,21 @@ export const COPILOT_WAKE_PROMPT = [
 /** Copilot's fallback model: GPT Terra, as the shipped Codex catalog names it (`src/shared/model.ts`). */
 export const COPILOT_FALLBACK_MODEL = "gpt-5.6-terra";
 
+// Keep the primary's extra-high effort on Codex. Terra has pricing for the residents
+// whose loop tracks spend.
+const SONNET_EXTRA_HIGH_EXECUTION: ResidentProfileRevision["execution"] = {
+  agent: "claude",
+  model: "claude-sonnet-5-5",
+  effort: "xhigh",
+  fallback: {
+    agent: "codex",
+    model: "gpt-6.1-terra",
+    effort: "xhigh",
+    triggers: ["provider-exhausted"],
+    returnPolicy: "next-wake",
+  },
+};
+
 const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
   copilot: {
     // Mission Control's guide (`docs/copilot.md`). Its role is the Copilot Persona, and the
@@ -113,7 +128,7 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
   "bug-fix-inspector": {
     identity: { referenceName: "Bugfix" },
     mcp: { nativeSources: "pinned" },
-    execution: { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" },
+    execution: SONNET_EXTRA_HIGH_EXECUTION,
     loop: { enabled: true, delaySeconds: 2700, minDelaySeconds: 2700, maxDelaySeconds: 2700, spendCapUsd: 20 },
     authority: { inspectOtherSessions: true },
   },
@@ -121,7 +136,7 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
     identity: { referenceName: "Shepherd" },
     // Preserve this shipped profile’s existing server set when reconciling an upgrade.
     mcp: { nativeSources: "pinned" },
-    execution: { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" },
+    execution: SONNET_EXTRA_HIGH_EXECUTION,
     board: { colorId: "amber", label: null, pin: true },
     loop: { enabled: true, spendCapUsd: 40 },
     // Its role is controlling other sessions. The grant is still only ever given by an
@@ -137,7 +152,7 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
     // The operator chose all native sources: the Persona tells Sidekick to use the MCP servers it has,
     // claude.ai connectors included, and Claude Code handles their sign-in itself.
     mcp: { nativeSources: "all" },
-    execution: { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" },
+    execution: SONNET_EXTRA_HIGH_EXECUTION,
     board: { colorId: "teal", label: null, pin: true },
     // On call: it runs its opening turn and then acts only when the operator talks to it. A
     // running Sidekick that launched on a loop keeps looping until Restart on new profile.

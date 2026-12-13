@@ -2445,8 +2445,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
   // A resident run's durable grant follows the operator's toggle: turning control off forgets
   // it before the live grant goes, so a restart never gives back what the operator took away.
-  registerSessionControlRoutes(app, registry, authorizeSessionControl, (sessionId) => {
-    residents?.sessionControlRevoked(sessionId);
+  registerSessionControlRoutes(app, registry, authorizeSessionControl, {
+    onRevoke: (sessionId) => residents?.sessionControlRevoked(sessionId),
+    menuScope: (sessionId) => residents?.sessionControlMenuScope(sessionId) ?? "control",
   });
   // Start a follow-up task, for a report or a voice Reply whose agent is gone: one port over the
   // Dispatch form's task creation and dispatch, so neither owner writes the `tasks` table.

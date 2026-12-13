@@ -32,7 +32,6 @@ assert.ok(reservedAddress && typeof reservedAddress !== "string");
 const port = reservedAddress.port;
 await new Promise<void>((resolve, reject) => reservation.close((err) => err ? reject(err) : resolve()));
 process.env.MISSION_PORT = String(port);
-after(() => rmSync(home, { recursive: true, force: true }));
 
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
@@ -52,6 +51,11 @@ const { maintainScoutSessionCredentials } = await import("../src/server/scouts/s
 const { sessionScoutCredentialLocator } = await import("../src/server/scouts/submission-auth.ts");
 const { sessionScoutCredentialPath, sessionScoutCredentialDirectory } = await import("../src/shared/harness-runtime.mjs");
 after(() => rmSync(sessionScoutCredentialDirectory(), { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 async function fixture(
   t: TestContext, options: WorkflowManagerOptions = {}, credentialLocator?: string, childSessionIdentity = false,

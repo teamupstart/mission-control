@@ -135,6 +135,12 @@ test("each shipped harness declares its launch-time effort syntax", () => {
   ]);
 });
 
+test("driver-owned effort offers the model's choices even when the current level is unknown", () => {
+  assert.deepEqual(sessionEffortLevels("gemini", "gemini-4-neon", null), ["low", "medium", "high", "xhigh"]);
+  assert.deepEqual(sessionEffortLevels("gemini", "gemini-4-carbon-medium", null), ["low", "medium", "high"]);
+  assert.deepEqual(sessionEffortLevels("codex", "gpt-5.6-sol", null), []);
+});
+
 test("the live effort picker follows the selected model, not the launch default", () => {
   assert.equal(capabilitiesFor("codex").effort?.levelsFor("gpt-6-astra").includes("max"), true);
   assert.equal(capabilitiesFor("codex").effort?.levelsFor("gpt-6-sol").includes("max"), true);
@@ -369,8 +375,7 @@ test("when a level takes effect is declared by the harness, not inferred from it
     // `AgentSession.setThinkingLevel` writes the agent's state and Pi clamps it to the
     // model, but the request already in flight was built with the old level.
     pi: "next-turn",
-    // Gemini CLI Phase 1 declares no portable reasoning-effort spec.
-    gemini: "no-effort-spec",
+    gemini: "now",
   });
 });
 

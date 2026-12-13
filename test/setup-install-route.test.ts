@@ -22,7 +22,11 @@ type TerminalLaunchSpec = import("../src/server/terminal/targets.ts").TerminalLa
 
 const LOOPBACK = { host: "127.0.0.1:7317", "content-type": "application/json" };
 
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 interface LaunchCall extends TerminalLaunchSpec {
   backend: TerminalBackendId;

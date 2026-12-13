@@ -32,12 +32,15 @@ const home = tempDir("mission-backlog-arrival-");
 process.env.HARNESS_HOME = home;
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { RANK_STEP } = await import("../src/server/backlog-rank.ts");
 const { backlogTasks } = await import("../src/shared/session.ts");
 const { mkTask } = await import("./helpers/session-fixture.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 interface Harness {
   registry: InstanceType<typeof Registry>;

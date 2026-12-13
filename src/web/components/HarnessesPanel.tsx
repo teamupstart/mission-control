@@ -26,6 +26,7 @@ import {
   autoModeAgents,
   autoModeUnsupportedWhy,
   capabilitiesFor,
+  effortPickerLevels,
   resolveSessionRuntime,
   sdkRuntimeUnsupportedWhy,
   visibleAgentTypes,
@@ -451,7 +452,7 @@ function HarnessCard({
                 aria-label={`Default effort for dispatched ${label} sessions`}
               >
                 <option value="">Harness default</option>
-                {capabilitiesFor(agent).effort?.levels.map((level) => (
+                {effortPickerLevels(agent, model).map((level) => (
                   <option key={level} value={level}>
                     {level}
                   </option>

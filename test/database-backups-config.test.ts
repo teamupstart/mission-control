@@ -20,9 +20,12 @@ import { tempDir } from "./temp-root.mjs";
 const stateHome = tempDir("mission-database-backups-config-");
 // Set the supported test home before importing any server module that can resolve the DB.
 process.env.MISSION_HOME = stateHome;
-after(() => rmSync(stateHome, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(stateHome, { recursive: true, force: true });
+});
 
-const { deleteAppConfig, getAppConfig, openDb, setAppConfig } = await import("../src/server/db.ts");
+const { closeDb, deleteAppConfig, getAppConfig, openDb, setAppConfig } = await import("../src/server/db.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { DatabaseBackupService } = await import("../src/server/database-backups/service.ts");
 const { getDatabaseBackupsConfig, setDatabaseBackupsConfig } = await import(

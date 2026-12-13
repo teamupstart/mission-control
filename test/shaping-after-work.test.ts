@@ -16,7 +16,10 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-shaping-after-work-");
 process.env.HARNESS_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const db = await import("../src/server/db.ts");
 const { AfterWorkSkills, afterWorkTurnId, renderAfterWorkPrompt, wireAfterWorkSkills } = await import("../src/server/shaping/after-work.ts");

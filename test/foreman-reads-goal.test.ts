@@ -66,6 +66,7 @@ test("after an operator edits the intent, the Goal Foreman reads carries the new
   const { rmSync } = await import("node:fs");
   const home = tempDir("mission-foreman-reads-edited-goal-");
   process.env.MISSION_HOME = home;
+  const { closeDb } = await import("../src/server/db.ts");
   try {
     const { Registry } = await import("../src/server/registry.ts");
     const { editIntent } = await import("../src/server/intent/edit.ts");
@@ -85,6 +86,7 @@ test("after an operator edits the intent, the Goal Foreman reads carries the new
     assert.notEqual(after?.episodeKey, before?.episodeKey);
     assert.equal(after?.episodeKey, "intent:2:1");
   } finally {
+    closeDb();
     rmSync(home, { recursive: true, force: true });
   }
 });

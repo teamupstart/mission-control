@@ -93,6 +93,7 @@ export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
  * `docs/attention-and-alerts.md#did-not-start-preview`.
  */
 export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
+export const INBOX_FILE_PREVIEWS_FLAG_ID = "inbox-file-previews" as const;
 
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 
@@ -150,6 +151,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["inbox", "badge", "title bar", "questions"],
+  },
+  {
+    id: INBOX_FILE_PREVIEWS_FLAG_ID,
+    label: "Inbox file previews",
+    description: "Open linked checkout files over the inbox so you can return to your unfinished answer.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["mockups", "plans", "questions", "links"],
   },
   {
     id: INBOX_LAUNCH_FAILURES_FLAG_ID,

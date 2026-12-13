@@ -26,7 +26,10 @@ old.exec(`ALTER TABLE tasks DROP COLUMN retired_call_sign;
   PRAGMA user_version = 50`);
 old.close();
 const db = await import("../src/server/db.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("version 50 upgrade adds tasks.call_sign, and every existing task has no call sign", () => {
   const d = db.openDb();

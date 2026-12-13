@@ -5,9 +5,12 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-fleet-cost-cache-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
-const { recordDriverSessionUsage } = await import("../src/server/db.ts");
+const { closeDb, recordDriverSessionUsage } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 
 function recordTokens(noteKey: string, turnId: string, input: number): void {

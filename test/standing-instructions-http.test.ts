@@ -16,7 +16,7 @@ const home = tempDir("mission-standing-http-");
 process.env.HARNESS_HOME = home;
 
 const { buildApp } = await import("../src/server/routes.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { resolveRepoPath } = await import("../src/server/repos.ts");
 const { STANDING_INSTRUCTIONS_HEADING } = await import("../src/server/instructions/compose.ts");
 const { STANDING_INSTRUCTIONS_CONFLICT_CODE } = await import("../src/shared/protocol.ts");
@@ -33,7 +33,10 @@ type QueueManager = import("../src/server/queue.ts").QueueManager;
 type StandingInstructionsSnapshot =
   import("../src/server/db.ts").StandingInstructionsSnapshot;
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const sessions = new Map<string, { id: string }>();
 const snapshots = new Map<string, StandingInstructionsSnapshot>();

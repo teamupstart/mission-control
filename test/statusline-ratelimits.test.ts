@@ -18,10 +18,13 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-statusline-rl-");
 process.env.MISSION_HOME = home;
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 openDb();
 beforeEach(() => openDb().exec("DELETE FROM claude_rate_limit_cache"));

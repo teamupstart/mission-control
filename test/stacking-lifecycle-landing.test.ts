@@ -23,7 +23,11 @@ const { stackPromptCandidate, readStackStanding: stackStandingFor } = await impo
 const { adoptStackLineage, refreshStackRelease } = await import("../src/server/stacking/lineage.ts");
 const { mergeVerdict } = await import("../src/shared/shipping.ts");
 const { ShippingConfigSchema } = await import("../src/shared/protocol.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const PARENT = "https://github.com/acme/repo/pull/7";
 const CHILD = "https://github.com/acme/repo/pull/8";

@@ -17,6 +17,7 @@ const home = tempDir("mission-ledger-");
 process.env.MISSION_HOME = home;
 
 const {
+  closeDb,
   openDb,
   fleetEstimatedCostSince,
   fleetTokensSince,
@@ -29,7 +30,10 @@ const {
   reportedUsageLedgerHasRows,
 } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 openDb();
 

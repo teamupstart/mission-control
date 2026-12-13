@@ -151,10 +151,10 @@ test("ScheduleEditor reflects Gemini flag on agent and inherited effort pickers 
   assert.doesNotMatch(offHtml, /<option value="gemini"/);
   assert.match(offHtml, /<option value="high">high<\/option>/);
 
-  // Flag on: Gemini offered; inherited schedule offers no fresh effort levels because Gemini lacks effort.
+  // Flag on: Gemini offered; all harnesses share low, medium and high.
   const onHtml = renderEditor(true, null);
   assert.match(onHtml, /<option value="gemini">Gemini \(Antigravity\)<\/option>/);
-  assert.doesNotMatch(onHtml, /<option value="high">high<\/option>/);
+  assert.match(onHtml, /<option value="high">high<\/option>/);
 
   // Flag off with saved Gemini schedule: Gemini option is retained as selected.
   const savedHtml = renderEditor(

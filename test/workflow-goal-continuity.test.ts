@@ -32,7 +32,11 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-goal-continuity-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
 const { recordInjection, forgetInjections } = await import("../src/server/injections.ts");

@@ -25,9 +25,10 @@ const { Dispatcher, inactiveTerminalCheckoutBlocker, teardownWorktree } = await 
 const { MULTIPLEXERS } = await import("../src/server/terminal/registry.ts");
 const { fakeMultiplexer, muxPane, FAIL, OK } = await import("./helpers/terminal-fakes.ts");
 const { WORKTREES_DIR } = await import("../src/server/config.ts");
-const { getTask } = await import("../src/server/db.ts");
+const { closeDb, getTask } = await import("../src/server/db.ts");
 
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   delete process.env.MISSION_CLAUDE_BIN;
 });

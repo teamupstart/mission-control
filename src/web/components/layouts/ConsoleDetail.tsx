@@ -937,7 +937,7 @@ export function ConsoleDetail({
                   not on screen, changing nothing a reader can see. */}
               {tab === "conversation" ? (
                 <>
-                  <SessionControlToggle key={session.id} session={session} />
+                  <SessionControlToggle key={session.id} session={session} readOnly={resident?.readOnlyMenu} />
                   <SpeakerToggle key={`speaker-${session.id}`} session={session} />
                   <ConversationViewToggle
                     terminal={conversationView.view === "terminal"}

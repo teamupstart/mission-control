@@ -16,13 +16,16 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-workflow-commands-sse-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { WorkflowCommandManager } = await import("../src/server/workflows/commands.ts");
 const { WorkflowStore, clearWorkflowTables } = await import("../src/server/workflows/store.ts");
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 const defaultExecutionPolicy = {
   timeoutMs: null,
   onUnavailable: "skip" as const,

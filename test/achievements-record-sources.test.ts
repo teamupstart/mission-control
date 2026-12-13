@@ -14,6 +14,7 @@ const home = tempDir("mission-achievements-records-");
 process.env.HARNESS_HOME = home;
 
 const {
+  closeDb,
   openDb, markWorkEpisodeMerged, markWorkEpisodeSiblingPrMerged, createPendingTurn, claimNextPendingTurn, retireDeliveredPendingTurnKey,
 } = await import("../src/server/db.ts");
 const { startAchievementTracker } = await import("../src/server/achievements/tracker.ts");
@@ -30,7 +31,10 @@ const { ACHIEVEMENTS_FLAG_ID } = await import("../src/shared/feature-flag-regist
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 type Tracker = ReturnType<typeof startAchievementTracker>;
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const FIXTURE_TABLES = [
   "achievement_unlocks", "achievement_batches", "achievement_progress", "achievement_meta",

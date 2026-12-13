@@ -50,11 +50,12 @@ const { collectScoutPromptTrail } = await import("../src/server/scouts/prompt-co
 const { ArchiveCaptureStore, clearArchiveCaptureJobs } = await import("../src/server/archives/capture-store.ts");
 const { captureArchive } = await import("../src/server/archives/capture.ts");
 const { clearArchiveTables } = await import("../src/server/archives/store.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 
 const db = openDb();
 after(() => {
   delete process.env.HERDR_BIN;
+  closeDb();
   rmSync(home, { recursive: true, force: true });
 });
 beforeEach(() => {

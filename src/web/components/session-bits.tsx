@@ -40,7 +40,7 @@ import type { ColumnWidth } from "../lib/column-width.ts";
 import { Keycap } from "./Keycap.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { InlineRenameEditor } from "./InlineRenameEditor.tsx";
-import { EffortPicker, EffortReading } from "./EffortPicker.tsx";
+import { canChooseInitialEffort, EffortPicker, EffortReading } from "./EffortPicker.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
 import type { WorkflowRunSummary } from "@shared/workflow.ts";
 import { questionBadge, useQuestionAgent } from "../lib/async-questions.ts";
@@ -2001,7 +2001,8 @@ export function RuntimeMetaRow({
   omit?: ReadonlySet<RuntimeMetaPart>;
 }): React.JSX.Element | null {
   const hasModel = Boolean(meta?.model || session?.configuredModel) && !omit.has("model");
-  const hasEffort = Boolean(meta?.thinkingLevel || meta?.nativeEffort) && !omit.has("effort");
+  const hasEffort = !omit.has("effort") &&
+    Boolean(meta?.thinkingLevel || meta?.nativeEffort || (session && canChooseInitialEffort(session)));
   const hasCtx = meta?.contextPct != null && !omit.has("context");
   // Not one of the host-omittable parts: it is drawn only when a session actually ran with
   // an advisor, which is rare enough that no host needs to opt out of it.
@@ -2096,8 +2097,11 @@ export function CostChip({ cost }: { cost: SessionCost | null }): React.JSX.Elem
   if (!cost || text === null) return null;
   const tokensIn = cost.input + cost.cacheRead + cost.cacheWrite;
   if (cost.costUsd === null) {
+    const reason = cost.basis === "quota-only"
+      ? "This session uses plan quota. No dollar cost is recorded."
+      : `Standard API pricing unavailable${cost.pricingModels.length ? ` for ${cost.pricingModels.join(", ")}` : " because no exact model was recorded"}.`;
     return (
-      <Tooltip label={`${compactTokens(tokensIn)} in / ${compactTokens(cost.output)} out${cost.reasoningOutput ? ` (${compactTokens(cost.reasoningOutput)} reasoning)` : ""}. Standard API pricing unavailable${cost.pricingModels.length ? ` for ${cost.pricingModels.join(", ")}` : " because no exact model was recorded"}.`}>
+      <Tooltip label={`${compactTokens(tokensIn)} in / ${compactTokens(cost.output)} out${cost.reasoningOutput ? ` (${compactTokens(cost.reasoningOutput)} reasoning)` : ""}. ${reason}`}>
         <span className="rt-pill cost-chip">{text}</span>
       </Tooltip>
     );

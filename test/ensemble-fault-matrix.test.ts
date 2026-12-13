@@ -17,14 +17,17 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-ensemble-fault-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { EnsembleStore, clearEnsembleTables } = await import("../src/server/ensembles/store.ts");
 const { EnsembleEngine } = await import("../src/server/ensembles/engine.ts");
 const { FakeGateway, stubAdapters, runInsert } = await import("./ensemble-fixture.ts");
 const fx = await import("./ensemble-strategy-fixtures.ts");
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearEnsembleTables(db));
 
 let counter = 0;

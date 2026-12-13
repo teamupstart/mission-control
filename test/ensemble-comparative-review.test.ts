@@ -21,7 +21,7 @@ const home = tempDir("mission-ensemble-review-");
 process.env.HARNESS_HOME = join(home, "state");
 
 const { ENSEMBLE_HARD_LIMITS, readReviewAttemptReceipt } = await import("../src/shared/ensemble.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { EnsembleStore, clearEnsembleTables } = await import("../src/server/ensembles/store.ts");
 const { EnsembleEngine, MAX_REVIEW_INFRA_ATTEMPTS } = await import("../src/server/ensembles/engine.ts");
 const { createReviewScheduler } = await import("../src/server/llm/review-scheduler.ts");
@@ -39,7 +39,10 @@ type Gateway = InstanceType<typeof FakeGateway>;
 type Store = InstanceType<typeof EnsembleStore>;
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearEnsembleTables(db));
 
 // The REAL Best-of-N plan - four stages, so a succeeded review leads into the decision stage and

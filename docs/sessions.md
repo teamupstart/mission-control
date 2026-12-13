@@ -741,13 +741,31 @@ stay on disk. Mission Control omits their historical messages and model metadata
 - **An older `mission-control` entry is yours to remove.** Earlier builds registered Mission's
   server in `~/.gemini/settings.json` for terminal Gemini sessions. agy does not read that
   file's servers, and Mission Control leaves the entry untouched; delete it if you like.
-- **Spend comes from the driver.** agy reports each model turn's tokens in its prompt
-  response, as counts that do not overlap. The driver records one `usage_ledger` row per turn
-  with those tokens, valued at Google's published Standard rate for the turn's model
-  (`cost_basis` `api-equivalent`, with the Gemini price version) as Gemini sessions were before
-  Antigravity. A model with no published Google rate, such as Claude through Antigravity, records
-  its tokens with no price (`unpriced`). A turn without usage, such as a quota refusal, records
-  nothing.
+- **Usage and quota.** Open **Spend** in the top bar to see the weekly and five-hour limits
+  reported by `agy usage --json` for each model group. Meters show the percentage used.
+  Disabled limits are hidden. A limit without a reset time has no projected runway.
+  The driver records the non-overlapping tokens from each prompt response once. A refusal
+  without usage records nothing. A recognized Google or Enterprise login shows **quota only**
+  for the selected session. agy 1.5.30 omits the session tier for both paid methods. When
+  the tier is absent, Mission Control checks `agy login --status` at session start.
+  A confirmed Google OAuth login still counts as quota only. Only a
+  confirmed Gemini API key or Application Default Credentials (Vertex) and a verified
+  Google Standard rate produce an API-equivalent estimate. An unknown tier or inconclusive
+  status leaves the price unknown. Fleet estimates show **partial** when any row lacks a
+  dollar estimate.
+- **Reasoning effort.** Choose an effort at dispatch or change it on the session header.
+  Mission Control applies it through agy's `thought_level` after selecting the model, including
+  on resume. Without an override, the header uses the level agy reports for the selected
+  model and falls back to the level in its name. When switching back to a model without
+  a level in its name, Mission Control asks agy to confirm the active settings so a late
+  update cannot supply the previous selection's effort. If the level is unknown, choose
+  **Set effort** in the header. The menu leaves every level unchecked until agy confirms
+  your choice. Gemini 4 Neon and Hydrogen offer extra high (`xhigh`) alongside low,
+  medium and high. Queued prompts wait for Mission Control to save the new model.
+  Mission Control checks the model named in each effort confirmation, even when the
+  level matches. If agy reports a different model or rejects the effort during a switch,
+  Mission Control restores the previous model and effort. If restoration fails, select a model again. Queued
+  messages wait and new prompts are refused until agy confirms the selection.
 - **Resume, fork and close.** A daemon restart reopens the same conversation with
   `session/resume` (or `session/load` when resume is not offered), then selects the model
   again, because agy resets it on reopening. Fork opens a new conversation from the current
@@ -2457,11 +2475,17 @@ open, its message stays unresolved, so the Goal reads as reconciling and Foreman
 session, and the classifier reads no further messages for that conversation: they wait in order
 and are classified once you answer. The tactical focus still updates at once.
 
-The card shows what caused it, the current intent read-only and the proposed intent in an
-editable box. Each text section renders as Markdown, the way a question's body does: headings,
-bold, lists and code read as such, raw HTML stays inert text, and a path in the checkout opens
-Files. A long section scrolls inside its own box, so the answers stay in reach. The box holds the
-Markdown source; **Preview** shows it rendered, and **Edit** goes back to the box.
+The inbox and review modal lead with a one-sentence **AI summary** of what would change.
+When a card is filed, Mission Control asks the [Goal model](models.md) to compare the current
+and proposed wording. All windows share the result. A daemon restart can regenerate it for
+an open card. Identical wording needs no model call. If the proposal becomes stale, the card
+says it is out of date. Mission Control clears any displayed summary and discards late results.
+
+Open **Advanced** to read the original message or reason, compare the current intent with
+the full proposal, and edit the Markdown source. **Preview** renders the draft and **Edit**
+returns to the editor. Editing or choosing another wording hides the original summary.
+You can review and answer while the summary loads or if it fails. A warning about lifting an
+automatic handoff restriction stays visible even with **Advanced** closed.
 
 Only an instruction you sent is classified, so only your words appear as **Your message**.
 Another agent speaking into the conversation is not you: when Claude Code hands a background
@@ -2469,8 +2493,8 @@ subagent's final report back to its parent, it arrives as an `<agent-message>` p
 Mission Control reads it as the agent's own plumbing, as it does a `<task-notification>`. It
 changes neither the focus nor the intent and files no card.
 
-**Accept** applies whatever is in the box as a new version, tagged **your click**
-in History, and sends the session an intent notice. Accept with the current text unchanged is
+**Approve change** applies the full proposal, including your edits, as a new version tagged **your click**
+in History, and sends the session an intent notice. Approving with the current text unchanged is
 treated as **Keep current intent**, and so is dismissing the card. **Keep current intent** leaves
 the intent as it is and records a classifier card's message as a steering note whose rationale
 starts `Kept by you:`; messages waiting behind it stay queued. Both answers record that you
@@ -2505,7 +2529,7 @@ first matching row applies:
 | Judged session, stop-asking granted | Applied at once, logged as **Proposal approved automatically**, **no click** |
 | Nothing judges the session | Refused: the intent was left unchanged |
 
-On Accept the session receives the intent notice. On Keep it is told you kept the current intent
+On approval the session receives the intent notice. On Keep it is told you kept the current intent
 and not to propose that change again, and the tool refuses the same text for the same version.
 
 **Stop asking.** A card for a session with a task offers **Stop asking about intent changes for
@@ -2519,11 +2543,11 @@ History row. A session with no task shows neither the checkbox nor the switch.
 not match: its verifier judges that the intent itself looks out of date (you changed the outcome
 after it was written), or Foreman has spent its three pre-PR repair attempts for the episode and
 would escalate. Instead of looping, it files one card, **Foreman thinks this session's intent is
-out of date**, showing Foreman's reason, the gaps it found, the current intent and a replacement
-Foreman drafted in the editable box. The stop-asking switch never suppresses it, and the card has
+out of date**. Open **Advanced** for Foreman's reason, the gaps it found, the current intent and
+Foreman's editable draft. The stop-asking switch never suppresses it, and the card has
 no stop-asking checkbox.
 
-- **Accept** applies the box as a new version, tagged **your click**, like any card. The new
+- **Approve change** applies the draft as a new version, tagged **your click**, like any card. The new
   version is a new episode, so Foreman verifies again with a fresh repair budget.
 - **Keep intent and send the gaps to the session** leaves the intent as it is, records that you
   confirmed it, and sends the session the card's gaps once, in an intent notice. Dismissing the

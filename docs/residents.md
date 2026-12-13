@@ -79,11 +79,12 @@ is off.
 
 A Gemini resident runs on Google's Antigravity CLI (`agy acp`), the only Gemini runtime. It has
 a [pinned MCP set](#what-a-run-starts) only, with no all-native-sources mode, and compaction
-before wakes (agy has no native backstop Mission Control can set). Its spend cap needs a priced
-model: each agy turn is valued at Google's published Standard rate for its model (Gemini 4 Neon,
-Carbon and Hydrogen at every thinking level), and a model with no such rate, such as Claude
-through Antigravity, records tokens with no price, so a profile with a cap on one is refused.
-Choose a Gemini 4 model or clear the cap.
+before wakes (agy has no native backstop Mission Control can set). A dollar cap requires a model
+with a published Google Standard rate and a confirmed API-key or Vertex login. A model without
+a rate, such as Claude through Antigravity, cannot be saved with a cap. On a Google login,
+[turns use quota](sessions.md#what-a-managed-gemini-session-does-differently) and have no
+dollar estimate. Use an iteration cap instead. A primary loop with a dollar cap pauses when
+its spend cannot be measured.
 
 ## Built-in residents
 
@@ -93,7 +94,7 @@ Mission Control installs these optional profiles. Choose **Launch** to start one
 |---|---|
 | Agent Shepherd | Watches the backlog and running tasks and unblocks stuck work. It removes dependencies on work that already shipped and grants repair rounds while a workflow still finds real bugs. It keeps reviewers within the task's original intent. Decisions only a human can make go to you through `request_input`. Its default voice reference name is **Shepherd**. It runs Claude Code with Sonnet 5.5 at extra-high effort, and **Control other sessions** is on |
 | Bug Fix Inspector | Helps improve Mission Control over time by checking recent logs, sessions, and workflows for bugs affecting users. Its default voice reference name is **Bugfix**. It runs Claude Sonnet 5.5 at extra-high effort, waits 45 minutes between automatic passes, and has a $20 spend cap per rolling 24 hours. A desktop Launch click grants read-only access to other sessions and workflows. The grant cannot steer sessions or change their workflows. It resumes inspection from a separate checkpoint for each source after an outage. |
-| Sidekick | The project manager on call. Its role is the built-in **Sidekick** Persona, and its own profile instructions ship empty. It knows what work is in progress and what is in the backlog, answers questions about their status, and helps the operator plan and schedule new work. It may run scouts and sub-agents through Mission Control and schedule work when an outcome the operator set needs it. Before it communicates with anyone else on the operator's behalf it asks the operator through `request_input`, and it asks again for ongoing authorization unless that is saved in its notes. Its default voice reference name is **Sidekick**. It runs Claude Code with Sonnet 5.5 at extra-high effort on [all native sources](#all-native-sources), so it sees Claude Code's own MCP servers and claude.ai connectors, runs [on call](#on-call-residents), and **Control other sessions** is on |
+| Sidekick | The project manager on call. Its role is the built-in **Sidekick** Persona, and its own profile instructions ship empty. It knows what work is in progress and what is in the backlog, answers questions about their status, and helps the operator plan and schedule new work. It may run scouts and sub-agents through Mission Control and schedule work when an outcome the operator set needs it. Before it communicates with anyone else on the operator's behalf it asks the operator through `request_input`, and it asks again for ongoing authorization unless that is saved in its notes. Its default voice reference name is **Sidekick**. It runs Claude Code with Sonnet 5.5 at extra-high effort, uses [all native sources](#all-native-sources) by default, runs [on call](#on-call-residents), and **Control other sessions** is on |
 
 Enable **Settings → Feature flags → Bug Fix Inspector** to list and launch the built-in. Switching the preview off hides it from the catalog and prevents new launches. Existing runs keep their pinned revision. The inspector records missed history that its tools can no longer retrieve, including sessions that ended between snapshots. For known live sessions it pages back through the retained transcript to recover older turns. A desktop Launch grant can return after restart with the same run and conversation. Choose **Off** in the session control menu to revoke it. It checks the configured issue destination for duplicates and repeats the search if the destination changes.
 
@@ -107,6 +108,24 @@ Archive are absent, every field is locked, and a line says why. **Duplicate to e
 unsaved profile named `<name> copy` with the same settings. Your copy is an ordinary profile:
 editable, archivable, and never touched by an upgrade. Every saved profile also offers
 **Duplicate**.
+
+With **Settings → Feature flags → Resident model fallback** enabled, Sidekick, Agent Shepherd,
+Bug Fix Inspector, and [Copilot](copilot.md#model-fallback) switch to **GPT-6.1 Terra on Codex at
+extra-high effort** when Claude reports an account usage or spend limit during a turn. The
+fallback requires Codex. Sidekick, Agent Shepherd, and Bug Fix Inspector require Claude Code
+for their initial launch.
+
+While the preview is on, new Sidekick launches pin their MCP sources so the daemon can
+verify the same servers on both harnesses. Turning the preview off restores all native sources
+for new Sidekick launches, including Claude-native plugins and claude.ai connectors. A running
+Sidekick keeps its launch revision until you use **Restart on new profile**.
+See [Model fallback](#model-fallback-preview) for the sandbox and MCP requirements and how the
+resident returns to Claude.
+
+Fresh installs include these defaults. On upgrade, Mission Control adds a new revision to each
+built-in whose settings changed. Use **Restart on new profile** to adopt the new revision in an
+already running resident. Your own profiles, including saved copies of built-ins, keep their
+settings.
 
 Agent Shepherd and Sidekick each ship with a **$40 spend cap per rolling 24 hours**; Sidekick's
 applies only to a copy you put on a loop, because an on-call resident has no caps. New custom
@@ -1085,6 +1104,12 @@ leaves the existing run available. [Copilot](copilot.md#model-fallback) retains 
 sandbox and connector restrictions. Its Codex fallback has no connectors. Only the return
 to Claude Code can restore the pinned primary set. Custom servers used exclusively on that
 primary need only authorize Claude Code.
+
+If a move to the fallback or a return to the primary leaves the resident without access, open the replacement
+conversation's **Session control** menu in the desktop app. Choose **On** for Agent Shepherd or
+Sidekick to restore session control, or **Read-only** for Bug Fix Inspector to restore inspection
+of sessions and workflows. See [Resident launch grants](security.md#resident-launch-grants) for
+when a fresh click is required and when access expires.
 
 A run on its fallback wears an amber chip on its Board card, its Console band, the Residents
 drawer and the dock, such as "On fallback: GPT-5.6 Terra, Claude Code usage limit".

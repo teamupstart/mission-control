@@ -155,7 +155,7 @@ process.env.MISSION_GOAL_TIMEOUT_MS = String(RUN_TIMEOUT_MS);
 const FLOOR_MS = 300;
 process.env.MISSION_GOAL_REFRESH_MS = String(FLOOR_MS);
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
 const { readWorkflowIntentSnapshot } = await import("../src/server/workflows/context.ts");
 const { startGoalRefiner } = await import("../src/server/goal/refiner.ts");
@@ -167,6 +167,7 @@ const { setIntentStopAsking } = await import("../src/server/intent/stop-asking.t
 openDb();
 after(() => {
   restoreTransport();
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   rmSync(bin, { recursive: true, force: true });
 });

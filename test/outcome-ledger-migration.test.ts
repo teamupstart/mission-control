@@ -18,7 +18,10 @@ raw.close();
 
 const { closeDb, openDb, CURRENT_DATABASE_SCHEMA_VERSION } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const LEDGER_TABLES = ["task_outcomes", "task_outcome_lessons", "session_retro_corrections", "retro_outcome_reports"];
 

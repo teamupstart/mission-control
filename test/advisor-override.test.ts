@@ -48,7 +48,10 @@ const { Dispatcher } = await import("../src/server/dispatcher.ts");
 const { getSdkSession, upsertSdkSession } = await import("../src/server/sdk/store.ts");
 const { agentSubprocessEnv } = await import("../src/server/agent-subprocess-env.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 // ---- the capability ----
 

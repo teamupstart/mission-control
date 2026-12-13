@@ -8,14 +8,17 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-provider-config-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb, setAppConfig } = await import("../src/server/db.ts");
+const { closeDb, openDb, setAppConfig } = await import("../src/server/db.ts");
 const { getForemanConfig, setForemanConfig } = await import("../src/server/foreman/config.ts");
 const { foremanMayActLive } = await import("../src/server/foreman/verdict.ts");
 const { getInspectorConfig, inspectorModel, setInspectorConfig } = await import(
   "../src/server/inspector/config.ts"
 );
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => openDb().exec("DELETE FROM app_config"));
 
 /**

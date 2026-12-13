@@ -26,6 +26,7 @@ const { maintainScoutSessionCredentials } = await import("../src/server/scouts/s
 const { sessionScoutCredentialLocator, provisionSessionScoutCredential } = await import("../src/server/scouts/submission-auth.ts");
 const { sessionScoutCredentialPath } = await import("../src/shared/harness-runtime.mjs");
 const {
+  closeDb,
   loadHumanResolvedReviews, loadConversationResolvedReviews, createPendingTurn, listPendingTurns,
   claimNextPendingTurn, markPendingTurnUncertain,
 } = await import("../src/server/db.ts");
@@ -66,7 +67,11 @@ function realTranscript(f: ReturnType<typeof fixture>) {
   };
 }
 const cleanups: Array<() => void> = [];
-after(() => { for (const cleanup of cleanups) cleanup(); rmSync(home, { recursive: true, force: true }); });
+after(() => {
+  for (const cleanup of cleanups) cleanup();
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 let serial = 0;
 
 function fixture(

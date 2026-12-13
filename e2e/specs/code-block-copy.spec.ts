@@ -131,6 +131,10 @@ test("the Copy button copies a fenced block exactly, in the conversation, plans 
   const planArticle = planPage.locator("article");
   await expect(planArticle.getByRole("heading", { name: "Copy plan" })).toBeVisible();
   await expect(copyButton(planArticle)).toHaveCount(1);
+  await setFlag(daemon, "code-block-copy", false);
+  await expect(copyButton(planArticle)).toHaveCount(0);
+  await setFlag(daemon, "code-block-copy", true);
+  await expect(copyButton(planArticle)).toHaveCount(1);
   await planPage.close();
 
   // Reports: the report body, and the document an agent attached.

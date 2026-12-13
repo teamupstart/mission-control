@@ -102,13 +102,13 @@ test("the first fetch registers the session and reads the inbox in the same tick
   assert.equal(h.pending().length, 1);
 });
 
-test("needs you counts only waiting tasks, backlog counts shelved ones, and the kinds and Foreman come with the inbox", async () => {
+test("needs you counts waiting and blocked tasks, backlog counts shelved ones, and the kinds and Foreman come with the inbox", async () => {
   const h = harness({ register: [registration()], inbox: [inbox()] });
   h.poller.setEnabled(true);
   await settle();
   assert.deepEqual(h.published, [{
     health: "healthy",
-    counts: { running: 2, needsYou: 1, backlog: 2 },
+    counts: { running: 2, needsYou: 2, backlog: 2 },
     kinds: { ship: 2, scout: 2, plan: 0, bugfix: 0, document: 0, resident: 2, pipeline: 0 },
     foreman: "running",
     daemonUrl: DAEMON,

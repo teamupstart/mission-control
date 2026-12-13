@@ -1,12 +1,23 @@
-import { isProviderCapacityMessage } from "../../llm/provider-failure.ts";
+import { isProviderCapacityMessage, isUsageExhaustion } from "../../llm/provider-failure.ts";
 import { scrubSecrets } from "../../util/scrub-secrets.ts";
 import { AppServerError } from "../codex/app-server/client.ts";
 import { AGY_SIGN_IN_COMMAND, GEMINI_UNSUPPORTED_ACCOUNT_REMEDY } from "@shared/gemini-sign-in.ts";
+import { AGY_MINIMUM_VERSION, AGY_UPDATE_COMMAND, AgyVersionError } from "../../agy/version.ts";
 
-// What a failed Gemini CLI call MEANS, in the words an operator can act on.
+// What a failed Gemini call MEANS, in the words an operator can act on.
 //
-// Gemini CLI's ACP agent reports a failure as a JSON-RPC error whose shape depends on where it
-// was raised, measured against 0.72.1:
+// Gemini sessions run on the Antigravity CLI (`agy acp`). Its refusals, measured on 1.5.28
+// (`spike-findings.md`): a missing or revoked login answers `session/new` with `-32000
+// "Authentication required"` (`signed-out`); an unknown conversation is `-32002 "Session not
+// found: <id>"`; and a spent quota is NOT an error at all - the turn streams "⚠ Individual quota
+// reached ..." as its reply and ends `end_turn` with no usage (`quota`, read from the reply by
+// the driver). Before agy answers anything, the launch itself can find no `agy`
+// (`not-installed`), one older than the minimum (`too-old`), or a login prompt on the protocol
+// stream (`interactive-prompt`).
+//
+// The offline `headless` runner also uses `isGeminiUnsupportedAccountText`. The legacy ACP agent
+// reported failures as a
+// JSON-RPC error whose shape depended on where it was raised, measured against 0.72.1:
 //
 //  - its own refusals carry the reason in `message` - `-32000 "Authentication required"` from
 //    `session/load` when no sign-in method is saved, `429 "Rate limit exceeded. Try again
@@ -33,8 +44,24 @@ import { AGY_SIGN_IN_COMMAND, GEMINI_UNSUPPORTED_ACCOUNT_REMEDY } from "@shared/
  *  - `interactive-prompt`: the agent asked for an interactive login on its protocol stream
  *    (scout T12b, a saved `oauth-personal` choice with no stored token) instead of answering
  *    `initialize`. Nothing on that stream can answer it.
+ *  - `signed-out`: agy has no usable login (`-32000 "Authentication required"`).
+ *  - `not-installed` / `too-old`: no `agy` to start, or one below `AGY_MINIMUM_VERSION` (D16).
+ *  - `quota`: agy refused the turn because the account's quota for the model is spent. Not
+ *    `capacity`: waiting minutes does not refill a weekly limit, so the supervisor must not
+ *    retry it.
+ *
+ * `authentication` is the Gemini CLI's own sign-in failure, retained as a cross-phase identifier.
  */
-export type GeminiFailureKind = "capacity" | "authentication" | "unsupported-account" | "interactive-prompt" | "other";
+export type GeminiFailureKind =
+  | "capacity"
+  | "authentication"
+  | "unsupported-account"
+  | "interactive-prompt"
+  | "signed-out"
+  | "not-installed"
+  | "too-old"
+  | "quota"
+  | "other";
 
 export interface GeminiFailure {
   kind: GeminiFailureKind;
@@ -44,27 +71,31 @@ export interface GeminiFailure {
   code: number | null;
 }
 
-/**
- * Where to point an operator whose Gemini CLI cannot sign in.
- *
- * Never "run gemini to sign in": the Google login it would offer is refused for every personal
- * account (`unsupported-account`), so that advice sends the operator round a loop. What still
- * works in the Gemini CLI is a paid API key or Vertex AI; a Google login belongs in Antigravity.
- */
-export const GEMINI_SIGN_IN_REMEDY =
-  `Set GEMINI_API_KEY (or your Vertex AI environment) for the Gemini CLI, then try again. A personal Google account can no longer sign in to the Gemini CLI: sign in to Antigravity (\`${AGY_SIGN_IN_COMMAND}\`) instead`;
-
-/**
- * The extra step a RESUME needs. Gemini CLI 0.72.1 reopens a conversation (`session/load`) only
- * under a sign-in method saved in its settings - an API key exported in the environment is
- * enough to START a session and not enough to REOPEN one.
- */
-export const GEMINI_RESUME_SIGN_IN_REMEDY =
-  "Gemini CLI reopens a saved conversation only with a sign-in method saved in its settings. Run gemini once in a terminal and choose the Gemini API key or Vertex AI (a personal Google account can no longer sign in to the Gemini CLI), then resume again";
-
 /** Why a launch that met an interactive login prompt stopped, and the way forward. */
 export const GEMINI_INTERACTIVE_PROMPT_REMEDY =
-  `Its settings save the "Log in with Google" (oauth-personal) choice, and Mission Control cannot answer a login prompt. ${GEMINI_UNSUPPORTED_ACCOUNT_REMEDY}. To keep using the Gemini CLI, change its saved sign-in method to a Gemini API key or Vertex AI`;
+  `agy asked for an interactive login, which Mission Control cannot answer. Run \`${AGY_SIGN_IN_COMMAND}\` in a terminal, then try again`;
+
+/** A missing or revoked agy login (`signed-out`). */
+export const AGY_SIGNED_OUT_REMEDY =
+  `Not signed in to Antigravity. Run \`${AGY_SIGN_IN_COMMAND}\` in a terminal, then try again. With a Gemini API key, set GEMINI_API_KEY in the daemon's environment and "modelProvider": "gemini" in agy's settings; with Vertex AI (Agent Platform), run gcloud auth application-default login and set AGY_ADC_AUTH. Mission Control never writes agy's settings`;
+
+/** No `agy` executable (`not-installed`). */
+export const AGY_NOT_INSTALLED_REMEDY =
+  "Install the Antigravity CLI from https://antigravity.google/cli, or point MISSION_AGY_BIN at it, then try again";
+
+/** An `agy` below the minimum (`too-old`). */
+export const AGY_TOO_OLD_REMEDY = `Run \`${AGY_UPDATE_COMMAND}\` to install ${AGY_MINIMUM_VERSION} or newer, then try again`;
+
+/** A spent quota (`quota`). */
+export const AGY_QUOTA_REMEDY =
+  "Choose a model from another quota group, or wait for the reset agy names. `agy usage` shows what is left";
+
+const AGY_QUOTA_ERROR = /\b(?:individual )?quota (?:reached|exceeded)\b/i;
+
+/** The warning agy streams in place of a reply (spike answer 15). */
+export function isAgyQuotaRefusal(text: string): boolean {
+  return /^\s*(?:⚠\uFE0F?\s*)?Individual quota reached\. Please upgrade your subscription\b/i.test(text);
+}
 
 export { GEMINI_UNSUPPORTED_ACCOUNT_REMEDY };
 
@@ -75,9 +106,17 @@ export { GEMINI_UNSUPPORTED_ACCOUNT_REMEDY };
  * line itself is never carried: the measured case is an OAuth URL with its `state` and code
  * challenge, which is nobody's business but the terminal it was meant for.
  */
+export class AgyNotInstalledError extends Error {
+  constructor() {
+    super("the Antigravity CLI (agy) is not installed, or Mission Control cannot find it");
+    this.name = "AgyNotInstalledError";
+  }
+}
+
+/** Raised when agy asks for an interactive sign-in on the protocol stream. */
 export class GeminiInteractivePromptError extends Error {
   constructor() {
-    super("Gemini CLI asked for an interactive login on its protocol stream instead of answering initialize");
+    super("agy asked for an interactive login on its protocol stream instead of answering initialize");
     this.name = "GeminiInteractivePromptError";
   }
 }
@@ -132,41 +171,54 @@ function rawDetail(err: unknown): { text: string; code: number | null } {
  * because waiting does not refill a plan.
  */
 export function classifyGeminiFailure(err: unknown): GeminiFailure {
+  const cause = err instanceof Error && err.cause !== undefined && !(err instanceof AppServerError) ? err.cause : null;
+  if (cause instanceof AgyNotInstalledError || cause instanceof AgyVersionError || cause instanceof GeminiInteractivePromptError) {
+    return classifyGeminiFailure(cause);
+  }
   const { text, code } = rawDetail(err);
-  const message = redactGeminiDetail(text) || "Gemini CLI reported an error";
+  const message = redactGeminiDetail(text) || "agy reported an error";
   if (err instanceof GeminiInteractivePromptError) return { kind: "interactive-prompt", message, code };
+  if (err instanceof AgyNotInstalledError) return { kind: "not-installed", message, code };
+  if (err instanceof AgyVersionError && err.kind === "too-old") return { kind: "too-old", message, code };
   // Before authentication: the refusal arrives as `-32000`, the same code as a missing login.
   if (isGeminiUnsupportedAccountText(text)) return { kind: "unsupported-account", message, code };
+  if (AGY_QUOTA_ERROR.test(text) || isUsageExhaustion(text)) return { kind: "quota", message, code };
   if (code === 429 || code === 503 || isProviderCapacityMessage(text)) {
     return { kind: "capacity", message, code };
   }
-  if (code === -32000 || AUTH_FAILURE_TEXT.test(text)) return { kind: "authentication", message, code };
+  if (code === -32000 || AUTH_FAILURE_TEXT.test(text)) return { kind: "signed-out", message, code };
   return { kind: "other", message, code };
 }
 
 /**
- * The error a launch rejects with, naming the remedy where there is one.
- *
- * `resuming` changes the remedy rather than the classification: an authentication failure
- * reopening a conversation is most often the saved-sign-in requirement above, which the
- * ordinary "sign in" advice would not fix for an operator who already exported a key.
+ * The error a launch rejects with, naming the remedy where there is one. agy reopens a
+ * conversation under the same login that starts one, so a resume gets the same remedy.
  */
-export function geminiLaunchError(stage: string, err: unknown, resuming = false): Error {
+export function geminiLaunchError(stage: string, err: unknown): Error {
   const failure = classifyGeminiFailure(err);
-  const remedy = geminiFailureRemedy(failure.kind, resuming);
+  const remedy = geminiFailureRemedy(failure.kind);
   const detail = failure.message.replace(/[.\s]+$/, "");
-  return new Error(`Gemini CLI could not ${stage}: ${detail}.${remedy ? ` ${remedy}.` : ""}`, { cause: err });
+  return new Error(`agy could not ${stage}: ${detail}.${remedy ? ` ${remedy}.` : ""}`, { cause: err });
 }
 
 /** The next step for a failure of this kind, without a trailing period, or null when there is none. */
-export function geminiFailureRemedy(kind: GeminiFailureKind, resuming = false): string | null {
+export function geminiFailureRemedy(kind: GeminiFailureKind): string | null {
   switch (kind) {
-    case "authentication":
-      return resuming ? GEMINI_RESUME_SIGN_IN_REMEDY : GEMINI_SIGN_IN_REMEDY;
     case "unsupported-account":
       return GEMINI_UNSUPPORTED_ACCOUNT_REMEDY;
     case "interactive-prompt":
       return GEMINI_INTERACTIVE_PROMPT_REMEDY;
+    // Phase 1's kind, kept: agy's own sign-in failures classify as `signed-out`, so this is
+    // reached only by a caller holding an older classification, and gets the same agy step.
+    case "authentication":
+    case "signed-out":
+      return AGY_SIGNED_OUT_REMEDY;
+    case "not-installed":
+      return AGY_NOT_INSTALLED_REMEDY;
+    case "too-old":
+      return AGY_TOO_OLD_REMEDY;
+    case "quota":
+      return AGY_QUOTA_REMEDY;
     case "capacity":
     case "other":
       return null;

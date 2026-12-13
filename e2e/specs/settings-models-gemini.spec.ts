@@ -19,13 +19,11 @@ import { expect, test } from "../fixtures/test.ts";
  * 3. A per-job Gemini provider, the app-wide provider and the transport persist across a load.
  * 4. A background title call really runs on Gemini: the untitled task's card takes the fake
  *    agy's answer, and the fake recorded the one-shot `agy acp --disable-telemetry` session in a
- *    private agy directory, with no MCP server, no client file system or terminal, and no
- *    `gemini -p` anywhere.
+ *    private agy directory, with no MCP server, no client file system or terminal.
  * 5. Flag off again: the transport group goes, the row says why it is inheriting, the daemon
  *    resolves away from Gemini, and the stored choices are all still there.
  *
- * NO MODEL TOKENS. `agy` is `e2e/fixtures/fake-agy.mjs`, located through `MISSION_AGY_BIN`, and
- * `gemini` is still `e2e/fixtures/fake-gemini.mjs`, so a stray `gemini -p` would be recorded.
+ * NO MODEL TOKENS. `agy` is `e2e/fixtures/fake-agy.mjs`, located through `MISSION_AGY_BIN`.
  */
 
 test.use({ daemonEnv: { MISSION_AGY_BIN: fileURLToPath(new URL("../fixtures/fake-agy.mjs", import.meta.url)) } });
@@ -33,7 +31,7 @@ test.use({ daemonEnv: { MISSION_AGY_BIN: fileURLToPath(new URL("../fixtures/fake
 const EVIDENCE = artifactsDir("settings-models-gemini");
 
 const geminiFlagToggle = (window: Page) =>
-  window.getByRole("button", { name: /^Gemini CLI and SDK:/ });
+  window.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
 
 async function shoot(page: Page, name: string, into: string | Locator): Promise<void> {
   if (!process.env.MC_E2E_EVIDENCE) return;
@@ -120,7 +118,7 @@ test("Gemini is an offline provider in Settings > Models only while its preview 
   const flags = await context.newPage();
   await flags.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   await geminiFlagToggle(flags).click();
-  await expect(geminiFlagToggle(flags)).toHaveAccessibleName("Gemini CLI and SDK: on");
+  await expect(geminiFlagToggle(flags)).toHaveAccessibleName("Gemini via Antigravity CLI: on");
 
   await expect(titleProvider.getByRole("option", { name: "Gemini" })).toHaveCount(1);
   await expect(appWide.getByRole("option", { name: "Gemini" })).toHaveCount(1);
@@ -195,15 +193,13 @@ test("Gemini is an offline provider in Settings > Models only while its preview 
     fs: { readTextFile: false, writeTextFile: false },
     terminal: false,
   });
-  // `gemini -p` is gone: the fake Gemini CLI saw no print-mode invocation.
-  expect(recorded<Invocation>(daemon, "gemini").filter((run) => run.argv.includes("-p"))).toEqual([]);
 
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await expect(page.getByText("Gemini Named This Task").first()).toBeVisible();
 
   // 5. Off again: Gemini stops resolving, the page says why, and nothing stored is erased.
   await geminiFlagToggle(flags).click();
-  await expect(geminiFlagToggle(flags)).toHaveAccessibleName("Gemini CLI and SDK: off");
+  await expect(geminiFlagToggle(flags)).toHaveAccessibleName("Gemini via Antigravity CLI: off");
 
   await openModels(page, daemon.baseURL);
   await expect(page.getByRole("combobox", { name: "Gemini transport" })).toHaveCount(0);

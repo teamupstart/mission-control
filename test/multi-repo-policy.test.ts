@@ -121,6 +121,12 @@ test("every harness answers the multi-repo question, and null means measured-uns
       assert.ok(spec.why.trim(), `${agent} must explain why no grant is needed`);
       continue;
     }
+    if (spec.kind === "session-field") {
+      // Granted by the embedded driver when it opens the session, so only an SDK runtime can.
+      assert.equal(spec.sdk, true, `${agent} grants through its driver`);
+      assert.deepEqual(HARNESS_CAPABILITIES[agent].runtimes, ["sdk"], `${agent} has no terminal runtime to grant through argv`);
+      continue;
+    }
     const args = spec.launchArgs(["/wt/a", "/wt/b"]);
     assert.ok(args.length > 0, `${agent} declares the capability but renders no flags`);
     assert.ok(

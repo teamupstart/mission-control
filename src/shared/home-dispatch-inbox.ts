@@ -5,7 +5,7 @@ import type {
   HomeDispatchResident,
   InboxState,
 } from "./home-dispatch.ts";
-import type { WorkflowRunStatus } from "./workflow.ts";
+import { workflowRunWaitsOnOperator, type WorkflowRunSummary } from "./workflow.ts";
 
 /**
  * Pure rules behind the headless-mode inbox (spec 7.7, 7.8, 7.24). The daemon builds the inbox
@@ -19,10 +19,27 @@ export const INBOX_READY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 /** A failed or cancelled task stays `failed` for this long (7.7). */
 export const INBOX_FAILED_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-/** The run statuses that stop a run until a person acts. */
-const BLOCKED_RUN_STATUSES: readonly WorkflowRunStatus[] = ["blocked", "waiting_for_action"];
 /** The run statuses a run cannot leave. Anything else is still on its way. */
-const ENDED_RUN_STATUSES: readonly WorkflowRunStatus[] = ["completed", "cancelled", "failed"];
+const ENDED_RUN_STATUSES: readonly WorkflowRunSummary["status"][] = ["completed", "cancelled", "failed"];
+
+/**
+ * The facts of a run that decide whether a person owes it anything. The same fields
+ * `workflowRunWaitsOnOperator` reads, so the inbox asks the dashboard's question rather than a
+ * second one: a wait that clears by itself (the session working on an instruction, a pull request
+ * not yet opened, evidence being captured) is a running run, never a blocker.
+ */
+export type InboxRunFacts = Pick<WorkflowRunSummary, "status" | "actionWait" | "resumptionPolicy" | "deliveryMode">;
+
+/**
+ * What a person has to clear on a run, or null when nothing is owed (a wait that clears by itself,
+ * or a run that is running or over). Non-null exactly when `workflowRunWaitsOnOperator` is true, so a
+ * card that prints it is never describing a self-clearing wait as a blocker.
+ */
+export function runBlockedReason(run: InboxRunFacts & Pick<WorkflowRunSummary, "phase">): string | null {
+  if (!workflowRunWaitsOnOperator(run)) return null;
+  if (run.status === "waiting_for_action") return run.actionWait ?? (run.phase || run.status);
+  return run.phase || run.status;
+}
 
 export interface InboxStateFacts {
   taskStatus: TaskStatus;
@@ -30,8 +47,8 @@ export interface InboxStateFacts {
   enabled: boolean;
   /** The task's session has a pending review or question. */
   hasPending: boolean;
-  /** Status of the task's after-work run, or null with none. */
-  runStatus: WorkflowRunStatus | null;
+  /** The task's after-work run (the one that most needs the person, when it has several), or null with none. */
+  run: InboxRunFacts | null;
   /** When the task last moved, for the 7 day and 24 hour windows. */
   settledAt: number;
   now: number;
@@ -43,9 +60,9 @@ export interface InboxStateFacts {
  * call this one function.
  */
 export function inboxStateFor(facts: InboxStateFacts): InboxState | null {
-  const { taskStatus, runStatus } = facts;
-  const runBlocked = runStatus !== null && BLOCKED_RUN_STATUSES.includes(runStatus);
-  const runOpen = runStatus !== null && !ENDED_RUN_STATUSES.includes(runStatus);
+  const { taskStatus, run } = facts;
+  const runBlocked = run !== null && workflowRunWaitsOnOperator(run);
+  const runOpen = run !== null && !ENDED_RUN_STATUSES.includes(run.status);
   switch (taskStatus) {
     case "backlog":
       return facts.enabled ? "queued" : "shelved";
@@ -93,7 +110,7 @@ export type WorkflowStageState = "done" | "running" | "blocked" | "pending";
 export type WorkflowStages = Record<WorkflowStageId, WorkflowStageState>;
 
 type StageFields = Pick<HomeDispatchInboxItem, "state" | "pr"> & {
-  run?: Pick<NonNullable<HomeDispatchInboxItem["run"]>, "status">;
+  run?: Pick<NonNullable<HomeDispatchInboxItem["run"]>, "status"> & { blockedReason?: string | null };
 };
 
 /**
@@ -105,7 +122,9 @@ export function workflowStages(item: StageFields): WorkflowStages {
   if (item.state === "queued" || item.state === "shelved") return stages;
   stages.start = "done";
   const runStatus = item.run?.status;
-  const runBlocked = runStatus !== undefined && BLOCKED_RUN_STATUSES.includes(runStatus);
+  // `blockedReason` is set exactly when a person owes the run something (`runBlockedReason`), so the
+  // strip never draws a self-clearing wait as a stop.
+  const runBlocked = item.run?.blockedReason != null;
   const hasRun = runStatus !== undefined;
 
   // A failed task stopped at `work`, but review and the pull request below still show how far it got

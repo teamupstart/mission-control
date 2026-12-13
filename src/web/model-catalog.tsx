@@ -7,9 +7,11 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { useFeatureFlag } from "./useFeatureFlag.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { HARNESS_CAPABILITIES } from "@shared/harness-capabilities.ts";
-import { MODEL_CATALOG, modelLabel } from "@shared/model.ts";
+import { HARNESS_MODEL_CATALOG, modelLabel } from "@shared/model.ts";
 import { AGENT_TYPES, type AgentType } from "@shared/types.ts";
 import type {
   HarnessModelCatalog,
@@ -41,7 +43,7 @@ export function shippedModelCatalogs(): HarnessModelCatalogs {
     AGENT_TYPES.map((agent) => [
       agent,
       {
-        choices: [...MODEL_CATALOG[agent]],
+        choices: [...HARNESS_MODEL_CATALOG[agent]],
         source: "shipped",
         refreshedAt: null,
         problem: null,
@@ -230,6 +232,7 @@ export function ModelCatalogProvider({
   /** Injectable only at the root/test boundary; consumers still see one context. */
   store?: BrowserModelCatalogStore;
 }): React.JSX.Element {
+  const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
   const [store] = useState(() => suppliedStore ?? new BrowserModelCatalogStore());
   const snapshot = useSyncExternalStore(
     store.subscribe,
@@ -238,9 +241,10 @@ export function ModelCatalogProvider({
   );
 
   useEffect(() => {
+    // The daemon probes Gemini only while its preview is enabled. Re-read when that changes.
     void store.start();
     return () => store.stop();
-  }, [store]);
+  }, [store, geminiEnabled]);
 
   const resolve = useCallback<ResolveHarnessModelCatalog>(
     (agent, current) => resolveHarnessModelCatalog(snapshot.catalogs[agent], current),

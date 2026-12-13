@@ -3,6 +3,7 @@ import { reportCopilotFeatureUse, useCopilotFeatureReports } from "./copilot/fea
 import { useFeatureFlagsSettings } from "./useFeatureFlagsSettings.ts";
 import { useShapingSettings } from "./useShapingSettings.ts";
 import { FeatureFlagsContext } from "./useFeatureFlag.ts";
+import { ModelCatalogProvider } from "./model-catalog.tsx";
 
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import type { Stall } from "@shared/stall.ts";
@@ -5686,6 +5687,7 @@ export function App(): React.JSX.Element {
   return (
     <OverlayHost value={overlays}>
       <FeatureFlagsContext.Provider value={featureFlags}>
+      <ModelCatalogProvider>
       <FleetPauseContext.Provider value={fleetPause}>
       <HeldSessionsContext.Provider value={heldIds}>
       <PausedResidentsContext.Provider value={pausedResidents}>
@@ -6706,6 +6708,7 @@ export function App(): React.JSX.Element {
       </PausedResidentsContext.Provider>
       </HeldSessionsContext.Provider>
       </FleetPauseContext.Provider>
+      </ModelCatalogProvider>
       </FeatureFlagsContext.Provider>
     </OverlayHost>
   );

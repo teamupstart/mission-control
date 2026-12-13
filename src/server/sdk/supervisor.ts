@@ -19,7 +19,7 @@ import { basename, resolve } from "node:path";
 import { MISSION_SESSION_ID_ENV, SCOUT_SESSION_LOCATOR_ENV } from "@shared/harness-runtime.mjs";
 import { MISSION_MCP_ALLOWED_CALLS_ENV } from "@shared/mission-mcp-calls.ts";
 import { sessionScoutCredentialLocator } from "../scouts/submission-auth.ts";
-import { capabilitiesFor } from "@shared/harness-capabilities.ts";
+import { capabilitiesFor, carriesMissionMcp } from "@shared/harness-capabilities.ts";
 import { modelBelongsToAnotherHarness } from "@shared/model.ts";
 import type {
   AdvisorChoice,
@@ -1868,7 +1868,7 @@ export class SdkSupervisor {
     // a session that launched perfectly well. A managed Pipeline cannot be on such a harness
     // in the first place (`supportsManagedPipelineHost`), so the branch below is unreachable
     // for one rather than weakened by this.
-    const harnessMcp = row.agent ? capabilitiesFor(row.agent).mcp : null;
+    const harnessMcp = row.agent ? carriesMissionMcp(row.agent) : false;
     try {
       if (harnessMcp) {
         mcp = await (this.deps.missionMcpDescriptor ?? missionMcpDescriptor)(

@@ -1,25 +1,39 @@
-import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
   HARNESS_MODEL_CATALOG_LIMITS,
   ModelIdSchema,
   type HarnessModelCatalogChoice,
   type HarnessModelCatalogProblem,
 } from "@shared/protocol.ts";
-import { MODEL_CATALOG, modelLabel } from "@shared/model.ts";
+import { AGY_MODEL_CATALOG } from "@shared/model.ts";
 import type { ModelCatalogDiscoveryResult } from "../types.ts";
 import { agentSubprocessEnv, cleanupAgentSubprocessEnv } from "../../agent-subprocess-env.ts";
 import { resolveBinPath, run, type RunResult } from "../../util/exec.ts";
-import { geminiCliHome } from "./settings-path.ts";
+import { agyContextWindowSize } from "./meta.ts";
 
-export const GEMINI_MODEL_CATALOG_BOUNDS = {
-  timeoutMs: 10_000,
+// The Gemini harness's model catalog, read from the Antigravity CLI (`agy models`).
+//
+// Session model ids must be agy's own: `session/set_model` takes the ids `agy models` prints and
+// `session/new` lists in `models.availableModels`, which are the same 20 effort-suffixed ids
+// (`gemini-4-neon-high`, `claude-sonnet-5-5-low`) on 1.5.28 (spike answer 7). `agy models` asks
+// agy's backend for the account's list, so it fails when agy is signed out; it sends no prompt
+// and spends no tokens. Its stdout is a "Fetching available models..." line, then one
+// `<id>\t<name>` row per model.
+
+export const AGY_MODEL_CATALOG_BOUNDS = {
+  timeoutMs: 15_000,
   maxBuffer: 64 * 1024,
   rows: HARNESS_MODEL_CATALOG_LIMITS.choices,
 } as const;
 
-export interface GeminiModelCatalogDeps {
+/**
+ * agy's models as measured on 1.5.28 for a Google AI Pro account (spike answer 7), offered when
+ * `agy models` cannot be asked. A session started on one of them still has agy's own refusal
+ * if the account does not offer it. Shared with the browser (`AGY_MODEL_CATALOG`).
+ */
+export const AGY_SHIPPED_MODELS: readonly HarnessModelCatalogChoice[] = AGY_MODEL_CATALOG;
+
+export interface AgyModelCatalogDeps {
   resolve?: (executable: string) => Promise<string | null>;
   exec?: (
     executable: string,
@@ -27,7 +41,7 @@ export interface GeminiModelCatalogDeps {
     options: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; maxBuffer: number },
   ) => Promise<RunResult>;
   env?: () => NodeJS.ProcessEnv;
-  bounds?: Partial<typeof GEMINI_MODEL_CATALOG_BOUNDS>;
+  bounds?: Partial<typeof AGY_MODEL_CATALOG_BOUNDS>;
   signal?: AbortSignal;
 }
 
@@ -35,75 +49,47 @@ function failure(problem: HarnessModelCatalogProblem): ModelCatalogDiscoveryResu
   return { ok: false, problem };
 }
 
-function geminiConfigDir(env: NodeJS.ProcessEnv): string {
-  return join(geminiCliHome(env), ".gemini");
+/** One agy model as a catalog choice. The provider is agy's, so none is named. */
+function agyChoice(id: string, label: string): HarnessModelCatalogChoice {
+  return {
+    id,
+    label,
+    hint: null,
+    provider: null,
+    contextWindow: agyContextWindowSize(id),
+    reasoning: true,
+    inputModes: ["text", "image"],
+  };
 }
 
-function readGeminiSettings(configDir: string): Record<string, unknown> | null {
-  try {
-    const parsed = JSON.parse(readFileSync(join(configDir, "settings.json"), "utf8"));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
+/** The `<id>\t<name>` rows `agy models` printed, skipping its progress line and anything malformed. */
+export function parseAgyModels(stdout: string): HarnessModelCatalogChoice[] {
+  const seen = new Set<string>();
+  const choices: HarnessModelCatalogChoice[] = [];
+  for (const line of stdout.split("\n")) {
+    const [rawId, rawName] = line.split("\t");
+    const id = rawId?.trim() ?? "";
+    if (!id || rawName === undefined || seen.has(id) || !ModelIdSchema.safeParse(id).success) continue;
+    const label = rawName.trim().slice(0, HARNESS_MODEL_CATALOG_LIMITS.labelChars) || id;
+    seen.add(id);
+    choices.push(agyChoice(id, label));
   }
+  return choices;
 }
 
-function hasGeminiCredentials(env: NodeJS.ProcessEnv, configDir: string, settings: Record<string, unknown> | null): boolean {
-  if (
-    env.GEMINI_API_KEY?.trim() ||
-    env.GOOGLE_API_KEY?.trim() ||
-    env.GOOGLE_APPLICATION_CREDENTIALS?.trim() ||
-    env.GOOGLE_GENAI_USE_VERTEXAI?.trim()
-  ) {
-    return true;
-  }
-  if (existsSync(join(configDir, "oauth_creds.json")) || existsSync(join(configDir, "google_accounts.json"))) {
-    return true;
-  }
-  const security = settings?.security;
-  const auth = security && typeof security === "object" && !Array.isArray(security)
-    ? (security as Record<string, unknown>).auth
-    : undefined;
-  if (auth && typeof auth === "object" && !Array.isArray(auth)) {
-    const selected = (auth as Record<string, unknown>).selectedType;
-    if (typeof selected === "string" && selected.trim()) return true;
-  }
-  if (typeof settings?.selectedAuthType === "string" && settings.selectedAuthType.trim()) {
-    return true;
-  }
-  return false;
-}
-
-function configuredGeminiModel(settings: Record<string, unknown> | null): string | null {
-  if (!settings) return null;
-  const model = settings.model;
-  let candidate: unknown = null;
-  if (typeof model === "string") candidate = model;
-  else if (model && typeof model === "object" && !Array.isArray(model)) {
-    candidate = (model as Record<string, unknown>).name;
-  }
-  if (typeof candidate !== "string") return null;
-  const id = candidate.trim();
-  return id && ModelIdSchema.safeParse(id).success ? id : null;
-}
+/** Signed-out agy says so on stdout or stderr; anything else is a failure to run. */
+const SIGNED_OUT = /\bplease (?:sign|log) ?in\b|\bnot (?:signed|logged) in\b|\bauthentication required\b|\bunauthenticated\b/i;
 
 /**
- * Prompt-free, zero-token Gemini CLI model catalog probe.
- *
- * Verifies the configured `gemini` binary runs (`--version`) through `ExecutableLocator` /
- * `resolveBinPath` and checks whether Google credentials or Gemini CLI sign-in are present
- * on this host. Returns `{ ok: false, problem: "unavailable" }` when signed out so the UI
- * renders `modelProviderSignIn`, and returns the shipped Gemini catalog (plus any valid
- * custom model configured in `~/.gemini/settings.json`) when signed in.
+ * The account's models, from `agy models`. `unavailable` when agy is signed out, so the picker
+ * shows `modelProviderSignIn`; `process_failed` when agy is missing or failed otherwise.
  */
-export async function discoverGeminiModels(
+export async function discoverAgyModels(
   configuredExecutable: string,
-  deps: GeminiModelCatalogDeps = {},
+  deps: AgyModelCatalogDeps = {},
 ): Promise<ModelCatalogDiscoveryResult> {
   if (deps.signal?.aborted) return failure("process_failed");
-  const bounds = { ...GEMINI_MODEL_CATALOG_BOUNDS, ...deps.bounds };
+  const bounds = { ...AGY_MODEL_CATALOG_BOUNDS, ...deps.bounds };
 
   let executable: string | null;
   try {
@@ -115,44 +101,27 @@ export async function discoverGeminiModels(
 
   const baseEnv = deps.env ? deps.env() : process.env;
   const childEnv = agentSubprocessEnv(baseEnv);
+  let result: RunResult;
   try {
-    const result = await (deps.exec ?? run)(executable, ["--version"], {
+    result = await (deps.exec ?? run)(executable, ["models"], {
       cwd: tmpdir(),
       env: childEnv,
       timeoutMs: bounds.timeoutMs,
       maxBuffer: bounds.maxBuffer,
     });
-    if (deps.signal?.aborted) return failure("process_failed");
-    if (result.outcomeUnknown) return failure("timeout");
-    if (result.code !== 0) return failure("process_failed");
   } catch {
     return failure("process_failed");
   } finally {
     cleanupAgentSubprocessEnv(childEnv);
   }
-
-  const configDir = geminiConfigDir(baseEnv);
-  const settings = readGeminiSettings(configDir);
-  if (!hasGeminiCredentials(baseEnv, configDir, settings)) {
-    return failure("unavailable");
+  if (deps.signal?.aborted) return failure("process_failed");
+  if (result.outcomeUnknown) return failure("timeout");
+  if (result.overflowed) return failure("output_limit");
+  if (result.code !== 0) {
+    return failure(SIGNED_OUT.test(`${result.stdout}\n${result.stderr}`) ? "unavailable" : "process_failed");
   }
-
-  const choices: HarnessModelCatalogChoice[] = MODEL_CATALOG.gemini.map((entry) => ({
-    ...entry,
-    inputModes: [...entry.inputModes],
-  }));
-  const custom = configuredGeminiModel(settings);
-  if (custom && !choices.some((choice) => choice.id === custom)) {
-    choices.unshift({
-      id: custom,
-      label: modelLabel(custom) ?? custom,
-      hint: "Configured in Gemini CLI settings",
-      provider: null,
-      contextWindow: 1_048_576,
-      reasoning: true,
-      inputModes: ["text", "image"],
-    });
-  }
+  const choices = parseAgyModels(result.stdout);
+  if (choices.length === 0) return failure("process_failed");
   if (choices.length > bounds.rows) return failure("output_limit");
   return { ok: true, choices };
 }

@@ -1,6 +1,13 @@
+import type { LlmRunnerId } from "@shared/llm.ts";
 import { scrubSecrets } from "../util/scrub-secrets.ts";
 /** A failure emitted by a provider, rather than by the local runner or its timeout. */
 export type ProviderFailureKind = "retryable" | "token_exhausted" | "authentication" | "turn_limit";
+
+/** Cross-provider review fallback supported for account exhaustion. */
+const USAGE_FALLBACK: Partial<Record<LlmRunnerId, "codex">> = { claude: "codex" };
+export function usageFallbackRunner(runner: LlmRunnerId | null): "codex" | null {
+  return runner ? USAGE_FALLBACK[runner] ?? null : null;
+}
 
 /** Exhaustion codes that describe one conversation's context, which a new window refills. */
 const CONTEXT_EXHAUSTION_CODES = new Set(["context_length_exceeded", "max_output_tokens", "prompt_too_long"]);
@@ -28,6 +35,7 @@ export function isContextExhaustion(message: string, code?: string | null): bool
 const USAGE_EXHAUSTION_MESSAGES = [
   /\b(?:usage_limit_reached|insufficient_quota|credits_required)\b/i,
   /\b(?:5-hour|five-hour|weekly|daily|session|opus|sonnet) limit reached\b/i,
+  /\bhit your (?:5-hour|five-hour|weekly|daily|session|opus|sonnet) limit\b/i,
   /\b(?:usage limit reached|hit your (?:usage )?limit|out of (?:extra )?usage|out of credits|credits exhausted|exceeded your (?:current )?quota|daily quota|per[- ]day quota|spend(?:ing)? limit|billing (?:limit|quota|required|disabled|not enabled)|check your (?:plan and )?billing)\b/i,
 ];
 

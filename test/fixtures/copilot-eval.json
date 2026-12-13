@@ -287,9 +287,9 @@
       "id": "Q32",
       "kind": "how-to",
       "question": "How do I turn on a skill for my agents?",
-      "expected": "Open the **Skills** catalog in Settings and switch it on; it applies to every session whose harness has a skills directory.",
+      "expected": "Open the **Skills** catalog in Settings and switch it on; it applies to sessions Mission Control starts or resumes, and **Also install for sessions Mission Control didn't start** extends it to sessions you start yourself.",
       "citations": [
-        "docs/skills-and-settings.md#skills-every-session-mixed-reload-behavior"
+        "docs/skills-and-settings.md#skills"
       ]
     },
     {

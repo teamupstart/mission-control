@@ -11,6 +11,7 @@ import {
 test("usage exhaustion is the account half of token exhaustion, read from one phrase list", () => {
   const usage = [
     "You've hit your usage limit · resets 3pm",
+    "You've hit your weekly limit · resets Dec 17 at 3am (America/New_York)",
     "You've hit your limit · resets 3pm",
     "Claude AI usage limit reached|1760000000",
     "5-hour limit reached ∙ resets 11pm",

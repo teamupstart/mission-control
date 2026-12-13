@@ -29,8 +29,9 @@ export const command: CommandSpec = {
 
     if (sub === "install") {
       // Opt-in with explicit consent: say what will run, and proceed only on --yes.
+      // The disclosure is printed whether or not --yes was given: a copied command still shows what it enables.
+      io.stdout(SERVICE_CONSENT.map((line) => line + "\n").join(""));
       if (!flags.includes("--yes")) {
-        io.stdout(SERVICE_CONSENT.map((line) => line + "\n").join(""));
         io.stderr("mctl service install: nothing was installed. Re-run with --yes to agree to the above.\n");
         return 1;
       }

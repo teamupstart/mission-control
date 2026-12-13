@@ -250,7 +250,14 @@ export async function installService({ home, executable, appRoot, stateDir, env 
     const problems = [];
     const attempt = async (what, work) => { try { await work(); } catch (error) { problems.push(what + ": " + (error?.message ?? error)); } };
     for (const snap of [...snapshots].reverse()) {
-      await attempt("stopping " + snap.label, async () => { if (await isLoaded(ld, snap.label)) await bootoutAndWait(ld, snap.label, sleep); });
+      // A plist is removed or replaced only once its job is confirmed stopped, so a job that will not stop
+      // keeps the file that lets status and uninstall find it.
+      let stopped = true;
+      await attempt("stopping " + snap.label, async () => {
+        if (await isLoaded(ld, snap.label)) stopped = await bootoutAndWait(ld, snap.label, sleep);
+        if (!stopped) throw new Error(snap.label + " is still loaded after launchctl bootout");
+      });
+      if (!stopped) continue;
       await attempt("restoring " + snap.path, async () => { if (snap.text === null) rmSync(snap.path, { force: true }); else writeFileSync(snap.path, snap.text); });
     }
     for (const old of older) await attempt("restoring " + old.path, async () => { writeFileSync(old.path, old.text); });

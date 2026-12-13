@@ -340,3 +340,32 @@ test("a launchctl refusal that means there is no graphical session says so", asy
   assert.equal(result.ok, false);
   assert.match(result.ok ? "" : result.message, /graphical login session/);
 });
+
+test("a rollback never deletes the plist of a job that is still loaded", async () => {
+  const f = fixture();
+  f.fake.knobs.failBootstrap = DAEMON_LABEL;
+  f.fake.knobs.stuck.add(FOREMAN_LABEL);
+  const result = await installService({ ...f, ld: f.fake.ld, sleep: noSleep });
+  assert.equal(result.ok, false);
+  assert.equal(existsSync(plistPathFor(f.home, FOREMAN_LABEL)), true, "Foreman would not stop, so its plist stays findable");
+  assert.match(result.ok ? "" : result.message, /only partly undone/);
+  f.fake.knobs.stuck.clear();
+  assert.equal((await uninstallService({ home: f.home, ld: f.fake.ld, sleep: noSleep })).ok, true, "and uninstall can still remove it");
+  assert.equal(f.fake.loaded.size, 0);
+});
+
+test("reinstalling from a shell that names no endpoint keeps the port and state home the jobs already run on", async () => {
+  const { installBackgroundService } = await import("../src/main/background-service.ts");
+  const f = fixture();
+  const env = { HOME: f.home, MISSION_APP_EXECUTABLE: f.executable, MISSION_APP_ROOT: f.appRoot, MISSION_HOME: join(f.home, "custom-state"), MISSION_PORT: "4567" };
+  assert.equal((await installBackgroundService({ env, home: f.home, ld: f.fake.ld })).ok, true);
+  f.fake.loaded.clear();
+  const fresh = { HOME: f.home, MISSION_APP_EXECUTABLE: f.executable, MISSION_APP_ROOT: f.appRoot };
+  assert.equal((await installBackgroundService({ env: fresh, home: f.home, ld: f.fake.ld })).ok, true);
+  const text = readFileSync(plistPathFor(f.home, DAEMON_LABEL), "utf8");
+  assert.match(text, /MISSION_PORT<\/key>\s*<string>4567</);
+  assert.match(text, /MISSION_HOME<\/key>\s*<string>[^<]*custom-state</);
+  // A value this shell does name still wins.
+  assert.equal((await installBackgroundService({ env: { ...fresh, MISSION_PORT: "9999" }, home: f.home, ld: f.fake.ld })).ok, true);
+  assert.match(readFileSync(plistPathFor(f.home, DAEMON_LABEL), "utf8"), /MISSION_PORT<\/key>\s*<string>9999</);
+});

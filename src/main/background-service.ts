@@ -53,8 +53,18 @@ export function withServiceEndpoint(
   home: string,
 ): Readonly<Record<string, string | undefined>> {
   if (env.MISSION_PORT ?? env.FLEET_PORT ?? env.HARNESS_PORT) return env;
-  const port = installedEndpoint(home)?.port;
-  return port ? { ...env, MISSION_PORT: port } : env;
+  const endpoint = installedEndpoint(home);
+  return endpoint?.port ? { ...env, MISSION_PORT: endpoint.port } : env;
+}
+
+/** `env` with the installed service's port and state home for whichever of them the caller named under no name. */
+export function withInstalledEndpoint(
+  env: Readonly<Record<string, string | undefined>>,
+  home: string,
+): Readonly<Record<string, string | undefined>> {
+  const withPort = withServiceEndpoint(env, home);
+  const stateDir = installedEndpoint(home)?.stateDir;
+  return stateDir && !(env.MISSION_HOME ?? env.FLEET_HOME ?? env.HARNESS_HOME) ? { ...withPort, MISSION_HOME: stateDir } : withPort;
 }
 
 /**
@@ -84,7 +94,8 @@ export function readServiceStatus(e: ServiceEnv): Promise<ServiceStatus> {
 }
 
 export async function installBackgroundService(e: ServiceEnv, options: { replaceLegacy?: boolean } = {}): Promise<InstallResult> {
-  const app = resolveServiceApp(e.env);
+  // Re-installing keeps the endpoint the installed jobs already run on for anything this shell does not name.
+  const app = resolveServiceApp(withInstalledEndpoint(e.env, serviceHome(e)));
   if (!app.ok) return { ok: false, reason: "launchctl", message: app.message };
   return installService({ home: serviceHome(e), ...app.app, ...(e.ld ? { ld: e.ld } : {}), ...(options.replaceLegacy ? { replaceLegacy: true } : {}) });
 }

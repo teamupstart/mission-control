@@ -80,6 +80,7 @@ test("mctl service installs, reports loaded and healthy, restarts and uninstalls
     const installed = await m.run(live, "service", "install", "--yes");
     assert.equal(installed.code, 0, installed.err);
     assert.match(installed.out, /com\.mission-control\.daemon\.plist/);
+    assert.match(installed.out, /spend model tokens unattended/, "--yes still shows what it enables");
     assert.match(installed.out, /com\.mission-control\.foreman\.plist/);
     assert.deepEqual(readdirSync(loadedDir).sort(), [DAEMON_LABEL, FOREMAN_LABEL]);
     const plist = readFileSync(plistPathFor(m.home, DAEMON_LABEL), "utf8");

@@ -46,8 +46,9 @@ export const command: CommandSpec = {
         io.stderr("mctl setup: --off and --service cannot be combined\nusage: " + command.usage + "\n");
         return 2;
       }
+      // The disclosure is printed whether or not --yes was given: a copied command still shows what it enables.
+      io.stdout(SERVICE_CONSENT.map((line) => line + "\n").join(""));
       if (!yes) {
-        io.stdout(SERVICE_CONSENT.map((line) => line + "\n").join(""));
         io.stderr("mctl setup: nothing was installed. Re-run with --service --yes to agree to the above.\n");
         return 1;
       }

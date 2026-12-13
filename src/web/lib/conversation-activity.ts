@@ -1,5 +1,5 @@
 import type { TranscriptMessage } from "@shared/types.ts";
-import { toolChip } from "./tools.ts";
+import { toolChip } from "@shared/transcript-tools.ts";
 
 // The Observed activity rail's row model. Pure and browser-safe, so the flattening
 // rules - every loaded invocation, once, in transcript order - can be table-tested

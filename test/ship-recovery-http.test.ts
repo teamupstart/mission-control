@@ -7,6 +7,7 @@ import { shipRecoveryMarker } from "../src/shared/ship-recovery.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import { mkMuxHandle, mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
+import { seedGoal } from "./helpers/goal-seed.ts";
 
 const root = tempDir("mission-ship-recovery-http-");
 const home = join(root, "home");
@@ -80,7 +81,7 @@ function seed(
     worktreePath: repo,
   }));
   registry.setForemanInvite(sessionId, "dispatch");
-  registry.upsertGoal(sessionId, {
+  seedGoal(registry, sessionId, {
     prompt: "Implement the requested fix",
     text: "Implement the requested fix",
     objective: "Implement the requested fix",

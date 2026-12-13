@@ -285,6 +285,65 @@ test("Claude's catalog projects allowlisted metadata only, and marks what reside
   assert.equal(read.servers[5]!.secrets.size, 0, "an unavailable server binds nothing");
 });
 
+test("Gemini's catalog reads agy's mcp_config.json with comments, carries plain servers and marks what a pinned copy would change", () => {
+  const dir = mkdtempSync(join(home, "gemini-"));
+  const path = join(dir, "mcp_config.json");
+  writeFileSync(path, `{
+    // agy reads its MCP config with comments allowed.
+    "mcpServers": {
+      "mission-control": { "command": "node" },
+      "github": { "command": "/usr/local/bin/github-mcp", "args": ["--stdio"], "env": { "GITHUB_TOKEN": "${SECRET}" } },
+      "stream": { "httpUrl": "https://mcp.example.com/mcp?key=${SECRET}", "headers": { "X-Api-Key": "${SECRET}" } },
+      "events": { "url": "https://mcp.example.com/sse", "type": "sse" },
+      "filtered": { "command": "srv", "excludeTools": ["delete"] },
+      "inherited": { "command": "srv", "env": { "TOKEN": "$GITHUB_TOKEN" } },
+      "both": { "url": "https://a.example", "httpUrl": "https://b.example" },
+      "untyped": { "url": "https://mcp.example.com/mcp" },
+      "typed-http": { "url": "https://mcp.example.com/mcp", "type": "http" },
+      "dotted.name": { "command": "srv" },
+      "a,b": { "command": "srv" },
+      "padded ": { "command": "srv" },
+      "served": { "serverUrl": "https://mcp.example.com/agy" }
+    }
+  }`);
+  const read = catalog.readGeminiGlobalMcp(path, 1);
+  assert.equal(read.problem, null);
+  assert.equal(read.agent, "gemini");
+  const names = read.servers.map((server) => server.summary.name);
+  assert.deepEqual(names, ["github", "stream", "events", "filtered", "inherited", "both", "untyped", "typed-http", "dotted.name", "a,b", "padded ", "served"], "mission-control is hidden");
+  const summaries = read.servers.map((server) => server.summary);
+  assert.ok(!JSON.stringify(summaries).includes(SECRET), "no value reaches the projection");
+  assert.deepEqual(summaries[0], { name: "github", transport: "stdio", commandBasename: "github-mcp", urlOrigin: null, envNames: ["GITHUB_TOKEN"], headerNames: [], enabled: true, unavailable: null });
+  assert.equal(read.servers[0]!.secrets.get("env:GITHUB_TOKEN"), SECRET);
+  const stream = read.servers[1]!;
+  assert.equal(stream.summary.transport, "http", "httpUrl is streamable HTTP");
+  assert.ok(stream.transport?.type === "http" && stream.transport.url === "https://mcp.example.com/mcp");
+  assert.equal(stream.secrets.get("query:key"), SECRET);
+  assert.equal(stream.secrets.get("header:X-Api-Key"), SECRET);
+  assert.equal(stream.harnessLogin, false);
+  const events = read.servers[2]!;
+  assert.equal(events.summary.transport, "sse", "url with type sse is SSE");
+  assert.equal(events.harnessLogin, true, "nothing private: Gemini CLI's own login for it may apply");
+  assert.match(summaries[3]!.unavailable!, /excludeTools/);
+  assert.match(summaries[4]!.unavailable!, /reads GITHUB_TOKEN from the environment/);
+  assert.equal(read.servers[4]!.secrets.size, 0, "an unavailable server binds nothing");
+  assert.match(summaries[5]!.unavailable!, /more than one of url, httpUrl and serverUrl/);
+  // A bare url is HTTP with an SSE fallback in Gemini CLI, which one pinned transport cannot keep.
+  assert.match(summaries[6]!.unavailable!, /url has no type/);
+  assert.equal(read.servers[7]!.transport?.type, "http", "an explicit type pins the transport");
+  assert.equal(summaries[8]!.unavailable, null, "a dotted name is a name the allowlist carries");
+  // Gemini CLI's comma-separated allowlist flag is gone: agy takes each server by name in
+  // session/new, so a comma or a space in a name is no longer a reason to refuse it.
+  assert.equal(summaries[9]!.unavailable, null);
+  assert.equal(summaries[10]!.unavailable, null);
+  // agy's own spelling of a streamable HTTP server.
+  assert.equal(summaries[11]!.unavailable, null);
+  assert.ok(read.servers[11]!.transport?.type === "http" && read.servers[11]!.transport.url === "https://mcp.example.com/agy");
+  assert.deepEqual(catalog.readGeminiGlobalMcp(join(dir, "missing.json"), 1), { agent: "gemini", servers: [], problem: null, readAt: 1 });
+  writeFileSync(path, "{ not json");
+  assert.match(catalog.readGeminiGlobalMcp(path, 1).problem!, /not valid JSON/);
+});
+
 test("a Claude global value read from the environment the agent inherits is never snapshotted, in any field", async () => {
   // A disposable sentinel standing in for a real token set in the daemon's environment. The
   // resident's agent inherits that same environment, so a server fed from it cannot be private.
@@ -471,10 +530,12 @@ test("a harness without a global reader offers no global servers, never another 
 
 // ---- the effective set ----
 
-function globalsOf(agent: "claude" | "codex", servers: Record<string, unknown>): GlobalRead {
+function globalsOf(agent: "claude" | "codex" | "gemini", servers: Record<string, unknown>): GlobalRead {
   const parse = agent === "claude"
     ? (name: string, entry: unknown) => catalog.parseClaudeServer(name, entry, {})
-    : (name: string, entry: unknown) => catalog.parseCodexServer(name, entry, null, {});
+    : agent === "gemini"
+      ? (name: string, entry: unknown) => catalog.parseGeminiServer(name, entry)
+      : (name: string, entry: unknown) => catalog.parseCodexServer(name, entry, null, {});
   return { agent, servers: Object.entries(servers).map(([name, entry]) => parse(name, entry)), problem: null, readAt: 1 };
 }
 
@@ -1034,6 +1095,27 @@ test("Claude and Codex profiles can use all native sources", async () => {
     loop: { spendCapUsd: null },
   }));
   assert.ok(codex.ok, JSON.stringify(codex));
+});
+
+test("a Gemini profile is refused while gemini-integration is off and saves once it is on", async () => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { GEMINI_INTEGRATION_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const setFlag = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: GEMINI_INTEGRATION_FLAG_ID, enabled });
+  const { residents } = manager(catalog.noGlobalMcp);
+  const gemini = () => residents.createProfile(ResidentProfileRevisionSchema.parse({
+    identity: { name: "Gemini Preview" }, persona: { personaId: PERSONA.id }, execution: { agent: "gemini" },
+    loop: { spendCapUsd: null },
+  }));
+  try {
+    setFlag(false);
+    const refused = gemini();
+    assert.ok(!refused.ok && /gemini-integration/.test(refused.error), JSON.stringify(refused));
+    setFlag(true);
+    const saved = gemini();
+    assert.ok(saved.ok, JSON.stringify(saved));
+  } finally {
+    setFlag(false);
+  }
 });
 
 test("a running resident keeps its launch revision's source mode after the profile is edited back to pinned", async () => {
@@ -1606,4 +1688,65 @@ test("a run launched before the reference was understood stops sending its empty
   assert.deepEqual(redeem("remote"), { Authorization: `Bearer ${SECRET}` }, "the empty header is left out at its next start");
   assert.deepEqual(redeem("kept"), { "X-Work-Unit-Id": "operator-literal" }, "a non-empty stored value is sent as stored");
   assert.deepEqual(mcpStore.runMcpSecretValues(runId, "global", "remote"), before, "the stored copy is not rewritten");
+});
+
+test("automatic moves carry the source servers and secrets both ways, with fresh isolated tickets", async () => {
+  const server = create({
+    name: "linear", harnesses: ["claude", "codex"],
+    transport: { type: "stdio", command: "linear-mcp", args: [], env: [{ name: "TOKEN", secret: true, value: SECRET }] },
+  });
+  const primary = profile({ selected: [{ source: "custom", id: server.id }, { source: "global", agent: "claude", name: "remote" }] });
+  const target = profile({ agent: "codex" });
+  const deps = {
+    globals: async () => globalsOf("claude", {
+      remote: { type: "sse", url: "https://example.org/events", headers: { Authorization: SECRET } },
+      inherited: { command: "old-command" },
+    }),
+    custom: mcpStore.listResidentMcpServers,
+    customSecrets: mcpStore.customSecretValues,
+  };
+  const initial = await launch.resolveMoveMcp(primary, target, deps);
+  assert.ok(initial.ok && initial.servers);
+  const ids = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+  seedRun(ids[0]!, initial.servers);
+  deps.globals = async () => assert.fail("a move must not re-read either catalog");
+  for (const index of [1, 2]) {
+    const previous = ids[index - 1]!;
+    const id = ids[index]!;
+    const moved = await launch.resolveMoveMcp(primary, index === 1 ? target : primary, deps, previous);
+    assert.ok(moved.ok && moved.servers);
+    seedRun(id, moved.servers);
+    const start = launch.residentMcpLaunchForRun(id)!.forStart();
+    assert.deepEqual(start.map(entry => entry.name).sort(), ["inherited", "linear", "remote"]);
+    assert.ok(!JSON.stringify(start).includes(SECRET));
+    for (const entry of start) {
+      assert.ok(entry.shape === "launcher");
+      const { ticket } = JSON.parse(readFileSync(entry.args.at(-1)!, "utf8"));
+      const request = { ticket, server: entry.name, runId: id };
+      const result = launch.redeemResidentMcpTicket(request);
+      assert.ok(result.ok);
+      assert.equal(launch.redeemResidentMcpTicket(request).ok, false);
+      if (entry.name === "remote") assert.ok(result.definition.transport === "sse" && result.definition.headers.Authorization === SECRET);
+      if (entry.name === "linear") assert.ok(result.definition.transport === "stdio" && result.definition.env.TOKEN === SECRET);
+      if (entry.name === "inherited") assert.ok(result.definition.transport === "stdio" && result.definition.command === "old-command");
+    }
+  }
+});
+
+test("a move refuses native logins, tool filters, missing secrets and unauthorized custom servers", async () => {
+  const deps = { globals: async () => globalsOf("claude", {}), custom: mcpStore.listResidentMcpServers, customSecrets: mcpStore.customSecretValues };
+  const cases: [Resolved, RegExp][] = [
+    [{ ...HTTP_SERVER, source: "global", harnessLogin: true }, /login/],
+    [{ ...GLOBAL_SERVER, options: { codex: { enabledTools: ["read"] } } }, /tool filters/],
+    [{ ...GLOBAL_SERVER, options: {}, secrets: new Map() }, /missing secrets/],
+    [PLAIN_SERVER, /Authorize/],
+  ];
+  for (const [server, reason] of cases) {
+    const id = crypto.randomUUID();
+    seedRun(id, [server]);
+    const result = await launch.resolveMoveMcp(profile(), profile({ agent: "codex" }), deps, id);
+    assert.ok(!result.ok);
+    assert.match(result.error, reason);
+    assert.ok(!result.error.includes(SECRET));
+  }
 });

@@ -12,6 +12,7 @@ import {
   LLM_RUNNER_ENV_VAR,
   LLM_RUNNER_IDS,
   isLlmRunnerId,
+  EVERY_LLM_RUNNER,
   resolveLlmRunner,
 } from "../src/shared/llm.ts";
 
@@ -124,13 +125,13 @@ test("resolveLlmJobModels resolves each job against its OWN env value", () => {
 
 test("the runner ladder ranks config over env over the shipped default", () => {
   const runner = LLM_RUNNER_IDS[0];
-  assert.deepEqual(resolveLlmRunner(runner, undefined), {
+  assert.deepEqual(resolveLlmRunner(runner, undefined, EVERY_LLM_RUNNER), {
     id: runner,
     source: "config",
     unknown: null,
   });
-  assert.deepEqual(resolveLlmRunner("", runner), { id: runner, source: "env", unknown: null });
-  assert.deepEqual(resolveLlmRunner("", ""), {
+  assert.deepEqual(resolveLlmRunner("", runner, EVERY_LLM_RUNNER), { id: runner, source: "env", unknown: null });
+  assert.deepEqual(resolveLlmRunner("", "", EVERY_LLM_RUNNER), {
     id: DEFAULT_LLM_RUNNER_ID,
     source: "default",
     unknown: null,
@@ -140,12 +141,12 @@ test("the runner ladder ranks config over env over the shipped default", () => {
 test("a runner id this build does not have falls back AND says which one it dropped", () => {
   // The reporting is the point. Silently replacing it makes a stored id indistinguishable
   // from an unset one, and the panel would render the fallback as the operator's own pick.
-  const fromConfig = resolveLlmRunner("ollama", undefined);
+  const fromConfig = resolveLlmRunner("ollama", undefined, EVERY_LLM_RUNNER);
   assert.equal(fromConfig.id, DEFAULT_LLM_RUNNER_ID);
   assert.equal(fromConfig.source, "default");
   assert.equal(fromConfig.unknown, "ollama");
 
-  const fromEnv = resolveLlmRunner("", "ollama");
+  const fromEnv = resolveLlmRunner("", "ollama", EVERY_LLM_RUNNER);
   assert.equal(fromEnv.id, DEFAULT_LLM_RUNNER_ID);
   assert.equal(fromEnv.unknown, "ollama");
 });

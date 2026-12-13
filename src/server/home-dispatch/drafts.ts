@@ -24,7 +24,7 @@ import { PlanStoreError } from "../plans/store.ts";
 import { planDispatchBlock } from "../plans/skills.ts";
 import { listRepos, resolveRepoRoot } from "../repos.ts";
 import { prepareTaskRepositories } from "../task-repository-preparation.ts";
-import { TaskDependencyError, TaskEffortUnsupportedError, TaskPersonaError } from "../tasks.ts";
+import { TaskDependencyError, TaskEffortUnsupportedError, TaskHarnessUnavailableError, TaskPersonaError } from "../tasks.ts";
 import { getWorkflowPolicy } from "../workflows/config.ts";
 import { defaultPlanStorage, publishedWorkflows } from "./options.ts";
 import { requireHomeSession, type HomeSessionRow } from "./sessions.ts";
@@ -66,9 +66,18 @@ let ticketCounter = 0;
  */
 const committedCreate = new Map<string, { ticket: number; at: number }>();
 
+/**
+ * What a confirm that filed a task answered, by draft id, so the same confirm sent again (its reply
+ * was lost) is answered with the original result instead of "no such draft" or a second task.
+ */
+interface FiledConfirm { sessionId: string; choice: string; answer: Promise<FiledAnswer>; at: number }
+interface FiledAnswer { status: 200 | 409; body: Record<string, unknown> }
+const filedConfirms = new Map<string, FiledConfirm>();
+
 /** Forget every draft. For tests, and nothing else. */
 export function clearHomeDispatchDrafts(): void {
   drafts.clear();
+  filedConfirms.clear();
   committedCreate.clear();
 }
 
@@ -85,6 +94,7 @@ function liveDraft(sessionId: string, id: string | undefined): Draft | null {
 function sweepExpired(): void {
   const now = Date.now();
   for (const [sessionId, draft] of drafts) if (now - draft.changedAt > DRAFT_TTL_MS) drafts.delete(sessionId);
+  for (const [id, filed] of filedConfirms) if (now - filed.at > DRAFT_TTL_MS) filedConfirms.delete(id);
   for (const [sessionId, last] of committedCreate) if (now - last.at > DRAFT_TTL_MS) committedCreate.delete(sessionId);
 }
 
@@ -309,7 +319,11 @@ async function fileTask(
     return { ok: true, task };
   } catch (error) {
     if (error instanceof TaskDependencyError || error instanceof PlanStoreError) return fail(409, error.message);
-    if (error instanceof TaskEffortUnsupportedError || error instanceof TaskPersonaError) return fail(400, error.message);
+    if (
+      error instanceof TaskEffortUnsupportedError ||
+      error instanceof TaskHarnessUnavailableError ||
+      error instanceof TaskPersonaError
+    ) return fail(400, error.message);
     throw error;
   }
 }
@@ -340,7 +354,17 @@ export const confirmDraftHandler: HomeDispatchHandler = (deps): Handler => async
   const body = parsed.data;
   const acting = actingSession(deps, body.sessionId);
   if (!acting.ok) return c.json(acting.body, acting.status);
-  const draft = liveDraft(body.sessionId, c.req.param("id"));
+  const draftId = c.req.param("id") ?? "";
+  // A confirm that already filed this draft answers again with its original result, so a retry after
+  // a lost reply neither fails as "no such draft" nor files the task twice.
+  const filedBefore = filedConfirms.get(draftId);
+  if (filedBefore && filedBefore.sessionId === body.sessionId) {
+    if (filedBefore.choice !== body.choice) return c.json({ error: "this draft was already confirmed with another choice" }, 409);
+    // Still starting: the retry waits for the one start in flight and gets its result, never a second filing.
+    const answered = await filedBefore.answer;
+    return c.json(answered.body, answered.status);
+  }
+  const draft = liveDraft(body.sessionId, draftId);
   if (!draft) return c.json({ error: "no such draft" }, 404);
   if (draft.confirming) return c.json({ error: "this draft is being confirmed" }, 409);
 
@@ -348,6 +372,11 @@ export const confirmDraftHandler: HomeDispatchHandler = (deps): Handler => async
   const spend = () => { if (drafts.get(body.sessionId) === draft) drafts.delete(body.sessionId); };
   const result = (taskId: string | null, started: boolean): HomeDispatchConfirmResult =>
     ({ choice: body.choice, taskId, started });
+  /** Remembers, from the moment the task exists, what this confirm will answer: pending until the start settles. */
+  const rememberFiled = (answer: Promise<FiledAnswer>) => {
+    filedConfirms.set(draft.id, { sessionId: body.sessionId, choice: body.choice, answer, at: Date.now() });
+  };
+  const answerFiled = (answered: FiledAnswer) => c.json(answered.body, answered.status);
   if (body.choice === "cancel") {
     spend();
     return c.json(result(null, false));
@@ -371,14 +400,20 @@ export const confirmDraftHandler: HomeDispatchHandler = (deps): Handler => async
   }
   // The task exists from here on, so the draft is spent whatever the start does.
   spend();
-  if (body.choice === "backlog") return c.json(result(filed.task.id, false));
+  if (body.choice === "backlog") {
+    const answered: FiledAnswer = { status: 200, body: result(filed.task.id, false) };
+    rememberFiled(Promise.resolve(answered));
+    return answerFiled(answered);
+  }
 
   // The same call `dispatch_task` makes. Not the operator's, so a launch hold still stands.
-  // An exception from the launch must not hide the task id: the task is already filed.
-  const started = await deps.tasks.dispatch(filed.task.id, { overrideDisabled: true })
-    .catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }));
-  if (!started.ok) {
-    return c.json({ error: started.error, taskId: filed.task.id, started: false }, 409);
-  }
-  return c.json(result(filed.task.id, true));
+  // An exception from the launch must not hide the task id: the task is already filed. The pending
+  // answer is remembered before the launch begins, so a retry while it runs shares its one result.
+  const launched: Promise<FiledAnswer> = deps.tasks.dispatch(filed.task.id, { overrideDisabled: true })
+    .catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }))
+    .then((started): FiledAnswer => started.ok
+      ? { status: 200, body: result(filed.task.id, true) }
+      : { status: 409, body: { error: started.error, taskId: filed.task.id, started: false } });
+  rememberFiled(launched);
+  return answerFiled(await launched);
 };

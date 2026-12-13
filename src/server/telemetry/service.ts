@@ -17,7 +17,7 @@ import { registerDaemonTelemetrySource } from "./diagnostics.ts";
 import { CATALOG_PROJECTION, runProjectionPass } from "./projection.ts";
 import { registerPrTelemetrySource } from "./pr-observations.ts";
 import { registerTelemetryProjection, registeredSources } from "./registration.ts";
-import { noteTelemetryRunStart, noteTelemetryRunStopped, runRetentionPass } from "./retention.ts";
+import { continuePressureRelief, noteTelemetryRunStart, noteTelemetryRunStopped, runRetentionPass } from "./retention.ts";
 import { registerSessionTelemetrySource } from "./sessions.ts";
 import { recoverLeases, telemetryTransaction } from "./store.ts";
 
@@ -272,14 +272,23 @@ export function startTelemetry(
       }
     });
   }, options.cycleMs ?? TELEMETRY_CYCLE_MS);
-  const retentionTimer = setInterval(() => {
+  let pressureTimer: NodeJS.Timeout | undefined;
+  function runMaintenance(pressureOnly: boolean): void {
     if (stopped || !getTelemetryConfig().enabled) return;
     try {
-      runRetentionPass();
+      const pending = pressureOnly ? continuePressureRelief() : runRetentionPass().pressureReliefPending;
+      if (pending && !pressureTimer) {
+        pressureTimer = setTimeout(() => {
+          pressureTimer = undefined;
+          runMaintenance(true);
+        }, 25);
+        pressureTimer.unref();
+      }
     } catch (error) {
       console.warn("[telemetry] retention pass failed:", error);
     }
-  }, TELEMETRY_RETENTION_MS);
+  }
+  const retentionTimer = setInterval(() => runMaintenance(false), TELEMETRY_RETENTION_MS);
   cycleTimer.unref();
   retentionTimer.unref();
 
@@ -289,6 +298,7 @@ export function startTelemetry(
       stopped = true;
       clearInterval(cycleTimer);
       clearInterval(retentionTimer);
+      clearTimeout(pressureTimer);
       // The local commit gets a budget. The remote flush gets whatever is left of it and not a
       // millisecond more - an offline exit must never wait for a server that is not there.
       const settled = await Promise.race([

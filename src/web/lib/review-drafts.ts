@@ -52,6 +52,10 @@ export interface ReviewDraft {
   decisions: DecisionAnswers;
   /** The final-bundle form's "approve all future bundles" checkbox. */
   approveFuture: boolean;
+  /** An intent card's box, once the operator edited it; absent while it shows the proposal. */
+  intentText?: string;
+  /** An intent card's "Stop asking about intent changes for this task" checkbox. */
+  stopAskingIntent?: boolean;
 }
 
 export const EMPTY_REVIEW_DRAFT: ReviewDraft = Object.freeze({
@@ -142,6 +146,8 @@ function normalize(value: unknown): ReviewDraft | null {
     note: typeof v.note === "string" ? v.note : "",
     decisions,
     approveFuture: v.approveFuture === true,
+    ...(typeof v.intentText === "string" && { intentText: v.intentText }),
+    ...(v.stopAskingIntent === true && { stopAskingIntent: true }),
   };
   return isEmpty(draft) ? null : draft;
 }
@@ -152,6 +158,8 @@ function isEmpty(draft: ReviewDraft): boolean {
     && !draft.answer
     && !draft.note
     && !draft.approveFuture
+    && draft.intentText === undefined
+    && !draft.stopAskingIntent
     // A manually cleared choice still takes precedence over a voice fill captured before it.
     && Object.values(draft.decisions).every((a) => a.selected.length === 0 && !a.other && !a.note && !a.chat && a.manualChoiceAt === undefined)
   );

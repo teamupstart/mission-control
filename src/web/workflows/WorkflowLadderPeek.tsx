@@ -1,9 +1,7 @@
 import type { WorkflowRunDetail, WorkflowRunSummary } from "@shared/workflow.ts";
 import {
   nodeLabel,
-  projectStages,
   stageMembers,
-  stageName,
   stageSummary,
 } from "@shared/workflow-stages.ts";
 import { workflowRunLabel, workflowRunTone } from "../components/session-bits.tsx";
@@ -12,30 +10,19 @@ import { isDragSelection } from "../lib/pointer.ts";
 import type { PipelineStatus } from "./pipeline-bits.tsx";
 import type { InheritedPass } from "./run-model.ts";
 import { RepairRoundMeter, WorkflowStageMeter } from "./WorkflowStageMeter.tsx";
+import { walkWorkflowStages, type StageWalk } from "@shared/workflow-stage-status.ts";
 import {
   actionBlockSentence,
   sessionActionRecheckOffered,
   actionWaitSentence,
-  carriedStageStatus,
-  carriedStatus,
-  checkOutcomeOf,
-  checkStatus,
   checkStatusView,
   deliveryStateView,
   endStatus,
   gateSummaryStatus,
   inspectorGateSentence,
   inspectorGateHeadLabel,
-  inheritedPasses,
-  latestAttemptsFor,
   newestInheritedSource,
-  nodeStatusesForSubmission,
-  reviewerStatus,
-  selectedSubmission,
-  sessionActionProgress,
-  sessionActionStatus,
   shortSha,
-  stageStatus,
   spentInspectorGateStatus,
   submissionStatus,
   verdictOf,
@@ -97,61 +84,34 @@ function carriedLine(passes: readonly InheritedPass[], stages: number): string |
 }
 
 interface WorkflowLadderStageProjection {
-  submission: NonNullable<ReturnType<typeof selectedSubmission>>;
-  pipeline: NonNullable<ReturnType<typeof projectStages>>;
-  attempts: ReturnType<typeof latestAttemptsFor>;
-  inherited: ReturnType<typeof inheritedPasses>;
+  submission: StageWalk["submission"];
+  pipeline: StageWalk["pipeline"];
+  attempts: StageWalk["attempts"];
+  inherited: StageWalk["inherited"];
   stages: StagePeek[] | null;
 }
 
-/** Own the selected submission and its complete stage walk once for both Board representations. */
+/**
+ * Own the selected submission and its complete stage walk once for both Board representations.
+ *
+ * The walk itself - which round, each member's status, each stage's fold - is
+ * `walkWorkflowStages`, shared with the daemon so the planned home-dispatch inbox draws the same tones.
+ * What is added here is only what a person reads: member names and the one sentence per stage.
+ */
 function projectWorkflowLadderStages(
   detail: WorkflowRunDetail,
 ): WorkflowLadderStageProjection | null {
-  const submission = selectedSubmission(detail, null);
-  const pipeline = detail.version ? projectStages(detail.version.graph) : null;
-  if (!pipeline || !submission) return null;
-
-  const attempts = latestAttemptsFor(detail, submission.id);
-  const inherited = inheritedPasses(detail, submission);
-  if (submission.mode === "inspector_only") {
-    return { submission, pipeline, attempts, inherited, stages: null };
-  }
-
+  const walk = walkWorkflowStages(detail);
+  if (!walk) return null;
+  const { submission, pipeline, attempts, inherited, personaNames, actionNames } = walk;
+  if (!walk.stages) return { submission, pipeline, attempts, inherited, stages: null };
   const graph = detail.version!.graph;
-  const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
-  const personaNames = graph.nodes.flatMap((node) =>
-    node.kind === "persona" && "persona" in node
-      ? [{ id: node.persona.sourcePersonaId, name: node.persona.name }]
-      : []);
-  const actionNames = graph.nodes.flatMap((node) =>
-    node.kind === "session_action" && "action" in node
-      ? [{ id: node.action.sourceSessionActionId, name: node.action.name }]
-      : []);
-  const statuses = nodeStatusesForSubmission(detail, submission.id);
 
-  const stages = pipeline.stages.map((stage, index) => {
+  const stages = walk.stages.map((walked): StagePeek => {
     let sentence: string | null = null;
     let degradedSentence: string | null = null;
-    const stageCarriedPasses: InheritedPass[] = [];
-    const members = stageMembers(stage).map((member, memberIndex) => {
+    const members = walked.members.map(({ member, node, attempt, outcome, actionState, status }, memberIndex) => {
       const nodeId = member.nodeId;
-      const node = nodeId ? nodes.get(nodeId) : undefined;
-      const attempt = nodeId ? attempts.get(nodeId) : undefined;
-      const carried = nodeId ? inherited.get(nodeId) ?? null : null;
-      if (carried) stageCarriedPasses.push(carried);
-      const outcome = attempt ? checkOutcomeOf(attempt) : null;
-      // Not gated on `waiting`, for the full ladder's reason: a block is `state: "error"`.
-      const actionState = member.kind === "session_action" && attempt
-        ? sessionActionProgress(attempt)
-        : null;
-      const status = carried
-        ? carriedStatus(carried.roundLabel)
-        : member.kind === "session_action"
-          ? sessionActionStatus(nodeId ? statuses[nodeId] : undefined, actionState?.wait ?? null)
-          : member.kind === "check"
-            ? checkStatus(nodeId ? statuses[nodeId] : undefined, outcome?.status ?? null)
-            : reviewerStatus(nodeId ? statuses[nodeId] : undefined);
       const name = node
         ? nodeLabel(graph, node, personaNames, actionNames)
         : member.kind === "check"
@@ -174,19 +134,16 @@ function projectWorkflowLadderStages(
         degradedSentence = checkStatusView(outcome.status).sentence;
       }
       return {
-        key: nodeId ?? `${index}:${memberIndex}:${name}`,
+        key: nodeId ?? `${walked.index}:${memberIndex}:${name}`,
         name,
         status,
       };
     });
-    const stageCarried = members.length > 0 && stageCarriedPasses.length === members.length;
     return {
-      index,
-      name: stageName(stage, index, personaNames, actionNames),
-      sub: stageSummary(stage),
-      status: stageCarried
-        ? carriedStageStatus(stageCarriedPasses.map((pass) => pass.roundLabel))
-        : stageStatus(members.map((member) => member.status), stage.kind),
+      index: walked.index,
+      name: walked.name,
+      sub: stageSummary(walked.stage),
+      status: walked.status,
       members,
       sentence,
       degradedSentence,

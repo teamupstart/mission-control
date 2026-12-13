@@ -143,6 +143,13 @@ function attempt(nodeId: string, name: string, summary: string): WorkflowNodeAtt
   };
 }
 
+test("repair feedback explains a turn-limited review without a model verdict", () => {
+  const error = "The reviewer reached its turn limit before returning a verdict.";
+  const attempts = [{ ...attempt("first", "first", ""), verdict: null, error, output: { code: "persona_turn_limit" } }];
+  const feedback = renderWorkflowFeedback({ workflowName: "Review", version, run, submission, attempts });
+  assert.ok(feedback.payload.includes(`## First reviewer\n${error}`));
+});
+
 test("repair feedback is deterministic, graph ordered, intent preserving, and control safe", () => {
   const attempts = [
     attempt("first", "first", "reported later"),
@@ -267,7 +274,7 @@ test("a handoff on the session's own checkout names no repository and keeps its 
   });
   assert.doesNotMatch(rendered.payload, /Repository:/);
   assert.match(rendered.payload, /get_pull_request_policy immediately before creating each PR/);
-  assert.match(rendered.payload, /gh pr create --draft/);
+  assert.match(rendered.payload, /-F draft=true/);
   assert.match(rendered.payload, /Only the human may promote/);
   assert.match(
     rendered.payload,

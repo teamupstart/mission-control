@@ -189,6 +189,19 @@ export function uiConfigView(): UiConfigView {
 }
 
 /**
+ * `announcedTours` only grows. Each window records its picker's announcements from its own copy of
+ * the list, which can be older than the daemon's, and a window with voice off records fewer tours
+ * than one with it on (`recordTourAnnouncements`), so a whole-list write could drop a tour another
+ * window had just announced and owe it a second announcement. A list that names tours is therefore
+ * added to what is stored. Only an empty list replaces it: adopting a legacy profile, which is
+ * owed every tour.
+ */
+function withAnnouncementsAdded(current: UiConfig, patch: UiConfigPatch): UiConfigPatch {
+  if (!Array.isArray(patch.announcedTours) || !patch.announcedTours.length) return patch;
+  return { ...patch, announcedTours: [...new Set([...current.announcedTours, ...patch.announcedTours])] };
+}
+
+/**
  * Merge a patch over the current config, persist, and return the result.
  *
  * A SHALLOW spread is correct here, unlike `setHarnessesConfig`'s per-agent merge: each
@@ -204,6 +217,7 @@ export function setUiConfig(patch: UiConfigPatch): UiConfig {
   if (patch.skin !== undefined) SkinIdSchema.parse(patch.skin);
   const stored = getAppConfig(CONFIG_ENTRY);
   const current = getUiConfig();
+  patch = withAnnouncementsAdded(current, patch);
   const next = UiConfigSchema.parse({ ...current, ...patch });
   persistConfigPatch(CONFIG_ENTRY, current, next, patch, ["alerts", "inbox"]);
   if (patch.voice) {

@@ -141,6 +141,16 @@ test("Remind me later releases the agent, parks the question in the inbox and co
   const row = inbox.getByRole("region", { name: "Selected item" }).getByRole("region", { name: `Snoozed: ${QUESTION}` });
   await expect(row).toContainText('Meanwhile: go with "eslint" for now');
   await expect(row).toContainText(/back .* · in \dh/);
+  // The inbox's one header layout ("Session names in the inbox"): the session's name in the row
+  // and on the header's first line, with Answer now at its right, and "Snoozed question · when"
+  // below it.
+  const rowName = snoozedRow.locator(".inbox-split-row-subject .inbox-subject-name");
+  await expect(rowName).not.toHaveText("");
+  const head = row.locator(".inbox-head");
+  await expect(head.locator(".inbox-head-name")).toHaveText((await rowName.textContent())!);
+  await expect(head.locator(".inbox-head-actions").getByRole("button", { name: "Answer now" })).toBeVisible();
+  await expect(head.locator(".inbox-head-fact").first()).toHaveText("Snoozed question");
+  await expect(head.locator(".inbox-head-fact .snooze-when")).toBeVisible();
   await expect(dashboard.locator("button.pulse-seg", { hasText: "to answer" })).toHaveCount(0);
   await expect(dashboard.locator("button.pulse-seg", { hasText: "snoozed" }).locator(".pulse-n")).toHaveText("1");
   await capture(inbox, "inbox-snoozed", dashboard);

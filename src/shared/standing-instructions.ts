@@ -94,6 +94,14 @@ export const STANDING_INSTRUCTIONS_MECHANISMS = [
   "codex-developer-instructions",
   /** Pi system prompt appendix, delivered by the terminal extension or the SDK resource loader. */
   "pi-append-system-prompt",
+  /**
+   * Gemini CLI's global memory file in a launch's private `GEMINI_CLI_HOME` overlay. Retired: Gemini
+   * sessions run on the Antigravity CLI now. Kept because the list is append-only and stored
+   * session rows may still name it.
+   */
+  "gemini-home-memory",
+  /** The Antigravity CLI's `session/new` `_meta.antigravity.systemPrompt.append`. */
+  "agy-system-prompt-append",
 ] as const;
 export type StandingInstructionsMechanism = (typeof STANDING_INSTRUCTIONS_MECHANISMS)[number];
 

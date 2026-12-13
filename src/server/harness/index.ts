@@ -2,7 +2,7 @@ import { MISSION_PI_DISPATCH_INSTRUCTIONS_ENV } from "@shared/harness-runtime.mj
 import { operatorInputGuidance } from "../ask-channel-prompt.ts";
 import { claudeAdvisorEnvironment } from "./claude/advisor-environment.ts";
 import { piHooks } from "./pi/hooks.ts";
-import { claudeResumeTools, codexResumeTools, piResumeTools } from "./resume-tools.ts";
+import { claudeResumeTools, codexResumeTools, geminiResumeTools, piResumeTools } from "./resume-tools.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
 import type { AgentType, PermissionMode, Session } from "@shared/types.ts";
 import { HARNESS_CAPABILITIES } from "@shared/harness-capabilities.ts";
@@ -47,6 +47,13 @@ import { piBin } from "./pi/bin.ts";
 import { piControl } from "./pi/control.ts";
 import { discoverConfiguredPiModels } from "./pi/model-catalog.ts";
 import { piSdk } from "./pi/sdk.ts";
+import { geminiTranscript } from "./gemini/transcript.ts";
+import { geminiDetect } from "./gemini/detect.ts";
+import { geminiBin } from "./gemini/bin.ts";
+import { geminiControl } from "./gemini/control.ts";
+import { geminiTui } from "./gemini/tui.ts";
+import { AGY_SHIPPED_MODELS, discoverAgyModels } from "./gemini/model-catalog.ts";
+import { geminiSdk } from "./gemini/sdk.ts";
 import { resolveBinPath } from "../util/exec.ts";
 
 // The registry of agent harnesses. Extend this; do not start a parallel list.
@@ -268,6 +275,30 @@ export const HARNESSES: Record<AgentType, Harness> = {
         },
       };
     },
+  },
+  gemini: {
+    resumeTools: geminiResumeTools,
+    ...HARNESS_CAPABILITIES.gemini,
+    transcript: geminiTranscript,
+    // `geminiSdk` writes each turn's tokens to the ledger itself (a `turnId` per agy reply), so
+    // there is no second, file-reading writer to count a request twice.
+    usage: null,
+    hooks: null,
+    detect: geminiDetect,
+    bin: geminiBin,
+    models: {
+      shipped: AGY_SHIPPED_MODELS,
+      discover: (signal) => discoverAgyModels(resolveAgentBin("gemini"), { signal }),
+    },
+    tui: geminiTui,
+    control: geminiControl,
+    // `agy acp --disable-telemetry`, the Agent Client Protocol over stdio. There is no terminal
+    // runtime: a conversation reopens through the driver's `session/resume`.
+    sdk: geminiSdk,
+    resume: null,
+    advisorEnvironment: null,
+    turnOne: { sdk: DRIVER_TURN_ONE, terminal: PASTE_TURN_ONE },
+    terminalInputGuidance: null,
   },
 };
 

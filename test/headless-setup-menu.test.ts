@@ -83,5 +83,18 @@ test("the Feature flags row for Headless mode gains the sub-menu only while the 
     definitions: FEATURE_FLAGS, config: { enableAll: false, overrides: on ? { "headless-mode": true } : {} }, onSet() {},
   }));
   assert.match(render(true), /aria-label="mctl setup"/);
-  assert.doesNotMatch(render(false), /mctl setup/);
+  assert.doesNotMatch(render(false), /aria-label="mctl setup"/);
+});
+
+test("the sub-menu waits while a change to its own flag or the master switch is unsettled", () => {
+  // The toggle shows its new state before the daemon accepts it, and the daemon refuses the setup
+  // checks while the flag is off, so a menu mounted in that gap fails its first read.
+  const render = (pending: Parameters<typeof FeatureFlagsView>[0]["pending"]) => renderToStaticMarkup(createElement(FeatureFlagsView, {
+    definitions: FEATURE_FLAGS, config: { enableAll: false, overrides: { "headless-mode": true } }, pending, onSet() {},
+  }));
+  assert.match(render(null), /aria-label="mctl setup"/);
+  assert.doesNotMatch(render({ kind: "flag", id: "headless-mode", enabled: true }), /aria-label="mctl setup"/);
+  assert.doesNotMatch(render({ kind: "master", enabled: true }), /aria-label="mctl setup"/);
+  // Another flag changing leaves the menu where it is.
+  assert.match(render({ kind: "flag", id: "modv2-launcher", enabled: true }), /aria-label="mctl setup"/);
 });

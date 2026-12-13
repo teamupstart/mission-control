@@ -5,6 +5,7 @@ import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { ReportBlockerBody } from "../src/shared/protocol.ts";
 import { mkMuxHandle, mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
+import { seedGoal } from "./helpers/goal-seed.ts";
 
 // Durable session blockers (docs/plans/durable-session-blockers): the record is keyed by the
 // note key, so it has to survive a daemon restart for terminal and SDK sessions alike, follow
@@ -320,7 +321,7 @@ test("prompted completion is refused while blocked, and the same generation is c
   const noteKey = `agent-prompted-${++seq}`;
   const d = mkDiscovered({ agentSessionId: noteKey } as Partial<DiscoveredSession>);
   registry.applyDiscovery([d]);
-  registry.upsertGoal(d.syntheticId, {
+  seedGoal(registry, d.syntheticId, {
     prompt: "Implement the fix", text: "Implement the fix", objective: "Implement the fix",
     focus: "Implement the fix", relationship: "initial", rationale: "Initial task objective",
     objectiveVersion: 1, promptRevision: 1, resolvedPromptRevision: 1, pendingPrompts: [], source: "heuristic",

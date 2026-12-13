@@ -1,0 +1,171 @@
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { writtenReplyReceipt } from "@shared/voice-direct-answers.ts";
+import type { ToolCall, TranscriptMessage } from "@shared/types.ts";
+import type { EmitReplyRecord, TranscriptMessages, TranscriptSession, TranscriptSpec } from "../types.ts";
+import { jsonlMessages, jsonlReplyEvidence } from "../../transcript.ts";
+import { TOOL_INPUT_CAP } from "../claude/transcript.ts";
+import { agyPassiveRead, agyStep, type AgyStep } from "./meta.ts";
+
+// A Gemini session's history, read from the Antigravity CLI's own transcript file.
+//
+// THE one locator for an agy session (cross-phase contract: Phase 5 builds on it). Measured on
+// 1.5.28 (spike answer 16): every conversation keeps
+// `<gemini dir>/antigravity-cli/brain/<sessionId>/.system_generated/logs/transcript.jsonl`, one
+// JSON line per step. The gemini dir is `~/.gemini` unless agy is started with `--gemini-dir`,
+// and a launch that does so (`agy-home.ts`) links `antigravity-cli` back to the operator's own,
+// so the conversation always lands at the path below and a resume from any launch finds it.
+//
+// The live view comes from the ACP stream, through the driver; this file is history - the
+// dashboard's conversation pane, a restart, a resume. Read-only, format-guarded (`agyStep`):
+// a line of a shape this build does not know is skipped rather than rendered as a guess.
+
+export { AGY_PASSIVE_TAIL_BYTES, agyContextWindowSize, agyPassiveRead } from "./meta.ts";
+
+/** agy's default gemini dir, `~/.gemini`. Mission Control never writes in it. */
+export function agyGeminiDir(env: NodeJS.ProcessEnv = process.env): string {
+  return join(env.HOME?.trim() || homedir(), ".gemini");
+}
+
+/** The transcript file of one agy conversation. */
+export function agyTranscriptPath(agentSessionId: string, geminiDir = agyGeminiDir()): string {
+  return join(geminiDir, "antigravity-cli", "brain", agentSessionId, ".system_generated", "logs", "transcript.jsonl");
+}
+
+/** The file when it exists, else null: a new conversation has none until its first turn. */
+export function locateAgyTranscript(
+  session: Pick<TranscriptSession, "agentSessionId" | "transcriptPath">,
+  geminiDir = agyGeminiDir(),
+): string | null {
+  if (session.transcriptPath && existsSync(session.transcriptPath)) return session.transcriptPath;
+  if (!session.agentSessionId || !/^[A-Za-z0-9._-]+$/.test(session.agentSessionId)) return null;
+  const path = agyTranscriptPath(session.agentSessionId, geminiDir);
+  return existsSync(path) ? path : null;
+}
+
+/**
+ * The operator's words from a `USER_INPUT` step. agy wraps them in `<USER_REQUEST>` and appends
+ * metadata blocks (local time, settings changes) that are agy's, not the operator's.
+ */
+export function agyUserText(content: string): string {
+  const match = /<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/.exec(content);
+  return (match ? match[1]! : content).trim();
+}
+
+/** One `tool_calls` entry. transcript.jsonl JSON-encodes each argument value. */
+function agyToolCall(raw: unknown): ToolCall | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const call = raw as Record<string, unknown>;
+  const name = typeof call.name === "string" && call.name.trim() ? call.name.trim() : "tool";
+  const args = call.args;
+  if (!args || typeof args !== "object" || Array.isArray(args)) return { name };
+  const decoded: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(args)) {
+    if (typeof value !== "string") {
+      decoded[key] = value;
+      continue;
+    }
+    try {
+      decoded[key] = JSON.parse(value);
+    } catch {
+      decoded[key] = value;
+    }
+  }
+  // An MCP call is agy's `call_mcp_tool` naming its server and tool (as the ACP stream does,
+  // spike answer 5). It renders under the shared `mcp__<server>__<tool>` name with the tool's
+  // own arguments, so the chip and the activity rail read `mission-control:request_input`.
+  const server = decoded.ServerName;
+  const tool = decoded.ToolName;
+  if (name === "call_mcp_tool" && typeof server === "string" && server && typeof tool === "string" && tool) {
+    const inner = decoded.Arguments;
+    return toolCall(`mcp__${server}__${tool}`, inner && typeof inner === "object" && !Array.isArray(inner) ? inner as Record<string, unknown> : {});
+  }
+  return toolCall(name, decoded);
+}
+
+function toolCall(name: string, input: Record<string, unknown>): ToolCall {
+  if (Object.keys(input).length === 0) return { name };
+  const json = JSON.stringify(input);
+  return { name, input: json.length > TOOL_INPUT_CAP ? `${json.slice(0, TOOL_INPUT_CAP)}…` : json };
+}
+
+interface DecodedStep {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  tools: ToolCall[];
+  ts: number;
+  final: boolean;
+  interrupted: boolean;
+}
+
+function decode(step: AgyStep): DecodedStep | null {
+  const id = `step-${step.stepIndex}`;
+  const content = typeof step.record.content === "string" ? step.record.content : "";
+  if (step.type === "USER_INPUT") {
+    const text = agyUserText(content);
+    return text ? { id, role: "user", text, tools: [], ts: step.ts, final: false, interrupted: false } : null;
+  }
+  if (step.type !== "PLANNER_RESPONSE") return null;
+  const tools = Array.isArray(step.record.tool_calls)
+    ? step.record.tool_calls.map(agyToolCall).filter((call): call is ToolCall => call !== null)
+    : [];
+  const text = content.trim();
+  const interrupted = step.status.startsWith("CANCEL") || step.status === "ABORTED";
+  if (!text && tools.length === 0 && !interrupted) return null;
+  return { id, role: "assistant", text, tools, ts: step.ts, final: !!text && tools.length === 0 && !interrupted, interrupted };
+}
+
+/** One transcript line as the messages it renders. */
+export function parseAgyRecord(raw: unknown): TranscriptMessage[] {
+  const step = agyStep(raw);
+  const decoded = step ? decode(step) : null;
+  if (!decoded) return [];
+  const out: TranscriptMessage[] = [];
+  if (decoded.text || decoded.tools.length > 0) {
+    const receipt = decoded.final ? writtenReplyReceipt(decoded.text) : null;
+    out.push({
+      id: decoded.id,
+      role: decoded.role,
+      text: decoded.text,
+      tools: decoded.tools,
+      ts: decoded.ts,
+      ...(receipt ? { writtenReplyReceipt: receipt } : {}),
+    });
+  }
+  if (decoded.interrupted) {
+    out.push({ id: `interrupt:${decoded.id}`, role: "user", text: "[Request interrupted by user]", tools: [], ts: decoded.ts });
+  }
+  return out;
+}
+
+export function parseAgyMessages(records: readonly unknown[]): TranscriptMessage[] {
+  return records.flatMap((record) => parseAgyRecord(record));
+}
+
+function agyReplyEvidence(raw: unknown, emit: EmitReplyRecord): void {
+  const step = agyStep(raw);
+  const decoded = step ? decode(step) : null;
+  if (!decoded) return;
+  if (decoded.text || decoded.tools.length > 0) {
+    emit({ kind: "message", id: decoded.id, role: decoded.role, text: decoded.text, final: decoded.final });
+  }
+  if (decoded.interrupted) emit({ kind: "abort" });
+}
+
+export const agyMessages: TranscriptMessages = {
+  ...jsonlMessages({ parseBatch: (records) => parseAgyMessages(records), narration: () => null }),
+  replyEvidenceAfter: jsonlReplyEvidence(agyReplyEvidence),
+};
+
+export const geminiTranscript: TranscriptSpec = {
+  metaSource: "transcript",
+  locate: (session) => locateAgyTranscript(session),
+  locateByConversation: (session) => locateAgyTranscript({ agentSessionId: session.agentSessionId, transcriptPath: null }),
+  passiveRead: agyPassiveRead,
+  messages: agyMessages,
+  // The path is computed from the conversation id, so there is no cache to keep.
+  retain: null,
+  subagentLaunch: null,
+};

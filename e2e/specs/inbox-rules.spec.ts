@@ -194,14 +194,25 @@ test.describe("Inbox categories", () => {
     await expect(page.getByRole("heading", { name: "Inbox categories" })).toHaveCount(0);
     await enablePreview(page, daemon);
 
-    // Capture the event stream so the spec can deliver the watcher's frame for a halted run.
-    type StreamWindow = Window & { inboxRulesStream?: EventSource };
+    // Capture the event stream so the spec can deliver the watcher's frame for a halted run, and
+    // note when the daemon's snapshot has reached it: the snapshot replaces every pipeline run
+    // the dashboard holds, so a frame delivered before it is wiped as soon as it lands.
+    type StreamWindow = Window & { inboxRulesStream?: EventSource; inboxRulesSnapshot?: boolean };
     await page.addInitScript(() => {
       const Native = window.EventSource;
       window.EventSource = class extends Native {
         constructor(url: string | URL, options?: EventSourceInit) {
           super(url, options);
-          if (String(url) === "/events") (window as StreamWindow).inboxRulesStream = this;
+          if (String(url) !== "/events") return;
+          const stream = window as StreamWindow;
+          stream.inboxRulesStream = this;
+          stream.inboxRulesSnapshot = false;
+          this.addEventListener("message", (event) => {
+            if (stream.inboxRulesStream !== this) return;
+            try {
+              if ((JSON.parse(event.data) as { type?: string }).type === "snapshot") stream.inboxRulesSnapshot = true;
+            } catch { /* not a frame this spec reads */ }
+          });
         }
       };
     });
@@ -216,7 +227,7 @@ test.describe("Inbox categories", () => {
       steps: [], lastStep: "build_review", halt: { class: "needs-human", reason: "the build review found two blocking defects" },
       group: "building", prUrl: null, costTokens: null, updatedAt: Date.now(),
     };
-    await expect.poll(() => page.evaluate(() => Boolean((window as StreamWindow).inboxRulesStream))).toBe(true);
+    await expect.poll(() => page.evaluate(() => (window as StreamWindow).inboxRulesSnapshot === true)).toBe(true);
     await page.evaluate((event: ServerEvent) => {
       (window as StreamWindow).inboxRulesStream!.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) }));
     }, { type: "pipeline_upsert", run } as ServerEvent);
@@ -359,8 +370,11 @@ test.describe("A Stuck row set aside", () => {
     await expect(row()).toHaveCount(0);
     expect(await markFigure(page, "to answer")).toBe(0);
 
-    // A second rule shows at once, and dismissing it leaves the first rule's in force.
+    // A second rule shows at once, and dismissing it leaves the first rule's in force. The
+    // dismissal above moved on to the report, so the new row is chosen from the list.
     served = [escalated(id, "escalated-1")];
+    await inbox.getByRole("listbox", { name: "Inbox items" }).getByRole("option", { name: /Foreman escalation unanswered/ })
+      .click({ timeout: 15_000 });
     await expect(row()).toContainText("Foreman escalated: Approve the migration?", { timeout: 15_000 });
     await row().getByRole("button", { name: `Dismiss ${title} from the inbox` }).click();
     await expect(row()).toHaveCount(0);

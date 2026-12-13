@@ -1,4 +1,5 @@
 import { featureAction, featureVisit, endFeatureVisit } from "../lib/experience.ts";
+import { isAchievementsPaletteTarget } from "../achievements/telemetry.ts";
 import { useEffect, useId, useRef, useState } from "react";
 import {
   nextPaletteKind,
@@ -122,7 +123,8 @@ export function Palette({
   function activate(index: number): void {
     const row = rows[index];
     if (!row) { if (query.trim()) recordNoResult(); return; }
-    featureAction("search", "select");
+    // Achievements are kept out of telemetry: choosing their row records no search action.
+    if (!isAchievementsPaletteTarget(row.target)) featureAction("search", "select");
     if (row.target.kind === "toggle") {
       // Flip in place and stay open, exactly as the settings-only palette did. The switch
       // re-reads the binding on the next render, so a daemon round-trip that has not landed

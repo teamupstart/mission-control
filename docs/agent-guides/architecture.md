@@ -18,7 +18,10 @@ This guide expands the architecture rules referenced by the root `AGENTS.md`. Re
 | Resident loop store | `src/server/residents/loop-store.ts` | Durable loop transitions, wake claims and pacing transactions |
 | SDK supervisor | `src/server/sdk/supervisor.ts` | Daemon-owned embedded sessions |
 | Terminal registry | `src/server/terminal/registry.ts` | Multiplexer and emulator mechanisms |
-| Executable environment | `src/server/executables/` | Daemon-owned executable specifications, absolute resolution, provenance, refresh, and child PATH |
+| Executable environment | `src/server/executables/`, `src/server/platform/executable-environment.ts` | Daemon-owned executable specifications, absolute resolution, provenance, refresh, and child PATH. The ladder's platform locations and the login-shell PATH read come from a per-platform table; every platform resolves to its POSIX row |
+| Process inspection | `src/server/process-inspection/` | The `ps` and `lsof` reads of process discovery, cwd resolution, Codex rollouts, check start identity and the Pi generation lease, behind one per-platform inspector; every platform resolves to the POSIX one, which issues the same commands those sites did. The terminal resume guard and standalone scripts (`scripts/update-lock.mjs`, `scripts/recover-database.mjs`) still call `ps` directly |
+| Process lifetime | `src/server/platform/process-lifetime.ts` | Starting a child as the root of its own process tree (`treeRootOptions`) and signalling or killing that tree (`signalTree`, `killTree`); callers keep their own `spawn` call. A leaf (Node builtins only), because the Electron main process imports it too |
+| Native addon sources | `scripts/native-addon-sources.mjs` | Each listed addon's sources per platform; its `binding.gyp` reads `<@(addon_sources)`. A platform without sources gets none: the required state lock refuses it, the optional Keep Awake skips it |
 | Hook bridges | `hooks/` | Small Node processes that post hook events to the daemon |
 
 The live browser channel is SSE only. Do not add browser polling.
@@ -30,6 +33,17 @@ while daemons using independent homes may run concurrently. The kernel releases 
 process exit, including crashes; orderly shutdown closes SQLite before releasing it. The lock
 file and its metadata remain at the same path across restarts and upgrades and are not a state
 or database migration.
+
+The daemon's commits do not wait on the disk. `src/server/wal-checkpointer.ts` runs the writer at
+`synchronous=NORMAL`, so a commit only appends to the write-ahead log. A worker thread
+(`wal-checkpoint-worker.mjs`) makes PASSIVE checkpoint passes on its own connection and does the
+syncing. The writer's inline auto-checkpoint stays on only to bound the log's size. It is set to 64,000
+pages instead of 1,000, so an ordinary write burst ends long before it. It copies committed pages and writes
+no rows, so the daemon is still the only SQLite writer. A crash or kill of the process loses no
+commit. An OS crash or power loss can roll back commits since the last pass, which follows new
+writes within a second. If the worker cannot start or dies, the writer returns to SQLite's
+defaults and logs `[sqlite] checkpoint worker failed`. Orderly shutdown closes the worker's
+connection before the writer's.
 
 Electron requests shutdown over each owned utility's private message port and holds the shell
 open while Foreman and the daemon drain, bounded by the shared quit deadline. A utility timeout
@@ -140,6 +154,8 @@ Restoring-session rows are not `Session` objects. They have no driver and partic
 Sitrep, notification, selection, action, workflow, Foreman, or automation path. The supervisor owns
 their transient lifetime, while `Registry.sessions` remains the sole real-session collection.
 
+After each discovery sweep attempt, the poller asynchronously reads the current branch once per distinct live SDK checkout path. A checkout has a ten-second read budget. On timeout the poller logs the path, keeps the session's last branch and continues. Later sweeps skip that path until its original read settles.
+
 Discovery's unseen-session loop applies only to `runtime === "terminal"`. A missing terminal process says nothing about an SDK session.
 
 Managed Pi may yield its SDK handle while startup awaits project trust or an extension's
@@ -221,7 +237,9 @@ have completed before absence can start a clock.
 The observer issues claims through `TaskManager`'s shared repository cleanup queue. The
 manager revalidates ownership, the claim, occupancy, Git registration, changed files and
 publication before calling the provider, and at the destructive boundary under the native
-slot lock where applicable. Git fallback removes without force and keeps local branches.
+slot lock where applicable. Git fallback moves ignored files to evidence under the cleanup
+reservation when the sweep is enabled, then requires a strict clean status. It removes without
+force and keeps local branches.
 Archives must settle before teardown. Explicit cleanup and check-lease release retain their
 existing ownership paths. See the [retention policy](../worktrees-and-checks.md#task-worktree-retention)
 and [configuration reference](../configuration.md#task-worktree-retention).
@@ -329,12 +347,12 @@ task, and only for a caller `sessionControlCallerRefusal` accepts and a pinned r
 `Registry.setSessionControlEnabled` once the run's session has a `sessionControlIdentity` bound
 to the run's task, and records the conversation, cwd and work episode it applied to before it
 logs the grant. A grant it cannot apply or record is taken back and the record cleared. After SDK
-restore, on the first completed sweep, it re-applies the grant only when those three and the task
+restore, before resuming interrupted moves or on the first completed sweep, it re-applies the grant only when those three and the task
 match exactly, and otherwise clears the record. A revoke through the toggle route clears it
-through `ResidentManager.sessionControlRevoked` before the live grant is turned off. Resident
-launch and restore are the only resident callers of `setSessionControlEnabled(id, true)`; the
-session-control route's trusted menu click above is the other grant source, as
-[security](../security.md#delegated-session-control) states.
+through `ResidentManager.sessionControlRevoked` before the live grant is turned off.
+A same-revision model fallback or return can transfer a live grant once. The handoff record
+joins the old task's completion and durable session closure. A session-only grant stays
+ephemeral. See [security](../security.md#delegated-session-control).
 **Restart on new profile** arms the same resident-launch capability synchronously from its
 desktop click, using `residentRestartRequestId` and the displayed new revision. Its route passes
 the same caller check to `ResidentManager.launch`. The replacement receives its own grant only

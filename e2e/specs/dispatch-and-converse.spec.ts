@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import type { Locator, Page } from "@playwright/test";
 
 import { CONVERSATION_TEXT_MAX_LENGTH } from "../../src/shared/protocol.ts";
+import { WRAPUP_PR } from "../../src/shared/queue.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { argvValue, recordsIn } from "../fixtures/records.ts";
@@ -482,12 +483,22 @@ test("Ship it starts No-Mistakes Review through the workflow route", async ({
   await card.getByRole("tab", { name: "Work queue" }).click();
   const review = card.getByRole("button", { name: "Run No-Mistakes Review" });
   await expect(review).toBeVisible();
-  await expect(card.getByLabel("Direct shipping instruction")).toBeVisible();
+  const instruction = card.getByLabel("Direct shipping instruction");
+  await expect(instruction).toBeVisible();
+  // The default instruction names the repository instead of leaving it to gh: "open a PR"
+  // invites `gh pr create`, which on a fork reads the SSO-protected parent. It opens through
+  // the REST command that reads origin, and follows CI by the PR's URL.
+  await expect(instruction).toHaveValue(WRAPUP_PR);
+  await expect(instruction).toHaveValue(/repo=\$\(git remote get-url origin .* && gh api "repos\/\$repo\/pulls"/);
+  await expect(instruction).toHaveValue(/gh pr checks <pr-url> --watch/);
+  await expect(instruction).not.toHaveValue(/gh pr create/);
   await expect(card.getByRole("button", { name: "Send direct PR instruction" })).toBeVisible();
 
   if (process.env.MC_E2E_EVIDENCE) {
     mkdirSync(EVIDENCE, { recursive: true });
     console.log('OBSERVED Ship it panel exposes "Run No-Mistakes Review" beside the direct shipping path');
+    // eslint-disable-next-line no-console
+    console.log(`OBSERVED direct shipping instruction: ${await instruction.inputValue()}`);
     await card.screenshot({
       path: `${EVIDENCE}ship-it-review-control.png`,
     });
@@ -553,12 +564,23 @@ test("Ship it starts No-Mistakes Review through the workflow route", async ({
   }
 });
 
+// Foreman's first config and status read reflows everything above the tab strip, so a click
+// pressed before it lands and released after it misses the tab. Wait for both reads first.
+async function openForemanSafety(page: Page): Promise<void> {
+  await expect(page.getByRole("group", { name: "Cheap tier" })
+    .getByRole("radio", { name: "On", exact: true })).toBeEnabled();
+  await expect(page.getByRole("heading", { name: "Right now" })).toBeVisible();
+  const safety = page.getByRole("tab", { name: "Safety" });
+  await safety.click();
+  await expect(safety).toHaveAttribute("aria-selected", "true");
+}
+
 test("Foreman completion safeguards default on and persist independently", async ({
   dashboard,
   daemon,
 }) => {
   await dashboard.goto(`${daemon.baseURL}/#/settings/foreman`);
-  await dashboard.getByRole("tab", { name: "Safety" }).click();
+  await openForemanSafety(dashboard);
 
   const scout = dashboard.getByRole("checkbox", {
     name: "Skip automatic completion for Scout tasks",
@@ -570,6 +592,17 @@ test("Foreman completion safeguards default on and persist independently", async
   await expect(artifacts).toBeVisible();
   await expect(scout).toBeChecked();
   await expect(artifacts).toBeChecked();
+  // A ship or bugfix task's wording never retires it: the tooltip names the diff as its only evidence.
+  await artifacts.hover();
+  await expect(dashboard.locator(".tooltip")).toContainText(
+    "Ship, Bugfix, and Chat tasks with a Workflow are judged only by changed paths that are all mockups, plans, or research.",
+  );
+  if (process.env.MC_E2E_EVIDENCE) {
+    await dashboard.screenshot({ path: `${EVIDENCE}review-artifact-safeguard-tooltip.png` });
+    console.log("CAPTURED e2e/.artifacts/dispatch-and-converse/review-artifact-safeguard-tooltip.png");
+  }
+  await dashboard.mouse.move(0, 0);
+  await expect(dashboard.locator(".tooltip")).toHaveCount(0);
   const recoveryWait = dashboard.getByRole("spinbutton", {
     name: "Quiet minutes before first recovery",
   });
@@ -594,7 +627,7 @@ test("Foreman completion safeguards default on and persist independently", async
   }).toBe(37);
 
   await dashboard.reload();
-  await dashboard.getByRole("tab", { name: "Safety" }).click();
+  await openForemanSafety(dashboard);
   await expect(scout).toBeChecked();
   await expect(artifacts).not.toBeChecked();
   await expect(recoveryWait).toHaveValue("37");

@@ -1,4 +1,6 @@
-import { credentialRepair, repositoryProviderEnvironment } from "./persona-workload/credentials.ts";
+import {
+  credentialRejectedTwiceRepair, credentialRepair, repositoryProviderEnvironment,
+} from "./persona-workload/credentials.ts";
 import { codexTokenSplit } from "../harness/codex/usage.ts";
 import { reportLlmSpend, spendReportIsRecordable } from "../llm/spend.ts";
 import type { LlmSpendReport } from "@shared/llm-spend.ts";
@@ -19,8 +21,9 @@ import {
 import type { WorkflowStore } from "./store.ts";
 import { WorkflowRepositoryArtifactService } from "./repository-artifact/service.ts";
 import { LocalPersonaWorkloadExecutor } from "./persona-workload/executor.ts";
-import type { PersonaWorkloadExecutor } from "./persona-workload/contracts.ts";
+import type { PersonaWorkloadExecutor, ReviewCredentials } from "./persona-workload/contracts.ts";
 import { LocalRepositoryWorkloadOwnership } from "./persona-workload/local-ownership.ts";
+import { repositoryNodeRuntime, type RepositoryNodeRuntime } from "./persona-workload/node-runtime.ts";
 import { workflowLog } from "./log.ts";
 import { getWorkflowPolicy } from "./config.ts";
 
@@ -37,10 +40,43 @@ function untilAbort<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-async function binary(id: "node" | "git" | "claude" | "codex") {
+async function binary(id: "git" | "claude" | "codex") {
   const resolved = await locateExecutable(id);
   if (!resolved) throw new Error(`Repository reviewer requires ${id}`);
   return resolved.path;
+}
+
+export interface LocalRepositoryExecutorDependencies {
+  nodeRuntime: () => Promise<RepositoryNodeRuntime>;
+  binary: (id: "git" | "claude" | "codex") => Promise<string>;
+  providerEnvironment: typeof repositoryProviderEnvironment;
+}
+
+const LOCAL_EXECUTOR_DEPENDENCIES: LocalRepositoryExecutorDependencies = {
+  nodeRuntime: () => repositoryNodeRuntime(), binary, providerEnvironment: repositoryProviderEnvironment,
+};
+
+/**
+ * The local executor runs its worker and repository MCP on Mission Control's own runtime. It
+ * never asks the executable locator for `node`: an installed Node.js, its version and any
+ * version-manager shim stay out of the review path.
+ */
+export async function localRepositoryExecutor(
+  service: WorkflowRepositoryArtifactService,
+  local: Pick<LocalRepositoryWorkloadOwnership, "runProvider" | "recordHome">,
+  overrides: Partial<LocalRepositoryExecutorDependencies> = {},
+) {
+  const deps = { ...LOCAL_EXECUTOR_DEPENDENCIES, ...overrides };
+  const [node, git] = await Promise.all([deps.nodeRuntime(), deps.binary("git")]);
+  const worker = join(dirname(repositoryMcpServerPath()), "provider.mjs");
+  const runProvider: import("./persona-workload/providers.ts").RepositoryProvider = launch => local.runProvider(launch, node, worker);
+  return new LocalPersonaWorkloadExecutor({
+    materializer: service, repositoryMcpBundle: repositoryMcpServerPath(),
+    nodeBinary: node.command, nodeEnvironment: node.env, gitBinary: git, providerBinary: deps.binary,
+    providers: { claude: runProvider, codex: runProvider },
+    ownWorkspace: (id, path) => local.recordHome(id, path),
+    providerEnvironment: deps.providerEnvironment,
+  });
 }
 
 type ReviewInput = Pick<PersonaWorkloadRequest, "attemptId" | "submissionId" | "accounting" | "prompt" | "citationCorrectionOffset" | "images" | "deadline" | "execution">
@@ -136,28 +172,20 @@ export class RepositoryReview {
     });
   }
 
-  private async localExecutor(service: WorkflowRepositoryArtifactService) {
-    const [node, git] = await Promise.all([binary("node"), binary("git")]);
-    const worker = join(dirname(repositoryMcpServerPath()), "provider.mjs");
-    const runProvider: import("./persona-workload/providers.ts").RepositoryProvider = launch => this.local.runProvider(launch, node, worker);
-    return new LocalPersonaWorkloadExecutor({
-      materializer: service, repositoryMcpBundle: repositoryMcpServerPath(),
-      nodeBinary: node, gitBinary: git, providerBinary: binary,
-      providers: { claude: runProvider, codex: runProvider },
-      ownWorkspace: (id, path) => this.local.recordHome(id, path),
-      providerEnvironment: repositoryProviderEnvironment,
-    });
+  private localExecutor(service: WorkflowRepositoryArtifactService) {
+    return localRepositoryExecutor(service, this.local);
   }
 
-  async run(input: ReviewInput, shutdown: AbortSignal): Promise<string> {
+  /** `credentials` spans every workload of one review, so a retry never resends a refused copy. */
+  async run(input: ReviewInput, shutdown: AbortSignal, credentials?: ReviewCredentials): Promise<string> {
     const id = input.accounting.callId;
     if (this.dispatching.has(id)) throw new Error("Repository workload is already dispatching");
     this.dispatching.add(id);
-    try { return await this.dispatch(input, shutdown); }
+    try { return await this.dispatch(input, shutdown, credentials); }
     finally { this.dispatching.delete(id); }
   }
 
-  private async dispatch(input: ReviewInput, shutdown: AbortSignal): Promise<string> {
+  private async dispatch(input: ReviewInput, shutdown: AbortSignal, credentials?: ReviewCredentials): Promise<string> {
     const { offDiffFindings, ...workload } = input;
     const service = WorkflowRepositoryArtifactService.forRoot(this.store);
     const snapshot = service.activeSnapshot(input.submissionId);
@@ -220,6 +248,7 @@ export class RepositoryReview {
     let recorded = cursor.fork();
     let returnRecorded = false;
     let queriedRepository = false;
+    let providerStarted = false;
     const inspectedPaths = new Set<string>();
     try {
       signal.throwIfAborted();
@@ -230,6 +259,7 @@ export class RepositoryReview {
           const parsed = this.orderedSinkReturn(request, event, history);
           this.store.recordRepositoryReturn(request, parsed, eventHash(parsed));
         },
+        credentials,
       })[Symbol.asyncIterator]();
       while (true) {
         const next = await untilAbort(events.next(), signal);
@@ -243,6 +273,7 @@ export class RepositoryReview {
         this.store.recordRepositoryEvent(request, event, eventHash(event), () => Boolean(this.current(id)));
         recorded = cursor.fork();
         if (event.type === "persona_returned") returnRecorded = true;
+        if (event.type === "persona_started") providerStarted = true;
         if (event.type === "repository_query") {
           const { audit } = event;
           // The provider can issue a replacement on the same reader. Keep the
@@ -266,8 +297,10 @@ export class RepositoryReview {
         errorCode = terminal.result.code;
         const { diagnostic, capabilityReason, providerFailure } = terminal.result;
         if (providerFailure === "authentication") {
-          const repair = credentialRepair(request.execution.provider);
-          const reason = diagnostic && diagnostic !== repair ? repair + " " + diagnostic : repair;
+          // A credential preflight's diagnostic is already its repair; a provider's refusal needs one.
+          const provider = request.execution.provider;
+          const repair = credentials?.refusedAfterRetry ? credentialRejectedTwiceRepair(provider) : credentialRepair(provider);
+          const reason = !providerStarted && diagnostic ? diagnostic : [repair, diagnostic].filter(Boolean).join(" ");
           throw new ProviderFailure(reason, null, providerFailure);
         }
         if (providerFailure) throw new ProviderFailure(diagnostic ?? errorCode, null, providerFailure);

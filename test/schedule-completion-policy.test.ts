@@ -14,6 +14,7 @@ import {
 import type { ScheduleDefinition } from "../src/shared/schedules.ts";
 import { PROMPTED_COMPLETION_OUTCOMES } from "../src/shared/types.ts";
 import { tempDir } from "./temp-root.mjs";
+import { seedGoal } from "./helpers/goal-seed.ts";
 
 /**
  * What is at stake: a recurring mission that files work for ever, blocked for ever by one
@@ -523,7 +524,7 @@ test("the prompted-consumption route is what carries the verdict to the task", a
     prompt: objective,
     env: {},
   });
-  registry.upsertGoal(sessionId, {
+  seedGoal(registry, sessionId, {
     prompt: objective,
     text: objective,
     objective,
@@ -571,7 +572,11 @@ test("the prompted-consumption route is what carries the verdict to the task", a
  * finished one turn and parked idle, with no blocker, and whose reconciled objective carries
  * an operator-only handoff. Foreman's real prompted tick runs against the real routes.
  */
-function heldMissionRun(t: import("node:test").TestContext, prompt: string) {
+function heldMissionRun(
+  t: import("node:test").TestContext,
+  prompt: string,
+  kind: import("../src/shared/types.ts").TaskKind = "ship",
+) {
   const registry = new Registry();
   const kill = killRecorder();
   const tasks = new TaskManager(registry, kill.deps);
@@ -587,7 +592,7 @@ function heldMissionRun(t: import("node:test").TestContext, prompt: string) {
   });
   registry.bindLaunchedAgentSession(sessionId, "claude", noteKey);
   registry.upsertTask(mkTask({
-    id: taskId, status: "running", sessionId, repoRoot: "/repo",
+    id: taskId, kind, status: "running", sessionId, repoRoot: "/repo",
     scheduleId: schedule.id, scheduleOccurrenceId: occurrenceId, scheduledFor: T0 + HOUR,
   }));
 
@@ -605,7 +610,7 @@ function heldMissionRun(t: import("node:test").TestContext, prompt: string) {
   hook("UserPromptSubmit", at);
   workAndPark(at + 1);
   // What the goal refiner stores for that prompt: the hold rides along on the objective.
-  registry.upsertGoal(sessionId, {
+  seedGoal(registry, sessionId, {
     prompt, text: prompt, objective: `${prompt}\nAutomatic handoff: operator only`, focus: prompt,
     relationship: "initial", rationale: "Initial objective", objectiveVersion: 1,
     promptRevision: 1, resolvedPromptRevision: 1, pendingPrompts: [], source: "model",
@@ -639,7 +644,9 @@ test("a report run the operator kept off a PR is concluded by Foreman's own tick
   // as an operator-only handoff. Before the fix Foreman skipped it on every tick, wrote no
   // queue row and no log line, and the task stayed running so `skip-active` would refuse the
   // next occurrence. Its earlier runs, with the same report but no recorded hold, retired.
-  const f = heldMissionRun(t, "Write the weekly dependency report. Do not open a PR.");
+  // A report mission is a Scout: a ship task's wording no longer retires it as a review
+  // artifact, so under a ship kind the same run is held for the operator instead.
+  const f = heldMissionRun(t, "Write the weekly dependency report. Do not open a PR.", "scout");
   const session = f.registry.getSession(f.sessionId)!;
   assert.equal(session.state, "idle", "fixture must actually be idle");
   assert.equal(session.blocker, null);
@@ -657,7 +664,7 @@ test("a report run the operator kept off a PR is concluded by Foreman's own tick
   const decision = f.registry.getQueue(f.sessionId)?.promptedDecision;
   assert.equal(decision?.outcome, "retired");
   assert.equal(decision?.logicalKey, f.noteKey, "the queue row is the conversation's own");
-  assert.match(decision?.summary ?? "", /review artifact/);
+  assert.match(decision?.summary ?? "", /scout/);
   const until = Date.now() + 2_000;
   while (f.registry.getTask(f.taskId)?.status !== "done" && Date.now() < until) {
     await new Promise((r) => setTimeout(r, 10));

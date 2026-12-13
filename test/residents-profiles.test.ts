@@ -124,7 +124,7 @@ test("a revision fills every later section with its defaults and round-trips unc
     execution: { agent: "claude", model: null, effort: null },
     workspace: { defaultRepoRoot: null, additionalRepoRoots: [] },
     board: { colorId: "cyan", label: null, pin: true },
-    loop: { prompt: "Continue your standing task. Check what has changed since your last iteration, act on it, and end with a one-line status. Before asking the operator anything, check whether your earlier questions were answered, and do not ask again a question that is still open. Call `schedule_next_iteration` if you need to wake sooner or later than usual.", delaySeconds: 300, minDelaySeconds: 60, maxDelaySeconds: 3600, iterationCap: 200, spendCapUsd: 20, contextThreshold: 70, compactionFocus: "" },
+    loop: { enabled: true, prompt: "Continue your standing task. Check what has changed since your last iteration, act on it, and end with a one-line status. Before asking the operator anything, check whether your earlier questions were answered, and do not ask again a question that is still open. Call `schedule_next_iteration` if you need to wake sooner or later than usual.", delaySeconds: 300, minDelaySeconds: 60, maxDelaySeconds: 3600, iterationCap: 200, spendCapUsd: 20, contextThreshold: 70, compactionFocus: "" },
     authority: { controlOtherSessions: false },
     mcp: { nativeSources: "pinned", inheritDefaults: true, selected: [] },
     schedule: { enabled: false, days: [1, 2, 3, 4, 5], start: "09:00", end: "17:00", timeZone: null },
@@ -295,6 +295,60 @@ test("create, compare-and-set update, and archive write immutable revisions and 
   }
 });
 
+test("Inbox is reserved when creating or editing a resident reference name", async () => {
+  const name = "Release Captain";
+  const settings = body(name, { identity: { name, referenceName: " InBox " } });
+  const refusal = { status: 400, json: { error: "InBox is reserved for the voice command that opens the Inbox. Choose another reference name." } };
+  assert.deepEqual(await request("POST", "/api/residents/profiles", { settings }), refusal);
+  const created = await request("POST", "/api/residents/profiles", { settings: body(name) });
+  assert.equal(created.status, 201);
+  const profile = created.json as unknown as ResidentProfile;
+  assert.deepEqual(await request("PATCH", `/api/residents/profiles/${profile.id}`, { expectedRevision: 1, settings }), refusal);
+});
+
+test("an unrelated resident edit preserves a legacy Inbox reference name", async () => {
+  const name = "Release Captain";
+  const identity = { name, referenceName: "Inbox" };
+  const legacy = store.createResidentProfile({
+    id: "legacy-inbox", at: 1,
+    settings: ResidentProfileRevisionSchema.parse(body(name, { identity })),
+  });
+  registry.upsertResidentProfile(legacy);
+  const saved = await request("PATCH", `/api/residents/profiles/${legacy.id}`, {
+    expectedRevision: 1, settings: body(name, { identity, instructions: { markdown: "Watch the release." } }),
+  });
+  assert.equal(saved.status, 200);
+  const revision = store.residentProfileRevision(legacy.id, 2);
+  assert.equal(revision?.instructions.markdown, "Watch the release.");
+  assert.equal(revision?.identity.referenceName, "Inbox");
+});
+
+test("a voice practice call sign is refused as a reference name, but one saved before the reservation still saves", async () => {
+  const refusal = (name: string) => `${name} is reserved for the voice practice agents, so no other agent can take it. Choose another reference name.`;
+  const created = await request("POST", "/api/residents/profiles", { settings: body("Release Captain", { identity: { name: "Release Captain", referenceName: " echo " } }) });
+  assert.deepEqual(created, { status: 400, json: { error: refusal("echo") } });
+  assert.equal(registry.listResidentProfiles().length, 0, "nothing was created");
+
+  // Saved with Echo by a build from before the reservation.
+  const legacy = store.createResidentProfile({
+    id: "legacy-echo", at: 1,
+    settings: ResidentProfileRevisionSchema.parse(body("Release Captain", { identity: { name: "Release Captain", referenceName: "Echo" } })),
+  });
+  registry.upsertResidentProfile(legacy);
+  const kept = await request("PATCH", `/api/residents/profiles/${legacy.id}`, {
+    expectedRevision: 1, settings: body("Release Captain", { identity: { name: "Release Captain", referenceName: "Echo" }, instructions: { markdown: "Watch it." } }),
+  });
+  assert.equal(kept.status, 200, "an unrelated edit re-sends the name it read back");
+  const moved = await request("PATCH", `/api/residents/profiles/${legacy.id}`, {
+    expectedRevision: 2, settings: body("Release Captain", { identity: { name: "Release Captain", referenceName: "Nova" } }),
+  });
+  assert.deepEqual(moved, { status: 400, json: { error: refusal("Nova") } });
+  const renamed = await request("PATCH", `/api/residents/profiles/${legacy.id}`, {
+    expectedRevision: 2, settings: body("Release Captain", { identity: { name: "Release Captain", referenceName: "Scout" } }),
+  });
+  assert.equal(renamed.status, 200);
+});
+
 test("saving refuses a missing or archived Persona, and the routes refuse malformed bodies", async () => {
   assert.equal((await request("POST", "/api/residents/profiles", { settings: { identity: { name: "X" }, persona: { personaId: "nope" } } })).status, 400);
   assert.equal((await request("POST", "/api/residents/profiles", { settings: { identity: { name: "X" }, persona: { personaId: "archived" } } })).status, 400);
@@ -422,6 +476,56 @@ test("a section or field written by a newer build survives this build reading, e
   assert.deepEqual(stored.instructions, { markdown: "Edited here." });
   // And the revision it replaced is untouched.
   assert.deepEqual(store.storedResidentSettings(profile.id, 1)!.marker, { color: "cyan", label: "FWD" });
+});
+
+test("a harness change drops a conflicting inherited fallback but still rejects an explicit one", async () => {
+  const execution = { agent: "claude", fallback: { agent: "codex", model: "gpt-5.6-terra" } };
+  const created = await request("POST", "/api/residents/profiles", { settings: body("Sidekick copy", { execution }) });
+  assert.equal(created.status, 201);
+  const profile = created.json as unknown as ResidentProfile;
+  const endpoint = `/api/residents/profiles/${profile.id}`;
+  const terra = { agent: "codex", model: "gpt-5.6-terra" };
+  const rejected = await request("PATCH", endpoint, {
+    expectedRevision: 1,
+    settings: body(profile.name, { execution: { ...terra, fallback: execution.fallback } }),
+  });
+  assert.equal(rejected.status, 400);
+
+  const saved = await request("PATCH", endpoint, {
+    expectedRevision: 1,
+    settings: body(profile.name, { execution: terra }),
+  });
+  assert.equal(saved.status, 200, JSON.stringify(saved.json));
+  assert.equal(saved.json.revision, 2);
+  assert.deepEqual(store.residentProfileRevision(profile.id, 2)?.execution, { ...terra, effort: null, fallback: null });
+  assert.deepEqual(store.residentProfileRevision(profile.id, 1)?.execution, profile.settings.execution);
+});
+
+test("a saved same-harness fallback no longer hides the profile or prevents subsequent edits", async () => {
+  const terra = { agent: "codex", model: "gpt-5.6-terra", effort: null };
+  const created = await request("POST", "/api/residents/profiles", {
+    settings: body("Affected Sidekick copy", { execution: { agent: "claude", fallback: terra } }),
+  });
+  assert.equal(created.status, 201);
+  const profile = created.json as unknown as ResidentProfile;
+  // The earlier writer left the old Codex fallback on the new Codex revision.
+  const storedSettings = { ...profile.settings, execution: { ...terra, fallback: terra, futureField: true } };
+  const db = openDb();
+  db.prepare("INSERT INTO resident_profile_revisions (profile_id, revision, settings_json, created_at) VALUES (?, 2, ?, ?)")
+    .run(profile.id, JSON.stringify(storedSettings), profile.updatedAt);
+  db.prepare("UPDATE resident_profiles SET revision = 2 WHERE id = ?").run(profile.id);
+
+  const recovered = store.listLiveResidentProfiles().find((candidate) => candidate.id === profile.id);
+  assert.equal(recovered?.revision, 2);
+  assert.deepEqual(recovered.settings.execution, { ...terra, fallback: null });
+  const saved = await request("PATCH", `/api/residents/profiles/${profile.id}`, {
+    expectedRevision: 2,
+    settings: body("Recovered Sidekick copy", { execution: terra }),
+  });
+  assert.equal(saved.status, 200, JSON.stringify(saved.json));
+  assert.equal(saved.json.revision, 3);
+  assert.deepEqual(store.storedResidentSettings(profile.id, 3)?.execution, { ...terra, fallback: null, futureField: true });
+  assert.deepEqual(store.residentProfileRevision(profile.id, 1)?.execution, profile.settings.execution);
 });
 
 test("skill source routes validate registrations, rescan on demand, and keep the index out of SSE", async () => {
@@ -620,4 +724,35 @@ test("malformed stored sources keep global skills readable and require the curre
     if (original) db.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES (?, ?)").run(key, original.value);
     else db.prepare("DELETE FROM app_config WHERE key = ?").run(key);
   }
+});
+
+test("the profile API creates new residents on call and inherits the saved loop switch on a revision", async () => {
+  const settings = body("API on call");
+  const created = await request("POST", "/api/residents/profiles", { settings });
+  assert.equal(created.status, 201, JSON.stringify(created.json));
+  const profile = created.json as unknown as ResidentProfile;
+  assert.equal(profile.settings.loop.enabled, false, "a new profile that omits the switch starts on call");
+  const looping = await request("POST", "/api/residents/profiles", { settings: body("API looping", { loop: { enabled: true } }) });
+  assert.equal((looping.json as unknown as ResidentProfile).settings.loop.enabled, true);
+  const path = `/api/residents/profiles/${profile.id}`;
+  let revision = 1;
+  for (const [loop, expected] of [
+    [undefined, false], [{}, false], [{ enabled: true }, true], [undefined, true], [{ delaySeconds: 600 }, true], [{ enabled: false }, false],
+  ] as const) {
+    const result = await request("PATCH", path, { settings: { ...settings, ...(loop ? { loop } : {}) }, expectedRevision: revision });
+    assert.equal(result.status, 200, JSON.stringify(result.json));
+    revision++;
+    assert.equal(store.residentProfileRevision(profile.id, revision)?.loop.enabled, expected, JSON.stringify(loop));
+  }
+});
+
+test("a revision saved before the loop could be turned off reads as looping, and an edit that omits the switch keeps it looping", async () => {
+  const created = await request("POST", "/api/residents/profiles", { settings: body("Legacy looper", { loop: { enabled: true } }) });
+  const profile = created.json as unknown as ResidentProfile;
+  openDb().prepare("UPDATE resident_profile_revisions SET settings_json = json_remove(settings_json, '$.loop.enabled') WHERE profile_id = ? AND revision = 1")
+    .run(profile.id);
+  assert.equal(store.residentProfileRevision(profile.id, 1)?.loop.enabled, true);
+  const saved = await request("PATCH", `/api/residents/profiles/${profile.id}`, { expectedRevision: 1, settings: body("Legacy looper") });
+  assert.equal(saved.status, 200);
+  assert.equal((saved.json as unknown as ResidentProfile).settings.loop.enabled, true);
 });

@@ -1,6 +1,6 @@
 /** Global task retention policy; independent of native pool reconciliation. */
 export const TASK_RETENTION_DEFAULT_DAYS = 7;
-export const TASK_RETENTION_MIN_DAYS = 7;
+export const TASK_RETENTION_MIN_DAYS = 1;
 export const TASK_RETENTION_MAX_DAYS = 90;
 export const RETENTION_DAY_MS = 24 * 60 * 60 * 1000;
 export const RETENTION_OBSERVE_INTERVAL_MS = 6 * 60 * 60 * 1000;

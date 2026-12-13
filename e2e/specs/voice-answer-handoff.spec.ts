@@ -70,7 +70,9 @@ test("a stalled card report cannot block a newer report after the question close
     await expect(page.getByRole("button", { name: "Submit now" })).toHaveCount(0);
   } finally {
     release.resolve();
-    await page.unrouteAll({ behavior: "wait" });
+    // The dashboard aborts a report it has superseded or timed out. A held one it aborted
+    // cannot be fulfilled, and Playwright's "wait" never settles for that route.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
   }
 });
 

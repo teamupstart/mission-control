@@ -53,7 +53,8 @@ contextBridge.exposeInMainWorld("missionDesktop", {
       ipcRenderer.on("mission:recently-heard", listener);
       return () => ipcRenderer.off("mission:recently-heard", listener);
     },
-    revealVoiceDashboard: () => ipcRenderer.send("mission:voice-reveal-dashboard"),
+    // `activate`: a voice focus with "Bring Mission Control forward" on may take focus from another app.
+    revealVoiceDashboard: (options?: { activate?: boolean }) => ipcRenderer.send("mission:voice-reveal-dashboard", options?.activate === true),
     fixVoiceMicrophone: (): Promise<"checked" | "unavailable"> => ipcRenderer.invoke("mission:voice-microphone"),
     checkVoiceMicrophone: (): Promise<"checked" | "unavailable"> => ipcRenderer.invoke("mission:voice-microphone", "check"),
   }),

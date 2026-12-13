@@ -703,6 +703,12 @@ A batch parked for a superseded endpoint keeps its payload so Phase 2 can offer 
 discard or transfer choice, and is released on the same seven-day window once that choice has
 gone stale.
 
+The periodic sweep finds journal and terminal delivery rows by indexed age. It drops at most
+500 journal payloads for age and another 500 for capacity per transaction. If a capacity batch reaches its limit while the store is still under
+pressure, the daemon yields for 25 ms before starting another capacity batch. Each batch
+rechecks the byte budget and prunes consumed payloads in sequence order, so a clock rollback
+cannot make it scan the unread backlog beyond that checkpoint. The age sweep keeps its ten-minute cadence.
+
 The stricter of age and capacity wins. Shedding under capacity pressure re-checks the budget
 between every drop and stops as soon as it is back under the mark, so a brief overshoot costs
 the oldest batch or two rather than the whole queue. Loss is always counted and visible in the
@@ -820,7 +826,10 @@ the list, such as a dashboard validator, reads it from there rather than restati
     Removed from `mission.session.effort.selections`: `applies`. Contributions that differ only
     in a dropped label aggregate into one series. Every dropped label is still on the matching
     span, either as a span attribute or, for `actor`, as `mission.actor.kind`, which every span
-    carries. A test refuses a shape that drops a label no span carries.
+    carries. A test refuses a shape that drops a label no span carries. `outcome` on
+    `mission.dispatches` and `origin` on `mission.sessions.started` stay, because the
+    [task-launch adoption panels](observability-dashboards.md#installations-that-launched-a-task)
+    filter on them, and `test/telemetry-task-launch-adoption.test.ts` refuses a shape that drops them.
   - **Distributions only where percentiles matter.** `mission.session.turn.duration`,
     `mission.dispatch.duration`, `mission.workflow.duration` and `mission.workflow.node.duration`
     stay histograms. Every other histogram is exported as a `<name>.sum` counter, in the

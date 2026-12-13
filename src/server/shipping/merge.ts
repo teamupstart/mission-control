@@ -1,3 +1,4 @@
+import { noteAchievementActivity } from "../achievements/activity.ts";
 import { getInspectorPr, updateInspectorPr } from "../db.ts";
 import { mergePr } from "../inspector/github.ts";
 import { mergeVerdict } from "@shared/shipping.ts";
@@ -176,5 +177,7 @@ export async function maybeMerge(
     { state: "closed", mergedAt: now, mergeBlock: null, lastError: null, nextAttemptAt: null },
     now,
   );
+  // The stamp raises no registry event, and a YOLO merge is what Trusted hands counts.
+  noteAchievementActivity();
   return true;
 }

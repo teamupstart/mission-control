@@ -14,6 +14,7 @@ process.env.MISSION_PRODUCT_ISSUE_CLIENT = "browser";
 process.env.MISSION_CLAUDE_BIN = "/bin/echo";
 process.env.MISSION_CODEX_BIN = "/bin/echo";
 process.env.MISSION_PI_BIN = "/bin/echo";
+process.env.MISSION_AGY_BIN = "/bin/echo";
 process.env.MISSION_MCP_SERVER = join(home, "server.mjs");
 process.env.MISSION_CODEX_HOOK = join(home, "codex-hook.mjs");
 writeFileSync(process.env.MISSION_CODEX_HOOK, "// Registration fixture.\n");
@@ -416,4 +417,26 @@ test("workflow-required evidence is refused early, while one successful probe re
   assert.equal(probes, 1, "preparation and launch must use one installation reading");
   assert.equal(verified, 1, "an extension still owes the existing bundle tool check");
   assert.equal(spawned, true, registry.getTask("installed-pi")!.error!);
+});
+
+test("a Gemini scout passes the Mission tools check on agy acp and reaches provisioning", async () => {
+  // Gemini runs on agy acp only: Mission's server rides each session/new, so a scout that
+  // requires Mission's tools is never refused for want of a terminal launch home.
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { GEMINI_INTEGRATION_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: GEMINI_INTEGRATION_FLAG_ID, enabled: true }).ok, true);
+  try {
+    const clone = repo();
+    const registry = new Registry();
+    // The same scout on the Agent SDK runtime passes the availability check and reaches provisioning.
+    registry.upsertTask(mkTask({ id: "gemini-sdk-scout", kind: "scout", agent: "gemini", status: "backlog", repoRoot: clone }));
+    let reached = false;
+    await new Dispatcher(registry, async () => {}, {
+      resolveRuntime: () => "sdk",
+      resolveBases: async () => { reached = true; throw new Error("captured after the tools check"); },
+    }).dispatch("gemini-sdk-scout");
+    assert.equal(reached, true, registry.getTask("gemini-sdk-scout")!.error!);
+  } finally {
+    applyFeatureFlagIntent({ kind: "flag", id: GEMINI_INTEGRATION_FLAG_ID, enabled: false });
+  }
 });

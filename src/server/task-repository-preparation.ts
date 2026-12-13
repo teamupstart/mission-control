@@ -3,6 +3,7 @@ import { kindMissionMcpRequirement } from "./mission-mcp.ts";
 import { missionToolsAvailability } from "./mission-tools.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import type { AgentType, TaskKind } from "@shared/types.ts";
+import { ensureGhDefaultRepository } from "./github/repository.ts";
 import { resolveTaskAgent } from "./harnesses.ts";
 import { isScanUnavailable, listRepos, resolveTaskRepoRoot, resolveTaskRepoSet } from "./repos.ts";
 
@@ -44,11 +45,16 @@ export async function resolveTaskRepositorySelector(selector: string): Promise<
     };
   }
   const candidates = new Set<string>();
+  let unanswered: string | null = null;
   for (const match of matches) {
     const resolved = await resolveTaskRepoRoot(match);
     if (resolved.ok) candidates.add(resolved.repoRoot);
+    else if (resolved.unanswered) unanswered ??= resolved.error;
   }
   const canonical = [...candidates].sort();
+  // A match git did not answer for is neither missing nor ruled out, so it can make a sole
+  // candidate ambiguous; only two answered candidates prove ambiguity without it.
+  if (unanswered && canonical.length <= 1) return { ok: false, status: 409, error: unanswered };
   if (canonical.length === 0) {
     return {
       ok: false,
@@ -106,5 +112,7 @@ export async function prepareTaskRepositories(
     const tools = await missionToolsAvailability(agent);
     if (!tools.available) return { ok: false, status: 400, error: tools.reason! };
   }
+  // So an agent's bare `gh issue view 12` resolves to origin, not a fork's parent.
+  for (const root of [resolved.repoRoot, ...resolved.extraRepoRoots]) await ensureGhDefaultRepository(root);
   return { ...resolved, agent };
 }

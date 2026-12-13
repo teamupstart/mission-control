@@ -1,8 +1,9 @@
-import type { ToolCall, TranscriptMessage } from "@shared/types.ts";
+import type { ToolCall, TranscriptMessage } from "./types.ts";
 
-// The session detail's tool-call presentation. Pure, and here rather than in the
+// The tool-call presentation of a transcript. Pure, and here rather than in a
 // component, so the parsing heuristics below can be checked against real transcript
-// inputs in a table test instead of through a DOM.
+// inputs in a table test instead of through a DOM. Shared so the dashboard, and the
+// Claude Code inbox pane planned to follow, name a tool call and fold a turn the same way.
 
 /**
  * A rendered chip: what was invoked, and - the point of this module - what it was
@@ -245,6 +246,10 @@ const DETAIL_KEYS: Record<string, readonly string[]> = {
   toolsearch: ["query"],
   artifact: ["file_path"],
   senduserfile: ["caption"],
+  // The Antigravity CLI's own tools spell their arguments in PascalCase (measured on agy 1.5.28,
+  // `probe-1.5.28.jsonl` and its transcript sample).
+  view_file: ["AbsolutePath"],
+  write_file: ["Path"],
 };
 /** Fallback for a tool we don't know (MCP servers, new built-ins). */
 const GENERIC_KEYS = ["description", "name", "file_path", "path", "pattern", "query", "url"];
@@ -253,10 +258,10 @@ const GENERIC_KEYS = ["description", "name", "file_path", "path", "pattern", "qu
  * The tools that run a command line, across harnesses.
  *
  * Claude calls it `Bash`; Codex records `exec` (and `exec_command`, `shell`, `local_shell`
- * depending on which tool the model reached for). They are one kind of call to a reader, and
+ * depending on which tool the model reached for); the Antigravity CLI calls it `run_command`. They are one kind of call to a reader, and
  * naming them here is what keeps that judgement in one place instead of in each rendering.
  */
-const SHELL_TOOLS = new Set(["bash", "bashoutput", "exec", "exec_command", "shell", "local_shell"]);
+const SHELL_TOOLS = new Set(["bash", "bashoutput", "exec", "exec_command", "shell", "local_shell", "run_command"]);
 /**
  * Where a shell call keeps its command line. First one present wins.
  *
@@ -264,8 +269,9 @@ const SHELL_TOOLS = new Set(["bash", "bashoutput", "exec", "exec_command", "shel
  * `tools.exec_command({ cmd: "…" })` call rather than a top-level field. Measured over 32 real
  * rollouts, reading these two keys names 598 of 927 calls - about 80% of `exec` calls, the rest
  * being `wait` (no command to name) and `apply_patch` payloads (a patch, not a command line).
+ * `CommandLine` is the Antigravity CLI's `run_command` argument.
  */
-const SHELL_KEYS = ["command", "cmd"];
+const SHELL_KEYS = ["command", "cmd", "CommandLine"];
 
 /** Display name for a tool: `mcp__chrome-devtools__click` reads `chrome-devtools:click`. */
 function chipName(name: string): string {

@@ -18,6 +18,7 @@ import {
   type RepositoryResult,
   type RepositoryQueryAuditMetadata,
   type RepositoryEvidenceHandle,
+  REPOSITORY_MAX_BLOB_BYTES,
 } from "@shared/repository-access.ts";
 import {
   approvedPath,
@@ -28,6 +29,8 @@ import { repositoryGit } from "./git.ts";
 import type { z } from "zod";
 
 type Code = NonNullable<RepositoryResult["code"]>;
+/** Output ceiling for Git commands other than blob reads (trees, commits, blame). */
+const COMMAND_OUTPUT_BYTES = 1048576;
 class Refusal extends Error {
   constructor(readonly code: Code) {
     super(code);
@@ -81,7 +84,16 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
   let bytesServed = 0;
   let auditBroken = false;
   let tail: Promise<unknown> = Promise.resolve();
-  const git = async (args: string[], signal: AbortSignal): Promise<Buffer> => {
+  // Git's output buffer bounds daemon memory, not the response: every call result is
+  // paged separately by `callBytes`. Command output stays at 1 MiB; a blob may be as large
+  // as any object a snapshot can hold, because a window is cut only after the whole text
+  // is scrubbed.
+  const git = async (
+    args: string[],
+    signal: AbortSignal,
+    maxBuffer = COMMAND_OUTPUT_BYTES,
+    overflow: Code = "budget_exhausted",
+  ): Promise<Buffer> => {
     try {
       return await repositoryGit(
         options.gitBinary,
@@ -89,14 +101,14 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
         args,
         signal,
         budgets.callMs,
-        Math.max(budgets.callBytes, 1048576),
+        maxBuffer,
       );
     } catch (error) {
       if (
         (error as NodeJS.ErrnoException).code ===
         "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
       )
-        throw new Refusal("budget_exhausted");
+        throw new Refusal(overflow);
       signal.throwIfAborted();
       throw new Refusal("unavailable");
     }
@@ -113,7 +125,7 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
     return record;
   };
   const blob = async (id: string, signal: AbortSignal): Promise<Buffer> =>
-    git(["cat-file", "blob", id], signal);
+    git(["cat-file", "blob", id], signal, REPOSITORY_MAX_BLOB_BYTES, "oversized");
   const treeEntry = async (tree: string, path: string, signal: AbortSignal) => {
     allow(path);
     const output = await git(["ls-tree", "-z", tree, "--", path], signal);
@@ -138,7 +150,7 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
       data = await blob(id, signal);
     } catch (error) {
       signal.throwIfAborted();
-      if (error instanceof Refusal && error.code === "budget_exhausted")
+      if (error instanceof Refusal && error.code === "oversized")
         return { kind: "oversized" };
       throw error;
     }

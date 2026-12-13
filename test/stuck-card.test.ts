@@ -224,10 +224,11 @@ test("with voice on, a Stuck row's header and accessible names use the title, wi
     onOpenRun: () => undefined,
     onDismiss: () => undefined,
   })));
-  const head = html.match(/<div class="inbox-head">([\s\S]*?)<span class="inbox-meta">/)![1]!;
-  assert.match(head, /<strong>Fix the parser<\/strong><span class="cs-mark cs-badge">/);
-  assert.match(head, /<span class="sr-only">Call sign <\/span>&quot;Granite&quot;<\/span>$/);
-  assert.doesNotMatch(head, /<strong>Granite<\/strong>/, "the call sign never stands in for the title");
+  const head = html.match(/<header class="inbox-head">([\s\S]*?)<\/header>/)![1]!;
+  // The inbox's head: the title on its own line, then the quoted call sign first among the facts.
+  assert.match(head, /<strong class="inbox-head-name">Fix the parser<\/strong>/);
+  assert.match(head, /<div class="inbox-head-facts"><span class="cs-mark cs-inline">[\s\S]*?<span class="sr-only">Call sign <\/span>&quot;Granite&quot;<\/span>/);
+  assert.doesNotMatch(head, />Granite<\/strong>/, "the call sign never stands in for the title");
   // Accessible names follow the row's visible title, as every other inbox row's Dismiss does.
   assert.match(html, /aria-label="Fix the parser is stuck"/);
   assert.match(html, /aria-label="Dismiss Fix the parser from the inbox"/);
@@ -239,7 +240,7 @@ test("with voice on, a Stuck row's header and accessible names use the title, wi
 
 test("without a call sign, a Stuck row's header is its title alone", () => {
   const html = draw(stall({ kind: "unfinished-work", task, queueOpen: 0 }));
-  const head = html.match(/<div class="inbox-head">([\s\S]*?)<span class="inbox-meta">/)![1]!;
-  assert.match(head, /<strong>Fix the parser<\/strong>$/);
+  const head = html.match(/<header class="inbox-head">([\s\S]*?)<\/header>/)![1]!;
+  assert.match(head, /<strong class="inbox-head-name">Fix the parser<\/strong>/);
   assert.doesNotMatch(html, /cs-mark/);
 });

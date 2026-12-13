@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { playChime, recordFallbackSound, unlockAudio } from "../src/web/lib/chime.ts";
+import { chimeGate, chimeVoice, playChime, recordFallbackSound, unlockAudio } from "../src/web/lib/chime.ts";
 
 test("chime availability distinguishes autoplay suspension, rate limiting and playback failures", (t) => {
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -76,4 +76,25 @@ test("chime availability distinguishes autoplay suspension, rate limiting and pl
   now += 1_300;
   audioState = "closed";
   assert.equal(playChime("attention"), "unavailable");
+});
+
+test("the achievement chimes are their own figures, distinct from the alert and voice routing chimes", () => {
+  const unlock = chimeVoice("achievement");
+  const level = chimeVoice("achievement-level");
+  // A short rising two-note figure, and a longer one for a level-up that opens the same way.
+  assert.equal(unlock.notes.length, 2);
+  assert.ok(unlock.notes[1]! > unlock.notes[0]!, "rising");
+  assert.ok(level.notes.length > unlock.notes.length);
+  assert.deepEqual(level.notes.slice(0, 1), unlock.notes.slice(0, 1));
+  assert.ok(level.ring > unlock.ring, "the level-up rings a little longer");
+  for (const kind of ["info", "attention"] as const) {
+    const alert = chimeVoice(kind);
+    assert.notDeepEqual({ notes: unlock.notes, wave: unlock.wave }, { notes: alert.notes, wave: alert.wave }, `distinct from ${kind}`);
+    assert.notDeepEqual({ notes: level.notes, wave: level.wave }, { notes: alert.notes, wave: alert.wave }, `level distinct from ${kind}`);
+  }
+  // They keep the shared rate limit, and an urgent alert still cuts through one.
+  assert.equal(chimeGate(1000, 500, "achievement", "info"), false);
+  assert.equal(chimeGate(1000, 500, "attention", "achievement"), true);
+  assert.equal(chimeGate(1000, 500, "attention", "attention"), false);
+  assert.equal(chimeGate(2000, 500, "achievement-level", "achievement"), true);
 });

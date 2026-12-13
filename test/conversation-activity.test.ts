@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { TranscriptMessage } from "../src/shared/types.ts";
 import { observedActivity } from "../src/web/lib/conversation-activity.ts";
-import { toolChip } from "../src/web/lib/tools.ts";
+import { toolChip } from "../src/shared/transcript-tools.ts";
 
 // The Observed activity projection: every loaded tool invocation, once, in transcript
 // order, through the same display-safe chip the inline transcript uses. These are the

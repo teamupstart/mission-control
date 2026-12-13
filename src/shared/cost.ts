@@ -108,6 +108,9 @@ export const COST_UNSUPPORTED: Record<AgentType, string | null> = {
   // pipeline to feed the ledger), so a pi card shows the same neutral absence a session
   // shows before telemetry arrives.
   pi: null,
+  // The `agy acp` driver writes each reply's tokens to the ledger, unpriced until agy's model
+  // ids are priced (Phase 5 of the Antigravity migration).
+  gemini: null,
 };
 
 /** How long each rate-limit window runs, which is what makes a runway projectable. */

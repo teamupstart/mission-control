@@ -173,6 +173,45 @@ test("a session action blocked by a lost session offers a round-free retry, even
   assert.ok(!projectWorkflowRecovery({ ...lost, bindingState: "orphaned", sessionId: null }).operations.includes("retry"));
 });
 
+for (const phase of ["session_action_blocked", "delivery_refused", "delivery_blocked"]) {
+  test(`a session action whose packet was refused offers a round-free resend at ${phase}`, () => {
+    // The report: a packet refused because the daemon was stopping left Cancel as the only move.
+    const refused = context({
+      phase, round: 4, maxRepairRounds: 4,
+      latest: { id: "submission", continuationNodeAttemptId: null, mode: "full_workflow", status: "running", triggerSource: "manual", triggerKey: "manual:binding:request" },
+      attempts: [{ state: "error" }], redeliverableSessionAction: true,
+    });
+    const recovery = projectWorkflowRecovery(refused);
+    assert.deepEqual(recovery.operations, ["cancel", "retry"]);
+    assert.equal(recovery.primary, "retry");
+    assert.equal(recovery.triage, "retry");
+    assert.equal(recovery.redeliversSessionAction, true);
+    const d = detail(refused);
+    const move = runNextMove(d);
+    assert.equal(move?.label, "Send the action again");
+    assert.match(move?.tooltip ?? "", /nothing was typed/);
+    assert.match(runRemedy(d.summary)?.tooltip ?? "", /Send the refused session action again/);
+    assert.match(runPosture(d)?.sentence ?? "", /refused before it reached the session/);
+    assert.doesNotMatch(runPosture(d)?.sentence ?? "", /will not restart on its own/);
+
+    // A detached binding, or any other block, keeps its old answer.
+    const detached = projectWorkflowRecovery({ ...refused, bindingState: "orphaned", sessionId: null });
+    assert.ok(!detached.operations.includes("retry"));
+    assert.equal(detached.redeliversSessionAction, undefined);
+    assert.ok(!projectWorkflowRecovery({ ...refused, redeliverableSessionAction: false }).operations.includes("retry"));
+  });
+}
+
+test("a run whose session is gone names reattaching as the way to resume it", () => {
+  const gone = context({ phase: "session_disappeared", bindingState: "orphaned", sessionId: null });
+  const recovery = projectWorkflowRecovery(gone);
+  assert.deepEqual(recovery.operations, ["cancel"]);
+  assert.match(recovery.resubmit?.refusal ?? "", /^The bound session is gone\. Reattach the workflow to a live session/);
+  const why = runNoMoveReason(detail(gone));
+  assert.match(why?.consequence ?? "", /open Bind workflow on a live session in the same checkout and choose Reattach only/);
+  assert.match(why?.consequence ?? "", /Cancelling clears it from your queue/);
+});
+
 test("a recoverable lost-session block does not tell the operator it will never restart", () => {
   const lost = context({
     phase: "session_action_blocked",

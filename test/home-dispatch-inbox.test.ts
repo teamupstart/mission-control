@@ -5,6 +5,8 @@ import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
+import type { InboxRunFacts } from "../src/shared/home-dispatch-inbox.ts";
+import type { WorkflowRunDetail, WorkflowRunStatus } from "../src/shared/workflow.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Above the imports: `openDb` refuses a state dir this file did not name.
@@ -27,15 +29,21 @@ const { reviewerRowsFor, reviewerFailureClass, runChecksFor } = await import("..
 const { setLauncherPrompt } = await import("../src/server/home-dispatch/config.ts");
 const { revisionHashFor } = await import("../src/server/home-dispatch/approval.ts");
 const { buildInbox, globalOf } = await import("../src/server/home-dispatch/inbox.ts");
+const { ladderDetail } = await import("./helpers/workflow-ladder.ts");
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
 
 const registry = new Registry();
 const reviews = new ReviewManager(registry);
 let fakeRuns: unknown[] = [];
+const fakeDetails = new Map<string, WorkflowRunDetail>();
 const app = buildApp({
   registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
-  workflows: { runs: () => fakeRuns, localPlanPublication: () => null } as never,
+  workflows: {
+    runs: () => fakeRuns,
+    run: (id: string) => (fakeDetails.has(id) ? { kind: "found", detail: fakeDetails.get(id) } : { kind: "missing" }),
+    localPlanPublication: () => null,
+  } as never,
 });
 const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken(), "content-type": "application/json" };
 const cliHeaders = { ...headers, "x-harness-surface": "cli" };
@@ -43,6 +51,7 @@ const cliHeaders = { ...headers, "x-harness-surface": "cli" };
 beforeEach(() => {
   assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "headless-mode", enabled: true }).ok, true);
   fakeRuns = [];
+  fakeDetails.clear();
 });
 
 // ---- fixtures ---------------------------------------------------------------------------
@@ -111,28 +120,35 @@ const QUESTION = { id: "q", question: "Keep or delete?", options: [{ id: "keep",
 test("inboxStateFor maps task facts to the seven states and drops what has aged out", () => {
   const now = 10 * 24 * 3600 * 1000;
   const f = (over: Partial<Parameters<typeof shared.inboxStateFor>[0]>) =>
-    shared.inboxStateFor({ taskStatus: "running", enabled: true, hasPending: false, runStatus: null, settledAt: now, now, ...over });
+    shared.inboxStateFor({ taskStatus: "running", enabled: true, hasPending: false, run: null, settledAt: now, now, ...over });
+  const run = (status: WorkflowRunStatus, over: Partial<InboxRunFacts> = {}): InboxRunFacts => ({ status, actionWait: null, ...over });
   assert.equal(f({ hasPending: true }), "waiting");
   assert.equal(f({ taskStatus: "dispatching", hasPending: true }), "waiting");
   assert.equal(f({}), "running");
   assert.equal(f({ taskStatus: "dispatching" }), "running");
-  assert.equal(f({ runStatus: "blocked" }), "blocked");
-  assert.equal(f({ runStatus: "waiting_for_action" }), "blocked");
-  assert.equal(f({ runStatus: "waiting_for_pr" }), "running", "a run in any other open status is still running");
-  assert.equal(f({ hasPending: true, runStatus: "blocked" }), "waiting", "a pending question comes first");
+  assert.equal(f({ run: run("blocked") }), "blocked");
+  assert.equal(f({ run: run("waiting_for_action", { actionWait: "needs_operator" }) }), "blocked", "a session parked on a human question");
+  assert.equal(f({ run: run("waiting_for_action", { actionWait: "pull_request_wrong_branch" }) }), "blocked");
+  assert.equal(f({ run: run("waiting_for_action", { actionWait: "awaiting_pull_request" }) }), "running", "a wait that clears by itself is not a blocker");
+  assert.equal(f({ run: run("waiting_for_action") }), "running", "an action wait with no reason is not a blocker");
+  assert.equal(f({ run: run("waiting_for_session", { resumptionPolicy: "manual" }) }), "blocked", "a round only a manual resubmit restarts");
+  assert.equal(f({ run: run("waiting_for_session", { resumptionPolicy: "auto", deliveryMode: "live" }) }), "running");
+  assert.equal(f({ run: run("waiting_for_pr") }), "running", "a run in any other open status is still running");
+  assert.equal(f({ hasPending: true, run: run("blocked") }), "waiting", "a pending question comes first");
   assert.equal(f({ taskStatus: "backlog" }), "queued");
   assert.equal(f({ taskStatus: "backlog", enabled: false }), "shelved");
   assert.equal(f({ taskStatus: "hibernated" }), "shelved", "a hibernated task is parked until the operator resumes it");
   assert.equal(f({ taskStatus: "hibernated", hasPending: true }), "waiting");
   assert.equal(f({ taskStatus: "done" }), "ready");
   assert.equal(f({ taskStatus: "done", hasPending: true }), "waiting", "a finished task with an open request needs the person");
-  assert.equal(f({ taskStatus: "done", hasPending: true, runStatus: "blocked" }), "waiting");
+  assert.equal(f({ taskStatus: "done", hasPending: true, run: run("blocked") }), "waiting");
   assert.equal(f({ taskStatus: "failed", hasPending: true, settledAt: now - 3600 * 1000 }), "waiting", "an open request on a failed task");
   assert.equal(f({ taskStatus: "cancelled", hasPending: true, settledAt: now - 5 * 24 * 3600 * 1000 }), "waiting", "however long ago it was cancelled");
   assert.equal(f({ taskStatus: "failed", hasPending: false, settledAt: now - 3600 * 1000 }), "failed");
-  assert.equal(f({ taskStatus: "done", runStatus: "running" }), "running", "its after-work run is still going");
-  assert.equal(f({ taskStatus: "done", runStatus: "blocked" }), "blocked");
-  assert.equal(f({ taskStatus: "done", runStatus: "completed" }), "ready");
+  assert.equal(f({ taskStatus: "done", run: run("running") }), "running", "its after-work run is still going");
+  assert.equal(f({ taskStatus: "done", run: run("blocked") }), "blocked");
+  assert.equal(f({ taskStatus: "done", run: run("waiting_for_action", { actionWait: "working" }) }), "running", "a finished task whose workflow awaits its session is still running");
+  assert.equal(f({ taskStatus: "done", run: run("completed") }), "ready");
   assert.equal(f({ taskStatus: "done", settledAt: now - 7 * 24 * 3600 * 1000 - 1 }), null, "ready lasts 7 days");
   assert.equal(f({ taskStatus: "failed", settledAt: now - 3600 * 1000 }), "failed");
   assert.equal(f({ taskStatus: "cancelled", settledAt: now - 24 * 3600 * 1000 - 1 }), null, "failed lasts 24 hours");
@@ -151,12 +167,16 @@ test("needsYouOrder sorts waiting then blocked, each oldest first, by age and ne
 });
 
 test("workflowStages draws the strip from the state and the run", () => {
-  const run = (status: "running" | "blocked" | "completed") => ({ status });
+  const run = (status: "running" | "blocked" | "completed") => ({ status, blockedReason: status === "blocked" ? "round_limit" : null });
   assert.deepEqual(shared.workflowStages({ state: "queued" }), { start: "pending", work: "pending", review: "pending", pr: "pending", merge: "pending" });
   assert.deepEqual(shared.workflowStages({ state: "running" }), { start: "done", work: "running", review: "pending", pr: "pending", merge: "pending" });
   assert.equal(shared.workflowStages({ state: "waiting" }).work, "blocked");
   assert.deepEqual(shared.workflowStages({ state: "running", run: run("running") }), { start: "done", work: "done", review: "running", pr: "pending", merge: "pending" });
   assert.equal(shared.workflowStages({ state: "blocked", run: run("blocked") }).review, "blocked");
+  // A wait that clears by itself carries no blocked reason, so the strip shows the review still going.
+  const selfClearing = { status: "waiting_for_action" as const, blockedReason: null };
+  assert.equal(shared.workflowStages({ state: "running", run: selfClearing }).review, "running");
+  assert.equal(shared.workflowStages({ state: "blocked", run: { ...selfClearing, blockedReason: "needs_operator" } }).review, "blocked");
   const ready = shared.workflowStages({ state: "ready", run: run("completed"), pr: { number: 3, url: "u", checks: "passing" } });
   assert.deepEqual(ready, { start: "done", work: "done", review: "done", pr: "done", merge: "pending" });
   assert.equal(shared.workflowStages({ state: "failed" }).work, "blocked");
@@ -264,6 +284,11 @@ test("the inbox lists a repository's tasks by state, with needs-you ordered by a
   assert.equal(byId["run-1"]!.runtime, "terminal");
   assert.equal(typeof byId["run-1"]!.canMessage, "boolean");
   assert.ok(byId["run-1"]!.elapsedMs! >= 60_000);
+  // When it started, which the mod's shortcuts number sessions by; a task in the backlog has not.
+  assert.equal(typeof byId["run-1"]!.startedAt, "number");
+  assert.ok(byId["run-1"]!.startedAt! <= Date.now() - 60_000);
+  assert.equal(byId["q-1"]!.startedAt, undefined);
+  assert.equal(byId["shelf"]!.startedAt, undefined);
   const pending = byId["ask-early"]!.pending!;
   assert.deepEqual(
     { kind: pending.kind, question: pending.question, options: pending.options, allowsText: pending.allowsText, dashboardOnly: pending.dashboardOnly },
@@ -354,17 +379,192 @@ test("a blocked run puts its task in needs-you after the waiting ones, and the r
   reviews.create("w-wait", "input", "Q", "Q?", [QUESTION]);
   fakeRuns = [{
     id: "run-blk", sessionId: sid, workflowId: "wf-1", workflowName: "General Review", workflowVersion: 4,
-    status: "blocked", phase: "round_limit", round: 3, actionWait: null, updatedAt: 1,
+    status: "blocked", phase: "round_limit", round: 3, maxRepairRounds: 3, actionWait: null, updatedAt: 1,
   }];
   const inbox = mine(await inboxFor(h));
   assert.deepEqual(inbox.needsYou, ["wait", "blk"], "blocked after waiting, whatever its age");
   const blk = inbox.items.find((i) => i.taskId === "blk")!;
   assert.equal(blk.state, "blocked");
   assert.deepEqual(
-    { slug: blk.run!.slug, version: blk.run!.version, status: blk.run!.status, phase: blk.run!.phase, step: blk.run!.step, blockedReason: blk.run!.blockedReason },
-    { slug: "general-review", version: 4, status: "blocked", phase: "round_limit", step: 3, blockedReason: "round_limit" },
+    { slug: blk.run!.slug, version: blk.run!.version, status: blk.run!.status, phase: blk.run!.phase, step: blk.run!.step, of: blk.run!.of, blockedReason: blk.run!.blockedReason },
+    { slug: "general-review", version: 4, status: "blocked", phase: "round_limit", step: 3, of: 3, blockedReason: "round_limit" },
   );
   assert.equal(inbox.counts.blocked, 1);
+});
+
+const SELF_CLEARING_WAITS = [
+  "preparing", "awaiting_send", "awaiting_pickup", "working", "awaiting_proof", "capturing",
+  "awaiting_pull_request", "awaiting_pushed_head", "queued_for_conversation",
+] as const;
+const PERSON_ONLY_WAITS = ["needs_operator", "pull_request_wrong_repository", "pull_request_wrong_branch"] as const;
+
+/** A run summary as the daemon lists it, with only what a test varies. */
+const runSummary = (sid: string, over: Record<string, unknown>) => ({
+  id: "run-x", sessionId: sid, workflowId: "wf", workflowName: "General Review", workflowVersion: 1,
+  status: "running", phase: "p", round: 1, maxRepairRounds: 3, actionWait: null, updatedAt: 1, ...over,
+});
+
+test("a session whose workflow is waiting on it to open a pull request is running, not in needs-you", async () => {
+  const h = await homeIn("self-clearing");
+  const sid = liveSession("w-self-clearing");
+  addTask({ id: "t-self", status: "running", sessionId: sid, updatedAt: Date.now() }, { surface: "home-session", repo: h.repo });
+  fakeRuns = [runSummary(sid, { status: "waiting_for_action", actionWait: "awaiting_pull_request" })];
+  const inbox = await inboxFor(h);
+  const item = inbox.items.find((i) => i.taskId === "t-self")!;
+  assert.equal(item.pending, undefined, "no question is pending");
+  assert.equal(item.state, "running");
+  assert.equal(inbox.needsYou.includes("t-self"), false);
+  assert.equal(item.run?.blockedReason, null, "a wait that clears itself is not described as a blocker");
+});
+
+test("every self-clearing action wait is running and every person-only wait needs you", async () => {
+  const h = await homeIn("wait-reasons");
+  const sid = liveSession("w-wait-reasons");
+  addTask({ id: "t-reasons", status: "done", sessionId: sid, completedAt: Date.now(), updatedAt: 5_000 }, { surface: "home-session", repo: h.repo });
+  const itemFor = async (actionWait: string) => {
+    fakeRuns = [runSummary(sid, { status: "waiting_for_action", actionWait })];
+    const inbox = await inboxFor(h);
+    return { item: inbox.items.find((i) => i.taskId === "t-reasons")!, listed: inbox.needsYou.includes("t-reasons") };
+  };
+  for (const reason of SELF_CLEARING_WAITS) {
+    const { item, listed } = await itemFor(reason);
+    assert.equal(item.state, "running", reason);
+    assert.equal(listed, false, reason);
+    assert.equal(item.run?.blockedReason, null, reason);
+  }
+  for (const reason of PERSON_ONLY_WAITS) {
+    const { item, listed } = await itemFor(reason);
+    assert.equal(item.state, "blocked", reason);
+    assert.equal(listed, true, reason);
+    assert.equal(item.run?.blockedReason, reason);
+  }
+});
+
+test("a repair round that will not resume without a person needs you; one that resumes itself does not", async () => {
+  const h = await homeIn("parked-round");
+  const sid = liveSession("w-parked-round");
+  addTask({ id: "t-parked", status: "done", sessionId: sid, completedAt: Date.now(), updatedAt: 5_000 }, { surface: "home-session", repo: h.repo });
+  const stateOf = async (over: Record<string, unknown>) => {
+    fakeRuns = [runSummary(sid, { status: "waiting_for_session", ...over })];
+    const inbox = await inboxFor(h);
+    return { state: inbox.items.find((i) => i.taskId === "t-parked")!.state, listed: inbox.needsYou.includes("t-parked") };
+  };
+  assert.deepEqual(await stateOf({ resumptionPolicy: "auto", deliveryMode: "live" }), { state: "running", listed: false });
+  assert.deepEqual(await stateOf({}), { state: "running", listed: false }, "an older daemon that does not say reads as self-resuming");
+  assert.deepEqual(await stateOf({ resumptionPolicy: "manual", deliveryMode: "live" }), { state: "blocked", listed: true });
+  assert.deepEqual(await stateOf({ resumptionPolicy: "auto", deliveryMode: "preview" }), { state: "blocked", listed: true });
+});
+
+test("a question still needs you whatever the workflow is doing", async () => {
+  const h = await homeIn("question-wins");
+  const sid = liveSession("w-question-wins");
+  addTask({ id: "t-q", status: "running", sessionId: sid, updatedAt: Date.now() }, { surface: "home-session", repo: h.repo });
+  reviews.create(sid, "input", "Q", "Q?", [QUESTION]);
+  fakeRuns = [runSummary(sid, { status: "waiting_for_action", actionWait: "awaiting_pull_request" })];
+  const inbox = await inboxFor(h);
+  assert.equal(inbox.items.find((i) => i.taskId === "t-q")!.state, "waiting");
+  assert.equal(inbox.needsYou.includes("t-q"), true);
+});
+
+test("an inactive intent card is not in needs-you, an active one is, and a question asked while the agent kept working still is", async () => {
+  const h = await homeIn("inactive-ask");
+  // A real intent card, filed the way the classifier files one, on an SDK session a task owns.
+  assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "editable-intent", enabled: true }).ok, true);
+  const sdk = registry.registerSdkSession({ id: "sdk:inactive-ask", agent: "claude", name: "inactive-ask", cwd: join(home, "worker", "inactive-ask"), agentSessionId: "agent:inactive-ask" });
+  registry.captureAcceptedPrompt(sdk.id, "Ship the parser", "agent:inactive-ask");
+  registry.resolveGoal(sdk.id, {
+    objective: "Ship the parser", text: "Ship the parser", source: "model", relationship: "initial", rationale: "opening request",
+    objectiveVersion: 1, resolvedPromptRevision: 1, pendingPrompts: [],
+  }, "Ship the parser");
+  addTask({ id: "t-card", status: "running", sessionId: sdk.id, updatedAt: Date.now() }, { surface: "home-session", repo: h.repo });
+  registry.captureAcceptedPrompt(sdk.id, "actually just write the docs", "agent:inactive-ask");
+  const goal = registry.getGoal(sdk.id)!;
+  const { refinerIntentHooks } = await import("../src/server/intent/proposals.ts");
+  const filed = refinerIntentHooks(registry, reviews).decide(registry.getSession(sdk.id)!, {
+    relationship: "replace", objective: "Write the docs", rationale: "a new deliverable",
+    instruction: "actually just write the docs", revision: goal.promptRevision, objectiveVersion: goal.objectiveVersion,
+  });
+  assert.deepEqual(filed, { kind: "filed" });
+  const card = registry.pendingReviews(sdk.id)[0]!;
+
+  // A question the agent asked while it kept working: message mode needs `snoozable`.
+  addTask({ id: "t-async", status: "running", sessionId: liveSession("w-async"), updatedAt: Date.now() }, { surface: "home-session", repo: h.repo });
+  const asked = reviews.create("w-async", "input", "Async", "Async?", [{ ...QUESTION, id: "q-async" }], { waitMode: "message", snoozable: true });
+  assert.equal(asked.waitMode, "message", "the fixture is a message-mode question");
+
+  try {
+    // Active: the preview is on and the card is current, so it is a request the person owes.
+    assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "editable-intent", enabled: true }).ok, true);
+    assert.equal(registry.reviewStillApplies(card), true);
+    const active = await inboxFor(h);
+    assert.equal(active.needsYou.includes("t-card"), true, "an active card needs the person");
+    assert.equal(active.needsYou.includes("t-async"), true);
+
+    // Inactive: turning the preview off makes the real predicate reject the same card.
+    assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "editable-intent", enabled: false }).ok, true);
+    assert.equal(registry.reviewStillApplies(card), false);
+    const inactive = await inboxFor(h);
+    assert.equal(inactive.needsYou.includes("t-card"), false, "an inactive card is not owed an answer");
+    assert.equal(inactive.items.find((i) => i.taskId === "t-card")?.pending, undefined);
+    assert.equal(inactive.items.some((i) => i.taskId.startsWith("review:") && i.pending?.reviewId === card.id), false, "nor listed as an unattributed item");
+    assert.equal(inactive.needsYou.includes("t-async"), true, "a question asked while the agent kept working is still a question");
+  } finally {
+    flags.applyFeatureFlagIntent({ kind: "flag", id: "editable-intent", enabled: false });
+  }
+});
+
+test("a self-clearing wait in one repository never hides a blocker in another", async () => {
+  const h = await homeIn("two-repos");
+  const sid = liveSession("w-two-repos");
+  addTask({ id: "t-two", status: "done", sessionId: sid, completedAt: Date.now(), updatedAt: 5_000 }, { surface: "home-session", repo: h.repo });
+  const wait = runSummary(sid, { id: "run-wait", status: "waiting_for_action", actionWait: "awaiting_pull_request", updatedAt: 99 });
+  const wrong = runSummary(sid, { id: "run-wrong", status: "waiting_for_action", actionWait: "pull_request_wrong_branch", updatedAt: 1 });
+  for (const runs of [[wait, wrong], [wrong, wait]]) {
+    fakeRuns = runs;
+    const inbox = await inboxFor(h);
+    const item = inbox.items.find((i) => i.taskId === "t-two")!;
+    assert.equal(item.state, "blocked");
+    assert.equal(item.run?.blockedReason, "pull_request_wrong_branch", "the card names the real blocker, not the later wait");
+    assert.equal(inbox.needsYou.includes("t-two"), true);
+  }
+  fakeRuns = [wait, runSummary(sid, { id: "run-queued", status: "waiting_for_action", actionWait: "queued_for_conversation", updatedAt: 2 })];
+  const clear = await inboxFor(h);
+  assert.equal(clear.items.find((i) => i.taskId === "t-two")!.state, "running");
+  assert.equal(clear.needsYou.includes("t-two"), false);
+});
+
+test("an item names the model its live session runs, and leaves it out until one is known", async () => {
+  const h = await homeIn("model");
+  const sid = liveSession("w-model");
+  addTask({ id: "t-model", status: "running", sessionId: sid, updatedAt: Date.now() }, { surface: "home-session", repo: h.repo });
+  const item = async () => mine(await inboxFor(h)).items.find((i) => i.taskId === "t-model")!;
+  assert.equal((await item()).model, undefined, "no session has reported a model yet");
+  const session = registry.getSession(sid)! as { meta: unknown; configuredModel?: string | null };
+  session.configuredModel = "claude-opus-4-8";
+  assert.equal((await item()).model, "Opus 4.8", "the launch model, by its card name");
+  session.meta = { model: "Sonnet 5", modelId: "claude-sonnet-5", longContext: false };
+  assert.equal((await item()).model, "Sonnet 5", "the model the session last reported wins");
+});
+
+test("an open run carries its stages and the one it is on; a finished run carries none", async () => {
+  const h = await homeIn("stages");
+  const sid = liveSession("w-stages");
+  addTask({ id: "t-stages", status: "running", sessionId: sid, updatedAt: Date.now() }, { surface: "home-session", repo: h.repo });
+  const summary = (status: string) => ({
+    id: "run-stages", sessionId: sid, workflowId: "wf", workflowName: "General Review", workflowVersion: 1, status, phase: "p", round: 1, maxRepairRounds: 3, actionWait: null, updatedAt: 1,
+  });
+  fakeDetails.set("run-stages", ladderDetail("changes"));
+  fakeRuns = [summary("running")];
+  const run = () => inboxFor(h).then((inbox) => inbox.items.find((i) => i.taskId === "t-stages")!.run!);
+  const open = await run();
+  assert.deepEqual(open.stages?.map((stage) => stage.tone), ["passed", "passed", "failed"]);
+  assert.equal(open.stageIndex, 2, "the stage that asked for changes");
+  fakeRuns = [summary("completed")];
+  const done = await run();
+  assert.equal(done.stages, undefined, "a finished run's ladder is not read again");
+  fakeDetails.clear();
+  fakeRuns = [summary("running")];
+  assert.equal((await run()).stages, undefined, "a run whose detail cannot be read has no stage list");
 });
 
 test("a blocked run is not hidden by a completed run of the same session in another repository", async () => {
@@ -372,7 +572,7 @@ test("a blocked run is not hidden by a completed run of the same session in anot
   const sid = liveSession("w-two-runs");
   addTask({ id: "t-two-runs", status: "running", sessionId: sid, updatedAt: Date.now() }, { surface: "home-session", repo: h.repo });
   const run = (id: string, status: string, updatedAt: number) => ({
-    id, sessionId: sid, workflowId: "wf", workflowName: "General Review", workflowVersion: 1, status, phase: "p", round: 1, actionWait: null, updatedAt,
+    id, sessionId: sid, workflowId: "wf", workflowName: "General Review", workflowVersion: 1, status, phase: "p", round: 1, maxRepairRounds: 3, actionWait: null, updatedAt,
   });
   fakeRuns = [run("run-blocked", "blocked", 1), run("run-completed", "completed", 99)];
   const item = (await inboxFor(h)).items.find((i) => i.taskId === "t-two-runs")!;
@@ -390,7 +590,7 @@ test("a run that started before a task took over the session is not attached to 
   addTask({ id: "t-run-owner", status: "running", sessionId: sid, dispatchedAt: 5_000, updatedAt: Date.now() }, mine);
   // A fake run list is enough: the run summary carries its own `startedAt`, so no table is read.
   const row = (id: string, status: string, startedAt: number) =>
-    ({ id, sessionId: sid, workflowId: "wf", workflowName: "General Review", workflowVersion: 1, status, phase: "p", round: 1, actionWait: null, startedAt, updatedAt: startedAt });
+    ({ id, sessionId: sid, workflowId: "wf", workflowName: "General Review", workflowVersion: 1, status, phase: "p", round: 1, maxRepairRounds: 3, actionWait: null, startedAt, updatedAt: startedAt });
   fakeRuns = [row("run-of-a", "blocked", 1_000)];
   const before = (await inboxFor(h)).items.find((i) => i.taskId === "t-run-owner")!;
   assert.equal(before.run, undefined, "an earlier task's run is not this task's");
@@ -400,6 +600,24 @@ test("a run that started before a task took over the session is not attached to 
   const after = (await inboxFor(h)).items.find((i) => i.taskId === "t-run-owner")!;
   assert.equal(after.run?.status, "running", "a run that started after the task did is its own");
   assert.equal(after.state, "running");
+});
+
+test("kindCounts split the counts by kind, and count a resident with no request though it is not an item", async () => {
+  const h = await homeIn("kind-counts");
+  const before = await inboxFor(h);
+  addTask({ id: "kinds-idle-res", status: "running", kind: "resident", repoRoot: h.repo, sessionId: liveSession("w-kinds-idle") }, null);
+  registry.upsertResidentRun({ id: "run-kinds-idle", profileId: "p", taskId: "kinds-idle-res", loopState: "working", iteration: 1 } as never);
+  addTask({ id: "kinds-ship", status: "backlog", kind: "ship", enabled: false, repoRoot: h.repo }, null);
+
+  const inbox = await inboxFor(h);
+  assert.ok(inbox.kindCounts && before.kindCounts);
+  assert.equal(inbox.items.some((i) => i.taskId === "kinds-idle-res"), false, "an idle resident is not listed");
+  assert.equal(inbox.kindCounts.resident.running, before.kindCounts.resident.running + 1, "but it is counted");
+  assert.equal(inbox.kindCounts.ship.shelved, before.kindCounts.ship.shelved + 1);
+  for (const st of INBOX_STATES) {
+    const byKind: number = Object.values(inbox.kindCounts).reduce((n, states) => n + states[st], 0);
+    assert.equal(byKind, inbox.counts[st], `the kinds add up to the ${st} count`);
+  }
 });
 
 test("a resident's pending request is an item with origin resident, visible by repository or with none", async () => {

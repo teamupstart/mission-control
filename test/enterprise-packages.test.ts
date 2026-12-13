@@ -35,6 +35,7 @@ function fixture(root = ROOT) {
         : value ?? { ok: false, missing: true, reason: "missing" };
     },
     subdirectories: async () => { throw new Error("The probe must not scan the filesystem"); },
+    isExecutable: async () => { throw new Error("The probe must not check file modes"); },
   };
   return { deps, files, reads, settings, manifest, entry };
 }

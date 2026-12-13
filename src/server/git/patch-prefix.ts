@@ -3,6 +3,7 @@ import { stripVTControlCharacters } from "node:util";
 import { locateExecutable } from "../executables/locator.ts";
 import { scrubSecrets } from "../util/scrub-secrets.ts";
 import { clipUtf8Bytes } from "../util/utf8.ts";
+import { processLifetime } from "../platform/process-lifetime.ts";
 
 interface PatchPrefix {
   prefix: Buffer;
@@ -27,7 +28,7 @@ export async function streamGit(
     return await new Promise<number>((resolve, reject) => {
       const child = spawn(executable.path, ["-C", cwd, ...args], {
         env: executable.env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
-        detached: process.platform !== "win32",
+        ...(process.platform !== "win32" ? processLifetime.treeRootOptions : {}),
       });
       let stopped = false;
       const fail = (reason: string): void => {
@@ -36,7 +37,7 @@ export async function streamGit(
         clearTimeout(timer);
         // Git and its textconv or diff helpers share this dedicated POSIX group.
         try {
-          if (child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGKILL");
+          if (child.pid && process.platform !== "win32") processLifetime.signalTree(child.pid, "SIGKILL");
           else child.kill("SIGKILL");
         } catch {
           child.kill("SIGKILL");

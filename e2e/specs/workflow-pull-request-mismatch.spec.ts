@@ -35,6 +35,8 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 const NODE = { session: "session-node", action: "action-node", end: "end-node" };
 const PROMPT = "# Pull Request\n\nOpen the pull request for the reviewed work.\n";
 const EVIDENCE = artifactsDir("workflow-session-action-authoring");
+const EXISTING_PR_URL = "https://github.com/owner/repo/pull/1539";
+const EXISTING_PR_KEY = "owner/repo#1539";
 
 async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method?: string): Promise<T> {
   const response = await fetch(`${daemon.baseURL}${path}`, {
@@ -178,7 +180,7 @@ async function queueSiblingFeedback(daemon: DaemonHandle, runId: string): Promis
   return peer.id;
 }
 
-for (const scenario of ["unobserved", "merged", "operator", "no_change", "missing_base", "missing_tree", "retry_adoption", "detached_ahead", "tree_retry_adoption", "returned_to_base", "changed_missing_tree", "no_change_inspector"]) test(scenario === "no_change_inspector" ? "an unchanged repository completes an Inspector-policy run without a PR" : scenario === "changed_missing_tree" ? "known changed work without accepted-tree proof waits for PR adoption" : scenario === "returned_to_base" ? "a clean checkout returned to base waits for late PR adoption" : scenario === "tree_retry_adoption" ? "missing accepted-tree proof allows a late PR adoption before recovery" : scenario === "detached_ahead" ? "a detached checkout with commits ahead waits for late PR adoption" : scenario === "retry_adoption" ? "a delayed PR adoption completes during a transient proof-read retry" : scenario.startsWith("missing_") ? `${scenario} proof blocks with a recovery action and releases sibling feedback` : scenario === "no_change" ? "an unchanged detached repository completes without a PR and explains why in Runs" : scenario === "merged"
+for (const scenario of ["unobserved", "merged", "operator", "no_change", "missing_base", "missing_tree", "retry_adoption", "detached_ahead", "tree_retry_adoption", "returned_to_base", "changed_missing_tree", "no_change_inspector", "existing_pr_inspector"]) test(scenario === "existing_pr_inspector" ? "Inspector finds a previously adopted pull request after the session loses its PR metadata" : scenario === "no_change_inspector" ? "an unchanged repository completes an Inspector-policy run without a PR" : scenario === "changed_missing_tree" ? "known changed work without accepted-tree proof waits for PR adoption" : scenario === "returned_to_base" ? "a clean checkout returned to base waits for late PR adoption" : scenario === "tree_retry_adoption" ? "missing accepted-tree proof allows a late PR adoption before recovery" : scenario === "detached_ahead" ? "a detached checkout with commits ahead waits for late PR adoption" : scenario === "retry_adoption" ? "a delayed PR adoption completes during a transient proof-read retry" : scenario.startsWith("missing_") ? `${scenario} proof blocks with a recovery action and releases sibling feedback` : scenario === "no_change" ? "an unchanged detached repository completes without a PR and explains why in Runs" : scenario === "merged"
   ? "an earlier merged PR completes the action and names the publication in Runs"
   : scenario === "operator" ? "Fleet and Runs identify the operator when an action needs an answer"
   : "a durably adopted pull request completes before provider metadata arrives", async ({
@@ -188,6 +190,7 @@ for (const scenario of ["unobserved", "merged", "operator", "no_change", "missin
   test.setTimeout(360_000);
   const alreadyMerged = scenario === "merged";
   const noChange = scenario === "no_change" || scenario === "no_change_inspector";
+  const existingPrInspector = scenario === "existing_pr_inspector";
   await api(daemon, "/api/workflows/config", { liveEnabled: true, repoAllowlist: [daemon.repo] }, "PUT");
   await dashboard.goto(`${daemon.baseURL}/#/fleet`);
   const detached = noChange || scenario.startsWith("missing_") || scenario === "retry_adoption" || scenario === "detached_ahead" || scenario === "tree_retry_adoption" || scenario === "returned_to_base" || scenario === "changed_missing_tree";
@@ -216,7 +219,8 @@ for (const scenario of ["unobserved", "merged", "operator", "no_change", "missin
   });
   const workflow = await api<{ workflow: { id: string } }>(daemon, "/api/workflows", {
     name: "E2E pull request run",
-    ...(scenario === "no_change_inspector" ? { completionPolicy: { kind: "inspector", onFindings: "restart_workflow", missingPrAction: "wait" } } : {}),
+    ...(scenario === "no_change_inspector" || existingPrInspector
+      ? { completionPolicy: { kind: "inspector", onFindings: "restart_workflow", missingPrAction: "wait" } } : {}),
     draft: {
       nodes: [
         { id: NODE.session, kind: "session", position: { x: 0, y: 0 } },
@@ -253,12 +257,54 @@ for (const scenario of ["unobserved", "merged", "operator", "no_change", "missin
       expect(Number(seeded.changes), "the hook must adopt PR #77 before seeding its merge").toBe(1);
     });
   }
+  if (existingPrInspector) {
+    await api(daemon, "/api/inspector/config", { enabled: true, mode: "dry-run", repoAllowlist: [] }, "PUT");
+    const session = (await api<Array<{ id: string; cwd: string; prUrl?: string }>>(daemon, "/api/sessions"))
+      .find(item => item.id === sessionId)!;
+    expect(session.prUrl ?? null).toBeNull();
+    const head = execFileSync("git", ["-C", session.cwd, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    const observedAt = Date.now() - 1_000;
+    // The originating session and its task are gone. Only the existing adoption remains.
+    withDaemonDb(daemon, db => db.prepare(`INSERT INTO inspector_prs
+      (key, url, owner, repo, number, repo_root, cwd, session_id, source, state, observed_head_sha,
+       observed_state, observed_at, head_ref_name, base_ref_name, adopted_at, updated_at)
+      VALUES (?, ?, 'owner', 'repo', 1539, ?, ?, NULL, 'hook', 'open', ?, 'OPEN', ?,
+              'e2e/pr-mismatch', 'stack-parent', ?, ?)`)
+      .run(EXISTING_PR_KEY, EXISTING_PR_URL, daemon.repo, session.cwd, head, observedAt, observedAt, observedAt));
+  }
   const submitted = await api<{ run: { id: string } }>(
     daemon,
     `/api/workflow-bindings/${binding.id}/submit`,
     { requestId: "e2e-pr-mismatch" },
   );
   const runId = submitted.run.id;
+
+  if (existingPrInspector) {
+    await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
+    const header = dashboard.locator("header.wf-run-head");
+    const inspectorStatus = header.getByText("Waiting for GitHub Inspector", { exact: true });
+    await expect(inspectorStatus).toBeVisible({ timeout: 45_000 });
+    const detail = () => api<{ run: { inspectorPrKey: string | null }; events: { kind: string }[] }>(
+      daemon, `/api/workflow-runs/${runId}`);
+    expect((await detail()).run.inspectorPrKey).toBe(EXISTING_PR_KEY);
+    expect((await detail()).events.some(event => event.kind === "session_action_completed")).toBe(true);
+
+    // Restore the gate shape persisted by the affected build. Recheck uses the real route,
+    // durable action proof, and SSE update while the existing browser view stays open.
+    withDaemonDb(daemon, db => db.prepare(`UPDATE workflow_runs SET status = 'waiting_for_pr',
+      current_phase = 'inspector_missing_pr', inspector_pr_key = NULL, inspector_head_sha = NULL,
+      gate_state_json = json_set(gate_state_json, '$.prKey', NULL, '$.prUrl', NULL, '$.targetHeadSha', NULL,
+        '$.lastObservedAt', NULL, '$.observedHeadSha', NULL, '$.waitReason', 'missing_pr')
+      WHERE id = ?`).run(runId));
+    await dashboard.reload();
+    await expect(header.getByText("Waiting for a pull request", { exact: true })).toBeVisible();
+    await header.getByRole("button", { name: "Check again" }).click();
+    await expect(inspectorStatus).toBeVisible();
+    expect((await detail()).run.inspectorPrKey).toBe(EXISTING_PR_KEY);
+    expect((await detail()).events.some(event => event.kind === "inspector_recheck_requested")).toBe(true);
+    await shoot(dashboard, "27-existing-pr-inspector");
+    return;
+  }
 
   if (detached) {
     // Keep the fake turn open while seeding sibling review state. Otherwise its result can

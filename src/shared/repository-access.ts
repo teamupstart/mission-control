@@ -125,6 +125,12 @@ const SubmissionHistoryPolicySchema = z.strictObject({
 export const SUBMISSION_HISTORY_POLICY = SubmissionHistoryPolicySchema.parse({
   version: 2, traversal: "head_only",
 });
+/**
+ * The largest object a repository snapshot can hold. Capture refuses anything larger, and the
+ * reader buffers one blob up to this size so a small window into a large file can be served.
+ * It bounds daemon memory, not what a call returns: `callBytes` still pages every response.
+ */
+export const REPOSITORY_MAX_BLOB_BYTES = 64 * 1024 * 1024;
 export const RepositoryBudgetsSchema = z.strictObject({
   callBytes: z.number().int().min(4096).max(1048576).default(1048576),
   callItems: z.number().int().min(1).max(1000).default(100),
@@ -349,6 +355,8 @@ export const REPOSITORY_FAILURE_CODES = [
   "cancelled",
   "timeout",
   "audit_unavailable",
+  // A blob larger than REPOSITORY_MAX_BLOB_BYTES. It fails only its own call.
+  "oversized",
 ] as const;
 export const RepositoryQueryAuditMetadataSchema = z
   .strictObject({
@@ -456,6 +464,22 @@ export type RepositoryResult = z.infer<typeof RepositoryResultSchema>;
 export const REPOSITORY_EVIDENCE_CAPABILITY = "repository_evidence_v1" as const;
 export const PERSONA_WORKLOAD_PROMPT_CHARS = 2_000_000;
 
+/**
+ * The offline providers that can read a checkout through the repository MCP workload.
+ *
+ * Narrower than `LLM_RUNNER_IDS` on purpose: a repository review launches the provider's own
+ * agent CLI inside a private home with the repository MCP attached, and only Claude Code and
+ * Codex have that launch measured (`persona-workload/providers.ts`). Gemini answers tool-less
+ * Persona and Inspector prompts but is refused here rather than launched with an unproven
+ * tool posture.
+ */
+export const REPOSITORY_REVIEW_PROVIDERS = ["claude", "codex"] as const;
+export type RepositoryReviewProvider = (typeof REPOSITORY_REVIEW_PROVIDERS)[number];
+
+export function isRepositoryReviewProvider(value: string): value is RepositoryReviewProvider {
+  return (REPOSITORY_REVIEW_PROVIDERS as readonly string[]).includes(value);
+}
+
 export const PersonaWorkloadRequestSchema = z.strictObject({
   version: z.literal(1),
   workloadId: id,
@@ -470,7 +494,7 @@ export const PersonaWorkloadRequestSchema = z.strictObject({
     attempt: count.min(1),
   }),
   execution: z.strictObject({
-    provider: z.enum(["claude", "codex"]),
+    provider: z.enum(REPOSITORY_REVIEW_PROVIDERS),
     model: id,
     effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
   }),
@@ -584,7 +608,7 @@ export const PersonaWorkloadResultSchema = z.discriminatedUnion("status", [
     status: z.literal("failed"),
     providerRunId: id.optional(),
     capabilityReason: capabilityReason.optional(),
-    providerFailure: z.enum(["retryable", "token_exhausted", "authentication"]).optional(),
+    providerFailure: z.enum(["retryable", "token_exhausted", "authentication", "turn_limit"]).optional(),
     diagnostic: z.string().max(300).optional(),
     usage: boundedRecord(
       z.string().max(100),

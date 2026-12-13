@@ -6,6 +6,7 @@ import type { LlmRunner } from "../src/shared/llm.ts";
 import { mkMuxHandle, mkTask } from "./helpers/session-fixture.ts";
 import { mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
+import { seedGoal } from "./helpers/goal-seed.ts";
 
 const home = tempDir("mission-sdk-hook-isolation-");
 process.env.MISSION_HOME = home;
@@ -78,7 +79,7 @@ for (const viaPane of [false, true]) {
     assert.equal(registry.bindTaskToWorkEpisode(task.id, id), true);
     const dependent = tasks.create({ title: "Implement the plan", intent: "Implement", kind: "ship", agent: "claude",
       repoRoot: repo.clone, backlog: true, dependencies: [{ type: "task", taskId: task.id }, { type: "session", sessionId: id }] });
-    registry.upsertGoal(id, { prompt: "Publish the approved plan", text: "Publish the approved plan",
+    seedGoal(registry, id, { prompt: "Publish the approved plan", text: "Publish the approved plan",
       objective: "Publish the approved plan", focus: "Publish the approved plan", relationship: "initial",
       rationale: "Task intent", objectiveVersion: 1, promptRevision: 1, resolvedPromptRevision: 1,
       pendingPrompts: [], source: "heuristic" });

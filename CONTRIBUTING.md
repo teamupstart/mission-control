@@ -83,13 +83,15 @@ The standalone Swift test suite uses XCTest. If it reports `no such module 'XCTe
 [full Xcode](https://developer.apple.com/xcode/) with Swift 6.2 or newer and select it for the
 test command with `DEVELOPER_DIR`. This keeps the machine-wide toolchain selection intact. Use the
 actual installation path if Xcode is installed elsewhere. Build the listener first so the tests
-can reuse the verified archive.
+can reuse the verified archive. Pass `--disable-swift-testing`: the suite has no swift-testing
+tests, and with Swift 6.3 that second pass starts the listener's own entry point, which exits 1
+without a daemon after every XCTest case has passed.
 
 ```sh
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -version
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test -c release \
   --package-path native/voice-listener \
-  --cache-path "$PWD/native/voice-listener/.build/swift-cache"
+  --cache-path "$PWD/native/voice-listener/.build/swift-cache" --disable-swift-testing
 ```
 
 For the recognizer test, generate clips with `python3 scripts/voice-spike/corpus.py`, set
@@ -119,6 +121,7 @@ the FluidAudio download. Leave the `voice` preview off when working without voic
 | `make setup` | Dependencies, build, and hooks without treehouse setup. |
 | `npm run dev` | Daemon and Vite dashboard in development. |
 | `npm run dev:desktop` | Daemon, dashboard, and Electron shell. |
+| `npm run dev:headless-mode` | Daemon, Foreman, and the v2 mod on scratch state beside the installed app, then the agent chosen by flag (`-- --claude`, the default) wired to them. See [Developing headless mode](docs/headless-mode.md#developing-headless-mode). |
 | `npm run build` | Production web, server, Electron, MCP, and hook bundles. |
 | `npm run typecheck` | TypeScript validation. |
 | `npm run lint` | Oxlint correctness errors over source, hooks, tests, scripts, e2e, and integrations, plus repository policy rules, React/hooks rules, and JSX accessibility rules. |
@@ -264,7 +267,7 @@ counts.
 
 The ordinary CI job target is four minutes of execution, including checkout, cache restore,
 tests, build, and smoke where applicable. Queue time and release-only macOS packaging are
-separate. Unit tests use twelve shards per Node release; browser tests use sixty shards.
+separate. Unit tests use eighteen shards per Node release; browser tests use ninety shards.
 Both keep four workers per runner, and both derive the shard denominator from the matrix.
 More jobs add runner setup cost and can increase queue time when account capacity is full.
 Compiler mutation tests live in separate files so a single serial file cannot dominate a

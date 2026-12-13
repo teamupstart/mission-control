@@ -1,7 +1,8 @@
-import { useMemo } from "react";
+import { useContext, useMemo } from "react";
 import { RESIDENT_CARD_NAMES_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { VOICE_FLAG } from "@shared/voice.ts";
+import { VOICE_FLAG, voiceCardsShowSpokenNames } from "@shared/voice.ts";
 import { ResidentDrawerInertNote } from "./ResidentPlacementPanel.tsx";
+import { VoiceWindow } from "./VoiceIndicators.tsx";
 
 import {
   DISPLAY_CHOICES,
@@ -113,17 +114,39 @@ function ChoicePicker<K extends DisplayChoiceKey>({
   );
 }
 
+/**
+ * Whether Board cards are titled by the names a person says to them right now, by the board's
+ * own rule (`voiceCardsShowSpokenNames`). The preview and the picker's note read it here so the
+ * picture never shows a call sign title the board would not draw: a resident's card takes its
+ * call sign only while voice can hear you, and the Resident name with call sign styles only add
+ * a name beside that title.
+ */
+function useCardsShowSpokenNames(): boolean {
+  return voiceCardsShowSpokenNames(useContext(VoiceWindow)?.state);
+}
+
 /** The ChoicePicker's layout with a checkbox per style instead of radios: these styles combine. */
 function ResidentCardNamePicker(): React.JSX.Element | null {
   const styles = useUiConfig().residentCardNameStyles;
   const offered = useFeatureFlag(RESIDENT_CARD_NAME_SETTING.flag);
+  const listening = useCardsShowSpokenNames();
   if (!offered) return null;
   const setting = RESIDENT_CARD_NAME_SETTING;
   return (
     <div className="display-choice">
       <span className="settings-toggle-text">
         <span className="settings-toggle-label">{setting.label}</span>
-        <span className="settings-toggle-desc">{setting.description}</span>
+        <span className="settings-toggle-desc">
+          {setting.description}
+          {!listening && styles.length > 0 && (
+            <span className="resident-inert-note" role="note">
+              Voice is not listening, so resident cards are titled by their own names and these
+              styles add nothing yet. They apply while Always-on listens, or in Push-to-talk
+              between and during holds.
+            </span>
+          )}
+          <ResidentDrawerInertNote what="Resident name with call sign" />
+        </span>
       </span>
       <div
         className="display-choice-options display-choice-checks"
@@ -241,7 +264,12 @@ export function BoardCardPanel(): React.JSX.Element {
   const config = useUiConfig();
   const hidden = config.hiddenDisplayItems;
   const session = usePreviewSession();
-  const previewResident = useFeatureFlag(RESIDENT_CARD_NAMES_FLAG_ID) ? PREVIEW_RESIDENT_WITH_CALL_SIGN : PREVIEW_RESIDENT;
+  // Titled by its call sign only when the board's cards are, so the Resident name with call sign
+  // styles show here exactly when they show on a real resident card.
+  const cardsShowSpokenNames = useCardsShowSpokenNames();
+  const previewResident = useFeatureFlag(RESIDENT_CARD_NAMES_FLAG_ID) && cardsShowSpokenNames
+    ? PREVIEW_RESIDENT_WITH_CALL_SIGN
+    : PREVIEW_RESIDENT;
   // A second, ordinary session card while voice is on, so the Call sign choice moves a card
   // in this picture: the first card is a resident, and a resident takes no call sign.
   const callSignPreview = useFeatureFlag(VOICE_FLAG);

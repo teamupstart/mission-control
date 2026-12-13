@@ -7,6 +7,7 @@ import { parse as parseJson } from "jsonc-parser";
 import { CLAUDE_MCP_ALLOW, CODEX_MCP_NOT_REGISTERED, CODEX_MCP_UNUSABLE, MCP_TRUST_COLLECTION_MAX, enableMcpTrust, hasMcpTrust, mcpTrustPath, mcpTrustStatus, withMcpTrust } from "../src/server/setup/mcp-trust.ts";
 
 import { withProcessEnv } from "./helpers/process-env.ts";
+import { RETIRED_SETUP_DEPENDENCY_IDS, SETUP_DEPENDENCY_INFO } from "../src/shared/setup-catalog.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const codex = '# keep this\napproval_policy = "on-request"\n[mcp_servers.mission-control]\ncommand = "node"\nargs = ["server.mjs"]\n[mcp_servers.other]\nurl = "https://example.invalid"\n';
@@ -256,4 +257,10 @@ test("Claude repair creates an absent settings file and reports Ready", async (t
     assert.equal(existsSync(join(root, "other-config")), false);
     assert.equal(existsSync(join(root, ".claude")), false);
   });
+});
+
+test("Gemini has no Mission Control MCP trust row: agy takes Mission's server per session", () => {
+  // `gemini-mcp-trust` is retired (append-only id): Mission Control never writes agy's config.
+  assert.equal(Object.hasOwn(SETUP_DEPENDENCY_INFO, "gemini-mcp-trust"), false);
+  assert.ok((RETIRED_SETUP_DEPENDENCY_IDS as readonly string[]).includes("gemini-mcp-trust"));
 });

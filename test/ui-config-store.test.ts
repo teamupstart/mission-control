@@ -241,10 +241,18 @@ test("a profile stored before announced tours existed is owed every one, a fresh
   assert.deepEqual((getAppConfig(APP_CONFIG_ENTRIES.ui) as Record<string, unknown>).announcedTours, []);
   setUiConfig({ richText: false });
   assert.deepEqual(getUiConfig().announcedTours, []);
-  // Recording an announcement is an ordinary whole-list write, and ids it does not know survive.
+  // Recording an announcement adds to the list, and ids it does not know survive.
   setUiConfig({ announcedTours: ["residents", "from-a-newer-build"] });
   setUiConfig({ richText: true });
   assert.deepEqual(getUiConfig().announcedTours, ["residents", "from-a-newer-build"]);
+  // A window that could offer fewer tours (voice off) records a shorter list late: nothing that
+  // another window already announced is dropped, so nothing is announced twice.
+  setUiConfig({ announcedTours: ["residents", "voice-practice"] });
+  setUiConfig({ announcedTours: ["residents"] });
+  assert.deepEqual(getUiConfig().announcedTours, ["residents", "from-a-newer-build", "voice-practice"]);
+  // Only an empty list replaces it: a legacy profile's adoption, which owes every tour again.
+  setUiConfig({ announcedTours: [] });
+  assert.deepEqual(getUiConfig().announcedTours, []);
   assert.throws(() => setUiConfig({ announcedTours: "residents" } as never));
 });
 

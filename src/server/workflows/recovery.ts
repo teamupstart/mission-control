@@ -109,6 +109,9 @@ export interface WorkflowRecoveryContext {
    * rounds were used up was `cancel`.
    */
   recoverableSessionAction?: boolean;
+  /** The block is a session action whose packet was refused, so `retry` re-sends it once with no
+   * round spent. See `WorkflowStore.recoverableRefusedSessionAction`. */
+  redeliverableSessionAction?: boolean;
 }
 
 export function repositoryCaptureNeedsSpace(run: Pick<WorkflowRun, "status" | "currentPhase" | "gateState">): boolean {
@@ -214,10 +217,12 @@ export function projectWorkflowRecovery(c: WorkflowRecoveryContext): WorkflowRun
   // Ahead of the round budget on purpose: re-observing an action whose session was briefly
   // away is not a repair round, so a run that has spent every round must still be offered it.
   // Resubmission stays listed beside it for the operator who wants fresh evidence instead.
-  if (active && sessionActionRecheckAvailable(c)) {
+  const redelivery = c.status === "blocked" && c.redeliverableSessionAction === true;
+  if (active && (sessionActionRecheckAvailable(c) || redelivery)) {
     recovery.operations.push("retry");
     recovery.primary = "retry";
     recovery.triage = "retry";
+    if (redelivery) recovery.redeliversSessionAction = true;
   }
   if (policy === "retry" && infrastructureRecoveryAvailable(c, c.latest, c.attempts.some((a) => a.state === "error"))) {
     recovery.operations.push("retry");
@@ -247,7 +252,8 @@ export function projectWorkflowRecovery(c: WorkflowRecoveryContext): WorkflowRun
   const unchangedRequestId = c.status === "waiting_for_session" && c.phase === "unchanged_evidence"
     && c.latest?.status === "failed" && c.latest.triggerSource === "manual"
     ? manualWorkflowTriggerRequestId(c.bindingId, c.latest.triggerKey) : null;
-  const refusal = !active ? "The bound session is gone, so no further round can be prepared"
+  const refusal = !active ? "The bound session is gone. Reattach the workflow to a live session in the same"
+      + " checkout to resume this run"
     : c.external && !decisionRefresh ? "An externally sourced run cannot take a manual round"
     : !withinBudget && !unchangedRequestId ? "This run has used every repair round its binding allows"
     : !c.latest || !c.completionPolicy ? "The run's submission or immutable workflow version is unavailable"

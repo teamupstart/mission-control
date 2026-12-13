@@ -25,7 +25,7 @@ import {
   type RetroPrPosture,
   type TaskWorkEpisodeBinding,
 } from "./db.ts";
-import { COMPLETE_RETRO_NO_CHANGE_TOOL } from "./retro-tool.ts";
+import { COMPLETE_RETRO_NO_CHANGE_TOOL, REPORT_RETRO_OUTCOME_TOOL } from "./retro-tool.ts";
 import { RESIDENT_RETRO_ACTION_NAME, RESIDENT_RETRO_PROMPT } from "./residents/retro-packet.ts";
 import { getResidentProfile, residentRunForTask } from "./residents/store.ts";
 
@@ -412,7 +412,7 @@ async function startPostMergeRetro(
   }
 
   const dispatched = await deps.tasks.dispatch(task.id, {
-    missionMcp: { tools: [COMPLETE_RETRO_NO_CHANGE_TOOL] },
+    missionMcp: { tools: [COMPLETE_RETRO_NO_CHANGE_TOOL, REPORT_RETRO_OUTCOME_TOOL] },
     // A retro someone asked for, not the autopilot's: the launch hold does not apply.
     overridePauseHold: true,
   });
@@ -473,7 +473,10 @@ function postMergeRetroIntent(
     "the pull-request skill, and open or update this task's own pull request in each repository",
     "that changed. Never add commits to the already-merged source branch or pull request.",
     "",
-    `If no memory is approved or the proposals are dismissed, call ${COMPLETE_RETRO_NO_CHANGE_TOOL}.`,
+    `Once the retro is decided, call ${REPORT_RETRO_OUTCOME_TOOL} with its result, the review id and,`,
+    "for a commit, the commit sha, as the retro skill's last step says. A refusal is information,",
+    "not a failure: the commit and pull request are unaffected.",
+    `If no memory is approved or the proposals are dismissed, then call ${COMPLETE_RETRO_NO_CHANGE_TOOL}.`,
     "Do not create an empty commit, open a pull request, or request review for a no-change retro.",
   ].join("\n");
 }

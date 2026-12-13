@@ -10,6 +10,7 @@ import { RESIDENT_AGENTS, type ResidentAgent } from "@shared/residents.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { createResidentMcpServer, deleteResidentMcpServer, updateResidentMcpServer } from "./api.ts";
 import { useResidentMcpCatalog } from "./mcp-catalog.ts";
+import { useOfferedResidentAgents } from "./offered-agents.ts";
 
 /** One environment variable, header or query parameter being edited. */
 interface FieldDraft {
@@ -45,12 +46,12 @@ const field = (partial: Partial<FieldDraft> = {}): FieldDraft => ({
   ...partial,
 });
 
-function blankDraft(): ServerDraft {
+function blankDraft(harnesses: readonly ResidentAgent[] = RESIDENT_AGENTS): ServerDraft {
   return {
     id: null,
     revision: null,
     name: "",
-    harnesses: [...RESIDENT_AGENTS],
+    harnesses: [...harnesses],
     type: "stdio",
     command: "",
     args: "",
@@ -203,6 +204,7 @@ function ServerEditor({
 }): React.JSX.Element {
   const [draft, setDraft] = useState(initial);
   const patch = (next: Partial<ServerDraft>): void => setDraft((current) => ({ ...current, ...next }));
+  const offered = useOfferedResidentAgents(initial.harnesses);
   return (
     <form
       className="resident-mcp-editor"
@@ -224,7 +226,7 @@ function ServerEditor({
       </label>
       <fieldset className="resident-mcp-harnesses">
         <legend className="field-label">Applies to</legend>
-        {RESIDENT_AGENTS.map((agent) => (
+        {offered.map((agent) => (
           <label key={agent} className="alert-row">
             <Tooltip label={`Offer this server to ${AGENT_IDENTITY[agent].label} residents`}>
               <input
@@ -352,7 +354,10 @@ function globalDetail(server: ResidentMcpGlobalServer): string {
 
 /** `#/residents/mcp-servers`: custom servers, their write-only secrets, and the global catalog. */
 export function ResidentMcpServersPanel(): React.JSX.Element {
-  const { catalog, error: loadError, refresh, reload } = useResidentMcpCatalog();
+  const { catalog: loaded, error: loadError, refresh, reload } = useResidentMcpCatalog();
+  const offered = useOfferedResidentAgents();
+  // A preview harness's global servers are listed only while it is offered.
+  const catalog = loaded ? { ...loaded, harnesses: loaded.harnesses.filter((row) => offered.includes(row.agent)) } : null;
   const [editing, setEditing] = useState<ServerDraft | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -393,7 +398,7 @@ export function ResidentMcpServersPanel(): React.JSX.Element {
             <button type="button" className="btn btn-ghost" disabled={busy || !catalog} onClick={() => { void run(refresh); }}>Refresh</button>
           </Tooltip>
           <Tooltip label="Define an MCP server residents can select">
-            <button type="button" className="btn" disabled={busy || editing !== null} onClick={() => setEditing(blankDraft())}>New server</button>
+            <button type="button" className="btn" disabled={busy || editing !== null} onClick={() => setEditing(blankDraft(offered))}>New server</button>
           </Tooltip>
         </div>
       </header>

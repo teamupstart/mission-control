@@ -4,9 +4,23 @@ import type { MissionMcpDescriptor, MissionMcpTool } from "../mission-mcp.ts";
 export interface ResumeToolsContext {
   descriptor: MissionMcpDescriptor | null;
   stateHome: string;
+  /** The resumed session's checkout. */
+  cwd: string;
   requiredTools: readonly MissionMcpTool[];
+  /** The launch's out-of-band standing instructions, as `standingInstructionsForResume` reads them. */
+  standingInstructions: string;
+  /**
+   * The resume's session skill folder, for a harness that carries it in its private home
+   * (`prepareSessionSkills`'s `directory`). Absent or null carries none.
+   */
+  sessionSkillsDir?: string | null;
 }
-export interface ResumeToolsRender { args: string[]; instrumented: boolean }
+export interface ResumeToolsRender {
+  args: string[];
+  instrumented: boolean;
+  /** Environment the resumed agent needs for this registration, when argv cannot carry it. */
+  env?: Record<string, string>;
+}
 
 export async function claudeResumeTools(context: ResumeToolsContext): Promise<ResumeToolsRender> {
   if (!context.descriptor) throw new Error("Claude resume requires Mission MCP");
@@ -30,4 +44,10 @@ export async function codexResumeTools(context: ResumeToolsContext): Promise<Res
 export async function piResumeTools(): Promise<ResumeToolsRender> {
   // Availability is established by the installed extension's bridge, never MCP flags.
   return { args: [], instrumented: true };
+}
+
+export async function geminiResumeTools(): Promise<ResumeToolsRender> {
+  // Gemini runs on `agy acp` only: a conversation reopens through the driver's `session/resume`,
+  // never a terminal argv, so there is no launch-scoped registration to render here.
+  throw new Error("Gemini sessions resume on agy acp only; there is no terminal resume");
 }

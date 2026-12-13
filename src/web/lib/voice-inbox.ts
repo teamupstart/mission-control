@@ -18,7 +18,7 @@ function describeCard(el: HTMLElement): DrawnVoiceCard {
   const focused = el.contains(document.activeElement);
   const sessionId = el.dataset.voiceSession ?? "";
   if (el.dataset.voiceQuestion) return { kind: "question", id: el.dataset.voiceQuestion, focused, sessionId };
-  const kind = el.dataset.voiceKind as "plan" | "report" | "stuck";
+  const kind = el.dataset.voiceKind as "plan" | "report" | "stuck" | "reply";
   return { kind, id: el.dataset.voiceId!, sessionId, agentKey: el.dataset.voiceKey, focused, actions: cardActions(el) };
 }
 

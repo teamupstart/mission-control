@@ -233,7 +233,7 @@ function verify() {
   requireDocker(promConfig);
   if (promConfig.status !== 0) process.exit(promConfig.status ?? 1);
   const ruleTests = spawnSync("docker", ["run", "--rm", "--entrypoint", "/bin/promtool", "-v",
-    `${join(ROOT, "observability", "prometheus")}:/cfg:ro`, "-w", "/cfg", "prom/prometheus:v3.14.0", "test", "rules", "rules.test.yml"], { stdio: "inherit" });
+    `${join(ROOT, "observability", "prometheus")}:/cfg:ro`, "-w", "/cfg", "prom/prometheus:v3.14.0", "test", "rules", "rules.test.yml", "launches.test.yml"], { stdio: "inherit" });
   requireDocker(ruleTests);
   if (ruleTests.status !== 0) process.exit(ruleTests.status ?? 1);
   process.stdout.write("[observability] prometheus configuration, rules and fixtures are valid\n");

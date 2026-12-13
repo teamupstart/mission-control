@@ -39,13 +39,14 @@ test("ships with no default model, so installing this changes nothing about how 
   const cfg = getHarnessesConfig();
   assert.equal(cfg.defaultModel.claude, null);
   assert.equal(cfg.defaultModel.codex, null);
-  assert.deepEqual(cfg.defaultEffort, { claude: null, codex: null, pi: null });
+  assert.equal(cfg.defaultModel.gemini, null);
+  assert.deepEqual(cfg.defaultEffort, { claude: null, codex: null, pi: null, gemini: null });
 });
 
 test("effort defaults merge per harness and resolve behind a task override", () => {
   setHarnessesConfig({ defaultEffort: { codex: "high" } });
   const cfg = setHarnessesConfig({ defaultEffort: { claude: "medium" } });
-  assert.deepEqual(cfg.defaultEffort, { claude: "medium", codex: "high", pi: null });
+  assert.deepEqual(cfg.defaultEffort, { claude: "medium", codex: "high", pi: null, gemini: null });
   assert.equal(resolveDispatchEffort("claude", null), "medium");
   assert.equal(resolveDispatchEffort("codex", "xhigh"), "xhigh");
 });
@@ -96,7 +97,7 @@ test("a config stored before default models existed reads as no default, not a c
     .run("harnesses", JSON.stringify({ autoModeOnDispatch: true }));
   const cfg = getHarnessesConfig();
   assert.equal(cfg.autoModeOnDispatch, true);
-  assert.deepEqual(cfg.defaultModel, { claude: null, codex: null, pi: null });
+  assert.deepEqual(cfg.defaultModel, { claude: null, codex: null, pi: null, gemini: null });
 });
 
 // ---- resolution at dispatch time ----
@@ -156,7 +157,7 @@ test("every id the picker can offer passes the schema that guards the command li
   // as a model nobody can actually dispatch. Pi is included because its ids are
   // provider-qualified (`openai/gpt-5.5`) - the schema admits an interior `/` for exactly
   // this, so a catalog entry a dispatch cannot pass would fail here.
-  for (const agent of ["claude", "codex", "pi"] as const) {
+  for (const agent of ["claude", "codex", "pi", "gemini"] as const) {
     for (const choice of MODEL_CATALOG[agent]) {
       assert.equal(
         ModelIdSchema.safeParse(choice.id).success,

@@ -68,7 +68,8 @@ test("Persona Markdown does not enable raw HTML and external links are isolated"
     "utf8",
   );
   assert.doesNotMatch(markdown, /rehypeRaw/);
-  assert.match(markdown, /rel=\{href\?\.startsWith\("http"\) \? "noreferrer noopener"/);
+  assert.match(markdown, /rel=\{isWebLink\(href\) \? "noreferrer noopener"/);
+  assert.match(markdown, /return \/\^https\?:\/i\.test\(href \?\? ""\);/);
   assert.match(markdown, /markdownLinkUrl\(url\)/);
 });
 

@@ -33,7 +33,7 @@ export function canCycleMode(session: Session): boolean {
   return (
     session.state !== "exited" &&
     session.state !== "stopping" &&
-    capabilitiesFor(session.agent).permissionModes?.liveControl.kind === "cycle" &&
+    capabilitiesFor(session.agent).permissionModes?.liveControl?.kind === "cycle" &&
     canWriteTo(session)
   );
 }

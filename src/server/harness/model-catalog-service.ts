@@ -1,4 +1,8 @@
+import { capabilitiesFor } from "@shared/harness-capabilities.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 import { AGENT_TYPES, type AgentType } from "@shared/types.ts";
+import type { LlmRunnerId } from "@shared/llm.ts";
+import { providerModelDefault } from "@shared/model.ts";
 import {
   HARNESS_MODEL_CATALOG_LIMITS,
   HarnessModelChoiceSchema,
@@ -16,6 +20,8 @@ export interface HarnessModelCatalogServiceDeps {
   specs?: Record<AgentType, ModelCatalogSpec>;
   now?: () => number;
   freshForMs?: number;
+  onCodexDefaultChange?: () => void;
+  discoveryEnabled?: (agent: AgentType) => boolean;
 }
 
 export type ModelCatalogSpecs = Record<AgentType, ModelCatalogSpec>;
@@ -33,25 +39,41 @@ function defaultSpecs(): Record<AgentType, ModelCatalogSpec> {
 
 export class HarnessModelCatalogService {
   private readonly specs: Record<AgentType, ModelCatalogSpec>;
+  private readonly discoveryEnabled: (agent: AgentType) => boolean;
   private readonly now: () => number;
   private readonly freshForMs: number;
   private readonly cache = new Map<AgentType, CacheEntry>();
   private readonly inFlight = new Map<AgentType, Promise<HarnessModelCatalog>>();
   private readonly controllers = new Map<AgentType, AbortController>();
   private stopped = false;
+  private codexProbe: { checkedAtMs: number; problem: HarnessModelCatalog["problem"] } | null = null;
+  private readonly onCodexDefaultChange?: () => void;
 
   constructor(deps: HarnessModelCatalogServiceDeps = {}) {
     const specs = deps.specs ?? defaultSpecs();
     this.specs = Object.fromEntries(
       AGENT_TYPES.map((agent) => [agent, specs[agent]]),
     ) as Record<AgentType, ModelCatalogSpec>;
+    this.discoveryEnabled = deps.discoveryEnabled ?? (() => true);
     this.now = deps.now ?? Date.now;
     this.freshForMs = deps.freshForMs ?? HARNESS_MODEL_CATALOG_FRESH_FOR_MS;
+    this.onCodexDefaultChange = deps.onCodexDefaultChange;
   }
 
   /** The same discovered choices the dashboard has seen, without starting a provider probe. */
   cachedModelIds(agent: AgentType): string[] {
     return this.cache.get(agent)?.choices.map(choice => choice.id) ?? [];
+  }
+
+  /** Execution uses shipped defaults if the latest probe failed, even if pickers retain stale rows. */
+  codexModelIds(): string[] | undefined {
+    if (!this.codexProbe || this.codexProbe.problem) return undefined;
+    return this.cachedModelIds("codex");
+  }
+
+  /** Resolve before a Codex call even if no dashboard has opened the catalog. */
+  async ensureCodexCatalog(): Promise<void> {
+    await this.readOne("codex", false);
   }
 
   async getCatalogs(options: { refresh?: boolean } = {}): Promise<HarnessModelCatalogs> {
@@ -71,7 +93,7 @@ export class HarnessModelCatalogService {
 
   private async readOne(agent: AgentType, refresh: boolean): Promise<HarnessModelCatalog> {
     const spec = this.specs[agent];
-    if (!spec.discover) {
+    if (!spec.discover || !this.discoveryEnabled(agent)) {
       return {
         choices: [...spec.shipped],
         source: "shipped",
@@ -87,6 +109,10 @@ export class HarnessModelCatalogService {
 
     const cached = this.cache.get(agent);
     const now = this.now();
+    if (agent === "codex" && !refresh && this.codexProbe?.problem &&
+        now >= this.codexProbe.checkedAtMs && now - this.codexProbe.checkedAtMs < this.freshForMs) {
+      return this.degraded(agent, spec, this.codexProbe.problem);
+    }
     if (
       !refresh &&
       cached &&
@@ -101,13 +127,22 @@ export class HarnessModelCatalogService {
       };
     }
 
-    const probe = this.refresh(agent, spec);
+    const probe = agent === "codex" ? this.refreshCodex(spec) : this.refresh(agent, spec);
     this.inFlight.set(agent, probe);
     try {
       return await probe;
     } finally {
       if (this.inFlight.get(agent) === probe) this.inFlight.delete(agent);
     }
+  }
+
+  private async refreshCodex(spec: ModelCatalogSpec): Promise<HarnessModelCatalog> {
+    const previous = providerModelDefault("codex", "balanced", this.codexModelIds());
+    const result = await this.refresh("codex", spec);
+    this.codexProbe = { checkedAtMs: this.now(), problem: result.problem };
+    const current = providerModelDefault("codex", "balanced", this.codexModelIds());
+    if (current !== previous) this.onCodexDefaultChange?.();
+    return result;
   }
 
   private async refresh(agent: AgentType, spec: ModelCatalogSpec): Promise<HarnessModelCatalog> {
@@ -170,4 +205,25 @@ export class HarnessModelCatalogService {
       problem,
     };
   }
+}
+
+let daemonCatalogs: HarnessModelCatalogService | undefined;
+
+export function configureDaemonModelCatalogs(onCodexDefaultChange: () => void): HarnessModelCatalogService {
+  daemonCatalogs = new HarnessModelCatalogService({
+    onCodexDefaultChange,
+    discoveryEnabled: (agent) => {
+      const flag = capabilitiesFor(agent).previewFlag;
+      return flag === null || featureEnabled(flag);
+    },
+  });
+  return daemonCatalogs;
+}
+
+export function codexProviderModelIds(): string[] | undefined {
+  return daemonCatalogs?.codexModelIds();
+}
+
+export function ensureProviderModelCatalog(runner: LlmRunnerId): Promise<void> | undefined {
+  return runner === "codex" ? daemonCatalogs?.ensureCodexCatalog() : undefined;
 }

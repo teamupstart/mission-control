@@ -1,9 +1,10 @@
 import { readdirSync, realpathSync, rmSync, statSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { envVar } from "../config.ts";
 import { HEADLESS_CWD } from "../claude-cli.ts";
 import { unref } from "../util/timers.ts";
+import { CLAUDE_PROJECTS_DIR, claudeProjectDir } from "../harness/claude/project-dir.ts";
+import type { LlmLitterSpec } from "@shared/llm.ts";
 
 // Every headless `claude -p` mints a session id and writes a real transcript, exactly as an
 // interactive session does. Nothing ever reads them and nothing ever deletes them: 153 of 250
@@ -21,6 +22,12 @@ import { unref } from "../util/timers.ts";
 // normally unset for an interactive shell, so a real session's cwd is a repo; the sweep only
 // ever touches `*.jsonl`; and the 24h mtime floor means even that human's transcript survives
 // until a day after they last touched it. Deliberately accepted, not overlooked.
+//
+// The same holds for any cwd that merely ENCODES like the temp dir. Claude's encoding is lossy
+// (`claudeProjectDir`: every non-alphanumeric becomes `-`), so `/tmp/a_b`, `/tmp/a-b` and
+// `/tmp/a b` all share `-tmp-a-b`, and Claude itself keeps their transcripts in one directory.
+// A session run from such a cwd is swept on exactly the terms above, and nothing here can
+// tell its transcripts apart from ours.
 //
 // Rejected: pointing CLAUDE_CONFIG_DIR at a throwaway dir, which would isolate these
 // perfectly. It relocates auth along with everything else, so the runs could silently fail to
@@ -42,9 +49,9 @@ const PRUNE_AGE_MS = Number(envVar("HEADLESS_PRUNE_AGE_MS") ?? 24 * 60 * 60 * 10
 /**
  * The directory Claude writes a headless run's transcript to.
  *
- * Mirrors Claude's own encoding of a project dir - every `/` and `.` in the cwd replaced by
- * `-` - applied to `HEADLESS_CWD`, the exact cwd `runClaudeText` spawns with. Derived from
- * that constant rather than from `tmpdir()` again so the two cannot drift apart.
+ * Claude's own project dir (`claudeProjectDir`) for `HEADLESS_CWD`, the exact cwd
+ * `runClaudeText` spawns with. Derived from that constant rather than from `tmpdir()` again so
+ * the two cannot drift apart.
  *
  * The `realpathSync` is load-bearing and was found the hard way. Claude resolves the cwd
  * through symlinks BEFORE encoding it, and on macOS `os.tmpdir()` is `/var/folders/…/T`,
@@ -56,14 +63,14 @@ const PRUNE_AGE_MS = Number(envVar("HEADLESS_PRUNE_AGE_MS") ?? 24 * 60 * 60 * 10
  * Falls back to the unresolved path if realpath fails (the directory is gone), which can only
  * make the sweep a no-op - never point it somewhere else.
  */
-export function headlessTranscriptDir(projectsDir = join(homedir(), ".claude", "projects")): string {
+export function headlessTranscriptDir(projectsDir = CLAUDE_PROJECTS_DIR): string {
   let cwd = HEADLESS_CWD;
   try {
     cwd = realpathSync(HEADLESS_CWD);
   } catch {
     // unresolvable - use it as given; a wrong-but-absent dir prunes nothing
   }
-  return join(projectsDir, cwd.replace(/[/.]/g, "-"));
+  return claudeProjectDir(cwd, projectsDir);
 }
 
 /**
@@ -77,7 +84,9 @@ export function pruneHeadlessTranscripts(
   dir = headlessTranscriptDir(),
   maxAgeMs = PRUNE_AGE_MS,
   now = Date.now(),
+  ext: LlmLitterSpec["ext"] = ".jsonl",
 ): number {
+  const suffixes: readonly string[] = typeof ext === "string" ? [ext] : ext;
   let names: string[];
   try {
     names = readdirSync(dir);
@@ -87,8 +96,9 @@ export function pruneHeadlessTranscripts(
   let removed = 0;
   for (const name of names) {
     // Only ever the transcripts. Claude puts other things under a project dir, and this
-    // module's promise is "the JSONL our own runs wrote", not "whatever is in here".
-    if (!name.endsWith(".jsonl")) continue;
+    // module's promise is "the files our own runs wrote", not "whatever is in here". An
+    // empty suffix would match everything, so it matches nothing instead.
+    if (!suffixes.some((suffix) => suffix && name.endsWith(suffix))) continue;
     const path = join(dir, name);
     try {
       // mtime, not birthtime: a run appends as it streams, so mtime is when it FINISHED.
@@ -103,18 +113,32 @@ export function pruneHeadlessTranscripts(
   return removed;
 }
 
-/** Sweep the headless transcript dir hourly. Returns a stop function. */
-export function startHeadlessPruner(): () => void {
+/**
+ * Sweep every runner's litter hourly. Returns a stop function.
+ *
+ * `litter` is each `LlmRunner.litter` the caller has (`allLlmRunners()`), passed in rather
+ * than imported so this module does not load every provider adapter. Read per tick, so a
+ * directory that depends on the environment is derived when it is swept. With none passed it
+ * sweeps Claude's directory alone, which is what it always did.
+ */
+export function startHeadlessPruner(
+  litter: () => readonly LlmLitterSpec[] = () => [{ dir: headlessTranscriptDir, ext: ".jsonl" }],
+): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
 
   const tick = (): void => {
     if (stopped) return;
-    try {
-      const n = pruneHeadlessTranscripts();
-      if (n > 0) console.log(`[prune] removed ${n} headless transcript(s)`);
-    } catch (err) {
-      console.error("[prune] sweep failed:", err);
+    for (const spec of litter()) {
+      try {
+        const dirs = spec.dir();
+        for (const dir of typeof dirs === "string" ? [dirs] : dirs) {
+          const n = pruneHeadlessTranscripts(dir, PRUNE_AGE_MS, Date.now(), spec.ext);
+          if (n > 0) console.log(`[prune] removed ${n} headless transcript(s) from ${dir}`);
+        }
+      } catch (err) {
+        console.error("[prune] sweep failed:", err);
+      }
     }
     if (stopped) return;
     timer = unref(setTimeout(tick, PRUNE_INTERVAL_MS));

@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
+import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { visibleAgentTypes } from "@shared/harness-capabilities.ts";
 import { STANDING_INSTRUCTIONS_MAX_LENGTH } from "@shared/standing-instructions.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { fetchRepos } from "../lib/api.ts";
 import { REACH_EXCLUSIONS, reachPairs } from "../lib/standing-instructions-view.ts";
 import { DEFAULT_CARD } from "../standing-instructions-reconcile.ts";
@@ -41,11 +44,12 @@ function StateChip({ label }: { label: string }): React.JSX.Element {
  * boundary rather than a gap.
  */
 function ReachBlock(): React.JSX.Element {
+  const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
   return (
     <div className="si-reach">
       <h5 className="si-reach-head">Reach</h5>
       <ul className="si-reach-rows">
-        {reachPairs().map((pair) => (
+        {reachPairs(visibleAgentTypes(geminiEnabled)).map((pair) => (
           <li key={pair.label} className="si-reach-row">
             <span className="si-reach-glyph si-reach-yes" aria-hidden>✓</span>
             <span className="si-reach-pair">{pair.label}</span>

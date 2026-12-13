@@ -96,6 +96,8 @@ test("a pre-feature database still opens, and gains the per-repo pull request ta
     columns.sort(),
     [
       "episode_id",
+      // Schema 123: the merge commit beside `merged_at`, which the outcome ledger reads.
+      "merge_commit_sha",
       "merged_at",
       "pr_head_sha",
       "pr_state",

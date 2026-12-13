@@ -75,7 +75,7 @@ test("a resident's card keeps its call sign as the title and adds its profile na
   test.setTimeout(150_000);
   await page.setViewportSize({ width: 1440, height: 1000 });
   await enableVoice(daemon);
-  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: PROFILE, description: "Cuts the weekly release", referenceName: CALL_SIGN },
     persona: { personaId: PERSONA_ID },
     board: { colorId: "violet", label: "CAP" },
@@ -183,7 +183,7 @@ test("Expanding chip opens on keyboard focus, cuts a long profile name off insid
   await enableVoice(daemon);
   const longName = "Release Train Conductor for the Mobile, Desktop and Web Platforms";
   const callSign = "Nightingale";
-  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: longName, description: "Runs the release train", referenceName: callSign },
     persona: { personaId: PERSONA_ID },
     board: { colorId: "amber", label: "RTC" },
@@ -254,12 +254,12 @@ test("a resident with no call sign, or one whose call sign is its profile name, 
   test.setTimeout(150_000);
   await page.setViewportSize({ width: 1440, height: 1000 });
   await enableVoice(daemon);
-  const uncalled = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+  const uncalled = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Harbor Watch", description: "Watches the harbor" },
     persona: { personaId: PERSONA_ID },
     board: { colorId: "teal", label: "HBW" },
   } });
-  const same = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+  const same = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Sage", description: "Keeps the notes", referenceName: "sage" },
     persona: { personaId: PERSONA_ID },
     board: { colorId: "rose", label: "SGE" },
@@ -299,6 +299,72 @@ test("a resident with no call sign, or one whose call sign is its profile name, 
       await shoot(tile, shot, true);
       await page.mouse.move(0, 0);
     }
+  } finally {
+    listener.stop();
+  }
+});
+
+test("the settings preview and the board agree: neither style adds a name while voice is not listening, and both do once it listens", async ({
+  dashboard: page,
+  daemon,
+}) => {
+  test.setTimeout(150_000);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await enableVoice(daemon);
+  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
+    identity: { name: PROFILE, description: "Cuts the weekly release", referenceName: CALL_SIGN },
+    persona: { personaId: PERSONA_ID },
+    board: { colorId: "violet", label: "CAP" },
+  } });
+  await api(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: profile.id });
+  await expect.poll(async () => {
+    const sessions = await api<{ state: string; task?: { kind?: string } }[]>(daemon, "/api/sessions");
+    return sessions.find((session) => session.task?.kind === "resident")?.state ?? null;
+  }, { timeout: 60_000, message: "the resident settled idle" }).toBe("idle");
+  await setFlag(daemon, true);
+  await api(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+  await page.reload();
+
+  // Voice is on but nothing listens, so the board titles the resident by its own name. The
+  // preview used to draw the call sign title and the profile name here regardless.
+  const preview = displayPanel(page).locator(".board-card-preview-stage").first().locator(".tile").first();
+  const note = displayPanel(page).getByRole("note").filter({ hasText: "Voice is not listening" });
+  await go(page, "#/settings/display");
+  await expect(picker(page)).toBeVisible();
+  await expect(note).toHaveCount(0);
+  await setStyle(page, "Subtitle", true);
+  await setStyle(page, "Expanding chip", true);
+  await expect(note).toBeVisible();
+  await expect(preview.locator(".tile-name")).not.toHaveText('"Scout"');
+  await expect(preview.getByText("Triage Bot", { exact: true })).toHaveCount(0);
+  await expect(preview.locator(".tile-name-sub")).toHaveCount(0);
+  await shoot(displayPanel(page).locator(".board-card-customizer").first(), "11-settings-not-listening");
+  const quiet = await residentTile(page);
+  await expect(quiet.locator(".tile-name")).toHaveText(PROFILE);
+  await expect(quiet.locator(".tile-name-sub")).toHaveCount(0);
+  await quiet.locator(".tile-goal, .tile-activity").first().hover();
+  await expect(quiet.locator(".resident-chip-name")).toHaveCount(0);
+  await shoot(quiet, "12-board-not-listening", true);
+  await page.mouse.move(0, 0);
+
+  // Once voice listens, the board and the preview both take the call sign and add the name.
+  const listener = await beListener(daemon);
+  try {
+    const listening = await residentTile(page);
+    await expect(listening.locator(".tile-name")).toHaveText(`"${CALL_SIGN}"`);
+    await expect(listening.locator(".tile-name-sub")).toHaveText(PROFILE);
+    await listening.locator(".tile-goal, .tile-activity").first().hover();
+    await expect(listening.locator(".resident-chip").getByText(PROFILE)).toBeVisible();
+    await shoot(listening, "13-board-listening", true);
+    await page.mouse.move(0, 0);
+    await go(page, "#/settings/display");
+    await expect(preview.locator(".tile-name")).toHaveText('"Scout"');
+    await expect(preview.locator(".tile-name-sub")).toHaveText("Triage Bot");
+    await expect(preview.locator(".resident-chip").getByText("Triage Bot")).toBeVisible();
+    await expect(note).toHaveCount(0);
+    await shoot(displayPanel(page).locator(".board-card-customizer").first(), "14-settings-listening");
+    const stored = await api<{ config: { residentCardNameStyles: string[] } }>(daemon, "/api/ui/config");
+    expect(stored.config.residentCardNameStyles).toEqual(["subtitle", "chip"]);
   } finally {
     listener.stop();
   }

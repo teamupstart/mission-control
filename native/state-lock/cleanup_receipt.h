@@ -235,7 +235,7 @@ int WithCleanupEntries(int parent, Operation operation) {
   const char* gate_name = ".repository-cleanup";
   if (mkdirat(root.fd, gate_name, 0700) < 0 && errno != EEXIST) return errno;
   CleanupFd gate(openat(root.fd, gate_name, directory));
-  if (gate.fd < 0 || flock(gate.fd, LOCK_EX | LOCK_NB) < 0) return errno;
+  if (gate.fd < 0 || LockExclusiveOrFail(gate.fd) < 0) return errno;
   struct stat gate_stat;
   if (fstat(gate.fd, &gate_stat) < 0) return errno;
   if (gate_stat.st_uid != geteuid() || (gate_stat.st_mode & 0077)) return EACCES;

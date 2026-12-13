@@ -30,10 +30,11 @@ import type { InjectDeps, PromptWriteGuard } from "../src/server/actions.ts";
 import type { WorkflowBinding, WorkflowOperatorAnswer } from "../src/shared/workflow.ts";
 import { emptyWorkflowCommandView, WORKFLOW_LIMITS, WORKFLOW_OPERATOR_ANSWERS_BYTES } from "../src/shared/workflow.ts";
 import { WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE } from "../src/shared/workflow-lifecycle.ts";
-import { WORKFLOW_DECISION_RECORDING_FLAG } from "../src/shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG } from "../src/shared/feature-flag-registry.ts";
 import type { WorkflowEngineOptions } from "../src/server/workflows/engine.ts";
 import type { WorkflowRunIntentInput } from "../src/server/workflows/intent-fingerprint.ts";
 import { tempDir } from "./temp-root.mjs";
+import { seedGoal } from "./helpers/goal-seed.ts";
 
 const home = tempDir("mission-workflow-run-intent-");
 process.env.MISSION_HOME = home;
@@ -313,6 +314,11 @@ async function repairHarness(
   const goal = { prompt: HUMAN_ASK };
   /** Flipped by a test to stand in for a binding whose conversation cannot be read. */
   const intentAvailable = { value: true };
+  /**
+   * Set by an adoption test: snapshots then read the session's Goal (or the next Goal an intent
+   * change is about to write) the way the real reader does, objective and version included.
+   */
+  const liveGoal = { value: false };
   const rounds = { n: 1 };
   let capturedCommits = 0;
   const manager = new WorkflowManager(registry, store, {
@@ -329,16 +335,25 @@ async function repairHarness(
     recordInjection: (() => {}) as never,
     // The freeze reads the live Goal exactly once, at run creation. `goal.prompt` is mutated
     // between rounds below to stand in for the prompt hook overwriting it.
-    readIntentSnapshot: (_registry, binding, _anchors, now = Date.now()) =>
-      intentAvailable.value
-        ? freezeWorkflowRunIntent({
-            rawGoal: goal.prompt,
-            refinedGoal: null,
-            sourceNoteKey: binding.noteKey,
-            decisions: [],
-            frozenAt: now,
-          })
-        : null,
+    readIntentSnapshot: (snapshotRegistry, binding, _anchors, now = Date.now(), next) => {
+      if (!intentAvailable.value) return null;
+      const live = liveGoal.value ? next?.goal ?? snapshotRegistry.getGoal(binding.sessionId ?? "") : null;
+      return freezeWorkflowRunIntent({
+        rawGoal: live?.objective ?? goal.prompt,
+        refinedGoal: null,
+        sourceNoteKey: binding.noteKey,
+        decisions: [],
+        frozenAt: now,
+        ...(live?.objective ? {
+          intentSource: {
+            objectiveVersion: live.objectiveVersion,
+            promptRevision: live.promptRevision,
+            resolvedPromptRevision: live.resolvedPromptRevision,
+            relationship: live.relationship,
+          },
+        } : {}),
+      });
+    },
     readEvidenceProbe: async () => ({
       headSha: `head-${rounds.n}`,
       diffFingerprint: `diff-${rounds.n}`,
@@ -353,6 +368,7 @@ async function repairHarness(
           rawPrompt: frozenIntent?.rawGoal ?? goal.prompt,
           refined: null,
           sourceNoteKey: binding.noteKey,
+          ...(frozenIntent?.intentSource ? { intentSource: frozenIntent.intentSource } : {}),
         },
         humanDecisions: [],
         priorPersonaFeedback: [],
@@ -405,7 +421,7 @@ async function repairHarness(
   const binding = manager.createBinding({ workflowVersionId: published.version.id, sessionId: id });
   assert.equal(binding.ok, true);
   if (!binding.ok) throw new Error("binding was refused");
-  return { registry, store, manager, binding: binding.value, goal, rounds, intentAvailable };
+  return { registry, store, manager, binding: binding.value, goal, rounds, intentAvailable, liveGoal };
 }
 
 async function waitFor(check: () => boolean, message: string): Promise<void> {
@@ -2416,7 +2432,7 @@ test("steering freezes the durable objective and preserves opening provenance ac
   registry.captureAcceptedPrompt(session.id, HUMAN_ASK, binding.noteKey);
   const amended = `${HUMAN_ASK}. Keep the keyboard shortcut working.`;
   registry.captureAcceptedPrompt(session.id, "Keep the keyboard shortcut working", binding.noteKey);
-  registry.upsertGoal(session.id, {
+  seedGoal(registry, session.id, {
     objective: amended, text: amended, objectiveVersion: 2,
     resolvedPromptRevision: 2, relationship: "amend", pendingPrompts: [],
   });
@@ -2458,7 +2474,7 @@ test("steering freezes the durable objective and preserves opening provenance ac
   const intentSection = sameOpening.split("# Original human intent")[1]!.split("# Published Persona guidance")[0]!;
   assert.ok(!intentSection.includes("Opening request this contract was derived from"));
   registry.captureAcceptedPrompt(session.id, "Replace the spinner with a static link", binding.noteKey);
-  registry.upsertGoal(session.id, {
+  seedGoal(registry, session.id, {
     objective: "Replace the spinner with a static link", text: "Static link",
     objectiveVersion: 3, resolvedPromptRevision: 4, relationship: "replace", pendingPrompts: [],
   });
@@ -2731,4 +2747,402 @@ test("steering is bounded by count, UTF-8 bytes and the snapshot's remaining ser
   const { steering: _notes, steeringResolvedRevision: _revision, ...oldShape } = full;
   oldShape.openingAsk += "a".repeat(WORKFLOW_EXECUTION_LIMITS.contextJsonBytes - Buffer.byteLength(JSON.stringify(oldShape)));
   assert.deepEqual(withWorkflowSteering(oldShape, snapshot.steering!, 61), oldShape);
+});
+
+// Editable intent, phase 3 (docs/plans/editable-intent/phase-3-run-adoption.md): a run in progress
+// reviews the intent the operator approved. A clicked change is applied to the run with the Goal
+// and its log row; any other change leaves the run behind until the operator applies it.
+const { editIntent } = await import("../src/server/intent/edit.ts");
+const { readSessionIntent } = await import("../src/server/intent/read.ts");
+const { inSessionGoalTransaction, loadSessionIntentChanges } = await import("../src/server/db.ts");
+const { INTENT_ADOPT_ERRORS } = await import("../src/shared/intent.ts");
+
+const ASK_V1 = "Make the diff link settle once the diff loads";
+const ASK_V2 = "Make the diff link settle and keep the keyboard shortcut working";
+const ASK_V3 = "Make the diff link settle, keep the shortcut, and say why in the PR";
+
+function setEditableIntent(t: TestContext, enabled: boolean): void {
+  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: EDITABLE_INTENT_FLAG_ID, enabled }).ok, true);
+  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: EDITABLE_INTENT_FLAG_ID, enabled: false }));
+}
+
+/** A run parked after round 1 against intent version 1, with the live Goal as its basis. */
+async function adoptionHarness(t: TestContext, id: string, duringCompaction?: (rawPrompt: string) => void) {
+  setEditableIntent(t, true);
+  const compacted: string[] = [];
+  const h = await repairHarness(t, id, async (raw) => {
+    compacted.push(raw.primaryGoal.rawPrompt);
+    duringCompaction?.(raw.primaryGoal.rawPrompt);
+    return compactWorkflowContext(raw, {
+      runner: "claude",
+      model: "fake",
+      execute: async () => ({ kind: "ok", value: criteriaFor([`Satisfies: ${raw.primaryGoal.rawPrompt}`]) }),
+      reconcile: async () => ({ kind: "ok", value: { criterionMappings: [] } }),
+    });
+  });
+  h.liveGoal.value = true;
+  seedGoal(h.registry, id, {
+    objective: ASK_V1, text: ASK_V1, objectiveVersion: 1, relationship: "replace", pendingPrompts: [],
+  });
+  const submitted = await h.manager.submit(h.binding.id, { requestId: "round-1" });
+  assert.equal(submitted.ok, true);
+  if (!submitted.ok) throw new Error("the run did not start");
+  const runId = submitted.value.run.id;
+  await waitFor(() => h.store.getRun(runId)?.status === "waiting_for_session", "round 1 never parked for repair");
+  assert.equal(h.store.getRun(runId)?.intent?.intentSource?.objectiveVersion, 1);
+  const creation = () => openDb().prepare("SELECT intent_json, run_criteria_json FROM workflow_runs WHERE id = ?")
+    .get(runId) as { intent_json: string; run_criteria_json: string | null };
+  const repair = async (round: number) => {
+    h.rounds.n = round;
+    const repaired = await h.manager.resubmit(runId, { requestId: `round-${round}` });
+    assert.equal(repaired.ok, true, `round ${round} was refused`);
+    await waitFor(
+      () => h.store.latestSubmission(runId)?.round === round && h.store.getRun(runId)?.status === "waiting_for_session",
+      `round ${round} never parked for repair`,
+    );
+    return WorkflowContextSnapshotSchema.parse(h.store.latestSubmission(runId)!.context);
+  };
+  const newestChange = () => loadSessionIntentChanges(h.binding.noteKey)[0]!;
+  return { ...h, runId, compacted, creation, repair, newestChange };
+}
+
+const human = { actor: "human" as const, surface: "browser" as const };
+
+test("a clicked edit applies the new intent to the run in progress, with the Goal and its log row", async (t) => {
+  const h = await adoptionHarness(t, "adopt-clicked-edit");
+  const before = h.creation();
+  assert.deepEqual(h.compacted, [ASK_V1]);
+
+  const edited = editIntent(h.registry, "adopt-clicked-edit", { objective: ASK_V2, expectedObjectiveVersion: 1 }, human);
+  assert.equal(edited.ok, true);
+  const change = h.newestChange();
+  assert.equal(change.objectiveVersion, 2);
+  const adoptions = h.store.listRunIntentAdoptions(h.runId);
+  assert.deepEqual(adoptions.map(({ createdAt: _at, ...rest }) => rest), [{
+    sequence: 1, objectiveVersion: 2, changeId: change.id, actor: "human", surface: "browser", afterRound: 1,
+  }]);
+  assert.ok(h.store.listEvents(h.runId).some((event) => event.kind === "intent_adopted"));
+  const adopted = h.store.getRun(h.runId)!;
+  assert.equal(adopted.intentState, "frozen");
+  assert.equal(adopted.intent?.rawGoal, ASK_V2);
+  assert.equal(adopted.intent?.intentSource?.objectiveVersion, 2);
+  assert.equal(adopted.criteria, null, "the adopted intent has no criteria until its first round compacts them");
+  assert.deepEqual(adopted.intentAdoption && { ...adopted.intentAdoption, createdAt: 0 },
+    { sequence: 1, objectiveVersion: 2, afterRound: 1, createdAt: 0 });
+  assert.deepEqual(h.creation(), before, "the intent a run was created with stays write-once");
+
+  const round2 = await h.repair(2);
+  assert.equal(round2.primaryGoal.rawPrompt, ASK_V2);
+  assert.equal(round2.primaryGoal.intentSource?.objectiveVersion, 2);
+  assert.deepEqual(h.compacted, [ASK_V1, ASK_V2], "the adopted intent is compacted once, in its first round");
+  const criteria = h.store.getRun(h.runId)!.criteria;
+  assert.deepEqual(criteria?.acceptanceCriteria, [`Satisfies: ${ASK_V2}`]);
+  assert.deepEqual(h.creation(), before, "criteria for an adopted intent are stored on its adoption");
+
+  const round3 = await h.repair(3);
+  assert.deepEqual(h.compacted, [ASK_V1, ASK_V2], "a later round reuses the adopted intent's criteria");
+  assert.deepEqual(round3.canonicalCriteria, round2.canonicalCriteria);
+  assert.equal(round3.primaryGoal.intentSource?.objectiveVersion, 2);
+
+  // With the preview off nothing more is applied, and what was applied stays in force.
+  applyFeatureFlagIntent({ kind: "flag", id: EDITABLE_INTENT_FLAG_ID, enabled: false });
+  assert.equal(editIntent(h.registry, "adopt-clicked-edit", { objective: ASK_V3, expectedObjectiveVersion: 2 }, human).ok, true);
+  assert.equal(h.store.listRunIntentAdoptions(h.runId).length, 1);
+  assert.equal(h.store.getRun(h.runId)?.intent?.rawGoal, ASK_V2);
+  const read = readSessionIntent(h.registry, "adopt-clicked-edit", h.store)!;
+  assert.partialDeepStrictEqual(read.runs, [{ runId: h.runId, reviewingVersion: 2, liveVersion: 3, behind: true, canApply: false }]);
+  const refusedOff = h.manager.adoptIntent(h.runId, 3, human);
+  assert.equal(refusedOff.ok, true, "the manager itself is not the flag gate: the route is");
+});
+
+test("an intent change that cannot be applied to a run writes nothing at all", async (t) => {
+  const h = await adoptionHarness(t, "adopt-rollback");
+  const changes = loadSessionIntentChanges(h.binding.noteKey).length;
+  h.store.adoptRunIntent = () => { throw new Error("adoption insert failed"); };
+  assert.throws(
+    () => editIntent(h.registry, "adopt-rollback", { objective: ASK_V2, expectedObjectiveVersion: 1 }, human),
+    /adoption insert failed/,
+  );
+  assert.equal(h.registry.getGoal("adopt-rollback")?.objectiveVersion, 1);
+  assert.equal(h.registry.getGoal("adopt-rollback")?.objective, ASK_V1);
+  assert.equal(loadSessionIntentChanges(h.binding.noteKey).length, changes, "no log row outlives the failed adoption");
+  const stored = openDb().prepare("SELECT objective, objective_version FROM session_goals WHERE note_key = ?")
+    .get(h.binding.noteKey) as { objective: string; objective_version: number };
+  assert.deepEqual({ ...stored }, { objective: ASK_V1, objective_version: 1 });
+  assert.equal(openDb().prepare("SELECT COUNT(*) AS n FROM workflow_run_intent_adoptions WHERE run_id = ?")
+    .get(h.runId)?.n, 0);
+});
+
+test("a change made without the operator's click leaves the run behind until it is applied", async (t) => {
+  const h = await adoptionHarness(t, "adopt-unclicked");
+  h.registry.applyIntentChange("adopt-unclicked", {
+    patch: { objective: ASK_V2, text: ASK_V2, objectiveVersion: 2, relationship: "amend", pendingPrompts: [] },
+    origin: "amend_auto", actor: "classifier",
+  });
+  assert.equal(h.newestChange().clicked, false);
+  assert.deepEqual(h.store.listRunIntentAdoptions(h.runId), []);
+  assert.equal(h.store.getRun(h.runId)?.intent?.rawGoal, ASK_V1, "the run reviews what it reviewed before");
+  assert.equal(h.store.getRun(h.runId)?.intentAdoption, undefined);
+  const read = readSessionIntent(h.registry, "adopt-unclicked", h.store)!;
+  assert.partialDeepStrictEqual(read.runs, [{
+    runId: h.runId, frozen: true, reviewingVersion: 1, liveVersion: 2, behind: true, canApply: true, adoptions: 0,
+  }]);
+
+  assert.deepEqual(h.manager.adoptIntent("no-such-run", 2, human), { ok: false, status: 404, error: INTENT_ADOPT_ERRORS.noRun });
+  assert.deepEqual(h.manager.adoptIntent(h.runId, 1, human), { ok: false, status: 409, error: INTENT_ADOPT_ERRORS.stale });
+  const applied = h.manager.adoptIntent(h.runId, 2, human);
+  assert.equal(applied.ok, true);
+  if (!applied.ok) return;
+  assert.partialDeepStrictEqual(applied.adoption, {
+    sequence: 1, objectiveVersion: 2, changeId: h.newestChange().id, actor: "human", surface: "browser", afterRound: 1,
+  });
+  assert.equal(applied.run.intent?.rawGoal, ASK_V2);
+  assert.deepEqual(h.manager.adoptIntent(h.runId, 2, human), { ok: false, status: 409, error: INTENT_ADOPT_ERRORS.current });
+  assert.partialDeepStrictEqual(readSessionIntent(h.registry, "adopt-unclicked", h.store)!.runs,
+    [{ reviewingVersion: 2, liveVersion: 2, behind: false, canApply: false, adoptions: 1 }]);
+  const round2 = await h.repair(2);
+  assert.equal(round2.primaryGoal.rawPrompt, ASK_V2);
+
+  // A revert is the operator's click: it reaches the run like an edit.
+  h.registry.applyIntentChange("adopt-unclicked", {
+    patch: { objective: ASK_V3, text: ASK_V3, objectiveVersion: 3, relationship: "amend", pendingPrompts: [] },
+    origin: "amend_auto", actor: "classifier",
+  });
+  const unclicked = h.newestChange();
+  const reverted = editIntent(h.registry, "adopt-unclicked", { revertChangeId: unclicked.id, expectedObjectiveVersion: 3 }, human);
+  assert.equal(reverted.ok, true);
+  const revert = h.newestChange();
+  assert.equal(revert.origin, "revert");
+  assert.partialDeepStrictEqual(h.store.listRunIntentAdoptions(h.runId).at(-1), {
+    sequence: 2, objectiveVersion: 4, changeId: revert.id, afterRound: 2,
+  });
+  assert.equal(h.store.getRun(h.runId)?.intent?.rawGoal, ASK_V2);
+});
+
+test("a confirmed relayed amendment applies to no run", async (t) => {
+  const h = await adoptionHarness(t, "adopt-relayed");
+  const prepared = h.registry.prepareConfirmedAmendment("adopt-relayed", "Keep the keyboard shortcut working",
+    ASK_V2, "other-session", "review-1");
+  inSessionGoalTransaction(() => { prepared.persist(); });
+  prepared.publish();
+  assert.equal(h.newestChange().origin, "relayed_amendment");
+  assert.deepEqual(h.store.listRunIntentAdoptions(h.runId), []);
+  assert.equal(h.store.getRun(h.runId)?.intent?.rawGoal, ASK_V1);
+});
+
+test("an intent is applied only to a live run that froze its own", async (t) => {
+  const h = await adoptionHarness(t, "adopt-refusals");
+  const frozen = h.store.getRun(h.runId)!.intent!;
+  const { fingerprint: _f, ...input } = frozen;
+  const next = freezeWorkflowRunIntent({ ...input, rawGoal: ASK_V2, intentSource: { ...frozen.intentSource!, objectiveVersion: 2 } });
+
+  assert.deepEqual(h.store.adoptRunIntent("no-such-run", { intent: next, changeId: null, actor: "human", surface: null }),
+    { ok: false, reason: "missing" });
+  const db = openDb();
+  const original = h.creation();
+  db.prepare("UPDATE workflow_runs SET intent_json = NULL, run_criteria_json = NULL WHERE id = ?").run(h.runId);
+  assert.equal(h.store.getRun(h.runId)?.intentState, "never_frozen");
+  assert.partialDeepStrictEqual(readSessionIntent(h.registry, "adopt-refusals", h.store)!.runs,
+    [{ runId: h.runId, frozen: false, intentState: "never_frozen" }]);
+  assert.deepEqual(h.store.adoptRunIntent(h.runId, { intent: next, changeId: null, actor: "human", surface: null }),
+    { ok: false, reason: "not_frozen" });
+  h.registry.applyIntentChange("adopt-refusals", {
+    patch: { objective: ASK_V2, text: ASK_V2, objectiveVersion: 2, relationship: "amend", pendingPrompts: [] },
+    origin: "amend_auto", actor: "classifier",
+  });
+  assert.deepEqual(h.manager.adoptIntent(h.runId, 2, human), { ok: false, status: 409, error: INTENT_ADOPT_ERRORS.notFrozen });
+  db.prepare("UPDATE workflow_runs SET intent_json = ?, run_criteria_json = ? WHERE id = ?")
+    .run(original.intent_json, original.run_criteria_json, h.runId);
+
+  // Two halves from different intents never read as one basis.
+  assert.equal(h.store.adoptRunIntent(h.runId, { intent: next, changeId: null, actor: "human", surface: null }).ok, true);
+  db.prepare("UPDATE workflow_run_intent_adoptions SET criteria_json = ? WHERE run_id = ?").run(original.run_criteria_json, h.runId);
+  assert.equal(h.store.getRun(h.runId)?.intentState, "unreadable");
+  // A damaged run is neither a legacy run nor current: it says so, and refuses an adoption for its own reason.
+  assert.deepEqual(h.manager.adoptIntent(h.runId, 2, human), { ok: false, status: 409, error: INTENT_ADOPT_ERRORS.unreadable });
+  assert.partialDeepStrictEqual(readSessionIntent(h.registry, "adopt-refusals", h.store)!.runs,
+    [{ runId: h.runId, frozen: false, intentState: "unreadable", behind: false, canApply: false }]);
+  db.prepare("UPDATE workflow_run_intent_adoptions SET criteria_json = NULL WHERE run_id = ?").run(h.runId);
+  assert.equal(h.store.getRun(h.runId)?.intentState, "frozen");
+
+  db.prepare("UPDATE workflow_runs SET status = 'cancelled' WHERE id = ?").run(h.runId);
+  assert.deepEqual(h.store.adoptRunIntent(h.runId, { intent: next, changeId: null, actor: "human", surface: null }),
+    { ok: false, reason: "finished" });
+  assert.deepEqual(h.manager.adoptIntent(h.runId, 2, human), { ok: false, status: 409, error: INTENT_ADOPT_ERRORS.finished });
+  assert.equal(h.store.listRunIntentAdoptions(h.runId).length, 1);
+});
+
+test("Apply to this run is the operator's, behind the preview, and labelled desktop for an armed click", async (t) => {
+  const h = await adoptionHarness(t, "adopt-http");
+  const CLICK = "5c1d7e2a-9b3f-4a61-8d2e-7f0a1b2c3d4e";
+  const armed: unknown[] = [];
+  const app = buildApp({
+    registry: h.registry, reviews: new ReviewManager(h.registry), tasks: new TaskManager(h.registry),
+    queues: new QueueManager(h.registry), workflows: h.manager,
+    authorizeSessionControl: async (input) => {
+      armed.push(input);
+      return input.requestId === CLICK && input.intentClick === true;
+    },
+  });
+  const operator = { host: "127.0.0.1:7317", "content-type": "application/json" };
+  const adopt = (body: unknown, headers: Record<string, string> = operator) =>
+    app.request(`/api/workflow-runs/${h.runId}/adopt-intent`, { method: "POST", headers, body: JSON.stringify(body) });
+  const unclicked = (version: number, objective: string) => h.registry.applyIntentChange("adopt-http", {
+    patch: { objective, text: objective, objectiveVersion: version, relationship: "amend", pendingPrompts: [] },
+    origin: "amend_auto", actor: "classifier",
+  });
+  unclicked(2, ASK_V2);
+
+  assert.equal((await adopt({ expectedObjectiveVersion: 2 }, { ...operator, "x-harness-token": ensureToken() })).status, 403,
+    "a session holding the daemon token is not the operator");
+  assert.equal((await adopt({ expectedObjectiveVersion: 2 }, { ...operator, "x-mission-operation-actor": "foreman" })).status, 403);
+  assert.equal((await adopt({ expectedObjectiveVersion: "2" })).status, 400);
+  assert.equal((await adopt({ expectedObjectiveVersion: 1 })).status, 409);
+
+  applyFeatureFlagIntent({ kind: "flag", id: EDITABLE_INTENT_FLAG_ID, enabled: false });
+  const off = await adopt({ expectedObjectiveVersion: 2 });
+  assert.equal(off.status, 404);
+  assert.deepEqual(await off.json(), { error: "This feature is disabled.", feature: EDITABLE_INTENT_FLAG_ID });
+  assert.deepEqual(h.store.listRunIntentAdoptions(h.runId), []);
+  applyFeatureFlagIntent({ kind: "flag", id: EDITABLE_INTENT_FLAG_ID, enabled: true });
+
+  const browser = await adopt({ expectedObjectiveVersion: 2, intentClick: "7d2a51f0-8f3c-4a91-b0d4-2b8e6f3c1a90" });
+  assert.equal(browser.status, 200);
+  const body = await browser.json() as { adoption: { surface: string; objectiveVersion: number }; run: { intent: { rawGoal: string } } };
+  assert.partialDeepStrictEqual(body, { adoption: { surface: "browser", objectiveVersion: 2 }, run: { intent: { rawGoal: ASK_V2 } } });
+  assert.equal((await adopt({ expectedObjectiveVersion: 2 })).status, 409, "a run that is current has nothing to apply");
+
+  unclicked(3, ASK_V3);
+  const desktop = await adopt({ expectedObjectiveVersion: 3, intentClick: CLICK });
+  assert.equal(desktop.status, 200);
+  assert.partialDeepStrictEqual(h.store.listRunIntentAdoptions(h.runId), [
+    { sequence: 1, surface: "browser" }, { sequence: 2, objectiveVersion: 3, surface: "desktop", actor: "human" },
+  ]);
+  assert.deepEqual(armed.at(-1), { requestId: CLICK, enabled: true, sessionId: "adopt-http", intentClick: true });
+  assert.equal((await app.request("/api/workflow-runs/no-such-run/adopt-intent", {
+    method: "POST", headers: operator, body: JSON.stringify({ expectedObjectiveVersion: 3 }),
+  })).status, 404);
+});
+
+test("an accepted intent card applies to the run like an edit", async (t) => {
+  const h = await adoptionHarness(t, "adopt-card");
+  // The accept route's write (`intentProposalAcceptance`): a clicked change, labelled by surface.
+  h.registry.applyIntentChange("adopt-card", {
+    patch: { objective: ASK_V2, text: ASK_V2, objectiveVersion: 2, relationship: "replace", pendingPrompts: [] },
+    origin: "proposal_accepted", source: "classifier", actor: "human", surface: "desktop", clicked: true,
+    operatorConfirmed: true,
+  });
+  const change = h.newestChange();
+  assert.deepEqual([change.origin, change.clicked], ["proposal_accepted", true]);
+  assert.partialDeepStrictEqual(h.store.listRunIntentAdoptions(h.runId), [
+    { sequence: 1, objectiveVersion: 2, changeId: change.id, actor: "human", surface: "desktop", afterRound: 1 },
+  ]);
+  assert.equal(h.store.getRun(h.runId)?.intent?.rawGoal, ASK_V2);
+});
+
+test("with the preview off a run's detail carries no intent currency, and adoptions already written stay listed", async (t) => {
+  const h = await adoptionHarness(t, "adopt-flag-off-detail");
+  const detail = () => {
+    const found = h.manager.run(h.runId);
+    assert.equal(found.kind, "found");
+    return found.kind === "found" ? found.detail : assert.fail("the run is missing");
+  };
+  // The Goal moves with no click while the preview is off, as a classifier amendment does today.
+  applyFeatureFlagIntent({ kind: "flag", id: EDITABLE_INTENT_FLAG_ID, enabled: false });
+  h.registry.applyIntentChange("adopt-flag-off-detail", {
+    patch: { objective: ASK_V2, text: ASK_V2, objectiveVersion: 2, relationship: "amend", pendingPrompts: [] },
+    origin: "amend_auto", actor: "classifier",
+  });
+  assert.equal(detail().intentCurrency, null, "no Behind state without the preview");
+  assert.deepEqual(detail().intentAdoptions, []);
+
+  applyFeatureFlagIntent({ kind: "flag", id: EDITABLE_INTENT_FLAG_ID, enabled: true });
+  assert.deepEqual(detail().intentCurrency, { reviewingVersion: 1, liveVersion: 2, behind: true, canApply: true });
+  assert.equal(h.manager.adoptIntent(h.runId, 2, human).ok, true);
+  applyFeatureFlagIntent({ kind: "flag", id: EDITABLE_INTENT_FLAG_ID, enabled: false });
+  assert.equal(detail().intentCurrency, null);
+  assert.partialDeepStrictEqual(detail().intentAdoptions, [{ sequence: 1, objectiveVersion: 2 }]);
+  assert.equal(detail().run.intent?.rawGoal, ASK_V2, "an adoption already written stays in force");
+});
+
+test("the intent read's runs satisfy the mctl read contract", async (t) => {
+  const { HomeDispatchIntentReadSchema } = await import("../src/shared/home-dispatch.ts");
+  const h = await adoptionHarness(t, "adopt-read-contract");
+  h.registry.applyIntentChange("adopt-read-contract", {
+    patch: { objective: ASK_V2, text: ASK_V2, objectiveVersion: 2, relationship: "amend", pendingPrompts: [] },
+    origin: "amend_auto", actor: "classifier",
+  });
+  const read = HomeDispatchIntentReadSchema.parse(readSessionIntent(h.registry, "adopt-read-contract", h.store));
+  assert.deepEqual(read.runs, [{
+    runId: h.runId, workflowName: "Intent workflow adopt-read-contract", status: "waiting_for_session",
+    repoRoot: read.runs[0]!.repoRoot, frozen: true, intentState: "frozen", reviewingVersion: 1, liveVersion: 2, behind: true,
+    canApply: true, adoptions: 0,
+  }]);
+});
+
+test("a session listener that throws cannot keep an applied intent off the run's summary", async (t) => {
+  const h = await adoptionHarness(t, "adopt-publish-throws");
+  assert.equal(h.store.runSummary(h.runId)?.intentAdoptionSequence, undefined, "a run with no adoption carries none");
+  const published: Array<number | undefined> = [];
+  let thrown = 0;
+  const off = h.registry.subscribe((event) => {
+    if (event.type === "session_upsert" && thrown++ === 0) throw new Error("a session listener failed");
+    if (event.type === "workflow_run_upsert" && event.run.id === h.runId) published.push(event.run.intentAdoptionSequence);
+  });
+  t.after(off);
+  const edited = editIntent(h.registry, "adopt-publish-throws", { objective: ASK_V2, expectedObjectiveVersion: 1 }, human);
+  assert.equal(edited.ok, true);
+  assert.ok(thrown > 0, "the session listener never ran");
+  assert.deepEqual(published, [1], "the run that adopted the intent was not published");
+  assert.equal(h.store.runSummary(h.runId)?.intentAdoptionSequence, 1);
+});
+
+test("criteria compacted while a newer intent is applied are kept for the round's own intent", async (t) => {
+  let applyDuring: (() => void) | null = null;
+  const h = await adoptionHarness(t, "adopt-criteria-race", (prompt) => {
+    if (prompt === ASK_V2 && applyDuring) { const apply = applyDuring; applyDuring = null; apply(); }
+  });
+  assert.equal(editIntent(h.registry, "adopt-criteria-race", { objective: ASK_V2, expectedObjectiveVersion: 1 }, human).ok, true);
+  // Round 2 compacts version 2; the operator applies version 3 while it does.
+  applyDuring = () => assert.equal(
+    editIntent(h.registry, "adopt-criteria-race", { objective: ASK_V3, expectedObjectiveVersion: 2 }, human).ok, true);
+  const round2 = await h.repair(2);
+  assert.equal(round2.primaryGoal.rawPrompt, ASK_V2);
+  assert.deepEqual(h.store.listRunIntentAdoptions(h.runId).map((adoption) => [adoption.sequence, adoption.afterRound]), [[1, 1], [2, 2]]);
+  const stored = openDb().prepare(
+    "SELECT criteria_json FROM workflow_run_intent_adoptions WHERE run_id = ? AND sequence = 1",
+  ).get(h.runId) as { criteria_json: string | null };
+  assert.ok(stored.criteria_json, "round 2's criteria were not kept for its own intent");
+  assert.deepEqual(h.store.getRunForRound(h.runId, 2)?.criteria?.acceptanceCriteria, [`Satisfies: ${ASK_V2}`]);
+  assert.deepEqual(round2.canonicalCriteria, h.store.getRunForRound(h.runId, 2)?.criteria?.canonicalCriteria);
+  // The next round compacts the newer intent once, onto its own adoption.
+  const round3 = await h.repair(3);
+  assert.equal(round3.primaryGoal.rawPrompt, ASK_V3);
+  assert.deepEqual(h.compacted, [ASK_V1, ASK_V2, ASK_V3]);
+  assert.deepEqual(h.store.getRun(h.runId)?.criteria?.acceptanceCriteria, [`Satisfies: ${ASK_V3}`]);
+});
+
+test("a round is judged against the intent it began with, and an adoption applies from the next round", async (t) => {
+  const h = await adoptionHarness(t, "adopt-round-pin");
+  const edited = editIntent(h.registry, "adopt-round-pin", { objective: ASK_V2, expectedObjectiveVersion: 1 }, human);
+  assert.equal(edited.ok, true);
+  // Written after round 1 was reserved: every segment of round 1 keeps version 1, round 2 on reads version 2.
+  assert.equal(h.store.listRunIntentAdoptions(h.runId)[0]?.afterRound, 1);
+  const round1 = h.store.getRunForRound(h.runId, 1)!;
+  assert.equal(round1.intent?.rawGoal, ASK_V1);
+  assert.equal(round1.intent?.intentSource?.objectiveVersion, 1);
+  assert.equal(round1.intentAdoption, undefined);
+  assert.ok(round1.criteria, "round 1 keeps the criteria its intent was compacted to");
+  const round2 = h.store.getRunForRound(h.runId, 2)!;
+  assert.equal(round2.intent?.rawGoal, ASK_V2);
+  assert.equal(round2.intentAdoption?.sequence, 1);
+  assert.deepEqual(h.store.getRunForRound(h.runId, 2)?.intent, h.store.getRun(h.runId)?.intent);
+
+  // A second adoption after round 2 began leaves round 2 on version 2.
+  await h.repair(2);
+  assert.equal(editIntent(h.registry, "adopt-round-pin", { objective: ASK_V3, expectedObjectiveVersion: 2 }, human).ok, true);
+  assert.equal(h.store.getRunForRound(h.runId, 2)?.intent?.rawGoal, ASK_V2);
+  assert.equal(h.store.getRunForRound(h.runId, 3)?.intent?.rawGoal, ASK_V3);
+  const round3 = await h.repair(3);
+  assert.equal(round3.primaryGoal.rawPrompt, ASK_V3);
 });

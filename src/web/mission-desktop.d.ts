@@ -15,7 +15,7 @@ declare global {
     showVoiceCardNotice?(input: VoiceCardNotice): Promise<VoiceCardNoticeResult>;
     dismissVoiceCardNotice?(id: string): void;
     onRecentlyHeard?(callback: () => void): () => void;
-    revealVoiceDashboard?(): void;
+    revealVoiceDashboard?(options?: { activate?: boolean }): void;
     fixVoiceMicrophone?(): Promise<"checked" | "unavailable">;
     checkVoiceMicrophone?(): Promise<"checked" | "unavailable">;
     version(): Promise<string>;

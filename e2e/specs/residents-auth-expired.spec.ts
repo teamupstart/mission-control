@@ -60,7 +60,7 @@ async function createProfile(daemon: DaemonHandle, name: string): Promise<Reside
     identity: { name },
     persona: { personaId: personas.find((p) => p.name === "Code Risk Reviewer")!.id },
     workspace: { defaultRepoRoot: daemon.repo },
-    loop: { delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
+    loop: { enabled: true, delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
   } });
 }
 

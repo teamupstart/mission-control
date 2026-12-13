@@ -5,9 +5,12 @@ import {
   composeSkillsSection,
   joinShapingSections,
   SHAPING_SECTION_PREAMBLE,
+  shapingEntryHeading,
   shapingSkillLine,
   splitShapedTurn,
 } from "../src/shared/shaping.ts";
+import { conversationText } from "../src/server/harness/claude/scaffolding.ts";
+import { launchTextFingerprint } from "../src/server/launch-presentation.ts";
 import { withRequestLine } from "../src/shared/voice-direct-answers.ts";
 import { appendRepoTaskSkills, type ResolvedRepoTaskSkills } from "../src/server/instructions/repo-task-skill.ts";
 import { withTaskContext } from "../src/server/shaping/launch.ts";
@@ -83,4 +86,62 @@ test("no stored text, or a turn that does not carry it exactly, gives null", () 
   assert.equal(splitShapedTurn(turn.replaceAll("\n", "\r\n"), section), null, "CRLF line endings");
   assert.equal(splitShapedTurn(`${request}\n${section}`, section), null, "a single newline before it");
   assert.equal(splitShapedTurn(section, section), null, "a section with nothing before it is not a turn that appended one");
+});
+
+// Claude's transcript parser runs `conversationText` on every user turn, which trims it and cuts
+// every run of three or more newlines to two. A file read ends in "\n", so a section composed
+// before bodies were normalized carried "\n\n\n###" gaps and a trailing newline that never
+// reached the parsed turn. These pin both halves of the fix: the split recovers a turn stored
+// that way, and a section composed now survives the parser unchanged.
+
+const fileEntries = [
+  entry("AGENTS.md", "# Agents\n\nRun the tests before you push.\n"),
+  entry("docs/style.md", "Prefer small functions.\n\n\nName things plainly.\n"),
+];
+
+/** The section as `composeShapingSection` joined it before bodies were normalized. */
+const legacySection = [
+  SHAPING_SECTION_PREAMBLE,
+  ...fileEntries.map((item) => `${shapingEntryHeading(item, false)}\n${item.body}`),
+].join("\n\n");
+
+test("a section stored before normalization still splits from the turn Claude's parser stored", () => {
+  assert.match(legacySection, /\n\n\n###/, "the fixture has the gap a file body leaves");
+  assert.match(legacySection, /\n$/, "and ends in the file's newline");
+  const parsed = conversationText(withTaskContext(request, legacySection));
+  assert.equal(parsed.includes(legacySection.trim()), false, "an exact or trimmed cut cannot find it");
+  assert.deepEqual(splitShapedTurn(parsed, legacySection), { before: request, section: legacySection, after: "" });
+});
+
+test("the exact cut wins when the turn carries the section unchanged, and a trim-only parser still splits", () => {
+  const turn = withTaskContext(request, legacySection);
+  // Codex and Pi only trim, so the stored turn keeps every newline but the last.
+  const trimmed = turn.trim();
+  const split = splitShapedTurn(`${turn}\n\nAfter.`, legacySection);
+  assert.deepEqual(split, { before: request, section: legacySection, after: "\n\nAfter." });
+  assert.equal(splitShapedTurn(trimmed, legacySection)?.before, request);
+});
+
+test("a normalized retry still refuses text that runs on from the section", () => {
+  const parsed = conversationText(withTaskContext(request, legacySection));
+  assert.equal(splitShapedTurn(`${parsed} and more`, legacySection), null);
+  assert.equal(splitShapedTurn(`${parsed}\nmore`, legacySection), null);
+});
+
+test("a section composed from file-shaped bodies survives Claude's parser and matches the launch fingerprint", () => {
+  const composed = composeShapingSection(fileEntries, false);
+  assert.doesNotMatch(composed, /\n{3,}/);
+  assert.equal(composed, composed.trim());
+  assert.match(composed, /### Acme guidance: AGENTS\.md\n# Agents\n\nRun the tests before you push\.\n\n### Acme guidance: docs\/style\.md\nPrefer small functions\.\n\nName things plainly\.$/);
+  const turn = withTaskContext(request, composed);
+  const parsed = conversationText(turn);
+  assert.equal(parsed, turn, "the parser leaves the composed turn byte for byte");
+  assert.equal(launchTextFingerprint(parsed), launchTextFingerprint(turn));
+  assert.deepEqual(splitShapedTurn(parsed, composed), { before: request, section: composed, after: "" });
+});
+
+test("leading blank lines and a blank body add no gap of their own", () => {
+  const composed = composeShapingSection([entry("Lead", "\n\n  \nFirst line.\n"), entry("Empty", "\n\n")], false);
+  assert.match(composed, /### Acme guidance: Lead\nFirst line\.\n\n### Acme guidance: Empty$/);
+  assert.equal(conversationText(withTaskContext(request, composed)), withTaskContext(request, composed));
 });

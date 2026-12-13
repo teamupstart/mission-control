@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { dirname, join } from "node:path";
 import test, { afterEach, type TestContext } from "node:test";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
@@ -10,7 +12,7 @@ import { WorktreePreservePathsSchema } from "../src/shared/protocol.ts";
 import { run } from "../src/server/util/exec.ts";
 import { CheckLeaseManager } from "../src/server/workflows/check-lease.ts";
 import { getWorktreesConfig, resolveWorktreePolicy, setWorktreesConfig } from "../src/server/worktrees/config.ts";
-import { createSweepBudget, verifyPausedSweepReset } from "../src/server/worktrees/ignored-sweep.ts";
+import { createSweepBudget } from "../src/server/worktrees/ignored-sweep.ts";
 import { collectNativeLocalWork } from "../src/server/worktrees/native-lease-return.ts";
 import { NativeWorktreeGit } from "../src/server/worktrees/git.ts";
 import { isolatedGit } from "../src/server/worktrees/orphaned-task-checkout.ts";
@@ -174,7 +176,7 @@ test("report-only preserves newly ignored debris after return reset and defers t
   assert.equal(events.length, 1);
   const deferred = await acquire("check", target);
   assert.equal(deferred.outcome, "outcomeUnknown");
-  assert.match(deferred.reason, /Report-only sweep found ignored residue. Check deferred/);
+  assert.match(deferred.reason, /Report-only sweep found ignored residue. Slot not used/);
   assert.equal(events.length, 2);
   for (const event of events) {
     assert.deepEqual(JSON.parse(event.detail), { reportOnly: true, evidence: null, count: 1,
@@ -191,12 +193,12 @@ test("report-only preserves newly ignored debris after return reset and defers t
   assert.deepEqual(await manager.release(clean.lease), { outcome: "released" });
 });
 
-test("report-only holds a paused pool before reset and logs the proposed sweep", async (t) => {
+test("report-only holds a return before reset and logs the proposed sweep", async (t) => {
   t.after(() => { delete process.env.MISSION_WORKTREE_CLEANUP_PREVIEW; });
   process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = "report-only";
   const events = sweepEvents(t);
   const { path, manager, lease } = await fixture(undefined, {
-    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, setupPreservationPending: true }),
+    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null }),
   });
   put(path, ".local/diagnostic.txt");
   const result = await manager.release(lease);
@@ -511,37 +513,36 @@ test("an occupant arriving at the pre-move check cancels the reservation and pre
   assert.deepEqual(await manager.release(retry.lease), { outcome: "released" });
 });
 
-test("one-time setup output survives reuse until the pool saves its preservation paths", async () => {
-  const setupArgv = [process.execPath, "-e", 'const fs = require("node:fs"); fs.mkdirSync(".local/tools", { recursive: true }); fs.writeFileSync(".local/tools/compiler", "installed");'];
+test("one-time setup output is archived on return and rebuilt at the next lease", async () => {
+  const setupArgv = [process.execPath, "-e", 'const fs = require("node:fs"); fs.mkdirSync(".local/tools", { recursive: true }); fs.appendFileSync(".local/tools/compiler", "installed\\n");'];
   let preservePaths: readonly string[] | undefined;
   const { path, manager, lease, acquire } = await fixture(undefined, {
     resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv, preservePaths }),
   });
   put(path, ".local/diagnostic.txt");
   const tool = join(path, ".local/tools/compiler");
-  assert.equal(readFileSync(tool, "utf8"), "installed");
+  assert.equal(readFileSync(tool, "utf8"), "installed\n");
   assert.deepEqual(await manager.release(lease), { outcome: "released" });
-  assert.equal(readFileSync(tool, "utf8"), "installed");
-  const deferred = await acquire("check");
-  assert.equal(deferred.outcome, "outcomeUnknown");
-  assert.match(deferred.reason, /sweep is paused/);
-  assert.equal(manager.store.slot(lease.slotId)?.state, "available");
-  assert.equal(existsSync(join(path, ".local/diagnostic.txt")), true);
-
-  preservePaths = [".local/tools"];
+  assert.equal(existsSync(tool), false);
+  assert.equal(manager.store.slot(lease.slotId)?.setupStale, true);
   const check = await acquire("check");
   assert.equal(check.outcome, "acquired");
   assert.equal(check.lease.slotId, lease.slotId);
+  assert.equal(readFileSync(tool, "utf8"), "installed\n");
+  assert.equal(manager.store.slot(lease.slotId)?.setupStale, false);
+
+  // A saved preservation path keeps the tools warm, so setup does not run again.
+  preservePaths = [".local/tools"];
   assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
-  assert.equal(readFileSync(tool, "utf8"), "installed");
+  const task = await acquire("task");
+  assert.equal(task.outcome, "acquired");
+  assert.equal(readFileSync(tool, "utf8"), "installed\n");
   assert.equal(existsSync(join(path, ".local/diagnostic.txt")), false);
 });
 
-test("paused sweep preserves ordinary setup tools through return and check reuse", async () => {
+test("saved preservation paths keep ordinary setup tools through return and check reuse", async () => {
   const { path, manager, lease, acquire } = await fixture(undefined, {
-    resolvePolicy: () => ({
-      enabled: true, maxSlots: 1, setupArgv: null, preservePaths: [".tools"], setupPreservationPending: true,
-    }),
+    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, preservePaths: [".tools"] }),
   });
   put(path, ".tools/compiler", "installed");
   put(path, "node_modules/unpinned/diag.go", "installed package Go");
@@ -557,39 +558,21 @@ test("paused sweep preserves ordinary setup tools through return and check reuse
   assert.equal(readFileSync(join(path, "node_modules/unpinned/diag.go"), "utf8"), "installed package Go");
 });
 
-test("a paused return leaves unreviewed ordinary setup tools until paths are confirmed", async () => {
-  let preservePaths: string[] | undefined;
-  const { origin, path, manager, lease } = await fixture(undefined, {
-    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null,
-      setupPreservationPending: preservePaths === undefined ? true : undefined, preservePaths }),
-  });
-  put(path, ".tools/compiler", "one-time setup");
-  gitIn(origin, "commit", "--allow-empty", "-qm", "different return target");
-  const held = await manager.release(lease);
-  assert.equal(held.outcome, "refused");
-  assert.match(held.reason, /paused.*ordinary untracked/);
-  assert.equal(manager.store.slot(lease.slotId)?.state, "leased");
-  assert.equal(gitIn(path, "rev-parse", "HEAD"), lease.baseSha);
-  preservePaths = [".tools"];
-  const retry = manager.lookupLease({ leaseId: lease.leaseId, path, owner: lease.owner });
-  assert.equal(retry.state, "active");
-  assert.deepEqual(await manager.release(retry.lease), { outcome: "released" });
-  assert.equal(readFileSync(join(path, ".tools/compiler"), "utf8"), "one-time setup");
-});
-
 for (const capacity of ["idle slot", "new slot"] as const) {
-  test(`a paused check skips residue and uses a clean ${capacity}`, async (t) => {
+  test(`a report-only check skips residue and uses a clean ${capacity}`, async (t) => {
+    t.after(() => { delete process.env.MISSION_WORKTREE_CLEANUP_PREVIEW; });
     const git = new NativeWorktreeGit();
     const list = t.mock.method(git, "list");
     const { path, manager, lease, acquire } = await fixture(undefined, {
-      resolvePolicy: () => ({ enabled: true, maxSlots: 2, setupArgv: null, setupPreservationPending: true }),
+      resolvePolicy: () => ({ enabled: true, maxSlots: 2, setupArgv: null }),
       git,
     });
     const clean = capacity === "idle slot" ? await acquire("task") : undefined;
     if (clean) assert.equal(clean.outcome, "acquired");
-    put(path, ".local/diagnostic.txt");
     assert.deepEqual(await manager.release(lease), { outcome: "released" });
     if (clean) assert.deepEqual(await manager.release(clean.lease), { outcome: "released" });
+    process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = "report-only";
+    put(path, ".local/diagnostic.txt");
     const beforeAcquire = list.mock.callCount();
     const check = await acquire("check");
     assert.equal(list.mock.callCount() - beforeAcquire, 1, "screen idle registrations once");
@@ -598,21 +581,24 @@ for (const capacity of ["idle slot", "new slot"] as const) {
     if (clean) assert.equal(check.lease.slotId, clean.lease.slotId);
     assert.equal(manager.store.slot(lease.slotId)?.state, "available");
     assert.equal(readFileSync(join(path, ".local/diagnostic.txt"), "utf8"), ".local/diagnostic.txt");
+    delete process.env.MISSION_WORKTREE_CLEANUP_PREVIEW;
     assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
   });
 }
 
-test("a paused check revalidates the next screened slot under its reservation", async (t) => {
+test("a check that skips a slot revalidates the next screened slot under its reservation", async (t) => {
+  t.after(() => { delete process.env.MISSION_WORKTREE_CLEANUP_PREVIEW; });
   const git = new NativeWorktreeGit();
   const { path, manager, lease, acquire } = await fixture(undefined, {
-    resolvePolicy: () => ({ enabled: true, maxSlots: 2, setupArgv: null, setupPreservationPending: true }),
+    resolvePolicy: () => ({ enabled: true, maxSlots: 2, setupArgv: null }),
     git,
   });
   const clean = await acquire("task");
   assert.equal(clean.outcome, "acquired");
-  put(path, ".local/diagnostic.txt");
   assert.deepEqual(await manager.release(lease), { outcome: "released" });
   assert.deepEqual(await manager.release(clean.lease), { outcome: "released" });
+  process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = "report-only";
+  put(path, ".local/diagnostic.txt");
   const inspect = git.inspect.bind(git);
   const lateFile = join(clean.lease.path, "late-local-work.txt");
   t.mock.method(git, "inspect", (...args: Parameters<typeof git.inspect>) => {
@@ -628,73 +614,53 @@ test("a paused check revalidates the next screened slot under its reservation", 
   assert.equal(manager.store.slot(clean.lease.slotId)?.activeLeaseId, null);
 });
 
-test("a paused check skips a slot whose ignored output conflicts with the target", async () => {
-  const { origin, path, manager, lease, acquire } = await fixture(undefined, {
-    resolvePolicy: () => ({ enabled: true, maxSlots: 2, setupArgv: null, setupPreservationPending: true }),
+for (const kind of ["check", "task"] as const) {
+  test(`a ${kind} lease archives ignored output its target stops ignoring, then uses the slot`, async () => {
+    const { origin, path, manager, lease, acquire } = await fixture(undefined, {
+      resolvePolicy: () => ({ enabled: true, maxSlots: 2, setupArgv: null }),
+    });
+    assert.deepEqual(await manager.release(lease), { outcome: "released" });
+    const file = ".local/build.log";
+    put(path, file, "old output");
+    put(origin, ".gitignore", readFileSync(join(origin, ".gitignore"), "utf8").replace(".local/\n", ""));
+    gitIn(origin, "commit", "-qam", "stop ignoring the build log");
+    gitIn(path, "fetch", "-q", "origin");
+    const target = gitIn(origin, "rev-parse", "HEAD");
+    const next = await acquire(kind, target);
+    assert.equal(next.outcome, "acquired", JSON.stringify(next));
+    assert.equal(next.lease.slotId, lease.slotId);
+    assert.equal(gitIn(path, "rev-parse", "HEAD"), target);
+    assert.equal(existsSync(join(path, file)), false);
+    const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+    const [batch] = readdirSync(evidence);
+    assert.ok(batch);
+    assert.equal(readFileSync(join(evidence, batch, file), "utf8"), "old output");
   });
-  const file = ".local/build.log";
-  put(path, file, "old output");
-  assert.deepEqual(await manager.release(lease), { outcome: "released" });
-  put(origin, ".gitignore", readFileSync(join(origin, ".gitignore"), "utf8").replace(".local/\n", ""));
-  gitIn(origin, "commit", "-qam", "stop ignoring the build log");
-  gitIn(path, "fetch", "-q", "origin");
-  const target = gitIn(origin, "rev-parse", "HEAD");
-  const check = await acquire("check", target);
-  assert.equal(check.outcome, "acquired");
-  assert.notEqual(check.lease.slotId, lease.slotId);
-  assert.equal(manager.store.slot(lease.slotId)?.state, "available");
-  assert.equal(gitIn(path, "rev-parse", "HEAD"), lease.baseSha);
-  assert.equal(readFileSync(join(path, file), "utf8"), "old output");
-});
+}
 
-test("an upgraded warm pool at capacity waits for preservation confirmation", async (t) => {
+test("an upgraded warm pool sweeps without waiting for preservation confirmation", async (t) => {
   t.after(() => { deleteAppConfig(APP_CONFIG_ENTRIES.worktrees); });
   const { path, manager, lease, acquire } = await fixture(undefined, {
     resolvePolicy: directory => ({ ...resolveWorktreePolicy(directory), maxSlots: 1 }),
   });
-  // A pool loaded from before the upgrade gets the migration's unset history bit.
+  // A pool loaded from before the upgrade has the migration's unset history bit, which is now ignored.
   openDb().prepare("UPDATE worktree_pools SET setup_history_known = 0 WHERE id = ?").run(lease.poolId);
   const file = join(path, ".local/compiler");
   put(path, ".local/compiler", "setup left by the old daemon");
   assert.deepEqual(await manager.release(lease), { outcome: "released" });
-  assert.equal(readFileSync(file, "utf8"), "setup left by the old daemon");
-  const deferred = await acquire("check");
-  assert.equal(deferred.outcome, "outcomeUnknown");
-  assert.match(deferred.reason, /sweep is paused/);
-  assert.equal(manager.store.slot(lease.slotId)?.state, "available");
-
-  const pool = manager.store.pool(lease.poolId);
-  assert.ok(pool);
-  setWorktreesConfig({ repositories: { [pool.gitCommonDirectory]: { preservePaths: [] } } });
-  assert.equal(manager.store.pool(lease.poolId)?.setupHistoryKnown, true);
+  assert.equal(existsSync(file), false);
   const check = await acquire("check");
   assert.equal(check.outcome, "acquired");
   assert.equal(check.lease.slotId, lease.slotId);
-  assert.equal(existsSync(file), false);
-});
-
-test("paused reset checks leave untouched ignored installations collapsed", async () => {
-  const { path, lease } = await fixture();
-  put(path, "node_modules/pkg/deep/tool", "installed");
-  const listings: string[][] = [];
-  await verifyPausedSweepReset(path, lease.baseSha, async (args, cwd) => {
-    if (args[0] === "ls-files" && args.includes("--others")) listings.push(args);
-    return isolatedGit(args, cwd);
-  });
-  assert.equal(listings.length, 2);
-  assert.ok(listings.every(args => args.includes("--directory")));
 });
 
 for (const risk of ["ignore rules", "tracked collision"] as const) {
-  test(`a paused return holds before checkout when the target changes ${risk}`, async () => {
-    let pending = true;
+  test(`a return archives ignored output before checkout when the target changes ${risk}`, async () => {
     const { origin, manager, lease, path } = await fixture(undefined, {
-      resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, setupPreservationPending: pending ? true : undefined,
-        preservePaths: [] }),
+      resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, preservePaths: [] }),
     });
     const file = ".local/compiler";
     put(path, file, "setup bytes");
-    const outgoing = gitIn(path, "rev-parse", "HEAD");
     if (risk === "ignore rules") {
       put(origin, ".gitignore", readFileSync(join(origin, ".gitignore"), "utf8").replace(".local/\n", ""));
       gitIn(origin, "add", ".gitignore");
@@ -703,13 +669,6 @@ for (const risk of ["ignore rules", "tracked collision"] as const) {
       gitIn(origin, "add", "-f", file);
     }
     gitIn(origin, "commit", "-qm", risk);
-    const refused = await manager.release(lease);
-    assert.equal(refused.outcome, "refused");
-    assert.match(refused.reason, risk === "ignore rules" ? /changes Git ignore rules/ : /may replace untracked output/);
-    assert.equal(manager.store.slot(lease.slotId)?.state, "leased");
-    assert.equal(gitIn(path, "rev-parse", "HEAD"), outgoing);
-    assert.equal(readFileSync(join(path, file), "utf8"), "setup bytes");
-    pending = false;
     assert.deepEqual(await manager.release(lease), { outcome: "released" });
     const evidence = join(dirname(dirname(path)), ".ignored-evidence");
     const [batch] = readdirSync(evidence);
@@ -780,7 +739,7 @@ for (const phase of ["return", "check acquire"] as const) {
       const result = phase === "return" ? await manager.release(slot) : await acquire("check");
       assert.equal(result.outcome, "outcomeUnknown");
       assert.match(result.reason, index === 0 ? /Slot quarantined/ : /matches the finding that quarantined slot/);
-      if (index === 1) assert.match(result.reason, phase === "return" ? /Lease return deferred/ : /Check command did not run/);
+      if (index === 1) assert.match(result.reason, phase === "return" ? /Lease return deferred/ : /Slot not used/);
       const row = manager.store.slot(slot.slotId);
       assert.equal(row?.state, index === 0 ? "quarantined" : phase === "return" ? "leased" : "available");
       assert.equal(row.activeLeaseId, phase === "return" ? slot.leaseId : null);
@@ -1469,6 +1428,128 @@ for (const visits of [250_000, 250_001]) {
     }
   });
 }
+
+// A check that runs a package install leaves a tree of mostly regular files. Spend the
+// real counter down to a small headroom: the sweep must fit by charging only the
+// install's directories and links, so the file count cannot exhaust the budget.
+function headroomBudget(headroom: number) {
+  return () => {
+    const visit = createSweepBudget();
+    for (let i = 0; i < 250_000 - headroom; i++) visit();
+    return visit;
+  };
+}
+
+function installPackages(path: string, root: string, packages: number, filesPerPackage: number) {
+  for (let p = 0; p < packages; p++) {
+    const lib = join(path, root, `pkg-${p}`, "lib");
+    mkdirSync(lib, { recursive: true });
+    for (let f = 0; f < filesPerPackage; f++) writeFileSync(join(lib, `file-${f}.js`), `module.exports = ${f};`);
+  }
+  mkdirSync(join(path, root, ".bin"), { recursive: true });
+  symlinkSync("../pkg-0/lib/file-0.js", join(path, root, ".bin/pkg-0"));
+}
+
+test("a large installed dependency tree is bounded by its directories and links, not its files", async () => {
+  // 3,000 installed files under roughly 40 directories and links. Before the fix each file
+  // cost a visit in every pass, so the release quarantined with the files in place.
+  const { path, manager, lease, acquire } = await fixture(undefined, { createBudget: headroomBudget(400) });
+  installPackages(path, "node_modules", 6, 250);
+  installPackages(path, "apps/ui/node_modules", 6, 250);
+  put(path, "dist/stale", "check output");
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  assert.equal(manager.store.slot(lease.slotId)?.state, "available");
+  for (const root of ["node_modules", "apps/ui/node_modules"]) {
+    assert.equal(readFileSync(join(path, root, "pkg-5/lib/file-249.js"), "utf8"), "module.exports = 249;");
+    assert.equal(readFileSync(join(path, root, ".bin/pkg-0"), "utf8"), "module.exports = 0;");
+  }
+  assert.equal(existsSync(join(path, "dist/stale")), false);
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  const [batch] = readdirSync(evidence);
+  assert.equal(readFileSync(join(evidence, batch!, "dist/stale"), "utf8"), "check output");
+  const check = await acquire("check");
+  assert.equal(check.outcome, "acquired", JSON.stringify(check));
+  assert.equal(check.lease.slotId, lease.slotId);
+  assert.equal(readFileSync(join(path, "node_modules/pkg-3/lib/file-100.js"), "utf8"), "module.exports = 100;");
+  assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
+});
+
+test("an escaping link deep inside a large install still quarantines with every file in place", async () => {
+  // Distinct from the shallow escaping-link test: this link sits below thousands of files that
+  // must not exhaust the headroom first, so the safety check is still reached at depth.
+  const { path, manager, lease } = await fixture(undefined, { createBudget: headroomBudget(400) });
+  const outside = tempDir("outside-deep-package-");
+  put(outside, "index.js", "external package bytes");
+  installPackages(path, "node_modules", 6, 250);
+  symlinkSync(outside, join(path, "node_modules/pkg-4/lib/escape"));
+  put(path, "dist/stale", "check output");
+  const result = await manager.release(lease);
+  assert.equal(result.outcome, "outcomeUnknown");
+  assert.match(result.reason, /escapes checkout: node_modules\/pkg-4\/lib\/escape/);
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot.quarantineCategory, "state");
+  assert.equal(slot.activeLeaseId, lease.leaseId);
+  assert.equal(readlinkSync(join(path, "node_modules/pkg-4/lib/escape")), outside);
+  assert.equal(readFileSync(join(path, "node_modules/pkg-5/lib/file-249.js"), "utf8"), "module.exports = 249;");
+  assert.equal(readFileSync(join(path, "dist/stale"), "utf8"), "check output");
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+});
+
+test("a deadline crossed while the post-reset sweep reads the last kept directory quarantines with nothing to move", async (t) => {
+  // Return sweeps before reset, then again after it. The post-reset pass has no
+  // collision scan and nothing to move, and that read's regular files cost no visit,
+  // so the deadline must still be checked once the enumeration itself returns.
+  const { path, manager, lease } = await fixture();
+  installPackages(path, "node_modules", 1, 50);
+  rmSync(join(path, "node_modules/.bin"), { recursive: true });
+  const realNow = Date.now;
+  let reads = 0;
+  let crossed = false;
+  const readdir = fsPromises.readdir;
+  t.mock.method(fsPromises, "readdir", async (...args: Parameters<typeof readdir>) => {
+    const names = await readdir(...args);
+    if (String(args[0]).endsWith("/node_modules/pkg-0/lib") && ++reads === 2) {
+      crossed = true;
+      // The clock passes the 30-second deadline once, during this read.
+      const skew = 31_000;
+      let clock = 0;
+      t.mock.method(Date, "now", () => realNow() + (clock++ === 0 ? skew : 0));
+    }
+    return names;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const result = await manager.release(lease);
+  assert.equal(crossed, true);
+  assert.equal(reads, 2);
+  assert.equal(result.outcome, "outcomeUnknown", JSON.stringify(result));
+  assert.match(result.reason, /Ignored entry inventory exceeded its observation budget/);
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot.quarantineCategory, "observation");
+  assert.equal(slot.activeLeaseId, lease.leaseId);
+  assert.equal(readFileSync(join(path, "node_modules/pkg-0/lib/file-49.js"), "utf8"), "module.exports = 49;");
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+});
+
+test("an install with more directories than the budget allows still quarantines as an observation", async () => {
+  // Distinct from the 250,000-visit boundary test, which spends visits on moved debris: here
+  // only a kept root's directories remain chargeable, so the bound still holds for installs.
+  const { path, manager, lease } = await fixture(undefined, { createBudget: headroomBudget(40) });
+  for (let d = 0; d < 60; d++) mkdirSync(join(path, "node_modules", `pkg-${d}`), { recursive: true });
+  put(path, "dist/stale", "check output");
+  const result = await manager.release(lease);
+  assert.equal(result.outcome, "outcomeUnknown");
+  assert.match(result.reason, /Ignored entry inventory exceeded its observation budget/);
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot.quarantineCategory, "observation");
+  assert.equal(slot.activeLeaseId, lease.leaseId);
+  assert.equal(existsSync(join(path, "node_modules/pkg-59")), true);
+  assert.equal(readFileSync(join(path, "dist/stale"), "utf8"), "check output");
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+});
 
 test("an incomplete tracked-marker query leaves both dependency and debris intact", async () => {
   let inventory = "";

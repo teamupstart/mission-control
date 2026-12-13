@@ -8,6 +8,8 @@ import {
   SETUP_REPOSITORY_ANCHORS,
   SETUP_SERVICE_INFO,
   homeRelative,
+  isActiveSetupDependencyId,
+  setupDependencyFlagOn,
   setupFamilyFlagOn,
   setupRowAnchor,
   type SetupCommandPurpose,
@@ -1227,7 +1229,11 @@ export function SetupPanel({
   // window, rather than at the next Re-check. The daemon's probe gives the same reading.
   const liveModel = voice && voice.mode !== "off" && voice.model.backend !== null ? voice.model : null;
   const rows = useMemo(() => {
-    const shown = readRows.filter((row) => setupFamilyFlagOn(row.family, flagOn));
+    const shown = readRows.filter((row) =>
+      row.rowId.source === "dependency" && isActiveSetupDependencyId(row.rowId.id)
+        ? setupDependencyFlagOn(row.rowId.id, flagOn)
+        : setupFamilyFlagOn(row.family, flagOn),
+    );
     const flagged = shown.length === readRows.length ? readRows : shown;
     if (!liveModel) return flagged;
     return flagged.map((row) => (row.remedy.kind === "voice-model-download" ? { ...row, status: voiceModelSetupStatus(liveModel) } : row));

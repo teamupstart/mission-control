@@ -109,6 +109,7 @@ test("the table reaches a database that already had rows", () => {
       "advisor_model",
       "resume_deferrals",
       "extra_dirs_json",
+      "ended_unexpectedly_at",
       "driver_instance", "observed_boot", "retired_child_earliest", "retired_child_latest", "retired_owner_json", "runtime_closed_at", "tracked_child_daemon",
     ],
   );

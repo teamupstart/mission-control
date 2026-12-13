@@ -26,7 +26,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-settings-backups-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { deleteAppConfig, openDb } = await import("../src/server/db.ts");
+const { deleteAppConfig, openDb, setAppConfig } = await import("../src/server/db.ts");
 const { WorkflowStore, clearWorkflowTables } = await import("../src/server/workflows/store.ts");
 const { emptyWorkflowCommandView, normalizePersonaName, normalizeSessionActionName, normalizeWorkflowName, WORKFLOW_CHECK_SLOTS } =
   await import("../src/shared/workflow.ts");
@@ -39,8 +39,8 @@ const { SettingsBackupService } = await import("../src/server/settings-backups/s
 const { SettingsBackupStore } = await import("../src/server/settings-backups/store.ts");
 const { SETTINGS_BACKUPS_DIR } = await import("../src/server/config.ts");
 const { applyFeatureFlagIntent, reloadFeatureFlags } = await import("../src/server/feature-flags/index.ts");
-const { getWorktreesConfig, setWorktreesConfig } = await import("../src/server/worktrees/config.ts");
-const { WorktreeStore } = await import("../src/server/worktrees/store.ts");
+const { getWorktreesConfig, resolveWorktreePolicy, setWorktreesConfig } = await import("../src/server/worktrees/config.ts");
+const { WorktreesConfigSchema } = await import("../src/shared/protocol.ts");
 
 const db = openDb();
 const workflowStore = new WorkflowStore(db);
@@ -276,48 +276,57 @@ test("daily capture includes archived operator catalogs and excludes built-ins a
   assert.equal(JSON.parse(readFileSync(join(root, `${first.snapshot.id}.json`), "utf8")).formatVersion, 2);
 });
 
-test("restoring older worktree settings keeps setup output protected until review", async (t) => {
-  const removed = "/removed/.git";
+test("restoring older worktree settings restores them as saved, including a retired review marker", async () => {
+  const legacy = "/legacy/.git";
   const changed = "/changed/.git";
-  const same = "/same/.git";
-  const unknown = "/unknown/.git";
-  const wide = "/wide/.git";
-  const oldPaths = Array.from({ length: 40 }, (_, i) => `old-tools-${i}`);
-  const livePaths = Array.from({ length: 30 }, (_, i) => `live-tools-${i}`);
-  setWorktreesConfig({ repositories: {
+  // A backup taken before the setup review was retired can carry its marker and a merged list.
+  const mergedPaths = Array.from({ length: 70 }, (_, i) => `tools-${i}`);
+  setAppConfig(APP_CONFIG_ENTRIES.worktrees, WorktreesConfigSchema.parse({ repositories: {
+    [legacy]: { setupArgv: ["terraform", "init"], preservePaths: mergedPaths, setupPreservationPending: true },
     [changed]: { setupArgv: ["old-setup"], preservePaths: [".old-tools"] },
-    [same]: { setupArgv: ["same-setup"], preservePaths: [".tools"] },
-    [unknown]: { preservePaths: [".old-tools"] },
-    [wide]: { preservePaths: oldPaths },
-  } });
+  } }));
   const snapshot = makeSnapshot();
   const store = new SettingsBackupStore(join(home, "worktree-restore"));
   store.write(snapshot);
   deleteAppConfig(APP_CONFIG_ENTRIES.worktrees);
-  new WorktreeStore(db).ensurePool({
-    id: "unknown-setup", gitCommonDirectory: unknown, mainCheckoutRoot: "/unknown",
-    poolPath: "/fixture-pools/unknown", now: 1,
-  });
-  db.prepare("UPDATE worktree_pools SET setup_history_known = 0 WHERE id = ?").run("unknown-setup");
-  t.after(() => { db.prepare("DELETE FROM worktree_pools WHERE id = ?").run("unknown-setup"); });
-  setWorktreesConfig({ repositories: {
-    [removed]: { setupArgv: ["install-tools"], preservePaths: [".tools"] },
-    [changed]: { setupArgv: ["new-setup"], preservePaths: [".new-tools"] },
-    [same]: { setupArgv: ["same-setup"], preservePaths: [".tools"] },
-    [wide]: { preservePaths: livePaths },
-  } });
+  setWorktreesConfig({ repositories: { [changed]: { setupArgv: ["new-setup"], preservePaths: [".new-tools"] } } });
   const service = new SettingsBackupService(workflowStore, store);
   const result = await service.restore(snapshot.id, snapshot.digest);
   assert.equal(result.status, "restored");
-  assert.deepEqual(getWorktreesConfig().repositories, {
-    [removed]: { preservePaths: [".tools"], setupPreservationPending: true },
-    [changed]: { setupArgv: ["old-setup"], preservePaths: [".old-tools", ".new-tools"], setupPreservationPending: true },
-    [same]: { setupArgv: ["same-setup"], preservePaths: [".tools"] },
-    [unknown]: { preservePaths: [".old-tools"], setupPreservationPending: true },
-    [wide]: { preservePaths: [...oldPaths, ...livePaths], setupPreservationPending: true },
+  assert.deepEqual(getWorktreesConfig().repositories[changed], { setupArgv: ["old-setup"], preservePaths: [".old-tools"] });
+  const restored = resolveWorktreePolicy(legacy);
+  assert.deepEqual(restored.preservePaths, mergedPaths);
+  assert.equal("setupPreservationPending" in restored, false);
+});
+
+test("saying the call sign survives a backup and restore, and a backup taken before it existed restores it off", async () => {
+  const { getVoiceConfig, setVoiceConfig } = await import("../src/server/voice/config.ts");
+  const store = new SettingsBackupStore(join(home, "call-sign-restore"));
+  const service = new SettingsBackupService(workflowStore, store);
+  setVoiceConfig({ spokenReplies: { sayCallSign: true, reports: false } });
+  const saved = makeSnapshot("daily-2026-12-08", "daily", "2026-12-08", "2026-12-08T12:00:00.000Z");
+  store.write(saved);
+  setVoiceConfig({ spokenReplies: { sayCallSign: false, reports: true } });
+  assert.equal((await service.restore(saved.id, saved.digest)).status, "restored");
+  assert.equal(getVoiceConfig().spokenReplies.sayCallSign, true);
+  assert.equal(getVoiceConfig().spokenReplies.reports, false);
+
+  // A build before the setting captured spoken replies without it.
+  const catalogs = captureSettingsCatalogs(workflowStore);
+  const domains = [...captureSettingsConfig(), ...catalogs].sort((left, right) => left.domain.localeCompare(right.domain)).map(domain => {
+    if (domain.domain !== "voice") return domain;
+    const { sayCallSign: _omitted, ...spokenReplies } = (domain.payload as { spokenReplies: Record<string, unknown> }).spokenReplies;
+    return { ...domain, payload: { ...(domain.payload as object), spokenReplies } };
   });
-  setWorktreesConfig({ repositories: { [wide]: { preservePaths: livePaths } } });
-  assert.deepEqual(getWorktreesConfig().repositories[wide], { preservePaths: livePaths });
+  const older = createSettingsBackupEnvelope({ format: SETTINGS_BACKUP_FORMAT, formatVersion: SETTINGS_BACKUP_FORMAT_VERSION,
+    id: "daily-2026-12-07", kind: "daily", createdAt: "2026-12-07T12:00:00.000Z", localDate: "2026-12-07", appVersion: "2.4.0",
+    domains, counts: settingsCatalogCounts(catalogs) });
+  assert.equal(settingsBackupFileText(older).includes("sayCallSign"), false, "the older backup carries no value for the setting");
+  store.write(older);
+  setVoiceConfig({ spokenReplies: { sayCallSign: true } });
+  assert.equal((await service.restore(older.id, older.digest)).status, "restored");
+  assert.equal(getVoiceConfig().spokenReplies.sayCallSign, false);
+  assert.equal(getVoiceConfig().spokenReplies.reports, false);
 });
 
 test("the store writes owner-only files, diagnoses symlinks and bounds reads", () => {

@@ -142,6 +142,9 @@ test("the initial app_config key and value-class partition is pinned", () => {
       "shaping.signIn",
       "shipping",
       "skills",
+      // Whether the one-time "global skill links removed" notice was raised. `operational`, never
+      // restored: it records what happened to this machine's home folders.
+      "skills.globalCleanupNotice",
       // When each storage warning's occurrence began. `operational`, never restored: it dates
       // warnings about this machine's disk.
       "storage.alerts",
@@ -186,17 +189,25 @@ test("the initial app_config key and value-class partition is pinned", () => {
     APP_CONFIG_ENTRIES.backups,
     APP_CONFIG_ENTRIES.storageLimits,
     APP_CONFIG_ENTRIES.reports,
-    APP_CONFIG_ENTRIES.ui,
   ]) {
     assert.equal(entry.classification.kind, "fields");
     if (entry.classification.kind === "fields") {
       assert.ok(Object.values(entry.classification.fields).every((value) => value === "setting"));
     }
   }
+  // Every UI field is a setting except the two achievements keys, which stay `operational` until
+  // Settings > Achievements gives them an owner (achievements Phase 4).
+  assert.equal(APP_CONFIG_ENTRIES.ui.classification.kind, "fields");
+  if (APP_CONFIG_ENTRIES.ui.classification.kind === "fields") {
+    const { achievementsEnabled, achievementsChime, ...uiSettings } = APP_CONFIG_ENTRIES.ui.classification.fields;
+    assert.deepEqual({ achievementsEnabled, achievementsChime }, { achievementsEnabled: "operational", achievementsChime: "operational" });
+    assert.ok(Object.values(uiSettings).every((value) => value === "setting"));
+  }
   assert.deepEqual(APP_CONFIG_ENTRIES.skills.classification.fields, {
     alwaysDraftPr: "setting",
     enabled: "setting",
     defaultSkillEnabled: "setting",
+    globalInstall: "setting",
     commitPlanHtml: "setting",
     planStorage: "setting",
     grillFirstKinds: "setting",
@@ -256,9 +267,13 @@ test("the initial app_config key and value-class partition is pinned", () => {
     speech: "setting",
     spokenReplies: "setting",
     planFormsByVoice: "setting",
+    focusBringsForward: "setting",
+    focusSpoken: "setting",
+    heardLog: "setting",
     inputDevice: "setting",
     decisionProvider: "setting",
     backend: "setting",
+    customWords: "setting",
   });
 });
 
@@ -281,6 +296,7 @@ test("mixed config snapshots include settings and exclude derived or operational
     commitPlanHtml: true,
     planStorage: "local",
     grillFirstKinds: ["plan"],
+    globalInstall: false,
     skills: { retro: true },
   });
 

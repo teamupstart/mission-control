@@ -1,4 +1,6 @@
 import type { HintName } from "@shared/inbox.ts";
+import { VOICE_CARD_FILL_FLAG } from "@shared/voice.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { PlanVoiceHint } from "./VoiceAnswerFooter.tsx";
 import { VoiceIcon } from "./VoiceCardView.tsx";
 import { ordinal, spokenOrdinal, optionLetter } from "@shared/voice-answers.ts";
@@ -150,6 +152,7 @@ export function DecisionForm({
   answers?: Answers;
   onAnswersChange?: (change: (prev: Answers) => Answers) => void;
 }): React.JSX.Element {
+  const cardFill = useFeatureFlag(VOICE_CARD_FILL_FLAG);
   const [ownAnswers, setOwnAnswers] = useState<Answers>({});
   const answers = heldAnswers ?? ownAnswers;
   const setAnswers = onAnswersChange ?? setOwnAnswers;
@@ -380,7 +383,7 @@ export function DecisionForm({
           </button>
         </Tooltip>
       </div>}
-      {planAddress && <PlanVoiceHint address={planAddress} decisions={decisions} missing={missing}
+      {planAddress && <PlanVoiceHint address={planAddress} decisions={decisions} missing={missing} unnamed={cardFill}
         answered={payload.filter((answer, i) => isAnswered(decisions[i]!, answer)).length} refused={marked} />}
     </div>
   );

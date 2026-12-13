@@ -1,5 +1,4 @@
 import type { StorageUnitSink } from "../src/server/storage-unit-sink.ts";
-import { needsSetupPreservation } from "../src/shared/worktrees.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
@@ -157,44 +156,26 @@ test("worktree config defaults on, is bounded, and merges repository patches", (
       repositories: { "/one/.git": { setupArgv: null } },
     }),
   );
-  assert.deepEqual(cleared.repositories["/one/.git"], { enabled: false, maxSlots: 4, setupPreservationPending: true });
+  assert.deepEqual(cleared.repositories["/one/.git"], { enabled: false, maxSlots: 4 });
 });
 
-test("changing setup pauses the sweep until the saved paths are confirmed again", () => {
+test("changing or clearing setup keeps the saved paths and never marks a review", () => {
   const repo = "/setup/.git";
-  const original = ["install", "old"];
-  const updated = ["install", "new"];
-  setWorktreesConfig({ repositories: { [repo]: { setupArgv: original, preservePaths: [".old-tools"] } } });
-  assert.equal(resolveWorktreePolicy(repo).setupPreservationPending, undefined);
-
-  setWorktreesConfig({ repositories: { [repo]: { setupArgv: updated } } });
-  assert.equal(resolveWorktreePolicy(repo).setupPreservationPending, true);
-  assert.deepEqual(resolveWorktreePolicy(repo).preservePaths, [".old-tools"]);
-  setWorktreesConfig({ repositories: { [repo]: { maxSlots: 3, setupArgv: updated } } });
-  assert.equal(resolveWorktreePolicy(repo).setupPreservationPending, true);
-
+  setWorktreesConfig({ repositories: { [repo]: { setupArgv: ["install", "old"], preservePaths: [".old-tools"] } } });
+  setWorktreesConfig({ repositories: { [repo]: { setupArgv: ["install", "new"] } } });
+  assert.deepEqual(getWorktreesConfig().repositories[repo], { setupArgv: ["install", "new"], preservePaths: [".old-tools"] });
   setWorktreesConfig({ repositories: { [repo]: { setupArgv: null } } });
-  const withoutSetup = resolveWorktreePolicy(repo);
-  assert.equal(withoutSetup.setupArgv, null);
-  assert.equal(withoutSetup.setupPreservationPending, true);
-  assert.deepEqual(withoutSetup.preservePaths, [".old-tools"]);
-  assert.equal(needsSetupPreservation(withoutSetup), true);
-  setWorktreesConfig({ repositories: { [repo]: { preservePaths: [".old-tools", ".tools"] } } });
-  assert.equal(needsSetupPreservation(resolveWorktreePolicy(repo)), false);
+  assert.deepEqual(resolveWorktreePolicy(repo), {
+    enabled: true, maxSlots: 16, setupArgv: null, claim: null, preservePaths: [".old-tools"],
+  });
 });
 
-test("resetting to global defaults keeps existing preservation until reviewed", () => {
+test("resetting to global defaults removes the whole override", () => {
   const repo = "/setup-reset/.git";
   setWorktreesConfig({ repositories: { [repo]: { enabled: false, maxSlots: 2, setupArgv: ["setup"], preservePaths: [".tools"] } } });
-  setWorktreesConfig({ repositories: { [repo]: null } });
-  assert.deepEqual(resolveWorktreePolicy(repo), {
-    enabled: true, maxSlots: 16, setupArgv: null, claim: null, preservePaths: [".tools"], setupPreservationPending: true,
-  });
-  setWorktreesConfig({ repositories: { [repo]: { preservePaths: [".tools"] } } });
-  assert.equal(needsSetupPreservation(resolveWorktreePolicy(repo)), false);
-  setWorktreesConfig({ repositories: { [repo]: null } });
-  const confirmed = setWorktreesConfig({ repositories: { [repo]: { preservePaths: [] } } });
-  assert.equal(confirmed.repositories[repo], undefined);
+  const reset = setWorktreesConfig({ repositories: { [repo]: null } });
+  assert.equal(reset.repositories[repo], undefined);
+  assert.deepEqual(resolveWorktreePolicy(repo), { enabled: true, maxSlots: 16, setupArgv: null, claim: null });
 });
 
 /**

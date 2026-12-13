@@ -371,6 +371,31 @@ The [hosted voice-listener probe](https://github.com/teamupstart/mission-control
 selected Xcode 26.3 (17C529) on `macos-15-arm64` and reported Apple Swift 6.2.4.
 It linked the release `voice-listener` executable in 121.59 seconds.
 
+## Older main commits skipped instead of failed (2026-12-11 UTC)
+
+Once #2119 gave every `main` push its own CI run, an older commit's CI could finish after `main`
+had moved on. The Signed distribution run it started failed at `preflight` with "Workflow source
+commit mismatch": [run 48691615305](https://github.com/teamupstart/mission-control/actions/runs/48691615305)
+built `a65149e9b` while `main` was at `b64ce215d`. Nothing was signed or published, but the red
+runs hid real signing failures. Runs for the tip itself kept succeeding.
+
+The package step's `env:` sets `GITHUB_SHA` to the input job's commit, and the job log echoes that
+value. The runner's script handler then writes each allowlisted `github.*` context value as
+`GITHUB_*` over the step's env ([`ScriptHandler.cs`](https://github.com/actions/runner/blob/main/src/Runner.Worker/Handlers/ScriptHandler.cs)),
+so the process sees `github.sha`, which a `workflow_run` sets to the default branch tip. The
+guard in `scripts/package-distribution.mjs` therefore passes only when the built commit is that tip.
+
+The guard is unchanged. The input job passes `RUN_SHA: ${{ github.sha }}`, and
+`scripts/distribution-input.mjs` returns `skip` for an alpha whose commit is not `RUN_SHA`. The
+tip's own CI completion builds the tip, so an older commit never enters the `distribution-alpha`
+concurrency group, and ancestry-based alpha retention is unchanged. A `workflow_dispatch` on
+`main` names its own `github.sha` and still builds. Stable tags are never skipped.
+
+**Still open for stable tags.** A tag's `workflow_run` also sees `github.sha` as the `main` tip, so
+the guard refuses a stable build when `main` moves before the tag's CI finishes. v2.4.0 signed
+because `main` had not moved. Fixing that needs the guard to compare against a non-reserved
+variable that carries the verified commit, which this change leaves alone.
+
 ## Choosing the release version
 
 Release Please computes the next version from the Conventional Commit subjects merged since the

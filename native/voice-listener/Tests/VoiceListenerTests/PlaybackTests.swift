@@ -293,4 +293,129 @@ import XCTest
         XCTAssertEqual(fetched, ["audio"])
         XCTAssertEqual(player.played, [.audio(wav)])
     }
+
+    // ---- multi-part jobs (`audioParts`, Spoken answer length) ----
+
+    func testDecodesAudioPartsAndRejectsIncompleteOnes() throws {
+        XCTAssertEqual(try decodeSpeak(#"{"id":"long","kind":"audio","durationMs":900,"part":2,"last":false}"#),
+                       .audioPart(id: "long", durationMs: 900, part: 2, last: false))
+        XCTAssertEqual(try decodeSpeak(#"{"id":"long","kind":"audio","durationMs":900,"part":3,"last":true}"#),
+                       .audioPart(id: "long", durationMs: 900, part: 3, last: true))
+        // A directive with no part fields is a single-part job, exactly as before.
+        XCTAssertEqual(try decodeSpeak(#"{"id":"short","kind":"audio","durationMs":900}"#), .audio(id: "short", durationMs: 900))
+        for json in [
+            #"{"id":"x","kind":"audio","durationMs":1,"part":0,"last":true}"#,
+            #"{"id":"x","kind":"audio","durationMs":1,"part":1}"#,
+        ] {
+            XCTAssertThrowsError(try decodeSpeak(json), json) { XCTAssertTrue($0 is DecodingError) }
+        }
+    }
+
+    func testSupervisedHelloAdvertisesAudioParts() throws {
+        XCTAssertTrue(SpeechHello().audioParts)
+        let payload = try JSONSerialization.jsonObject(with: JSONEncoder().encode(SpeechHello { [Voice]() })) as? [String: Any]
+        XCTAssertEqual(payload?["audioParts"] as? Bool, true)
+        let ended = try JSONSerialization.jsonObject(with: JSONEncoder().encode(PartEnded(part: 2))) as? [String: AnyHashable]
+        XCTAssertEqual(ended, ["type": "part-ended", "part": 2])
+    }
+
+    private func partsPlayback(_ player: Output, events: @escaping (String) -> Void, partWaitMs: Int = 7000,
+                               fetched: @escaping (String) -> Void = { _ in }) -> Playback {
+        Playback(player: player, fetchPart: { id, part in
+            fetched("\(id) \(part.map(String.init) ?? "-")")
+            return Data("part \(part ?? 0)".utf8)
+        }, report: { id, type, outcome in
+            events([id, type, outcome].compactMap { $0 }.joined(separator: " "))
+        }, reportPart: { id, part in
+            events("\(id) part-ended \(part)")
+        }, partWaitMs: partWaitMs)
+    }
+
+    private func waitFor(_ condition: @MainActor () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !condition() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(condition())
+    }
+
+    func testPartsPlayInOrderUnderOneHeldJobAndReportEachPart() async throws {
+        let player = Output()
+        var events: [String] = []
+        var fetched: [String] = []
+        let playback = partsPlayback(player, events: { events.append($0) }, fetched: { fetched.append($0) })
+        try await playback.apply(.audioPart(id: "long", durationMs: 500, part: 1, last: false))
+        try await waitFor { events == ["long started"] }
+        player.ended?("finished")
+        try await waitFor { events.count == 2 }
+        XCTAssertEqual(events, ["long started", "long part-ended 1"])
+        // Capture stays paused between parts: the job is still held.
+        XCTAssertTrue(playback.busy)
+        // The directive for the part that just played, repeated by a long poll, never replays it.
+        try await playback.apply(.audioPart(id: "long", durationMs: 500, part: 1, last: false))
+        XCTAssertEqual(player.played.count, 1)
+        try await playback.apply(.audioPart(id: "long", durationMs: 400, part: 2, last: false))
+        try await waitFor { events.count == 3 }
+        player.ended?("finished")
+        try await waitFor { events.count == 4 }
+        try await playback.apply(.audioPart(id: "long", durationMs: 300, part: 3, last: true))
+        try await waitFor { events.count == 5 }
+        XCTAssertTrue(playback.busy)
+        player.ended?("finished")
+        try await waitFor { !playback.busy }
+        XCTAssertEqual(events, ["long started", "long part-ended 1", "long started", "long part-ended 2", "long started", "long ended finished"])
+        XCTAssertEqual(fetched, ["long 1", "long 2", "long 3"])
+        XCTAssertEqual(player.played, [1, 2, 3].map { .audio(Data("part \($0)".utf8)) })
+    }
+
+    func testAPartThatNeverArrivesEndsTheJobAsFailed() async throws {
+        let player = Output()
+        var events: [String] = []
+        let playback = partsPlayback(player, events: { events.append($0) }, partWaitMs: 50)
+        try await playback.apply(.audioPart(id: "long", durationMs: 500, part: 1, last: false))
+        try await waitFor { player.ended != nil && events == ["long started"] }
+        player.ended?("finished")
+        try await waitFor { !playback.busy }
+        XCTAssertEqual(events, ["long started", "long part-ended 1", "long ended failed"])
+        // A late directive for the next part cannot reopen the job.
+        try await playback.apply(.audioPart(id: "long", durationMs: 500, part: 2, last: true))
+        XCTAssertFalse(playback.busy)
+        XCTAssertEqual(player.played.count, 1)
+    }
+
+    func testStopMidPartEndsTheJobAsStoppedWithoutReportingThePart() async throws {
+        let player = Output()
+        var events: [String] = []
+        let playback = partsPlayback(player, events: { events.append($0) })
+        try await playback.apply(.audioPart(id: "long", durationMs: 500, part: 1, last: false))
+        try await waitFor { events == ["long started"] }
+        player.onStop = { player.ended?("stopped") }
+        try await playback.apply(.stop(id: "long"))
+        XCTAssertTrue(player.stopping)
+        XCTAssertEqual(events, ["long started", "long ended stopped"])
+        XCTAssertFalse(playback.busy)
+    }
+
+    func testStopBetweenPartsEndsTheJobOnceAsStopped() async throws {
+        let player = Output()
+        var events: [String] = []
+        let playback = partsPlayback(player, events: { events.append($0) })
+        try await playback.apply(.audioPart(id: "long", durationMs: 500, part: 1, last: false))
+        try await waitFor { events == ["long started"] }
+        player.ended?("finished")
+        try await waitFor { events.count == 2 }
+        try await playback.apply(.stop(id: "long"))
+        XCTAssertEqual(events, ["long started", "long part-ended 1", "long ended stopped"])
+        XCTAssertFalse(playback.busy)
+        XCTAssertFalse(player.stopping, "nothing was playing between parts")
+    }
+
+    func testAFailedPartEndsTheJobAsFailed() async throws {
+        let player = Output()
+        var events: [String] = []
+        let playback = partsPlayback(player, events: { events.append($0) })
+        try await playback.apply(.audioPart(id: "long", durationMs: 500, part: 1, last: false))
+        try await waitFor { events == ["long started"] }
+        player.ended?("failed")
+        try await waitFor { !playback.busy }
+        XCTAssertEqual(events, ["long started", "long ended failed"])
+    }
 }

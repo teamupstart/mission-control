@@ -62,7 +62,13 @@ export type AlertKind =
    * on the report's announce stamp, never on the post itself: the post happens mid-turn, so only
    * the stamp knows whether to say "back" or "posted a report".
    */
-  | "report";
+  | "report"
+  /**
+   * An achievement unlocked while away. Never raised by `detectAlerts` and never delivered: the
+   * daemon folds one per unlock into the open away window, only so the away card's summary
+   * counts it. The return digest reads achievements from their own store.
+   */
+  | "achievement";
 export type AlertSeverity = "attention" | "info";
 
 /**

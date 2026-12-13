@@ -207,7 +207,7 @@ function cfg(over: Partial<ForemanConfig> = {}): ForemanConfig {
     trackCiFailures: true,
     keepShipTasksMoving: true, shipRecoveryMinutes: 20,
     autoBacklog: false, maxSessions: 3, backlogRespectOpenPrs: true,
-    backlogDefaultModel: { claude: null, codex: null, pi: null },
+    backlogDefaultModel: { claude: null, codex: null, pi: null, gemini: null },
     ...over,
   };
 }

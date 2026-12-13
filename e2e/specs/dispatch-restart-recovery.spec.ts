@@ -181,9 +181,10 @@ test("a live git preflight failure returns to Backlog with its error and retries
   const taskId = await seedBacklogTask(daemon, LIVE_FAILURE_TITLE);
   await useBoardLayout(dashboard, daemon);
 
+  // The configured value, not `get-url`'s: that applies the fixture's `insteadOf` rewrite.
   const originalOrigin = execFileSync(
     "git",
-    ["-C", daemon.repo, "remote", "get-url", "origin"],
+    ["-C", daemon.repo, "config", "--get", "remote.origin.url"],
     { encoding: "utf8" },
   ).trim();
   execFileSync(
@@ -302,6 +303,15 @@ test.describe("transient Git ref contention", () => {
     await expect.poll(async () => (await taskState(daemon, taskId))?.status ?? null).toBe(
       "running",
     );
+    // Running alone would also be the outcome of a race that never fired, or of one an
+    // earlier `ls-remote` used up before the dispatch fetched.
+    const calls = daemon.gitFetchRefRaceCalls();
+    const met = calls.findIndex((call) => call.consumed);
+    expect(calls[met]?.caller ?? "the race was never met", "a fetch met the race").toMatch(/\sfetch origin\b/);
+    expect(
+      calls.slice(met + 1).some((call) => /\sfetch origin\b/.test(call.caller)),
+      "the fetch that met the race was retried",
+    ).toBe(true);
     await captureRefRaceRecovery(dashboard);
   });
 });

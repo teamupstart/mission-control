@@ -39,18 +39,20 @@ export function ModePicker({ session }: { session: Session }): React.JSX.Element
   const popRef = useRef<HTMLDivElement>(null);
 
   const modes = pickableModes(session.agent);
-  const liveControl = capabilitiesFor(session.agent).permissionModes?.liveControl;
+  const liveControl = capabilitiesFor(session.agent).permissionModes?.liveControl ?? null;
   const current = permissionModeDisplay(session.permissionMode) ?? {
     label: "permissions",
     tone: "default" as const,
     title: "Permission mode has not been observed yet",
   };
   // Whether the mode can be CHANGED at all, which is not a claim about a pane: a
-  // pane-backed session is driven through its TUI, a driver-run one through
-  // `handle.setPermissionMode`. The Shift+Tab keycap is the pane-only half and keeps its
-  // own gate (`canCycleMode`), which still asks `canWriteTo`.
+  // pane-backed session is driven through its TUI (when the harness declares verified
+  // `liveControl`), and a driver-run one through `handle.setPermissionMode`. The Shift+Tab
+  // keycap is the pane-only half and keeps its own gate (`canCycleMode`), which still asks
+  // `canWriteTo`.
+  const canChangeLive = session.runtime === "sdk" || liveControl !== null;
   const canPick =
-    session.state !== "exited" && session.state !== "stopping" && canMessage(session);
+    canChangeLive && session.state !== "exited" && session.state !== "stopping" && canMessage(session);
 
   const place = useCallback(() => {
     const el = chipRef.current;
@@ -99,7 +101,7 @@ export function ModePicker({ session }: { session: Session }): React.JSX.Element
   // drop their own agent checks. A capable session whose current mode is not observable
   // still gets a neutral picker: Codex may have a custom profile, or may not have written
   // its first turn_context yet, but the user can still choose a built-in profile.
-  if (modes.length === 0) return null;
+  if (modes.length === 0 || (!canChangeLive && !session.permissionMode)) return null;
 
   if (!canPick) {
     return (

@@ -1,5 +1,6 @@
 import { coreModelId } from "./model.ts";
 import { standardTokenPrice } from "./codex-pricing.ts";
+import { geminiTokenPrice } from "./gemini-pricing.ts";
 import type { ResidentAgent } from "./residents.ts";
 
 /**
@@ -21,6 +22,9 @@ export function residentModelSpendAvailable(agent: ResidentAgent, model: string 
     claude: () => model === null || ["opus", "sonnet", "haiku", "fable"].includes(model) ||
       CLAUDE_REPORTED_SPEND_MODELS.some((id) => id === coreModelId(model)),
     codex: () => standardTokenPrice(model) !== null,
+    // agy reports tokens, priced from the versioned Gemini table (api-equivalent). agy's own
+    // model ids that the table does not know are unpriced, so they cannot hold a cap.
+    gemini: () => geminiTokenPrice(model) !== null,
   };
   return measurable[agent]();
 }

@@ -28,6 +28,7 @@ export interface SeeWorkTourRuntime {
   dispatchOpen: boolean;
   dispatchBriefReady: boolean;
   dispatchRepoReady: boolean;
+  dispatchModel: string | null;
   completeOpen: boolean;
   reviewPending: boolean;
   reviewOpen: boolean;
@@ -200,7 +201,7 @@ const STEPS: readonly Step[] = [
     targets: [{ target: "see-work:demo-task" }],
     ready: (context) => context.runtime.sessionId !== null && context.element !== null,
     fallback: () =>
-      "Mission Control is scheduling the Terra task and waiting for its session to join the Board. You can still go Back or Exit the tour.",
+      "Mission Control is scheduling the Codex task and waiting for its session to join the Board. You can still go Back or Exit the tour.",
   }),
   demoTileStop({
     id: "needs-you",
@@ -327,6 +328,7 @@ export const SEE_WORK_TOUR: TourDefinition<SeeWorkTourRuntime, SeeWorkTourNaviga
       runtime.dispatchOpen,
       runtime.dispatchBriefReady,
       runtime.dispatchRepoReady,
+      runtime.dispatchModel,
       runtime.completeOpen,
       runtime.reviewPending,
       runtime.reviewOpen,

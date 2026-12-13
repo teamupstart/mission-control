@@ -1,6 +1,28 @@
+import { useEffect } from "react";
 import type { AwayDigest } from "@shared/away-buffer.ts";
+import { unlockEmblem, type AwayAchievementLine } from "@shared/achievement-celebrations.ts";
+import { AchievementEmblem } from "../achievements/AchievementEmblem.tsx";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+
+const LEVEL_EMBLEM = { kind: "glyph", glyph: "✦" } as const;
+
+/**
+ * One achievement line: its emblem, the bold opening and the rest. A level reached is the lead
+ * line, on a gold-tinted band.
+ */
+function AchievementLine({ line }: { line: AwayAchievementLine }): React.JSX.Element {
+  return (
+    <li className={`away-digest-achievement${line.level ? " is-level" : ""}`}>
+      <AchievementEmblem emblem={line.key ? unlockEmblem(line.key) : LEVEL_EMBLEM} locked={false} />
+      <span>
+        {line.title && <b>{line.title}</b>}
+        {line.title && line.text ? " " : ""}
+        {line.text}
+      </span>
+    </li>
+  );
+}
 
 /** "12 minutes" / "1 hour 5 minutes" - how long you were away. */
 function span(ms: number): string {
@@ -26,11 +48,21 @@ export function AwayDigestCard({
   digest,
   onDismiss,
   onOpenReport,
+  onOpenAchievements,
+  onShown,
 }: {
   digest: AwayDigest;
   onDismiss: () => void;
   onOpenReport: () => void;
+  /** Opens the achievements page; offered only when the digest carries achievement lines. */
+  onOpenAchievements?: () => void;
+  /** Called once this digest has rendered, so the receipt for its achievement lines can go. */
+  onShown?: (digest: AwayDigest) => void;
 }): React.JSX.Element {
+  const achievements = digest.achievements ?? [];
+  useEffect(() => {
+    onShown?.(digest);
+  }, [digest, onShown]);
   return (
     <Overlay
       id={OVERLAY_IDS.digest}
@@ -42,7 +74,8 @@ export function AwayDigestCard({
     >
       <header className="away-digest-head">
         <h2>While you were away</h2>
-        <span className="away-digest-span">{span(digest.awayMs)}</span>
+        {/* A digest of achievement lines alone, read after a restart, has no window to measure. */}
+        <span className="away-digest-span">{digest.awayMs > 0 ? span(digest.awayMs) : ""}</span>
         <Tooltip label="Dismiss this digest">
           <button className="icon-btn" aria-label="Dismiss" onClick={onDismiss}>
             ✕
@@ -60,6 +93,10 @@ export function AwayDigestCard({
         <p className={`away-digest-rollup${digest.narrative ? "" : " is-lead"}`}>{digest.rollup}</p>
 
         <ul className="away-digest-list">
+          {/* Achievements first, a level reached leading; then the window's own lines. */}
+          {achievements.map((line, i) => (
+            <AchievementLine key={`achievement-${i}`} line={line} />
+          ))}
           {digest.lines.map((line, i) => (
             <li key={i}>{line}</li>
           ))}
@@ -67,6 +104,13 @@ export function AwayDigestCard({
       </div>
 
       <footer className="away-digest-foot">
+        {onOpenAchievements && achievements.length > 0 && (
+          <Tooltip label="Open your achievements">
+            <button className="btn" onClick={onOpenAchievements}>
+              Open achievements
+            </button>
+          </Tooltip>
+        )}
         <Tooltip label="Open the full sitrep - every session and the backlog">
           <button className="btn" onClick={onOpenReport}>
             Open sitrep

@@ -11,6 +11,7 @@ export const INBOX_CATEGORIES = [
   "pipelines",
   "stuck",
   "waitingOnYou",
+  "replies",
   "reports",
 ] as const;
 

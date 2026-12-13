@@ -328,14 +328,21 @@ test("a refused submit with a question moved to chat keeps the dialog and does n
   await expect(dashboard.locator(".console-detail textarea.transcript-input")).toBeFocused();
 });
 
-test("moving a question to chat from the attention inbox opens the session at its message box", async ({
+test("moving a question to chat from the attention inbox with Cmd+Enter moves on to what is left, and closes the inbox only when nothing is", async ({
   dashboard,
   daemon,
 }) => {
   await dispatch(dashboard, daemon);
   const id = await ask(daemon, PLAN);
+  const sessions = (await (await fetch(`${daemon.baseURL}/api/sessions`)).json()) as Array<{ cwd: string | null }>;
+  const posted = await fetch(`${daemon.baseURL}/mcp/reports`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-harness-token": token(daemon) },
+    body: JSON.stringify({ env: {}, cwd: sessions[0]!.cwd, title: "Drafts audit done", body: "Two stores checked." }),
+  });
+  expect(posted.status, await posted.clone().text()).toBe(200);
 
-  // Somewhere with no session on screen, so opening the session is the inbox's doing.
+  // Somewhere with no session on screen, so a session opening would be the inbox's doing.
   await dashboard.evaluate(() => {
     location.hash = "#/runs";
   });
@@ -353,13 +360,11 @@ test("moving a question to chat from the attention inbox opens the session at it
   await inbox.getByRole("radio", { name: /localStorage/ }).check();
   await migrate.getByRole("radio", { name: "Chat about it" }).check();
   await inbox.getByRole("radio", { name: /reviewDrafts\.enabled/ }).check();
+  await expect(inbox.getByRole("button", { name: "Submit & chat (1)" })).toBeEnabled();
   await evidence(inbox, "inbox-question-moved-to-chat");
-  await inbox.getByRole("button", { name: "Submit & chat (1)" }).click();
-
-  await expect(inbox).toBeHidden();
-  const detail = dashboard.locator(".console-detail");
-  await expect(detail).toBeVisible();
-  await expect(detail.locator("textarea.transcript-input")).toBeFocused();
+  // Submit & chat is the form's default: Cmd+Enter submits it. A report is still waiting, so the
+  // inbox stays open and moves on to it instead of leaving for the conversation.
+  await dashboard.keyboard.press("ControlOrMeta+Enter");
 
   const result = await agentResult(daemon, id);
   expect(result.status).toBe("answered");
@@ -368,7 +373,17 @@ test("moving a question to chat from the attention inbox opens the session at it
     { decisionId: "migrate", selected: [], other: null, chat: true },
     { decisionId: "name", selected: ["a"], other: null },
   ]);
-  await expect(detail.locator(".transcript-log .review-answer").getByText("Moved to chat")).toHaveCount(1);
+  const pane = inbox.getByRole("region", { name: "Selected item" });
+  await expect(inbox).toBeVisible();
+  await expect(pane).toContainText("Two stores checked.");
+  await expect(pane.getByRole("status")).toHaveText("Done. Moved on to the next item.");
+  await expect(dashboard.locator(".console-detail")).toHaveCount(0);
+  await evidence(inbox, "inbox-chat-submit-moved-on");
+
+  // The last thing left, submitted with Cmd+Enter: the inbox closes.
+  await pane.getByRole("textbox").first().fill("thanks");
+  await dashboard.keyboard.press("ControlOrMeta+Enter");
+  await expect(inbox).toBeHidden();
 });
 
 test("text typed beside Chat about it stays, and goes to the agent as context", async ({

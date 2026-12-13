@@ -175,11 +175,14 @@ test("every mutating HTTP/MCP operation has exactly one phase owner or explicit 
   const accounted = [...PRIMARY_ACTION_ROUTES, ...WORKFLOW_ACTION_ROUTES, ...ACTION_EXCLUSIONS].map(([method, path]) => canonical(method, path));
   assert.equal(new Set(accounted).size, accounted.length, "no route may count in two phases");
   // Route groups registered from their own module are part of the same surface.
-  const source = ["routes.ts", "shaping/routes.ts", "shaping/sign-in/routes.ts", "report-routes.ts"]
+  const source = ["routes.ts", "shaping/routes.ts", "shaping/sign-in/routes.ts", "report-routes.ts", "copilot/routes.ts"]
     .map((file) => readFileSync(new URL(`../src/server/${file}`, import.meta.url), "utf8")).join("\n");
   const routes = [...source.matchAll(/app\.(post|put|patch|delete)\(\s*"([^"]+)"/g)].map((m) => canonical(m[1]!, m[2]!));
   assert.deepEqual(routes.filter((r) => !accounted.includes(r)), [], "new operations must declare ownership or an exclusion");
-  assert.deepEqual(accounted.filter((r) => !routes.includes(r)), [], "the manifest may not claim hooks that do not exist");
+  // An exclusion may also name a read a feature keeps out of telemetry (every achievements route is
+  // listed, reads included), so a claim is checked against every registered route, GETs too.
+  const registered = [...source.matchAll(/app\.(get|post|put|patch|delete)\(\s*"([^"]+)"/g)].map((m) => canonical(m[1]!, m[2]!));
+  assert.deepEqual(accounted.filter((r) => !registered.includes(r)), [], "the manifest may not claim hooks that do not exist");
 });
 
 test("real owners create, configure and complete actions without exporting their private inputs", async () => {

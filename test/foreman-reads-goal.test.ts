@@ -58,3 +58,33 @@ test("a session with no goal yet says so rather than leaving a blank field", () 
   const p = buildReviewPrompt(mkInput({ session: { ...mkInput().session, goal: null } }));
   assert.match(p, /goal \(what this session is trying to solve\): \(not known yet\)/);
 });
+
+test("after an operator edits the intent, the Goal Foreman reads carries the new text and a new episode key", async () => {
+  // docs/plans/editable-intent, phase 1: Foreman judges against `resolvedSessionIntent`, so an
+  // edit must settle the Goal (no pending revision) and move the episode key with the version.
+  const { tempDir } = await import("./temp-root.mjs");
+  const { rmSync } = await import("node:fs");
+  const home = tempDir("mission-foreman-reads-edited-goal-");
+  process.env.MISSION_HOME = home;
+  try {
+    const { Registry } = await import("../src/server/registry.ts");
+    const { editIntent } = await import("../src/server/intent/edit.ts");
+    const { resolvedSessionIntent } = await import("../src/shared/goal.ts");
+    const registry = new Registry();
+    const s = registry.registerSdkSession({ id: "sdk:foreman-edit", agent: "claude", name: "foreman-edit", cwd: "/wt/foreman-edit", agentSessionId: "agent:foreman-edit" });
+    registry.captureAcceptedPrompt(s.id, "Fix the flaky cleanup", "agent:foreman-edit");
+    registry.resolveGoal(s.id, {
+      objective: "Fix the flaky cleanup", text: "Fix the flaky cleanup", source: "model", relationship: "initial",
+      rationale: "opening request", objectiveVersion: 1, resolvedPromptRevision: 1, pendingPrompts: [],
+    }, "Fix the flaky cleanup");
+    const before = resolvedSessionIntent(registry.getGoal(s.id));
+    const result = editIntent(registry, s.id, { objective: "Fix the flaky cleanup on Reset and on Delete", expectedObjectiveVersion: 1 }, { actor: "human", surface: "browser" });
+    assert.ok(result.ok);
+    const after = resolvedSessionIntent(registry.getGoal(s.id));
+    assert.equal(after?.objective, "Fix the flaky cleanup on Reset and on Delete");
+    assert.notEqual(after?.episodeKey, before?.episodeKey);
+    assert.equal(after?.episodeKey, "intent:2:1");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

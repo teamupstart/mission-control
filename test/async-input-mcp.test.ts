@@ -137,7 +137,9 @@ test("request_plan_decisions says it can take a receipt, returns it when told me
   for (const told of ["call", "legacy"] as const) {
     mode = told;
     const waited = await plan();
-    assert.equal(waited.text, "Answered: eslint", told);
+    // The waited result names the review, as a receipt and an answer message do, so a retro can
+    // report it to the outcome ledger.
+    assert.equal(waited.text, `Answered: eslint\n\nReview id: ${told === "call" ? "rev-c" : "rev-l"}`, told);
     assert.deepEqual(waited.requests.map((r) => `${r.method} ${r.path.replace(/rev-[a-z]/, "ID")}`), [
       "POST /mcp/reviews", "GET /mcp/reviews/ID/wait?convertible=1",
     ], told);

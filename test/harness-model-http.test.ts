@@ -29,6 +29,7 @@ function serviceWith(discover: () => Promise<
       claude: { shipped: MODEL_CATALOG.claude, discover: null },
       codex: { shipped: MODEL_CATALOG.codex, discover: null },
       pi: { shipped: MODEL_CATALOG.pi, discover },
+      gemini: { shipped: MODEL_CATALOG.gemini, discover: null },
     },
     now: () => Date.parse("2026-08-18T15:00:00.000Z"),
   });

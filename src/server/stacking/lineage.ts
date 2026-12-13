@@ -338,16 +338,13 @@ function prosePublicationBase(destination: string, text: string): string | typeo
   const requestsPullRequestUrl = /^,?\s+and\s+(?:report|return|send|share|provide)\s+(?:(?:me|us)\s+)?(?:the|its)\s+(?:(?:PR|pull request)\s+)?(?:URL|link)\b/i.test(remainder);
   const explicitBranch = labeled || branchShape.test(bare) || /^\s+branch\b/i.test(remainder);
   const separateInstruction = requestsPullRequestUrl || /^(?:(?:,|\s+and)\s+then\b|[.!?]\s+)/i.test(remainder);
-  const branchHint = explicitBranch || separateInstruction;
   const branch = bare.replace(/\.$/, "");
   if (branch === "default") return EXPLICIT_DEFAULT_BASE;
-  // A follow-up does not disambiguate a bare purpose verb. An explicit branch label
-  // or quoting still lets the operator name a branch with the same spelling.
-  if (needsBranchHint && !explicitBranch && separateInstruction && /^(?:check|confirm|review|test|validate|verify)$/i.test(branch)) {
-    return null;
-  }
-  if (needsBranchHint && !branchHint) {
-    return !remainder || /^\s+(?:before|after|once|when)\b/i.test(remainder) ? null : undefined;
+  if (needsBranchHint && !explicitBranch) {
+    // A separate instruction identifies a destination for conventional repository or
+    // environment names. Other plain words can be purpose verbs and need a branch cue.
+    if (separateInstruction && /^(?:main|trunk|staging|production)$/i.test(branch)) return branch;
+    return !remainder || separateInstruction || /^\s+(?:before|after|once|when)\b/i.test(remainder) ? null : undefined;
   }
   return branch;
 }

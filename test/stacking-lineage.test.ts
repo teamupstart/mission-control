@@ -320,8 +320,12 @@ test("task publication uses only an explicit base for its primary repository", (
   assert.equal(taskPullRequestInstruction({ ...task, intent: "Open the pull request to verify the results and report the URL." }, undefined), null);
   assert.equal(taskPullRequestInstruction({ ...task, intent: "Open the pull request to verify the results and send me the link." }, undefined), null);
   assert.equal(taskPullRequestInstruction({ ...task, intent: "Fix the crash and open a PR to verify the result." }, undefined), null);
-  const ambiguousPurpose = { ...task, intent: "Open the pull request to verify and report the URL." };
-  assert.deepEqual(taskPublicationTarget(ambiguousPurpose, undefined, "/repo").base, { kind: "unknown" });
+  for (const verb of ["verify", "deploy", "publish"]) {
+    const ambiguous = { ...task, intent: `Open the pull request to ${verb} and report the URL.` };
+    assert.deepEqual(taskPublicationTarget(ambiguous, undefined, "/repo").base, { kind: "unknown" });
+    const explicit = { ...task, intent: `Open the pull request to the branch ${verb} and report the URL.` };
+    assert.deepEqual(taskPublicationTarget(explicit, undefined, "/repo").base, { kind: "branch", name: verb });
+  }
   assert.equal(taskPullRequestInstruction({ ...task, intent: "Fix the crash and do not open a PR against release/2.x." }, undefined), null);
   assert.equal(taskPullRequestInstruction({ ...task, intent: "Open a draft PR on GitHub with a concise summary." }, undefined), null);
   assert.equal(taskPullRequestInstruction({ ...task, intent: "Open the pull request on GitHub." }, undefined), null);

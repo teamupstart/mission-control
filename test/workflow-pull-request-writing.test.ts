@@ -1460,7 +1460,7 @@ test("GitHub read-back verifies the exact title, body, head and planned comment"
   });
 });
 
-for (const [outcome, failure, taskIntent, explicitBase] of [
+for (const [index, [outcome, failure, taskIntent, explicitBase]] of ([
   ["blocks on mismatched GitHub content", "content"],
   ["completes after read-back and creates with the live draft policy", null],
   ["blocks a newly created stacked PR targeting the wrong base", "base"],
@@ -1481,6 +1481,7 @@ for (const [outcome, failure, taskIntent, explicitBase] of [
   ["settles a PR on a plain base before a request to send the link", "requested-base-to-send-link", "Open the pull request to staging and send me the link", "staging"],
   ["settles a PR on a plain base introduced by to before a new sentence", "requested-base-to-sentence", "Open the pull request to staging. Then report the URL.", "staging"],
   ["settles on the default base when to introduces a purpose clause", null, "Open the pull request to verify the results and report the URL."],
+  ["settles on the default base when review is the standalone purpose", null, "Create a PR to review"],
   ["settles a non-stacked PR on an explicit base before a new sentence", "requested-base-sentence", "Open the pull request against release/2.x. Include the migration notes."],
   ["settles a non-stacked PR on an explicit base before a purpose clause", "requested-base-purpose", "Open the pull request against release/2.x so QA can test it."],
   ["settles a non-stacked draft PR on the named base", "requested-base-draft", "Open a draft PR against release/2.x"],
@@ -1496,14 +1497,14 @@ for (const [outcome, failure, taskIntent, explicitBase] of [
   ["settles a non-stacked PR on a plus-sign base from a GitHub CLI argument", "requested-base-plus-cli", "`gh pr create --base release+hotfix`", "release+hotfix"],
   ["settles a non-stacked PR on a plus-sign base from a GitHub REST argument", "requested-base-plus-rest", 'gh api "repos/$repo/pulls" -f "base=release+hotfix" --jq .html_url', "release+hotfix"],
   ["blocks a non-stacked PR on the default when the task explicitly requested a different base", "requested-base-default"],
-] as const) {
+] as const).entries()) {
   test(`Pull Request action ${outcome}`, async t => {
     const checkout = tempDir("pr-action-reviewed-checkout-");
     execFileSync("git", ["-C", checkout, "init", "--quiet"]);
     execFileSync("git", ["-C", checkout, "remote", "add", "origin", "https://github.com/owner/repo.git"]);
     allowFixtureCheckout(t, checkout);
     const checkedBases: (string | undefined)[] = [];
-    const h = await harness(`writing-pr-action-${failure ?? (taskIntent ? "purpose" : "matching")}`, { pullRequest: true, checkout,
+    const h = await harness(`writing-pr-action-${failure ?? index}`, { pullRequest: true, checkout,
       readUnchangedRepository: async (_checkout, _head, base) => { checkedBases.push(base); return null; },
     });
     const { write: writeReadback } = fakeGithubReadback(t);

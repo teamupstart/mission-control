@@ -315,6 +315,7 @@ export type PullRequestPublicationBase = { kind: "branch"; name: string } | { ki
 const DEFAULT_BASE_PHRASE = /^(?:the )?(?:repository(?:'s)? default(?: branch)?|default branch)\b/i;
 const EXPLICIT_DEFAULT_BASE = Symbol("explicit default PR base");
 const CONVENTIONAL_BASE_NAME = /^(?:main|trunk|staging|production)$/i;
+const REVIEW_PURPOSE_VERB = /^(?:review|test)$/i;
 const PUBLICATION_CLAUSE = /(?:^|[.!?,;]\s+|\s+(?:and|then)\s+)(?:please\s+)?(?:open|create|submit)\s+(?:(?:a|the|this|its)\s+)?(?:draft\s+)?(?:PR|pull request)\s+(?:on\s+github(?:\.com)?,?\s+)?(against|into|to|on|targeting|with (?:the )?base(?: branch)?)(?:\s+|$)/gi;
 
 function prosePublicationBase(destination: string, text: string): string | typeof EXPLICIT_DEFAULT_BASE | null | undefined {
@@ -346,10 +347,11 @@ function prosePublicationBase(destination: string, text: string): string | typeo
   if (needsBranchHint && !explicitBranch) {
     // A conventional branch name can end the request or precede a separate instruction.
     // Other plain words can be purpose verbs and need a branch cue.
-    const conventional = bare.replace(/[.,;!?]$/, "");
-    if (CONVENTIONAL_BASE_NAME.test(conventional)) {
-      return !remainder || separateInstruction || /^,?\s+and\b/i.test(remainder) ? conventional : null;
+    const word = bare.replace(/[.,;!?]$/, "");
+    if (CONVENTIONAL_BASE_NAME.test(word)) {
+      return !remainder || separateInstruction || /^,?\s+and\b/i.test(remainder) ? word : null;
     }
+    if (REVIEW_PURPOSE_VERB.test(word) && (!remainder || /^[.!?]\s/.test(remainder))) return undefined;
     return !remainder || separateInstruction || /^\s+(?:before|after|once|when)\b/i.test(remainder) ? null : undefined;
   }
   return branch;

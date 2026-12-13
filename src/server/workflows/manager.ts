@@ -910,6 +910,12 @@ const EXPIRED_MANUAL_SUBMISSION = {
 
 const EXTERNAL_PIN_CONFLICT = "This external result already pinned a different commit; a new artifact needs its own result id";
 
+const EXTERNAL_SESSION_UNAVAILABLE = {
+  ok: false,
+  reason: "session_unavailable",
+  message: "Reconnect the winning session and retry the workflow handoff.",
+} as const;
+
 const EXTERNAL_ARTIFACT_MISMATCH = {
   ok: false,
   reason: "artifact_mismatch",
@@ -5861,11 +5867,16 @@ export class WorkflowManager {
     // Only the explicit retry may proceed to the live policy check and reservation.
     if (binding.deliveryMode === "live" && !input.retryFailedCapture) {
       const refusal = this.store.externalClaimRefusal(binding.id);
+      if (refusal === EXTERNAL_SESSION_UNAVAILABLE.reason) return EXTERNAL_SESSION_UNAVAILABLE;
       if (refusal) return { ok: false, reason: "unsupported_mode", message: refusal };
     }
     const blocked = this.externalCaptureBlock(binding);
     if (blocked) {
-      if (blocked.reason === "unsupported_mode") this.store.recordExternalClaimRefusal(binding.id, blocked.message);
+      if (blocked.reason === "session_unavailable") {
+        this.store.recordExternalClaimRefusal(binding.id, blocked.reason);
+      } else if (blocked.reason === "unsupported_mode") {
+        this.store.recordExternalClaimRefusal(binding.id, blocked.message);
+      }
       return blocked;
     }
     const active = this.store.activeRunForBinding(binding.id);
@@ -7300,7 +7311,7 @@ export class WorkflowManager {
     if (message) return { ok: false, reason: "unsupported_mode", message };
     const session = binding.sessionId ? this.registry.getSession(binding.sessionId) : null;
     if (!session || session.state === "exited" || noteKeyFor(session) !== binding.noteKey) {
-      return { ok: false, reason: "session_unavailable", message: "Reconnect the winning session and retry the workflow handoff." };
+      return EXTERNAL_SESSION_UNAVAILABLE;
     }
     return this.bindingModeBlock(session, binding.triggerMode, binding.deliveryMode);
   }

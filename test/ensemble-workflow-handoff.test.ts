@@ -343,6 +343,13 @@ async function lostResponseFixture(t: TestContext, scenario: string, deliveryMod
   finalize.workflow = interruptFirst ? initial : {
     ...initial,
     async submit(input) {
+      if (scenario === "session-before-reservation") {
+        registry.getSession(sessionId)!.state = "exited";
+        const refused = await initial.submit(input);
+        assert.ok(!refused.ok && refused.reason === "unavailable");
+        assert.match(refused.detail, /reconnect the winning session/i);
+        throw new Error("crash before Ensemble records the session refusal");
+      }
       if (scenario === "pending-replay" || scenario === "archived-accepted") {
         throw new Error("crash before Ensemble sends the submission");
       }
@@ -382,6 +389,7 @@ async function lostResponseFixture(t: TestContext, scenario: string, deliveryMod
   assert.equal(interrupted.workflowHandoff?.state, "binding");
   assert.equal(interrupted.workflowHandoff.restoreRetryRequired, undefined);
   const bindingId = interrupted.workflowHandoff.bindingId!;
+  if (scenario === "session-before-reservation") writeFileSync(draft, "new work while disconnected");
   if (revokeBeforeReservation || revokeDuringCapture) writeFileSync(draft, "draft after revocation");
   if (revokeBeforeReservation || revokeDuringCapture || revokeDirty) setWorkflowPolicy({ repoAllowlist: [cwd] });
 
@@ -771,6 +779,29 @@ test("restoring trust after first Live capture revocation preserves new work unt
   renameSync(h.draft, join(home, "saved-after-revocation.txt"));
   await next.engine.resolveFinalization(h.runId, false);
   h.assertCompleted();
+});
+
+test("a lost Live session refusal before reservation protects a draft across reconnect, restart and wake", async t => {
+  const h = await lostResponseFixture(t, "session-before-reservation");
+  h.manager.start();
+  await h.engine.recover(h.runId);
+  await h.engine.wake(h.runId);
+  assert.equal(h.readContextRaw.mock.callCount(), 0);
+  assert.equal(h.restore.mock.callCount(), 0);
+  assert.equal(h.reviews.bindingHasRun(h.bindingId), false);
+  assert.equal(readFileSync(h.draft, "utf8"), "new work while disconnected");
+  const parked = h.store.getRun(h.runId)!;
+  assert.equal(parked.status, "finalizing");
+  assert.equal(parked.workflowHandoff?.restoreRetryRequired, true);
+  assert.match(parked.workflowHandoff.error!, /retry finalization.*skip workflow handoff.*reconnect the winning session/i);
+  renameSync(h.draft, join(home, "saved-after-reconnect.txt"));
+  await h.engine.resolveFinalization(h.runId, false);
+  const handoff = h.store.getRun(h.runId)!.workflowHandoff!;
+  assert.equal(handoff.state, "submitted");
+  assert.equal(handoff.bindingId, h.bindingId);
+  assert.deepEqual(h.reviews.listSubmissions(handoff.runId!).map(s => s.id), [handoff.submissionId]);
+  assert.equal(h.restore.mock.callCount(), 0);
+  assert.equal(h.finalize.continuations.length, 0);
 });
 
 test("Live replay during first capture stays pending when the original capture fails", async t => {

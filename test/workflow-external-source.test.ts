@@ -998,9 +998,13 @@ for (const change of ["exits", "changes conversation"] as const) {
 
       winner.agentSessionId = conversation;
       winner.state = "idle";
-      const retry = await submit();
+      assert.deepEqual(await submit(), refused, "reconnecting alone must not authorize capture");
+      assert.equal(state.reads, 0);
+      assert.deepEqual(counts(binding.id), { claims: 1, runs: 0, submissions: 0 });
+      const retry = await workflows.submitExternal(binding.id, { source, expectation, retryFailedCapture: true });
       assert.ok(retry.ok);
       assert.equal(retry.value.run.bindingId, binding.id);
+      assert.equal(workflows.store.externalClaimRefusal(binding.id), null);
       assert.deepEqual(counts(binding.id), { claims: 1, runs: 1, submissions: 1 });
     } finally {
       setForemanConfig({ enabled: foremanEnabled });

@@ -5672,10 +5672,10 @@ export class WorkflowStore {
     try { return parseWorkflowBindingClaimRow(row); } catch (error) { diagnose(error); return null; }
   }
 
-  /** Before round one exists the claim is the only durable place to park a policy refusal. */
-  recordExternalClaimRefusal(bindingId: string, message: string): void {
+  /** Before round one, the claim holds the policy message or the session_unavailable reason. */
+  recordExternalClaimRefusal(bindingId: string, refusal: string): void {
     this.db.prepare("UPDATE workflow_binding_claims SET pre_reservation_refusal = ? WHERE binding_id = ?")
-      .run(message, bindingId);
+      .run(refusal, bindingId);
   }
 
   externalClaimRefusal(bindingId: string): string | null {

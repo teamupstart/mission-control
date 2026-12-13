@@ -51,8 +51,10 @@ if (window.opener && ["pill", "popover"].some(surface =>
   },
 }).render(
   <StrictMode>
-    <ModelCatalogProvider>
-      {planQuery.has("plan") ? <ManagedPlanReader id={planQuery.get("plan")!} revision={Number(planQuery.get("revision"))} /> : <App />}
-    </ModelCatalogProvider>
+    {planQuery.has("plan") ? (
+      <ModelCatalogProvider>
+        <ManagedPlanReader id={planQuery.get("plan")!} revision={Number(planQuery.get("revision"))} session={planQuery.get("session")} />
+      </ModelCatalogProvider>
+    ) : <App />}
   </StrictMode>,
 );

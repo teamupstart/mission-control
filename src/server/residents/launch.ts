@@ -1,8 +1,15 @@
+import { RESIDENT_MODEL_FALLBACK_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
-import type { ResidentRun } from "@shared/residents.ts";
+import { isSystemResident, residentLoops, type ResidentRun } from "@shared/residents.ts";
+import { COPILOT_DIGEST } from "../copilot/knowledge.generated.ts";
+import { COPILOT_BUILTIN_TOOLS } from "@shared/copilot.ts";
+import { AGENT_IDENTITY } from "@shared/agent.ts";
+import { SERVICE_VERSION } from "../version.ts";
 import type { StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
-import type { AgentType, SessionRuntime, Task } from "@shared/types.ts";
+import type { AgentType, PermissionMode, SessionRuntime, Task } from "@shared/types.ts";
 import { taskRepoManifest } from "../repo-manifest.ts";
+import type { ResidentHarnessAvailability } from "./fallback.ts";
 import type { ResidentMcpLaunch } from "../harness/types.ts";
 import { appendStandingSections } from "../instructions/compose.ts";
 import { ensureResidentState, residentStateDir } from "./state.ts";
@@ -41,6 +48,11 @@ export interface ResidentLaunchContributor {
   /** Stable for logs and tests; never persisted. */
   id: string;
   contribute(context: ResidentLaunchContext): ResidentLaunchContribution;
+  /**
+   * Left out of the restatement a wake carries after a compaction. Only for a block that rides on
+   * the standing instructions anyway and is too large to repeat in a turn: Copilot's digest.
+   */
+  notRestated?: true;
 }
 
 /** The heading the resident section of the standing instructions opens with. */
@@ -58,10 +70,44 @@ export const personaInstructionsContributor: ResidentLaunchContributor = {
     const parts = [`${RESIDENT_STANDING_HEADING}: ${run.persona?.name ?? run.settings.identity.name}`];
     const guidance = run.persona?.guidanceMarkdown.trim();
     if (guidance) parts.push(guidance);
+    return { standingInstructions: parts.join("\n\n") };
+  },
+};
+
+/** The heading Copilot's knowledge digest is delivered under. */
+export const COPILOT_KNOWLEDGE_HEADING = "## Mission Control knowledge";
+
+/**
+ * A system resident's knowledge, between its Persona and the operator's instructions (R3.3): the
+ * generated digest (`COPILOT_DIGEST`) and the version of the app it describes, which is not in the
+ * digest so that a release's version bump never makes the committed digest stale (C7). Every
+ * other resident gets nothing. Not restated after a compaction: it never left the standing
+ * instructions, and at about 40,000 tokens it would dwarf the turn that repeated it.
+ */
+export const copilotKnowledgeContributor: ResidentLaunchContributor = {
+  id: "copilotKnowledge",
+  notRestated: true,
+  contribute({ run }) {
+    if (!isSystemResident(run)) return {};
+    return {
+      standingInstructions: `${COPILOT_KNOWLEDGE_HEADING}\n\nYou are running in Mission Control ${SERVICE_VERSION}.\n\n${COPILOT_DIGEST.trim()}`,
+    };
+  },
+};
+
+/**
+ * The profile's instructions, then this run's: how this profile wants the resident to work, and
+ * what this launch is about. Last of the role, so for a system resident the operator's own
+ * instructions follow its Persona and digest and never replace them.
+ */
+export const profileInstructionsContributor: ResidentLaunchContributor = {
+  id: "profileInstructions",
+  contribute({ run }) {
+    const parts: string[] = [];
     const profile = run.settings.instructions.markdown.trim();
     if (profile) parts.push(`### Profile instructions\n\n${profile}`);
     if (run.runInstructions) parts.push(`### Instructions for this run\n\n${run.runInstructions}`);
-    return { standingInstructions: parts.join("\n\n") };
+    return parts.length > 0 ? { standingInstructions: parts.join("\n\n") } : {};
   },
 };
 
@@ -86,21 +132,33 @@ export const activeHoursContributor: ResidentLaunchContributor = {
   id: "activeHours",
   contribute({ run }) {
     const schedule = run.settings.schedule;
-    if (!schedule.enabled) return {};
+    // Active hours hold only loop wakes; a resident with no loop is never woken by one.
+    if (!schedule.enabled || !residentLoops(run.settings.loop)) return {};
     const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "the daemon's local time";
     return { standingInstructions: `### Active hours\n\nYour profile sets active hours: ${residentScheduleSummary(schedule, localZone)}. The loop wakes you only inside them. Outside them you sleep: no loop prompt is sent, and a wake that falls due, including one you request with \`schedule_next_iteration\`, waits until the next window opens. A message from the operator still reaches you at any time.` };
   },
 };
 
+/**
+ * The standing section a resident whose loop is off is launched with. It comes after the
+ * Persona and profile instructions, so it overrides any of theirs that describe a recurring loop.
+ */
+export const RESIDENT_LOOP_OFF_SECTION = `### Loop off\n\nYour profile turns the loop off, and this overrides anything above that describes recurring check-ins or iterations. Mission Control never wakes you on a cadence and sends no loop prompt. You act only when the operator messages you, answers one of your questions or resolves a review you requested. \`schedule_next_iteration\` is refused. End each turn with what you have and wait: do not promise to check back later.`;
+
 /** Ordered. Append; never reorder an existing entry, because order is delivery order. */
 export const RESIDENT_LAUNCH_CONTRIBUTORS: readonly ResidentLaunchContributor[] = [
+  // The role, in three parts that join exactly as the one block they replaced: the Persona, a
+  // system resident's knowledge (nothing for any other resident), then the instructions.
   personaInstructionsContributor,
+  copilotKnowledgeContributor,
+  profileInstructionsContributor,
   { id: "compaction", contribute: ({ run, agent }) => capabilitiesFor(agent).residentCompaction?.nativeBackstop
     ? { residentCompaction: { threshold: run.settings.loop.contextThreshold } } : {} },
   mcpContributor,
   { id: "durableState", contribute: ({ run }) => ({ standingInstructions:
     `### Durable resident state\n\nYour profile state directory is ${residentStateDir(run.profileId)} (RESIDENT_STATE_DIR). Read it at the start of each run. Store notes, corrections, ledgers and already-handled watermarks here. It survives restarts and profile edits; the run workspace is temporary. Concurrent runs of this profile share this directory; coordinate writes.` }) },
   activeHoursContributor,
+  { id: "loopOff", contribute: ({ run }) => residentLoops(run.settings.loop) ? {} : { standingInstructions: RESIDENT_LOOP_OFF_SECTION } },
 ];
 
 /** The composed resident additions to one launch. */
@@ -148,7 +206,8 @@ export const RESIDENT_RESTATEMENT_HEADING = "## Your standing task, restated aft
  */
 export function residentStandingSection(run: ResidentRun): string {
   const none: StandingInstructionsDelivery = { text: "", mechanism: "none", sources: [] };
-  return composeResidentLaunch({ run, agent: run.settings.execution.agent, runtime: "sdk" }, none).standing.text;
+  const restated = RESIDENT_LAUNCH_CONTRIBUTORS.filter((contributor) => !contributor.notRestated);
+  return composeResidentLaunch({ run, agent: run.settings.execution.agent, runtime: "sdk" }, none, restated).standing.text;
 }
 
 /**
@@ -172,6 +231,52 @@ export function residentStandingRestatement(run: ResidentRun, task?: Task): stri
   ].join("\n\n");
 }
 
+type WorkspaceVerifier = NonNullable<ResidentHarnessAvailability["verifyResidentWorkspace"]>;
+type LaunchWorkspace = Omit<Parameters<WorkspaceVerifier>[1], "model" | "residentStateDir"> & { residentStateDir?: string };
+
+/** Check the pinned primary without starting a turn or borrowing another run's policy. */
+export async function verifyInitialFallback(run: ResidentRun, workspace?: LaunchWorkspace, verify?: WorkspaceVerifier): Promise<void> {
+  const { residentProfileRevision } = await import("./store.ts");
+  const { defaultResidentHarnessAvailability, residentPermissionProblem } = await import("./fallback.ts");
+  const primary = residentProfileRevision(run.profileId, run.profileRevision)?.execution;
+  const inspect = verify ?? defaultResidentHarnessAvailability.verifyResidentWorkspace;
+  if (!primary || primary.fallback?.agent !== run.settings.execution.agent
+    || !workspace || workspace.residentStateDir !== residentStateDir(run.profileId)
+    || !await inspect?.(primary.agent, { ...workspace, residentStateDir: workspace.residentStateDir, model: primary.model ?? null })) {
+    throw new Error("Cannot verify the primary sandbox for this fallback. Restore the primary and sign in, or configure automatic review, workspace-only writes and no direct network access on the primary.");
+  }
+  const problem = residentPermissionProblem(primary.agent) ?? residentPermissionProblem(run.settings.execution.agent);
+  if (problem) throw new Error(problem);
+}
+
+/** Recheck at the driver boundary, including a restore between launch and settlement. */
+export async function residentWorkspaceForTask(agent: AgentType, taskId: string | null, mode: PermissionMode | null, workspace?: LaunchWorkspace, verify?: WorkspaceVerifier): Promise<true | "observe" | undefined> {
+  if (!taskId) return undefined;
+  const { residentRunForTask, residentMove } = await import("./store.ts");
+  const run = residentRunForTask(taskId)?.run;
+  if (!run || isSystemResident(run)) return undefined;
+  const move = residentMove(run.id);
+  // An interrupted pre-upgrade dispatch can reach the driver without a new
+  // reservation. Leave already launched sessions on their restore path.
+  if (run.launchState === "pending" && run.executionSlot === "fallback" && !move) {
+    if (run.settings.execution.agent !== agent) throw new Error("The fallback harness changed before dispatch.");
+    await verifyInitialFallback(run, workspace, verify);
+  }
+  const required = capabilitiesFor(agent).permissionModes?.residentWorkspaceMode;
+  if (!move && run.executionSlot !== "fallback") {
+    // Fallback eligibility must never change a primary's own command policy.
+    // Inspect its native settings on launch and restore, fail only the move.
+    const fallback = run.settings.execution.fallback;
+    if (!fallback || !featureEnabled(RESIDENT_MODEL_FALLBACK_FLAG_ID) || run.settings.mcp.nativeSources === "all"
+      || !required || mode !== required || !capabilitiesFor(fallback.agent).permissionModes?.residentWorkspaceMode) return undefined;
+    return "observe";
+  }
+  if (!required || mode !== required) {
+    throw new Error(`Cannot enforce the resident workspace sandbox with ${mode ?? "unknown"} permissions. Restore ${required ?? "a supported automatic review mode"} and relaunch.`);
+  }
+  return true;
+}
+
 /** Both fresh launch and SDK restore use the same pinned contributor list. */
 export async function residentNativeCompactionForTask(taskId: string | null, tokenLimit?: number) {
   if (!taskId) return undefined;
@@ -181,6 +286,65 @@ export async function residentNativeCompactionForTask(taskId: string | null, tok
   const settings = RESIDENT_LAUNCH_CONTRIBUTORS.map((part) => part.contribute({ run, agent: run.settings.execution.agent, runtime: "sdk" }))
     .find((part) => part.residentCompaction)?.residentCompaction;
   return settings && tokenLimit !== undefined ? { ...settings, tokenLimit } : settings;
+}
+
+/**
+ * How a system resident's own harness tools are kept inside its read-only boundary. On its
+ * primary, a harness that removes them (`builtinToolAllowlist`) launches with Copilot's list
+ * (`builtinTools`). On its fallback, a harness that cannot remove them may run it inside a
+ * read-only sandbox with no network (`systemResidentSandbox`), by the operator's choice for
+ * Copilot's GPT Terra fallback (Phase 5): its shell can read but cannot write or reach the daemon.
+ */
+export type SystemResidentBoundary =
+  | { kind: "builtin-tools"; runId: string; builtinTools: readonly string[] }
+  | { kind: "read-only-sandbox"; runId: string };
+
+/**
+ * A task's system resident boundary, re-derived from durable run ownership for fresh launches
+ * and every SDK restore; undefined for every other task. Throws for a system resident on a
+ * harness that can hold its tools neither way, so its boundary is never launched without them held.
+ */
+export async function residentSystemBoundaryForTask(agent: AgentType, taskId: string | null): Promise<SystemResidentBoundary | undefined> {
+  if (!taskId) return undefined;
+  const { residentRunForTask } = await import("./store.ts");
+  const run = residentRunForTask(taskId)?.run;
+  if (!run || !isSystemResident(run)) return undefined;
+  const problem = systemResidentHarnessProblem(agent, run.executionSlot);
+  if (problem) throw new Error(problem);
+  return capabilitiesFor(agent).builtinToolAllowlist
+    ? { kind: "builtin-tools", runId: run.id, builtinTools: COPILOT_BUILTIN_TOOLS }
+    : { kind: "read-only-sandbox", runId: run.id };
+}
+
+/**
+ * The per-call refusal a system resident's launch carries (`SdkLaunchOptions.refuseToolCall`): on
+ * a wake turn (C10), every tool that is not one of Mission Control's own. Those are its
+ * connectors, which can act outside Mission Control and which the daemon's Mission MCP gate never
+ * sees. Mission Control's own tools are refused on a wake by that gate. The turn's origin is read
+ * at call time, so a turn the person starts may use a connector they allowed.
+ */
+export async function systemResidentWakeToolRefusal(runId: string, missionServer: string): Promise<(toolName: string) => string | null> {
+  const { residentTurnOrigin } = await import("./loop-store.ts");
+  const own = `mcp__${missionServer}__`;
+  return (toolName) => {
+    if (toolName.startsWith(own)) return null;
+    return residentTurnOrigin(runId) === "wake"
+      ? `Copilot may not call ${toolName} on a wake turn: a wake only suggests, and never acts through a connector. Keep it as a suggestion for the next time the person talks to you.`
+      : null;
+  };
+}
+
+/**
+ * Why a system resident cannot run on `agent` in `slot`, or null. Its primary runs only where its
+ * built-in tools can be withheld; its fallback also where they can be held in a read-only sandbox.
+ */
+export function systemResidentHarnessProblem(agent: AgentType, slot: "primary" | "fallback" = "primary"): string | null {
+  const capabilities = capabilitiesFor(agent);
+  if (capabilities.builtinToolAllowlist) return null;
+  if (slot === "fallback" && capabilities.systemResidentSandbox) return null;
+  return slot === "fallback"
+    ? `${AGENT_IDENTITY[agent].label} cannot run a system resident: its built-in tools can be neither limited to the resident's read-only list nor held in a read-only sandbox`
+    : `${AGENT_IDENTITY[agent].label} cannot run a system resident: its built-in tools cannot be limited to the resident's read-only list`;
 }
 
 /** Re-derived from durable run ownership for fresh launches and every SDK restore. */

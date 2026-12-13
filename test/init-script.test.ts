@@ -202,8 +202,8 @@ test("CI uses ephemeral GitHub-hosted runners at their bounded capacities", asyn
       unitWorkers: ["'4'", "'4'"],
       unitShardTotals: [null, null],
       unitShards: [
-        Array.from({ length: 12 }, (_, index) => index + 1),
-        Array.from({ length: 12 }, (_, index) => index + 1),
+        Array.from({ length: 18 }, (_, index) => index + 1),
+        Array.from({ length: 18 }, (_, index) => index + 1),
       ],
       unitActionUses: [
         "./.github/actions/run-unit-shard",
@@ -214,7 +214,7 @@ test("CI uses ephemeral GitHub-hosted runners at their bounded capacities", asyn
       unitShardEnv: "${{ inputs.shard }}/${{ inputs.shard-total }}",
       unitTestTimeout: null,
       e2eWorkerVariable: null,
-      e2eShards: Array.from({ length: 60 }, (_, index) => index + 1),
+      e2eShards: Array.from({ length: 90 }, (_, index) => index + 1),
       e2eShardCommand: "npm run test:e2e -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}",
       e2eTestTimeout: null,
       localUnitWorkers: "6",

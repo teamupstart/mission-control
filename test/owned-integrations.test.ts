@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "jsonc-parser";
 import { buildOwnedIntegrationInstaller } from "./helpers/owned-integration-installer.ts";
@@ -26,7 +26,7 @@ test("desktop installer reports partial MCP registration, repair and removal fai
       const originalMcp = scenario === "invalid configuration" || scenario === "removal" ? readFileSync(mcpPath, "utf8") : null;
       const installer = await buildOwnedIntegrationInstaller(home);
       const result = JSON.parse(execFileSync(process.execPath, [installer, ...(scenario === "removal" ? ["--remove"] : [])], {
-        env: {...process.env, HOME: home, MISSION_HOME: join(home, "state"), MISSION_TEST_APP_ROOT: home,
+        env: {...process.env, HOME: home, MISSION_HOME: join(home, "state"), MISSION_TEST_APP_ROOT: home, GEMINI_CLI_HOME: home,
           CLAUDE_SETTINGS_PATH: settingsPath, CLAUDE_CONFIG_DIR: join(home, ".claude"),
           MISSION_CLAUDE_BIN: scenario === "codex CLI" ? "/usr/bin/true" : "/usr/bin/false",
           MISSION_CODEX_BIN: scenario === "codex CLI" ? "/usr/bin/false" : "/usr/bin/true"},
@@ -61,7 +61,7 @@ test("desktop installer initializes blank settings and preserves malformed setti
       const installer = await buildOwnedIntegrationInstaller(home);
       const env = {...process.env, HOME: home, MISSION_HOME: join(home, "state"),
         CLAUDE_SETTINGS_PATH: settingsPath, CLAUDE_CONFIG_DIR: join(home, ".claude"),
-        MISSION_TEST_APP_ROOT: home, MISSION_CLAUDE_BIN: "/usr/bin/true", MISSION_CODEX_BIN: "/usr/bin/true"};
+        MISSION_TEST_APP_ROOT: home, GEMINI_CLI_HOME: home, MISSION_CLAUDE_BIN: "/usr/bin/true", MISSION_CODEX_BIN: "/usr/bin/true"};
       const run = () => JSON.parse(execFileSync(process.execPath, [installer], {env, encoding: "utf8"}));
       const result = run();
       assert.equal(result.ok, valid, result.message);
@@ -95,7 +95,7 @@ test("packaged installer repairs source hooks, statusline and MCP in place and r
   writeFileSync(join(home, "state/statusline-inner"), "printf 'my custom line'\n");
   writeFileSync(join(home, ".claude.json"), '{"mcpServers":{"mission-control":{"command":"/mise/shims/node","args":["/source/dist/mcp/server.mjs"],"env":{"CUSTOM":"stay"},"timeout":12}}}');
   const installer = await buildOwnedIntegrationInstaller(home);
-  const env = {...process.env, HOME:home, CLAUDE_SETTINGS_PATH:path, MISSION_HOME:join(home,"state"), MISSION_TEST_APP_ROOT:home, MISSION_CLAUDE_BIN:"/usr/bin/true", MISSION_CODEX_BIN:"/usr/bin/true", MISSION_NODE_BIN:"/nonexistent/node"};
+  const env = {...process.env, HOME:home, CLAUDE_SETTINGS_PATH:path, MISSION_HOME:join(home,"state"), MISSION_TEST_APP_ROOT:home, GEMINI_CLI_HOME:home, MISSION_CLAUDE_BIN:"/usr/bin/true", MISSION_CODEX_BIN:"/usr/bin/true", MISSION_NODE_BIN:"/nonexistent/node"};
   const run = (args:string[] = []) => JSON.parse(execFileSync(process.execPath, [installer,...args], {env, encoding:"utf8"}));
   assert.equal(run().ok, true);
   const text = readFileSync(path,"utf8");
@@ -164,7 +164,7 @@ fs.writeFileSync(configPath, JSON.stringify(config));
     MISSION_HOME: join(home, "state"),
     CLAUDE_CONFIG_DIR: claudeHome,
     CLAUDE_SETTINGS_PATH: settingsPath,
-    MISSION_TEST_APP_ROOT: home,
+    MISSION_TEST_APP_ROOT: home, GEMINI_CLI_HOME: home,
     MISSION_CLAUDE_BIN: cli,
     MISSION_CODEX_BIN: "/usr/bin/false",
   };
@@ -216,7 +216,7 @@ test("desktop repair collapses owned duplicates within and across hook groups", 
   writeFileSync(path, '// keep settings comment\n' + JSON.stringify(settings, null, 2));
   const installer = await buildOwnedIntegrationInstaller(home);
   const env = {...process.env, HOME: home, MISSION_HOME: join(home, "state"), CLAUDE_SETTINGS_PATH: path,
-    CLAUDE_CONFIG_DIR: join(home, ".claude"), MISSION_TEST_APP_ROOT: home,
+    CLAUDE_CONFIG_DIR: join(home, ".claude"), MISSION_TEST_APP_ROOT: home, GEMINI_CLI_HOME: home,
     MISSION_CLAUDE_BIN: "/usr/bin/true", MISSION_CODEX_BIN: "/usr/bin/true"};
   const run = () => JSON.parse(execFileSync(process.execPath, [installer], {env, encoding: "utf8"}));
   assert.equal(run().ok, true);
@@ -262,7 +262,7 @@ if (command === "claude") {
     writeFileSync(mcpPath, original);
     const result = JSON.parse(execFileSync(process.execPath, [installer, "--remove"], {
       env: {...process.env, HOME: home, MISSION_HOME: join(home, "state"), CLAUDE_SETTINGS_PATH: settingsPath,
-        CLAUDE_CONFIG_DIR: join(home, ".claude"), MISSION_TEST_APP_ROOT: home,
+        CLAUDE_CONFIG_DIR: join(home, ".claude"), MISSION_TEST_APP_ROOT: home, GEMINI_CLI_HOME: home,
         MISSION_CLAUDE_BIN: cli, MISSION_CODEX_BIN: "/usr/bin/false", MISSION_TEST_MCP_REPLACEMENT: replacement},
       encoding: "utf8",
     }));
@@ -270,5 +270,35 @@ if (command === "claude") {
     assert.equal(readFileSync(callsPath, "utf8"), "", "changed file identity must prevent CLI removal, even with identical content");
     assert.equal(readFileSync(mcpPath, "utf8"), replacement);
     assert.match(result.message, /MCP registration changed before removal/);
+  }
+});
+
+test("Gemini registers nothing machine-wide, whatever its flag: agy takes Mission's server per session", async t => {
+  // Decision D4: Mission Control never writes `~/.gemini` or agy's config. The `gemini mcp add`
+  // integration is gone; each Gemini session gets Mission's server in `session/new` instead.
+  for (const flagOn of [false, null, true]) {
+    await t.test(flagOn === null ? "flag unknown" : flagOn ? "flag on" : "flag off", async t => {
+      const home = tempDir("owned-gemini-");
+      t.after(() => rmSync(home, {recursive: true, force: true}));
+      mkdirSync(join(home, ".claude"));
+      mkdirSync(join(home, "dist/satellites"), {recursive: true});
+      writeFileSync(join(home, "dist/satellites/hook.mjs"), "");
+      const settingsPath = join(home, ".claude/settings.json");
+      writeFileSync(settingsPath, "{}");
+      const recorded = join(home, "gemini-argv");
+      const fakeGemini = join(home, "fake-gemini");
+      writeFileSync(fakeGemini, `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a"; done > ${JSON.stringify(recorded)}\n`, {mode: 0o755});
+      const installer = await buildOwnedIntegrationInstaller(home, "", flagOn);
+      const result = JSON.parse(execFileSync(process.execPath, [installer], {
+        env: {...process.env, HOME: home, MISSION_HOME: join(home, "state"), MISSION_TEST_APP_ROOT: home,
+          CLAUDE_SETTINGS_PATH: settingsPath, CLAUDE_CONFIG_DIR: join(home, ".claude"), GEMINI_CLI_HOME: home,
+          MISSION_CLAUDE_BIN: "/usr/bin/true", MISSION_CODEX_BIN: "/usr/bin/true", MISSION_AGY_BIN: fakeGemini},
+        encoding: "utf8",
+      }));
+      assert.equal(result.ok, true, result.message);
+      assert.match(result.message, /Gemini \(Antigravity\): Mission Control's MCP server is passed to each session it launches, so nothing was registered\./);
+      assert.throws(() => readFileSync(recorded, "utf8"), /ENOENT/, "no gemini or agy command ran");
+      assert.equal(existsSync(join(home, ".gemini")), false, "nothing was written under ~/.gemini");
+    });
   }
 });

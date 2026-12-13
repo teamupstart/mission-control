@@ -82,6 +82,8 @@ async function seedFailingCheckRun(
     workflowName?: string;
     requestId?: string;
     infrastructure?: boolean;
+    /** The recorded check status to wait for, when the command is meant to exit 0. */
+    status?: "passed";
   } = {},
 ): Promise<string> {
   const sessionId = await dispatch(page, daemon);
@@ -170,14 +172,14 @@ async function seedFailingCheckRun(
             : check?.state ?? "";
         }
         const output = check?.output as { status?: string; exitCode?: number } | null | undefined;
-        return output?.status ?? "";
+        return output?.status ?? check?.state ?? "";
       }, {
         message: options.infrastructure
           ? "the command should exhaust infrastructure retries with retained output on the final attempt"
-          : "the configured command should run and exit non-zero",
+          : `the configured command should run and be recorded ${options.status ?? "failed"}`,
         timeout: options.infrastructure ? 120_000 : 60_000,
       })
-      .toBe(options.infrastructure ? "infrastructure-with-output" : "failed");
+      .toBe(options.infrastructure ? "infrastructure-with-output" : options.status ?? "failed");
   } catch (caught) {
     console.log(`DAEMON LOG TAIL:\n${daemon.readLog().split("\n").slice(-60).join("\n")}`);
     throw caught;
@@ -368,5 +370,55 @@ test("an infrastructure-failed command keeps its retained output accessible", as
       path: `${EVIDENCE}infrastructure-retained-command-output.png`,
       fullPage: true,
     });
+  }
+});
+
+/**
+ * Lease-owned slot state (preview): a proved check run's result stands when handing its pooled
+ * worktree back fails. The Command itself breaks the hand-back, for real: it points the
+ * repository's shared `origin` somewhere that does not exist, so the return cannot ask the remote
+ * for its default branch. The run was proved before that, so the check is recorded `passed`, the
+ * run is never blocked at `check_cleanup_unresolved`, and its card says the hand-back failed when
+ * the check finished and points to Settings > Worktrees, never that nothing needs doing: a return
+ * against an `origin` that does not resolve keeps failing.
+ */
+test("a proved check run whose worktree hand-back fails keeps its verdict and says so", async ({
+  dashboard,
+  daemon,
+}) => {
+  const flag = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "lease-owned-slot-state", enabled: true },
+  });
+  expect(flag.ok()).toBe(true);
+  const runId = await seedFailingCheckRun(dashboard, daemon, {
+    command: ["sh", "-c", "git remote set-url origin /nonexistent/e2e-unreachable-origin && echo 'E2E PROVED RUN'"],
+    workflowName: "E2E proved check run",
+    requestId: "e2e-proved-check-run",
+    status: "passed",
+  });
+  const detail = await api<{ run: { currentPhase: string }; attempts: Array<{ nodeId: string; output: unknown }> }>(
+    daemon, `/api/workflow-runs/${runId}`);
+  expect(detail.run.currentPhase).not.toBe("check_cleanup_unresolved");
+  const check = detail.attempts.filter((attempt) => attempt.nodeId === NODE.check).at(-1);
+  expect(check?.output).toMatchObject({ status: "passed", exitCode: 0, handBack: { ok: false } });
+
+  await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
+  const worklist = worklistOf(dashboard);
+  await expect(worklist).toBeVisible({ timeout: 40_000 });
+  const segments = worklist.getByRole("group", { name: "Worklist segment" });
+  await segments.getByRole("button", { name: /^Passed/ }).click();
+  await worklist.locator("button.wf-run-worklist-row.is-check").click();
+  const card = worklist.locator("article.wf-run-check");
+  await expect(card.locator(".workflow-chip")).toHaveText("Passed");
+  await expect(card.getByRole("status")).toHaveText(
+    "Passed. Its worktree could not be handed back when the check finished. The result stands; Settings > Worktrees shows the slot until its return or rebuild completes.",
+  );
+  await expect(card).not.toContainText("Nothing needs doing");
+  await expect(card.locator("pre.wf-run-check-output")).toContainText("E2E PROVED RUN");
+  if (process.env.MC_E2E_EVIDENCE) {
+    mkdirSync(EVIDENCE, { recursive: true });
+    await card.scrollIntoViewIfNeeded();
+    await dashboard.screenshot({ path: `${EVIDENCE}proved-run-hand-back-note.png`, fullPage: true });
+    console.log("CAPTURED e2e/.artifacts/workflow-run-failing-check/proved-run-hand-back-note.png");
   }
 });

@@ -6,7 +6,9 @@ import {
   clearDraft,
   dropMessageDrafts,
   dropSessionDrafts,
+  markDraftRecalled,
   readDraft,
+  readDraftRecalled,
   resetDrafts,
   writeDraft,
 } from "../src/web/lib/drafts.ts";
@@ -70,6 +72,40 @@ test("emptying a box forgets the draft rather than remembering a blank", () => {
   writeDraft("s1", "queue", "");
   // Not merely blank - gone, so a re-mount has nothing to restore.
   assert.equal(readDraft("s1", "queue"), "");
+});
+
+test("a recalled-row marker lives exactly as long as the draft's text", () => {
+  // The marker names the queued row the draft came back from, so the daemon can send recalled
+  // spoken words as a voice request. It must survive edits and die with the draft.
+  writeDraft("s1", "send", "what failed?");
+  markDraftRecalled("s1", "send", "voice:capture-1");
+  assert.equal(readDraftRecalled("s1", "send"), "voice:capture-1");
+  writeDraft("s1", "send", "what failed? Include the logs.");
+  assert.equal(readDraftRecalled("s1", "send"), "voice:capture-1", "an edit keeps it");
+  assert.equal(readDraftRecalled("s1", "reply"), undefined, "it belongs to one box");
+  writeDraft("s1", "send", "");
+  assert.equal(readDraftRecalled("s1", "send"), undefined, "emptying the box drops it");
+  writeDraft("s1", "send", "typed fresh");
+  assert.equal(readDraftRecalled("s1", "send"), undefined, "new typing does not inherit it");
+
+  writeDraft("s1", "reply", "what failed?");
+  markDraftRecalled("s1", "reply", "voice:capture-2");
+  // A ticked answer-aloud box keeps an empty draft alive, but not the marker.
+  writeDraft("s1", "reply", "", null, true);
+  assert.equal(readDraftRecalled("s1", "reply"), undefined);
+  writeDraft("s1", "reply", "what failed?");
+  markDraftRecalled("s1", "reply", "voice:capture-3");
+  clearDraft("s1", "reply");
+  assert.equal(readDraftRecalled("s1", "reply"), undefined, "a send clears it");
+  // Every restore sets or clears the mark: a typed row restored over a spoken one carries none.
+  writeDraft("s1", "send", "what failed?");
+  markDraftRecalled("s1", "send", "voice:capture-5");
+  writeDraft("s1", "send", "typed queued words");
+  markDraftRecalled("s1", "send", undefined);
+  assert.equal(readDraftRecalled("s1", "send"), undefined, "a typed restore clears an earlier spoken mark");
+  // Marking a box with no draft records nothing.
+  markDraftRecalled("s2", "send", "voice:capture-4");
+  assert.equal(readDraftRecalled("s2", "send"), undefined);
 });
 
 test("only a send forgets a draft - collapsing and cancelling do not", () => {

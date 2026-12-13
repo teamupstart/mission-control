@@ -4,10 +4,9 @@ export { cumulativeUsageDelta as claudeUsageDelta } from "../../sdk/cumulative-u
 import { resolveTranscriptPath } from "./transcript.ts";
 import { CompactionCompletion } from "../compaction.ts";
 import { defaultWindowForModel } from "@shared/model.ts";
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import type {
   PaneOption,
   PermissionMode,
@@ -31,7 +30,7 @@ import type {
   SessionRequest,
   SessionRequestAnswer,
 } from "../types.ts";
-import { isProviderCapacityMessage } from "../../llm/provider-failure.ts";
+import { claudeProviderFailure, isContextExhaustion, isProviderCapacityMessage, isUsageExhaustion } from "../../llm/provider-failure.ts";
 import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
 import { claudeEnvelopeModels, claudeEnvelopeTurnId } from "./envelope.ts";
 import type {
@@ -51,6 +50,7 @@ import { boundedAuthDetail, claudeAuthProblem, isClaudeAuthFailureText } from ".
 import { withAgentTraceContext } from "../../agent-trace-context.ts";
 import { withWorkUnit } from "../../agent-work-unit.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
+import { CLAUDE_PROJECTS_DIR } from "./project-dir.ts";
 import { EventStream } from "../../sdk/event-stream.ts";
 import { sdkAskChannel } from "../../ask-channel-prompt.ts";
 import { SubagentEmitter } from "../../sdk/subagent-emitter.ts";
@@ -147,9 +147,6 @@ export function claudeSdkRateLimits(
   return { fiveHour, sevenDay, updatedAt: now };
 }
 
-/** Root of Claude's per-project transcript store, mirrored from `transcript.ts`. */
-const PROJECTS_DIR = join(homedir(), ".claude", "projects");
-
 /**
  * The permission modes this driver can ask the SDK for.
  *
@@ -187,7 +184,7 @@ export function sdkPermissionMode(mode: PermissionMode | null): ClaudeSdkPermiss
 export function claudeSdkTranscriptPath(
   cwd: string,
   agentSessionId: string,
-  projectsDir: string = PROJECTS_DIR,
+  projectsDir: string = CLAUDE_PROJECTS_DIR,
 ): string | null {
   return resolveTranscriptPath({ cwd, agentSessionId, transcriptPath: null }, projectsDir);
 }
@@ -357,6 +354,28 @@ class ClaudeSdkSession implements SdkSessionHandle {
   private readonly out = new EventStream();
   private turns = new TurnStream();
   private query: ClaudeSdkQuery | null = null;
+  private workspaceCheck = 0;
+  private checkedWorkspace: ClaudeSdkQuery | null = null;
+  get residentWorkspaceApplied(): boolean {
+    return !this.stopped && !this.queryEnded && !!this.query && this.query === this.checkedWorkspace;
+  }
+
+  refreshResidentWorkspace?: () => Promise<void>;
+
+  async checkWorkspace(query: ClaudeSdkQuery, writeDirs: string[], options: ClaudeSdkQueryOptions): Promise<void> {
+    const check = ++this.workspaceCheck;
+    this.checkedWorkspace = null;
+    const report = Promise.all([query.getSettings?.(), query.listPermissionRules?.()]);
+    const [applied, rules] = await settlesWithin(report, 5000) ? await report.catch(() => []) : [];
+    if (!applied || applied.errors?.length || !residentSandboxMatches(applied.effective?.sandbox, options.cwd, writeDirs)) {
+      throw new Error("Claude Code could not confirm the applied command sandbox. Check sandbox overrides and update Claude Code before relaunching.");
+    }
+    if (!workspaceRulesMatch(rules?.state, options)) {
+      throw new Error("Claude Code could not confirm equivalent tool permissions. Check for missing tool approvals, a missing AskUserQuestion denial, custom permission rules or extra workspace directories. Update Claude Code and relaunch.");
+    }
+    if (check !== this.workspaceCheck || this.query !== query) throw new Error("Claude permissions changed during verification. Retry the move.");
+    this.checkedWorkspace = query;
+  }
   private latestQueryStart?: Promise<ClaudeSdkQuery | null>;
   private priorQueryClosure: Promise<void> | undefined = Promise.resolve();
   private queryPump: Promise<void> | null = null;
@@ -401,6 +420,8 @@ class ClaudeSdkSession implements SdkSessionHandle {
    * in the same turn cannot lend each other their halves.
    */
   private readonly prPending = new Set<string>();
+  /** Asked before every tool call (`SdkLaunchOptions.refuseToolCall`); set once at launch. */
+  refuseToolCall: ((toolName: string) => string | null) | null = null;
   /** Armed by `clearContext`, spent by the next `bind` - see both for why it must exist. */
   private clearing = false;
   /**
@@ -806,6 +827,8 @@ class ClaudeSdkSession implements SdkSessionHandle {
     if (row.label === ALLOW_ALWAYS_LABEL) {
       // The suggestions ARE what "don't ask again" means - the CLI's own rule set for this
       // exact tool call. Returning them is how the answer persists past this one prompt.
+      this.workspaceCheck++;
+      this.checkedWorkspace = null;
       return { behavior: "allow", updatedPermissions: [...held.suggestions] };
     }
     return { behavior: "allow" };
@@ -814,6 +837,9 @@ class ClaudeSdkSession implements SdkSessionHandle {
   setPermissionMode = async (mode: PermissionMode): Promise<void> => {
     const value = sdkPermissionMode(mode);
     if (!value) throw new Error(`Claude has no permission mode called "${mode}"`);
+    this.workspaceCheck++;
+    this.refreshResidentWorkspace = undefined;
+    this.checkedWorkspace = null;
     await this.requireQuery().setPermissionMode(value);
   };
 
@@ -1078,6 +1104,12 @@ class ClaudeSdkSession implements SdkSessionHandle {
    */
   hooks(): Record<string, unknown> {
     const pre = async (input: Record<string, unknown>): Promise<Record<string, unknown>> => {
+      // A refusal is a hook deny, which Claude Code applies before any allow rule or permission
+      // mode, so a pre-approved tool is refused too.
+      const refusal = typeof input.tool_name === "string" ? this.refuseToolCall?.(input.tool_name) ?? null : null;
+      if (refusal) {
+        return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: refusal } };
+      }
       const toolInput = (input.tool_input ?? {}) as Record<string, unknown>;
       const toolUseId = typeof input.tool_use_id === "string" ? input.tool_use_id : null;
       if (input.tool_name === "Bash" && toolUseId && opensPullRequest(toolInput.command)) {
@@ -1237,7 +1269,7 @@ class ClaudeSdkSession implements SdkSessionHandle {
       // to dequeue after a `result` we had already read as the end of the work - re-arms the
       // flag here, on its own first frame, without the driver having to predict it.
       this.turnActive = true;
-      const failure = claudeCapacityFailure(message);
+      const failure = claudeAssistantExhaustion(message) ?? claudeCapacityFailure(message);
       if (failure) this.turnFailure = failure;
       this.out.emit({ kind: "state", state: "working", activity: assistantActivity(message) });
       return;
@@ -1253,7 +1285,8 @@ class ClaudeSdkSession implements SdkSessionHandle {
         return;
       }
       this.turnActive = false;
-      const failure = this.turnFailure ?? claudeResultCapacityFailure(message);
+      const capacity = this.turnFailure?.kind === "capacity" ? this.turnFailure : null;
+      const failure = claudeResultExhaustion(message, this.turnFailure) ?? capacity ?? claudeResultCapacityFailure(message);
       this.turnFailure = null;
       const cumulative = claudeTurnUsage(message, this.modelId);
       const usage = cumulative ? claudeUsageDelta(cumulative, this.cumulativeUsage) : null;
@@ -1302,6 +1335,11 @@ class ClaudeSdkSession implements SdkSessionHandle {
   private disarmAuthenticationStall(): void {
     if (this.authenticationStall) clearTimeout(this.authenticationStall);
     this.authenticationStall = null;
+  }
+
+  bindOpening(id: string): void {
+    if (this.agentSessionId && this.agentSessionId !== id) throw new Error("Claude changed the handoff session before its opening turn.");
+    this.bind(id);
   }
 
   private bind(agentSessionId: string): void {
@@ -1434,6 +1472,27 @@ function claudeResultCapacityFailure(message: ClaudeSdkMessage): SdkTurnFailure 
   return isProviderCapacityMessage(text) ? { kind: "capacity", message: text } : null;
 }
 
+/** Some Claude Code versions put the only usage diagnostic in a tagged assistant error. */
+function claudeAssistantExhaustion(message: ClaudeSdkMessage): SdkTurnFailure | null {
+  if (message.error !== "rate_limit" && message.error !== "billing_error") return null;
+  const text = assistantText(message);
+  return isUsageExhaustion(text) && !isContextExhaustion(text) ? { kind: "exhausted", message: text } : null;
+}
+
+/** An account limit can be reported on the close itself or on its preceding assistant error. */
+function claudeResultExhaustion(message: ClaudeSdkMessage, assistantFailure: SdkTurnFailure | null): SdkTurnFailure | null {
+  if (message.is_error !== true) return null;
+  const failure = claudeProviderFailure(message as Record<string, unknown>);
+  const reason = typeof message.terminal_reason === "string" ? message.terminal_reason : null;
+  const text = failure?.message ?? (typeof message.result === "string" ? message.result : "");
+  // Claude Code can close an over-context turn on `blocking_limit` too.
+  if (isContextExhaustion(text, reason)) return null;
+  if (failure && (reason === "blocking_limit" || isUsageExhaustion(text, reason))) {
+    return { kind: "exhausted", message: text };
+  }
+  return assistantFailure?.kind === "exhausted" ? assistantFailure : null;
+}
+
 /**
  * Claude Code's words when a frame reports that it could not authenticate, or null: the
  * `authentication_failed` assistant frame, or an error `result` whose text says so (the
@@ -1486,6 +1545,16 @@ const CLAUDE_ANSWERS_REQUESTS = true;
  */
 function withArtifactTool(env: Record<string, string | undefined>): Record<string, string | undefined> {
   return env.CLAUDE_CODE_ARTIFACT === undefined ? { ...env, CLAUDE_CODE_ARTIFACT: "1" } : env;
+}
+
+/**
+ * The unchecked action stays refused; this only stops 2.1.337 failing the turn, which ends the session.
+ * Set in every mode because a session can switch into `auto` after launch. An operator's value wins.
+ */
+function withUncheckedActionsKept(env: Record<string, string | undefined>): Record<string, string | undefined> {
+  return env.CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR === undefined
+    ? { ...env, CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR: "1" }
+    : env;
 }
 
 /**
@@ -1744,6 +1813,38 @@ interface ClaudeStartObservation {
   outcome: Promise<void>;
 }
 
+/** The length of Claude's shorter plan window: a limit reached in it has reset this long after. */
+export const CLAUDE_FIVE_HOUR_WINDOW_MS = 5 * 3_600_000;
+
+/**
+ * Until when the stored Claude plan windows block the account, in epoch ms, or null.
+ *
+ * Only a window that is used up blocks: the seven-day window always resets days ahead, so waiting
+ * for every stored window would hold a resident on its fallback for most of a week after a
+ * five-hour limit. A used-up window whose reset has already passed no longer blocks.
+ *
+ * `exhaustedAt` is when a turn closed on the usage limit. The stored reading changes only when a
+ * window's values do, so one no newer than that cannot have seen the limit, and may be absent or
+ * read below 100%. Trusting it alone would send the resident straight back to a spent account. So
+ * until a newer reading decides, the account stays blocked until the stored five-hour window's
+ * reset when that falls after the limit (the window it was hit in), else for a whole five-hour
+ * window from it.
+ */
+export function claudeUsageBlockedUntil(reading: RateLimits | null, now: number, exhaustedAt: number | null = null): number | null {
+  let until: number | null = null;
+  for (const window of [reading?.fiveHour, reading?.sevenDay]) {
+    if (!window || window.usedPercentage < 100) continue;
+    const resetsAt = window.resetsAt * 1000;
+    if (resetsAt > now && (until === null || resetsAt > until)) until = resetsAt;
+  }
+  if (exhaustedAt !== null && !(reading && reading.updatedAt > exhaustedAt)) {
+    const windowReset = reading?.fiveHour ? reading.fiveHour.resetsAt * 1000 : null;
+    const held = windowReset !== null && windowReset > exhaustedAt ? windowReset : exhaustedAt + CLAUDE_FIVE_HOUR_WINDOW_MS;
+    if (held > now && (until === null || held > until)) until = held;
+  }
+  return until;
+}
+
 /**
  * Refuse a resident's start, before its Claude Code process exists, when `claude auth status`
  * under the run's own environment says the login cannot be used. Runs ahead of the MCP check on
@@ -1761,6 +1862,88 @@ async function refuseUnauthenticatedResident(
   if (problem) throw new Error(`${RESIDENT_SUBJECT} ${claudeAuthProblem(problem, "login-status")}`);
 }
 
+/** Only the exact Mission tool approvals and question redirect injected by
+ * this launch are portable. An identical spelling from user settings is not. */
+function workspaceRulesMatch(
+  state: import("@anthropic-ai/claude-agent-sdk").SDKControlPermissionRulesState | undefined,
+  options: Pick<ClaudeSdkQueryOptions, "cwd" | "additionalDirectories" | "allowedTools" | "disallowedTools">,
+): boolean {
+  if (!state || state.withheld || state.errors?.length || state.originalCwd !== options.cwd
+    || !Array.isArray(state.rules) || !Array.isArray(state.workspaceDirectories)) return false;
+  const dirs = options.additionalDirectories ?? [];
+  const roots = new Set(state.workspaceDirectories.map(dir => dir.path));
+  if (dirs.some(dir => !roots.has(dir)) || [...roots].some(dir => dir !== options.cwd && !dirs.includes(dir))) return false;
+  // Consume each required rule once. A repeated approval cannot stand in
+  // for an omitted restriction, and an inactive rule proves nothing.
+  const allowances = new Set(options.allowedTools);
+  const denials = new Set(options.disallowedTools);
+  for (const { source, behavior, rule, notInEffect } of state.rules) {
+    if (source !== "cliArg" || notInEffect) return false;
+    const expected = behavior === "allow" ? allowances : behavior === "deny" ? denials : undefined;
+    if (!expected?.delete(rule)) return false;
+  }
+  return allowances.size === 0 && denials.size === 0;
+}
+
+function residentSandbox(allowWrite: string[]): NonNullable<ClaudeSdkQueryOptions["sandbox"]> {
+  return {
+    enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false,
+    allowUnsandboxedCommands: false, excludedCommands: [],
+    network: { allowedDomains: [], strictAllowlist: true },
+    filesystem: { allowWrite },
+  };
+}
+
+// Claude includes cwd by default. Every additional write root must be explicit.
+function residentSandboxMatches(sandbox: unknown, cwd: string, dirs: string[]): boolean {
+  return isDeepStrictEqual(sandbox, residentSandbox(dirs))
+    || isDeepStrictEqual(sandbox, residentSandbox([cwd, ...dirs]));
+}
+
+/** Ask the configured CLI, even when signed out. Never inject the sandbox
+ * being measured or give this process a turn, connector or session grant. */
+async function verifyNativeWorkspace(deps: ClaudeSdkDeps, input: Parameters<NonNullable<SdkSpec["verifyResidentWorkspace"]>>[0]): Promise<boolean> {
+  const prompt = new TurnStream();
+  const controller = new AbortController();
+  const dirs = [...input.extraDirs, input.residentStateDir];
+  const inspect = async () => {
+    const executable = await deps.executable();
+    if (controller.signal.aborted) return false;
+    const query = await deps.query({ prompt, options: {
+      cwd: input.cwd, pathToClaudeCodeExecutable: executable, abortController: controller,
+      env: { ...deps.env(input.cwd, undefined, input.namedEnvironment), RESIDENT_STATE_DIR: input.residentStateDir },
+      ...(input.model ? { model: input.model } : {}),
+      settingSources: ["user", "project", "local"], additionalDirectories: dirs,
+      permissionMode: "auto", tools: [], hooks: {}, strictMcpConfig: true, mcpServers: {},
+      settings: { disableClaudeAiConnectors: true, disableAllHooks: true },
+      canUseTool: async () => ({ behavior: "deny", message: "Policy inspection only" }),
+      persistSession: false, includePartialMessages: false,
+    } });
+    try {
+      if ((await query.setPermissionMode("auto"))?.mode !== "auto") return false;
+      const rules = (await query.listPermissionRules?.())?.state;
+      const settings = await query.getSettings?.();
+      if (settings?.errors?.length || !workspaceRulesMatch(rules, { cwd: input.cwd, additionalDirectories: dirs })) return false;
+      return residentSandboxMatches(settings?.effective?.sandbox, input.cwd, dirs);
+    } finally {
+      prompt.close();
+      await query.return();
+    }
+  };
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([inspect(), new Promise<false>(resolve => {
+      timer = setTimeout(() => resolve(false), 5000);
+    })]);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+    prompt.close();
+    controller.abort();
+  }
+}
+
 export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSpec {
   const settleMs = deps.residentMcpSettleMs ?? RESIDENT_MCP_SETTLE_MS;
   const outcomeMs = deps.residentAuthOutcomeMs ?? RESIDENT_AUTH_OUTCOME_MS;
@@ -1771,6 +1954,13 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
   return {
     clientMessageIds: true,
     answersRequests: CLAUDE_ANSWERS_REQUESTS,
+    verifyResidentWorkspace: input => verifyNativeWorkspace(deps, input),
+    async accountProblem(): Promise<string | null> {
+      if (!deps.authProblem) return null;
+      let executable: string;
+      try { executable = await deps.executable(); } catch { return null; }
+      return deps.authProblem(executable, deps.env()).catch(() => null);
+    },
     async launch(opts: SdkLaunchOptions): Promise<LaunchedSdkSession> {
       // Every decision a Claude SDK session asks goes through `request_input` - with its
       // context and per-option tradeoffs - never the built-in `AskUserQuestion`. That needs
@@ -1778,7 +1968,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       // REFUSED rather than started: keeping the built-in would let the session ask a
       // decision with no room for its context, and removing it with no replacement would
       // leave the agent no way to ask at all. Checked before anything is started.
-      const askChannel = sdkAskChannel(opts.mcp?.serverName ?? null);
+      const askChannel = sdkAskChannel(opts.mcp?.serverName ?? null, opts.preapprovedMissionTools ?? []);
       if (!askChannel) {
         throw new Error(
           "Claude sessions on the Agent SDK runtime ask every decision through Mission Control's " +
@@ -1787,16 +1977,26 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         );
       }
       const session = new ClaudeSdkSession(opts.cwd, opts.resume, authTiming);
+      if (opts.refuseToolCall) session.refuseToolCall = opts.refuseToolCall;
       // Turn one is queued before the query is constructed, so the first thing the CLI
       // reads is the intent - there is no separate "type the prompt" step to race.
-      if (opts.prompt) session.seed(opts.prompt);
+      // Claude normally reports the conversation on turn one. Pin a fresh SDK
+      // UUID instead so takeover can bind it before any work enters the stream.
+      const openingId = opts.deferResidentOpening && !opts.resume ? randomUUID() : undefined;
+      if (opts.prompt && !opts.deferResidentOpening) session.seed(opts.prompt);
       const permissionMode = sdkPermissionMode(opts.permissionMode);
+      if (opts.residentWorkspace && permissionMode !== "auto") {
+        throw new Error("Resident handoff requires Claude automatic review. Restore auto mode before moving.");
+      }
       // The ask redirect leads and the operator's standing instructions follow, the order the
       // terminal launch joins them in (`systemPromptAppendArgs`).
       const systemPromptAppend = [askChannel.redirect, opts.standingInstructions]
         .filter((part): part is string => !!part)
         .join("\n\n");
-      const executable = await deps.executable();
+      // A voice practice task runs the scripted player instead of `claude`; every other launch
+      // pins the operator's own binary.
+      const executable = opts.scriptedAgent?.script ?? await deps.executable();
+      const scriptedRuntime = opts.scriptedAgent?.runtime;
       // This session's trace context, which also clears any `TRACEPARENT` the daemon
       // inherited. Claude Code reads it at each interaction span in an SDK session; it
       // needs no `CLAUDE_CODE_PROPAGATE_TRACEPARENT`, which governs OUTBOUND headers.
@@ -1805,7 +2005,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       // value and is not a new decision.
       const env = withWorkUnit(
         withAgentTraceContext(
-          withAdvisorEnv(withArtifactTool({ ...deps.env(opts.cwd, opts.stateHome, opts.namedEnvironment), ...(opts.residentStateDir ? { RESIDENT_STATE_DIR: opts.residentStateDir } : {}) }), opts.advisorModel),
+          withAdvisorEnv(withUncheckedActionsKept(withArtifactTool({ ...deps.env(opts.cwd, opts.stateHome, opts.namedEnvironment), ...(opts.residentStateDir ? { RESIDENT_STATE_DIR: opts.residentStateDir } : {}) })), opts.advisorModel),
           opts.traceContext,
         ),
         opts.workUnitId,
@@ -1813,6 +2013,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       // A resident's login is checked before anything is started or any MCP credential issued,
       // so an expired login is reported as itself and never as a server that did not appear.
       if (opts.residentMcp) await refuseUnauthenticatedResident(deps, executable, env, opts.cwd);
+      const writeDirs = [...opts.extraDirs, ...(opts.residentStateDir ? [opts.residentStateDir] : [])];
       const options: ClaudeSdkQueryOptions = {
         cwd: opts.cwd,
         pathToClaudeCodeExecutable: executable,
@@ -1820,6 +2021,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         ...(opts.model ? { model: opts.model } : {}),
         ...(opts.effort ? { effort: opts.effort } : {}),
         ...(permissionMode ? { permissionMode } : {}),
+        ...(opts.residentWorkspace === true ? { sandbox: residentSandbox([opts.cwd, ...writeDirs]) } : {}),
         // The ask-channel redirect and the operator's repository standing instructions, as
         // a NON-DESTRUCTIVE append.
         //
@@ -1838,6 +2040,10 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
           : {}),
         allowedTools: askChannel.allowedTools,
         disallowedTools: askChannel.disallowedTools,
+        // A system resident keeps only the built-ins it was launched with (`builtinTools`), so
+        // Bash, file edits, web fetches, subagents and skills are not offered to it at all.
+        // Spread conditionally so every other session's options object is what it always was.
+        ...(opts.builtinTools ? { tools: [...opts.builtinTools] } : {}),
         // The secondary worktrees of a multi-repo task. Spread conditionally so an
         // ordinary session's options object is exactly what it always was.
         //
@@ -1845,7 +2051,16 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         // control request requires its argument to be a strict subdirectory of cwd or of
         // a directory named here, so a sibling checkout is unreachable to a session that
         // did not start with it.
-        ...((opts.extraDirs.length > 0 || opts.residentStateDir) ? { additionalDirectories: [...opts.extraDirs, ...(opts.residentStateDir ? [opts.residentStateDir] : [])] } : {}),
+        //
+        // This session's private skill folder rides the same option: Claude loads the
+        // `.claude/skills` of every additional directory (`sessionSkills` in the capability).
+        ...((opts.extraDirs.length > 0 || opts.residentStateDir || opts.sessionSkillsDir)
+          ? { additionalDirectories: [
+            ...opts.extraDirs,
+            ...(opts.residentStateDir ? [opts.residentStateDir] : []),
+            ...(opts.sessionSkillsDir ? [opts.sessionSkillsDir] : []),
+          ] }
+          : {}),
         // Makes `bypassPermissions` REACHABLE for this session. It does not enter it, and
         // reading it as "skip permissions" is the mistake to avoid: the CLI has two
         // separate flags, and this option compiles to the weaker one.
@@ -1891,7 +2106,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         if (opts.residentMcp) await refuseUnauthenticatedResident(deps, executable, env, opts.cwd);
         // A resident's launcher credentials are single-use and were spent by the process being
         // replaced, so the replacement mints its own.
-        const fresh = await deps.query({ childOwner: opts.childOwner, onFailedStartClosure, prompt, options: {
+        const fresh = await deps.query({ childOwner: opts.childOwner, ...(scriptedRuntime ? { scriptedRuntime } : {}), onFailedStartClosure, prompt, options: {
           ...base,
           ...claudeFlagOptions(opts),
           // The original options predate any accepted live model change.
@@ -1902,12 +2117,31 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         // check as the first, once it is attached; a refusal there ends the session with its reason.
         return fresh;
       });
-      if (opts.residentMcp) {
-        session.configureStartCheck((query, observed) => verifyResidentMcp(query, opts, settleMs, outcomeMs, observed));
+      if (opts.residentMcp || opts.residentWorkspace) {
+        session.configureStartCheck(async (query, observed) => {
+          const check = () => session.checkWorkspace(query, writeDirs, options);
+          if (opts.residentWorkspace) session.refreshResidentWorkspace = check;
+          if (opts.residentWorkspace === "observe") {
+            // A missing or slow settings report cannot block the primary.
+            // Only a verified query can later participate in a handoff.
+            void check().catch(() => {});
+          } else if (options.sandbox) await check();
+          if (opts.residentMcp) await verifyResidentMcp(query, opts, settleMs, outcomeMs, observed);
+        });
       }
-      const query = await deps.query({ childOwner: opts.childOwner, prompt: session.input(), options });
+      const query = await deps.query({ childOwner: opts.childOwner, ...(scriptedRuntime ? { scriptedRuntime } : {}), prompt: session.input(),
+        options: openingId ? { ...options, sessionId: openingId } : options });
       session.attach(query);
       await session.checkStart(query);
+      if (openingId) {
+        try {
+          session.bindOpening(openingId);
+          opts.deferResidentOpening!(opts.prompt);
+        } catch (error) {
+          await session.stop();
+          throw error;
+        }
+      }
       return session;
     },
   };

@@ -6,6 +6,7 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -17,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import {
   ghProductScriptPath,
   ghWritebackScriptPath,
+  ghIssueListRefusalPath,
   productAuthorizationBinPath,
   productAuthorizationScriptPath,
   writeProductAuthorizationBin,
@@ -38,6 +40,7 @@ import {
   type FakeConductor,
 } from "./conductor.ts";
 import { tempDir } from "../../test/temp-root.mjs";
+import { removeDaemonHome } from "./remove-home.ts";
 
 /**
  * A real Mission Control daemon, isolated from the operator's machine, for a browser to drive.
@@ -120,8 +123,13 @@ export interface DaemonHandle {
   installFakeGh(): void;
   /** Remove that fake GitHub CLI so a later Setup read observes a regression. */
   removeFakeGh(): void;
-  /** Make the next daemon-side `git fetch origin` report Git's stale-ref race. */
+  /** Make the next daemon-side fetch from demo-repo's origin report Git's stale-ref race. */
   failNextGitFetchWithRefRace(): void;
+  /**
+   * Every call to demo-repo's origin since the daemon started, in order: whether it met the
+   * armed race, and the command line of the `git` that made it.
+   */
+  gitFetchRefRaceCalls(): { consumed: boolean; caller: string }[];
   /** Start the real standalone Foreman worker against this isolated daemon and fake agents. */
   startForeman(): Promise<void>;
   /**
@@ -250,7 +258,13 @@ export function seedRepo(workspace: string, name: string): string {
   const origin = join(origins, `${name}.git`);
   mkdirSync(origins, { recursive: true });
   execFileSync("git", ["init", "-q", "--bare", origin], { stdio: "pipe" });
-  git("remote", "add", "origin", origin);
+  // `origin` reads as a GitHub repository, because every `gh` call resolves its `--repo` from
+  // it (`checkoutGitHubRepository`) and refuses a checkout that names none; `insteadOf` sends
+  // git's own fetches and pushes to the bare repository. The owner matches no spec's PR URLs,
+  // so no repository-provenance gate starts accepting one.
+  const githubUrl = `https://github.com/mc-e2e-fixture/${name}.git`;
+  git("config", `url.${origin}.insteadOf`, githubUrl);
+  git("remote", "add", "origin", githubUrl);
   git("push", "-qu", "origin", "main");
   execFileSync("git", ["-C", origin, "symbolic-ref", "HEAD", "refs/heads/main"], { stdio: "pipe" });
   return realpathSync(repo);
@@ -277,6 +291,9 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   const workspace = join(home, "workspace");
   const port = await freeLoopbackPort();
   const { recordDir, bins } = writeFakeAgents(home);
+  // agy has run on this machine: its conversation store exists, as it does after a real login.
+  // A Resident or session-skills Gemini launch links it into its private `--gemini-dir`.
+  mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
   if (extraEnv.MC_E2E_RESUME_PRIVATE_MCP === "1") {
     copyFileSync(join(REPO_ROOT, "dist/mcp/server.mjs"), join(home, "resume-mcp.mjs"));
     extraEnv = { ...extraEnv, MISSION_MCP_SERVER: join(home, "resume-mcp.mjs") };
@@ -296,33 +313,27 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   const versionManagerRuntimeBin = join(home, "version-manager-runtime-bin");
   const daemonPathBin = join(home, "daemon-path-bin");
   const gitFetchRefRaceMarker = join(home, "git-fetch-ref-race");
-  if (gitFetchRefRace || gitCheckHandBackTimeout) {
+  const gitFetchRefRaceCallsLog = join(home, "git-fetch-ref-race-calls.jsonl");
+  // The fetch ref race is not here: it is injected through demo-repo's upload-pack below.
+  if (gitCheckHandBackTimeout) {
     const fakeGit = join(home, "bin", "git");
     mkdirSync(dirname(fakeGit), { recursive: true });
     writeFileSync(
       fakeGit,
       [
         "#!/usr/bin/env node",
-        "const { existsSync, readFileSync, unlinkSync, writeFileSync } = require('node:fs');",
+        "const { existsSync, readFileSync, writeFileSync } = require('node:fs');",
         "const { spawnSync } = require('node:child_process');",
-        `const marker = ${JSON.stringify(gitFetchRefRaceMarker)};`,
         `const realPath = ${JSON.stringify(process.env.PATH ?? "")};`,
         "const args = process.argv.slice(2);",
-        ...(gitCheckHandBackTimeout ? [
-          `const stalled = ${JSON.stringify(join(home, "git-check-hand-back-stalled"))};`,
-          "const reviews = process.env.MC_E2E_RECORD_DIR + '/coderabbit.jsonl';",
-          "if (args.slice(2).join(' ') === 'ls-remote --symref origin HEAD' && !existsSync(stalled)",
-          "    && existsSync(reviews) && readFileSync(reviews, 'utf8').includes('\"args\":[\"review\"')) {",
-          "  writeFileSync(stalled, '', { flag: 'wx' });",
-          // Leave the probe unanswered until the daemon's real 30-second deadline.
-          "  setInterval(() => {}, 1000);",
-          "  return;",
-          "}",
-        ] : []),
-        "if (args[0] === '-C' && args[2] === 'fetch' && args[3] === 'origin' && existsSync(marker)) {",
-        "  unlinkSync(marker);",
-        "  process.stderr.write(\"error: cannot lock ref 'refs/remotes/origin/main': is at \" + '1'.repeat(40) + \" but expected \" + '2'.repeat(40) + \"\\n\");",
-        "  process.exit(1);",
+        `const stalled = ${JSON.stringify(join(home, "git-check-hand-back-stalled"))};`,
+        "const reviews = process.env.MC_E2E_RECORD_DIR + '/coderabbit.jsonl';",
+        "if (args.slice(2).join(' ') === 'ls-remote --symref origin HEAD' && !existsSync(stalled)",
+        "    && existsSync(reviews) && readFileSync(reviews, 'utf8').includes('\"args\":[\"review\"')) {",
+        "  writeFileSync(stalled, '', { flag: 'wx' });",
+        // Leave the probe unanswered until the daemon's real 30-second deadline.
+        "  setInterval(() => {}, 1000);",
+        "  return;",
         "}",
         "const result = spawnSync('git', args, { env: { ...process.env, PATH: realPath }, stdio: 'inherit' });",
         "if (result.error) throw result.error;",
@@ -364,6 +375,49 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   }
   mkdirSync(workspace, { recursive: true });
   const repo = seedRepo(workspace, "demo-repo");
+  if (gitFetchRefRace) {
+    // The race is injected where git talks to origin, not by a fake `git` on the daemon's
+    // PATH. A PATH fake sits in front of every git call the daemon makes, which slows a seed
+    // `rev-parse` on a loaded runner and makes the spec about the fake instead of the race.
+    // Git runs `remote.origin.uploadpack` only for a fetch or `ls-remote` against
+    // demo-repo's origin, and its stderr reaches the fetch's own. Upload-pack is started the
+    // same way for both, so each call logs the `git` above it: only that shows whether the
+    // dispatch's fetch, rather than an earlier `ls-remote`, met the race.
+    const uploadPack = join(home, "ref-race-upload-pack");
+    writeFileSync(
+      uploadPack,
+      [
+        "#!/usr/bin/env node",
+        "const { appendFileSync, existsSync, unlinkSync } = require('node:fs');",
+        "const { spawnSync } = require('node:child_process');",
+        `const marker = ${JSON.stringify(gitFetchRefRaceMarker)};`,
+        `const calls = ${JSON.stringify(gitFetchRefRaceCallsLog)};`,
+        "let caller = 'unknown';",
+        "for (let pid = process.ppid, depth = 0; pid > 1 && depth < 4; depth += 1) {",
+        "  const row = spawnSync('ps', ['-ww', '-o', 'ppid=', '-o', 'args=', '-p', String(pid)], { encoding: 'utf8' }).stdout ?? '';",
+        "  const parsed = /^\\s*(\\d+)\\s+(.*)$/s.exec(row.trim());",
+        "  if (!parsed) break;",
+        "  if (/\\bgit\\b.*\\s(fetch|ls-remote)\\b/.test(parsed[2])) { caller = parsed[2]; break; }",
+        "  pid = Number(parsed[1]);",
+        "}",
+        "const consumed = existsSync(marker);",
+        "appendFileSync(calls, JSON.stringify({ consumed, caller }) + '\\n');",
+        "if (consumed) {",
+        "  unlinkSync(marker);",
+        "  process.stderr.write(\"error: cannot lock ref 'refs/remotes/origin/main': is at \" + '1'.repeat(40) + \" but expected \" + '2'.repeat(40) + \"\\n\");",
+        "  process.exit(1);",
+        "}",
+        "const result = spawnSync('git', ['upload-pack', ...process.argv.slice(2)], { stdio: 'inherit' });",
+        "if (result.error) throw result.error;",
+        "process.exit(result.status ?? 1);",
+        "",
+      ].join("\n"),
+    );
+    chmodSync(uploadPack, 0o755);
+    // Git hands this to `sh -c`; the quotes keep a path with a space in it a single word.
+    const shellPath = `'${uploadPack.replaceAll("'", "'\\''")}'`;
+    execFileSync("git", ["-C", repo, "config", "remote.origin.uploadpack", shellPath], { stdio: "pipe" });
+  }
   const secondRepo = seedRepo(workspace, "second-repo");
   // Two checkouts that share a basename, in different parents. The repo picker draws a
   // checkout by its DIRECTORY NAME, which makes a shared basename the one case where a name
@@ -423,6 +477,14 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     writeFileSync(gitFetchRefRaceMarker, "fail once\n");
   };
 
+  const gitFetchRefRaceCalls = (): { consumed: boolean; caller: string }[] =>
+    existsSync(gitFetchRefRaceCallsLog)
+      ? readFileSync(gitFetchRefRaceCallsLog, "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as { consumed: boolean; caller: string })
+      : [];
+
   const isolatedEnv: NodeJS.ProcessEnv = {
     ...process.env,
     // The OS home, NOT the state dir. Claude transcripts are derived from `homedir()` as
@@ -433,6 +495,13 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     // Keep Claude's global MCP catalog at the fixture's ~/.claude.json. An explicit
     // config directory relocates that file too, so clear any inherited override.
     CLAUDE_CONFIG_DIR: undefined,
+    // The daemon reads its token from these before the state directory, so a developer or agent session
+    // that exports them would point the fixture at another Mission Control's token.
+    MISSION_API_TOKEN: undefined,
+    MISSION_API_TOKEN_FILE: undefined,
+    // A Codex session's private home passes an inherited value on rather than the fixture's Codex
+    // home, so a runner that exports it would see another database location than the specs expect.
+    CODEX_SQLITE_HOME: undefined,
     CLAUDE_SETTINGS_PATH: join(home, ".claude", "settings.json"),
     MISSION_HOME: home,
     MISSION_PORT: String(port),
@@ -445,7 +514,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     PATH:
       conductorNodeVersion === undefined
         ? [
-            ...(gitFetchRefRace || gitCheckHandBackTimeout ? [join(home, "bin")] : []),
+            ...(gitCheckHandBackTimeout ? [join(home, "bin")] : []),
             ...(codexOnDaemonPathOnly ? [daemonPathBin] : []),
             process.env.PATH ?? "",
           ].filter(Boolean).join(delimiter)
@@ -455,6 +524,11 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     MISSION_CLAUDE_BIN: bins.claude,
     MISSION_CODEX_BIN: codexOnDaemonPathOnly ? "codex" : bins.codex,
     MISSION_PI_BIN: bins.pi,
+    // Every Gemini session runs on the Antigravity CLI, so it is the scripted `fake-agy.mjs`:
+    // a developer's real, signed-in `agy` is never run. It reads `$HOME/.gemini`, the fixture's
+    // disposable home above. Specs flip its sign-in and version through `fake-agy-state.json`
+    // in the record directory.
+    MISSION_AGY_BIN: bins.agy,
     // Catalog-only fake has no installed extension unless a spec explicitly supplies one.
     MISSION_PI_EXTENSION: join(home, "missing-pi-extension.js"),
     // Pi's MANAGED runtime has no subprocess - its SDK is imported into the daemon - so the
@@ -544,6 +618,8 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     // the same reason: absent content means both verbs succeed, which is what every spec
     // that never turns a source's write-back switch on already expects.
     MC_E2E_GH_WRITEBACK: ghWritebackScriptPath(home),
+    // And the stderr a refused `gh issue list` prints. Absent means every list answers.
+    MC_E2E_GH_ISSUE_LIST_REFUSAL: ghIssueListRefusalPath(home),
     // The public repository product reports would target. Pointed at a fixture owner/name so
     // no run - not even one whose `gh` override somehow failed - names the real tracker. The
     // blast dam is `MISSION_GH_BIN` above; this is the second lock on the same door.
@@ -748,19 +824,9 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     if (weztermSocket?.listening) {
       await new Promise<void>((resolve) => weztermSocket.close(() => resolve()));
     }
-    /*
-     * Retried, because the daemon is not the only writer under `home`.
-     *
-     * A dispatch leaves `git` processes of its own working inside the leased pool, and they do
-     * not die with the daemon that spawned them: SIGKILL above returns as soon as the daemon is
-     * gone, so a recursive delete can walk a directory a grandchild is still creating files in
-     * and fail the TEST with `ENOTEMPTY` after its every assertion passed. Observed once in a
-     * full-suite run on `multi-repo-dispatch`, which is the spec that spawns the most of them.
-     * `maxRetries` is exactly what Node documents this for - it backs off on `ENOTEMPTY`,
-     * `EBUSY` and `EPERM` - and a teardown that cannot clean up after five attempts over ~1.5s
-     * is a real leak worth failing on rather than a race.
-     */
-    rmSync(home, { force: true, recursive: true, maxRetries: 5, retryDelay: 300 });
+    // Retried past late `git` writers, and through directories the daemon left without a search
+    // bit, such as a repository snapshot's removal-slot guard in transit. See `removeDaemonHome`.
+    removeDaemonHome(home);
   };
 
   const awaitBoot = async (): Promise<void> => {
@@ -872,6 +938,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     installFakeGh,
     removeFakeGh,
     failNextGitFetchWithRefRace,
+    gitFetchRefRaceCalls,
     readLog: () => log,
     startForeman,
     crash,

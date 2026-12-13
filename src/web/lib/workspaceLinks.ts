@@ -1,4 +1,7 @@
 import { browserImageMediaTypeForPath } from "@shared/browser-images.ts";
+import { CHECKOUT_FRAGMENT_PREFIX, checkoutFragmentText } from "@shared/checkout-links.ts";
+
+export { CHECKOUT_FRAGMENT_PREFIX };
 
 export interface WorkspaceFileTarget {
   /** Checkout-relative path accepted by the session file API. */
@@ -365,6 +368,90 @@ function matchAt(
     }
   }
   return null;
+}
+
+/** The whole text as one listed checkout path, or null when any of it is not the path. */
+function wholeCheckoutPath(
+  text: string,
+  paths: ReadonlySet<string>,
+): { path: string; line: number | null; column: number | null } | null {
+  // A URL is never a checkout path, however its segments normalize: `https://host/../../x`
+  // collapses to `x`, and taking it would cancel a web link to open a file instead. A root
+  // file's `README.md:12` reads like a scheme and stays a path.
+  if (linkScheme(text) && !isRootSourceLocation(text)) return null;
+  const [token] = matchCheckoutPaths(text, paths);
+  return token && token.start === 0 && token.end === text.length
+    ? { path: token.path, line: token.line, column: token.column }
+    : null;
+}
+
+/**
+ * The checkout-relative path a `#checkout:` link (`@shared/checkout-links.ts`) names, with any
+ * `:line[:column]` taken off, or null when the href is not one or names nothing inside the
+ * checkout.
+ *
+ * Shape only: whether the file exists is the caller's question, answered by its listing or a
+ * probe, exactly as for any other link. With a listing, use `checkoutLinkTarget`, which also
+ * lets a listed file whose name really ends in `:12` win over reading that as a line.
+ */
+export function checkoutFragmentPath(
+  href: string,
+): { path: string; line: number | null; column: number | null } | null {
+  const decoded = checkoutFragmentText(href);
+  if (!decoded || decoded.includes("\0") || decoded.startsWith("/")
+    || (linkScheme(decoded) && !isRootSourceLocation(decoded))) return null;
+  const [raw, line, column] = splitPathLocation(decoded);
+  const path = normalizeRelative(raw);
+  return path ? { path, line, column } : null;
+}
+
+/** A `#checkout:` link resolved against a listing: the whole name first, then `:line`. */
+function listedFragment(
+  href: string,
+  paths: ReadonlySet<string>,
+): { path: string; line: number | null; column: number | null } | null {
+  const decoded = checkoutFragmentText(href);
+  const whole = decoded && !decoded.startsWith("/") && !decoded.includes("\0") ? normalizeRelative(decoded) : null;
+  if (whole && paths.has(whole)) return { path: whole, line: null, column: null };
+  const named = checkoutFragmentPath(href);
+  return named && paths.has(named.path) ? named : null;
+}
+
+/**
+ * The checkout file a WRITTEN link names, by membership in the session's listing, or null.
+ *
+ * The claim rule for every surface that shows an agent's Markdown with a session behind it
+ * (question context, plan and decision bodies): the WHOLE href must be a listed path, so a
+ * URL that merely contains one is never taken, and `https:`, `mailto:` and `#anchor` links
+ * keep the browser's behaviour. The href may carry what a reader would expect to mean the
+ * same file - a `./` prefix, a `:line[:column]` suffix, a `#fragment` or `?query`, or
+ * percent-escapes - and each resolves to the one listed path. The `#checkout:` form a managed
+ * plan's HTML uses (`checkoutFragmentPath`) names a listed file the same way. A `#L12` fragment is read as
+ * a line, as `workspaceFileTarget` reads it.
+ *
+ * The href is tried whole first, so a listed file whose name really contains `#` or `?`
+ * still wins over reading those characters as a fragment or query.
+ */
+export function checkoutLinkTarget(
+  href: string,
+  paths: ReadonlySet<string>,
+): { path: string; line: number | null; column: number | null } | null {
+  if (href.startsWith(CHECKOUT_FRAGMENT_PREFIX)) return listedFragment(href, paths);
+  if (!href || href.startsWith("#") || href.startsWith("?") || href.startsWith("//")) return null;
+  const whole = wholeCheckoutPath(href, paths);
+  if (whole) return whole;
+  const hashAt = href.indexOf("#");
+  const queryAt = href.indexOf("?");
+  const cutAt = [hashAt, queryAt].filter((at) => at >= 0).reduce((a, b) => Math.min(a, b), href.length);
+  const decoded = decodePath(href.slice(0, cutAt));
+  if (!decoded || decoded.includes("\0") || (cutAt === href.length && decoded === href)) return null;
+  const found = wholeCheckoutPath(decoded, paths);
+  if (!found || found.line !== null || hashAt < 0) return found;
+  const fragment = href.slice(hashAt + 1, queryAt > hashAt ? queryAt : undefined);
+  const location = fragment.match(/^L(\d+)(?:C(\d+))?$/i);
+  return location
+    ? { path: found.path, line: Number(location[1]), column: location[2] ? Number(location[2]) : null }
+    : found;
 }
 
 /** Resolve an asset href relative to the HTML file that contains it. */

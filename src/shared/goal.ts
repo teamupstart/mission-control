@@ -20,6 +20,9 @@ export const GOAL_UNSUPPORTED: Record<AgentType, string | null> = {
   // `transcript.messages` capability is non-null and the refiner has a conversation to
   // summarise - null, paired with that capability by `harness-transcript.test.ts`.
   pi: null,
+  // Gemini CLI writes readable session transcripts (`harness/gemini/transcript.ts`),
+  // so `transcript.messages` is non-null and Goal refinement has turns to summarize.
+  gemini: null,
 };
 
 /** The daemon's single decision for a delivered amendment. Authority is bound separately to the review id. */

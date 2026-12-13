@@ -105,7 +105,7 @@ test("the roster comes last, lists residents and running sessions only, and scro
   const extra = total - residents.length - 1;
   expect(extra).toBeLessThanOrEqual(FILL_NAMES.length);
   for (const name of FILL_NAMES.slice(0, extra)) {
-    await api(daemon, "/api/residents/profiles", { settings: {
+    await api(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
       identity: { name, description: "Fills the roster" },
       persona: { personaId: PERSONA_ID },
     } });
@@ -157,7 +157,7 @@ test("the capped roster measures its twenty rows again when the pane narrows and
   const residents = (await roster(daemon)).filter((entry) => entry.kind === "resident").length;
   const total = VISIBLE_ROWS + 4;
   for (const name of names.slice(0, total - residents)) {
-    await api(daemon, "/api/residents/profiles", { settings: {
+    await api(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
       identity: { name, description: "Fills the roster" },
       persona: { personaId: PERSONA_ID },
     } });

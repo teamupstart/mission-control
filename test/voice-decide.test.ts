@@ -807,26 +807,47 @@ for (const replaced of ["Steve", "Alice"]) {
   });
 }
 
-for (const stopped of ["Steve", "Alice"]) {
-  test(`a split pick stays open when ${stopped} was already stopped at capture`, async (t) => {
-    const roster = [name("Steve"), name("Alice")];
-    const gone = roster.find(row => row.name === stopped)!;
-    gone.state = "not-running";
-    gone.sessionId = null;
-    const { router, say, delivered } = routerRig(() => answered(null), roster);
+test("a split pick stays open when the first agent was already stopped at capture", async (t) => {
+  const roster = [{ ...name("Steve"), state: "not-running" as const, sessionId: null }, name("Alice")];
+  const { router, say, delivered } = routerRig(() => answered(null), roster);
+  t.after(() => router.reset());
+  await say(SPLIT.text, "stopped");
+  assert.equal(await router.pick("stopped", "task:Alice"), false);
+  assert.equal(router.activeCards()[0]?.state, "unsure");
+  assert.equal(await router.sendNow("stopped"), false);
+  assert.deepEqual(delivered, []);
+});
+
+// The operator's report: a later name only a stopped agent answers to is message text, so nothing asks.
+for (const [label, alice, expected] of [
+  ["stopped", { state: "not-running", sessionId: null }, { card: "pending", reason: "exact", asked: 0 }],
+  ["running", {}, { card: "unsure", reason: "second-name", asked: 1 }],
+  ["hibernated", { state: "hibernated", sessionId: null }, { card: "unsure", reason: "second-name", asked: 1 }],
+] as const) {
+  test(`a later name whose agent is ${label} ${expected.asked ? "still asks split or mention" : "goes with the message to the running agent"}`, async (t) => {
+    const { router, cards, asked, delivered, say } = routerRig(() => answered(null), [name("Steve"), { ...name("Alice"), ...alice }]);
     t.after(() => router.reset());
-    await say(SPLIT.text, "stopped");
-    assert.equal(await router.pick("stopped", "task:Alice"), false);
-    assert.equal(router.activeCards()[0]?.state, "unsure");
-    assert.equal(await router.sendNow("stopped"), false);
-    assert.deepEqual(delivered, []);
-    if (stopped === "Alice") {
-      assert.ok(await router.pick("stopped", "task:Steve"));
-      assert.ok(await router.sendNow("stopped"));
-      assert.deepEqual(delivered, [["Steve", "check the build, and Alice, review the PR", "stopped"]]);
-    }
+    await say(SPLIT.text, label);
+    assert.equal(asked.length, expected.asked);
+    assert.deepEqual([cards.at(-1)?.state, cards.at(-1)?.reason], [expected.card, expected.reason]);
+    const entry = router.heard.list().find(row => row.id === label)!;
+    assert.equal(entry.rule, expected.reason);
+    if (expected.asked) return;
+    assert.equal(entry.matchedName, "Steve");
+    assert.deepEqual(cards.at(-1)?.candidates, []);
+    assert.ok(await router.sendNow(label));
+    assert.deepEqual(delivered, [["Steve", "check the build, and Alice, review the PR", label]]);
   });
 }
+
+test("a message whose only target is stopped still reports not running", async (t) => {
+  const { router, cards, delivered, say } = routerRig(() => answered(null), [name("Steve"), { ...name("Alice"), state: "not-running", sessionId: null }]);
+  t.after(() => router.reset());
+  await say("Alice, review the PR", "only-stopped");
+  assert.ok(await router.sendNow("only-stopped"));
+  assert.equal(cards.at(-1)?.state, "not-running");
+  assert.deepEqual(delivered, []);
+});
 
 test("picking one stopped resident reports its delivery outcome", async (t) => {
   const steve: SpokenName = { ...name("Steve"), kind: "resident", key: "resident:steve", state: "not-running", sessionId: null };

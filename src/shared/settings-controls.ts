@@ -1,5 +1,6 @@
 import { SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
-import { FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
 // page can be told to do.
@@ -23,6 +24,8 @@ import { settingsCategoryAvailable, settingsCategoryInBuild, type SettingsCatego
 import { CONDUCTOR_INTEGRATION_ENABLED } from "@shared/conductor-integration.ts";
 import { ACTIONS } from "./keyboard-settings.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
+import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
+import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import {
@@ -76,7 +79,11 @@ export const SHIPPING_LIFECYCLE_CONTROL = {
  * One checkbox per Inbox category (Settings > Inbox), each on its own `inbox/<category>` anchor,
  * derived from the category list so a new category is searchable the moment it exists.
  */
-export const INBOX_CATEGORY_COPY: Record<InboxCategory, { label: string; description: string; keywords: readonly string[] }> = {
+export const INBOX_CATEGORY_COPY: Record<InboxCategory, {
+  label: string; description: string; keywords: readonly string[];
+  /** The preview a category belongs to: off, the category is neither drawn nor searchable. */
+  featureFlag?: FeatureFlagId;
+}> = {
   sessionControl: {
     label: "Session control requests",
     description: "A session asking to control your other sessions.",
@@ -107,6 +114,12 @@ export const INBOX_CATEGORY_COPY: Record<InboxCategory, { label: string; descrip
     description: "A session waiting on you that nothing else in the inbox accounts for.",
     keywords: ["waiting", "blocked", "amber", "needs you"],
   },
+  replies: {
+    label: "Replies",
+    description: "Written replies to voice requests that were not fully spoken.",
+    keywords: ["replies", "voice reply", "spoken reply", "to read"],
+    featureFlag: VOICE_INBOX_REPLIES_FLAG,
+  },
   reports: {
     label: "Reports",
     description: "Agent reports, and the to read count.",
@@ -121,6 +134,7 @@ const INBOX_CATEGORY_CONTROLS: SettingsControl[] = INBOX_CATEGORIES.map((categor
   category: "inbox",
   anchor: `inbox/${category}`,
   keywords: ["inbox", "category", ...INBOX_CATEGORY_COPY[category].keywords],
+  ...(INBOX_CATEGORY_COPY[category].featureFlag ? { featureFlag: INBOX_CATEGORY_COPY[category].featureFlag } : {}),
   kind: "toggle",
   backup: backupDomains("ui"),
 }));
@@ -130,16 +144,20 @@ const INBOX_CATEGORY_CONTROLS: SettingsControl[] = INBOX_CATEGORIES.map((categor
  * agent's card is searchable the moment it exists - the same reason `HarnessesPanel` builds
  * its cards from `AGENT_TYPES`. Each points at that card's `harnesses/<agent>` anchor.
  */
-const HARNESS_CONTROLS: SettingsControl[] = AGENT_TYPES.map((agent) => ({
-  id: `harness-${agent}`,
-  label: `${AGENT_IDENTITY[agent].label} defaults`,
-  description: "What a dispatch of this harness launches with - default model and effort.",
-  category: "harnesses",
-  anchor: `harnesses/${agent}`,
-  keywords: ["model", "effort", "dispatch", "default", AGENT_IDENTITY[agent].label.toLowerCase()],
-  kind: "jump",
-  backup: backupDomains("harnesses"),
-}));
+const HARNESS_CONTROLS: SettingsControl[] = AGENT_TYPES.map((agent) => {
+  const previewFlag = capabilitiesFor(agent).previewFlag;
+  return {
+    id: `harness-${agent}`,
+    label: `${AGENT_IDENTITY[agent].label} defaults`,
+    description: "What a dispatch of this harness launches with - default model and effort.",
+    category: "harnesses",
+    anchor: `harnesses/${agent}`,
+    keywords: ["model", "effort", "dispatch", "default", AGENT_IDENTITY[agent].label.toLowerCase()],
+    kind: "jump",
+    backup: backupDomains("harnesses"),
+    ...(previewFlag ? { featureFlag: previewFlag } : {}),
+  };
+});
 
 const FEATURE_FLAG_CONTROLS: SettingsControl[] = (FEATURE_FLAGS as readonly FeatureFlagDefinition[]).map(flag => ({
   id: `feature-flag-${flag.id}`, label: flag.label, description: flag.description,
@@ -679,6 +697,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupNotApplicable("derived-status"),
   },
   {
+    id: "voice-custom-words",
+    label: "Custom words",
+    description: "Words voice mishears and how to write them, applied to dictation, routed messages and the live preview.",
+    category: "voice",
+    anchor: "voice/custom-words",
+    keywords: ["vocabulary", "misheard", "spelling", "replace", "heard as", "jargon", "boost", "import", "export", "try a word"],
+    kind: "jump",
+    featureFlag: VOICE_CUSTOM_WORDS_FLAG,
+    backup: backupDomains("voice"),
+  },
+  {
     id: "voice-confirmation",
     label: "Confirmation card",
     description: "Choose where routed voice messages appear.",
@@ -701,7 +730,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   {
     id: "voice-heard",
     label: "Recently heard",
-    description: "Review recent utterances, their matching rule and routing outcome.",
+    description: "Review recent utterances, their matching rule and routing outcome, and older ones from the heard log.",
     category: "voice",
     anchor: "voice/heard",
     keywords: ["diagnostics", "history", "utterances", "match"],
@@ -801,11 +830,12 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   {
     id: "voice-spoken-replies",
     label: "Spoken replies",
-    description: "Choose when sessions and residents answer aloud and which inbox items they announce. Turn playback on or off, choose a voice, and hear a sample question.",
+    description: "Choose when sessions and residents answer aloud and which inbox items they announce. Hold the lines a call silences to play after it. Turn playback on or off, choose a voice, and hear a sample question.",
     category: "voice",
     anchor: "voice/spoken-replies",
     keywords: ["voice picker", "automatic", "play sample", "speak aloud", "playback", "mute speech", "Apple", "system voice", "download", "Supertonic", "OpenRAIL-M",
-      "work started", "completion acknowledgment", "direct answers", "answer aloud", "addressed spoken messages", "inbox announcements", "announce questions", "announce reports", "private announcements", "speaker voice"],
+      "work started", "completion acknowledgment", "direct answers", "answer aloud", "addressed spoken messages", "inbox announcements", "announce questions", "announce reports", "private announcements", "speaker voice",
+      "call sign", "say call sign", "who is speaking", "agent name", "hold during calls", "held replies", "zoom", "meeting", "play after call"],
     kind: "jump",
     backup: backupDomains("voice"),
   },
@@ -816,6 +846,36 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     category: "voice",
     anchor: "voice/plan-forms",
     keywords: ["plan", "decisions", "form", "fill", "request_plan_decisions"],
+    kind: "jump",
+    backup: backupDomains("voice"),
+  },
+  {
+    id: "voice-focus-bring-forward",
+    label: "Bring Mission Control forward",
+    description: "When you say “focus”, “switch to” or “swap to” and a name while another app is in front, bring Mission Control forward with the cursor in that message box.",
+    category: "voice",
+    anchor: "voice/focus-bring-forward",
+    keywords: ["focus", "focus command", "switch", "switch to", "swap", "swap to", "activate", "foreground", "front", "steal focus", "message box", "cursor"],
+    kind: "jump",
+    backup: backupDomains("voice"),
+  },
+  {
+    id: "voice-focus-spoken",
+    label: "Say who you focused",
+    description: "After “focus”, “switch to” or “swap to” and a name opens a conversation, say one short line such as “You're talking to Steve.” in Mission Control's voice.",
+    category: "voice",
+    anchor: "voice/focus-spoken",
+    keywords: ["focus", "focus command", "switch to", "swap to", "confirmation", "spoken", "aloud", "say", "announce"],
+    kind: "jump",
+    backup: backupDomains("voice"),
+  },
+  {
+    id: "voice-heard-log",
+    label: "Heard log",
+    description: "Keeps the text of what voice heard on this Mac for 7 days, never audio, to improve routing. Clear it at any time.",
+    category: "voice",
+    anchor: "voice/heard-log",
+    keywords: ["history", "transcript", "privacy", "retention", "dropped", "ignored", "recently heard", "clear log"],
     kind: "jump",
     backup: backupDomains("voice"),
   },
@@ -846,16 +906,6 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     category: "worktrees",
     anchor: "worktrees/native-pools",
     keywords: ["slot", "lease", "dirty", "occupied", "quarantine", "cleanup"],
-    kind: "jump",
-    backup: backupNotApplicable("operational-action"),
-  },
-  {
-    id: "legacy-worktree-drain",
-    label: "Legacy Treehouse drain",
-    description: "Inspect exact and unverifiable historical Treehouse resources.",
-    category: "worktrees",
-    anchor: "worktrees/legacy-drain",
-    keywords: ["treehouse", "legacy", "return", "foreign", "unreadable"],
     kind: "jump",
     backup: backupNotApplicable("operational-action"),
   },
@@ -898,6 +948,20 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["skill", "slash command", "symlink", "master"],
     kind: "toggle",
     backup: backupDomains("skills"),
+  },
+  {
+    id: "skills-global-install",
+    label: "Also install for sessions Mission Control didn't start",
+    description: "Link the skill set into every harness's global skills folder, so sessions you start yourself load it too.",
+    category: "skills",
+    anchor: "skills/global-install",
+    keywords: ["skill", "global", "symlink", "machine-wide", "every session", "outside", "hand-started", "~/.claude/skills"],
+    kind: "toggle",
+    // A jump, not a flip: turning it on writes into the operator's home folders and reaches
+    // sessions this app never launched, so the copy naming those folders must be on screen.
+    risky: true,
+    backup: backupDomains("skills"),
+    featureFlag: SESSION_SCOPED_SKILLS_FLAG_ID,
   },
   {
     id: "skills-plan-storage", label: "Plan storage",
@@ -978,6 +1042,31 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupNotApplicable("operational-action"),
   },
   ...INBOX_CATEGORY_CONTROLS,
+  // Settings > Achievements, drawn while the `achievements` preview is on. Jumps rather than
+  // toggles: the off switch shows a note during the preview, and the chime row sits beside its
+  // Hear it button, which a flip from the palette would leave behind. Both keys stay
+  // `operational` in `app-config-entries.ts` (the Phase 1 contract), so a settings backup never
+  // carries or restores them.
+  {
+    id: "achievements-show",
+    label: "Show achievements",
+    description: "The achievements page, its links and every celebration. Off, progress is still tracked on this machine.",
+    category: "achievements",
+    anchor: "achievements/show",
+    keywords: ["achievements", "off switch", "hide", "level", "goals"],
+    kind: "jump",
+    backup: backupNotApplicable("operational-action"),
+  },
+  {
+    id: "achievements-chime",
+    label: "Achievements chime",
+    description: "Play a chime when you unlock something, distinct from the voice routing chime.",
+    category: "achievements",
+    anchor: "achievements/chime",
+    keywords: ["achievements", "chime", "sound", "unlock", "hear it", "audio"],
+    kind: "jump",
+    backup: backupNotApplicable("operational-action"),
+  },
   {
     id: "cost-track",
     label: "Track Claude estimated cost",
@@ -1198,6 +1287,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupNotApplicable("derived-status"),
   },
   {
+    id: "foreman-intent-changes",
+    label: "Intent changes",
+    description: "Intent changes applied without your click, across every session, newest first, with Diff and Revert.",
+    category: "foreman",
+    anchor: "foreman/intent-changes",
+    keywords: ["intent", "goal", "objective", "classifier", "carried over", "revert", "no click", "ledger", "history"],
+    kind: "jump",
+    backup: backupNotApplicable("derived-status"),
+    featureFlag: EDITABLE_INTENT_FLAG_ID,
+  },
+  {
     id: "workflow-live-delivery",
     label: "Enable Live workflow delivery",
     description: "Whether Persona repairs may be typed into agent sessions, or only previewed.",
@@ -1218,6 +1318,16 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     category: "workflows",
     anchor: "workflows/judge-passes",
     keywords: ["judge", "persona", "pass", "skip", "round", "repair"],
+    kind: "jump",
+    backup: backupDomains("workflow-policy"),
+  },
+  {
+    id: "workflow-auto-trust",
+    label: "Trust repositories Claude Code starts in",
+    description: "Add the repository a Claude Code session starts in to the Workflows allowlist.",
+    category: "workflows",
+    anchor: "workflows/allowlist",
+    keywords: ["trust", "auto", "automatic", "repository", "allowlist", "claude code", "headless", "terminal"],
     kind: "jump",
     backup: backupDomains("workflow-policy"),
   },
@@ -1411,7 +1521,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   {
     id: "llm-jobs",
     label: "Background job providers and models",
-    description: "A provider and a model per job - titling, goals, digests, workflow context.",
+    description: "The default provider, and a provider and a model per job - titling, goals, digests, workflow context.",
     category: "models",
     anchor: "models/jobs",
     keywords: [
@@ -1420,6 +1530,8 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
       "digest",
       "workflow",
       "provider",
+      "default provider",
+      "app-wide provider",
       "runner",
       "job",
       "per job",

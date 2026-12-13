@@ -174,7 +174,11 @@ test("every capability's null path is exercised, by a real harness or a named fi
   // there was no interrupt primitive to reach and the pane mechanism did not exist. Adding
   // `escape` to the terminal vocabulary gave pi the only mechanism it can ever have, the
   // slot lost its last null declarer, and this test went red until `interrupt` moved here.
-  const BY_FIXTURE: readonly SplitCap[] = ["skills", "clearContext", "interrupt", "workQueue", "missionTools"];
+  // Gemini's embedded driver gave it a Work Queue, which left `workQueue` with no real null
+  // declarer, so it moved here exactly as `interrupt` did. Phase 3 then gave Gemini a skills
+  // directory and Mission tools, the last real `skills: null` and `missionTools: null`, so
+  // both moved here too: the codex fixtures below are their null paths now.
+  const BY_FIXTURE: readonly SplitCap[] = ["clearContext", "interrupt", "workQueue", "skills", "missionTools"];
   for (const cap of [
     "extensions",
     "permissionModes",
@@ -284,6 +288,32 @@ test("a Codex session gets the shared picker before its first mode observation",
   assert.match(html, />permissions</);
 });
 
+test("a launch-only permission-mode harness (terminal Gemini) never renders a broken live picker", async () => {
+  const noModeHtml = renderToStaticMarkup(
+    createElement(ModePicker, {
+      session: mkSession({ agent: "gemini", permissionMode: null }),
+    }),
+  );
+  assert.equal(noModeHtml, "", "terminal Gemini with no observed mode and null liveControl renders no picker");
+
+  const observedHtml = renderToStaticMarkup(
+    createElement(ModePicker, {
+      session: mkSession({ agent: "gemini", permissionMode: "plan" }),
+    }),
+  );
+  assert.match(observedHtml, /mode-plan/, "observed mode still renders as a read-only badge");
+  assert.doesNotMatch(observedHtml, /mode-btn/, "must not render an interactive button when liveControl is null");
+
+  const session = mkSession({ id: "mode-gemini-cycle", agent: "gemini" });
+  SESSIONS.set(session.id, session);
+  const cycleRes = await app.request(`/api/sessions/${session.id}/mode/cycle`, {
+    method: "POST",
+    headers: { ...HEADERS, "content-type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  assert.equal(cycleRes.status, 400);
+});
+
 test("Codex permission rows match their identity without depending on description copy", () => {
   assert.equal(
     permissionRowMatches(
@@ -339,6 +369,8 @@ test("when a level takes effect is declared by the harness, not inferred from it
     // `AgentSession.setThinkingLevel` writes the agent's state and Pi clamps it to the
     // model, but the request already in flight was built with the old level.
     pi: "next-turn",
+    // Gemini CLI Phase 1 declares no portable reasoning-effort spec.
+    gemini: "no-effort-spec",
   });
 });
 
@@ -411,7 +443,7 @@ test("a newer conflicting metadata read clears an optimistic effort", () => {
 // ---- skills ----
 
 test("a harness with no skills is never owed a reload, however healthy the session", async () => {
-  const cfg = { enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, skills: {}, generation: 3, generationAt: 0 };
+  const cfg = { enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, globalInstall: false, skills: {}, generation: 3, generationAt: 0 };
   await withCapabilityNull("codex", "skills", () => {
     // Everything else about this session is perfect: a pane, hooks seen, idle, started
     // before the generation. The only reason it is excluded is the capability - which is
@@ -424,9 +456,9 @@ test("a harness with no skills is never owed a reload, however healthy the sessi
 });
 
 test("a harness with skills but NO reload command is owed nothing either", () => {
-  const cfg = { enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, skills: {}, generation: 3, generationAt: 0 };
+  const cfg = { enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, globalInstall: false, skills: {}, generation: 3, generationAt: 0 };
   const owed = AGENT_TYPES.filter((a) => capabilitiesFor(a).skills && !capabilitiesFor(a).skills!.reloadCommand);
-  assert.deepEqual(owed, ["codex"]);
+  assert.deepEqual(owed, ["codex", "gemini"], "Codex watches its directory; agy acp reads it when a session opens");
   for (const agent of owed) {
     const s = mkSession({ id: `sk-${agent}`, agent, state: "idle", hooksSeen: true, startedAt: null });
     assert.equal(reloadOwed(s, new Map(), cfg), false);
@@ -617,6 +649,18 @@ test("Mission tools declare a route independently of a vendor MCP client", async
   });
 });
 
+test("Gemini carries Mission tools per launch on both runtimes, with no machine state", async () => {
+  // Embedded: ACP `session/new` carries `mcpServers`. Terminal: the launch's private
+  // `GEMINI_CLI_HOME` carries the server in a copy of the operator's settings. Neither depends
+  // on what the machine has registered, so availability asks nothing of the machine.
+  for (const agent of ["claude", "codex", "gemini"] as const) {
+    assert.deepEqual(capabilitiesFor(agent).missionTools, { mechanism: "mcp-client", scope: "launch" });
+  }
+  assert.equal(missionToolsUnavailableWhy("gemini"), null);
+  const { missionToolsAvailability } = await import("../src/server/mission-tools.ts");
+  assert.deepEqual(await missionToolsAvailability("gemini"), { available: true, reason: null });
+});
+
 test("extensions fold skips a harness whose capability is null", async () => {
   const { extensionsDirs } = await import("../src/server/skills/reconcile.ts");
   assert.equal(extensionsDirs().length, 1);
@@ -641,6 +685,15 @@ test("resident MCP pinning is recorded only where scripts/probe-resident-mcp.ts 
     },
   });
   assert.equal(HARNESS_CAPABILITIES.pi.mcpSelection, null);
+  // Measured by scripts/probe-antigravity.ts (spike answer 18): a private `--gemini-dir` whose
+  // `config` folder leaves out the operator's mcp_config.json, with the pinned set in
+  // `session/new`. Pinned only. agy has no compaction of its own to fall back on.
+  assert.deepEqual(HARNESS_CAPABILITIES.gemini.mcpSelection, {
+    mechanism: "agy-gemini-dir",
+    secrets: "scoped-launcher",
+    allNativeSources: null,
+  });
+  assert.deepEqual(HARNESS_CAPABILITIES.gemini.residentCompaction, { betweenIterations: true, nativeBackstop: false });
 });
 
 test("resident skill isolation is explicitly unsupported until a full exact-set probe passes", () => {

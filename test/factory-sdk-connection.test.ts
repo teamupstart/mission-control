@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { listFactoryModels, probeFactorySession } from "../src/server/factory-sdk.ts";
+import { setTimeout as delay } from "node:timers/promises";
+import { listFactoryModels, probeFactorySession, withFactorySession } from "../src/server/factory-sdk.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const testKey = "synthetic-factory-key";
@@ -13,7 +14,7 @@ const framingFailures = [
   "no response",
 ] as const;
 
-async function fixture(mode: "success" | "vendor-error" | "wrong-cwd" | typeof framingFailures[number]) {
+async function fixture(mode: "success" | "vendor-error" | "wrong-cwd" | "wrong-initial-cwd" | "lost-turn" | "ack-only" | "stuck-turn" | typeof framingFailures[number]) {
   const root = await realpath(tempDir("factory-sdk-"));
   const cwd = join(root, "checkout");
   const home = join(root, "home");
@@ -37,6 +38,7 @@ const mode = ${JSON.stringify(mode)};
 const sessionId = "factory-fixture-session";
 const session = { messages: [] };
 const settings = { modelId: "fixture-model", reasoningEffort: "low" };
+let initialized = false;
 const models = [{
   id: "fixture-model", displayName: "Fixture Model", shortDisplayName: "Fixture",
   modelProvider: "anthropic", supportedReasoningEfforts: ["low"], defaultReasoningEffort: "low",
@@ -78,6 +80,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       result = { models };
       break;
     case "droid.initialize_session":
+      initialized = true;
       assert.equal(params.cwd, process.cwd());
       assert.equal(params.autoRejectPermissionRequests, true);
       result = { sessionId, session, settings };
@@ -85,8 +88,40 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case "droid.load_session":
       assert.equal(params.sessionId, sessionId);
       assert.equal(params.autoRejectPermissionRequests, true);
-      result = { session, settings, cwd: mode === "wrong-cwd" ? process.env.HOME : process.cwd() };
+      result = { session, settings, cwd: mode === "wrong-cwd" || (initialized && mode === "wrong-initial-cwd")
+        ? process.env.HOME : process.cwd() };
       break;
+    case "droid.add_user_message": {
+      assert.equal(params.queuePlacement, "end_of_turn");
+      assert.ok(params.messageId);
+      const notify = (notification, session = sessionId) => console.log(JSON.stringify({
+        jsonrpc: "2.0", method: "droid.session_notification", params: { sessionId: session, notification },
+      }));
+      const complete = (reason, turnId = params.messageId) => ({
+        type: "agent_turn_completed", reason, turnId,
+      });
+      const delta = (textDelta) => ({
+        type: "assistant_text_delta", messageId: "assistant-" + params.messageId, blockIndex: 0, textDelta,
+      });
+      notify(delta("foreign"), "another-session");
+      notify(complete("error", "older-turn"));
+      notify(delta("reply to " + params.text));
+      if (mode === "ack-only" || mode === "stuck-turn") {
+        // A stuck turn keeps the process alive even after stdin closes.
+        if (mode === "stuck-turn") setInterval(() => {}, 60_000);
+        console.log(JSON.stringify({ ...envelope, result: {} }));
+        notify(delta("acknowledged"));
+        return;
+      }
+      if (mode === "lost-turn") {
+        process.stdout.write(JSON.stringify({ ...envelope, result: {} }) + "\\n", () => process.exit(0));
+        return;
+      }
+      notify(complete(params.text === "cancel" ? "cancelled" : params.text === "error" ? "error" : "completed"));
+      notify(delta("late"));
+      result = {};
+      break;
+    }
     case "droid.close_session":
       result = {};
       break;
@@ -119,7 +154,7 @@ test("discovers models and opens and resumes through Droid's stdio protocol", as
   const requests = await calls();
   assert.deepEqual(requests.map(({ method }) => method), [
     "droid.list_models",
-    "droid.initialize_session", "droid.close_session",
+    "droid.initialize_session", "droid.load_session", "droid.close_session",
     "droid.load_session", "droid.close_session",
   ]);
   const children = new Set(requests.map(({ pid }) => pid));
@@ -145,11 +180,163 @@ test("reports a vendor failure without including its potentially sensitive detai
 
 test("rejects a resumed session in another directory and closes its child", async () => {
   const { options, calls } = await fixture("wrong-cwd");
-  await assert.rejects(probeFactorySession(options), /Factory session resume failed or restored a different directory/);
+  let entered = false;
+  await assert.rejects(
+    withFactorySession({ ...options, resumeId: "factory-fixture-session" }, async () => {
+      entered = true;
+    }),
+    /Factory session resume failed or restored a different directory/,
+  );
+  assert.equal(entered, false);
   const requests = await calls();
   const resumed = requests.find(({ method }) => method === "droid.load_session");
   assert.ok(resumed);
   assert.throws(() => process.kill(resumed.pid, 0), { code: "ESRCH" });
+});
+
+test("checks the directory Droid selects when initialization omits the worktree", async () => {
+  const { options, calls } = await fixture("wrong-initial-cwd");
+  let entered = false;
+  await assert.rejects(withFactorySession(options, async () => { entered = true; }), /Factory session creation or operation failed/);
+  assert.equal(entered, false);
+  const requests = await calls();
+  assert.deepEqual(requests.map(({ method }) => method), [
+    "droid.initialize_session", "droid.load_session", "droid.close_session",
+  ]);
+});
+
+test("keeps the verified session alive inside the callback and closes it on failure", async () => {
+  const { options, calls } = await fixture("success");
+  let observed = false;
+  await assert.rejects(
+    withFactorySession(options, async ({ id, cwd }) => {
+      assert.equal(id, "factory-fixture-session");
+      assert.equal(cwd, options.cwd);
+      const [opened] = await calls();
+      assert.ok(opened);
+      assert.doesNotThrow(() => process.kill(opened.pid, 0));
+      observed = true;
+      throw new Error("callback failed");
+    }),
+    /Factory session creation or operation failed/,
+  );
+  assert.ok(observed);
+  const requests = await calls();
+  assert.deepEqual(requests.map(({ method }) => method), [
+    "droid.initialize_session", "droid.load_session", "droid.close_session",
+  ]);
+  for (const { pid } of requests) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+});
+
+test("streams serial Factory turns and correlates each completion with its request", async () => {
+  const { options, calls } = await fixture("success");
+  const deltas: Array<{ messageId: string; blockIndex: number; text: string }> = [];
+  await withFactorySession(options, async ({ sendText }) => {
+    const onText = (delta: typeof deltas[number]) => { deltas.push(delta); };
+    const first = sendText("first", { onText });
+    await assert.rejects(sendText("concurrent"), /already running/);
+    assert.equal(await first, "completed");
+    assert.equal(await sendText("cancel", { onText }), "interrupted");
+    assert.equal(await sendText("error"), "failed");
+  });
+  assert.deepEqual(deltas.map(({ blockIndex, text }) => [blockIndex, text]), [
+    [0, "reply to first"],
+    [0, "reply to cancel"],
+  ]);
+  assert.notEqual(deltas[0]?.messageId, deltas[1]?.messageId);
+  const requests = await calls();
+  assert.deepEqual(requests.map(({ method }) => method), [
+    "droid.initialize_session", "droid.load_session", "droid.add_user_message", "droid.add_user_message",
+    "droid.add_user_message", "droid.close_session",
+  ]);
+  assert.equal(new Set(requests.map(({ pid }) => pid)).size, 1);
+});
+
+test("fails an accepted Factory turn when the process exits without its completion", async () => {
+  const { options, calls } = await fixture("lost-turn");
+  let partial: string | undefined;
+  let turnError: Error | undefined;
+  await assert.rejects(
+    withFactorySession(options, async ({ sendText }) => {
+      // A close_session failure in the session's cleanup would mask a rejection thrown here.
+      await sendText("first", { onText: ({ text }) => { partial = text; } }).then(
+        () => assert.fail("sendText resolved without a confirmed result"),
+        (error: Error) => { turnError = error; },
+      );
+    }),
+    /Factory session creation or operation failed/,
+  );
+  assert.match(turnError?.message ?? "", /without a confirmed result/);
+  assert.equal(partial, "reply to first");
+  const turn = (await calls()).find(({ method }) => method === "droid.add_user_message");
+  assert.ok(turn);
+  assert.throws(() => process.kill(turn.pid, 0), { code: "ESRCH" });
+});
+
+test("retires an acknowledged Factory turn that outlives its deadline", async (t) => {
+  const { options, calls } = await fixture("ack-only");
+  let turnError: Error | undefined;
+  let refusal: Error | undefined;
+  await assert.rejects(withFactorySession(options, async ({ sendText }) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let acknowledged!: () => void;
+    const seen = new Promise<void>((resolve) => { acknowledged = resolve; });
+    const turn = sendText("first", {
+      onText: ({ text }) => { if (text === "acknowledged") acknowledged(); },
+    }).then(
+      () => assert.fail("sendText resolved without a confirmed result"),
+      (error: Error) => { turnError = error; },
+    );
+    // The fixture writes this delta after the acknowledgment, so the turn is accepted.
+    await seen;
+    t.mock.timers.tick(5 * 60_000);
+    await turn;
+    await sendText("after timeout").then(
+      () => assert.fail("a retired session accepted another turn"),
+      (error: Error) => { refusal = error; },
+    );
+  }), /Factory session creation or operation failed/);
+  assert.match(turnError?.message ?? "", /without a confirmed result/);
+  assert.match(refusal?.message ?? "", /cannot start/);
+  const requests = await calls();
+  assert.deepEqual(requests.map(({ method }) => method), [
+    "droid.initialize_session", "droid.load_session", "droid.add_user_message",
+  ]);
+  for (const { pid } of requests) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+});
+
+test("aborting a Factory turn stops a stuck process before the callback returns", async () => {
+  const { options, calls } = await fixture("stuck-turn");
+  const abort = new AbortController();
+  let exitError: unknown;
+  await assert.rejects(withFactorySession(options, async ({ sendText }) => {
+    await assert.rejects(
+      sendText("first", {
+        signal: abort.signal,
+        onText: ({ text }) => { if (text === "acknowledged") abort.abort(); },
+      }),
+      /without a confirmed result/,
+    );
+    await assert.rejects(sendText("after abort"), /cannot start/);
+    const [request] = await calls();
+    assert.ok(request);
+    const deadline = performance.now() + 5_000;
+    while (performance.now() < deadline) {
+      try {
+        process.kill(request.pid, 0);
+      } catch (error) {
+        exitError = error;
+        break;
+      }
+      await delay(25);
+    }
+  }), /Factory session creation or operation failed/);
+  assert.equal((exitError as NodeJS.ErrnoException | undefined)?.code, "ESRCH", "Droid should exit before the callback returns");
+  const requests = await calls();
+  assert.deepEqual(requests.map(({ method }) => method), [
+    "droid.initialize_session", "droid.load_session", "droid.add_user_message",
+  ]);
+  for (const { pid } of requests) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 });
 
 for (const mode of framingFailures) {

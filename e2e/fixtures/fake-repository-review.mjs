@@ -1,5 +1,5 @@
 // Used only by the fixture provider binaries inside the executor's disposable provider cwd.
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -135,6 +135,20 @@ function inspectorRejection(prompt, provider) {
   return provider === "codex" ? "Unexpected status 401 Unauthorized" : "Not logged in · Please run /login";
 }
 
+/**
+ * The copied Codex login is stale: another process rotated the daemon's login after the copy.
+ * Rotate the daemon's own login file, as that process would have, then refuse the stale copy.
+ */
+function rotatedLoginRejection(prompt) {
+  if (!prompt.includes("E2E_INSPECTOR_ROTATED_LOGIN")) return null;
+  const copied = JSON.parse(readFileSync(`${process.env.CODEX_HOME}/auth.json`, "utf8")).tokens.access_token;
+  if (copied !== "fixture-stale-login") return null;
+  const login = new URL("../.codex/auth.json", import.meta.url);
+  const stored = JSON.parse(readFileSync(login, "utf8"));
+  writeFileSync(login, JSON.stringify({ ...stored, tokens: { ...stored.tokens, access_token: "fixture-fresh-login" } }));
+  return "unexpected status 401 Unauthorized: OAuth token has been revoked";
+}
+
 export async function runFakeRepositoryReview(provider, argv) {
   writeFileSync(new URL("../repository-provider-invoked", import.meta.url), provider);
   if (argv.includes("--version")) {
@@ -148,7 +162,7 @@ export async function runFakeRepositoryReview(provider, argv) {
     const args = JSON.parse(config.slice(config.indexOf("=") + 1));
     let prompt = "";
     for await (const chunk of process.stdin) prompt += chunk;
-    const rejection = inspectorRejection(prompt, provider);
+    const rejection = inspectorRejection(prompt, provider) ?? rotatedLoginRejection(prompt);
     if (rejection) {
       emit({ type: "error", message: rejection });
       return;

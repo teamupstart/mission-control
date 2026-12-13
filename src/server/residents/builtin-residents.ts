@@ -45,22 +45,85 @@ type BuiltinResidentSettings = Omit<ResidentProfileRevisionInput, "identity" | "
   identity?: Pick<ResidentProfileRevisionInput["identity"], "referenceName">;
   /** The slug of the shipped Persona (`personas/<slug>.md`) that is this built-in's role. */
   persona?: string;
+  /**
+   * A system resident (C1): the daemon launches and relaunches it, the operator customizes it
+   * through overrides, and it stays off the drawer, the dock and the Board. Written into the
+   * revision's identity, where `isSystemResident` reads it; no request can set it.
+   */
+  system?: true;
 };
 
+/**
+ * Copilot's daily wake (`docs/copilot.md#the-daily-wake`). A wake only suggests: Mission Control
+ * refuses every tool that speaks, shows or acts on a wake turn, and lets `copilot_record_learning`
+ * record only the `pendingTip` rewrite. When no tip is pending there is nothing to rewrite, so the
+ * wake records nothing.
+ */
+export const COPILOT_WAKE_PROMPT = [
+  "This is your daily wake. You may only suggest: do not speak, show, change or create anything.",
+  "1. Call copilot_get_learner. If pendingTip is null, reply with one short line saying there is nothing to suggest today, and end the turn.",
+  "2. Otherwise call copilot_get_achievements (it may be refused; carry on without it) and read featuresUsed, the lessons and the preferences.",
+  "3. Call copilot_record_learning with kind pendingTip, the pending tip's ruleId, and text: one personalized suggestion of at most 280 characters, about the same feature as the pending tip, that fits what the person already uses and their teaching level. Do not repeat anything that is learned or dismissed.",
+  "4. Reply with one short line saying the suggestion is ready, and end the turn.",
+].join("\n");
+
+/** Copilot's fallback model: GPT Terra, as the shipped Codex catalog names it (`src/shared/model.ts`). */
+export const COPILOT_FALLBACK_MODEL = "gpt-5.6-terra";
+
 const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
+  copilot: {
+    // Mission Control's guide (`docs/copilot.md`). Its role is the Copilot Persona, and the
+    // knowledge digest follows it in the standing instructions (`launch.ts`).
+    persona: "copilot",
+    identity: { referenceName: "Copilot" },
+    system: true,
+    // Sonnet 5.5 at medium effort, falling back to GPT Terra at medium effort when Claude Code is
+    // missing, signed out or out of usage (R1.3). The fallback is read only while the
+    // `resident-model-fallback` preview is on (`docs/residents.md#model-fallback-preview`).
+    execution: {
+      agent: "claude",
+      model: "claude-sonnet-5-5",
+      effort: "medium",
+      fallback: {
+        agent: "codex",
+        model: COPILOT_FALLBACK_MODEL,
+        effort: "medium",
+        triggers: ["harness-unavailable", "provider-exhausted"],
+        returnPolicy: "next-wake",
+      },
+    },
+    // No connectors and no other MCP servers by default (R2.11): only Mission Control's own,
+    // which a gate narrows to Copilot's tool list.
+    mcp: { nativeSources: "pinned", inheritDefaults: false, selected: [] },
+    // At most one wake a day: the delay bounds are not overridable, so this clamp holds.
+    loop: {
+      enabled: true,
+      prompt: COPILOT_WAKE_PROMPT,
+      delaySeconds: 86_400,
+      minDelaySeconds: 86_400,
+      maxDelaySeconds: 172_800,
+      spendCapUsd: 10,
+      iterationCap: 200,
+    },
+    // The daily wake comes inside these active hours; a message from you is never held.
+    schedule: { enabled: true, days: [1, 2, 3, 4, 5], start: "09:00", end: "18:00", timeZone: null },
+    // Launched by the supervisor, never by a desktop click, so no grant could exist anyway.
+    authority: { controlOtherSessions: false, inspectOtherSessions: false },
+  },
   "bug-fix-inspector": {
     identity: { referenceName: "Bugfix" },
     mcp: { nativeSources: "pinned" },
     execution: { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" },
-    loop: { delaySeconds: 2700, minDelaySeconds: 2700, maxDelaySeconds: 2700, spendCapUsd: 20 },
+    loop: { enabled: true, delaySeconds: 2700, minDelaySeconds: 2700, maxDelaySeconds: 2700, spendCapUsd: 20 },
     authority: { inspectOtherSessions: true },
   },
   "agent-shepherd": {
+    identity: { referenceName: "Shepherd" },
     // Preserve this shipped profile’s existing server set when reconciling an upgrade.
     mcp: { nativeSources: "pinned" },
     execution: { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" },
     board: { colorId: "amber", label: null, pin: true },
-    loop: { spendCapUsd: 40 },
+    loop: { enabled: true, spendCapUsd: 40 },
     // Its role is controlling other sessions. The grant is still only ever given by an
     // operator's desktop Launch click; see docs/residents.md#session-control.
     authority: { controlOtherSessions: true },
@@ -76,7 +139,9 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
     mcp: { nativeSources: "all" },
     execution: { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" },
     board: { colorId: "teal", label: null, pin: true },
-    loop: { spendCapUsd: 40 },
+    // On call: it runs its opening turn and then acts only when the operator talks to it. A
+    // running Sidekick that launched on a loop keeps looping until Restart on new profile.
+    loop: { enabled: false, spendCapUsd: 40 },
     // Like Agent Shepherd, the grant is only ever given by an operator's desktop Launch click.
     authority: { controlOtherSessions: true },
   },
@@ -98,7 +163,7 @@ export function builtinResidentsFrom(
   }
   return Object.entries(settings)
     .sort(([a], [b]) => a.localeCompare(b, "en-US"))
-    .map(([slug, { persona: personaSlug, identity, ...rest }]) => {
+    .map(([slug, { persona: personaSlug, identity, system, ...rest }]) => {
       const document = documents.get(slug);
       if (personaSlug !== undefined && document !== undefined) {
         throw new Error(`built-in resident ${slug} names the Persona ${personaSlug} and also has residents/${slug}.md; choose one`);
@@ -106,14 +171,16 @@ export function builtinResidentsFrom(
       const role = personaSlug === undefined
         ? fromDocument(slug, document)
         : fromPersona(slug, personaSlug, personas);
+      const settings = NewResidentProfileSettingsSchema.parse({
+        ...rest,
+        identity: { ...identity, name: role.name, description: role.description },
+        persona: { personaId: role.personaId },
+        instructions: { markdown: role.instructions },
+      });
+      // After the parse: the request schema strips `system`, which only a shipped entry states.
       return {
         id: builtinResidentProfileId(slug),
-        settings: NewResidentProfileSettingsSchema.parse({
-          ...rest,
-          identity: { ...identity, name: role.name, description: role.description },
-          persona: { personaId: role.personaId },
-          instructions: { markdown: role.instructions },
-        }),
+        settings: system ? { ...settings, identity: { ...settings.identity, system: true } } : settings,
       };
     });
 }

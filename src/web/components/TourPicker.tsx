@@ -33,6 +33,15 @@ function TourIllustration({ kind }: { kind: TourCatalogEntry["preview"]["illustr
           <circle className="tour-art-accent" cx="271" cy={y + 11} r="4" />
           <path className="tour-art-line" d={`M284 ${y + 11}H${[372, 344][i]}`} />
         </g>)}
+      </> : kind === "voice" ? <>
+        <circle className="tour-art-card" cx="80" cy="88" r="34" />
+        <rect className="tour-art-accent" x="72" y="68" width="16" height="28" rx="8" />
+        <path className="tour-art-line" d="M64 88a16 16 0 0 0 32 0M80 104v8" />
+        {[56, 82, 108].map((y, i) => <g key={y}>
+          <rect className="tour-art-card" x={150 + i * 18} y={y - 8} width={250 - i * 18} height="20" rx="10" />
+          <circle className="tour-art-accent" cx={164 + i * 18} cy={y + 2} r="4" />
+          <path className="tour-art-line" d={`M${176 + i * 18} ${y + 2}H${[340, 304, 372][i]}`} />
+        </g>)}
       </> : kind === "library" ? <>
         {[30, 158, 286].map((x) => <g key={x}>
           <rect className="tour-art-card" x={x} y="50" width="112" height="72" rx="6" />
@@ -103,7 +112,7 @@ export function TourPicker({
                   <input type="radio" name="tour-picker-selection" value={entry.id}
                     checked={entry.id === selected.id} autoFocus={entry.id === initialId}
                     onChange={() => setSelectedId(entry.id)} aria-label={entry.title} />
-                  <span><strong>{entry.title}</strong><small>{entry.stopCount} stops</small>
+                  <span><strong>{entry.title}</strong><small>{entry.stopCount} {entry.page ? "steps" : "stops"}</small>
                     {entry.id === featured?.id && <span className="tour-picker-new">New</span>}
                     {entry.recommended && <span className="tour-picker-recommended">Recommended first</span>}
                   </span>
@@ -117,7 +126,9 @@ export function TourPicker({
             <p>{selected.preview.summary}</p>
             <h4>What you’ll learn</h4>
             <ul>{selected.preview.outcomes.map((outcome) => <li key={outcome}>{outcome}</li>)}</ul>
-            <Tooltip label={`Start ${selected.title} from the beginning`}>
+            <Tooltip label={selected.page
+              ? `Open ${selected.title}. It picks up at the step you reached`
+              : `Start ${selected.title} from the beginning`}>
               <button data-dialog-default className="btn btn-primary" onClick={() => onStart(selected.id)}>Start this tour</button>
             </Tooltip>
           </section>

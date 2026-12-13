@@ -2,7 +2,7 @@
 // `$.state` contract mirrors the shared schemas, and `build:mod` produces an installable folder.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -84,11 +84,51 @@ test("build:mod writes through a symlinked output directory into the directory i
     execFileSync(process.execPath, ["--import", "tsx", "scripts/build-mod.ts"], {
       cwd: root, env: { ...process.env, MISSION_MOD_OUT_DIR: link }, stdio: "pipe",
     });
-    assert.ok(existsSync(join(real, "mission-control", ".claude-plugin", "plugin.json")), "built into the resolved directory");
+    assert.ok(existsSync(join(real, "mission-controller", ".claude-plugin", "plugin.json")), "built into the resolved directory");
     assert.equal(lstatSync(link).isSymbolicLink(), true, "the symlink itself was not replaced");
   } finally {
     rmSync(holder, { recursive: true, force: true });
     rmSync(real, { recursive: true, force: true });
+  }
+});
+
+test("the v1 plugin name has one owner: the shared module and the mod's own constant agree", async () => {
+  const { MOD_NAME } = await import("../src/mod/constants.ts");
+  const { MOD_PLUGIN_NAMES } = await import("../src/shared/mod-plugins.ts");
+  assert.equal(MOD_NAME, MOD_PLUGIN_NAMES.v1);
+});
+
+test("the v2 mod builds on its own, under the size Claude Code will load, and is the only mod in the shipped marketplace", async () => {
+  const { MODV2_BUNDLE_MAX_BYTES, buildModV2 } = await import("../scripts/build-modv2.ts");
+  assert.ok(MODV2_BUNDLE_MAX_BYTES < 1024 * 1024, "the guard leaves room under the engine's cap");
+  const out = tempDir("mission-modv2-build-");
+  try {
+    const pluginDir = join(out, "mission-controller");
+    // The build itself refuses a bundle over the guard; this states it rather than relying on that.
+    await buildModV2(pluginDir);
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version: string };
+    const manifest = JSON.parse(readFileSync(join(pluginDir, ".claude-plugin", "plugin.json"), "utf8")) as { name: string; version: string; modApi: number; types: string };
+    assert.equal(manifest.name, "mission-controller");
+    assert.equal(manifest.version, pkg.version);
+    assert.equal(manifest.modApi, MOD_API);
+    assert.ok(existsSync(join(pluginDir, manifest.types)));
+    assert.ok(statSync(join(pluginDir, "hooks", "register.js")).size <= MODV2_BUNDLE_MAX_BYTES);
+    assert.equal((JSON.parse(readFileSync(join(pluginDir, "hooks", "mod-calls.json"), "utf8")) as { checked: boolean }).checked, true);
+    assert.ok(existsSync(join(pluginDir, "hooks", "pulse-dot.js")));
+    assert.ok(existsSync(join(pluginDir, "hooks", "working-glyph.js")));
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+  // v2 is the mod that ships: `build:mod` lists it alone, and v1 is neither listed nor built.
+  const shipped = tempDir("mission-mod-shipped-");
+  try {
+    execFileSync(process.execPath, ["--import", "tsx", "scripts/build-mod.ts"], { cwd: root, env: { ...process.env, MISSION_MOD_OUT_DIR: shipped }, stdio: "pipe" });
+    const market = JSON.parse(readFileSync(join(shipped, ".claude-plugin", "marketplace.json"), "utf8")) as { plugins: { name: string }[] };
+    assert.deepEqual(market.plugins.map((p) => p.name), ["mission-controller"]);
+    assert.equal(existsSync(join(shipped, "mission-controller")), true);
+    assert.equal(existsSync(join(shipped, "mission-control")), false, "v1 is not built into the marketplace");
+  } finally {
+    rmSync(shipped, { recursive: true, force: true });
   }
 });
 
@@ -130,11 +170,27 @@ test("PluginState mirrors every MissionControlModState key, each typed from it",
   for (const [, key, from] of mirrored) assert.equal(key, from);
 });
 
-test("npm run build:mod's script writes an installable folder marketplace that carries the pane", async () => {
+test("npm run build:mod's script writes a marketplace that lists and carries the v2 mod only", () => {
   const out = tempDir("mission-mod-build-");
   try {
     execFileSync(process.execPath, ["--import", "tsx", "scripts/build-mod.ts"], {
-      cwd: root, env: { ...process.env, MISSION_MOD_OUT_DIR: out }, stdio: "pipe",
+      cwd: root, env: { ...process.env, MISSION_MOD_OUT_DIR: out, MISSION_MOD_BUILD_V1: "" }, stdio: "pipe",
+    });
+    const market = JSON.parse(readFileSync(join(out, ".claude-plugin", "marketplace.json"), "utf8")) as { plugins: { name: string; source: string }[] };
+    assert.deepEqual(market.plugins.map((p) => [p.name, p.source]), [["mission-controller", "./mission-controller"]]);
+    assert.ok(existsSync(join(out, "mission-controller", ".claude-plugin", "plugin.json")));
+    assert.ok(existsSync(join(out, "mission-controller", "types", "index.d.ts")));
+    assert.equal(existsSync(join(out, "mission-control")), false, "the retired v1 mod is not built into what ships");
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test("build:mod builds the retired v1 bundle, unlisted, only when its tests ask for it", async () => {
+  const out = tempDir("mission-mod-build-");
+  try {
+    execFileSync(process.execPath, ["--import", "tsx", "scripts/build-mod.ts"], {
+      cwd: root, env: { ...process.env, MISSION_MOD_OUT_DIR: out, MISSION_MOD_BUILD_V1: "1" }, stdio: "pipe",
     });
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version: string };
     const read = (rel: string) => JSON.parse(readFileSync(join(out, rel), "utf8")) as Record<string, unknown>;
@@ -168,9 +224,25 @@ test("npm run build:mod's script writes an installable folder marketplace that c
     }
 
     const market = read(".claude-plugin/marketplace.json") as { plugins: { name: string; source: string }[] };
-    assert.deepEqual(market.plugins.map((p) => [p.name, p.source]), [["mission-control", "./mission-control"]]);
-    assert.ok(existsSync(join(out, market.plugins[0]!.source, ".claude-plugin", "plugin.json")));
+    assert.deepEqual(market.plugins.map((p) => [p.name, p.source]), [["mission-controller", "./mission-controller"]], "v1 is built but never listed");
+    // v2 is versioned and checked as v1 is.
+    const v2 = read("mission-controller/.claude-plugin/plugin.json") as { name: string; version: string; modApi: number };
+    assert.equal(v2.name, "mission-controller");
+    assert.equal(v2.version, read("mission-control/.claude-plugin/plugin.json").version);
+    assert.equal(v2.modApi, 1);
+    assert.equal((read("mission-controller/hooks/mod-calls.json") as { checked: boolean }).checked, true);
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
+});
+
+test("the v2 route check refuses a daemon path outside the allowlist in any file it is given", async () => {
+  const { findDisallowedModCallsIn } = await import("../scripts/mod-calls.mjs");
+  const dir = tempDir("modv2-route-");
+  const bad = join(dir, "bad.ts");
+  const good = join(dir, "good.ts");
+  writeFileSync(bad, 'export const url = "/api/sessions";\n');
+  writeFileSync(good, 'export const url = "/api/health";\n');
+  const refused = findDisallowedModCallsIn(root, [bad, good]);
+  assert.deepEqual(refused.map((r: { path: string }) => r.path), ["/api/sessions"]);
 });

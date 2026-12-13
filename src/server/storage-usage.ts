@@ -336,7 +336,11 @@ function classifyDirectories(
       // proves it visited the replacement as a directory.
       if (!walkedParents.has(name)) ambiguousDirectory = true;
     } else {
-      if (closing.fileInodes.get(name) !== inode || possiblyReplaced(name)) return {kind: "unverified-total"};
+      // An in-place write changes the operand ctime too, so the daemon's own database
+      // files, which it writes throughout the walk and never renames, are judged by inode
+      // alone; their size change during the walk is still compared in `accountRoot`.
+      // Directories keep the ctime check whatever their name.
+      if (closing.fileInodes.get(name) !== inode || (!databaseFiles.has(name) && possiblyReplaced(name))) return {kind: "unverified-total"};
       measuredRootFiles.set(name, lines.get(name)!);
       directories.delete(name);
     }

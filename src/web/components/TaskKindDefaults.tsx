@@ -1,11 +1,12 @@
 import { AGENT_IDENTITY } from "@shared/agent.ts";
-import { launchEffortLevels } from "@shared/harness-capabilities.ts";
+import { launchEffortLevels, pickableAgentTypes } from "@shared/harness-capabilities.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { INHERITED_TASK_AGENT } from "@shared/kind-defaults.ts";
 import { HARNESS_LAUNCHED_TASK_KINDS } from "@shared/task.ts";
 import { TASK_KIND_INFO } from "@shared/task.ts";
 import type { HarnessLaunchedTaskKind } from "@shared/task.ts";
 import type { HarnessesConfig, TaskKindDefault } from "@shared/protocol.ts";
-import { AGENT_TYPES } from "@shared/types.ts";
 import type { AgentType, ThinkingLevel } from "@shared/types.ts";
 import {
   ModelCatalogOptions,
@@ -125,6 +126,7 @@ function reading(optionLabel: string): string {
 export function TaskKindDefaultsGroup({ state }: { state: HarnessesState }): React.JSX.Element {
   const { config, update, error } = state;
   const { resolve: resolveModels } = useHarnessModelCatalogs();
+  const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
   const rows: SettingsMatrixRow[] = [
     {
       key: "kind-inherited",
@@ -209,7 +211,7 @@ export function TaskKindDefaultsGroup({ state }: { state: HarnessesState }): Rea
               }}
             >
               <option value="">Inherit - {AGENT_IDENTITY[INHERITED_TASK_AGENT].label}</option>
-              {AGENT_TYPES.map((a) => (
+              {pickableAgentTypes(geminiEnabled, row.agent).map((a) => (
                 <option key={a} value={a}>
                   {AGENT_IDENTITY[a].label}
                 </option>

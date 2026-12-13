@@ -14,6 +14,11 @@ import {
   skillInstallProblem,
   skillsDirFor,
 } from "./reconcile.ts";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { skillSourceDir } from "./catalog.ts";
+import { sessionDelivery } from "./delivery.ts";
+import { globalLinkDelivers, sessionBundleFor } from "./session-bundle.ts";
 
 export type RequiredSkillCommand =
   | { ok: true; command: string }
@@ -23,20 +28,58 @@ export interface RequiredSkillCommandDeps {
   config: () => SkillsConfig;
   catalog: () => Catalog;
   acks: () => Map<string, number>;
+  /** Whether a session of this kind that is about to LAUNCH could be given the skill. */
   installProblem: (agent: AgentType, id: string) => string | null;
+  /**
+   * Whether THIS live session has the skill. Optional so a caller that injects only
+   * `installProblem` keeps its single answer for both questions.
+   */
+  sessionInstallProblem?: (session: Pick<Session, "id" | "agent">, id: string) => string | null;
   command: (agent: AgentType, name: string) => string | null;
+}
+
+/** The machine-wide link check: the skill's link in this harness's own folder is ours and live. */
+function globalInstallProblem(agent: AgentType, id: string): string | null {
+  const spec = HARNESS_CAPABILITIES[agent].skills;
+  return spec
+    ? skillInstallProblem(id, skillsDirFor(spec))
+    : `${AGENT_IDENTITY[agent].label} does not load Mission Control skills`;
+}
+
+/**
+ * Launch-time: under session delivery a new session receives the skill from its own bundle,
+ * which is copied from the catalog, so the question is whether the catalog can provide it. A
+ * global link is not required, and during the rollout it would not be enough to ask about.
+ */
+export function launchInstallProblem(agent: AgentType, id: string): string | null {
+  if (!sessionDelivery(agent)) return globalInstallProblem(agent, id);
+  return existsSync(join(skillSourceDir(id), "SKILL.md"))
+    ? null
+    : `The required ${id} skill is unavailable in this build.`;
+}
+
+/**
+ * Live-session: the skill reaches this session from EITHER source - its bundle holds it, or one
+ * of our global links delivers it to a folder this harness reads (the duplicate rule's own
+ * check, so the gate and the bundle cannot disagree). Refused only when neither does.
+ *
+ * A session with no bundle that is not under session delivery keeps the machine-wide check it
+ * always had, so with the flag off this is exactly the gate that shipped before.
+ */
+export function liveSessionInstallProblem(session: Pick<Session, "id" | "agent">, id: string): string | null {
+  const bundle = sessionBundleFor(session);
+  if (bundle?.skills.includes(id)) return null;
+  if (!bundle && !sessionDelivery(session.agent)) return globalInstallProblem(session.agent, id);
+  if (globalLinkDelivers(session.agent, id)) return null;
+  return `${id} is switched on but this session has it neither in its own skill folder nor from a global link - start a new session to load it`;
 }
 
 const defaultDeps: RequiredSkillCommandDeps = {
   config: getSkillsConfig,
   catalog: readCatalog,
   acks: getSkillsAcks,
-  installProblem: (agent, id) => {
-    const spec = HARNESS_CAPABILITIES[agent].skills;
-    return spec
-      ? skillInstallProblem(id, skillsDirFor(spec))
-      : `${AGENT_IDENTITY[agent].label} does not load Mission Control skills`;
-  },
+  installProblem: launchInstallProblem,
+  sessionInstallProblem: liveSessionInstallProblem,
   command: skillCommand,
 };
 
@@ -109,7 +152,12 @@ export function requiredSkillCommand(
   id: string,
   deps: RequiredSkillCommandDeps = defaultDeps,
 ): RequiredSkillCommand {
-  const resolved = skillInvocationForAgent(session.agent, id, deps);
+  const live = deps.sessionInstallProblem;
+  const resolved = skillInvocationForAgent(
+    session.agent,
+    id,
+    live ? { ...deps, installProblem: () => live(session, id) } : deps,
+  );
   if (!resolved.ok) return resolved;
 
   // A null reload command means the harness watches its skills directory itself. For a

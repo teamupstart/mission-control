@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import type { Page } from "@playwright/test";
 
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { writeCodexCatalogMode } from "../fixtures/fake-agents.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 /**
@@ -32,6 +33,39 @@ import { expect, test } from "../fixtures/test.ts";
  */
 
 const EVIDENCE = artifactsDir("settings-foreman-inspector-models");
+
+test("the inherited Codex review model follows catalog changes", async ({ dashboard, daemon }) => {
+  await openModels(dashboard, daemon.baseURL);
+  await dashboard.getByRole("combobox", { name: "Foreman Review provider" }).selectOption("codex");
+  const model = dashboard.getByRole("combobox", { name: "Foreman Review model" });
+  const inherited = model.locator('option[value=""]');
+  await expect(model).toHaveValue("");
+  await expect(inherited).toHaveText("Default - gpt-6-sol");
+
+  writeCodexCatalogMode(daemon.home, "new-sol");
+  const refresh = () => dashboard.request.get(`${daemon.baseURL}/api/harnesses/models?refresh=1`);
+  await expect(await refresh()).toBeOK();
+  await expect(inherited).toHaveText("Default - gpt-6.10-sol");
+  await shoot(dashboard, "codex-live-sol-default", "models/foreman");
+
+  const persona = await dashboard.request.get(`${daemon.baseURL}/api/personas/defaults`);
+  expect((await persona.json()).models.codex.id).toBe("gpt-6.10-sol");
+  await dashboard.getByRole("combobox", { name: "Inspector Review provider" }).selectOption("codex");
+  const inspector = dashboard.getByRole("combobox", { name: "Inspector Review model" });
+  await expect(inspector.locator('option[value=""]')).toHaveText("Default - gpt-6.10-sol");
+
+  // Pin a visible old Sol, then lose discovery while the daemon still has stale picker rows.
+  await model.selectOption("gpt-6-sol");
+  await expect.poll(async () => {
+    const response = await dashboard.request.get(`${daemon.baseURL}/api/foreman/config`);
+    return (await response.json()).reviewModel;
+  }).toBe("gpt-6-sol");
+  writeCodexCatalogMode(daemon.home, "failure");
+  await expect(await refresh()).toBeOK();
+  await expect(inspector.locator('option[value=""]')).toHaveText("Default - gpt-6.2-sol");
+  await openModels(dashboard, daemon.baseURL);
+  await expect(model).toHaveValue("gpt-6-sol");
+});
 
 /**
  * `into` scrolls a group into frame first. The settings body is its own scroller inside a
@@ -137,7 +171,7 @@ test("two Foreman roles run on different providers, and only those roles move", 
   const status = await (await fetch(`${daemon.baseURL}/api/foreman/status`)).json();
   expect(status.roleRunners.review.id).toBe("codex");
   expect(status.roleRunners.triage.id).toBe("claude");
-  expect(status.models.review.id).toBe("gpt-6.2-sol");
+  expect(status.models.review.id).toBe("gpt-6-sol");
   expect(status.models.triage.id).toBe("claude-haiku-4-5");
   await shoot(dashboard, "02-roles-split-across-providers", "models/foreman");
 });
@@ -198,7 +232,7 @@ test("a Foreman role's own provider change resets only that role's stranded mode
   // that an id was dropped.
   await expect(
     dashboard.getByRole("combobox", { name: "Foreman Review model" }).getByRole("option").first(),
-  ).toHaveText(/Default - gpt-6.2-sol/);
+  ).toHaveText("Default - gpt-6-sol");
   // The neighbour is untouched. A blanket clear and a targeted reset differ only here.
   await expect(dashboard.getByRole("combobox", { name: "Foreman Verify model" })).toHaveValue(
     "claude-sonnet-5",
@@ -231,7 +265,7 @@ test("the Inspector's review row is here, and its Inherit follows the app-wide d
     status.runner.id,
     "an unset Inspector provider ignored the app-wide default",
   ).toBe("codex");
-  expect(status.model.id).toBe("gpt-6.2-sol");
+  expect(status.model.id).toBe("gpt-6-sol");
   await shoot(dashboard, "05-inspector-inherits-app-wide", "models/inspector");
 });
 
@@ -387,7 +421,7 @@ test("an Inspector pair no writer could reach is refused, and the row says what 
   ).toBeVisible();
 
   const status = await (await fetch(`${daemon.baseURL}/api/inspector/status`)).json();
-  expect(status.model.id, "a deep call gets a deep substitute").toBe("gpt-6.2-sol");
+  expect(status.model.id, "a deep call gets a deep substitute").toBe("gpt-6-sol");
   expect(status.model.unsupported).toBe("claude-opus-5");
   await shoot(dashboard, "11-inspector-dropped-model", "models/inspector");
 });

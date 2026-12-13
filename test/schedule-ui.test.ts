@@ -7,6 +7,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ScheduleCatalog } from "../src/web/components/schedules/ScheduleCatalog.tsx";
 import { ScheduleDetail } from "../src/web/components/schedules/ScheduleDetail.tsx";
+import { ArchivedScheduleDetail } from "../src/web/components/schedules/ArchivedScheduleDetail.tsx";
 import { ScheduleEditor } from "../src/web/components/schedules/ScheduleEditor.tsx";
 import { SchedulePreview } from "../src/web/components/schedules/SchedulePreview.tsx";
 import { BacklogColumn } from "../src/web/components/layouts/BacklogColumn.tsx";
@@ -84,6 +85,10 @@ test("the catalog lists live schedules with their server-derived health", () => 
       onSelect: () => {},
       connected: true,
       hasSnapshot: true,
+      filter: "all",
+      onFilterChange: () => {},
+      archivedCount: null,
+      onRequestArchive: () => {},
     }),
   );
   assert.match(html, /Alpha/);
@@ -98,7 +103,7 @@ test("the catalog lists live schedules with their server-derived health", () => 
   assert.match(html, /rm-row is-selected/);
   // The rail is a real list of real list items. `<button role="listitem">` replaced the
   // implicit button role, so assistive tech was never told the row could be activated.
-  assert.match(html, /<ul class="rm-catalog-rows"><li>/);
+  assert.match(html, /<ul class="rm-catalog-rows"><li class="rm-row-item">/);
   assert.doesNotMatch(html, /role="listitem"/);
   // Execution mode is uniform in V1, so it is not per-row information - it used to be a
   // column that truncated mid-word to `local-catc…` on every row.
@@ -113,6 +118,10 @@ test("the catalog shows a disconnected banner instead of fetching, and an empty 
       onSelect: () => {},
       connected: false,
       hasSnapshot: true,
+      filter: "all",
+      onFilterChange: () => {},
+      archivedCount: null,
+      onRequestArchive: () => {},
     }),
   );
   assert.match(disconnected, /Live connection lost/);
@@ -124,6 +133,10 @@ test("the catalog shows a disconnected banner instead of fetching, and an empty 
       onSelect: () => {},
       connected: true,
       hasSnapshot: true,
+      filter: "all",
+      onFilterChange: () => {},
+      archivedCount: null,
+      onRequestArchive: () => {},
     }),
   );
   assert.match(empty, /No recurring missions yet/);
@@ -136,7 +149,8 @@ test("the detail is honest about local catch-up: never on-time, never asleep exe
       workflowSummaries: [],
       schedule,
       onEdit: () => {},
-      onArchived: () => {},
+      onRequestArchive: () => {},
+      onRequestDelete: () => {},
     }),
   );
   assert.match(html, /No work runs while this laptop is asleep or powered off/);
@@ -165,7 +179,8 @@ test("the detail leads with what the mission does, not with derived restatements
       workflowSummaries: [],
       schedule: mkSchedule(),
       onEdit: () => {},
-      onArchived: () => {},
+      onRequestArchive: () => {},
+      onRequestDelete: () => {},
     }),
   );
   const brief = html.indexOf("rm-brief");
@@ -183,7 +198,8 @@ test("the detail names the stored after-work Workflow, and says so when there is
       schedule: mkSchedule(),
       workflowSummaries: [...WORKFLOWS],
       onEdit: () => {},
-      onArchived: () => {},
+      onRequestArchive: () => {},
+      onRequestDelete: () => {},
     }),
   );
   assert.match(none, /After work/);
@@ -194,7 +210,8 @@ test("the detail names the stored after-work Workflow, and says so when there is
       schedule: mkSchedule({ template: mkScheduleTemplate({ workflowId: "wf-review" }) }),
       workflowSummaries: [...WORKFLOWS],
       onEdit: () => {},
-      onArchived: () => {},
+      onRequestArchive: () => {},
+      onRequestDelete: () => {},
     }),
   );
   assert.match(armed, /No-Mistakes Review · v2/);
@@ -226,7 +243,8 @@ test("the detail's Run now explains it files a backlog task, not that it runs an
       workflowSummaries: [],
       schedule: mkSchedule(),
       onEdit: () => {},
-      onArchived: () => {},
+      onRequestArchive: () => {},
+      onRequestDelete: () => {},
     }),
   );
   assert.match(html, /work now as a backlog task - it does not run an agent/);
@@ -392,6 +410,10 @@ test("the catalog marks an unreadable execution mode", () => {
       onSelect: () => {},
       connected: true,
       hasSnapshot: true,
+      filter: "all",
+      onFilterChange: () => {},
+      archivedCount: null,
+      onRequestArchive: () => {},
     }),
   );
   assert.match(html, /unreadable/);
@@ -406,7 +428,8 @@ test("the detail prevents newer-build schedules from being edited", () => {
         unreadable: { reason: "Unknown execution mode", fields: ["executionMode"] },
       }),
       onEdit: () => {},
-      onArchived: () => {},
+      onRequestArchive: () => {},
+      onRequestDelete: () => {},
     }),
   );
   assert.match(html, /cannot be edited safely/);
@@ -426,7 +449,8 @@ test("the detail disables Resume for a paused newer-build schedule, but not Paus
         unreadable: { reason: "Unknown execution mode", fields: ["executionMode"] },
       }),
       onEdit: () => {},
-      onArchived: () => {},
+      onRequestArchive: () => {},
+      onRequestDelete: () => {},
     }),
   );
   assert.match(paused, /<button class="btn" disabled=""[^>]*>Resume<\/button>/);
@@ -441,7 +465,8 @@ test("the detail disables Resume for a paused newer-build schedule, but not Paus
         unreadable: { reason: "Unknown execution mode", fields: ["executionMode"] },
       }),
       onEdit: () => {},
-      onArchived: () => {},
+      onRequestArchive: () => {},
+      onRequestDelete: () => {},
     }),
   );
   // Pause is not disabled by unreadability - only busy would disable it.
@@ -558,8 +583,9 @@ test("confirmation and standby simulation seal their underlying controls", () =>
     path.join(WEB, "components/schedules/SchedulePreview.tsx"),
     "utf8",
   );
-  assert.match(panel, /className="rm-topline" inert=\{confirmDiscard !== null\}/);
-  assert.match(panel, /className="rm-content" inert=\{confirmDiscard !== null\}/);
+  assert.match(panel, /const sealed = confirmDiscard !== null \|\| pendingAction !== null;/);
+  assert.match(panel, /className="rm-topline" inert=\{sealed\}/);
+  assert.match(panel, /className="rm-content" inert=\{sealed\}/);
   assert.match(panel, /className="btn btn-danger"\s+disabled=\{editorBusy\}/);
   assert.match(preview, /sleepStartedAt !== standbyWindowRef\.current\.sleepStartedAt/);
   assert.match(preview, /resumedAt !== standbyWindowRef\.current\.resumedAt/);
@@ -646,4 +672,139 @@ test("generated-task links route without abandoning retained audits", () => {
   const history = readFileSync(path.join(WEB, "components/schedules/ScheduleSpine.tsx"), "utf8");
   assert.match(history, /function TaskLink/);
   assert.match(history, /rm-task-inert/);
+});
+
+// ---- archive and delete: discoverable, in every state ----
+
+test("Archive and Delete sit in the detail header, above the spine, in every mission state", () => {
+  // Archive used to live in the foot, below the whole spine, where a mission with any
+  // history pushed it out of sight: the operator looked for a way to retire a mission and
+  // did not find one. It is offered beside Pause and Edit now, whatever the state.
+  for (const schedule of [
+    mkSchedule(),
+    mkSchedule({ enabled: false, health: "paused" }),
+    mkSchedule({ health: "attention", healthReasons: ["last-run-failed"] }),
+    mkSchedule({
+      executionMode: null,
+      unreadable: { reason: "Unknown execution mode", fields: ["executionMode"] },
+    }),
+  ]) {
+    const html = renderToStaticMarkup(
+      createElement(ScheduleDetail, {
+        workflowSummaries: [],
+        schedule,
+        onEdit: () => {},
+        onRequestArchive: () => {},
+        onRequestDelete: () => {},
+      }),
+    );
+    const actions = html.indexOf("rm-detail-actions");
+    const archive = html.indexOf(">Archive</button>");
+    const del = html.indexOf(">Delete</button>");
+    const spine = html.indexOf("rm-spine");
+    assert.ok(actions > 0 && archive > actions && archive < spine, "Archive is in the header");
+    assert.ok(del > actions && del < spine, "Delete is in the header");
+    assert.doesNotMatch(html, /<button class="btn" disabled=""[^>]*>Archive<\/button>/);
+    assert.match(html, /btn-danger-ghost"[^>]*>Delete<\/button>/);
+  }
+});
+
+test("the rail offers Archive per row and a way into archived missions", () => {
+  const live = renderToStaticMarkup(
+    createElement(ScheduleCatalog, {
+      schedules: [mkSchedule({ id: "a", name: "Alpha" })],
+      selectedId: "a",
+      onSelect: () => {},
+      connected: true,
+      hasSnapshot: true,
+      filter: "all",
+      onFilterChange: () => {},
+      archivedCount: 3,
+      onRequestArchive: () => {},
+    }),
+  );
+  assert.match(live, /aria-label="Archive Alpha"/);
+  assert.match(live, /aria-pressed="false"[^>]*>Archived<span class="rm-archived-count">3<\/span>/);
+
+  const archived = renderToStaticMarkup(
+    createElement(ScheduleCatalog, {
+      schedules: [mkSchedule({ id: "z", name: "Zulu", archivedAt: 1_753_600_000_000, enabled: false })],
+      selectedId: "z",
+      onSelect: () => {},
+      connected: true,
+      hasSnapshot: true,
+      filter: "archived",
+      onFilterChange: () => {},
+      archivedCount: 1,
+      onRequestArchive: () => {},
+    }),
+  );
+  assert.match(archived, /Zulu/);
+  assert.match(archived, /Archived missions do not run/);
+  assert.match(archived, /aria-pressed="true"[^>]*>← Live missions/);
+  assert.doesNotMatch(archived, /aria-label="Archive Zulu"/, "an archived row is not archived again");
+
+  const none = renderToStaticMarkup(
+    createElement(ScheduleCatalog, {
+      schedules: [],
+      selectedId: null,
+      onSelect: () => {},
+      connected: true,
+      hasSnapshot: true,
+      filter: "archived",
+      onFilterChange: () => {},
+      archivedCount: 0,
+      onRequestArchive: () => {},
+    }),
+  );
+  assert.match(none, /No archived missions\./);
+});
+
+test("an archived mission offers Unarchive and Delete, and no Edit", () => {
+  const html = renderToStaticMarkup(
+    createElement(ArchivedScheduleDetail, {
+      schedule: mkSchedule({ archivedAt: 1_753_600_000_000, enabled: false, nextRunAt: null }),
+      busy: false,
+      onUnarchive: () => {},
+      onRequestDelete: () => {},
+    }),
+  );
+  assert.match(html, />Unarchive<\/button>/);
+  assert.match(html, />Delete<\/button>/);
+  assert.doesNotMatch(html, />Edit<\/button>/);
+  assert.match(html, /Unarchive brings it back paused/);
+});
+
+test("the panel confirms Archive and Delete in one place, naming what each removes", () => {
+  const panel = readFileSync(path.join(WEB, "components/RecurringMissionsPanel.tsx"), "utf8");
+  assert.match(panel, /permanently\?/);
+  assert.match(panel, /removes the mission, its schedule and its run history\. It cannot be undone\./);
+  assert.match(panel, /Tasks it already filed keep working/);
+  assert.match(panel, /with its run history kept/);
+  assert.match(panel, /role="alertdialog"/);
+});
+
+test("a failed Archived read says so with a Retry, and never claims the list is empty", () => {
+  const render = (archivedFailed: boolean) => renderToStaticMarkup(
+    createElement(ScheduleCatalog, {
+      schedules: [],
+      selectedId: null,
+      onSelect: () => {},
+      connected: true,
+      hasSnapshot: true,
+      filter: "archived",
+      onFilterChange: () => {},
+      archivedCount: null,
+      archivedFailed,
+      onRetryArchived: () => {},
+      onRequestArchive: () => {},
+    }),
+  );
+  const failed = render(true);
+  assert.match(failed, /role="alert"[^>]*>Archived missions could not be loaded\./);
+  assert.match(failed, />Retry<\/button>/);
+  assert.doesNotMatch(failed, /No archived missions\./);
+  const empty = render(false);
+  assert.match(empty, /No archived missions\./);
+  assert.doesNotMatch(empty, /could not be loaded/);
 });

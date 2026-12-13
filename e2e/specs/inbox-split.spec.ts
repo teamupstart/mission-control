@@ -112,6 +112,86 @@ test("the inbox selects, moves on after an answer and a Mark read, filters, and 
   await page.keyboard.press("k");
   await expect(first).toHaveAttribute("aria-selected", "true");
 
+  // ArrowDown and ArrowUp step the list as J and K do, wherever focus is: on a tab, on the pane
+  // itself and on a control inside the pane (whose card is replaced by the step). Focus follows
+  // the selection to its row in every case, never left on a tab or a removed button.
+  const secondRow = list.getByRole("option", { name: /Should CI fail on warnings\?/ });
+  await inbox.getByRole("tab", { name: /All/ }).focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(secondRow).toHaveAttribute("aria-selected", "true");
+  await expect(secondRow).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  await expect(first).toBeFocused();
+  await pane.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(secondRow).toHaveAttribute("aria-selected", "true");
+  await expect(secondRow).toBeFocused();
+  await expect(pane).toContainText("Should CI fail on warnings?");
+  await page.keyboard.press("ArrowUp");
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  await expect(first).toBeFocused();
+  await expect(pane).toContainText("Which linter should this repo use?");
+  await expect(pane).toContainText("Which linter should this repo use?");
+  await pane.getByPlaceholder("Your answer…").fill("draft");
+  await pane.getByRole("button", { name: "Send answer" }).focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(secondRow).toHaveAttribute("aria-selected", "true");
+  await expect(secondRow).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  await expect(first).toBeFocused();
+  // At either end a step is clamped: the selection and the focus stay exactly where they were.
+  await first.focus();
+  await page.keyboard.press("ArrowUp");
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  await expect(first).toBeFocused();
+  const lastRow = list.getByRole("option", { name: /Dependency audit done/ });
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect(lastRow).toHaveAttribute("aria-selected", "true");
+  await expect(lastRow).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(lastRow).toHaveAttribute("aria-selected", "true");
+  await expect(lastRow).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  await expect(first).toBeFocused();
+  const allTab = inbox.getByRole("tab", { name: /All/ });
+  await allTab.focus();
+  await page.keyboard.press("ArrowUp");
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  await expect(allTab).toBeFocused();
+  // A focused region that scrolls keeps the arrows to scroll itself (a code block in a card), where
+  // the pane, which also scrolls, does not: the steps above came from the pane and its controls.
+  await pane.evaluate((element) => {
+    const block = document.createElement("pre");
+    block.id = "e2e-scroll-region";
+    block.tabIndex = 0;
+    block.style.cssText = "overflow:auto;height:40px;flex:none;margin:0";
+    block.textContent = Array.from({ length: 80 }, (_, i) => `line ${i}`).join("\n");
+    element.appendChild(block);
+  });
+  const region = pane.locator("#e2e-scroll-region");
+  await region.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect.poll(() => region.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  await expect(pane).toContainText("Which linter should this repo use?");
+  await expect(region).toBeFocused();
+  await region.evaluate((element) => element.remove());
+  // Typing in the answer box keeps its own arrows: the selection stays where it is.
+  const field = pane.getByPlaceholder("Your answer…");
+  await field.click();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowUp");
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  // Left and Right stay the tablist's own; the selected row does not change either.
+  await inbox.getByRole("tab", { name: /All/ }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(first).toHaveAttribute("aria-selected", "true");
+
   await pane.getByPlaceholder("Your answer…").fill("eslint");
   await pane.getByRole("button", { name: "Send answer" }).click();
   await expect(first).toHaveCount(0);
@@ -172,6 +252,25 @@ test("the inbox selects, moves on after an answer and a Mark read, filters, and 
   await expect(pane).toBeVisible();
   await expect(pane).toContainText("Should CI fail on warnings?");
   await capture(inbox, "03-narrow-detail", page);
+
+  // Stacked, the list is hidden behind the pane, so a key step cannot move focus to its row: the
+  // selection still follows the arrows, and focus rests on the pane rather than on a removed control.
+  await ask(daemon, session.cwd!, "Is a third question welcome?");
+  // Role queries skip a hidden list, so the rows are found by CSS here.
+  const hiddenRow = (text: RegExp) => inbox.locator(".inbox-split-list [role='option']", { hasText: text });
+  const third = hiddenRow(/Is a third question welcome\?/);
+  const secondHidden = hiddenRow(/Should CI fail on warnings\?/);
+  await expect(third).toHaveCount(1);
+  await pane.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(third).toHaveAttribute("aria-selected", "true");
+  await expect(pane).toContainText("Is a third question welcome?");
+  await expect(pane).toBeFocused();
+  await expect(list).toBeHidden();
+  await page.keyboard.press("ArrowUp");
+  await expect(secondHidden).toHaveAttribute("aria-selected", "true");
+  await expect(pane).toContainText("Should CI fail on warnings?");
+  await expect(pane).toBeFocused();
 });
 
 /** The fake Codex answers this by raising `request_user_input` and blocking on it: a parked menu. */

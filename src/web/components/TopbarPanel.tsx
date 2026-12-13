@@ -8,6 +8,7 @@ import {
   setTopbarItemCompact,
   setTopbarItemShown,
   TOPBAR_ITEMS,
+  topbarItemAvailable,
   useTopbarLayout,
   type CompactableTopbarItemId,
   type OptionalTopbarItemId,
@@ -17,6 +18,7 @@ import { PREVIEW_FOREMAN, PREVIEW_TOPBAR_FLEET, previewFleetCost } from "../lib/
 import { LineDensityPanel } from "./LineDensityPanel.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { Topbar } from "./Topbar.tsx";
+import { useAchievementsShown, useTopbarItemContext } from "../achievements/availability.ts";
 
 const noop = (): void => {};
 const noopAsync = async (): Promise<void> => {};
@@ -35,7 +37,7 @@ const noopAsync = async (): Promise<void> => {};
  * second "Dispatch" button in the accessibility tree is a second answer to "where is
  * Dispatch". The checklist beside it is the accessible statement of the same choices.
  */
-function TopbarPreview({ layout }: { layout: TopbarLayout }): React.JSX.Element {
+function TopbarPreview({ layout, achievements }: { layout: TopbarLayout; achievements: boolean }): React.JSX.Element {
   const stageRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(1);
@@ -87,6 +89,7 @@ function TopbarPreview({ layout }: { layout: TopbarLayout }): React.JSX.Element 
             onOpenForemanSettings={noop}
             onOpenDispatch={noop}
             onOpenFeedback={noop}
+            {...(achievements ? { onOpenAchievements: noop } : {})}
             gearDot={null}
             gearPhrase={null}
             onGear={noop}
@@ -116,7 +119,11 @@ function TopbarPreview({ layout }: { layout: TopbarLayout }): React.JSX.Element 
  */
 export function TopbarPanel(): React.JSX.Element {
   const layout = useTopbarLayout();
-  const optional = TOPBAR_ITEMS.filter((item) => item.kind === "optional");
+  // A gated item (the ✦ glyph) is listed only while it exists, by the predicate on its entry.
+  const context = useTopbarItemContext();
+  const optional = TOPBAR_ITEMS.filter((item) => item.kind === "optional" && topbarItemAvailable(item, context));
+  // The preview draws the glyph exactly as App does: with a handler while achievements are shown.
+  const achievements = useAchievementsShown();
   const compactable = TOPBAR_ITEMS.filter((item) => item.kind === "compactable");
   const customized = layout.hidden.length > 0 || layout.compact.length > 0;
 
@@ -137,7 +144,7 @@ export function TopbarPanel(): React.JSX.Element {
         still minimizes what is left when the window runs out of room.
       </p>
 
-      <TopbarPreview layout={layout} />
+      <TopbarPreview layout={layout} achievements={achievements} />
 
       <div className="topbar-customizer">
         <div className="board-card-checklist">

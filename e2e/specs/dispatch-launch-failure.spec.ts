@@ -407,7 +407,7 @@ test("scout, MCP, Foreman-route, recurring-mission and resident launches all rea
 
     // A resident launched from its profile, which has no Backlog to return to.
     const personas = await api<Array<{ id: string; name: string }>>(daemon, "/api/personas");
-    const profile = await api<{ id: string }>(daemon, "/api/residents/profiles", { settings: {
+    const profile = await api<{ id: string }>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
       identity: { name: "Lease Wrangler" }, persona: { personaId: personas[0]!.id },
       workspace: { defaultRepoRoot: daemon.repo },
     } });

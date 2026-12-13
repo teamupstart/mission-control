@@ -505,7 +505,7 @@ test("standing-instruction mechanisms preserve every persisted index", () => {
   assert.deepEqual(STANDING_INSTRUCTIONS_MECHANISMS, [
     "none", "prompt-prefix", "claude-append-system-prompt",
     "claude-sdk-system-prompt-append", "codex-developer-instructions",
-    "pi-append-system-prompt",
+    "pi-append-system-prompt", "gemini-home-memory", "agy-system-prompt-append",
   ]);
   // Both Pi runtimes name the SAME mechanism, and that is the point rather than a
   // coincidence: `--append-system-prompt` is the CLI spelling of the resource-loader option
@@ -515,4 +515,8 @@ test("standing-instruction mechanisms preserve every persisted index", () => {
   assert.equal(standingInstructionsChannel("pi", "sdk"), "pi-append-system-prompt");
   // Codex terminal is now the live prover of the prompt-prefix fallback.
   assert.equal(standingInstructionsChannel("codex", "terminal"), null);
+  // Gemini runs on agy acp alone, and carries the block in `session/new`'s system-prompt append.
+  // `gemini-home-memory` stays in the list (append-only) but nothing names it any more.
+  assert.equal(standingInstructionsChannel("gemini", "sdk"), "agy-system-prompt-append");
+  assert.equal(standingInstructionsChannel("gemini", "terminal"), null);
 });

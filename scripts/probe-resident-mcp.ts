@@ -3,7 +3,8 @@
  * (`HARNESS_CAPABILITIES[agent].mcpSelection`). Run:
  *
  *   npm run build:resident-mcp-launcher && node --import tsx scripts/probe-resident-mcp.ts
- * Add `--codex-native` to exercise just Codex's all-native launch and resume paths.
+ * Add `--codex-native` to exercise just Codex's all-native launch and resume paths. Gemini's
+ * isolation on `agy acp` (a private `--gemini-dir`) is measured by `scripts/probe-antigravity.ts`.
  *
  * Drives the PRODUCTION drivers (`claudeSdkSpec`, `codexSdkSpec`) against the real `claude` and
  * `codex` binaries, with every home, configuration and state directory disposable and both model

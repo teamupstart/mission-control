@@ -78,7 +78,8 @@ test("an unreadable or absent store owes nothing rather than failing the dashboa
 });
 
 test("what this browser owes brings the tour back over a record that reads it as seen", () => {
-  const available = TOUR_ENTRIES.map((entry) => entry.id);
+  // Voice practice, announced later, is left out: this pins the residents debt alone.
+  const available = TOUR_ENTRIES.map((entry) => entry.id).filter((id) => id !== "voice-practice");
   // The daemon kept "seen" because the midway write was refused; the browser owes it.
   const announced = ["residents", "from-a-newer-build"];
   assert.equal(pendingTourAnnouncement(announced, available), null);

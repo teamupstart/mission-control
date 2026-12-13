@@ -23,6 +23,7 @@ const flags = await import("../src/server/feature-flags/index.ts");
 const shared = await import("../src/shared/home-dispatch.ts");
 const { dispatchBannerPlain } = await import("../src/shared/home-dispatch-banner.ts");
 const drafts = await import("../src/server/home-dispatch/drafts.ts");
+const { patchWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 const { resolveDispatchRuntime } = await import("../src/server/harnesses.ts");
 const { configuredTerminalDeps } = await import("../src/server/terminals-config.ts");
 const { OK, fakeEmulator, fakeMultiplexer } = await import("./helpers/terminal-fakes.ts");
@@ -86,19 +87,26 @@ mkdirSync(plain);
 
 let dispatched: Array<{ id: string; options: unknown }> = [];
 let dispatchResult: { ok: true } | { ok: false; error: string } = { ok: true };
+/** When set, a start waits for it, so a test can retry while the start is still running. */
+let dispatchGate: Promise<void> | null = null;
 
 beforeEach(() => {
   assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "headless-mode", enabled: true }).ok, true);
   const d = openDb();
   d.exec("DELETE FROM home_dispatch_sessions");
   drafts.clearHomeDispatchDrafts();
+  // The fixture repository stays untrusted, so a delivery Workflow cannot arm: registering a
+  // session would otherwise trust it (`autoTrustRepos`), and the refusal cases need it refused.
+  patchWorkflowPolicy({ autoTrustRepos: false, repoAllowlist: [] });
   mock.restoreAll();
   mock.method(Date, "now", Date.now);
   dispatched = [];
   dispatchResult = { ok: true };
+  dispatchGate = null;
   // Starting a task would launch a real agent; record the call instead.
   mock.method(tasks, "dispatch", async (id: string, opts: unknown) => {
     dispatched.push({ id, options: opts });
+    if (dispatchGate) await dispatchGate;
     return dispatchResult.ok ? { ok: true as const, task: registry.getTask(id)! } : { ok: false as const, error: dispatchResult.error };
   });
 });
@@ -302,7 +310,23 @@ test("backlog files a shelved task with its origin stamped and starts nothing", 
   assert.equal(row.origin_repo, repo, "the session's own repository, though the task targets another");
   assert.equal(row.origin_session_id, "s1");
   assert.equal(row.agent, "claude");
-  assert.equal((await confirm(draft.draftId, "backlog")).status, 404, "the draft is gone");
+  const again = await confirm(draft.draftId, "backlog");
+  assert.equal(again.status, 200, "the same confirm sent again is answered, not refused");
+  assert.deepEqual(await again.json(), result, "with the original result, and no second task");
+  assert.equal((await post("/dispatch/drafts/" + draft.draftId, { sessionId: "s1", words: "y" })).status, 404, "the draft itself is gone");
+});
+
+test("a confirm sent again after a lost reply replays the original start result and starts nothing twice", async () => {
+  await register("s1", repo);
+  const draft = (await createDraft({ kind: "scout", words: "look into the flaky test" })).body;
+  const first = shared.HomeDispatchConfirmResultSchema.parse(await (await confirm(draft.draftId, "start")).json());
+  const again = await confirm(draft.draftId, "start");
+  assert.equal(again.status, 200);
+  assert.deepEqual(await again.json(), first);
+  assert.equal(dispatched.length, 1, "the replay does not dispatch again");
+  await register("s2", repo);
+  assert.equal((await confirm(draft.draftId, "start", "s2")).status, 404, "another session cannot replay it");
+  assert.equal((await confirm(draft.draftId, "backlog")).status, 409, "nor can another choice");
 });
 
 test("start files the task disabled and starts it with an override, passing no runtime", async () => {
@@ -320,6 +344,31 @@ test("start files the task disabled and starts it with an override, passing no r
   assert.equal(row.origin_surface, "home-session");
 });
 
+test("a confirm sent again while the start is still running waits for it and gets the same result, filing nothing twice", async () => {
+  await register("s1", repo);
+  let release!: () => void;
+  dispatchGate = new Promise<void>((resolve) => { release = resolve; });
+  const draft = (await createDraft({ kind: "scout", words: "investigate the pending start" })).body;
+  const first = confirm(draft.draftId, "start");
+  // Wait until the start is really running (a fixed pause is too short on a slow runner).
+  for (let waited = 0; dispatched.length === 0 && waited < 10_000; waited += 5) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(dispatched.length, 1, "one start is in flight");
+  // The pending record is made in the same tick the start begins, so this retry reaches it. Held
+  // start: the retry must still be waiting (an unknown-draft refusal would have answered at once).
+  const retry = Promise.resolve(confirm(draft.draftId, "start"));
+  const waiting = await Promise.race([retry.then(() => "answered"), new Promise((resolve) => setTimeout(() => resolve("waiting"), 150))]);
+  assert.equal(waiting, "waiting", "the retry waits for the start in flight instead of being answered or refused");
+  assert.equal(dispatched.length, 1, "and does not start a second one");
+  release();
+  const [a, b] = await Promise.all([first, retry]);
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200, "the retry is not refused as an unknown draft");
+  assert.deepEqual(await b.json(), await a.json(), "and carries the same task");
+  assert.equal(dispatched.length, 1, "no second start");
+  const count = openDb().prepare("SELECT COUNT(*) AS n FROM tasks WHERE intent LIKE ?").get("%investigate the pending start%") as { n: number };
+  assert.equal(count.n, 1, "no second task is filed");
+});
+
 test("a start the daemon refuses keeps the filed task shelved and says so", async () => {
   await register("s1", repo);
   dispatchResult = { ok: false, error: "launches are held" };
@@ -330,7 +379,9 @@ test("a start the daemon refuses keeps the filed task shelved and says so", asyn
   assert.equal(body.error, "launches are held");
   assert.equal(body.started, false);
   assert.equal(taskRow(body.taskId as string).status, "backlog");
-  assert.equal((await confirm(draft.draftId, "start")).status, 404, "the draft was spent by the failed start");
+  const replay = await confirm(draft.draftId, "start");
+  assert.equal(replay.status, 409, "the failed start is replayed, not forgotten");
+  assert.deepEqual(await replay.json(), body, "with the daemon's real start result and the same task");
   assert.equal((await post("/dispatch/drafts/" + draft.draftId, { sessionId: "s1", words: "y" })).status, 404);
 });
 

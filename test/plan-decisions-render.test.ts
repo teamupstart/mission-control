@@ -130,3 +130,30 @@ test("zero decisions leave Submit disabled rather than vacuously complete", () =
   // something to submit or the agent unblocks on a content-free response.
   assert.match(render([]), /<button[^>]*disabled[^>]*>Submit<\/button>/);
 });
+
+test("the voice hint's checkbox example names only options the first decision has", async () => {
+  const { PlanVoiceHint } = await import("../src/web/components/VoiceAnswerFooter.tsx");
+  const hint = (labels: string[], multiSelect: boolean, unnamed: boolean) => renderToStaticMarkup(createElement(PlanVoiceHint, {
+    address: "Steve", answered: 0, missing: 0, refused: false, unnamed,
+    decisions: [{ id: "d", question: "Which?", multiSelect, options: labels.map(label => ({ id: label, label })) }],
+  }));
+  assert.match(hint(["x", "y"], true, true), /first one A B</);
+  assert.doesNotMatch(hint(["x", "y"], true, true), /A C/);
+  assert.match(hint(["x", "y", "z"], true, true), /first one A C</);
+  assert.match(hint(["x", "y"], false, false), /Steve, first one B</);
+  assert.match(hint(["x"], true, true), /first one A</);
+});
+
+test("the unnamed question hint offers dictation only when the decision allows Other", async () => {
+  const { QuestionVoiceHint } = await import("../src/web/components/VoiceAnswerFooter.tsx");
+  const hint = (allowOther: boolean | undefined) => renderToStaticMarkup(createElement(QuestionVoiceHint, {
+    name: "Steve", unnamed: true,
+    decision: { id: "q", question: "Which?", ...(allowOther !== undefined && { allowOther }), options: [{ id: "a", label: "A" }, { id: "b", label: "B" }] },
+  }));
+  for (const allowOther of [undefined, false]) {
+    assert.match(hint(allowOther), /to select an option\./, String(allowOther));
+    assert.doesNotMatch(hint(allowOther), /own words/, String(allowOther));
+  }
+  assert.match(hint(true), /or your answer in your own words\./);
+  assert.doesNotMatch(hint(true), /Steve/);
+});

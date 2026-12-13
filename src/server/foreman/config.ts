@@ -21,13 +21,14 @@ import {
   resolveForemanModels,
 } from "@shared/foreman-models.ts";
 import type { ForemanModelRole } from "@shared/foreman-models.ts";
-import { isLlmRunnerId } from "@shared/llm.ts";
+import { honourStoredLlmRunner } from "@shared/llm.ts";
 import { providerOwningModel } from "@shared/model.ts";
 import type { LlmRunnerId, ResolvedLlmRunner } from "@shared/llm.ts";
+import { codexProviderModelIds } from "../harness/model-catalog-service.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { getAppConfig, setAppConfig } from "../db.ts";
 import { getBacklogPlan } from "../backlog.ts";
-import { llmRunnerChoice } from "../llm/config.ts";
+import { liveLlmRunnerAvailable, llmRunnerChoice } from "../llm/config.ts";
 import { activeAgentCount } from "./backlog-machine.ts";
 import { noteKeyFor } from "../registry.ts";
 import type { Registry } from "../registry.ts";
@@ -199,7 +200,7 @@ function pinRoleProviders(
   // chosen under. Read off `before` deliberately: on a group-level change this is the
   // OUTGOING provider, so a role carrying a model keeps what it was running rather than
   // being carried over to the incoming one.
-  const outgoing = resolveForemanRunner("review", { runner: before.runner }, llmRunnerChoice());
+  const outgoing = resolveForemanRunner("review", { runner: before.runner }, llmRunnerChoice(), liveLlmRunnerAvailable);
   const merged = { ...before, ...patch };
   const movesGroup = Object.prototype.hasOwnProperty.call(patch, "runner");
   const pins: Partial<ForemanConfig> = {};
@@ -240,7 +241,7 @@ export function foremanRoleRunner(
   role: ForemanModelRole,
   cfg: ForemanConfig = getForemanConfig(),
 ): ResolvedLlmRunner {
-  return resolveForemanRunner(role, cfg, llmRunnerChoice());
+  return resolveForemanRunner(role, cfg, llmRunnerChoice(), liveLlmRunnerAvailable);
 }
 
 /**
@@ -261,8 +262,7 @@ export function foremanGroupRunnerResolved(
 ): ResolvedLlmRunner {
   const asked = cfg.runner?.trim() ?? "";
   if (!asked) return llmRunnerChoice();
-  if (isLlmRunnerId(asked)) return { id: asked, source: "config", unknown: null };
-  return { ...llmRunnerChoice(), unknown: asked };
+  return honourStoredLlmRunner(asked, "config", liveLlmRunnerAvailable, () => llmRunnerChoice());
 }
 
 /** The same answer as an id, for the callers that only ever wanted one. */
@@ -313,6 +313,15 @@ function liveLease(now: number): ForemanLease | null {
 /** True when some worker currently holds a live lease - i.e. a leader is alive. */
 function leaderAlive(now: number): boolean {
   return liveLease(now) !== null;
+}
+
+/**
+ * Whether Foreman is switched on and whether a worker leads it now: the two facts a glance needs,
+ * without the notes, planner and model resolution the rest of `foremanStatus` reads. The home
+ * dispatch inbox carries it, and every Claude Code session polls that every few seconds.
+ */
+export function foremanPresence(now = Date.now()): { enabled: boolean; running: boolean } {
+  return { enabled: getForemanConfig().enabled, running: leaderAlive(now) };
 }
 
 /**
@@ -444,8 +453,8 @@ export function foremanStatus(registry: Registry, now = Date.now()): ForemanStat
   // panel's Inherit options are labelled with - and `roleRunners` carries the per-role axis
   // beside it, exactly as `LlmStatus` carries `jobRunners` beside `runner`.
   const groupRunner = foremanGroupRunnerResolved(cfg);
-  const roleRunners = resolveForemanRunners(cfg, llmRunnerChoice());
-  const models = resolveForemanModels(cfg, process.env, (role) => roleRunners[role].id);
+  const roleRunners = resolveForemanRunners(cfg, llmRunnerChoice(), liveLlmRunnerAvailable);
+  const models = resolveForemanModels(cfg, process.env, (role) => roleRunners[role].id, codexProviderModelIds());
   const leader = liveLease(now);
   const reported = leader && plannerHealthReport?.workerId === leader.workerId
     ? plannerHealthReport

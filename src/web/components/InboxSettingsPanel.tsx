@@ -1,6 +1,9 @@
 import { INBOX_CATEGORIES } from "@shared/inbox/categories.ts";
 import { INBOX_CATEGORY_COPY } from "@shared/settings-controls.ts";
 import { useInboxCategories } from "../lib/inbox-categories.ts";
+import { useContext } from "react";
+import { resolveFeatureFlag } from "@shared/feature-flags.ts";
+import { FeatureFlagsContext } from "../useFeatureFlag.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -17,6 +20,8 @@ import { Tooltip } from "./Tooltip.tsx";
  */
 export function InboxSettingsPanel(): React.JSX.Element {
   const [categories, setCategory] = useInboxCategories();
+  // A category that belongs to a preview is drawn only while that preview is on.
+  const flags = useContext(FeatureFlagsContext);
   return (
     <section className="settings-section" aria-label="Inbox">
       <p className="settings-hint settings-blurb">
@@ -28,7 +33,10 @@ export function InboxSettingsPanel(): React.JSX.Element {
           <h4>Inbox categories</h4>
         </div>
       </div>
-      {INBOX_CATEGORIES.map((category) => {
+      {INBOX_CATEGORIES.filter((category) => {
+        const flag = INBOX_CATEGORY_COPY[category].featureFlag;
+        return !flag || resolveFeatureFlag(flag, flags);
+      }).map((category) => {
         const copy = INBOX_CATEGORY_COPY[category];
         const on = categories[category];
         const descId = `inbox-category-${category}-desc`;

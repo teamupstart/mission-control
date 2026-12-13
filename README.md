@@ -123,6 +123,12 @@ support make the board useful whether you are watching closely or returning afte
 Read more in [The Line and fleet UI](docs/ui.md) and
 [Attention, alerts, and Away mode](docs/attention-and-alerts.md).
 
+**Mission Control inside Claude Code (preview).** `node dist/cli/mctl.mjs setup` installs the v2
+Claude Code mod, `mission-controller`: the banner, inbox pane and launcher inside a Claude Code
+session. It is the only mod Mission Control ships. A tester who installed the older v1 mod
+(`mission-control`) runs the same command once: setup uninstalls v1 and installs v2, so exactly one
+mod remains, and running it again changes nothing. See [Claude-session control](docs/headless-mode.md).
+
 ## Every agent's desk
 
 Open any card to see the conversation, diff, files, review progress, and controls for that session.
@@ -204,7 +210,8 @@ Mission Control supports five kinds of work:
 
 **Residents** are long-running agents with a standing role. Author a resident profile once - a
 Persona, instructions, a harness, model and effort - on the Residents page, then launch it from
-**Dispatch > Resident**. It runs in the Agent SDK with its persona as standing instructions and ends
+**Dispatch > Resident**. It runs in the Agent SDK of Claude Code, Codex or, while the
+`gemini-integration` preview flag is on, Gemini on the Antigravity CLI, with its persona as standing instructions, and ends
 only when you choose **Complete & close**. Choose a repository for a task worktree, or **No repository**
 for a private working directory removed when the run ends. A profile can also let its resident
 control your other sessions; only a Launch click in the desktop app grants that, to that run. Read
@@ -250,11 +257,13 @@ confirmation stay with the operator. Turn off access in Trust to revoke it for r
 ## Mission Control skills
 
 On a new installation, Mission Control enables its shipped skills for Claude Code, Codex,
-and Pi. Settings → Skills shows the machine-wide selection and lets you switch off the
-whole catalog or individual skills. The Mockups rollout enables that row once for existing
-installations, preserving the master switch. Later opt-outs stay in force after updates.
+and Pi sessions it starts or resumes, and for Gemini sessions on Antigravity while the Gemini preview
+is on. In Settings → Skills, switch off the whole catalog or individual skills, or turn on
+**Also install for sessions Mission Control didn't start** to include sessions you start yourself.
+The Mockups rollout enables that row once for existing installations, preserving the master
+switch. Later opt-outs stay in force after updates.
 
-Read more in [Skills and settings](docs/skills-and-settings.md#skills-every-session-mixed-reload-behavior).
+Read more in [Skills and settings](docs/skills-and-settings.md#skills).
 
 ## Scouts and the archive
 
@@ -512,7 +521,8 @@ repository:
 Either way, **Settings → Setup** is where Mission Control reports what this machine can already do
 and what is still missing. The [setup guide](docs/setup-guide.html) reads that panel row by row.
 Under **Agent extensions**, the Claude Code and Codex Mission Control MCP trust rows allow
-Mission Control tools by default in each agent, including auto mode. See the
+Mission Control tools by default in each agent, including auto mode. Gemini needs no trust row:
+its sessions receive Mission Control's server at launch. See the
 [MCP trust settings](docs/configuration.md#mission-control-mcp-trust).
 
 Mission Control's app-owned headless calls can use either provider transport. Choose the stored
@@ -522,6 +532,13 @@ setting in the app or use the environment variable as a process-level fallback:
 | --- | --- | --- | --- | --- |
 | Claude | `sdk`, `print` | `llm.claudeTransport` | `MISSION_CLAUDE_TRANSPORT` | `sdk` |
 | Codex | `exec`, `sdk` | `llm.codexTransport` | `MISSION_CODEX_TRANSPORT` | `exec` |
+| Gemini (preview) | `headless`, `sdk` | `llm.geminiTransport` | `MISSION_GEMINI_TRANSPORT` | `headless` |
+
+Gemini is offered as an offline provider (`MISSION_LLM_RUNNER=gemini`, or per job in
+**Settings > Models**) only while the `gemini-integration` preview flag is on. Turning the flag
+off keeps every saved Gemini choice and runs the next provider down instead. The `sdk` transport
+reads `GEMINI_API_KEY` or Vertex AI settings from Mission Control's environment; Mission Control
+never prompts for or stores Google credentials.
 
 See [Configuration](docs/configuration.md) for the complete precedence rules and transport
 tradeoffs.

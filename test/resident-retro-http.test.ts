@@ -7,6 +7,7 @@ import { setSkillsConfig } from "../src/server/skills/config.ts";
 import { forgetInjections, originOf } from "../src/server/injections.ts";
 import { RESIDENT_RETRO_LEAD } from "../src/server/residents/retro-packet.ts";
 import { runRetro } from "../src/server/retro.ts";
+import { onAchievementSignal } from "../src/server/achievements/signals.ts";
 import { ResidentProfileRevisionSchema, residentLaunchInput } from "../src/shared/residents.ts";
 import * as store from "../src/server/residents/store.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
@@ -74,6 +75,22 @@ test("a resident's retro is typed into its own conversation, with its procedure 
     assert.ok(!payload.includes(".agents/memory"), "a resident's retro does not write repository memory");
     assert.equal(originOf(f.session.id, payload), "harness");
   } finally { await f.tasks.stop(); }
+});
+
+test("a resident's retro proposes instruction changes, not memories: it leaves no Lesson learned marker", async () => {
+  setSkillsConfig({ enabled: false, skills: {} });
+  const f = fixture();
+  forgetInjections(f.session.id);
+  const heard: unknown[] = [];
+  const stop = onAchievementSignal((signal) => heard.push(signal));
+  try {
+    const response = await f.retro();
+    assert.equal(((await response.json()) as { kind: string }).kind, "delivered");
+    assert.deepEqual(heard, []);
+  } finally {
+    stop();
+    await f.tasks.stop();
+  }
 });
 
 test("a built-in resident's retro is refused before anything is typed", async () => {

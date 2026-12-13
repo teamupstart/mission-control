@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { managedResumeRoot } from "./harness/resume.ts";
-import { isResumeLeaseId, readResumeLease, resumeLeaseStatus, revokeResumeLease } from "./terminal/resume-lease.ts";
+import { isResumeLeaseId, readResumeAgentLaunch, readResumeLease, resumeLeaseStatus, revokeResumeLease } from "./terminal/resume-lease.ts";
 import { listProcessesSnapshot } from "./discovery/processes.ts";
 import { realpathSync } from "node:fs";
 import { supportsGuardedEpisodeReturn } from "./worktrees/episode-admission.ts";
@@ -12,9 +12,12 @@ import { AGENT_TYPES, managedEndDisposition, type ManagedEpisodeView, type Sessi
 import { harnessFor } from "./harness/index.ts";
 import { recordManagedPrObservation, getTask, rebindWorkEpisodeSession, inTransaction, openDb, sessionWorkEpisodeFor, taskWorkEpisodeForTask, upsertTask } from "./db.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
+import { recordCompletionOutcome } from "./outcome-ledger/record.ts";
+import { carrySessionRetroCorrection } from "./outcome-ledger/store.ts";
+import { OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { ResumeSource } from "./harness/resume.ts";
 import type { StateOwnership } from "./state-ownership.ts";
-import { processBirth } from "./util/process-birth.ts";
+import { processBirth, processGone, psStartUpperBound } from "./util/process-birth.ts";
 import { confirmRetiredSdkProcessAbsence, retiredSdkChildrenDeparted } from "./sdk/child-lifetime.ts";
 import { getSdkSession, getSdkSessionProcess, recoverRetiredSdkDrivers, sdkRuntimeClosed } from "./sdk/store.ts";
 import { providerOwnsTaskCompletion } from "@shared/task.ts";
@@ -179,6 +182,16 @@ function enrollManagedEpisode(s: Session, bound: Task | undefined, capability: (
 export function managedDeparture(sessionId: string): void {
   openDb().prepare("UPDATE managed_episodes SET state='recoverable' WHERE session_id=? AND state='live' AND refusal IS NULL").run(sessionId);
 }
+/**
+ * Claim a recoverable episode for an in-place SDK reopen by the daemon itself. The claim is the
+ * episode going back to `live`, which takes it out of history's Resume and Complete. It fails if
+ * an operator action already owns the episode. A reopen that does not adopt hands it back with
+ * `managedDeparture`, and a reopen that adopts is enrolled as this same live episode.
+ */
+export function claimEpisodeInPlaceReopen(id: string): boolean {
+  return !!openDb().prepare(`UPDATE managed_episodes SET state='live' WHERE id=? AND state='recoverable'
+    AND receipt IS NULL AND disposition IS NULL AND refusal IS NULL`).run(id).changes;
+}
 export function confirmManagedShutdown(id: string, sessionId: string): void {
   inTransaction(() => {
     const now = Date.now();
@@ -209,7 +222,10 @@ export function endManagedEpisodeInTransaction(id: string) {
   openDb().prepare("UPDATE managed_episode_checkouts SET end_requested_at=?,end_session_id=? WHERE episode_id=?").run(now, e.sessionId, id);
   if (!task || (task.status === "done" && e.deliveryOutcome) || providerOwnsTaskCompletion(task.kind)) return null;
   const updated: Task = { ...task, status: "done", outcome: disposition, error: null, completedAt: now, updatedAt: now };
-  return { updated, displaced: upsertTask(updated) };
+  const displaced = upsertTask(updated);
+  // The second writer of `done` shares the one ledger write, in this same transaction.
+  recordCompletionOutcome(updated, task);
+  return { updated, displaced };
 }
 
 export function validateEpisodeResume(e: ManagedEpisode): void {
@@ -330,23 +346,94 @@ export async function runtimeDeparted(e: ManagedEpisode, processSnapshot = listP
   return proc.zombie === true || (expected.startMs != null && expected.startMs > 0 &&
     proc.startMs > 0 && proc.startMs !== expected.startMs);
 }
-/** Only the guarded backend can prove that a queued command can no longer start. */
-export function reconcileManagedReceipt(e: ManagedEpisode): void {
-  if (!e.receipt || !e.launcher) return;
+/**
+ * Whether the guard that claimed a resume lease has verifiably exited. Only absence of its PID
+ * is proof: a PID that still answers holds, including a reused PID and an unreaped zombie on
+ * macOS. On Linux `processGone` also counts an unreaped zombie as gone.
+ */
+export type ResumeGuardGone = (owner: { pid: number; startMs: number }) => boolean;
+const resumeGuardGone: ResumeGuardGone = owner => processGone(owner.pid);
+
+/** The receipt's lease once it may be reconciled, or null while its submitter can still return. */
+function receiptLease(e: ManagedEpisode) {
+  if (!e.receipt || !e.launcher) return null;
   // Only one daemon owns the state home. An old incarnation cannot call the backend
   // again. Any command it already handed off can only run this lease's one-use guard.
   // A submitter in this incarnation must still return, even if the guard has finished.
   const retired = e.launcher !== launcherIncarnation;
-  if (!retired && !e.joined) return;
+  if (!retired && !e.joined) return null;
   const lease = readResumeLease(managedResumeRoot(), e.receipt);
-  if (lease.conversation !== `${e.source.agent}:${e.source.agentSessionId}`) return;
-  const status = resumeLeaseStatus(lease);
-  const expired = status.state === "pending" && status.deadline !== null && status.deadline <= Date.now();
-  const mayRevoke = e.disposition || expired || (retired && status.state === "preparing");
-  if (status.state !== "completed" && status.state !== "revoked" && !(mayRevoke && revokeResumeLease(lease))) return;
+  if (lease.conversation !== `${e.source.agent}:${e.source.agentSessionId}`) return null;
+  return { lease, retired, status: resumeLeaseStatus(lease) };
+}
+
+function releaseReceipt(e: ManagedEpisode): void {
   openDb().prepare(`UPDATE managed_episodes SET receipt=NULL,claim_state=NULL
     WHERE id=? AND receipt=? AND launcher=? AND (launcher_joined=1 OR launcher<>?)`)
     .run(e.id, e.receipt, e.launcher, launcherIncarnation);
+}
+
+/** Only the guarded backend can prove that a queued command can no longer start. */
+export function reconcileManagedReceipt(e: ManagedEpisode): void {
+  const reconciled = receiptLease(e);
+  if (!reconciled) return;
+  const { lease, retired, status } = reconciled;
+  const expired = status.state === "pending" && status.deadline !== null && status.deadline <= Date.now();
+  const mayRevoke = e.disposition || expired || (retired && status.state === "preparing");
+  if (status.state !== "completed" && status.state !== "revoked" && !(mayRevoke && revokeResumeLease(lease))) return;
+  releaseReceipt(e);
+}
+
+const RECEIPT_WAIT = "Waiting for the resume launcher and terminal guard to finish";
+
+/**
+ * Settle an ending episode's receipt whose lease its guard claimed but never completed, or say
+ * what it still waits for. Returns null once the receipt is released.
+ *
+ * The claim is the lease's one-use decision, so once its guard has exited nothing can start
+ * from it again. The guard completes its lease only when it can account for every descendant,
+ * so a closed terminal, a killed guard or a descendant it could not rule out leaves the lease
+ * claimed with nobody left to finish it. The agent the guard started may still be running
+ * without having been adopted, and then the episode still names its earlier runtime, whose
+ * departure proves nothing about this one. A complete inventory, with births read in UTC, must
+ * show neither the agent the guard recorded when it spawned it (its PID, born no earlier than the
+ * clock the guard read before that spawn) nor a live process that names the conversation's native id in its argv and
+ * started after the lease. Every harness's `resumeArgvFor` passes that id, but an agent may
+ * retitle itself (Pi reports `pi`), so the recorded PID is the identity that survives; the argv
+ * match covers a guard that died before its record was written. Only the receipt is
+ * released. The lease and its prepared home stay as the guard left them, and shutdown still
+ * verifies the episode's own runtime departure and checkout occupancy before confirming.
+ */
+export async function settleAbandonedManagedReceipt(e: ManagedEpisode, processSnapshot = listProcessesSnapshot,
+  guardGone: ResumeGuardGone = resumeGuardGone): Promise<string | null> {
+  let reconciled;
+  try { reconciled = receiptLease(e); } catch { return RECEIPT_WAIT; } // Retained for inspection.
+  if (!e.disposition || !reconciled || reconciled.status.state !== "claimed" || !reconciled.status.owner) return RECEIPT_WAIT;
+  const { lease, status } = reconciled;
+  const guard = status.owner!.pid;
+  if (!guardGone(status.owner!)) {
+    return `Waiting for the terminal guard (PID ${guard}) of the resumed session to exit. Close the resumed agent in its terminal, then retry shutdown.`;
+  }
+  const nativeId = e.source.agentSessionId;
+  let agent;
+  try { agent = readResumeAgentLaunch(lease); } catch { return RECEIPT_WAIT; } // Retained for inspection.
+  // UTC births: a local wall-clock read is ambiguous in the repeated hour of a DST change.
+  const snapshot = await processSnapshot(undefined, {utcStart: true});
+  if (!nativeId || snapshot.unknownReason || snapshot.incompleteLifetimes) {
+    return `The terminal guard (PID ${guard}) of the resumed session exited, but the process list was incomplete, so the resumed agent's exit is not verified. Retry shutdown.`;
+  }
+  // ps rounds births down to whole seconds (on Linux, by up to two), so compare upper bounds.
+  // The guard read its spawn time before spawning, so its agent cannot have started earlier.
+  const bornBy = (p: { startMs: number }, at: number) => p.startMs <= 0 || psStartUpperBound(p.startMs) >= at;
+  const survivor = snapshot.processes.find(p => !p.zombie && ((agent && p.pid === agent.pid && bornBy(p, agent.spawnedAt))
+    || (bornBy(p, lease.createdAt) && p.command.includes(nativeId))));
+  if (survivor) {
+    return `The terminal guard (PID ${guard}) of the resumed session exited, but its agent (PID ${survivor.pid}) is still running. Close it in its terminal, then retry shutdown.`;
+  }
+  console.warn(`[managed episode] resume guard PID ${guard} for receipt ${lease.id} exited without completing`
+    + ` its lease and no resumed agent remains; releasing the receipt of episode ${e.id} and retaining the lease for inspection`);
+  releaseReceipt(e);
+  return null;
 }
 // Emulator hooks may precede discovery and carry no pane handle. Pair their exact native
 // identity with the claimed backend wrapper before attaching them to a discovered process.
@@ -389,6 +476,9 @@ function moveManagedEpisode(e: ManagedEpisode, successor: Session, nativeId: str
   const source = {...e.source, id: successor.id, runtime: successor.runtime, pid: successor.pid, startedAt: successor.startedAt};
   openDb().prepare(`UPDATE managed_episodes SET session_id=?,source=?,state=CASE WHEN disposition IS NULL THEN 'live' ELSE 'ending' END WHERE id=?`)
     .run(successor.id, JSON.stringify(source), e.id);
+  // The outcome ledger's durable correction signal follows the conversation to its new session,
+  // in this same transaction, so a completion before the next transcript scan is not read clean.
+  if (featureEnabled(OUTCOME_LEDGER_FLAG_ID)) carrySessionRetroCorrection(e.sessionId, successor.id);
   return changes;
 }
 

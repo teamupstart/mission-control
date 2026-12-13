@@ -18,7 +18,7 @@ Attribution comes from the shared app/MCP/Foreman context or the explicit owner.
 
 ## Earlier owners and explicit exclusions
 
-[`ACTION_EXCLUSIONS`](../src/shared/telemetry-sources/action-exclusions.ts) records each excluded mutation's method, endpoint and reason or existing phase owner. This includes earlier session/dispatch/telemetry observations, read-only handshakes, heartbeats and typing signals. The manifest test checks exclusions alongside the primary and Phase 4 registries, so every daemon mutation has exactly one declared owner or exclusion.
+[`ACTION_EXCLUSIONS`](../src/shared/telemetry-sources/action-exclusions.ts) records each excluded mutation's method, endpoint and reason or existing phase owner. This includes earlier session/dispatch/telemetry observations, read-only handshakes, heartbeats and typing signals. The manifest test checks exclusions alongside the primary and Phase 4 registries, so every daemon mutation has exactly one declared owner or exclusion. An exclusion may also name a registered read that a feature keeps out of telemetry, such as `GET /api/achievements`; the test accepts a claim on any registered route.
 
 ## Exported browser API inventory
 
@@ -263,6 +263,7 @@ The MCP `http` boundary supplies declared agent provenance and an operation ID. 
 | `adopt_pipeline_run` | Pipeline owner, `pipeline.adopt` |
 | `report_pipeline_workspace` | Pinned workspace owner, `pipeline.workspace` |
 | `complete_retro_no_change` | Retrospective owner, `session.retro_no_change` |
+| `report_retro_outcome` | Retrospective owner, `session.retro_outcome` |
 | `submit_ensemble_result` | Generic ensemble submission owner, `ensemble.submit` |
 | `get_plan_publication_context` | Publication-context read, explicitly excluded |
 | `submit_workflow_evidence` | Evidence owner, `runs.evidence_register`; capability probe excluded |

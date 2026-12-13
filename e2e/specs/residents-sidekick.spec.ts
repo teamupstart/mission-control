@@ -5,6 +5,7 @@ import type { Locator } from "@playwright/test";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { settled } from "../fixtures/settle.ts";
 import { say } from "../fixtures/voice.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
@@ -78,7 +79,11 @@ test("Sidekick ships out of the box, read-only, answering to Sidekick, and its c
   await expect(instructions).toBeDisabled();
   await expect(instructions).toHaveValue("");
   await expect(shipped.getByRole("checkbox", { name: /Control other sessions/ })).toBeChecked();
-  await expect(shipped.getByLabel("Spend per 24 hours (USD)", { exact: true })).toHaveValue("40");
+  // Sidekick ships on call: it wakes only when spoken to, so no loop prompt or guardrails show.
+  await expect(shipped.getByRole("radio", { name: /^Wakes only when I talk to it/ })).toBeChecked();
+  await expect(shipped.getByRole("radio", { name: /^Wakes only when I talk to it/ })).toBeDisabled();
+  await expect(shipped.getByLabel("Spend per 24 hours (USD)", { exact: true })).toHaveCount(0);
+  await expect(shipped.getByRole("region", { name: "Compaction" })).toBeVisible();
   await capture(page.locator("main.residents-page"), "01-sidekick-read-only");
 
   // The daemon refuses the archive the editor does not offer.
@@ -124,6 +129,9 @@ test("Sidekick ships out of the box, read-only, answering to Sidekick, and its c
   await expect(draftPersona).toBeEnabled();
   await expect(draftPersona).toHaveValue(PERSONA_ID);
   await expect(draftPersona.getByRole("option", { name: PERSONA_LABEL })).toHaveCount(1);
+  // The copy carries Sidekick's mode: on call, and the operator may switch it to a loop.
+  await expect(draft.getByRole("radio", { name: /^Wakes only when I talk to it/ })).toBeChecked();
+  await expect(draft.getByRole("radio", { name: /^Keeps working on a loop/ })).toBeEnabled();
   const draftInstructions = draft.getByLabel("Profile instructions");
   await expect(draftInstructions).toBeEnabled();
   await expect(draftInstructions).toHaveValue("");
@@ -157,6 +165,68 @@ test("Sidekick ships out of the box, read-only, answering to Sidekick, and its c
   expect(stored?.settings.instructions.markdown).toBe("Also watch the release branch.");
   await capture(copyIdentity, "04b-copy-saved-with-warning");
   await expect(builtinRow).toHaveCount(1);
+});
+
+test("a Sidekick copy saves Terra as its primary model when Codex was its fallback", async ({ dashboard: page, daemon }) => {
+  await setFlag(daemon, "resident-model-fallback", true);
+  await page.setViewportSize({ width: 1500, height: 1100 });
+  await page.goto(`${daemon.baseURL}/#/residents/builtin%3Asidekick`);
+  await page.getByRole("region", { name: "Resident profile Sidekick", exact: true })
+    .getByRole("button", { name: "Duplicate to edit" }).click();
+  const draft = page.getByRole("region", { name: "New resident profile" });
+  await draft.getByText("Advanced: model fallback", { exact: true }).click();
+  await draft.getByRole("checkbox", { name: "Use a fallback" }).check();
+  await expect(draft.getByRole("combobox", { name: "Fallback harness" })).toHaveValue("codex");
+  await draft.getByRole("combobox", { name: "Fallback model" }).selectOption("gpt-5.6-terra");
+  await draft.getByRole("button", { name: "Save", exact: true }).click();
+
+  const copy = page.getByRole("region", { name: `Resident profile ${COPY}`, exact: true });
+  await expect(copy).toContainText("Revision 1");
+  const execution = copy.getByRole("region", { name: "Harness, model and effort" });
+  await expect(execution).toContainText("Codex · GPT-5.6 Terra");
+  const harness = execution.getByRole("combobox", { name: "Harness", exact: true });
+  const model = execution.getByRole("combobox", { name: "Model", exact: true });
+  await harness.selectOption("codex");
+  const confirm = page.getByRole("dialog", { name: "Import all native MCP sources" });
+  await expectContentClearsBorder(confirm);
+  await confirm.getByRole("button", { name: "Import all sources" }).click();
+  await model.selectOption("gpt-5.6-terra");
+  const save = copy.getByRole("button", { name: "Save", exact: true });
+  await save.click();
+  await expect(copy).toContainText("Revision 2");
+  await expect(copy.getByRole("alert")).toHaveCount(0);
+  await expect(save).toBeDisabled();
+
+  await page.reload();
+  await expect(copy).toContainText("Revision 2");
+  await expect(harness).toHaveValue("codex");
+  await expect(model).toHaveValue("gpt-5.6-terra");
+  await expect(execution).toContainText("· Off");
+  await execution.scrollIntoViewIfNeeded();
+  await capture(execution, "terra-primary-after-reload");
+});
+
+test("turning off a Sidekick copy's fallback stays off after saving and reloading", async ({ dashboard: page, daemon }) => {
+  await setFlag(daemon, "resident-model-fallback", true);
+  const profile = await api<{ id: string }>(daemon, "/api/residents/profiles", {
+    settings: {
+      identity: { name: COPY },
+      persona: { personaId: PERSONA_ID },
+      execution: { agent: "claude", fallback: { agent: "codex", model: "gpt-5.6-terra" } },
+    },
+  });
+  await page.goto(`${daemon.baseURL}/#/residents/${profile.id}`);
+  const copy = page.getByRole("region", { name: `Resident profile ${COPY}`, exact: true });
+  const advanced = copy.getByText("Advanced: model fallback", { exact: true });
+  const useFallback = copy.getByRole("checkbox", { name: "Use a fallback" });
+  await advanced.click();
+  await expect(useFallback).toBeChecked();
+  await useFallback.uncheck();
+  await copy.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(copy).toContainText("Revision 2");
+  await page.reload();
+  await advanced.click();
+  await expect(useFallback).not.toBeChecked();
 });
 
 test("an operator Persona that already held the name Sidekick leaves the built-in Sidekick on its Persona", async ({
@@ -207,7 +277,7 @@ test("an operator Persona that already held the name Sidekick leaves the built-i
 });
 
 test("a custom Project Manager profile stays listed and editable beside Sidekick", async ({ dashboard: page, daemon }) => {
-  await api(daemon, "/api/residents/profiles", { settings: {
+  await api(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Project Manager", description: "My own planning resident" },
     instructions: { markdown: "Plan my week." },
   } });
@@ -270,6 +340,10 @@ test("a launched Sidekick runs on its pinned revision and its reference name rea
   const detail = page.locator(".console-detail");
   // The run pinned the Sidekick Persona: the resident band names it beside the revision.
   await expect(page.getByRole("group", { name: `Resident ${BUILTIN}` })).toContainText(`${BUILTIN} · revision 1`);
+  // A new Sidekick launch is on call: its band wears the chip and offers Talk to it.
+  const band = page.getByRole("group", { name: `Resident ${BUILTIN}` });
+  await expect(band.getByLabel("Mode: Wakes only when I talk to it")).toHaveText("on call");
+  await expect(band.getByRole("button", { name: "Talk to it" })).toBeVisible();
   const launched = withDaemonDb(daemon, (db) => db.prepare(
     "SELECT persona_snapshot FROM resident_runs WHERE profile_id = 'builtin:sidekick' AND ended_at IS NULL",
   ).get()) as { persona_snapshot: string } | undefined;

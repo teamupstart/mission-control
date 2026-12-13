@@ -5,6 +5,8 @@ import { basename, dirname, isAbsolute, join, matchesGlob, normalize, relative }
 import { removeTree } from "../util/remove-tree.ts";
 import { answered, isolatedGit } from "./orphaned-task-checkout.ts";
 import { pathContains } from "./occupancy.ts";
+import { STATE_DIR } from "../config.ts";
+import { readFailureClass } from "../git/worktree-activity.ts";
 
 const conventions: ReadonlyArray<[string, string[]]> = [
   ["package.json", ["node_modules"]], ["Package.swift", [".build"]],
@@ -15,7 +17,6 @@ const conventions: ReadonlyArray<[string, string[]]> = [
 ];
 
 export class DependencyInventoryError extends Error {}
-export class PausedSweepResetConflict extends Error {}
 
 async function records(path: string, args: string[], git: typeof isolatedGit): Promise<string[]> {
   const result = await git(args, path);
@@ -195,6 +196,49 @@ async function dependencyTree(path: string, sha: string, git: typeof isolatedGit
 const evidenceName = ".ignored-evidence";
 const ageLimit = 7 * 86_400_000;
 
+/** Preserve everything Git marked ignored. Disposable worktrees have no next lease to keep warm. */
+export async function preserveDisposableIgnored(
+  checkout: string, entries: readonly string[], blocker: () => string | null,
+): Promise<string | null> {
+  try {
+    const path = join(await realpath(dirname(checkout)), basename(checkout));
+    if (await realpath(path) !== path || !(await lstat(path)).isDirectory()) {
+      return "disposable checkout path changed before ignored files could be preserved";
+    }
+    const state = await realpath(STATE_DIR);
+    const evidence = join(state, "worktree-ignored-evidence");
+    const slot = join(evidence, basename(path));
+    for (const dir of [evidence, slot]) {
+      await mkdir(dir, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "EEXIST") throw error;
+      });
+      if (await realpath(dir) !== dir || !(await lstat(dir)).isDirectory()) throw new Error("Indirect evidence directory");
+    }
+    const batch = join(slot, `${Date.now()}-${randomUUID()}`);
+    await mkdir(batch, { mode: 0o700 });
+    for (const entry of entries) {
+      if (entry.includes("\uFFFD") || entry.split("/").some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git")) {
+        return "ignored checkout paths could not be verified";
+      }
+      const source = join(path, entry);
+      const dest = join(batch, entry);
+      await mkdir(dirname(dest), { recursive: true });
+      if (await realpath(dirname(source)) !== dirname(source) || await realpath(dirname(dest)) !== dirname(dest)) {
+        return "an ignored checkout path changed before it could be preserved";
+      }
+      const held = blocker();
+      if (held) return held;
+      await rename(source, dest);
+    }
+    return null;
+  } catch (error) {
+    // A partial sweep leaves the moved entries in evidence and everything else in the checkout.
+    const reason = readFailureClass(error);
+    return reason === "unknown" ? "ignored checkout files could not be preserved"
+      : `ignored checkout files could not be preserved (${reason})`;
+  }
+}
+
 export async function pruneIgnoredEvidence(pool: string): Promise<void> {
   const root = join(pool, evidenceName);
   const physical = await realpath(root).catch((error: NodeJS.ErrnoException) => {
@@ -236,18 +280,22 @@ interface SweepRequest {
   log: (manifest: string) => void;
 }
 
-export function createSweepBudget() {
+/** Charges one visit by default. `budget(0)` checks only the deadline, for work that costs no lookup. */
+export type SweepBudget = (visits?: number) => void;
+
+export function createSweepBudget(): SweepBudget {
   const deadline = Date.now() + 30_000;
   let visited = 0;
-  return () => {
-    if (++visited > 250_000 || Date.now() > deadline) throw new Error("Ignored entry inventory exceeded its observation budget");
+  return (visits = 1) => {
+    visited += visits;
+    if (visited > 250_000 || Date.now() > deadline) throw new Error("Ignored entry inventory exceeded its observation budget");
   };
 }
 
 interface MoveBatch {
   path: string;
   moved: Set<string>;
-  budget: () => void;
+  budget: SweepBudget;
   containsAbsoluteLinks: boolean;
 }
 
@@ -300,7 +348,7 @@ const pythonInterpreter = /^(?:python(?:3(?:\.\d+)?t?)?|𝜋thon)$/u;
 const maxVenvConfig = 16 * 1024;
 
 function sweepInventory(path: string, { roots, trackedLinks, directories, files, venvConfigs, committedTarget, suppliesSource, resetEntry }: Awaited<ReturnType<typeof dependencyTree>>,
-  preservePaths: readonly string[], device: number, budget: () => void, outgoingTree?: () => ReturnType<typeof dependencyTree>, archive = false) {
+  preservePaths: readonly string[], device: number, budget: SweepBudget, outgoingTree?: () => ReturnType<typeof dependencyTree>, archive = false) {
   const ancestors = new Set<string>();
   for (const root of roots) {
     for (let dir = dirname(root); dir !== "."; dir = dirname(dir)) ancestors.add(dir);
@@ -676,12 +724,19 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       if (!item.isDirectory()) continue;
       if (item.dev !== device) throw new UnsafeEntry(entry, `Another volume is mounted at ${entry}`);
       seen.set(entry, item);
-      for (const child of await readdir(absolute, { withFileTypes: true })) {
-        budget();
+      // Only links and directories need another lookup. An installed package's
+      // regular files stay in place and are never resolved, so they cost no visit:
+      // a large dependency tree is bounded by its directories and links, not its files.
+      // Still apply the deadline once the read returns, which a large directory can cross.
+      const listing = await readdir(absolute, { withFileTypes: true });
+      budget(0);
+      for (const child of listing) {
         if (child.name.includes("\uFFFD")) throw new Error("Directory contains an unrepresentable filename");
         const name = join(entry, child.name);
-        if (child.isSymbolicLink()) await retainDependency(name);
-        else if (child.isDirectory()) retainedEntries.add(name);
+        if (child.isSymbolicLink()) {
+          budget();
+          await retainDependency(name);
+        } else if (child.isDirectory()) retainedEntries.add(name);
       }
     }
   }
@@ -823,7 +878,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
 }
 
 async function fingerprintRoots(path: string, preservePaths: readonly string[],
-  { keptRoots, linkedRoots }: { keptRoots: Set<string>; linkedRoots: Set<string> }, budget: () => void) {
+  { keptRoots, linkedRoots }: { keptRoots: Set<string>; linkedRoots: Set<string> }, budget: SweepBudget) {
   const hash = createHash("sha256").update(JSON.stringify([...new Set(preservePaths)].sort()));
   for (const entry of [...new Set([...keptRoots, ...linkedRoots])].sort()) {
     budget();
@@ -834,7 +889,7 @@ async function fingerprintRoots(path: string, preservePaths: readonly string[],
 }
 
 async function invalidatesInstall(displaced: boolean, installedProof: string | null,
-  path: string, preservePaths: readonly string[], scan: ReturnType<typeof sweepInventory>, budget: () => void) {
+  path: string, preservePaths: readonly string[], scan: ReturnType<typeof sweepInventory>, budget: SweepBudget) {
   return displaced || !installedProof || installedProof !== await fingerprintRoots(path, preservePaths, scan, budget);
 }
 
@@ -899,33 +954,6 @@ export async function verifyArchiveOmissions(path: string, sha: string, omitted:
     if (await tree.resetEntry(entry.replace(/\/$/, ""))) {
       throw new Error(`Reset would replace a dependency omitted from the archive: ${entry}`);
     }
-  }
-}
-
-/** A paused pool cannot move output to make a checkout safe. Check before resetting HEAD or ignore rules. */
-export async function verifyPausedSweepReset(path: string, sha: string, git = isolatedGit): Promise<void> {
-  const ignored = await listUntracked(path, true, git);
-  const ordinary = await listUntracked(path, false, git);
-  if (ignored.length && (await records(path, ["diff", "--name-only", "-z", sha, "--", ":(glob)**/.gitignore"], git)).length) {
-    throw new PausedSweepResetConflict("The target changes Git ignore rules while the slot has ignored output");
-  }
-  if (!ignored.length && !ordinary.length) return;
-  const tree = await dependencyTree(path, sha, git);
-  const budget = createSweepBudget();
-  async function verify(entry: string): Promise<void> {
-    budget();
-    const incoming = await tree.resetEntry(entry);
-    if (!incoming) return;
-    const local = await lstat(join(path, entry)).catch(missingPath);
-    if (!local) return;
-    if (incoming === "directory" && local.isDirectory()) {
-      for (const name of await tree.resetChildren(entry)) await verify(join(entry, name));
-      return;
-    }
-    throw new PausedSweepResetConflict(`The target may replace untracked output: ${entry}`);
-  }
-  for (const entry of [...ignored, ...ordinary]) {
-    await verify(entry.replace(/\/$/, ""));
   }
 }
 

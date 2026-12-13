@@ -22,7 +22,8 @@ import {
   htmlPreviewSource,
   inlinePreviewStyles,
 } from "../lib/htmlPreview.ts";
-import { workspaceAssetPath } from "../lib/workspaceLinks.ts";
+import { checkoutPathHref } from "@shared/checkout-links.ts";
+import { checkoutFragmentPath, workspaceAssetPath } from "../lib/workspaceLinks.ts";
 import type { WorkspaceLinkHandler } from "./Markdown.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -191,10 +192,14 @@ function ArtifactCard({
       const data = event.data as { type?: unknown; href?: unknown } | null;
       if (data?.type !== HTML_PREVIEW_LINK_MESSAGE || typeof data.href !== "string") return;
       if (!frameRef.current || event.source !== frameRef.current.contentWindow) return;
-      const target = workspaceAssetPath(data.href, path);
+      // A `#checkout:` link names a checkout path outright; anything else is relative to the page.
+      const target = checkoutFragmentPath(data.href)?.path ?? workspaceAssetPath(data.href, path);
       if (!target) return;
-      void Promise.resolve(onOpenFile(target, true)).then((exists) => {
-        if (exists) void onOpenFile(target, false);
+      // `onOpenFile` reads an href, so the decoded path goes back as one: `docs/a#b.html` would
+      // otherwise lose its `#b.html` to the fragment parser and open `docs/a`.
+      const href = checkoutPathHref(target);
+      void Promise.resolve(onOpenFile(href, true)).then((exists) => {
+        if (exists) void onOpenFile(href, false);
       });
     };
     window.addEventListener("message", onMessage);

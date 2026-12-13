@@ -95,11 +95,9 @@ and get your decision back.
   *sends* one authored instruction to the bound session, waits for that turn, and captures
   fresh evidence for everything below it. A published GitHub Inspector final gate can then require
   the exact clean PR head to pass before the workflow completes.
-- **Equips** every session with [skills](skills-and-settings.md#skills-every-session-mixed-reload-behavior): switch
-  a skill on in Settings and it is linked into each harness's own skills directory, including
-  sessions this app never launched. Claude reloads when idle, Codex watches automatically,
-  dispatched identity-bound Pi sessions reload when idle, and operator-started Pi sessions
-  pick changes up on their next launch or restart.
+- **Equips** the sessions it starts or resumes with [skills](skills-and-settings.md#skills).
+  Switch on a catalog skill in Settings to deliver it through each session's private folder.
+  Turn on **Also install for sessions Mission Control didn't start** to include hand-started sessions.
 - **Lands the clean ones**, if you let it: [YOLO mode](inspector-and-shipping.md#shipping-yolo-mode) merges a pull
   request Mission Control opened once the GitHub Inspector has reviewed and **published** on the
   current push with nothing outstanding, CI is green, no thread is unresolved, and it has

@@ -6,9 +6,13 @@ import { BINARY_REPO } from '../src/shared/binary-distribution.mjs';
 import { distributionMetadata } from './distribution-contract.mjs';
 import { readVersions } from './assert-release-version.mjs';
 
-export function distributionInput({ref, commit, head, versions, ciRuns, sourceTag, releasePulls = [], commitTags = []}) {
+export function distributionInput({ref, commit, head, runCommit, versions, ciRuns, sourceTag, releasePulls = [], commitTags = []}) {
   if (head !== commit) throw new Error('Distribution source commit mismatch');
+  if (!/^[a-f0-9]{40}$/.test(runCommit ?? '')) throw new Error('Invalid workflow run commit');
   const channel = ref === 'main' ? 'alpha' : 'stable';
+  // The runner exports GITHUB_SHA as this run's github.sha, main's tip, so the package guard
+  // fails any other alpha. An older main commit is superseded by the tip's own CI completion.
+  if (channel === 'alpha' && commit !== runCommit) return {commit, channel: 'skip', tag: ''};
   const metadata = distributionMetadata({channel, tag: ref, commit, versions});
   if (channel === 'stable' && (sourceTag?.ref !== `refs/tags/${ref}` || sourceTag.commit !== commit)) {
     throw new Error('Distribution requires the exact canonical tag commit before signing');
@@ -58,7 +62,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (!Array.isArray(releasePulls) || releasePulls.length >= 100) throw new Error('Ambiguous release pull request inventory');
     const commitTags = execFileSync('git', ['tag', '--points-at', commit], {cwd: sourceRoot, encoding: 'utf8'}).trim().split('\n');
     const sourceTag = process.env.SOURCE_REF === 'main' ? undefined : resolveDistributionTag(process.env.SOURCE_REF, read);
-    const input = distributionInput({ref: process.env.SOURCE_REF, commit, head, versions: readVersions(sourceRoot), ciRuns, sourceTag, releasePulls, commitTags});
+    const input = distributionInput({ref: process.env.SOURCE_REF, commit, head, runCommit: process.env.RUN_SHA,
+      versions: readVersions(sourceRoot), ciRuns, sourceTag, releasePulls, commitTags});
     appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(input).map(([key, value]) => `${key}=${value}\n`).join(''));
   } catch {
     console.error('Distribution input refused: require canonical successful push CI, exact source commit and matching stable versions');

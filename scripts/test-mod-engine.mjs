@@ -14,7 +14,8 @@ if (spawnSync("claude", ["--version"], { stdio: "ignore" }).status !== 0) {
 const out = mkdtempSync(join(tmpdir(), "mission-mod-engine-"));
 try {
   const build = spawnSync(process.execPath, ["--import", "tsx", "scripts/build-mod.ts"], {
-    env: { ...process.env, MISSION_MOD_OUT_DIR: out },
+    // The retired v1 bundle is built only on request, for these tests; it is never listed or shipped.
+    env: { ...process.env, MISSION_MOD_OUT_DIR: out, MISSION_MOD_BUILD_V1: "1" },
     stdio: "inherit",
   });
   if (build.status !== 0) {

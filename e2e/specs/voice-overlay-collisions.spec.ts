@@ -83,7 +83,7 @@ for (const placement of [
       listeningMode: "always-on", separatorWord: "bagel", transcriptStyle: placement.style, transcriptCorner: placement.corner,
     } })).ok()).toBe(true);
     for (const name of ["Steve", "Carol", "Will"]) {
-      expect((await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: {
+      expect((await page.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: { loop: { enabled: true },
         identity: { name, description: "Builds" }, persona: { personaId: "builtin:code-risk-reviewer" },
       } } })).ok()).toBe(true);
     }

@@ -86,13 +86,13 @@ test("a live resident is a card in its color with one footer of actions, and the
       execution: { model: "claude-fable-5" },
       board: { colorId: "violet", label: "FS" },
       authority: { controlOtherSessions: true },
-      loop: { delaySeconds: 2, minDelaySeconds: 1, maxDelaySeconds: 3600, iterationCap: 1 },
+      loop: { enabled: true, delaySeconds: 2, minDelaySeconds: 1, maxDelaySeconds: 3600, iterationCap: 1 },
     },
   });
   // Two more profiles: the widest label a marker allows, and one with no default repository,
   // whose button reads "Launch…".
   await api(daemon, "/api/residents/profiles", {
-    settings: {
+    settings: { loop: { enabled: true },
       identity: { name: "Inbox Triage" },
       persona: { personaId: PERSONA_ID },
       workspace: { defaultRepoRoot: daemon.repo },
@@ -100,7 +100,7 @@ test("a live resident is a card in its color with one footer of actions, and the
     },
   });
   await api(daemon, "/api/residents/profiles", {
-    settings: { identity: { name: "Contract Owner" }, persona: { personaId: PERSONA_ID } },
+    settings: { loop: { enabled: true }, identity: { name: "Contract Owner" }, persona: { personaId: PERSONA_ID } },
   });
   await api(daemon, `/api/residents/profiles/${live.id}/launch`, { repoRoot: daemon.repo, requestId: "dock-card" });
   await expect.poll(() => liveRun(daemon)?.loop_state, { timeout: 60_000 }).toBe("paused");
@@ -204,7 +204,7 @@ test("a waiting resident's card shows its next wake as a tag beside its state an
       persona: { personaId: PERSONA_ID },
       workspace: { defaultRepoRoot: daemon.repo },
       execution: { model: "claude-fable-5" },
-      loop: { delaySeconds: 600, minDelaySeconds: 1, maxDelaySeconds: 3600 },
+      loop: { enabled: true, delaySeconds: 600, minDelaySeconds: 1, maxDelaySeconds: 3600 },
     },
   });
   await api(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: "dock-card-next-wake" });

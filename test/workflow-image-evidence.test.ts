@@ -18,6 +18,7 @@ import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { ScoutRepoTask } from "../src/server/scouts/repos.ts";
 import type { WorkflowContextSnapshot } from "../src/shared/workflow.ts";
 import { tempDir } from "./temp-root.mjs";
+import { seedGoal } from "./helpers/goal-seed.ts";
 
 const home = tempDir("mission-workflow-images-");
 process.env.MISSION_HOME = join(home, "state");
@@ -1276,7 +1277,7 @@ test("reservation freezes immutable bytes, supports all-scope fan-out, and prune
       })).status,
       403,
     );
-    registry.upsertGoal("image-session", {
+    seedGoal(registry, "image-session", {
       text: "Preserve the image evidence",
       source: "heuristic",
       objective: "Preserve the image evidence",

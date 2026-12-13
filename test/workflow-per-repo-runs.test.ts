@@ -1001,6 +1001,13 @@ test("a run never vetoes a SIBLING repository's pull request", async () => {
 
 // ---- cross-run delivery serialization ---------------------------------------------------
 
+/** Freeze the manager's background work, then re-open the writes these tests drive by hand;
+ * a stopped manager otherwise starts no write, as during daemon shutdown. */
+async function freeze(manager: InstanceType<typeof WorkflowManager>): Promise<void> {
+  await manager.stop();
+  (manager as unknown as { stopping: boolean }).stopping = false;
+}
+
 /** Both repositories reviewing at once, each run holding a Live repair packet of its own. */
 async function twoLiveRuns() {
   setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [PRIMARY_ROOT] });
@@ -1010,7 +1017,7 @@ async function twoLiveRuns() {
     [f.secondCwd, MOVED],
   ]));
   f.manager.enqueueSubmit(f.anchor.id, { requestId: "r1" });
-  await f.manager.stop();
+  await freeze(f.manager);
   const bindings = f.store.activeBindingsForNote(f.agentSessionId);
   assert.equal(bindings.length, 2, "one binding per repository under review");
   const runs = bindings.map((binding) => {
@@ -1176,7 +1183,7 @@ test("a sibling evidence-readiness hold is visible until a new submission releas
   });
   // Idle alone never acknowledges missing evidence or fabricates a delivery.
   manager.scheduleQueuedDeliveries(f.agentSessionId);
-  await f.manager.stop();
+  await freeze(f.manager);
   assert.equal(f.store.getDelivery(primary.delivery.id)?.state, "prepared");
   f.store.setSubmissionState(secondary.submission.id, "waiting_for_evidence_readiness", Date.now());
   const refine = { id: "secondary-evidence-segment", runId: secondary.run.id,
@@ -1276,7 +1283,7 @@ test("a single-repo conversation's delivery is never queued behind anything", as
   const f = seed({ extras: [], deliveryMode: "live" });
   f.registry.recordWorktreeHeads(new Map([[f.primaryCwd, MOVED]]));
   f.manager.enqueueSubmit(f.anchor.id, { requestId: "r1" });
-  await f.manager.stop();
+  await freeze(f.manager);
   const run = f.store.activeRunForBinding(f.anchor.id)!;
   const submission = f.store.latestSubmission(run.id)!;
   f.store.setRunState(run.id, "waiting_for_session", "persona_feedback", null, Date.now());
@@ -1379,4 +1386,51 @@ test("the lead takes the capture lock ahead of its siblings", async () => {
   assert.deepEqual(reviewedRepos(f), [PRIMARY_ROOT, SECOND_ROOT, "/third"].sort());
   assert.equal(entered[0], PRIMARY_ROOT, "a sibling entered the critical section before the lead");
   assert.equal(entered.length, 3);
+});
+
+// ---- intent cards hold submission and completion (docs/plans/editable-intent, phase 2) ----
+
+test("an open intent card refuses a manual submission and Foreman's claim, naming the card; with the preview off both proceed", async (t) => {
+  const flags = await import("../src/server/feature-flags/index.ts");
+  const { ReviewManager } = await import("../src/server/reviews.ts");
+  const { fileIntentProposal } = await import("../src/server/intent/proposals.ts");
+  const { IntentProposalOpenError } = await import("../src/server/workflows/manager.ts");
+  const { seedGoal } = await import("./helpers/goal-seed.ts");
+  const setFlag = (enabled: boolean) =>
+    assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "editable-intent", enabled }).ok, true);
+  setFlag(true);
+  t.after(() => setFlag(false));
+
+  const f = seed({ triggerMode: "foreman_complete" });
+  t.after(() => f.manager.stop());
+  f.registry.recordWorktreeHeads(new Map([[f.primaryCwd, MOVED], [f.secondCwd, MOVED]]));
+  seedGoal(f.registry, f.sessionId, {
+    objective: "Rename the shared field", text: "Rename the shared field", source: "model", relationship: "initial",
+    objectiveVersion: 1, promptRevision: 1, resolvedPromptRevision: 1, pendingPrompts: [],
+  });
+  const filed = fileIntentProposal(f.registry, new ReviewManager(f.registry), {
+    sessionId: f.sessionId, source: "session", proposed: "Rename the field and its column",
+    instruction: "the column must follow", objectiveVersion: 1,
+  });
+  assert.equal(filed.kind, "filed");
+  const reviewId = f.registry.openIntentProposal(f.agentSessionId)!.reviewId;
+
+  const submitted = await f.manager.submit(f.anchor.id, { requestId: "intent-held" });
+  assert.equal(submitted.ok, false);
+  assert.deepEqual(!submitted.ok && { reason: submitted.reason, current: submitted.current },
+    { reason: "intent_proposal_open", current: { reviewId } });
+
+  await assert.rejects(
+    f.manager.claimCompletion(f.sessionId, {
+      completionKind: "drain", marker: "c".repeat(64), summary: "work complete",
+      expectedWorkCycle: null, evidenceFingerprint: "fp", expectedIntent: null,
+    }),
+    (error: unknown) => error instanceof IntentProposalOpenError && error.code === "intent_proposal_open" && error.reviewId === reviewId,
+  );
+  assert.equal(f.store.listRuns().length, 0);
+
+  // The preview off: the card is inactive and holds nothing.
+  setFlag(false);
+  const after = await f.manager.submit(f.anchor.id, { requestId: "intent-released" });
+  assert.equal(after.ok, true);
 });

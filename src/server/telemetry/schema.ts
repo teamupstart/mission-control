@@ -12,6 +12,8 @@ export function prObservationBytesSql(prefix = ""): string {
 export const UNDELIVERED_STATES = ["pending", "retry", "leased"] as const satisfies readonly TelemetryDeliveryState[];
 export const UNDELIVERED_STATES_SQL = `('${UNDELIVERED_STATES.join("','")}')`;
 
+export const TERMINAL_STATES_SQL = "('accepted','rejected','expired')";
+
 /**
  * The telemetry facility's tables, on the daemon database's own upgrade path.
  *
@@ -104,6 +106,14 @@ export function createTelemetryTables(d: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_telemetry_journal_occurred
       ON telemetry_journal(occurred_at);
+    CREATE INDEX IF NOT EXISTS telemetry_journal_payload_seq ON telemetry_journal(seq, observed_at)
+      WHERE payload_pruned_at IS NULL;
+    CREATE INDEX IF NOT EXISTS telemetry_journal_payload_age ON telemetry_journal(observed_at)
+      WHERE payload_pruned_at IS NULL;
+    CREATE INDEX IF NOT EXISTS telemetry_journal_row_age ON telemetry_journal(observed_at)
+      WHERE payload_pruned_at IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS telemetry_journal_context ON telemetry_journal(context_id);
+    CREATE INDEX IF NOT EXISTS telemetry_journal_resource ON telemetry_journal(resource_id);
 
     -- Durable dedupe, deliberately its own table rather than a unique index on the journal.
     --
@@ -166,6 +176,8 @@ export function createTelemetryTables(d: DatabaseSync): void {
       exported_generation     INTEGER,
       PRIMARY KEY (profile, policy_epoch, resource_id, instrument, dimensions_key)
     );
+
+    CREATE INDEX IF NOT EXISTS telemetry_series_resource ON telemetry_series(resource_id);
 
     -- Immutable export payloads. A retry re-sends THIS row; it never re-aggregates and never
     -- restamps, which is what keeps an ambiguous acknowledgement from double counting.
@@ -323,6 +335,11 @@ export function migrateTelemetry(d: DatabaseSync): void {
     migrateTelemetryColumns(d);
     installTelemetryByteTotal(d);
     installDeliveryTotals(d);
+    // batch_created_at tracks payload presence, including batches with zero bytes.
+    d.exec(`CREATE INDEX IF NOT EXISTS telemetry_terminal_payload_age ON telemetry_delivery(updated_at)
+              WHERE state IN ${TERMINAL_STATES_SQL} AND batch_created_at IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS telemetry_terminal_row_age ON telemetry_delivery(updated_at)
+              WHERE state IN ${TERMINAL_STATES_SQL} AND batch_created_at IS NULL`);
     installJournalBacklog(d);
     d.exec("RELEASE telemetry_schema");
   } catch (error) {

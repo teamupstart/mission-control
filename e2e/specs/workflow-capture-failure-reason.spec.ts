@@ -143,6 +143,22 @@ async function publishWorkflow(daemon: DaemonHandle, automatic = false, reposito
   return published.version.id;
 }
 
+/** Stage images the way `submit_workflow_evidence` does, so the daemon stays the only writer. */
+async function registerEvidence(
+  daemon: DaemonHandle,
+  sessionId: string,
+  cwd: string,
+  images: ReadonlyArray<{ clientItemId: string; path: string; caption: string }>,
+): Promise<void> {
+  const response = await fetch(`${daemon.baseURL}/mcp/workflow-evidence`, {
+    method: "POST", headers: { "content-type": "application/json",
+      "x-harness-token": readFileSync(join(daemon.home, "token"), "utf8").trim() },
+    body: JSON.stringify({ env: {}, sessionId, cwd,
+      images: images.map(image => ({ kind: "agent", repositoryScope: "all", ...image })) }),
+  });
+  expect(response.ok, await response.text()).toBe(true);
+}
+
 /** Two registered screenshots: the first intact, the second recorded against stale bytes. */
 function seedEvidence(daemon: DaemonHandle, noteKey: string, cwd: string, registered = STALE_BYTES): void {
   const now = Date.now();
@@ -285,20 +301,14 @@ test(`capture refusal explains ${automatic ? "automatic same-round recovery" : "
     mkdirSync(join(cwd, ".evidence"), { recursive: true });
     writeFileSync(join(cwd, ".evidence", "replacement.png"), PNG);
     writeFileSync(join(cwd, ".gitignore"), "\n.evidence/\nintact-evidence.png\n", { flag: "a" });
-    const response = await fetch(`${daemon.baseURL}/mcp/workflow-evidence`, {
-      method: "POST", headers: { "content-type": "application/json",
-        "x-harness-token": readFileSync(join(daemon.home, "token"), "utf8").trim() },
-      body: JSON.stringify({ env: {}, sessionId, cwd, images: [{
-        kind: "agent", clientItemId: "corrected-capture", path: ".evidence/replacement.png",
-        caption: "The final stable capture", repositoryScope: "all",
-      }, {
-        // A new path alone cannot identify which failed proof it replaces. Restaging valid
-        // parent proof is the explicit repair signal described in the delivered packet.
-        kind: "agent", clientItemId: "phase1-intact-capture", path: "intact-evidence.png",
-        caption: "The screenshot that is still exactly what was registered", repositoryScope: "all",
-      }] }),
-    });
-    expect(response.ok, await response.text()).toBe(true);
+    await registerEvidence(daemon, sessionId, cwd, [{
+      clientItemId: "corrected-capture", path: ".evidence/replacement.png", caption: "The final stable capture",
+    }, {
+      // A new path alone cannot identify which failed proof it replaces. Restaging valid
+      // parent proof is the explicit repair signal described in the delivered packet.
+      clientItemId: "phase1-intact-capture", path: "intact-evidence.png",
+      caption: "The screenshot that is still exactly what was registered",
+    }]);
     await expect.poll(async () => {
       const detail = await api<{ run: { status: string }; submissions: Array<{ round: number; segment: number }> }>(daemon, `/api/workflow-runs/${runId}`);
       return detail.run.status;
@@ -470,6 +480,7 @@ test.describe("repository capture capacity", () => {
         .find(row => row.id === sessionId)!;
       const checkout = realpathSync(session.cwd);
       writeFileSync(join(checkout, "submitted.txt"), "submitted working line");
+      writeFileSync(join(checkout, ".gitignore"), `\nintact-evidence.png\n${ITEM_NAME}\n`, { flag: "a" });
       const version = await publishWorkflow(daemon, true, "read", "E2E_QUERY_SNAPSHOTS");
       const binding = await api<{ id: string }>(daemon, "/api/workflow-bindings", {
         workflowVersionId: version, sessionId, deliveryMode: "live", maxRepairRounds: 1,
@@ -483,7 +494,14 @@ test.describe("repository capture capacity", () => {
       expect(initial.repositoryReview?.snapshot?.digest).toMatch(/^[a-f0-9]{64}$/);
       const fault = join(daemon.home, "capture-space-fault");
       writeFileSync(fault, "promote");
-      seedEvidence(daemon, session.agentSessionId ?? sessionId, checkout, PNG);
+      // Round 1's review is running now: a direct SQLite seed would race its writes, and the
+      // daemon, which waits on no lock, would strand that attempt with "database is locked".
+      writeFileSync(join(checkout, "intact-evidence.png"), INTACT_PNG);
+      writeFileSync(join(checkout, ITEM_NAME), PNG);
+      await registerEvidence(daemon, sessionId, checkout, [
+        { clientItemId: "phase1-intact-capture", path: "intact-evidence.png", caption: "The screenshot that stays intact" },
+        { clientItemId: ITEM_CLIENT_ID, path: ITEM_NAME, caption: "The screenshot round 2 reserves" },
+      ]);
       writeFileSync(join(checkout, "submitted.txt"), "later checkout");
       writeFileSync(join(daemon.home, "repository-review-ready"), "ready");
       await expect.poll(async () => (await detail()).run.currentPhase, { timeout: 75_000 }).toBe("capture_error");

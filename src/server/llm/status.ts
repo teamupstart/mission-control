@@ -7,12 +7,15 @@ import type { LlmStatus } from "@shared/types.ts";
 import {
   claudeTransportChoice,
   codexTransportChoice,
+  geminiTransportChoice,
   getLlmConfig,
+  liveLlmRunnerAvailable,
   llmJobRunner,
   llmRunnerChoice,
 } from "./config.ts";
 import { allLlmRunners } from "./index.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
+import { codexProviderModelIds } from "../harness/model-catalog-service.ts";
 
 // What the app's offline work will actually spawn as, assembled for the one route that
 // reports it.
@@ -24,13 +27,14 @@ import { featureEnabled } from "../feature-flags/index.ts";
 // genuinely needs the adapters, because a provider's human-facing label lives on its
 // implementation and the browser cannot import one. Nothing else does.
 
-/** Every job at once, plus the runner, Claude transport and available providers. */
+/** Every job at once, plus the runner, each provider's transport and the providers. */
 export function llmStatus(cfg: LlmConfig = getLlmConfig()): LlmStatus {
   // A job behind a preview flag that is off is not reported at all (`voice-routing`).
   const jobs = liveLlmJobIds(featureEnabled);
   const envValues = Object.fromEntries(
     jobs.map((job) => [job, envVar(LLM_JOB_SPECS[job].envKey)]),
   ) as Partial<Record<LlmJobId, string | undefined>>;
+  const codexModelIds = codexProviderModelIds();
   return {
     runner: llmRunnerChoice(cfg),
     // Foreman reads this resolved value over HTTP. It cannot read app_config, and resolving
@@ -38,6 +42,8 @@ export function llmStatus(cfg: LlmConfig = getLlmConfig()): LlmStatus {
     // choice until one of them restarted.
     claudeTransport: claudeTransportChoice(cfg),
     codexTransport: codexTransportChoice(cfg),
+    geminiTransport: geminiTransportChoice(cfg),
+    ...(codexModelIds && { codexModelIds }),
     // Each job against ITS provider, which is no longer one answer for all five.
     models: Object.fromEntries(Object.entries(
       resolveLlmJobModels(cfg.models, envValues, (job) => llmJobRunner(job, cfg).id),
@@ -49,6 +55,8 @@ export function llmStatus(cfg: LlmConfig = getLlmConfig()): LlmStatus {
     ) as Partial<Record<LlmJobId, ResolvedLlmRunner>>,
     // Ids AND labels, because a label lives on the implementation and the browser cannot
     // import one - see `LlmStatus.runners`.
-    runners: allLlmRunners().map((r) => ({ id: r.id, label: r.label })),
+    // Every provider, a gated one included: a saved Gemini choice keeps its label while the
+    // flag is off, and the browser filters by its live flags (`pickableLlmRunners`).
+    runners: allLlmRunners().map((r) => ({ id: r.id, label: r.label, available: liveLlmRunnerAvailable(r.id) })),
   };
 }

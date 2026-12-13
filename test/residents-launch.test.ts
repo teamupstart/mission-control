@@ -262,6 +262,31 @@ test("a repeated requestId returns the same run and task and dispatches once", a
   assert.equal(h.dispatched.length, 1);
 });
 
+test("a restart that names the revision it was armed for is refused once the profile has moved on, and leaves the run live", async t => {
+  const h = harness();
+  const loop = new ResidentLoop({ registry: h.registry, refreshSession: () => {}, sdk: { sendWhenIdle: async () => null, compact: async () => 1 } });
+  t.after(() => loop.stop());
+  const app = new Hono();
+  registerResidentLoopRoutes(app, { registry: h.registry, loop, residents: h.residents });
+  const profile = profileIn(h);
+  const original = await h.residents.launch(profile.id, { repoRoot: REPO, requestId: "before-expected-restart" });
+  if (!("result" in original) || original.result.state !== "launched") assert.fail(JSON.stringify(original));
+  // Revision 2 is what the operator saved and armed; a later save wrote revision 3 before the restart.
+  assert.equal(h.residents.updateProfile(profile.id, 1, settings({ instructions: "Second" })).ok, true);
+  assert.equal(h.residents.updateProfile(profile.id, 2, settings({ instructions: "Third" })).ok, true);
+  const restart = (body: unknown) => app.request(`/api/residents/runs/${original.result.run.id}/restart`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  const stale = await restart({ expectedRevision: 2 });
+  assert.equal(stale.status, 409);
+  assert.match((await stale.json() as { error: string }).error, /now at revision 3, not the revision 2/);
+  assert.equal(store.getResidentRun(original.result.run.id)!.run.endedAt, null, "the refused restart ends nothing");
+  assert.equal(runCount(), 1);
+  const current = await restart({ expectedRevision: 3 });
+  assert.equal(current.status, 200);
+  assert.equal((await current.json() as ResidentLaunchResult).run.profileRevision, 3);
+});
+
 test("the restart route ends the old run, leaves its session to the operator, and replays without repeating dispatch", async t => {
   const h = harness();
   const loop = new ResidentLoop({ registry: h.registry, refreshSession: () => {}, sdk: { sendWhenIdle: async () => null, compact: async () => 1 } });

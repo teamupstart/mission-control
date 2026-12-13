@@ -880,11 +880,13 @@ test("5. a resolved implementation supersedes a stale title and completed artifa
 test("5. old implementation items and title cannot authorize shipping under a current artifact-only objective", () => {
   const action = tick({
     items: DRAINED().map((item) => ({ ...item, intent: "Output: source code" })),
-    session: { task: mkTaskSummary({ title: "Implement the navigation feature" }) },
+    // A Scout is read by its wording (with its own safeguard off); a ship task's never is.
+    session: { task: mkTaskSummary({ kind: "scout", title: "Implement the navigation feature" }) },
     intent: { objective: "Output: mockups", relationship: "replace", objectiveVersion: 2 },
-    cfg: { wrapup: "pr" },
+    cfg: { wrapup: "pr", skipScoutWrapup: false },
   });
   assert.equal(action.kind, "skip-wrapup");
+  assert.match(action.kind === "skip-wrapup" ? action.reason : "", /review artifact/);
 });
 
 test("5. a drained implementation with an explicit no-PR restriction neither claims nor retires", () => {

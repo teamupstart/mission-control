@@ -298,6 +298,8 @@ export const runClaudeRepositoryWorkload: RepositoryProvider = async (
       strictMcpConfig: true,
       persistSession: false,
       mcpServers: { repository: launch.mcp },
+      // Every accepted build (2.1.319 and newer) reads `--mcp-config`; the server carries no secret.
+      mcpServersDelivery: "argv",
       canUseTool: async (name, input) =>
         REPOSITORY_TOOL_NAMES.includes(name)
           ? { behavior: "allow", updatedInput: input }

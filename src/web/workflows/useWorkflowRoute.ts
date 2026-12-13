@@ -19,6 +19,7 @@ import {
   type ArchiveKind,
 } from "@shared/archives.ts";
 import { pipelineRepoKey, type PipelineProviderId } from "@shared/pipeline.ts";
+import { isKnownUnlockKey } from "@shared/achievements.ts";
 
 // The one mission router, despite the name it was born with: every full-screen page the
 // dashboard has - fleet, Library, Runs, Ensembles, Settings - is a variant of `MissionRoute`
@@ -185,6 +186,8 @@ function scoutBound(raw: string | null): number | undefined {
 export type MissionRoute =
   | { page: "fleet" }
   | { page: "voice-card"; placement: "pill" | "popover" }
+  /** Voice practice: the hands-on voice tour, run by its own page rather than spotlight stops. */
+  | { page: "voice-practice" }
   | {
       page: "library";
       /** Absent on the shelves index; present when an authoring surface is mounted. */
@@ -256,7 +259,31 @@ export type MissionRoute =
       archiveKey?: string;
       filters?: ScoutFilters;
     }
-  | { page: "settings"; category: SettingsCategoryId }
+  | {
+      page: "settings";
+      category: SettingsCategoryId;
+      /**
+       * One setting to scroll to and flash, `#/settings/<category>?anchor=<id>`. Copilot's
+       * `copilot_show` and its `#/` links use it; the page takes it once and the app drops it
+       * from the address, so a reload does not flash the setting again. Kept only when the anchor
+       * belongs to the category (`<category>/<name>`).
+       */
+      anchor?: string;
+    }
+  | {
+      /**
+       * The Achievements page, the Career track. Reached from the ✦ title-bar glyph, the palette,
+       * Settings > Achievements and every celebration's View link, which names the item
+       * (`#/achievements?item=line-by-line`) so the page scrolls to it and it glows once.
+       *
+       * Parsed whatever the `achievements` flag says, like a flagged settings category: the flags
+       * are not known until the first snapshot, so App withholds the page, live, while the flag
+       * is off rather than the parser forgetting a link someone kept.
+       */
+      page: "achievements";
+      /** An unlock key the catalogue defines: a one-off's id or a ladder tier's `<ladder>:<tier>`. */
+      item?: string;
+    }
   | {
       /**
        * Resident profiles: the rail of profiles and the editor beside it. A route rather than
@@ -384,6 +411,7 @@ export function parseMissionRoute(hash: string): MissionRoute {
     };
   }
   if (path === "/voice/pill" || path === "/voice/popover") return { page: "voice-card", placement: path === "/voice/pill" ? "pill" : "popover" };
+  if (path === "/voice/practice") return { page: "voice-practice" };
   if (path === "/library") return { page: "library" };
   const library = /^\/library\/([^/]+)(?:\/([^/]+))?$/.exec(path);
   if (library) {
@@ -484,6 +512,12 @@ export function parseMissionRoute(hash: string): MissionRoute {
   // never had one - and the catch-all above has already sent that hash to the Library,
   // which is where every unrecognized legacy sub-path goes.
   if (path === "/shipped") return { page: "shipped" };
+  if (path === "/achievements") {
+    // An item this build's catalogue does not define is dropped, as an unknown run status is:
+    // the page would have nothing to scroll to, and the address bar would name it forever.
+    const item = params.get("item");
+    return item && isKnownUnlockKey(item) ? { page: "achievements", item } : { page: "achievements" };
+  }
   if (path === "/residents") return { page: "residents" };
   if (path === "/residents/skill-sources") return { page: "residents", skillSources: true };
   if (path === "/residents/mcp-servers") return { page: "residents", mcpServers: true };
@@ -502,15 +536,18 @@ export function parseMissionRoute(hash: string): MissionRoute {
     // behind a feature flag is kept: the flags are not known until the first snapshot, and
     // the page withholds it, live, while its flag is off (`settingsCategoryInBuild`).
     const id = segment(settings[1]!);
+    const category: SettingsCategoryId = id === null
+      ? DEFAULT_SETTINGS_CATEGORY
+      : isSettingsCategory(id) && settingsCategoryInBuild(id)
+        ? id
+        : Object.hasOwn(RETIRED_SETTINGS_CATEGORIES, id)
+          ? RETIRED_SETTINGS_CATEGORIES[id]!
+          : DEFAULT_SETTINGS_CATEGORY;
+    const anchor = params.get("anchor");
     return {
       page: "settings",
-      category: id === null
-        ? DEFAULT_SETTINGS_CATEGORY
-        : isSettingsCategory(id) && settingsCategoryInBuild(id)
-          ? id
-          : Object.hasOwn(RETIRED_SETTINGS_CATEGORIES, id)
-            ? RETIRED_SETTINGS_CATEGORIES[id]!
-            : DEFAULT_SETTINGS_CATEGORY,
+      category,
+      ...(anchor && anchor.startsWith(`${category}/`) ? { anchor } : {}),
     };
   }
   return { page: "fleet" };
@@ -518,10 +555,15 @@ export function parseMissionRoute(hash: string): MissionRoute {
 
 export function missionRouteHash(route: MissionRoute): string {
   if (route.page === "voice-card") return `#/voice/${route.placement}`;
+  if (route.page === "voice-practice") return "#/voice/practice";
   if (route.page === "fleet") return "#/fleet";
   // Always spelled out with its category, so every settings link is a deep link and
   // back/forward steps between categories rather than collapsing them into one entry.
-  if (route.page === "settings") return `#/settings/${route.category}`;
+  if (route.page === "settings") {
+    return route.anchor
+      ? `#/settings/${route.category}?anchor=${encodeURIComponent(route.anchor)}`
+      : `#/settings/${route.category}`;
+  }
   if (route.page === "library") {
     if (!route.shelf) return "#/library";
     // The `creating` guard is the parser's rule stated on the way out too. `parseMissionRoute`
@@ -540,6 +582,12 @@ export function missionRouteHash(route: MissionRoute): string {
   // compile - it silently serializes to `#/ensembles`, and `navigate({page:"shipped"})`
   // lands on the wrong page with no error anywhere.
   if (route.page === "shipped") return "#/shipped";
+  if (route.page === "achievements") {
+    // The item is emitted only when the parser would keep it, so the codec round-trips.
+    return route.item && isKnownUnlockKey(route.item)
+      ? `#/achievements?${new URLSearchParams({ item: route.item }).toString()}`
+      : "#/achievements";
+  }
   if (route.page === "residents") {
     if (route.skillSources) return "#/residents/skill-sources";
     if (route.mcpServers) return "#/residents/mcp-servers";

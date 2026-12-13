@@ -311,11 +311,16 @@ test("the Persona field keeps a built-in that an operator Persona of the same na
   assert.match(shadowed, /<option value="mine">Sidekick<\/option>/, "the operator's own Sidekick is still a choice");
   assert.doesNotMatch(shadowed, /no longer exists/);
   assert.match(shadowed, /The project manager on call\./, "the built-in's description, not the shadowing Persona's");
+  assert.doesNotMatch(shadowed, /in the Library/, "the Library lists no page for a shadowed built-in, so no link to one");
 
   const fresh = render("");
   assert.doesNotMatch(fresh, /builtin:sidekick/, "a profile that never chose the built-in sees only the operator's copy");
   assert.doesNotMatch(fresh, /Old Role/, "an archived Persona is offered to no profile that does not already use it");
 
   assert.match(render("old"), /<option value="old" disabled="" selected="">Old Role \(Archived\)<\/option>/);
+  assert.match(render("old"), /href="#\/library\/personas\/old"[^>]*>View Old Role in the Library</, "an archived Persona stays in the Library, so it links");
+  assert.match(render("mine"), /href="#\/library\/personas\/mine"/);
+  assert.doesNotMatch(render("gone"), /in the Library/);
+  assert.doesNotMatch(render(""), /in the Library/);
   assert.match(render("gone"), /<option value="gone" disabled="" selected="">A Persona that no longer exists<\/option>/);
 });

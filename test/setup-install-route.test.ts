@@ -502,6 +502,39 @@ test("the CodeRabbit sign-in is refused before any terminal opens when coderabbi
   assert.deepEqual(calls, []);
 });
 
+test("the Antigravity sign-in follows the gemini-integration preview flag and never resolves agy while it is off", async () => {
+  const resolved: string[] = [];
+  const resolveExecutable = async (id: string) => {
+    resolved.push(id);
+    return id === "agy" ? "/opt/homebrew/bin/agy" : null;
+  };
+  const off: LaunchCall[] = [];
+  const refused = await post(appFor({
+    calls: off,
+    install: { resolveExecutable, flagEnabled: (flag) => flag !== "gemini-integration" },
+  }), { id: "agy-auth", backend: "cmux" });
+  assert.equal(refused.status, 404);
+  const body = await refused.json() as { ok: boolean; outcome: string; detail: string };
+  assert.equal(body.ok, false);
+  assert.equal(body.outcome, "refused");
+  assert.match(body.detail, /preview feature that is off/);
+  assert.deepEqual(off, []);
+  assert.deepEqual(resolved, []);
+
+  const on: LaunchCall[] = [];
+  const opened = await post(appFor({
+    calls: on,
+    install: { resolveExecutable, flagEnabled: () => true },
+  }), { id: "agy-auth", backend: "cmux" });
+  assert.equal(opened.status, 200);
+  assert.equal(on.length, 1);
+  assert.deepEqual(on[0]!.argv, [
+    "/bin/sh",
+    "-c",
+    setupInstallerShell(["/usr/bin/env", `HOME=${home}`, "/opt/homebrew/bin/agy", "acp", "--login"], "sign-in"),
+  ]);
+});
+
 test("the Herdr and CodeRabbit installs are Homebrew commands inside the install grammar", async () => {
   for (const [id, argv] of [
     ["herdr", ["brew", "install", "herdr"]],

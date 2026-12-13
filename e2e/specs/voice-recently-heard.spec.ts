@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import type { Route } from "@playwright/test";
 import { test, expect } from "../fixtures/test.ts";
-import { enableVoice, say } from "../fixtures/voice.ts";
+import { enableVoice, say, sayAccepted } from "../fixtures/voice.ts";
 import { runningAgent } from "../fixtures/voice-cards.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
@@ -67,7 +67,8 @@ test("Recently heard explains routed, unaddressed and cancelled speech and clear
   await expect(table).toContainText("Nothing heard yet.");
   await expect(table.getByRole("alert")).toHaveCount(0);
   await expect(clear).toBeEnabled();
-  await expect(table).toContainText("Kept in memory, cleared when Mission Control quits. Audio is not stored.");
+  // The heard log is on by default, so the footer says where the text is kept.
+  await expect(table).toContainText("Text is saved on this Mac for 7 days. Audio is never stored.");
   if (capture) await table.screenshot({ path: join(capture, "empty.png") });
 });
 
@@ -84,8 +85,8 @@ test("a spoken split selection shows each recipient without highlighting the ope
   for (const callSign of ["Steve", "Will"]) await expect(roster.getByRole("row").filter({ hasText: callSign })).toContainText("Running");
   await openVoiceTab(page, "Recently heard");
   const phrase = "Steven ask Will about the deployment";
-  expect((await say(daemon, phrase)).ok).toBe(true);
-  expect((await say(daemon, "Will")).ok).toBe(true);
+  await sayAccepted(daemon, phrase);
+  await sayAccepted(daemon, "Will");
   const history = page.getByRole("region", { name: "Recently heard" });
   const original = history.getByRole("row").filter({ has: page.getByRole("cell", { name: phrase, exact: true }) });
   await expect(original.getByRole("cell", { name: "Steve", exact: true })).toBeVisible();
@@ -102,7 +103,7 @@ test("a spoken split selection shows each recipient without highlighting the ope
 
 test("a failed history read shows an alert and retains entries until a successful poll refreshes them", async ({ dashboard: page, daemon }) => {
   await enableVoice(daemon);
-  expect((await say(daemon, "Before the read failure")).ok).toBe(true);
+  await sayAccepted(daemon, "Before the read failure");
   await openVoiceTab(page, "Recently heard", daemon.baseURL);
   const history = page.getByRole("region", { name: "Recently heard" });
   const original = history.getByRole("cell", { name: "Before the read failure", exact: true });
@@ -116,7 +117,7 @@ test("a failed history read shows an alert and retains entries until a successfu
   await expect(error).toBeVisible();
   await expect(original).toBeVisible();
 
-  expect((await say(daemon, "During the read failure")).ok).toBe(true);
+  await sayAccepted(daemon, "During the read failure");
   await page.unroute("**/api/voice/heard");
   await expect(history.getByRole("cell", { name: "During the read failure", exact: true })).toBeVisible();
   await expect(original).toBeVisible();
@@ -138,7 +139,7 @@ for (const previouslyEmpty of [false, true]) {
     await page.route("**/api/voice/heard", route => route.request().method() === "GET"
       ? route.fulfill({ status: 503 })
       : route.continue());
-    expect((await say(daemon, "Speech retained during the outage")).ok).toBe(true);
+    await sayAccepted(daemon, "Speech retained during the outage");
     if (!previouslyEmpty) await openVoiceTab(page, "Recently heard", daemon.baseURL);
 
     await expect(history.getByRole("alert")).toHaveText("Could not read recent utterances.");
@@ -157,7 +158,7 @@ for (const previouslyEmpty of [false, true]) {
     expect((await deletion).ok()).toBe(true);
     expect(await entries()).toEqual([]);
 
-    expect((await say(daemon, "History is readable again")).ok).toBe(true);
+    await sayAccepted(daemon, "History is readable again");
     await page.unroute("**/api/voice/heard");
     await expect(history.getByRole("cell", { name: "History is readable again" })).toBeVisible();
     await expect(history.getByRole("cell", { name: "Speech retained during the outage" })).toHaveCount(0);
@@ -177,7 +178,7 @@ test("Clear deletes retained speech while the next history poll is stalled after
   await page.route(endpoint, route => stalled.resolve(route), { times: 1 });
   const read = await stalled.promise;
   expect(read.request().method()).toBe("GET");
-  expect((await say(daemon, "Speech heard during the stalled poll")).ok).toBe(true);
+  await sayAccepted(daemon, "Speech heard during the stalled poll");
   const staleResponse = await read.fetch();
   expect((await staleResponse.json()).entries).toEqual([expect.objectContaining({ text: "Speech heard during the stalled poll" })]);
   try {
@@ -194,7 +195,7 @@ test("Clear deletes retained speech while the next history poll is stalled after
   } finally {
     await read.fulfill({ response: staleResponse });
   }
-  expect((await say(daemon, "After the deletion")).ok).toBe(true);
+  await sayAccepted(daemon, "After the deletion");
   await expect(history.getByRole("cell", { name: "After the deletion" })).toBeVisible();
   await expect(history.getByRole("cell", { name: "Speech heard during the stalled poll" })).toHaveCount(0);
 });
@@ -231,7 +232,7 @@ for (const deleted of [false, true]) {
   const outcome = deleted ? "the daemon deleted the original row" : "the daemon retained the original row";
   test(`a stalled Clear reports an unconfirmed deletion, polls and permits retry when ${outcome}`, async ({ dashboard: page, daemon }) => {
     await enableVoice(daemon);
-    expect((await say(daemon, "Original row")).ok).toBe(true);
+    await sayAccepted(daemon, "Original row");
     await openVoiceTab(page, "Recently heard", daemon.baseURL);
     const history = page.getByRole("region", { name: "Recently heard" });
     const original = history.getByRole("cell", { name: "Original row" });
@@ -253,7 +254,7 @@ for (const deleted of [false, true]) {
       await clear.click();
       await started.promise;
       await expect(clear).toBeDisabled();
-      expect((await say(daemon, "Speech while Clear was pending")).ok).toBe(true);
+      await sayAccepted(daemon, "Speech while Clear was pending");
       await expect(alert).toHaveText("Clear timed out. Deletion is unconfirmed. Check the history and retry.");
       await expect(clear).toBeEnabled();
       await expect(history.getByRole("cell", { name: "Speech while Clear was pending" })).toBeVisible();

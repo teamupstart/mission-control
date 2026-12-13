@@ -208,6 +208,10 @@ word, a name that sounds like another agent's, one short syllable, or a voice co
 warnings explain and never block; **Dispatch** stays enabled whatever they say. Closed, the fold's
 summary names the call sign beside the Persona.
 
+Echo and Nova, the voice practice agents' names, are reserved for them. **Dispatch** or **Save**
+with either is refused, and the form shows why and keeps your draft. See
+[Call signs](voice.md#call-signs).
+
 Left blank, the task is given a call sign as it launches when a safe one is free: a distinctive
 name no other agent is heard as, from a short built-in list. If every safe name is taken, it
 launches without one. Your own call sign is always kept. See
@@ -328,8 +332,8 @@ Two consequences worth knowing:
   already running. The extra worktrees, and the agent's write access to them, are granted
   when a session launches, and neither harness can widen a running session's write scope.
 
-**Every repository's pull request is tracked separately.** All the urls a `gh pr create`
-prints are read, not just the first, and the branch poller asks `gh` inside each attached
+**Every repository's pull request is tracked separately.** All the urls a pull-request create
+command prints are read, not just the first, and the branch poller asks `gh` inside each attached
 worktree as well as the primary's - so a pull request opened in the second repository is
 adopted for review and counted for completion exactly like the primary's. The card and the
 console show one line per repository, naming that repo's pull request and whether it is open
@@ -429,6 +433,11 @@ while a saved mission retains its explicit workflow or None. Returning from a ki
 restores the prior mission choice, including None; an explicit after-work edit cancels that
 restoration. Ship keeps the mission's own choice, which starts on None (see
 [Recurring missions](recurring-missions.md#the-after-work-handoff)).
+
+## Task kinds
+
+The **Kind** picker in Dispatch chooses what the task delivers. **ship** is the default. The
+other kinds change what the agent is told and what counts as finished.
 
 **document** writes or maintains repository documentation and produces a reviewable diff.
 It is available in Dispatch, backlog, Recurring Missions, and task sources, with per-kind
@@ -543,6 +552,8 @@ Recurring Missions resolve the same per-kind dispatch default when they create a
 task of a kind those surfaces support without naming a Workflow.
 Internal Ensemble member and replacement tasks opt out because an Ensemble's optional
 Workflow belongs only at its final N-to-one handoff.
+
+## Repository, title and backlog details
 
 The repo picker is a **searchable index of your workspace** - the daemon scans the directories
 listed in the **Repositories** family of **Settings → Setup**, seeded with `~/workspace`, `~/code`, `~/dev`, and
@@ -979,6 +990,10 @@ The Board's Backlog column and the Line's **Backlog** drawer both carry a search
 
 - **Search** opens a field that matches every word you type against a task's title, task text,
   labels, and repository name, ignoring case. Matching words are highlighted in each title.
+  A task whose title lacks a word the search found in its task text shows that text around the
+  match, under **Task text**. A match in another field, such as a label past the card's third,
+  shows no excerpt. In the Line's drawer the excerpt takes the place of the kind, agent and age
+  line.
   `Esc` in the field, or the search button again, clears the search and hides the field.
 - **Filter** opens a menu with two groups. **Dependencies** offers **Ready to start** (no unmet
   dependency) and **Blocked** (at least one). **Autopilot** offers **Autopilot on** and
@@ -1069,7 +1084,10 @@ dispatches a Backlog kind, or a chat a Recurring Mission filed, again as the sam
 **Open profile**; a kept failure bound to its session offers **Open** - plus **Dismiss** on every
 failure, and **Report bug** on every failure except a report session's own (see below). The
 top bar counts open failures as **N did not start**, and a toast appears the moment one
-happens; it goes away as soon as its failure is dismissed or answered. Dismissing answers the
+happens; it goes away as soon as its failure is dismissed or answered. With the
+`inbox-launch-failures` preview on, each open failure is also a row in the attention inbox that
+says what Mission Control will do next, and **N did not start** opens the inbox on it (see
+[Did not start (preview)](attention-and-alerts.md#did-not-start-preview)). Dismissing answers the
 failure without erasing it: the task keeps its reason. A failure also clears itself when the
 same work later starts - for a resident, a launch of the same profile, whatever it is named now
 and however many other profiles share its name; for anything else, the same kind, repository
@@ -1716,13 +1734,71 @@ works in that checkout, the source works.
 
 | Filter | Meaning |
 |---|---|
-| **Repository** | `owner/repo`; blank uses the checkout's own `origin` |
+| **Repository** | `owner/repo`; blank resolves from the checkout, see [Which repository a source names](#which-repository-a-source-names) |
 | **Labels (any of)** | match issues carrying **any** of these. Blank matches all |
 | **Assignee** | anyone / assigned to me / unassigned. One choice, not two switches - "assigned to me *and* unassigned" selects nothing, so it isn't expressible |
 | **Milestone** | restrict to one milestone |
 | **Issues per sweep** | how many `gh` is asked for |
 | **Copy labels** | put the issue's GitHub labels on the task, case intact |
 | **Priority from a label** | map a GitHub label to a [priority](#priority-and-labels), e.g. `P0` → Blocker. The first mapped label the issue carries wins |
+
+#### Which repository a source names
+
+Every `gh` call the source makes names its repository with `--repo`: the sweep, **Check it
+works**, **Create GitHub issue**, and a write-back to an item that carries neither an
+`owner/repo#123` id nor a URL. A filled-in **Repository** is used as written. A blank one is
+resolved again on every one of those calls, in this order:
+
+1. The checkout's gh default, the pin `gh repo set-default` writes, when it names a GitHub
+   remote.
+2. Otherwise the checkout's `origin`, when it is on GitHub.
+3. Otherwise an error naming the checkout and its remotes, which becomes the sweep's, the
+   check's or the create's error. Nothing runs against a repository nobody chose.
+
+`gh`'s own choice is never used. Left to choose, `gh` prefers a remote called `upstream`, so in
+a fork checkout it would sweep the parent repository, and an organization that enforces SAML
+SSO refuses that with "Resource protected by organization SAML enforcement". A blank stored
+value stays blank, so it follows the checkout's remotes and pin with no migration.
+
+A call that SAML SSO refuses anyway says so on the source, in place of gh's raw GraphQL line:
+the repository it named, the refusing organization, gh's authorize link, and "To use your fork
+instead, set Repository on this source or pin `gh repo set-default`." When a gh default pin on
+another remote chose that repository, the message names the pin. When the issue's own id or URL
+named it, as it does for most write-backs and every linked-issue read, neither setting would
+move the call, so the message offers only the authorize link. Every other failure keeps gh's
+first line. See [Resource protected by organization SAML
+enforcement](troubleshooting.md#resource-protected-by-organization-saml-enforcement).
+
+While **Repository** is blank, the editor shows what it resolves to under the field:
+"Resolves to `owner/name` (from origin)", "(from gh default)" when the pin names a different
+repository than `origin`, or the resolver's error. The daemon computes it with the same
+resolver on every read of the panel, so it is what the next sweep will name. A filled-in
+**Repository** shows nothing extra.
+
+#### Mission Control pins gh's default repository to origin
+
+The daemon's own calls name their repository, but an agent's improvised `gh issue view 12`,
+or a bare `gh` in the operator's terminal, still lets `gh` choose, and in a fork checkout that
+is the parent. So Mission Control writes the pin itself, `remote.origin.gh-resolved base`,
+the same entry `gh repo set-default` writes, when all of these hold:
+
+- no remote already carries a `gh-resolved` pin, so an existing pin is never overwritten;
+- the checkout has more than one remote on GitHub;
+- `origin` is one of them.
+
+It checks every repository a task is prepared with, before its session starts, and a task
+source's checkout when the source is saved and on its first sweep. The write goes into the
+clone's shared config, so it covers every worktree of that clone, and the daemon logs it
+once per clone. A failed write is logged and blocks nothing, because the daemon's own calls
+never depend on the pin. The pin names `origin`'s own repository, so the editor's hint still
+reads "(from origin)".
+
+Undo it with `gh repo set-default --unset` in the checkout, or pin another remote with
+`gh repo set-default`. Mission Control also records `mission.ghDefaultPinned` in the clone's
+config, which that command leaves in place, so it never writes the pin back after an undo.
+Remove that key (`git config --unset mission.ghDefaultPinned`) to let it pin again.
+`gh pr create` ignores the pin and always targets a fork's parent, which is why Mission
+Control's own pull request command opens through the REST API with an explicit repository.
 
 Each issue becomes one task: its title, and an intent carrying the issue's **URL and body**,
 so the agent's first prompt has the actual text rather than a number to go and look up.
@@ -1758,7 +1834,9 @@ of silence.
 
 The one thing that goes **outward**. Open a shelved task in [its own
 editor](#edit-a-shelved-task) and, above the fields, **Create GitHub issue** files it as an
-issue in the repo a configured GitHub source points at. The task **stays in the backlog**;
+issue in the repository a configured GitHub source names ([resolved the same way as its
+sweep](#which-repository-a-source-names) when **Repository** is blank). Only an issue URL on
+exactly that repository counts as created. The task **stays in the backlog**;
 what changes is that it now carries a link to the issue, shown in that same spot - which is
 also where a task that was *swept in* shows the issue it came from.
 

@@ -290,11 +290,13 @@ test("with the flag off, and with no shaper, turn one and argv are byte-identica
     if (agent === "codex") {
       assert.match(none.prompt, /Schedule the first check near the expected finish/);
       assert.match(none.prompt, /back off between checks/);
+      assert.match(none.prompt, /Always call `report_awaiting` before you wait on background work/);
     }
     // Normalized for what every launch mints afresh: Pi's session id, the disposable state
-    // home and the per-worktree credential path.
+    // home, the per-session skills folder and the per-worktree credential path.
     const argvOf = (run: Run) => run.argv.map((arg) => (arg === run.argv[run.argv.indexOf("--session-id") + 1] ? "<id>" : arg)
       .replace(/mission-control-agent-state\/session-[A-Za-z0-9]+/g, "<home>")
+      .replace(/session-skills\/launch-[0-9a-f-]+\//g, "session-skills/<launch>/")
       .replace(/mission-control-agent-capabilities\/[0-9a-f]+/g, "<credential>")
       .replaceAll(run.task.worktreePath ?? "<none>", "<worktree>"));
     assert.deepEqual(argvOf(none), argvOf(off), `${agent}: the same argv`);

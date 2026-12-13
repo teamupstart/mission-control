@@ -33,6 +33,10 @@ export function FeatureFlagsView({ definitions, config, pending = null, errors =
     if (query && !visiblePreviews.length && visibleDefaults.length) setAdvanced(true);
   }, [query, visiblePreviews.length, visibleDefaults.length]);
   const busy = !ready || pending !== null;
+  // The toggle shows its new state before the daemon has accepted it, and the daemon refuses the
+  // setup checks while the flag is off. The menu waits for a change to its own flag to settle, or its
+  // first read lands in that gap and shows "could not read the setup checks".
+  const settling = pending !== null && (pending.kind === "master" || pending.id === HEADLESS_MODE_FLAG_ID);
   const enableMaster = (enableDisabled?: boolean) => {
     setConfirm(false);
     onSet({ kind: "master", enabled: true, ...(enableDisabled ? { enableDisabled } : {}) });
@@ -52,7 +56,7 @@ export function FeatureFlagsView({ definitions, config, pending = null, errors =
         <span className="settings-grant-dot" aria-hidden />{on ? "On" : "Off"}
       </button></Tooltip>
     </div>
-    {flag.id === HEADLESS_MODE_FLAG_ID && on && <div className="feature-flag-sub"><HeadlessSetupMenu /></div>}
+    {flag.id === HEADLESS_MODE_FLAG_ID && on && !settling && <div className="feature-flag-sub"><HeadlessSetupMenu /></div>}
     </Fragment>;
   };
   return <section className="settings-section feature-flags" aria-label="Feature flags">

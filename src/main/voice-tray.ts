@@ -6,7 +6,27 @@ export type TrayVoiceState = {
   muted?: boolean;
   pushToTalkSession?: string;
   speech?: ShellVoiceState["speech"];
+  callHold?: ShellVoiceState["callHold"];
 };
+
+/** What the tray shows for spoken replies held during a call. */
+export interface HeldTray {
+  /** Beside the icon: "4 held" while the call holds them, "4 to play" after it. */
+  title: string;
+  /** The menu row that opens the held list. */
+  menu: string;
+  tooltip: string;
+}
+
+/** The tray's held-replies mark, or null when nothing is waiting to play. */
+export function heldTray(callHold: TrayVoiceState["callHold"]): HeldTray | null {
+  if (!callHold || callHold.unread === 0) return null;
+  const count = callHold.unread;
+  const replies = count === 1 ? "reply" : "replies";
+  return callHold.active
+    ? { title: `${count} held`, menu: `Held Replies: ${count} held`, tooltip: `${count} spoken ${replies} held during the call` }
+    : { title: `${count} to play`, menu: `Held Replies: ${count} to play`, tooltip: `${count} held spoken ${replies} to play` };
+}
 
 const modes = {
   listening: ["mic", "listening for names"],

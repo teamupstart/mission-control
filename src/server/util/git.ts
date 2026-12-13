@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { readFileSync, realpathSync, statSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { WORKTREE_POOLS_DIR } from "../config.ts";
 import { locateExecutableSync } from "../executables/locator.ts";
+import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
+import { run } from "./exec.ts";
 
 const bareConfigCache = new Map<string, { source: string; bare: boolean }>();
 
@@ -296,11 +299,8 @@ function resolveGitDir(cwd: string): { gitDir: string; root: string } | null {
     }
     if (isDir) return { gitDir: dotGit, root: dir };
     try {
-      const m = readFileSync(dotGit, "utf8").match(/^gitdir:\s*(.+)$/m);
-      if (m) {
-        const p = m[1]!.trim();
-        return { gitDir: isAbsolute(p) ? p : resolve(dir, p), root: dir };
-      }
+      const gitDir = gitfileDirectory(dir, readFileSync(dotGit, "utf8"));
+      if (gitDir) return { gitDir, root: dir };
     } catch {
       /* unreadable .git file - fall through */
     }
@@ -329,6 +329,38 @@ function commonDir(gitDir: string): string {
   } catch {
     return gitDir;
   }
+}
+
+function gitfileDirectory(cwd: string, contents: string): string | null {
+  const pointer = /^gitdir:\s*(.+)$/m.exec(contents);
+  if (!pointer) return null;
+  const path = pointer[1]!.trim();
+  return isAbsolute(path) ? path : resolve(cwd, path);
+}
+
+/** Only HEAD changes during a driver session. Avoid resolving either root or parsing config. */
+export async function readCheckoutBranch(cwd: string): Promise<{ branch: string | null }> {
+  const dotGit = join(cwd, ".git");
+  try {
+    return { branch: branchFromHead((await readFile(join(dotGit, "HEAD"), "utf8")).trim()) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOTDIR") {
+      try {
+        const gitDir = gitfileDirectory(cwd, await readFile(dotGit, "utf8"));
+        if (!gitDir) return { branch: null };
+        const head = await readFile(join(gitDir, "HEAD"), "utf8");
+        return { branch: branchFromHead(head.trim()) };
+      } catch {
+        return { branch: null };
+      }
+    }
+  }
+  // Git discovers the owner for nested directories and bare repositories.
+  const result = await run("git", ["-C", cwd, "symbolic-ref", "--quiet", "--no-recurse", "HEAD"], {
+    env: isolatedGitEnvironment(), timeoutMs: 4_000, maxBuffer: 64 * 1024,
+  });
+  if (result.timedOut) throw new Error("Git symbolic-ref timed out");
+  return { branch: result.code === 0 ? branchFromHead(`ref: ${result.stdout.trim()}`) : null };
 }
 
 function branchFromHead(head: string): string | null {

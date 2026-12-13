@@ -8,6 +8,7 @@ the tour name, a stage title, or a stage description:
 - `workflows.md`
 - `setup.md`
 - `residents.md`
+- `voice-practice.md`
 
 The H1 is the tour name. Each H2 is a stage title, and the prose below it is that stage's
 description. The `stage` comment under an H2 is a stable code identifier; do not change or
@@ -29,3 +30,18 @@ unknown id is refused.
 
 After editing, run `npm run tours` and commit the regenerated module. The generated TypeScript
 file is build output and must not be edited by hand.
+
+A page that draws its list itself can mark an entry with a `kind` comment (`speech` for words to
+say aloud, `action` for something to do) and a `mode` comment naming the only mode of the page
+that shows it. Voice practice uses `mode: always-on` and `mode: push-to-talk` for the listening
+modes. An entry may end with several comments.
+
+```md
+- **Press {hotkey} again and say:** cancel <!-- kind: speech --> <!-- mode: push-to-talk -->
+```
+
+`voice-practice.md` is the copy for voice practice, a page tour rather than a guided one: each H2
+is one step of the practice page, and its list is what to say. `{agent}`, `{absent}` and
+`{separator}` are filled in on the page with the practice agents' call signs and the separator
+word from Settings > Voice, and `{hotkey}` with the push-to-talk key, so the copy stays right when Echo or Nova is already a real agent's
+name. See [Voice practice](../docs/voice.md#voice-practice).

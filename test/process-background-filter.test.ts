@@ -120,3 +120,22 @@ test("prose that merely quotes a background flag is still prose", () => {
     false,
   );
 });
+
+test("agy's own subcommands are background workers, while an agy session is Gemini", () => {
+  for (const bg of [
+    "agy acp --disable-telemetry",
+    "/Users/me/.local/bin/agy acp --disable-telemetry --gemini-dir /tmp/x",
+    "agy models",
+    "agy usage --json",
+    "agy update",
+  ]) {
+    assert.equal(isBackgroundAgent(bg), true, `expected background: ${bg}`);
+    assert.equal(classifyAgent(bg), null, `background worker must not classify as session: ${bg}`);
+  }
+  for (const live of ["agy", "agy --model gemini-4-neon-high", "/Users/me/.local/bin/agy"]) {
+    assert.equal(isBackgroundAgent(live), false, `expected live session: ${live}`);
+    assert.equal(classifyAgent(live), "gemini", `expected gemini classification: ${live}`);
+  }
+  // The Gemini CLI itself is no longer a session harness.
+  assert.equal(classifyAgent("gemini --model gemini-2.5-pro"), null);
+});

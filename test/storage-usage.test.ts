@@ -1649,6 +1649,51 @@ for (const traversal of ["plain du", "plain du with a transient alias", "plain d
   });
 }
 
+for (const written of ["harness.db", "root-file"]) {
+  const database = written === "harness.db";
+  test(`a root-files-first walk ${database ? "keeps" : "rejects"} its total when ${written} is written in place while the root changes`, async t => {
+    const root = tempDir("ledger-in-place-write-");
+    mkdirSync(join(root, "archives"));
+    // A root file with a second name inside a directory selects the root-files-first traversal.
+    writeFileSync(join(root, "root-file"), Buffer.alloc(64 * 1024, 1));
+    linkSync(join(root, "root-file"), join(root, "archives", "alias"));
+    writeFileSync(join(root, "harness.db"), Buffer.alloc(64 * 1024, 1));
+    const db = openDb();
+    db.exec("DELETE FROM storage_reconciles; DELETE FROM storage_units; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+    const store = new StorageLedgerStore(db);
+    const monitor = new StorageUsageMonitor({root, ledgerEnabled: true, now: () => 1000, onChange() {}, store});
+    const bin = tempDir("ledger-in-place-write-bin-");
+    const {executableLocator} = await import("../src/server/executables/locator.ts");
+    const resolve = executableLocator.resolveCommand.bind(executableLocator);
+    t.mock.method(executableLocator, "resolveCommand", (cmd: string) =>
+      resolve(cmd, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
+    // The opening inventory is taken before du starts. Changing a root entry moves the root's
+    // ctime, and appending to the file moves its ctime without changing its inode.
+    writeFileSync(join(bin, "du"), [
+      "#!/bin/sh", "set -e", "for root do :; done",
+      'test "${root##*/}" = archives', 'home="${root%/*}"',
+      '/usr/bin/du "$@"',
+      'mkdir "$home/transient"', 'rmdir "$home/transient"',
+      `dd if=/dev/zero bs=1024 count=64 >> "$home/${written}" 2>/dev/null`,
+    ].join("\n"), {mode: 0o755});
+    await monitor.measure();
+    const row = store.latestReconcile()!;
+    assert.equal(row.outcome, "complete");
+    assert.equal(monitor.usage().error, null);
+    if (database) {
+      assert.equal(monitor.usage().measuredAt, 1000);
+      assert.equal(row.detail.adopted, true);
+      // The growth after du is charged from the closing inventory.
+      assert.equal(store.readUnits().find(entry => entry.key === "harness.db")?.bytes, lstatSync(join(root, "harness.db")).blocks * 512);
+    } else {
+      // Any other root file may have been renamed away and back during du.
+      assert.equal(monitor.usage().measuredAt, null);
+      assert.equal(row.detail.adopted, false);
+      assert.equal(store.readRetainedWalk(), null);
+    }
+  });
+}
+
 for (const {seeded, traversal} of [
   {seeded: true, traversal: "root-files-first"}, {seeded: false, traversal: "root-files-first"},
   {seeded: true, traversal: "plain"}, {seeded: false, traversal: "plain"}, {seeded: true, traversal: "mid-walk activation"},

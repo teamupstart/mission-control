@@ -52,6 +52,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SOURCE_REF: ${{ github.event.workflow_run.head_branch || github.ref_name }}
           SOURCE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          # The runner sets GITHUB_SHA to github.sha in every step, whatever a step's env says,
+          # and the package guard compares against it. An alpha for any other commit is skipped.
+          RUN_SHA: ${{ github.sha }}
           SOURCE_DIRECTORY: ${{ github.workspace }}/.tmp/distribution-source
         run: node scripts/distribution-input.mjs
 

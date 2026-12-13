@@ -19,7 +19,7 @@ import {
 } from "../src/web/components/BackgroundAgentsTray.tsx";
 import { TranscriptPanel } from "../src/web/components/TranscriptPanel.tsx";
 import { launchStep, pagingStalled, type LaunchHistory } from "../src/web/lib/launch-lookup.ts";
-import { transcriptRows, turnForToolUse } from "../src/web/lib/tools.ts";
+import { transcriptRows, turnForToolUse } from "../src/shared/transcript-tools.ts";
 import { resetHistories, seedTail } from "../src/web/lib/transcript-history.ts";
 import { mkSession } from "./helpers/session-fixture.ts";
 import { tempDir, testTempRoot } from "./temp-root.mjs";

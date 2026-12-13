@@ -247,7 +247,8 @@ export function CompleteModal({
 
           {episode ? (
             <p>{task?.title ?? episode.taskId ?? session.name} · {episodeDeliveryLabel(episode)}.
-              {" "}{dependents.length} dependent tasks still waiting. {episode.checkouts.length ? "Checkouts held for guarded recovery: " + episode.checkouts.join(", ") : "Closing this session leaves the files in " + session.cwd + " in place."}</p>
+              {" "}{dependents.length} dependent tasks still waiting.
+              {episode.checkouts.length > 0 && " Checkouts held for guarded recovery: " + episode.checkouts.join(", ")}</p>
           ) : task ? (
             <>
               <p className="complete-task">

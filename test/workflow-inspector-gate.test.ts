@@ -22,6 +22,7 @@ import {
   workflowRunIsOpen,
 } from "../src/shared/workflow.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
+import { settleRepositoryArtifacts } from "./helpers/repository-artifacts.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: a successful Persona End is not completion when the published
@@ -29,7 +30,10 @@ import { tempDir } from "./temp-root.mjs";
 // fresh observation of the exact clean, committed head.
 const home = tempDir("mission-workflow-inspector-gate-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(async () => {
+  await settleRepositoryArtifacts();
+  rmSync(home, { recursive: true, force: true });
+});
 
 // Recovery reads use scripted PR and branch activity responses. Missing fixtures simulate an outage.
 const ghSnapshot = join(home, "gh-pull-request.json");
@@ -218,6 +222,12 @@ interface SeedOptions {
   /** Replaces the real GitHub re-read a closed-PR recheck makes. */
   reobservePullRequest?: (prKey: string) => Promise<InspectorReobservation>;
   snapshotCheckout?: string;
+  completedPublication?: {
+    observedHead: string;
+    receiptBranch?: string | null;
+    observedBranch?: string;
+    observedState?: "OPEN" | "CLOSED";
+  };
   /** Pins a Local Inspector node and records its attempt on the submission. */
   localInspector?: LocalInspectorSeed;
   /** Several Local Inspector nodes, in graph order; wins over `localInspector`. */
@@ -350,7 +360,7 @@ async function seed(over: SeedOptions = {}) {
     maxRepairRounds: defaults.maxRepairRounds,
     now,
   });
-  const initialId = over.lastFullRepair ? `initial-${suffix}` : ids.submission;
+  const initialId = over.lastFullRepair || over.completedPublication ? `initial-${suffix}` : ids.submission;
   store.createInitialSubmission(
     {
       id: ids.run,
@@ -375,6 +385,31 @@ async function seed(over: SeedOptions = {}) {
       id: ids.submission, runId: ids.run, round: 2, triggerSource: "manual",
       triggerKey: `manual:${ids.binding}:repair`, context: {}, evidence: {}, now,
     });
+  }
+  if (over.completedPublication) {
+    const actionId = `pr-action-${suffix}`;
+    store.insertAttempt({ id: actionId, submissionId: initialId, nodeId: "pull-request",
+      attempt: 1, state: "waiting", persona: null, inputFingerprint: "publication", now,
+      sessionAction: { sourceSessionActionId: "pr", sourceRevision: 1, name: "Pull Request",
+        description: "Publish the reviewed change", promptMarkdown: "Open or update the pull request",
+        requiredSkillId: null, completion: { kind: "pull_request" } } });
+    assert.equal(store.reserveSessionActionContinuation({ attemptId: actionId,
+      submissionId: ids.submission, triggerKey: `continue:${actionId}`, now }).ok, true);
+    store.finishAttempt(actionId, { state: "completed", output: workflowJson({
+      outcome: "complete", continuationSubmissionId: ids.submission,
+      expectation: { kind: "pull_request", pullRequestKey: key, pullRequestUrl: url,
+        pullRequestNumber: 100 + serial, repositoryRoot: "/repo/.git",
+        branch: over.completedPublication.receiptBranch === undefined ? "feature" : over.completedPublication.receiptBranch,
+        expectedHeadOid: null, observedAt: now - 1 },
+    }) }, now);
+    updateInspectorPr(key, {
+      observedHeadSha: over.completedPublication.observedHead,
+      observedState: over.completedPublication.observedState ?? "OPEN",
+      headRefName: over.completedPublication.observedBranch ?? "feature", observedAt: now - 1,
+      baseRefName: "stack-parent",
+    }, now - 1);
+    db.prepare("UPDATE inspector_prs SET session_id = ?, adopted_at = ? WHERE key = ?")
+      .run("original-session", now - 5_000, key);
   }
   const captured = context(head, over.dirty ?? false, agent);
   Object.assign(captured.evidence, over.evidence);
@@ -427,6 +462,8 @@ async function seed(over: SeedOptions = {}) {
       compactContext: async () => context(over.captureHead!()),
     } : {}),
     resolveCommit: over.resolveCommit ?? (async (_root, head) => head),
+    ...(over.completedPublication ? { readRepositoryId: async (root: string | null) =>
+      root ? `${root}/.git` : null } : {}),
     resolveCommitTree: over.resolveCommitTree,
     reobservePullRequest: over.reobservePullRequest
       ?? ((prKey) => reobserveInspectorPr(registry, prKey)),
@@ -627,14 +664,87 @@ test("missing and unadopted PR hints wait without creating Inspector provenance"
   await unadopted.manager.stop();
 });
 
+test("the Inspector gate pins the completed PR action's open, exact-head adoption without a session PR hint", async () => {
+  const head = "a".repeat(40);
+  const seeded = await seed({ head: head.slice(0, 7), withHint: false, missingPrAction: "prepare_pr",
+    deliveryMode: "live", resolveCommit: async () => head,
+    completedPublication: { observedHead: head, receiptBranch: null } });
+  try {
+    assert.equal(seeded.registry.getSession(seeded.ids.session)?.prUrl ?? null, null);
+    await waitFor(() => seeded.store.getRun(seeded.ids.run)?.status === "waiting_for_inspector",
+      "the completed publication did not pin the gate");
+    const run = seeded.store.getRun(seeded.ids.run);
+    assert.deepEqual(run?.gateState, {
+      prKey: seeded.key, prUrl: seeded.url, waitReason: "awaiting_fresh_observation",
+      enteredAt: seeded.now, targetHeadSha: null, failedHeadSha: null,
+      lastObservedAt: null, observedHeadSha: null, reviewPosture: null, findingFingerprints: [],
+    });
+    assert.equal(getInspectorPr(seeded.key)?.sessionId, "original-session");
+    assert.equal(seeded.store.listDeliveries(seeded.ids.run).some(delivery => delivery.kind === "pr_handoff"), false);
+  } finally { await seeded.manager.stop(); }
+});
+
+test("recheck recovers an unpinned gate from the action and still needs a fresh Inspector observation", async () => {
+  const head = "a".repeat(40);
+  const seeded = await seed({ head, withHint: false, missingPrAction: "wait",
+    completedPublication: { observedHead: "b".repeat(40) } });
+  try {
+    assert.equal(seeded.store.getRun(seeded.ids.run)?.status, "waiting_for_pr");
+    await seeded.manager.stop();
+    updateInspectorPr(seeded.key, { observedHeadSha: head }, Date.now());
+    seeded.manager.start();
+    assert.equal(seeded.manager.recheckInspector(seeded.ids.run, "recheck-existing-pr").ok, true);
+    await waitFor(() => seeded.store.getRun(seeded.ids.run)?.inspectorPrKey === seeded.key,
+      "recheck did not pin the completed action's current open PR");
+    const run = seeded.store.getRun(seeded.ids.run);
+    assert.equal(run?.status, "waiting_for_inspector");
+    const gate = run.gateState as unknown as WorkflowInspectorGateState;
+    assert.equal(gate.lastObservedAt, null);
+  } finally { await seeded.manager.stop(); }
+});
+
+test("a later Inspector observation wakes the missing-PR gate for the completed action", async () => {
+  const head = "a".repeat(40);
+  const seeded = await seed({ head, withHint: false, missingPrAction: "wait",
+    completedPublication: { observedHead: "b".repeat(40) } });
+  try {
+    assert.equal(seeded.store.getRun(seeded.ids.run)?.status, "waiting_for_pr");
+    const at = Date.now();
+    updateInspectorPr(seeded.key, { observedHeadSha: head, observedAt: at }, at);
+    signal(seeded, head, at);
+    await waitFor(() => seeded.store.getRun(seeded.ids.run)?.inspectorPrKey === seeded.key,
+      "the new observation did not wake the completed publication's gate");
+  } finally { await seeded.manager.stop(); }
+});
+
+test("the Inspector gate leaves the action's PR unpinned when its repository, head, branch or open state differs", async () => {
+  const head = "a".repeat(40);
+  const cases: SeedOptions[] = [
+    { inspectorRepoRoot: "/elsewhere", completedPublication: { observedHead: head } },
+    { completedPublication: { observedHead: "b".repeat(40) } },
+    { completedPublication: { observedHead: head, observedBranch: "other" } },
+    { completedPublication: { observedHead: head, observedState: "CLOSED" } },
+  ];
+  for (const options of cases) {
+    const seeded = await seed({ head, withHint: false, missingPrAction: "wait", ...options });
+    try {
+      assert.equal(seeded.manager.recheckInspector(seeded.ids.run, "mismatched-pr").ok, true);
+      await seeded.manager.stop();
+      const run = seeded.store.getRun(seeded.ids.run);
+      assert.equal(run?.status, "waiting_for_pr");
+      assert.equal(run?.inspectorPrKey, null);
+    } finally { await seeded.manager.stop(); }
+  }
+});
+
 test("preparePr emits each harness's native pull-request invocation in the real handoff", async () => {
-  const expected: Record<AgentType, string> = {
+  const expected: Partial<Record<AgentType, string>> = {
     claude: "/pull-request",
     codex: "$pull-request - run this skill now.",
     pi: "/skill:pull-request",
   };
 
-  for (const agent of Object.keys(expected) as AgentType[]) {
+  for (const agent of Object.keys(expected) as Array<keyof typeof expected>) {
     const seeded = await seed({
       agent,
       withHint: false,
@@ -649,7 +759,7 @@ test("preparePr emits each harness's native pull-request invocation in the real 
       assert.equal(handoff.value.kind, "pr_handoff", agent);
       assert.match(
         handoff.value.payload,
-        new RegExp(`^${expected[agent].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n`),
+        new RegExp(`^${expected[agent]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n`),
         agent,
       );
       assert.equal(
@@ -1978,6 +2088,71 @@ test("sessionless Inspector-only findings still wait for a new head", async () =
   );
   await seeded.manager.stop();
 });
+
+// Editable intent, phase 3: an intent the operator applies while a run waits for its Inspector-only
+// repair head is new work for every judge. The head it was waiting for opens a full round, so the
+// Personas that reviewed the old intent run again; with no adoption the bypass is unchanged.
+for (const when of ["never", "before", "during"] as const) {
+  const adopted = when !== "never";
+  test(`a new head after Inspector-only findings opens ${adopted ? `a full round when an intent was applied ${when} the gate's Git read` : "an Inspector-only round"}`, async () => {
+    const seeded = await seed({ policy: "inspector_only" });
+    try {
+      updateInspectorPr(seeded.key, {
+        headSha: seeded.head, lastAttemptSha: seeded.head, reviewPosture: "live", round: 1, lastReviewedAt: Date.now(),
+      }, Date.now());
+      upsertInspectorComment({
+        id: `adopted-wait-comment-${serial}-${when}`, prKey: seeded.key, fingerprint: `adopted-wait-${serial}-${when}`,
+        path: "src/file.ts", line: 10, title: "Fix it", body: "Repair this.", severity: "major", round: 1,
+        status: "open", replies: 0, answeredCommentId: null, createdAt: Date.now(), updatedAt: Date.now(),
+      });
+      db.prepare(`UPDATE workflow_bindings SET session_id = NULL WHERE id = ?`).run(seeded.ids.binding);
+      signal(seeded, seeded.head);
+      await waitFor(
+        () => seeded.store.getRun(seeded.ids.run)?.status === "waiting_for_new_head",
+        "the findings did not park on a new head",
+      );
+      const adopt = (): void => {
+        const run = seeded.store.getRun(seeded.ids.run)!;
+        assert.equal(run.intentState, "frozen");
+        const adoption = seeded.store.adoptRunIntent(seeded.ids.run, {
+          intent: { ...run.intent!, rawGoal: "The intent the operator applied", frozenAt: Date.now() },
+          changeId: null, actor: "human", surface: "desktop",
+        });
+        assert.equal(adoption.ok, true);
+      };
+      if (when === "before") adopt();
+      if (when === "during") {
+        // The gate read the run before this await: the adoption lands while it reads Git.
+        const gate = seeded.manager as unknown as { priorInspectorHeads(runId: string, root: string | null): Promise<Set<string>> };
+        const read = gate.priorInspectorHeads.bind(seeded.manager);
+        let applied = false;
+        gate.priorInspectorHeads = async (runId, root) => {
+          const heads = await read(runId, root);
+          if (!applied) { applied = true; adopt(); }
+          return heads;
+        };
+      }
+      signal(seeded, `head-${serial}-adopted-${when}`);
+      await waitFor(
+        () => seeded.store.latestSubmission(seeded.ids.run)?.round === 2,
+        "the new head did not open round 2",
+      );
+      const round2 = seeded.store.latestSubmission(seeded.ids.run)!;
+      const abandoned = seeded.store.listEvents(seeded.ids.run)
+        .filter((event) => event.kind === "inspector_only_abandoned_for_adopted_intent");
+      if (adopted) {
+        assert.notEqual(round2.mode, "inspector_only", "the applied intent was settled by Inspector alone");
+        assert.equal(abandoned.length, 1);
+        assert.equal(round2.triggerKey, `adoption:${seeded.ids.run}:1:restart-full`);
+      } else {
+        assert.equal(round2.mode, "inspector_only");
+        assert.equal(abandoned.length, 0);
+      }
+    } finally {
+      await seeded.manager.stop();
+    }
+  });
+}
 
 // The decision recorded beside `WORKFLOW_RUN_TERMINAL_STATUSES`, asserted rather than
 // only written down. Making `blocked` terminal is the one-line change that would end the

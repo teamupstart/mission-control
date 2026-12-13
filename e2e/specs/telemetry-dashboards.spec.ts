@@ -1,8 +1,9 @@
 import { readFileSync, mkdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { expect, test } from '../fixtures/test.ts';
-import { dashboardSpecs, allPanels } from '../../scripts/observability/dashboards.ts';
+import { dashboardSpecs, allPanels, launchedInRange, launchedPerDay } from '../../scripts/observability/dashboards.ts';
 import { ENDPOINTS, MODE } from '../../scripts/observability.mjs';
+import { DAY, launchFromTwoInstallations } from '../../test/helpers/task-launch-installations.ts';
 
 test.skip(!process.env.MC_E2E_OBSERVABILITY, 'Requires MC_E2E_OBSERVABILITY=1 and MC_OBSERVABILITY_MODE=test with the real local test stack');
 test.describe.configure({ mode: 'serial' });
@@ -84,6 +85,28 @@ test('supported filters, explicit zero, incomplete, empty and stale states', asy
   await page.goto(url('mission-workflows', '&viewPanel=2').replace('to=now', `to=${future}`));
   await expect(page.getByText('Absent / stale / partial', { exact: true })).toBeVisible();
   await shot(page, 'stale');
+});
+test('adoption counts each installation once per UTC day it launched a task, and once in the range', async ({ page }) => {
+  test.setTimeout(240000);
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  const launches = launchFromTwoInstallations(ENDPOINTS.otlp);
+  const utc = (t: number) => new Date(t).toISOString().replace('T', ' ').slice(0, 19);
+  for (const name of ['a', 'b'] as const) {
+    const installation = launches.installations[name];
+    await page.goto(`${ENDPOINTS.grafana}/d/mission-adoption?from=${launches.today - 7 * DAY}&to=now&var-environment=test&var-installation=${installation}`);
+    const total = page.locator('section').filter({ has: page.getByRole('heading', { name: launchedInRange.title, exact: true }) });
+    await expect(total.getByText('1', { exact: true })).toBeVisible({ timeout: 90000 });
+    const daily = page.locator('section').filter({ has: page.getByRole('heading', { name: launchedPerDay.title, exact: true }) });
+    if (name === 'a') await shot(page, 'mission-adoption-task-launches');
+    // The panel inspector lists exactly the plotted points: UTC days and their values.
+    await daily.hover();
+    await daily.getByRole('button', { name: `Menu for panel ${launchedPerDay.title}`, exact: true }).click();
+    await page.getByRole('menuitem', { name: /Inspect/ }).first().hover();
+    await page.getByRole('menuitem', { name: 'Data', exact: true }).click();
+    const cells = [...launches.each[name]].flatMap(([day, value]) => [utc(day), String(value)]);
+    await expect.poll(() => page.getByRole('cell').allInnerTexts(), { timeout: 60000 }).toEqual(cells);
+    if (name === 'a') await shot(page, 'mission-adoption-task-launch-days');
+  }
 });
 test('historical failing review and error open their actual event-time traces', async ({ page }) => {
   test.setTimeout(180000);

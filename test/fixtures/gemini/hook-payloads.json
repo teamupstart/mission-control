@@ -1,0 +1,64 @@
+{
+  "SessionStart": {
+    "session_id": "gem-sess-1001",
+    "transcript_path": "/tmp/gemini-home/.gemini/tmp/a1b2c3/chats/session-2026-12-07T10-00-gem-sess.jsonl",
+    "cwd": "/tmp/work/repo",
+    "hook_event_name": "SessionStart",
+    "timestamp": "2026-12-07T10:00:00.000Z",
+    "source": "startup"
+  },
+  "BeforeAgent": {
+    "session_id": "gem-sess-1001",
+    "transcript_path": "/tmp/gemini-home/.gemini/tmp/a1b2c3/chats/session-2026-12-07T10-00-gem-sess.jsonl",
+    "cwd": "/tmp/work/repo",
+    "hook_event_name": "BeforeAgent",
+    "timestamp": "2026-12-07T10:00:01.000Z",
+    "prompt": "Inspect src/server/health.ts and summarize what it exports."
+  },
+  "BeforeTool": {
+    "session_id": "gem-sess-1001",
+    "transcript_path": "/tmp/gemini-home/.gemini/tmp/a1b2c3/chats/session-2026-12-07T10-00-gem-sess.jsonl",
+    "cwd": "/tmp/work/repo",
+    "hook_event_name": "BeforeTool",
+    "timestamp": "2026-12-07T10:00:02.000Z",
+    "tool_name": "read_file",
+    "tool_input": {
+      "path": "src/server/health.ts"
+    }
+  },
+  "AfterTool": {
+    "session_id": "gem-sess-1001",
+    "transcript_path": "/tmp/gemini-home/.gemini/tmp/a1b2c3/chats/session-2026-12-07T10-00-gem-sess.jsonl",
+    "cwd": "/tmp/work/repo",
+    "hook_event_name": "AfterTool",
+    "timestamp": "2026-12-07T10:00:03.000Z",
+    "tool_name": "read_file",
+    "tool_input": {
+      "path": "src/server/health.ts"
+    }
+  },
+  "AfterAgent": {
+    "session_id": "gem-sess-1001",
+    "transcript_path": "/tmp/gemini-home/.gemini/tmp/a1b2c3/chats/session-2026-12-07T10-00-gem-sess.jsonl",
+    "cwd": "/tmp/work/repo",
+    "hook_event_name": "AfterAgent",
+    "timestamp": "2026-12-07T10:00:06.000Z"
+  },
+  "Notification": {
+    "session_id": "gem-sess-1001",
+    "transcript_path": "/tmp/gemini-home/.gemini/tmp/a1b2c3/chats/session-2026-12-07T10-00-gem-sess.jsonl",
+    "cwd": "/tmp/work/repo",
+    "hook_event_name": "Notification",
+    "timestamp": "2026-12-07T10:00:08.000Z",
+    "notification_type": "ToolPermission",
+    "message": "Allow run_shell_command?"
+  },
+  "SessionEnd": {
+    "session_id": "gem-sess-1001",
+    "transcript_path": "/tmp/gemini-home/.gemini/tmp/a1b2c3/chats/session-2026-12-07T10-00-gem-sess.jsonl",
+    "cwd": "/tmp/work/repo",
+    "hook_event_name": "SessionEnd",
+    "timestamp": "2026-12-07T10:02:00.000Z",
+    "reason": "exit"
+  }
+}

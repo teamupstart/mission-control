@@ -2,7 +2,9 @@ import type { TaskKindHeaderStyle } from "@shared/protocol.ts";
 import { sessionWorkspaceRoot } from "@shared/session.ts";
 import type { Session } from "@shared/types.ts";
 
+import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { detailTabs } from "../lib/detailTabs.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { shortenCwd } from "../lib/format.ts";
 import { AgentDot, GoalLine } from "./session-bits.tsx";
 import { kindAccentStyle, TaskKindMark } from "./TaskKindMark.tsx";
@@ -38,7 +40,8 @@ export function ConversationHeaderPreview({
   const kind = session.task?.kind;
   const mark = kind && kindStyle !== "off" ? kindStyle : null;
   const branch = session.workspace?.branch ?? session.gitBranch;
-  const tabs = detailTabs({ queueCount: 0, fileReplyCount: 0 });
+  // The preview draws the strip the console would draw, Intent tab included when it is on.
+  const tabs = detailTabs({ queueCount: 0, fileReplyCount: 0, editableIntent: useFeatureFlag(EDITABLE_INTENT_FLAG_ID) });
   return (
     <div className="conversation-header-preview">
       <header

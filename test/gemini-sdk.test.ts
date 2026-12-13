@@ -1,0 +1,1836 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { tempDir } from "./temp-root.mjs";
+
+// agy keeps everything under `$HOME/.gemini` (`agyGeminiDir`): its conversation store, its
+// transcripts, its skills and its MCP config. Point HOME at a fixture before anything resolves
+// it, so no test reads or writes the host's own `~/.gemini`. The store exists, as it does on a
+// machine where agy has run, because a private `--gemini-dir` links back to it.
+const HOME = tempDir("gemini-sdk-home-");
+process.env.HOME = HOME;
+mkdirSync(join(HOME, ".gemini", "antigravity-cli"), { recursive: true });
+
+const {
+  autoReviewApproved,
+  geminiAcpMode,
+  geminiSdkSpec,
+  permissionPrompt,
+  permissionRows,
+  thoughtActivity,
+  toolActivity,
+  usageFrom,
+} = await import("../src/server/harness/gemini/sdk.ts");
+const { HARNESSES } = await import("../src/server/harness/index.ts");
+const { GEMINI_PRICE_VERSION, estimateGeminiCostUsd } = await import("../src/shared/gemini-pricing.ts");
+const { agyContextWindowSize } = await import("../src/server/harness/gemini/meta.ts");
+const { agyTranscriptPath } = await import("../src/server/harness/gemini/transcript.ts");
+const { AGY_GEMINI_DIR } = await import("../src/server/harness/gemini/agy-home.ts");
+const { HARNESS_CAPABILITIES } = await import("../src/shared/harness-capabilities.ts");
+const { DEFAULT_HARNESSES_SESSION_RUNTIMES } = await import("../src/shared/protocol.ts");
+const {
+  AGY_NOT_INSTALLED_REMEDY,
+  AGY_SIGNED_OUT_REMEDY,
+  AGY_TOO_OLD_REMEDY,
+  GeminiInteractivePromptError,
+  classifyGeminiFailure,
+  geminiLaunchError,
+} = await import("../src/server/harness/gemini/auth-diagnosis.ts");
+const { AgyNotInstalledError } = await import("../src/server/harness/gemini/auth-diagnosis.ts");
+const { AgyVersionError } = await import("../src/server/agy/version.ts");
+const { OPERATOR_INPUT_TOOLS } = await import("../src/server/ask-channel-prompt.ts");
+const { AppServerError } = await import("../src/server/harness/codex/app-server/client.ts");
+type AppServerTransport = import("../src/server/harness/codex/app-server/client.ts").AppServerTransport;
+type AcpInitializeResponse = import("../src/server/harness/gemini/acp-protocol.ts").AcpInitializeResponse;
+type SdkEvent = import("../src/server/harness/types.ts").SdkEvent;
+type LaunchedSdkSession = import("../src/server/harness/types.ts").LaunchedSdkSession;
+type SdkLaunchOptions = import("../src/server/harness/types.ts").SdkLaunchOptions;
+
+// What is at stake: this driver is the only thing between `agy acp` and every surface that
+// shows or steers an embedded Gemini session. Three of its decisions decide whether such a
+// session works at all. A second `session/prompt` cuts into the running one, so a send that
+// forwarded mid-turn would cancel the work it was meant to follow. A permission row mapped to
+// the wrong option tells agy yes when a human clicked No. And `session/load` replays the whole
+// conversation as updates, which a driver that took them for work would show as a turn nobody
+// started.
+//
+// Everything below drives the REAL client and the REAL driver over scripted JSON-RPC frames: no
+// `agy` binary, no model tokens. Frame shapes are the ones recorded against agy 1.5.28 in
+// `test/fixtures/antigravity/acp/probe-1.5.28.jsonl` (`gemini-agy-replay.test.ts` replays that
+// recording step by step).
+
+const HOLD = Symbol("hold");
+
+class Fail {
+  constructor(
+    readonly code: number,
+    readonly message: string,
+    readonly data?: unknown,
+  ) {}
+}
+
+type Reply = unknown | ((params: Record<string, unknown>, id: number) => unknown);
+
+/** A hand-driven `agy acp`: every frame we send is recorded; the test decides the rest. */
+class FakeAcp implements AppServerTransport {
+  readonly sent: Array<Record<string, unknown>> = [];
+  pid = 5151;
+  closed = false;
+  /** `session/prompt` ids held open, oldest first. */
+  readonly prompts: number[] = [];
+  private queued: unknown[] = [];
+  private waiting: ((m: IteratorResult<unknown>) => void) | null = null;
+  private ended = false;
+  private broken: Error | null = null;
+  /** agy numbers its own requests as strings: "1", "2", ... (spike answer 4). */
+  private nextServerId = 1;
+
+  constructor(readonly replies: Record<string, Reply>) {}
+
+  send(frame: unknown): void {
+    const msg = frame as Record<string, unknown>;
+    this.sent.push(msg);
+    const method = typeof msg.method === "string" ? msg.method : null;
+    if (!method || msg.id === undefined) return;
+    const id = msg.id as number;
+    const reply = this.replies[method];
+    if (reply === undefined) {
+      this.push({ jsonrpc: "2.0", id, error: { code: -32601, message: `no fake reply for ${method}` } });
+      return;
+    }
+    const result =
+      typeof reply === "function"
+        ? (reply as (p: Record<string, unknown>, id: number) => unknown)((msg.params ?? {}) as Record<string, unknown>, id)
+        : reply;
+    if (result === HOLD) {
+      if (method === "session/prompt") this.prompts.push(id);
+      return;
+    }
+    this.answer(id, result);
+  }
+
+  answer(id: number, result: unknown): void {
+    if (result instanceof Fail) {
+      this.push({
+        jsonrpc: "2.0",
+        id,
+        error: { code: result.code, message: result.message, ...(result.data ? { data: result.data } : {}) },
+      });
+    } else {
+      this.push({ jsonrpc: "2.0", id, result });
+    }
+  }
+
+  /** End the oldest open prompt. */
+  finishPrompt(result: unknown = { stopReason: "end_turn" }): void {
+    const id = this.prompts.shift();
+    assert.notEqual(id, undefined, "no prompt is open");
+    this.answer(id!, result);
+  }
+
+  update(sessionId: string, update: Record<string, unknown>): void {
+    this.push({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update } });
+  }
+
+  /** A server-to-client request; returns its (string) id. */
+  request(method: string, params: unknown): string {
+    const id = String(this.nextServerId++);
+    this.push({ jsonrpc: "2.0", id, method, params });
+    return id;
+  }
+
+  push(frame: unknown): void {
+    if (this.ended) return;
+    const waiter = this.waiting;
+    if (waiter) {
+      this.waiting = null;
+      waiter({ value: frame, done: false });
+      return;
+    }
+    this.queued.push(frame);
+  }
+
+  end(): void {
+    this.ended = true;
+    const waiter = this.waiting;
+    if (waiter) {
+      this.waiting = null;
+      waiter({ value: undefined, done: true });
+    }
+  }
+
+  /** Fail the frame stream the way `readFrames` does on an oversized or unreadable frame. */
+  break(err: Error): void {
+    this.broken = err;
+    const waiter = this.waiting;
+    if (waiter) {
+      this.waiting = null;
+      waiter({ value: undefined, done: false });
+    }
+  }
+
+  get frames(): AsyncIterable<unknown> {
+    return this.read();
+  }
+
+  private async *read(): AsyncIterableIterator<unknown> {
+    for (;;) {
+      if (this.broken) throw this.broken;
+      const next = this.queued.shift();
+      if (next !== undefined) {
+        yield next;
+        continue;
+      }
+      if (this.ended) return;
+      const m = await new Promise<IteratorResult<unknown>>((r) => {
+        this.waiting = r;
+      });
+      if (m.done) return;
+      if (this.broken) throw this.broken;
+      yield m.value;
+    }
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    this.end();
+  }
+
+  calls(method: string): Array<Record<string, unknown>> {
+    return this.sent.filter((f) => f.method === method);
+  }
+
+  responseTo(id: string | number): Record<string, unknown> | undefined {
+    return this.sent.find((f) => f.id === id && f.method === undefined);
+  }
+}
+
+const SESSION = "53d7460c-1275-4e55-9dfb-433d8701b402";
+const SECOND = "7a0e0c1d-9b3a-4c9e-8a51-1f2b3c4d5e6f";
+const FORKED = "03d3927f-d678-410a-975b-9165e3b82f93";
+
+type Recorded = { step: string; proc?: string; dir: string; frame: Record<string, unknown> };
+
+/** The recorded 1.5.28 session, read from the fixture rather than retyped. */
+const RECORDED = readFileSync(join(import.meta.dirname, "fixtures/antigravity/acp/probe-1.5.28.jsonl"), "utf8")
+  .trim()
+  .split("\n")
+  .map((line) => JSON.parse(line) as Recorded)
+  .filter((r) => r.frame?.jsonrpc === "2.0");
+
+function recordedResult(method: string): Record<string, unknown> {
+  const out = RECORDED.find((r) => r.dir === "out" && r.frame.method === method);
+  assert.ok(out, `the fixture records no ${method}`);
+  const reply = RECORDED.find((r) => r.dir === "in" && r.proc === out!.proc && r.frame.id === out!.frame.id && !("method" in r.frame));
+  assert.ok(reply && "result" in reply.frame, `the fixture records no result for ${method}`);
+  return reply!.frame.result as Record<string, unknown>;
+}
+
+const INIT = recordedResult("initialize") as AcpInitializeResponse;
+const NEW_SESSION = recordedResult("session/new");
+const RECORDED_MODEL = (NEW_SESSION.models as { currentModelId: string }).currentModelId;
+const ALL_SESSION_CAPS = (INIT.agentCapabilities as { sessionCapabilities: Record<string, unknown> }).sessionCapabilities;
+
+/** The recorded handshake, with only the named session capabilities (and `extra`) advertised. */
+function initWith(sessionCapabilities: string[], extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    ...INIT,
+    agentCapabilities: {
+      ...(INIT.agentCapabilities as object),
+      sessionCapabilities: Object.fromEntries(Object.entries(ALL_SESSION_CAPS).filter(([name]) => sessionCapabilities.includes(name))),
+      ...extra,
+    },
+  };
+}
+
+/** agy's recorded quota refusal, streamed in place of a reply. */
+const QUOTA_TEXT = (() => {
+  const chunk = RECORDED.find((r) => r.step === "prompt-quota-refusal" && r.frame.method === "session/update");
+  return ((chunk!.frame.params as { update: { content: { text: string } } }).update.content.text);
+})();
+
+/** What 1.5.28 offers on every ask (spike answer 4). */
+const AGY_OPTIONS = [
+  { optionId: "allow", name: "Allow", kind: "allow_once" },
+  { optionId: "deny", name: "Deny", kind: "reject_once" },
+];
+
+/** An agy that offers `session/load` but not `session/resume`. */
+const LOAD_ONLY = initWith(["close", "load", "list", "additionalDirectories", "fork"]);
+
+function replies(overrides: Record<string, Reply> = {}): Record<string, Reply> {
+  let sessions = 0;
+  return {
+    initialize: INIT,
+    "session/new": () => ({ ...NEW_SESSION, sessionId: sessions++ === 0 ? SESSION : SECOND }),
+    "session/load": { modes: NEW_SESSION.modes, models: NEW_SESSION.models },
+    "session/resume": (p: Record<string, unknown>) => ({ sessionId: p.sessionId, modes: NEW_SESSION.modes, models: NEW_SESSION.models }),
+    "session/fork": { ...NEW_SESSION, sessionId: FORKED },
+    "session/close": {},
+    "session/set_mode": {},
+    "session/set_model": {},
+    "session/prompt": HOLD,
+    ...overrides,
+  };
+}
+
+/** Mission's MCP descriptor, and the same server as `session/new` takes it. */
+const MISSION = { serverName: "mission-control", command: "node", args: ["mission-mcp.mjs"], env: { MISSION_PORT: "1" } };
+const MISSION_ACP = { name: "mission-control", command: "node", args: ["mission-mcp.mjs"], env: [{ name: "MISSION_PORT", value: "1" }] };
+
+const BASE_OPTIONS: SdkLaunchOptions = {
+  cwd: "/work/repo",
+  stateHome: "/tmp/mission-sdk-state",
+  prompt: "",
+  model: null,
+  effort: null,
+  permissionMode: null,
+  mcp: null,
+  extraDirs: [],
+  standingInstructions: "",
+  standingInstructionsPrompt: "",
+  resume: null,
+};
+
+type Connected = { args: string[]; options: Record<string, unknown> | undefined };
+
+/** Launch on a scripted server and collect its events and the argv it was started with. */
+async function launch(
+  server: FakeAcp,
+  opts: Partial<SdkLaunchOptions> = {},
+): Promise<{ handle: LaunchedSdkSession; events: SdkEvent[]; drained: Promise<void>; connected: Connected }> {
+  const connected: Connected = { args: [], options: undefined };
+  const spec = geminiSdkSpec({
+    connect: async (args, _cwd, _home, options) => {
+      connected.args = [...args];
+      connected.options = options as Record<string, unknown> | undefined;
+      return server;
+    },
+  });
+  const handle = await spec.launch({ ...BASE_OPTIONS, ...opts });
+  const events: SdkEvent[] = [];
+  const drained = (async () => {
+    for await (const evt of handle.events) events.push(evt);
+  })();
+  return { handle, events, drained, connected };
+}
+
+/** Let the pump and listeners run until `ready` holds. */
+async function until(ready: () => boolean, what: string): Promise<void> {
+  for (let i = 0; i < 500; i++) {
+    if (ready()) return;
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.fail(`timed out waiting for ${what}`);
+}
+
+const kinds = (events: SdkEvent[], kind: SdkEvent["kind"]) => events.filter((e) => e.kind === kind);
+const states = (events: SdkEvent[]) => events.filter((e): e is Extract<SdkEvent, { kind: "state" }> => e.kind === "state");
+const settledWith = (events: SdkEvent[], activity: RegExp) =>
+  states(events).some((e) => e.state === "idle" && activity.test(e.activity ?? ""));
+
+/** A prompt reply that shows the agent working (so the send is accepted) and stays open. */
+const acceptAndHold = (server: () => FakeAcp) => (p: Record<string, unknown>) => {
+  server().update(p.sessionId as string, {
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text: "On it." },
+  });
+  return HOLD;
+};
+
+type Forkable = { fork(): Promise<string> };
+
+// ---- launch ----------------------------------------------------------------------------
+
+test("a fresh launch handshakes, opens a session, applies the model and mode, and binds it", async () => {
+  const stateHome = tempDir("gemini-sdk-fresh-");
+  const server = new FakeAcp(replies());
+  const { handle, events, connected } = await launch(server, { stateHome, model: "gemini-4-carbon", permissionMode: "acceptEdits" });
+
+  const init = server.calls("initialize")[0]!.params as Record<string, unknown>;
+  assert.equal(init.protocolVersion, 1);
+  assert.deepEqual(init.clientCapabilities, { fs: { readTextFile: false, writeTextFile: false }, terminal: false });
+  // The bare agent: nothing on the argv, nothing in the session but its folder.
+  assert.deepEqual(connected.args, []);
+  assert.equal(connected.options?.env, undefined, "agy's environment gains nothing from Mission Control");
+  assert.deepEqual(server.calls("session/new")[0]!.params, { cwd: "/work/repo", mcpServers: [] });
+  assert.deepEqual(server.calls("session/set_model")[0]!.params, { sessionId: SESSION, modelId: "gemini-4-carbon" });
+  assert.deepEqual(server.calls("session/set_mode")[0]!.params, { sessionId: SESSION, modeId: "accept-edits" });
+  assert.equal(server.calls("session/prompt").length, 0, "no intent, no turn");
+  // No private gemini dir: the launch runs on the operator's own agy configuration.
+  assert.equal(existsSync(join(stateHome, AGY_GEMINI_DIR)), false);
+
+  await until(() => kinds(events, "bound").length === 1, "bound");
+  const bound = kinds(events, "bound")[0] as Extract<SdkEvent, { kind: "bound" }>;
+  assert.equal(bound.agentSessionId, SESSION);
+  assert.equal(bound.modelId, "gemini-4-carbon");
+  assert.equal(bound.pid, 5151);
+  // A new conversation has no transcript until its first turn; the locator finds it later.
+  assert.equal(bound.transcriptPath, null);
+  assert.equal(handle.recoveryProcessId, 5151);
+});
+
+test("with no model chosen, the card names the model agy opened the session on", async () => {
+  const server = new FakeAcp(replies());
+  const { events } = await launch(server);
+  await until(() => kinds(events, "bound").length === 1, "bound");
+  assert.equal(server.calls("session/set_model").length, 0);
+  assert.equal((kinds(events, "bound")[0] as Extract<SdkEvent, { kind: "bound" }>).modelId, RECORDED_MODEL);
+});
+
+test("turn one is awaited to acceptance and fingerprinted", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle } = await launch(server, { prompt: "fix the flaky test" });
+  const prompt = server.calls("session/prompt")[0]!.params as Record<string, unknown>;
+  assert.deepEqual(prompt, { sessionId: SESSION, prompt: [{ type: "text", text: "fix the flaky test" }] });
+  assert.ok(handle.acceptedPromptFingerprint);
+});
+
+test("standing instructions ride agy's system-prompt append on every session, never turn one", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle } = await launch(server, {
+    prompt: "fix the flaky test",
+    standingInstructions: "Always run the linter.",
+    standingInstructionsPrompt: "Always run the linter.\n\nfix the flaky test",
+  });
+  const expected = {
+    cwd: "/work/repo",
+    mcpServers: [],
+    _meta: { antigravity: { systemPrompt: { append: "Always run the linter." } } },
+  };
+  assert.deepEqual(server.calls("session/new")[0]!.params, expected);
+  const prompt = server.calls("session/prompt")[0]!.params as Record<string, unknown>;
+  assert.deepEqual(prompt, { sessionId: SESSION, prompt: [{ type: "text", text: "fix the flaky test" }] });
+  assert.equal(handle.standingInstructionsMechanism, "agy-system-prompt-append");
+  // A cleared conversation is a new session, and carries the block again.
+  server.finishPrompt();
+  await handle.clearContext!();
+  assert.deepEqual(server.calls("session/new")[1]!.params, expected);
+
+  // A resume reopens with the block and sends nothing: the intent is already in the history.
+  const resumed = new FakeAcp(replies());
+  const reopened = await launch(resumed, {
+    resume: SESSION,
+    standingInstructions: "Always run the linter.",
+    standingInstructionsPrompt: "Always run the linter.",
+  });
+  assert.deepEqual(resumed.calls("session/resume")[0]!.params, { sessionId: SESSION, ...expected });
+  assert.equal(resumed.calls("session/prompt").length, 0);
+  assert.equal(reopened.handle.standingInstructionsMechanism, "agy-system-prompt-append");
+});
+
+function withoutStandingAppend(init: AcpInitializeResponse): AcpInitializeResponse {
+  return { ...init, agentCapabilities: { ...init.agentCapabilities, _meta: { antigravity: { tier: true } } } };
+}
+
+test("an agy that does not advertise the system-prompt append gets the caller's prose in turn one", async () => {
+  const noAppend = withoutStandingAppend(INIT);
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ initialize: noAppend, "session/prompt": acceptAndHold(() => server) }));
+  const { handle } = await launch(server, {
+    prompt: "fix the flaky test",
+    standingInstructions: "Always run the linter.",
+    standingInstructionsPrompt: "Always run the linter.\n\nfix the flaky test",
+  });
+  // The block would be dropped silently, so it is not sent there at all.
+  assert.deepEqual(server.calls("session/new")[0]!.params, { cwd: "/work/repo", mcpServers: [] });
+  const prompt = server.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> };
+  assert.equal(prompt.prompt[0]!.text, "Always run the linter.\n\nfix the flaky test");
+  assert.equal(handle.standingInstructionsMechanism, "prompt-prefix");
+
+  // On a resume the block alone is sent, since nothing else would carry it.
+  let resumed!: FakeAcp;
+  resumed = new FakeAcp(replies({ initialize: noAppend, "session/prompt": acceptAndHold(() => resumed) }));
+  await launch(resumed, { resume: SESSION, standingInstructions: "Always run the linter.", standingInstructionsPrompt: "Always run the linter." });
+  assert.deepEqual(resumed.calls("session/resume")[0]!.params, { sessionId: SESSION, cwd: "/work/repo", mcpServers: [] });
+  assert.equal((resumed.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> }).prompt[0]!.text, "Always run the linter.");
+});
+
+test("a cleared conversation retries the standing instructions with its first accepted turn", async () => {
+  const standing = "Always run the linter.";
+  let attempts = 0;
+  const server = new FakeAcp(replies({
+    initialize: withoutStandingAppend(INIT),
+    "session/new": () => ({ ...NEW_SESSION, sessionId: attempts++ === 0 ? SESSION : SECOND }),
+    "session/prompt": (params: unknown) => {
+      const text = (params as { prompt: Array<{ text: string }> }).prompt.at(-1)?.text;
+      return text === "refuse" ? new Fail(-32603, "refused before acceptance") : { stopReason: "end_turn" };
+    },
+  }));
+  const { handle, events } = await launch(server, {
+    standingInstructions: standing,
+    standingInstructionsPrompt: standing,
+  });
+  await until(() => kinds(events, "turn_done").length === 1, "initial standing instructions");
+  await handle.clearContext!();
+  assert.equal(server.calls("session/prompt").length, 1, "clear starts no turn by itself");
+  await assert.rejects(handle.send({ text: "refuse" }), /refused before acceptance/);
+  await handle.send({ text: "first accepted" });
+  await until(() => kinds(events, "turn_done").length === 2, "first accepted turn");
+  await handle.send({ text: "second accepted" });
+  const prompts = server.calls("session/prompt").slice(1).map((call) =>
+    (call.params as { prompt: Array<{ text: string }> }).prompt.map((block) => block.text));
+  assert.deepEqual(prompts, [[standing, "refuse"], [standing, "first accepted"], ["second accepted"]]);
+  await handle.stop();
+});
+
+test("Mission's MCP server and secondary worktrees ride every session's parameters, not agy's argv", async () => {
+  const server = new FakeAcp(replies());
+  const { handle, connected } = await launch(server, { mcp: MISSION as never, extraDirs: ["/work/second"] });
+  const expected = { cwd: "/work/repo", mcpServers: [MISSION_ACP], additionalDirectories: ["/work/second"] };
+  assert.deepEqual(server.calls("session/new")[0]!.params, expected);
+  assert.deepEqual(connected.args, [], "no flag, and nothing written to agy's settings");
+  await handle.clearContext!();
+  assert.deepEqual(server.calls("session/new")[1]!.params, expected);
+
+  const resumed = new FakeAcp(replies());
+  await launch(resumed, { mcp: MISSION as never, extraDirs: ["/work/second"], resume: SESSION });
+  assert.deepEqual(resumed.calls("session/resume")[0]!.params, { sessionId: SESSION, ...expected });
+});
+
+test("bypass is agy's launch flag, never a session mode, and cannot be entered or left live", async () => {
+  const server = new FakeAcp(replies());
+  const { handle, connected } = await launch(server, { permissionMode: "bypassPermissions" });
+  assert.deepEqual(connected.args, ["--dangerously-skip-permissions"]);
+  assert.equal(server.calls("session/set_mode").length, 0, "there is no ACP mode to switch to");
+  await assert.rejects(handle.setPermissionMode!("default"), /skips permission prompts only from launch/);
+
+  const plain = new FakeAcp(replies());
+  const other = await launch(plain);
+  assert.deepEqual(other.connected.args, []);
+  await assert.rejects(other.handle.setPermissionMode!("bypassPermissions"), /skips permission prompts only from launch/);
+  assert.equal(plain.calls("session/set_mode").length, 0);
+});
+
+test("a session skill folder gets a private --gemini-dir that links agy's store back to the operator's", async () => {
+  const stateHome = tempDir("gemini-sdk-skills-");
+  const folder = join(tempDir("gemini-sdk-skills-bundle-"), "gemini");
+  mkdirSync(join(folder, "mission-alpha"), { recursive: true });
+  writeFileSync(join(folder, "mission-alpha", "SKILL.md"), "---\nname: alpha\ndescription: a\n---\n");
+  const operatorSkills = join(HOME, ".gemini", "skills");
+  mkdirSync(join(operatorSkills, "operator-own"), { recursive: true });
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle, connected } = await launch(server, { stateHome, prompt: "fix the flaky test", sessionSkillsDir: folder });
+
+  const dir = join(stateHome, AGY_GEMINI_DIR);
+  assert.deepEqual(connected.args, ["--gemini-dir", dir]);
+  const skills = join(dir, "skills");
+  assert.deepEqual(readdirSync(skills).sort(), ["mission-alpha", "operator-own"]);
+  assert.match(readFileSync(join(skills, "mission-alpha", "SKILL.md"), "utf8"), /name: alpha/);
+  // The conversation lands in the operator's own store, where a later launch resumes it.
+  assert.equal(lstatSync(join(dir, "antigravity-cli")).isSymbolicLink(), true);
+  assert.equal(readlinkSync(join(dir, "antigravity-cli")), join(HOME, ".gemini", "antigravity-cli"));
+  // The operator's own folder gained nothing.
+  assert.deepEqual(readdirSync(operatorSkills), ["operator-own"]);
+  // No standing block was carried, so none is claimed.
+  assert.equal(handle.standingInstructionsMechanism, undefined);
+});
+
+test("a session skill folder whose private dir cannot be written fails the launch before agy starts", async () => {
+  // The caller counted the folder as delivered (required skills included), so starting without
+  // it would hand the agent none of them.
+  const blocked = join(tempDir("gemini-sdk-skills-blocked-"), "not-a-dir");
+  writeFileSync(blocked, "");
+  const folder = tempDir("gemini-sdk-skills-folder-");
+  let connected = false;
+  const spec = geminiSdkSpec({ connect: async () => { connected = true; return new FakeAcp(replies()); } });
+  await assert.rejects(
+    spec.launch({ ...BASE_OPTIONS, stateHome: blocked, prompt: "fix the flaky test", sessionSkillsDir: folder }),
+    /private configuration could not be written, so this session's skill folder cannot reach it/,
+  );
+  assert.equal(connected, false, "no agy process starts");
+
+  // An agy that has never run here has no store to link: a conversation born in the private dir
+  // would be deleted with it.
+  const fresh = tempDir("gemini-sdk-no-agy-home-");
+  process.env.HOME = fresh;
+  try {
+    await assert.rejects(
+      spec.launch({ ...BASE_OPTIONS, stateHome: tempDir("gemini-sdk-no-agy-state-"), sessionSkillsDir: folder }),
+      /agy has not run on this machine yet/,
+    );
+    assert.equal(connected, false);
+    assert.equal(existsSync(join(fresh, ".gemini")), false, "nothing was created in the operator's home");
+  } finally {
+    process.env.HOME = HOME;
+  }
+});
+
+test("a launch whose intent agy refused fails, redacted, with the sign-in remedy, and reaps the child", async () => {
+  const server = new FakeAcp(
+    replies({
+      "session/prompt": new Fail(-32000, "Authentication required: API key AIzaSyA1234567890abcdefghijklmnopqrstuv not valid"),
+    }),
+  );
+  await assert.rejects(launch(server, { prompt: "do it" }), (err: Error) => {
+    assert.doesNotMatch(err.message, /AIza/);
+    assert.match(err.message, /Authentication required/);
+    assert.ok(err.message.includes(AGY_SIGNED_OUT_REMEDY), err.message);
+    return true;
+  });
+  assert.equal(server.closed, true);
+});
+
+test("an agy that is missing or too old fails the launch with the install or update step", async () => {
+  for (const [error, remedy] of [
+    [new AgyNotInstalledError(), AGY_NOT_INSTALLED_REMEDY],
+    [new AgyVersionError("too-old", "1.4.0"), AGY_TOO_OLD_REMEDY],
+  ] as const) {
+    const spec = geminiSdkSpec({ connect: async () => { throw error; } });
+    await assert.rejects(spec.launch(BASE_OPTIONS), (err: Error) => {
+      assert.ok(err.message.includes(remedy), err.message);
+      assert.equal(classifyGeminiFailure(err).kind, error instanceof AgyNotInstalledError ? "not-installed" : "too-old");
+      return true;
+    });
+  }
+});
+
+test("an `initialize` that speaks another protocol version is refused by name", async () => {
+  const server = new FakeAcp(replies({ initialize: { ...INIT, protocolVersion: 2 } }));
+  await assert.rejects(launch(server), /Agent Client Protocol version 2/);
+  assert.equal(server.closed, true);
+});
+
+// ---- a Resident's pinned MCP set and compaction ------------------------------------------
+
+type ResidentMcpLaunch = import("../src/server/harness/types.ts").ResidentMcpLaunch;
+type ResidentMcpEntry = import("../src/server/harness/types.ts").ResidentMcpEntry;
+
+/** A pinned set of one stdio and one SSE server, counting the credentials each start mints. */
+function pinned(nativeSources: "pinned" | "all" = "pinned"): ResidentMcpLaunch & { starts: number } {
+  const entries = (credential: string): ResidentMcpEntry[] => [
+    { name: "snap", options: {}, shape: "launcher", command: "node", args: ["launcher.mjs", "--credential", credential], env: {} },
+    { name: "remote", options: {}, shape: "http", transport: "sse", url: "https://mcp.example/sse", headers: { "X-Plain": "visible" } },
+  ];
+  const launch = {
+    starts: 0,
+    nativeSources,
+    names: ["snap", "remote"],
+    forStart: () => {
+      launch.starts++;
+      return entries(launch.starts === 1 ? "/run/cred.json" : `/run/cred-${launch.starts}.json`);
+    },
+    prepareStart: () => ({ entries: entries("/run/cred.json"), issue: () => {}, revoke: () => {} }),
+    preview: () => entries("<preview>"),
+    privateDir: tempDir("gemini-resident-private-"),
+  };
+  return launch;
+}
+
+/** Launch on a sequence of scripted processes, one per start, recording each start's argv. */
+async function launchOn(servers: Array<FakeAcp | Promise<FakeAcp>>, opts: Partial<SdkLaunchOptions> = {}) {
+  const starts: Array<{ args: string[] }> = [];
+  const stateHome = tempDir("gemini-resident-state-");
+  const spec = geminiSdkSpec({
+    connect: async (args) => {
+      starts.push({ args: [...args] });
+      const next = servers[starts.length - 1];
+      assert.ok(next, "no scripted process left for this start");
+      return await next;
+    },
+  });
+  const handle = await spec.launch({
+    ...BASE_OPTIONS,
+    cwd: tempDir("gemini-resident-work-"),
+    stateHome,
+    model: "gemini-4-neon-high",
+    mcp: MISSION,
+    ...opts,
+  });
+  const events: SdkEvent[] = [];
+  const drained = (async () => {
+    for await (const evt of handle.events) events.push(evt);
+  })();
+  return { handle, events, drained, starts, stateHome };
+}
+
+const REMOTE_INIT = { ...INIT, agentCapabilities: { ...(INIT.agentCapabilities as object), mcpCapabilities: { http: true, sse: true } } };
+
+test("a resident's pinned set rides session/new beside Mission's server, on a private dir without the operator's servers", async () => {
+  const operatorConfig = join(HOME, ".gemini", "config");
+  mkdirSync(operatorConfig, { recursive: true });
+  writeFileSync(join(operatorConfig, "mcp_config.json"), JSON.stringify({ mcpServers: { snap: { command: "native-snap" } } }));
+  writeFileSync(join(operatorConfig, "settings.json"), "{}");
+  try {
+    const residentMcp = pinned();
+    const server = new FakeAcp(replies({ initialize: REMOTE_INIT }));
+    const { handle, starts, stateHome } = await launchOn([server], { residentMcp });
+    const dir = join(stateHome, AGY_GEMINI_DIR);
+    assert.deepEqual(starts[0]!.args, ["--gemini-dir", dir]);
+    // The operator's other config is linked; their MCP servers are not there at all.
+    assert.deepEqual(readdirSync(join(dir, "config")), ["settings.json"]);
+    assert.equal(readlinkSync(join(dir, "config", "settings.json")), join(operatorConfig, "settings.json"));
+    // The operator's own file is untouched.
+    assert.match(readFileSync(join(operatorConfig, "mcp_config.json"), "utf8"), /native-snap/);
+    const created = server.calls("session/new")[0]!.params as { mcpServers: unknown[] };
+    assert.deepEqual(created.mcpServers, [
+      MISSION_ACP,
+      { name: "snap", command: "node", args: ["launcher.mjs", "--credential", "/run/cred.json"], env: [] },
+      { type: "sse", name: "remote", url: "https://mcp.example/sse", headers: [{ name: "X-Plain", value: "visible" }] },
+    ]);
+    assert.equal(residentMcp.starts, 1, "one start, one set of credentials");
+    await handle.stop();
+  } finally {
+    rmSync(operatorConfig, { recursive: true, force: true });
+  }
+});
+
+test("a resident on all native sources, or with a remote server this agy cannot take, is refused", async () => {
+  const spec = geminiSdkSpec({ connect: async () => new FakeAcp(replies()) });
+  const base = { ...BASE_OPTIONS, cwd: tempDir("gemini-resident-work-"), mcp: MISSION };
+  await assert.rejects(
+    spec.launch({ ...base, stateHome: tempDir("gemini-resident-state-"), residentMcp: pinned("all") }),
+    /cannot start a resident on all of its native MCP sources/,
+  );
+  // The recorded handshake advertises HTTP only; the pinned set needs SSE.
+  const residentMcp = pinned();
+  const server = new FakeAcp(replies());
+  await assert.rejects(
+    geminiSdkSpec({ connect: async () => server }).launch({ ...base, stateHome: tempDir("gemini-resident-state-"), residentMcp }),
+    /cannot connect to the resident's remote MCP server remote/,
+  );
+  assert.equal(residentMcp.starts, 0, "no credential is minted for a launch that cannot use it");
+  assert.equal(server.closed, true);
+});
+
+/** A prompt reply that streams `text` and ends the turn. */
+const answerWith = (server: () => FakeAcp, text: string, usage?: Record<string, number>) => (p: Record<string, unknown>) => {
+  server().update(p.sessionId as string, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+  return { stopReason: "end_turn", usage };
+};
+
+test("compact asks for a summary, continues in a new process seeded with it, and closes the old one", async () => {
+  let first!: FakeAcp;
+  let second!: FakeAcp;
+  first = new FakeAcp(replies({ initialize: REMOTE_INIT, "session/prompt": answerWith(() => first, "SUMMARY: ship the parser.", { inputTokens: 90_000, outputTokens: 400 }) }));
+  const seedUsage = { inputTokens: 1_200, outputTokens: 30, cachedReadTokens: 200, cachedWriteTokens: 50 };
+  second = new FakeAcp(replies({
+    initialize: REMOTE_INIT,
+    "session/new": { ...NEW_SESSION, sessionId: SECOND },
+    "session/prompt": answerWith(() => second, "Understood.", seedUsage),
+  }));
+  second.pid = 6262;
+  const residentMcp = pinned();
+  const { handle, events, starts } = await launchOn([first, second], { residentMcp });
+
+  const result = await handle.compact!("Keep the release plan.");
+  assert.deepEqual(result, {
+    contextTokens: 1_200 + 200 + 50 + 30,
+    contextWindow: agyContextWindowSize("gemini-4-neon-high"),
+  });
+
+  const asked = (first.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> }).prompt[0]!.text;
+  assert.match(asked, /compacting this conversation/);
+  assert.match(asked, /Focus: Keep the release plan\./);
+  const seeded = (second.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> }).prompt[0]!.text;
+  assert.match(seeded, /SUMMARY: ship the parser\./);
+  // A second process with the same argv, and fresh credentials for it.
+  assert.equal(starts.length, 2);
+  assert.deepEqual(starts[1], starts[0]);
+  assert.equal(residentMcp.starts, 2);
+  assert.deepEqual(second.calls("session/set_model").at(-1)!.params, { sessionId: SECOND, modelId: "gemini-4-neon-high" });
+  // The old process, and every server it started, is gone; the session is not.
+  assert.equal(first.closed, true);
+  await until(() => kinds(events, "compacted").length === 1, "compacted");
+  const rebound = kinds(events, "bound").at(-1) as Extract<SdkEvent, { kind: "bound" }>;
+  assert.equal(rebound.agentSessionId, SECOND);
+  assert.equal(rebound.cleared, undefined, "a compaction keeps the card's note, queue and goal");
+  await until(() => kinds(events, "turn_done").length === 2, "the summary's and the seed's turn ends");
+  assert.equal(kinds(events, "exited").length, 0);
+  assert.equal(handle.recoveryProcessId, 6262);
+  // Work continues on the new process.
+  await handle.send({ text: "next iteration" });
+  assert.equal(second.calls("session/prompt").length, 2);
+  assert.equal(first.calls("session/prompt").length, 1);
+  await handle.stop();
+});
+
+test("compaction seeds the summary with standing instructions when the replacement lacks append", async () => {
+  const standing = "Always run the linter.";
+  let first!: FakeAcp;
+  let second!: FakeAcp;
+  first = new FakeAcp(replies({
+    "session/prompt": answerWith(() => first, "SUMMARY", { inputTokens: 10, outputTokens: 1 }),
+  }));
+  second = new FakeAcp(replies({
+    initialize: withoutStandingAppend(INIT),
+    "session/new": { ...NEW_SESSION, sessionId: SECOND },
+    "session/prompt": answerWith(() => second, "acknowledged", { inputTokens: 10, outputTokens: 1 }),
+  }));
+  const { handle } = await launchOn([first, second], { standingInstructions: standing });
+  await handle.compact!("");
+  assert.equal((second.calls("session/new")[0]!.params as Record<string, unknown>)._meta, undefined);
+  const seed = second.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> };
+  assert.equal(seed.prompt[0]?.text, standing);
+  assert.match(seed.prompt[1]!.text, /SUMMARY/);
+  await handle.stop();
+});
+
+test("a message sent while a compaction runs is queued and runs in the compacted session", async () => {
+  let first!: FakeAcp;
+  let second!: FakeAcp;
+  first = new FakeAcp(replies({
+    "session/prompt": (p: Record<string, unknown>) => {
+      first.update(p.sessionId as string, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "SUMMARY" } });
+      return HOLD;
+    },
+  }));
+  second = new FakeAcp(replies({
+    "session/new": { ...NEW_SESSION, sessionId: SECOND },
+    "session/prompt": answerWith(() => second, "ok", { inputTokens: 10, outputTokens: 1 }),
+  }));
+  const { handle } = await launchOn([first, second], {});
+  const compacted = handle.compact!("");
+  await until(() => first.prompts.length === 1, "the summary turn");
+  assert.equal(await handle.send({ text: "while compacting" }), "queued");
+  first.finishPrompt({ stopReason: "end_turn" });
+  await compacted;
+  await until(() => second.calls("session/prompt").length === 2, "the queued message");
+  const texts = second.calls("session/prompt").map((c) => (c.params as { prompt: Array<{ text: string }> }).prompt.at(-1)!.text);
+  assert.match(texts[0]!, /SUMMARY/);
+  assert.equal(texts[1], "while compacting");
+  assert.equal(first.calls("session/prompt").length, 1, "nothing reached the process being replaced");
+  await handle.stop();
+});
+
+test("a compaction whose summary turn fails leaves the session where it was", async () => {
+  let first!: FakeAcp;
+  first = new FakeAcp(replies({ "session/prompt": new Fail(-32603, "Internal error", { details: "boom" }) }));
+  const { handle, events, starts } = await launchOn([first], {});
+  await assert.rejects(handle.compact!("focus"), /agy: boom/);
+  assert.equal(starts.length, 1);
+  assert.equal(first.closed, false);
+  assert.equal(kinds(events, "compacted").length, 0);
+  await handle.stop();
+});
+
+test("a summary agy cut off at its token limit is refused before any new process starts", async () => {
+  let first!: FakeAcp;
+  first = new FakeAcp(replies({
+    "session/prompt": (p: Record<string, unknown>) => {
+      first.update(p.sessionId as string, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "SUMMARY: half of" } });
+      return { stopReason: "max_tokens" };
+    },
+  }));
+  const { handle, events, starts } = await launchOn([first], {});
+  await assert.rejects(handle.compact!("focus"), /did not finish the summary \(max_tokens\)/);
+  assert.equal(starts.length, 1);
+  assert.equal(first.closed, false);
+  assert.equal(kinds(events, "compacted").length, 0);
+  await handle.stop();
+});
+
+test("agy's quota refusal preserves the existing conversation even if it reports usage", async () => {
+  for (const usage of [undefined, { inputTokens: 10, outputTokens: 1 }]) {
+    let first!: FakeAcp;
+    first = new FakeAcp(replies({
+      "session/prompt": answerWith(() => first, QUOTA_TEXT, usage),
+    }));
+    const { handle, starts } = await launchOn([first], {});
+    await assert.rejects(handle.compact!("focus"), /agy: .*Individual quota reached/);
+    assert.equal(starts.length, 1);
+    assert.equal(first.closed, false);
+    await handle.stop();
+  }
+});
+
+test("a completed summary can mention a quota warning without refusing compaction", async () => {
+  let first!: FakeAcp;
+  let second!: FakeAcp;
+  first = new FakeAcp(replies({
+    "session/prompt": answerWith(() => first, `Earlier agy replied "${QUOTA_TEXT.trim()}". Continue from the patch.`, {
+      inputTokens: 10, outputTokens: 1,
+    }),
+  }));
+  second = new FakeAcp(replies({
+    "session/new": { ...NEW_SESSION, sessionId: SECOND },
+    "session/prompt": answerWith(() => second, "acknowledged", { inputTokens: 10, outputTokens: 1 }),
+  }));
+  const { handle } = await launchOn([first, second], {});
+  await handle.compact!("focus");
+  const seed = second.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> };
+  assert.match(seed.prompt[0]!.text, /Continue from the patch/);
+  await handle.stop();
+});
+
+test("a summary turn's capacity failure fails the compaction and arms no ordinary retry", async () => {
+  const first = new FakeAcp(replies({ "session/prompt": new Fail(429, "Rate limit exceeded. Try again later.") }));
+  const { handle, events, starts } = await launchOn([first], {});
+  await assert.rejects(handle.compact!("focus"), /Rate limit exceeded/);
+  await until(() => kinds(events, "turn_done").length === 1, "the summary's turn_done");
+  const done = kinds(events, "turn_done")[0] as Extract<SdkEvent, { kind: "turn_done" }>;
+  assert.equal(done.failure, undefined, "the supervisor's capacity continuation is not armed for a maintenance turn");
+  assert.equal(starts.length, 1);
+  await handle.stop();
+});
+
+test("a seed the new session refuses keeps the original conversation open and bound", async () => {
+  let first!: FakeAcp;
+  first = new FakeAcp(replies({
+    initialize: REMOTE_INIT,
+    "session/prompt": answerWith(() => first, "SUMMARY: ship the parser.", { inputTokens: 90_000, outputTokens: 400 }),
+  }));
+  const second = new FakeAcp(replies({
+    initialize: REMOTE_INIT,
+    "session/new": { ...NEW_SESSION, sessionId: SECOND },
+    "session/prompt": new Fail(-32603, "Internal error", { details: "seed refused" }),
+  }));
+  const { handle, events } = await launchOn([first, second], { residentMcp: pinned() });
+  await assert.rejects(handle.compact!("focus"), /seed refused/);
+  assert.equal(first.closed, false, "the original process is still the session's");
+  assert.equal(second.closed, true, "the refused candidate and its servers are gone");
+  assert.equal(kinds(events, "compacted").length, 0);
+  assert.equal(kinds(events, "bound").length, 1, "the card still names the original conversation");
+  await handle.send({ text: "carry on" });
+  assert.equal(first.calls("session/prompt").length, 2);
+  await handle.stop();
+});
+
+test("a compaction whose new process never answers is closed when it stalls, and queued work runs", async () => {
+  process.env.MISSION_RESIDENT_COMPACTION_STALL_MS = "100";
+  try {
+    let first!: FakeAcp;
+    first = new FakeAcp(replies({
+      initialize: REMOTE_INIT,
+      "session/prompt": answerWith(() => first, "SUMMARY", { inputTokens: 10, outputTokens: 1 }),
+    }));
+    const second = new FakeAcp(replies({ initialize: REMOTE_INIT, "session/new": HOLD }));
+    const { handle } = await launchOn([first, second], { residentMcp: pinned() });
+    const compacted = handle.compact!("focus");
+    await until(() => second.calls("session/new").length === 1, "the candidate's session/new");
+    assert.equal(await handle.send({ text: "queued behind it" }), "queued");
+    await assert.rejects(compacted, /made no progress/);
+    assert.equal(second.closed, true);
+    assert.equal(first.closed, false);
+    await until(() => first.calls("session/prompt").length === 2, "the queued message on the original process");
+    await handle.stop();
+  } finally {
+    delete process.env.MISSION_RESIDENT_COMPACTION_STALL_MS;
+  }
+});
+
+test("a stall while the new process is still starting discards it once it starts, and queued work runs", async () => {
+  process.env.MISSION_RESIDENT_COMPACTION_STALL_MS = "100";
+  try {
+    let first!: FakeAcp;
+    first = new FakeAcp(replies({
+      initialize: REMOTE_INIT,
+      "session/prompt": answerWith(() => first, "SUMMARY", { inputTokens: 10, outputTokens: 1 }),
+    }));
+    const second = new FakeAcp(replies({ initialize: REMOTE_INIT, "session/new": { ...NEW_SESSION, sessionId: SECOND } }));
+    let startSecond!: (acp: FakeAcp) => void;
+    const slow = new Promise<FakeAcp>((resolve) => { startSecond = resolve; });
+    const { handle, starts } = await launchOn([first, slow], { residentMcp: pinned() });
+    const compacted = handle.compact!("focus");
+    await until(() => starts.length === 2, "the candidate's start");
+    assert.equal(await handle.send({ text: "queued behind it" }), "queued");
+    // The stall fires with no candidate to close; the candidate arrives only afterwards.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    startSecond(second);
+    await assert.rejects(compacted, /made no progress/);
+    assert.equal(second.calls("session/new").length, 0, "the late candidate is never given a session");
+    assert.equal(second.closed, true, "and is closed");
+    assert.equal(first.closed, false);
+    await until(() => first.calls("session/prompt").length === 2, "the queued message on the original process");
+    await handle.stop();
+  } finally {
+    delete process.env.MISSION_RESIDENT_COMPACTION_STALL_MS;
+  }
+});
+
+test("a stop while the new process is still being configured closes both processes", async () => {
+  let first!: FakeAcp;
+  first = new FakeAcp(replies({
+    initialize: REMOTE_INIT,
+    "session/prompt": answerWith(() => first, "SUMMARY", { inputTokens: 10, outputTokens: 1 }),
+  }));
+  const second = new FakeAcp(replies({
+    initialize: REMOTE_INIT,
+    "session/new": { ...NEW_SESSION, sessionId: SECOND },
+    "session/set_model": HOLD,
+  }));
+  const { handle, events, drained } = await launchOn([first, second], { residentMcp: pinned() });
+  const compacted = handle.compact!("focus");
+  await until(() => second.calls("session/set_model").length === 1, "the candidate's configuration");
+  await handle.stop();
+  await assert.rejects(compacted);
+  assert.equal(first.closed, true, "the old process is not put back after the stop");
+  assert.equal(second.closed, true);
+  await drained;
+  assert.equal(kinds(events, "exited").length, 1);
+});
+
+test("a resident's clear starts a new process, since its credentials served the old session", async () => {
+  const first = new FakeAcp(replies({ initialize: REMOTE_INIT }));
+  const second = new FakeAcp(replies({ initialize: REMOTE_INIT, "session/new": { ...NEW_SESSION, sessionId: SECOND } }));
+  const residentMcp = pinned();
+  const { handle, events } = await launchOn([first, second], { residentMcp });
+  await handle.clearContext!();
+  assert.equal(residentMcp.starts, 2);
+  assert.equal(first.closed, true);
+  assert.equal(first.calls("session/new").length, 1);
+  await until(() => kinds(events, "bound").length === 2, "the rebind");
+  const rebound = kinds(events, "bound").at(-1) as Extract<SdkEvent, { kind: "bound" }>;
+  assert.equal(rebound.cleared, true);
+  assert.equal(kinds(events, "exited").length, 0);
+  await handle.stop();
+});
+
+// ---- approval modes --------------------------------------------------------------------
+
+const UNAVAILABLE = new Fail(-32603, "Internal error", { details: "That mode is unavailable here." });
+
+test("a launch mode agy refuses continues in a stricter mode, and the first settled turn says so", async () => {
+  for (const [label, overrides] of [
+    ["refused by set_mode", { "session/set_mode": UNAVAILABLE }],
+    [
+      "not offered",
+      {
+        "session/new": {
+          ...NEW_SESSION,
+          sessionId: SESSION,
+          modes: {
+            currentModeId: "default",
+            availableModes: (NEW_SESSION.modes as { availableModes: Array<{ id: string }> }).availableModes.filter((m) => m.id !== "accept-edits"),
+          },
+        },
+      },
+    ],
+  ] as const) {
+    let server!: FakeAcp;
+    server = new FakeAcp(replies(overrides as Record<string, Reply>));
+    const { handle, events } = await launch(server, { permissionMode: "acceptEdits" });
+    await until(() => kinds(events, "bound").length === 1, "bound");
+    // The note waits for the first turn to settle, where the card shows it.
+    assert.equal(settledWith(events, /kept/), false, label);
+    server.replies["session/prompt"] = acceptAndHold(() => server);
+    await handle.send({ text: "go" });
+    server.finishPrompt();
+    await until(() => settledWith(events, /^agy kept Default approvals instead of Accept edits: /), `the degrade note (${label})`);
+    const note = states(events).at(-1)!.activity!;
+    assert.match(note, label === "not offered" ? /does not offer that mode here/ : /unavailable here/);
+  }
+});
+
+test("a refused mode that would leave the session LESS restrictive fails the launch", async () => {
+  const server = new FakeAcp(replies({ "session/set_mode": UNAVAILABLE }));
+  await assert.rejects(launch(server, { permissionMode: "plan" }), /could not switch this session to Plan approvals/);
+  assert.equal(server.closed, true);
+});
+
+test("a live mode change maps onto agy's modes and never degrades: a refusal reaches the operator", async () => {
+  const server = new FakeAcp(replies());
+  const { handle } = await launch(server);
+  for (const [mode, modeId] of [["acceptEdits", "accept-edits"], ["plan", "plan"], ["auto", "auto"], ["default", "default"]] as const) {
+    await handle.setPermissionMode!(mode);
+    assert.deepEqual(server.calls("session/set_mode").at(-1)!.params, { sessionId: SESSION, modeId });
+  }
+  server.replies["session/set_mode"] = UNAVAILABLE;
+  await assert.rejects(handle.setPermissionMode!("acceptEdits"), /refused Accept edits approvals: That mode is unavailable here/);
+  await assert.rejects(handle.setPermissionMode!("dontAsk" as never), /no approval mode/);
+  await assert.rejects(handle.setPermissionMode!("bypassPermissions"), /only from launch/);
+});
+
+// ---- resume ----------------------------------------------------------------------------
+
+test("a resume uses session/resume where agy offers it, selects the model again, and binds the transcript", async () => {
+  const THIRD = "c74bb732-0d41-4e0e-8246-2c84dcf036e8";
+  const transcript = agyTranscriptPath(THIRD);
+  mkdirSync(dirname(transcript), { recursive: true });
+  writeFileSync(transcript, "");
+  const server = new FakeAcp(replies());
+  const { events } = await launch(server, { resume: THIRD, model: "gemini-4-carbon", permissionMode: "plan" });
+  assert.deepEqual(server.calls("session/resume")[0]!.params, { sessionId: THIRD, cwd: "/work/repo", mcpServers: [] });
+  assert.equal(server.calls("session/load").length, 0);
+  assert.equal(server.calls("session/new").length, 0);
+  // agy reopens on the account's default model, not the session's.
+  assert.deepEqual(server.calls("session/set_model")[0]!.params, { sessionId: THIRD, modelId: "gemini-4-carbon" });
+  assert.deepEqual(server.calls("session/set_mode")[0]!.params, { sessionId: THIRD, modeId: "plan" });
+  assert.equal(server.calls("session/prompt").length, 0, "a resume sends no intent");
+  await until(() => kinds(events, "bound").length === 1, "bound");
+  const bound = kinds(events, "bound")[0] as Extract<SdkEvent, { kind: "bound" }>;
+  assert.equal(bound.agentSessionId, THIRD);
+  assert.equal(bound.transcriptPath, transcript);
+});
+
+test("without session/resume, a resume reopens with session/load and ignores the history it replays", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(
+    replies({
+      initialize: LOAD_ONLY,
+      "session/load": (p: Record<string, unknown>) => {
+        // History, replayed before the response, exactly as 1.5.28 does it.
+        server.update(p.sessionId as string, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "earlier ask" } });
+        server.update(p.sessionId as string, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "**Old thought**\nx" } });
+        server.update(p.sessionId as string, { sessionUpdate: "agent_message_chunk", messageId: "step-3", content: { type: "text", text: "earlier answer" } });
+        server.update(p.sessionId as string, { sessionUpdate: "tool_call", toolCallId: "old-1", title: "ls", kind: "execute", status: "completed" });
+        return { sessionId: p.sessionId, modes: NEW_SESSION.modes, models: NEW_SESSION.models };
+      },
+    }),
+  );
+  const { events } = await launch(server, { resume: SESSION, model: "gemini-4-carbon" });
+  assert.deepEqual(server.calls("session/load")[0]!.params, { sessionId: SESSION, cwd: "/work/repo", mcpServers: [] });
+  assert.equal(server.calls("session/resume").length, 0);
+  assert.equal(server.calls("session/new").length, 0);
+  assert.deepEqual(server.calls("session/set_model")[0]!.params, { sessionId: SESSION, modelId: "gemini-4-carbon" });
+  assert.equal(server.calls("session/prompt").length, 0, "a resume sends no intent");
+  await until(() => kinds(events, "bound").length === 1, "bound");
+  assert.equal((kinds(events, "bound")[0] as Extract<SdkEvent, { kind: "bound" }>).agentSessionId, SESSION);
+  assert.deepEqual(states(events).map((s) => s.state), ["idle"], "replayed history is not work");
+  assert.equal(kinds(events, "turn_done").length, 0);
+});
+
+test("a resume refused for want of a sign-in names the sign-in remedy", async () => {
+  const server = new FakeAcp(replies({ "session/resume": new Fail(-32000, "Authentication required") }));
+  await assert.rejects(launch(server, { resume: SESSION }), (err: Error) => {
+    assert.match(err.message, /could not reopen conversation/);
+    assert.ok(err.message.includes(AGY_SIGNED_OUT_REMEDY), err.message);
+    assert.doesNotMatch(err.message, /\.\./);
+    return true;
+  });
+  assert.equal(server.closed, true);
+});
+
+test("an agy that can neither resume nor load refuses a resume before trying", async () => {
+  const server = new FakeAcp(replies({ initialize: { ...INIT, agentCapabilities: { loadSession: false } } }));
+  await assert.rejects(launch(server, { resume: SESSION }), /cannot reopen a saved conversation/);
+  assert.equal(server.calls("session/load").length, 0);
+  assert.equal(server.calls("session/resume").length, 0);
+});
+
+// ---- fork, stop and close ----------------------------------------------------------------
+
+test("fork opens a copy with this launch's servers, returns its id, and closes it here", async () => {
+  const server = new FakeAcp(replies());
+  const { handle, events } = await launch(server, { mcp: MISSION as never, extraDirs: ["/work/second"] });
+  await until(() => kinds(events, "bound").length === 1, "bound");
+  assert.equal(await (handle as unknown as Forkable).fork(), FORKED);
+  assert.deepEqual(server.calls("session/fork")[0]!.params, {
+    sessionId: SESSION,
+    cwd: "/work/repo",
+    mcpServers: [MISSION_ACP],
+    additionalDirectories: ["/work/second"],
+  });
+  await until(() => server.calls("session/close").length === 1, "the fork's close");
+  assert.deepEqual(server.calls("session/close")[0]!.params, { sessionId: FORKED });
+  // This card stays on its own conversation; the fork's frames belong to nobody here.
+  assert.equal(kinds(events, "bound").length, 1);
+  const before = events.length;
+  server.update(FORKED, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "x" } });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(events.length, before);
+
+  const noFork = new FakeAcp(replies({ initialize: initWith(["resume", "close", "load"]) }));
+  const other = await launch(noFork);
+  await assert.rejects((other.handle as unknown as Forkable).fork(), /cannot fork a conversation/);
+  assert.equal(noFork.calls("session/fork").length, 0);
+});
+
+test("a Resident fork receives fresh MCP tickets and leaves the source conversation open", async () => {
+  const server = new FakeAcp(replies({ initialize: REMOTE_INIT, "session/prompt": { stopReason: "end_turn" } }));
+  const residentMcp = pinned();
+  const { handle } = await launchOn([server], { residentMcp });
+  assert.equal(await (handle as unknown as Forkable).fork(), FORKED);
+  const source = server.calls("session/new")[0]!.params as { mcpServers: Array<{ name: string; args?: string[] }> };
+  const fork = server.calls("session/fork")[0]!.params as typeof source & { sessionId: string };
+  assert.equal(fork.sessionId, SESSION);
+  assert.deepEqual(fork.mcpServers.map((item) => item.name), source.mcpServers.map((item) => item.name));
+  assert.equal(source.mcpServers[1]?.args?.at(-1), "/run/cred.json");
+  assert.equal(fork.mcpServers[1]?.args?.at(-1), "/run/cred-2.json");
+  assert.equal(residentMcp.starts, 2);
+  await until(() => server.calls("session/close").length === 1, "the fork's close");
+  assert.deepEqual(server.calls("session/close")[0]!.params, { sessionId: FORKED });
+  await handle.send({ text: "continue the original" });
+  assert.equal((server.calls("session/prompt")[0]!.params as { sessionId: string }).sessionId, SESSION);
+  await handle.stop();
+});
+
+test("stop on an idle session closes the conversation, then the connection", async () => {
+  const server = new FakeAcp(replies());
+  const { handle, drained } = await launch(server);
+  await handle.stop();
+  await drained;
+  assert.deepEqual(server.calls("session/close").map((c) => c.params), [{ sessionId: SESSION }]);
+  assert.equal(server.calls("session/cancel").length, 0);
+  assert.equal(server.closed, true);
+
+  // An agy that does not offer close is simply disconnected.
+  const noClose = new FakeAcp(replies({ initialize: initWith(["resume", "load", "fork"]) }));
+  const other = await launch(noClose);
+  await other.handle.stop();
+  await other.drained;
+  assert.equal(noClose.calls("session/close").length, 0);
+  assert.equal(noClose.closed, true);
+});
+
+test("stop cancels the running turn, closes the connection and refuses later sends", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle, drained } = await launch(server);
+  await handle.send({ text: "go" });
+  await handle.stop();
+  await drained;
+  assert.equal(server.closed, true);
+  assert.deepEqual(server.calls("session/cancel").map((c) => c.params), [{ sessionId: SESSION }]);
+  assert.equal(server.calls("session/close").length, 0, "a conversation still running is not closed under it");
+  await assert.rejects(handle.send({ text: "again" }), /stopped/);
+});
+
+// ---- streaming -------------------------------------------------------------------------
+
+test("chunks, thoughts and tool calls become the card's activity, and the turn's usage its ledger row", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle, events } = await launch(server);
+  assert.equal(await handle.send({ text: "go" }), "started");
+  server.update(SESSION, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "**Reading the config**\nLooking at it" } });
+  server.update(SESSION, { sessionUpdate: "tool_call", toolCallId: "t1", title: "src/app.ts", kind: "read", status: "pending" });
+  server.update(SESSION, { sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed" });
+  server.update(SESSION, { sessionUpdate: "agent_message_chunk", messageId: "step-3", content: { type: "text", text: "Done." } });
+  server.update(SESSION, { sessionUpdate: "usage_update", used: 1000, size: 1_000_000 });
+  await until(() => states(events).some((e) => e.activity === "Reading: src/app.ts"), "tool activity");
+  const activities = states(events).map((e) => e.activity);
+  assert.ok(activities.includes("Responding"));
+  assert.ok(activities.includes("Thinking: Reading the config"));
+
+  server.finishPrompt({
+    stopReason: "end_turn",
+    usage: { inputTokens: 1200, outputTokens: 300, cachedReadTokens: 200, cachedWriteTokens: 10, thoughtTokens: 50, totalTokens: 1710 },
+  });
+  await until(() => kinds(events, "turn_done").length === 1, "turn_done");
+  const done = kinds(events, "turn_done")[0] as Extract<SdkEvent, { kind: "turn_done" }>;
+  // agy's counts are already non-overlapping: nothing is subtracted, and they sum to its total.
+  assert.deepEqual(done.usage, {
+    input: 1200,
+    output: 300,
+    cacheRead: 200,
+    cacheWrite: 10,
+    reasoningOutput: 50,
+    modelId: RECORDED_MODEL,
+    // Valued at Google's published rate for the model; the provider reported no cost of its own.
+    costUsd: estimateGeminiCostUsd(RECORDED_MODEL, { input: 1210, cacheRead: 200, output: 300 }),
+    turnId: `${SESSION}:step-3`,
+    models: [{
+      modelId: RECORDED_MODEL,
+      input: 1200,
+      output: 300,
+      reasoningOutput: 50,
+      cacheRead: 200,
+      cacheWrite: 10,
+      reportedCostUsd: null,
+      apiEquivalent: { costUsd: done.usage!.costUsd!, pricingVersion: GEMINI_PRICE_VERSION },
+    }],
+  });
+  assert.ok(done.usage!.costUsd! > 0);
+  assert.equal(done.failure, undefined);
+  await until(() => events.at(-1)?.kind === "state" && (events.at(-1) as { state: string }).state === "idle", "idle");
+});
+
+test("a live model change prices each prompt at the model selected when it started", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const firstModel = "gemini-4-neon-high";
+  const nextModel = "gemini-4-carbon-medium";
+  const { handle, events } = await launch(server, { model: firstModel });
+  assert.equal(await handle.send({ text: "first" }), "started");
+  await handle.setModel!(nextModel);
+  assert.equal(await handle.send({ text: "next" }), "queued");
+  const response = { stopReason: "end_turn", usage: { inputTokens: 400_000, outputTokens: 100 } };
+  server.finishPrompt(response);
+  await until(() => server.prompts.length === 1, "queued prompt");
+  server.finishPrompt(response);
+  await until(() => kinds(events, "turn_done").length === 2, "both turn outcomes");
+  const usage = kinds(events, "turn_done").map((e) => (e as Extract<SdkEvent, { kind: "turn_done" }>).usage);
+  assert.deepEqual(usage.map((row) => [row?.modelId, row?.costUsd]), [firstModel, nextModel].map((modelId) =>
+    [modelId, estimateGeminiCostUsd(modelId, { input: 400_000, cacheRead: 0, output: 100 })]));
+  await handle.stop();
+});
+
+test("a turn that streamed no reply still gets a turn identity of its own", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({
+    "session/prompt": (p: Record<string, unknown>) => {
+      server.update(p.sessionId as string, { sessionUpdate: "tool_call", toolCallId: "t", title: "ls", kind: "execute", status: "completed" });
+      return { stopReason: "end_turn", usage: { inputTokens: 5, outputTokens: 1 } };
+    },
+  }));
+  const { handle, events } = await launch(server);
+  await handle.send({ text: "a" });
+  await handle.send({ text: "b" });
+  await until(() => kinds(events, "turn_done").length === 2, "both turns");
+  const ids = kinds(events, "turn_done").map((e) => (e as Extract<SdkEvent, { kind: "turn_done" }>).usage!.turnId!);
+  for (const id of ids) assert.match(id, new RegExp(`^${SESSION}:[0-9a-f-]{36}$`));
+  assert.notEqual(ids[0], ids[1]);
+});
+
+test("a quota refusal ends the turn with no usage row and names the quota on the card", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({
+    "session/prompt": (p: Record<string, unknown>) => {
+      server.update(p.sessionId as string, { sessionUpdate: "agent_message_chunk", messageId: "step-1", content: { type: "text", text: QUOTA_TEXT } });
+      return { stopReason: "end_turn" };
+    },
+  }));
+  const { handle, events } = await launch(server);
+  assert.equal(await handle.send({ text: "ok" }), "started");
+  await until(() => kinds(events, "turn_done").length === 1, "turn_done");
+  const done = kinds(events, "turn_done")[0] as Extract<SdkEvent, { kind: "turn_done" }>;
+  assert.equal(done.usage, null, "a refused turn spent nothing");
+  assert.equal(done.failure, undefined, "not a capacity failure: retrying cannot help");
+  await until(() => settledWith(events, /^agy: .*Individual quota reached/), "the quota sentence");
+  assert.equal(classifyGeminiFailure(new Error(QUOTA_TEXT)).kind, "quota");
+});
+
+test("a `gh pr create` whose output names a pull request reports it", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle, events } = await launch(server);
+  await handle.send({ text: "open the PR" });
+  server.update(SESSION, { sessionUpdate: "tool_call", toolCallId: "pr", title: "gh pr create --fill", kind: "execute", status: "in_progress" });
+  server.update(SESSION, {
+    sessionUpdate: "tool_call_update",
+    toolCallId: "pr",
+    status: "completed",
+    content: [{ type: "content", content: { type: "text", text: "https://github.com/acme/widgets/pull/42\n" } }],
+  });
+  // A command that is not `gh pr create` never counts, whatever it printed.
+  server.update(SESSION, { sessionUpdate: "tool_call", toolCallId: "cat", title: "cat notes.md", kind: "execute", status: "in_progress" });
+  server.update(SESSION, {
+    sessionUpdate: "tool_call_update",
+    toolCallId: "cat",
+    status: "completed",
+    content: [{ type: "content", content: { type: "text", text: "https://github.com/acme/widgets/pull/7" } }],
+  });
+  await until(() => kinds(events, "pr_created").length === 1, "pr_created");
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(kinds(events, "pr_created"), [{ kind: "pr_created", urls: ["https://github.com/acme/widgets/pull/42"] }]);
+});
+
+test("frames for another session, or before any turn, move nothing", async () => {
+  const server = new FakeAcp(replies());
+  const { events } = await launch(server);
+  await until(() => kinds(events, "bound").length === 1, "bound");
+  const before = events.length;
+  server.update("someone-else", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "x" } });
+  server.update(SESSION, { sessionUpdate: "available_commands_update", availableCommands: [] });
+  server.update(SESSION, { sessionUpdate: "config_option_update", configOptions: [] });
+  server.update(SESSION, { sessionUpdate: "usage_update", used: 10, size: 100 });
+  server.update(SESSION, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "stray" } });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(events.length, before);
+});
+
+// ---- auto mode and agy's auto review -----------------------------------------------------
+
+test("a call auto mode runs without asking is marked Auto-approved, and the settled turn counts it", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle, events } = await launch(server, { permissionMode: "auto" });
+  assert.deepEqual(server.calls("session/set_mode")[0]!.params, { sessionId: SESSION, modeId: "auto" });
+  await handle.send({ text: "clean up" });
+  // As 1.5.28 records it: `run_command`, no ask, completed.
+  server.update(SESSION, { sessionUpdate: "tool_call", toolCallId: "r1", name: "run_command", title: "rm allow.txt", kind: "execute", status: "in_progress" });
+  await until(() => states(events).some((e) => e.activity === "Auto-approved: Running: rm allow.txt"), "the auto-approved activity");
+  server.update(SESSION, { sessionUpdate: "tool_call_update", toolCallId: "r1", title: "rm allow.txt", kind: "execute", status: "completed" });
+  // A call the operator approved is theirs, not agy's.
+  server.request("session/request_permission", {
+    sessionId: SESSION,
+    toolCall: { toolCallId: "r2", title: "git push", kind: "execute", status: "pending" },
+    options: AGY_OPTIONS,
+  });
+  await until(() => kinds(events, "request").length === 1, "the ask");
+  const request = (kinds(events, "request")[0] as Extract<SdkEvent, { kind: "request" }>).request;
+  await handle.answer(request.id, { kind: "option", number: 1, label: "Yes" });
+  server.update(SESSION, { sessionUpdate: "tool_call_update", toolCallId: "r2", title: "git push", kind: "execute", status: "in_progress" });
+  await until(() => states(events).some((e) => e.activity === "Running: git push"), "the operator-approved activity");
+  assert.ok(!states(events).some((e) => e.activity === "Auto-approved: Running: git push"));
+  server.update(SESSION, { sessionUpdate: "tool_call_update", toolCallId: "r2", title: "git push", kind: "execute", status: "completed" });
+  server.finishPrompt();
+  await until(() => settledWith(events, /./), "the settled turn");
+  assert.equal(states(events).at(-1)!.activity, "agy auto-approved 1 call: rm allow.txt");
+});
+
+test("agy's autoReview marker marks a call Auto-approved in any mode", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle, events } = await launch(server);
+  await handle.send({ text: "test it" });
+  server.update(SESSION, {
+    sessionUpdate: "tool_call",
+    toolCallId: "a1",
+    title: "npm test",
+    kind: "execute",
+    status: "in_progress",
+    _meta: { antigravity: { autoReview: { decision: "approve" } } },
+  });
+  await until(() => states(events).some((e) => e.activity === "Auto-approved: Running: npm test"), "the marker");
+  server.update(SESSION, { sessionUpdate: "tool_call_update", toolCallId: "a1", status: "completed" });
+  // In default mode, a call that ran without an ask and without the marker is not counted.
+  server.update(SESSION, { sessionUpdate: "tool_call", toolCallId: "a2", title: "src/app.ts", kind: "read", status: "completed" });
+  server.finishPrompt();
+  await until(() => settledWith(events, /./), "the settled turn");
+  assert.equal(states(events).at(-1)!.activity, "agy auto-approved 1 call: npm test");
+});
+
+test("the autoReview marker is read in each documented shape", () => {
+  const meta = (autoReview: unknown) => ({ _meta: { antigravity: { autoReview } } }) as never;
+  assert.equal(autoReviewApproved(meta(true)), true);
+  assert.equal(autoReviewApproved(meta({ approved: true })), true);
+  assert.equal(autoReviewApproved(meta({ decision: "allow_once" })), true);
+  assert.equal(autoReviewApproved(meta({ decision: "Accepted" })), true);
+  assert.equal(autoReviewApproved(meta({ decision: "deny" })), false);
+  assert.equal(autoReviewApproved(meta(false)), false);
+  assert.equal(autoReviewApproved({} as never), false);
+});
+
+// ---- delivery --------------------------------------------------------------------------
+
+test("a message sent mid-turn is held and run after it, never forwarded to abort it", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle, events } = await launch(server);
+  assert.equal(await handle.send({ text: "first" }), "started");
+  assert.equal(await handle.send({ text: "second" }), "queued");
+  assert.equal(await handle.sendIfIdle({ text: "only if idle" }), null);
+  assert.equal(server.calls("session/prompt").length, 1, "the second prompt would cut into the first");
+
+  server.finishPrompt();
+  await until(() => server.calls("session/prompt").length === 2, "the queued turn");
+  assert.deepEqual((server.calls("session/prompt")[1]!.params as { prompt: unknown }).prompt, [{ type: "text", text: "second" }]);
+  assert.equal(kinds(events, "turn_done").length, 1);
+  server.finishPrompt();
+  await until(() => kinds(events, "turn_done").length === 2, "the queued turn's own turn_done");
+  assert.equal(await handle.sendIfIdle({ text: "now idle" }), "started");
+});
+
+test("a direct send agy refuses before working on it rejects and owes no turn_done", async () => {
+  const server = new FakeAcp(replies({ "session/prompt": new Fail(-32603, "Internal error", { details: "boom" }) }));
+  const { handle, events } = await launch(server);
+  await assert.rejects(handle.send({ text: "go" }), /agy: boom/);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(kinds(events, "turn_done").length, 0);
+});
+
+test("a message queued behind a direct send that then fails still runs, and the card takes more", async () => {
+  let server!: FakeAcp;
+  let prompts = 0;
+  // The first two prompts stay silent; the third shows work, so the closing send is accepted.
+  const acceptThird = acceptAndHold(() => server);
+  server = new FakeAcp(replies({ "session/prompt": (p: Record<string, unknown>) => (++prompts === 3 ? acceptThird(p) : HOLD) }));
+  const { handle, events } = await launch(server);
+  // agy has shown nothing yet, so the first send is still unaccepted when the second arrives.
+  const first = handle.send({ text: "first" });
+  await until(() => server.prompts.length === 1, "the first prompt");
+  assert.equal(await handle.send({ text: "second" }), "queued");
+
+  server.answer(server.prompts.shift()!, new Fail(-32603, "Internal error", { details: "boom" }));
+  await assert.rejects(first, /agy: boom/);
+  await until(() => server.calls("session/prompt").length === 2, "the queued turn to start");
+  assert.deepEqual((server.calls("session/prompt")[1]!.params as { prompt: unknown }).prompt, [{ type: "text", text: "second" }]);
+
+  server.finishPrompt();
+  await until(() => kinds(events, "turn_done").length === 1, "the queued turn's turn_done");
+  assert.equal(await handle.sendIfIdle({ text: "now idle" }), "started");
+});
+
+test("a capacity failure is accepted and ends as a capacity turn_done for the retry backstop", async () => {
+  const server = new FakeAcp(replies({ "session/prompt": new Fail(429, "Rate limit exceeded. Try again later.") }));
+  const { handle, events } = await launch(server);
+  assert.equal(await handle.send({ text: "go" }), "started");
+  await until(() => kinds(events, "turn_done").length === 1, "turn_done");
+  const done = kinds(events, "turn_done")[0] as Extract<SdkEvent, { kind: "turn_done" }>;
+  assert.equal(done.failure?.kind, "capacity");
+  assert.match(done.failure!.message, /Rate limit exceeded/);
+});
+
+test("images travel as base64 blocks ahead of the text, when agy accepts them", async () => {
+  const dir = tempDir("gemini-sdk-img-");
+  const png = join(dir, "shot.png");
+  writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  let server!: FakeAcp;
+  // The recorded handshake advertises images.
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle } = await launch(server);
+  await handle.send({ text: "what is this", images: [{ path: png, mediaType: null }] } as never);
+  assert.deepEqual((server.calls("session/prompt")[0]!.params as { prompt: unknown }).prompt, [
+    { type: "image", data: "iVBORw==", mimeType: "image/png" },
+    { type: "text", text: "what is this" },
+  ]);
+
+  const blind = new FakeAcp(replies({ initialize: { ...INIT, agentCapabilities: { promptCapabilities: { image: false } } } }));
+  const b = await launch(blind);
+  await assert.rejects(b.handle.send({ text: "x", images: [{ path: png, mediaType: null }] } as never), /does not accept images/);
+});
+
+// ---- permissions -----------------------------------------------------------------------
+
+function ask(server: FakeAcp, sessionId = SESSION, options: unknown[] = AGY_OPTIONS): string {
+  return server.request("session/request_permission", {
+    sessionId,
+    toolCall: {
+      sessionUpdate: "tool_call",
+      toolCallId: "w1",
+      name: "write_file",
+      title: "File app.ts",
+      kind: "edit",
+      status: "pending",
+      content: [{ type: "diff", path: "src/app.ts", oldText: "a", newText: "b" }],
+      locations: [{ path: "src/app.ts" }],
+    },
+    options,
+  });
+}
+
+async function askedSession(opts: Partial<SdkLaunchOptions> = {}) {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": () => HOLD }));
+  const run = await launch(server, opts);
+  // The ask is the first sign of the agent working, so it is what accepts the send.
+  const sending = run.handle.send({ text: "edit it" });
+  await until(() => server.prompts.length === 1, "the prompt");
+  return { server, ...run, sending };
+}
+
+for (const [label, number, optionId] of [
+  ["Yes", 1, "allow"],
+  ["No", 2, "deny"],
+] as const) {
+  test(`a permission ask answered "${label}" selects agy's ${optionId} option under its string id`, async () => {
+    const { server, handle, events, sending } = await askedSession();
+    const id = ask(server);
+    assert.equal(await sending, "started");
+    await until(() => kinds(events, "request").length === 1, "request");
+    const request = (kinds(events, "request")[0] as Extract<SdkEvent, { kind: "request" }>).request;
+    assert.deepEqual(request.options.map((o) => o.label), ["Yes", "No"]);
+    assert.match(request.prompt, /^Gemini wants to edit a file\.\n\nFile app\.ts\n\nChanges: modify src\/app\.ts/);
+    assert.ok(states(events).some((e) => e.activity === "Waiting for approval: File app.ts"));
+
+    await handle.answer(request.id, { kind: "option", number, label });
+    assert.deepEqual(server.responseTo(id), { jsonrpc: "2.0", id, result: { outcome: { outcome: "selected", optionId } } });
+    await until(() => kinds(events, "request_resolved").length === 1, "request_resolved");
+    assert.deepEqual(kinds(events, "request_resolved"), [{ kind: "request_resolved", requestId: request.id }]);
+  });
+}
+
+test("Mission's operator-input tools, and the launch's preapproved ones, are allowed without a card", async () => {
+  const mcpCall = (server: string, tool: string, toolCallId: string) => ({
+    sessionUpdate: "tool_call",
+    toolCallId,
+    name: "call_mcp_tool",
+    args: { Arguments: {}, ServerName: server, ToolName: tool },
+    rawInput: { Arguments: {}, ServerName: server, ToolName: tool },
+    status: "pending",
+    kind: "execute",
+    title: `MCP Tool ${tool}`,
+  });
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle, events } = await launch(server, { mcp: MISSION as never, preapprovedMissionTools: ["create_task"] });
+  assert.equal(await handle.send({ text: "ask the operator" }), "started");
+  const allowed = [...OPERATOR_INPUT_TOOLS, "create_task"].map((tool, i) =>
+    server.request("session/request_permission", { sessionId: SESSION, toolCall: mcpCall("mission-control", tool, `m${i}`), options: AGY_OPTIONS }));
+  for (const id of allowed) {
+    await until(() => server.responseTo(id) !== undefined, `the answer to ${id}`);
+    assert.deepEqual(server.responseTo(id), { jsonrpc: "2.0", id, result: { outcome: { outcome: "selected", optionId: "allow" } } });
+  }
+  assert.equal(kinds(events, "request").length, 0);
+
+  // Another server's tool of the same name, and a Mission tool nobody preapproved, still ask.
+  server.request("session/request_permission", { sessionId: SESSION, toolCall: mcpCall("probe-echo", "request_input", "f1"), options: AGY_OPTIONS });
+  server.request("session/request_permission", { sessionId: SESSION, toolCall: mcpCall("mission-control", "delete_task", "f2"), options: AGY_OPTIONS });
+  await until(() => kinds(events, "request").length === 2, "the two asks");
+  const prompts = kinds(events, "request").map((e) => (e as Extract<SdkEvent, { kind: "request" }>).request.prompt);
+  assert.deepEqual(prompts, [
+    "Gemini wants to use the MCP tool request_input from probe-echo.",
+    "Gemini wants to use the MCP tool delete_task from mission-control.",
+  ]);
+});
+
+test("an answer naming the wrong row is refused rather than guessed", async () => {
+  const { server, handle, events } = await askedSession();
+  ask(server);
+  await until(() => kinds(events, "request").length === 1, "request");
+  const request = (kinds(events, "request")[0] as Extract<SdkEvent, { kind: "request" }>).request;
+  await assert.rejects(handle.answer(request.id, { kind: "option", number: 1, label: "No" }), /is "Yes", not "No"/);
+  await assert.rejects(handle.answer(request.id, { kind: "text", text: "no thanks" }), /choosing one of its rows/);
+  await assert.rejects(handle.answer("nope", { kind: "option", number: 1, label: "Yes" }), /no pending request/);
+});
+
+test("interrupt cancels the turn and answers every open ask cancelled first", async () => {
+  const { server, handle, events } = await askedSession();
+  const id = ask(server);
+  await until(() => kinds(events, "request").length === 1, "request");
+  await handle.interrupt();
+  assert.deepEqual(server.responseTo(id), { jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } });
+  assert.deepEqual(server.calls("session/cancel").map((c) => c.params), [{ sessionId: SESSION }]);
+  await until(() => kinds(events, "request_resolved").length === 1, "request_resolved");
+  server.finishPrompt({ stopReason: "cancelled", usage: { inputTokens: 132, outputTokens: 118, cachedReadTokens: 18784 } });
+  await until(() => kinds(events, "turn_done").length === 1, "turn_done");
+  // A cancelled turn still spent tokens, and they are recorded.
+  assert.equal((kinds(events, "turn_done")[0] as Extract<SdkEvent, { kind: "turn_done" }>).usage?.input, 132);
+});
+
+test("an ask still in transit when the operator interrupts is answered cancelled and never shown", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle, events } = await launch(server);
+  assert.equal(await handle.send({ text: "go" }), "started");
+  await handle.interrupt();
+  // agy wrote this before it read the cancel.
+  const id = ask(server);
+  await until(() => server.responseTo(id) !== undefined, "the late ask's answer");
+  assert.deepEqual(server.responseTo(id), { jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } });
+  assert.equal(kinds(events, "request").length, 0);
+  server.finishPrompt({ stopReason: "cancelled" });
+  await until(() => kinds(events, "turn_done").length === 1, "turn_done");
+  // The next turn's asks are shown again.
+  assert.equal(await handle.send({ text: "again" }), "started");
+  ask(server);
+  await until(() => kinds(events, "request").length === 1, "the next turn's ask");
+});
+
+test("an ask's rows: No is always offered, and only a session-scoped always option is", () => {
+  const bare = permissionRows([{ optionId: "allow", name: "Allow", kind: "allow_once" }]);
+  assert.deepEqual(bare.rows.map((r) => r.label), ["Yes", "No"]);
+  assert.equal(bare.choices.get("No"), null, "answered cancelled");
+  // A later build that adds "always" options: the session-scoped one only, never the saved rule.
+  const later = permissionRows([
+    { optionId: "allow_always_and_save", name: "Allow for all future sessions", kind: "allow_always" },
+    { optionId: "allow_always", name: "Allow for this session", kind: "allow_always" },
+    ...AGY_OPTIONS as never[],
+  ]);
+  assert.deepEqual(later.rows.map((r) => r.label), ["Yes", "Yes, and don't ask again", "No"]);
+  assert.equal(later.rows[1]!.detail, "Allow for this session");
+  assert.equal(later.choices.get("Yes, and don't ask again"), "allow_always");
+  assert.equal(later.choices.get("No"), "deny");
+});
+
+test("an ask for a session this card is not bound to is cancelled, not shown", async () => {
+  const server = new FakeAcp(replies());
+  const { events } = await launch(server);
+  const id = ask(server, "someone-else");
+  await until(() => server.responseTo(id) !== undefined, "the refusal");
+  assert.deepEqual(server.responseTo(id), { jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } });
+  assert.equal(kinds(events, "request").length, 0);
+  const fs = server.request("fs/read_text_file", { path: "/etc/passwd" });
+  await until(() => server.responseTo(fs) !== undefined, "the fs refusal");
+  assert.equal((server.responseTo(fs)!.error as { code: number }).code, -32601);
+});
+
+// ---- clear and exit --------------------------------------------------------------------
+
+test("clearContext opens a new ACP session, reapplies the launch settings, closes the old one and rebinds as cleared", async () => {
+  const server = new FakeAcp(replies());
+  const { handle, events } = await launch(server, { model: "gemini-4-carbon", permissionMode: "plan" });
+  await handle.clearContext!();
+  assert.equal(server.calls("session/new").length, 2);
+  assert.deepEqual(server.calls("session/set_model").at(-1)!.params, { sessionId: SECOND, modelId: "gemini-4-carbon" });
+  assert.deepEqual(server.calls("session/set_mode").at(-1)!.params, { sessionId: SECOND, modeId: "plan" });
+  await until(() => server.calls("session/close").length === 1, "the old conversation's close");
+  assert.deepEqual(server.calls("session/close")[0]!.params, { sessionId: SESSION });
+  await until(() => kinds(events, "bound").length === 2, "the rebind");
+  const rebind = kinds(events, "bound").at(-1) as Extract<SdkEvent, { kind: "bound" }>;
+  assert.equal(rebind.agentSessionId, SECOND);
+  assert.equal(rebind.cleared, true);
+  // The old conversation's late frames belong to nobody now.
+  const before = events.length;
+  server.update(SESSION, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "late" } });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(events.length, before);
+});
+
+test("a clear whose replacement refuses the launch mode leaves the old conversation bound, in its own mode", async () => {
+  let server!: FakeAcp;
+  const noPlan = new Fail(-32603, "Internal error", { details: "Plan mode is unavailable here." });
+  server = new FakeAcp(replies({
+    "session/set_mode": (p: Record<string, unknown>) => (p.sessionId === SECOND ? noPlan : {}),
+    "session/prompt": acceptAndHold(() => server),
+  }));
+  const { handle, events } = await launch(server, { permissionMode: "plan" });
+  await assert.rejects(handle.clearContext!(), /Plan approvals/);
+  assert.equal(kinds(events, "bound").length, 1, "the card still names the old conversation");
+  assert.equal(await handle.send({ text: "still here" }), "started");
+  assert.equal((server.calls("session/prompt").at(-1)!.params as { sessionId: string }).sessionId, SESSION);
+  // The refused replacement is retired: its frames move nothing.
+  await new Promise((r) => setTimeout(r, 10));
+  const before = events.length;
+  server.update(SECOND, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "stray" } });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(events.length, before);
+});
+
+test("a clear that fails after the running turn ended still runs what was queued behind it", async () => {
+  let server!: FakeAcp;
+  let opened = 0;
+  server = new FakeAcp(replies({
+    "session/new": () => (opened++ === 0 ? { ...NEW_SESSION, sessionId: SESSION } : HOLD),
+    "session/prompt": acceptAndHold(() => server),
+  }));
+  const { handle, events } = await launch(server);
+  assert.equal(await handle.send({ text: "first" }), "started");
+  assert.equal(await handle.send({ text: "second" }), "queued");
+  const clearing = handle.clearContext!();
+  await until(() => server.calls("session/new").length === 2, "the replacement session/new");
+  // The interrupted turn ends while the clear is still waiting on agy.
+  server.finishPrompt({ stopReason: "cancelled" });
+  await until(() => kinds(events, "turn_done").length === 1, "the interrupted turn's turn_done");
+  assert.equal(server.calls("session/prompt").length, 1, "nothing runs mid-clear");
+  server.answer(server.calls("session/new").at(-1)!.id as number, new Fail(-32603, "Internal error", { details: "no more sessions" }));
+  await assert.rejects(clearing, /no more sessions/);
+  await until(() => server.calls("session/prompt").length === 2, "the queued turn");
+  const queued = server.calls("session/prompt")[1]!.params as { sessionId: string; prompt: unknown };
+  assert.equal(queued.sessionId, SESSION);
+  assert.deepEqual(queued.prompt, [{ type: "text", text: "second" }]);
+});
+
+test("a message queued when the stream fails is never reported complete", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle, events, drained } = await launch(server);
+  assert.equal(await handle.send({ text: "running" }), "started");
+  assert.equal(await handle.send({ text: "queued" }), "queued");
+  server.break(new Error("agy sent one message longer than 64 MiB, which is more than this daemon can hold as a single string."));
+  await drained;
+  assert.equal(server.calls("session/prompt").length, 1, "agy never received the queued message");
+  // Only the running turn ends; the queued one leaves with the session, not as finished work.
+  assert.equal(kinds(events, "turn_done").length, 1);
+  assert.equal(events.at(-1)!.kind, "exited");
+});
+
+test("a stream that fails on a frame closes the child before it reports the exit", async () => {
+  const server = new FakeAcp(replies());
+  const { events, drained } = await launch(server);
+  server.break(new Error("agy sent one message longer than 64 MiB, which is more than this daemon can hold as a single string."));
+  await drained;
+  assert.equal(server.closed, true, "a child that outlives its stream has nobody left to stop it");
+  const exited = events.at(-1) as Extract<SdkEvent, { kind: "exited" }>;
+  assert.equal(exited.kind, "exited");
+  assert.match(exited.reason, /longer than 64 MiB/);
+});
+
+test("an agy that never answers initialize fails the launch and is closed", async () => {
+  const server = new FakeAcp(replies({ initialize: HOLD }));
+  const spec = geminiSdkSpec({ connect: async () => server, initializeTimeoutMs: 20 });
+  await assert.rejects(
+    spec.launch(BASE_OPTIONS),
+    /could not start its Agent Client Protocol server: it did not answer initialize within/,
+  );
+  assert.equal(server.closed, true);
+  assert.equal(server.calls("session/new").length, 0);
+});
+
+test("the child going away ends the stream with a resumable exit and clears open asks", async () => {
+  const { server, events, drained } = await askedSession();
+  ask(server);
+  await until(() => kinds(events, "request").length === 1, "request");
+  server.end();
+  await drained;
+  assert.equal(kinds(events, "request_resolved").length, 1);
+  const exited = events.at(-1) as Extract<SdkEvent, { kind: "exited" }>;
+  assert.equal(exited.kind, "exited");
+  assert.equal(exited.resumable, true);
+});
+
+// ---- pure projections ------------------------------------------------------------------
+
+test("permission modes map onto agy's ACP mode ids, and bypass onto none", () => {
+  assert.equal(geminiAcpMode("default"), "default");
+  assert.equal(geminiAcpMode("acceptEdits"), "accept-edits");
+  assert.equal(geminiAcpMode("plan"), "plan");
+  assert.equal(geminiAcpMode("auto"), "auto");
+  assert.equal(geminiAcpMode("bypassPermissions"), null);
+  assert.equal(geminiAcpMode(null), null);
+  // The recorded session lists every mode the table targets.
+  const listed = (NEW_SESSION.modes as { availableModes: Array<{ id: string }> }).availableModes.map((m) => m.id);
+  for (const mode of ["default", "acceptEdits", "plan", "auto"] as const) {
+    assert.ok(listed.includes(geminiAcpMode(mode)!), `${mode} has no recorded ACP mode`);
+  }
+});
+
+test("activity lines are one clipped line", () => {
+  assert.equal(toolActivity({ title: "npm test", kind: "execute" }), "Running: npm test");
+  assert.equal(toolActivity({ title: "", kind: "search" }), "Searching");
+  assert.equal(toolActivity({ title: "x".repeat(300), kind: "other" })!.length, 120);
+  assert.equal(thoughtActivity("**Checking the tests**\nmore"), "Thinking: Checking the tests");
+  assert.equal(thoughtActivity("no subject"), "Thinking");
+});
+
+test("usage is taken as agy reports it, non-overlapping, and a turn without usage writes no row", () => {
+  assert.equal(usageFrom({ stopReason: "end_turn" }, "m"), null);
+  assert.equal(usageFrom({ stopReason: "end_turn", usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } }, "m"), null);
+  assert.equal(usageFrom({ stopReason: "end_turn", usage: { inputTokens: -4, outputTokens: Number.NaN } } as never, "m"), null);
+  // A turn served entirely from the cache is still a turn.
+  assert.equal(usageFrom({ stopReason: "end_turn", usage: { inputTokens: 0, outputTokens: 0, cachedReadTokens: 5 } } as never, "m")!.cacheRead, 5);
+  // Without a turn id it is the card's chip only, with no ledger row.
+  const chip = usageFrom({ stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 } }, null)!;
+  assert.equal(chip.modelId, null);
+  assert.equal(chip.turnId, undefined);
+  assert.equal(chip.models, undefined);
+  // The recorded turn: input excludes the cache, and the parts sum to agy's own total.
+  const recorded = RECORDED.find((r) => r.step === "prompt-stream" && r.dir === "in" && "result" in r.frame)!.frame.result as never;
+  const usage = usageFrom(recorded, RECORDED_MODEL, "s:step-3")!;
+  const total = ((recorded as { usage: { totalTokens: number } }).usage).totalTokens;
+  assert.equal(usage.input + usage.cacheRead + usage.cacheWrite + usage.output, total);
+  assert.equal(usage.turnId, "s:step-3");
+  assert.deepEqual(usage.models, [{
+    modelId: RECORDED_MODEL,
+    input: usage.input,
+    output: usage.output,
+    reasoningOutput: usage.reasoningOutput,
+    cacheRead: usage.cacheRead,
+    cacheWrite: usage.cacheWrite,
+    reportedCostUsd: null,
+    apiEquivalent: { costUsd: usage.costUsd!, pricingVersion: GEMINI_PRICE_VERSION },
+  }]);
+});
+
+test("a permission prompt names the command or the MCP tool, and stays bounded", () => {
+  const prompt = permissionPrompt({ toolCallId: "c", title: "rm -rf build", kind: "execute", content: [{ type: "content", content: { type: "text", text: "y".repeat(5000) } }] });
+  assert.match(prompt, /^Gemini wants to run a command\.\n\nrm -rf build/);
+  assert.equal(prompt.length, 2000);
+  const mcp = permissionPrompt({
+    toolCallId: "m",
+    name: "call_mcp_tool",
+    title: "MCP Tool echo",
+    kind: "execute",
+    args: { Arguments: { text: "ping" }, ServerName: "probe-echo", ToolName: "echo" },
+  } as never);
+  assert.equal(mcp, "Gemini wants to use the MCP tool echo from probe-echo.");
+});
+
+test("failures are classified into agy's kinds, keeping Phase 1's, and redacted", () => {
+  assert.equal(classifyGeminiFailure(new AppServerError(429, "Rate limit exceeded. Try again later.")).kind, "capacity");
+  assert.equal(classifyGeminiFailure(new AppServerError(-32000, "Authentication required")).kind, "signed-out");
+  assert.equal(classifyGeminiFailure(new Error("not logged in")).kind, "signed-out");
+  assert.equal(classifyGeminiFailure(new AgyNotInstalledError()).kind, "not-installed");
+  assert.equal(classifyGeminiFailure(new AgyVersionError("too-old", "1.4.0")).kind, "too-old");
+  assert.equal(classifyGeminiFailure(new Error("wrapped", { cause: new AgyVersionError("too-old", "1.4.0") })).kind, "too-old");
+  assert.equal(classifyGeminiFailure(new Error(QUOTA_TEXT)).kind, "quota");
+  assert.equal(classifyGeminiFailure(new AppServerError(-32603, "RESOURCE_EXHAUSTED")).kind, "capacity");
+  assert.equal(classifyGeminiFailure(new AppServerError(503, "RESOURCE_EXHAUSTED: model is overloaded")).kind, "capacity");
+  assert.equal(classifyGeminiFailure(new AppServerError(429, "RESOURCE_EXHAUSTED: quota exceeded")).kind, "quota");
+  assert.equal(classifyGeminiFailure(new GeminiInteractivePromptError()).kind, "interactive-prompt");
+  assert.equal(classifyGeminiFailure(new AppServerError(-32000, "IneligibleTierError: not eligible")).kind, "unsupported-account");
+  const other = classifyGeminiFailure(new AppServerError(-32603, "Internal error", { details: "Session not found" }));
+  assert.equal(other.kind, "other");
+  assert.match(other.message, /Session not found/);
+  const leaked = classifyGeminiFailure(new Error("bad request https://x/v1?key=AIzaSyA1234567890abcdefghijklmnopqrstuv Bearer ya29.secret"));
+  assert.doesNotMatch(leaked.message, /AIza|ya29/);
+  assert.doesNotMatch(geminiLaunchError("start", new Error("ended.")).message, /\.\./);
+  assert.ok(geminiLaunchError("start", new AgyNotInstalledError()).message.includes(AGY_NOT_INSTALLED_REMEDY));
+});
+
+test("the embedded runtime, its interrupt, its Work Queue and its default land together, SDK only", () => {
+  const caps = HARNESS_CAPABILITIES.gemini;
+  assert.deepEqual(caps.runtimes, ["sdk"]);
+  assert.ok(caps.interrupt?.runtimes.includes("sdk"));
+  assert.ok(caps.workQueue);
+  assert.equal(HARNESSES.gemini.sdk?.answersRequests, true);
+  assert.equal(DEFAULT_HARNESSES_SESSION_RUNTIMES.gemini, "sdk");
+  // Still a preview harness: nothing above is offered while the flag is off.
+  assert.equal(caps.previewFlag, "gemini-integration");
+});

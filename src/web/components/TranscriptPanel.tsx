@@ -1,6 +1,7 @@
 import { withoutRequestLine, parseWrittenReply } from "@shared/voice-direct-answers.ts";
 import { VoiceIndicator, useVoiceComposerHint } from "./VoiceIndicators.tsx";
 import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ComposerFocusReport } from "../lib/composer-focus.ts";
 import { ComposerPauseButton, ComposerPausedBand } from "./PauseControls.tsx";
 import { usePauseConsoleControls } from "../lib/pause-controls.ts";
 import type {
@@ -20,13 +21,13 @@ import { isFrozen, pausedAt } from "@shared/pause.ts";
 import type { ConversationView } from "@shared/protocol.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { withAttachments } from "@shared/attachments.ts";
-import { messageBlockReason } from "@shared/pane.ts";
+import { COMPOSER_UNAVAILABLE_TEXT, composerUnavailableSentence, messageBlockReason } from "@shared/pane.ts";
 import { pipelineDrivenSentence } from "@shared/pipeline.ts";
 import { liveActivity } from "@shared/session.ts";
 import { pipelineRunHash } from "../workflows/useWorkflowRoute.ts";
 import { api, fetchSubagentLaunch, fetchTranscriptBefore } from "../lib/api.ts";
 import { composerAnswerCommand, inputCommandDraft, pastedCommandDraft, recalledCommandDraft, type CommandDraft } from "../lib/answer-command-draft.ts";
-import { clearDraft, readDraft, readDraftPaste, writeDraft } from "../lib/drafts.ts";
+import { clearDraft, markDraftRecalled, readDraft, readDraftPaste, readDraftRecalled, writeDraft } from "../lib/drafts.ts";
 import { useComposerActivity } from "../lib/composer-activity.ts";
 import { composerEditorRequested, composerKeysHint } from "../lib/composer-editor.ts";
 import { chordFromEvent, formatChord, useKeybindings } from "../lib/keybindings.ts";
@@ -58,7 +59,7 @@ import {
   resumeTail,
   seedTail,
 } from "../lib/transcript-history.ts";
-import { toolChip, toolLineTarget, transcriptRows } from "../lib/tools.ts";
+import { toolChip, toolLineTarget, transcriptRows } from "@shared/transcript-tools.ts";
 import { useWorkspacePaths, type SessionFilesController } from "../lib/sessionFiles.ts";
 import { mergeConversation, type ConversationRow, type ReviewHistory, type ReviewRowDelivery } from "../lib/episodes.ts";
 import type { ReportItem } from "@shared/reports.ts";
@@ -275,7 +276,8 @@ function useOffscreenInFlight(
  */
 export interface TranscriptHandle {
   /** Focus the reply box, reporting whether one is mounted. */
-  focusReply: () => boolean;
+  /** Focus the reply box at the end of its draft. `report` hears whether the box took the caret. */
+  focusReply: (report?: ComposerFocusReport) => boolean;
   /** Scroll to the inline Foreman entry for this episode marker, if it's rendered. */
   scrollToEpisode: (marker: string | null) => void;
   /** Move the conversation reader by an arrow step or a whole visible page. */
@@ -343,6 +345,7 @@ export function TranscriptPanel({
   files,
   registerFind,
   resetNonce = 0,
+  compact,
   ref,
 }: {
   /**
@@ -356,6 +359,13 @@ export function TranscriptPanel({
    */
   session: Session;
   canSend: boolean;
+  /**
+   * Embedded chrome, for a panel that lives inside another surface (the Copilot console): the
+   * chat rendering whatever view the session would otherwise open in, so no terminal titlebar or
+   * status line, no Observed activity rail beside the log, and `placeholder` in the reply box.
+   * Absent everywhere else, which keeps every session view exactly as it was.
+   */
+  compact?: { placeholder: string };
   /**
    * Whether the session is parked on an option menu right now.
    *
@@ -601,6 +611,10 @@ export function TranscriptPanel({
   }
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  // Why the reply box would refuse the caret now, for a voice focus that lands on it.
+  const blockedRef = useRef("");
+  blockedRef.current = !canSend ? composerUnavailableSentence(messageBlockReason(session) ?? "no-pane")
+    : dialogOpen ? composerUnavailableSentence("menu") : "It did not take the cursor.";
   const composerActivity = useComposerActivity(sessionId);
   /**
    * WHY this session cannot be replied to, when it cannot: the reason behind `canSend`.
@@ -722,11 +736,16 @@ export function TranscriptPanel({
    * that is the whole design: a second conversation implementation is how the two would
    * drift apart on the next fix that only landed in one of them.
    */
-  const { view } = useSessionConversationView(sessionId);
+  const { view: chosenView } = useSessionConversationView(sessionId);
+  // Embedded, the conversation is always the chat log: a terminal frame inside a console is
+  // chrome on chrome, and its titlebar names a session the console already names.
+  const view = compact ? "chat" : chosenView;
   const terminal = view === "terminal";
-  const replyPrompt = terminal
-    ? "Send the next instruction to this process…"
-    : "Reply to this session…  (Enter to send, Shift+Enter for newline, drop or paste images)";
+  const replyPrompt = compact
+    ? compact.placeholder
+    : terminal
+      ? "Send the next instruction to this process…"
+      : "Reply to this session…  (Enter to send, Shift+Enter for newline, drop or paste images)";
   const composerVoiceHint = canSend && !dialogOpen ? voiceHint : null;
   // The prompt's `~/leaf`, not the whole checkout: a worktree path is 60 characters of
   // pool bookkeeping and the strip directly above already prints it in full. `promptPath`
@@ -878,7 +897,7 @@ export function TranscriptPanel({
   // boolean rather than assumed: the detail may have another tab mounted and must know
   // whether to fall back to its own send box.
   useImperativeHandle(ref, () => ({
-    focusReply: () => {
+    focusReply: (report) => {
       const el = inputRef.current;
       if (!el) return false;
       el.focus();
@@ -886,6 +905,9 @@ export function TranscriptPanel({
       // whatever offset the last mount happened to leave behind.
       const end = el.value.length;
       el.setSelectionRange(end, end);
+      // A disabled box takes no focus: only the caret really being there counts.
+      if (report) report(el.ownerDocument.activeElement === el ? { result: "focused" }
+        : { result: "box-unavailable", reason: blockedRef.current });
       return true;
     },
     scrollToEpisode: (marker) => {
@@ -1317,7 +1339,7 @@ export function TranscriptPanel({
     setSending(true);
     const delivered = withAttachments(text, ready);
     const command = composerAnswerCommand(inputRef.current?.value ?? "", readDraftPaste(sessionId, "reply"), delivered);
-    const r = await api.injectPrompt(sessionId, delivered, true, undefined, command);
+    const r = await api.injectPrompt(sessionId, delivered, true, undefined, command, readDraftRecalled(sessionId, "reply"));
     setSending(false);
     if (r.ok) {
       const confirmation = sdkDeliveryConfirmation(r.delivery);
@@ -1370,6 +1392,7 @@ export function TranscriptPanel({
       restore: (text) => {
         input.value = text;
         writeDraft(sessionId, "reply", text, recalledCommandDraft(text, turn.answerCommand ?? (turn.answerChoice === false ? false : undefined)) ?? null);
+        markDraftRecalled(sessionId, "reply", turn.spokenWords !== undefined ? turn.id : undefined);
         input.focus();
         input.setSelectionRange(text.length, text.length);
       },
@@ -1666,6 +1689,8 @@ export function TranscriptPanel({
             that gives the rail its 244px column, and the container query that stacks it
             under the log at narrow widths flips THIS element's direction. Nested inside
             the wrapper the rail would sit above the conversation at every width. */}
+        {/* The Copilot console's compact log has no activity rail; find still gets its rail. */}
+        {(find || !compact) && (<>
         {find ? (
           <ConversationFindRail
             query={find.query}
@@ -1698,6 +1723,7 @@ export function TranscriptPanel({
             subagents={railAgents}
           />
         )}
+        </>)}
       </div>
 
       {/* Between the split and the composer, as a sibling of both: inside `.find-split` it
@@ -1752,9 +1778,9 @@ export function TranscriptPanel({
             aria-describedby={composerVoiceHint ? voiceHintId : undefined}
             placeholder={
               !canSend
-                ? "No pane to send to"
+                ? COMPOSER_UNAVAILABLE_TEXT["no-pane"]
                 : dialogOpen
-                  ? "Waiting on a menu - pick an option above to answer it"
+                  ? COMPOSER_UNAVAILABLE_TEXT.menu + " - pick an option above to answer it"
                   : replyPrompt
             }
             rows={terminal ? 1 : 2}
@@ -1832,7 +1858,7 @@ export function TranscriptPanel({
           <Tooltip
             label={
               !canSend
-                ? "No pane to send to"
+                ? COMPOSER_UNAVAILABLE_TEXT["no-pane"]
                 : dialogOpen
                   ? "Answer the prompt above first"
                   : drop.uploading

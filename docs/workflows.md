@@ -1942,7 +1942,8 @@ with the same submission evidence. Codex uses its configured Persona model resol
 provider-default effort. Each attempt records its actual provider and model. A context limit
 still pauses the review, as does a usage limit on Codex. Enabling the preview or starting
 the daemon with it enabled also resumes submissions blocked by a confirmed Claude quota
-failure, including older runs whose provider retry window expired. Local CLI
+failure, including older runs whose provider retry window expired. **Enable all feature flags**
+includes this preview. An explicit off choice for Workflow Persona model fallback takes precedence. Local CLI
 timeouts, process failures, parse errors, and contract violations keep their existing bounded
 policy. Rejected responses remain inspectable on the attempt. When the 64,000-byte
 retention limit clips a first rejected reply, the engine saves its fitted correction with

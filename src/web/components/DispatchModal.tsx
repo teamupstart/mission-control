@@ -248,6 +248,13 @@ interface DispatchRefusal {
    */
   saved: boolean;
   /**
+   * The primary repository of the draft that was submitted, as it was submitted. The Dispatch
+   * trust card trusts this one, not whatever the repository field holds now: the field commits
+   * on every keystroke, and an edit after the refusal must not turn the card into a request per
+   * key for text nobody submitted.
+   */
+  repoRoot: string | null;
+  /**
    * `notice` for the one line this slot prints that is not a refusal: the Dispatch trust card's
    * "Trusted." follow-up, which reports an outcome and must not read as a failure.
    */
@@ -1510,8 +1517,8 @@ function DispatchModal({
    * here answers with a sentence alone.
    */
   const [error, setError] = useState<DispatchRefusal | null>(null);
-  const fail = (message: string, fix?: WorkflowLaunchFix, saved = false): void =>
-    setError({ message, fix: fix ?? null, saved, tone: "refusal" });
+  const fail = (message: string, fix?: WorkflowLaunchFix, saved = false, repoRoot: string | null = null): void =>
+    setError({ message, fix: fix ?? null, saved, tone: "refusal", repoRoot });
   // Read out of state once, so the door's label, its tooltip and what it opens are the same
   // answer rather than three reads a later refusal could land between.
   const errorFix = error?.fix ?? null;
@@ -1633,10 +1640,11 @@ function DispatchModal({
   // before submit so the card can offer the grant while the operator is still here. Never a
   // reason to disable a control: "Add to backlog" still files the task, held, as it always did.
   const autopilotTrustMissing = trustedFoldersOn && backlogCompatible && !tourDemo && !ensembleMode
-    ? dispatchAutopilotTrustHold(draft, backlogTrust, editing?.scheduleId ?? null)
+    ? dispatchAutopilotTrustHold(draft, backlogTrust, repos, editing?.scheduleId ?? null)
     : null;
   // A Live-delivery refusal for this repository is answered by the trust card, not the door.
-  const repoTrustCardShown = trustedFoldersOn && errorFix === "workflow-repo-trust";
+  // A refusal that names no submitted repository keeps the door, so it is never left unanswered.
+  const repoTrustCardShown = trustedFoldersOn && errorFix === "workflow-repo-trust" && Boolean(error?.repoRoot);
   const voiceRoster = useContext(VoiceRosterContext);
   const callSignRoster = useMemo(
     () => rosterWithout(voiceRoster, editing ? taskSpokenNameKey(editing.id) : null),
@@ -2954,10 +2962,10 @@ function DispatchModal({
     // keeps the modal open with the fields intact so you can retry.
     if (!r.ok) fail(editing
       ? `${dispatchNow ? "Could not save task; dispatch was not attempted" : "Could not save task"}: ${r.error ?? "save rejected"}`
-      : r.error ?? "dispatch failed", r.fix);
+      : r.error ?? "dispatch failed", r.fix, false, submitted.repoRoot.trim());
     else if (launched && !launched.ok) {
       if (pinChange && r.task) update({ dependencies: r.task.dependencies.map(dependencyInputOf) });
-      fail(`saved, but ${launched.error ?? "could not dispatch"}`, launched.fix, true);
+      fail(`saved, but ${launched.error ?? "could not dispatch"}`, launched.fix, true, submitted.repoRoot.trim());
     }
     else onSubmitted(submitted, pinChange ? r.task : undefined);
   }
@@ -4001,13 +4009,13 @@ function DispatchModal({
             backlog. The machine-wide Live delivery switch keeps its door to Settings. */}
         {/* The autopilot hold, offered before submit. Here rather than under the autopilot
             switch it is about: that switch lives in the Backlog details fold, which is usually
-            collapsed, and a card folded away is no offer. Keyed by the repository it is about,
-            so trusting the first of several missing repositories starts it fresh on the next.
-            It leaves on its own once Foreman's allowlist re-reads and covers them all, and a
+            collapsed, and a card folded away is no offer. Deliberately not keyed by the
+            repository: trusting the first of several missing repositories moves this same card
+            to the next, so keyboard focus stays on it instead of being handed off as if the card
+            had left. It leaves once Foreman's allowlist re-reads and covers them all, and a
             Live-delivery refusal card for the same draft already writes the same grants. */}
         {autopilotTrustMissing && !(error && repoTrustCardShown) && (
           <DispatchTrustCard
-            key={autopilotTrustMissing[0]}
             repoRoot={autopilotTrustMissing[0]!}
             reason={backlogTrustNoticeText(autopilotTrustMissing)}
             missingCount={autopilotTrustMissing.length}
@@ -4015,14 +4023,14 @@ function DispatchModal({
             onTrusted={() => {}}
           />
         )}
-        {!tourDemo && error && repoTrustCardShown && (
+        {!tourDemo && error && repoTrustCardShown && error.repoRoot && (
           <DispatchTrustCard
-            repoRoot={draft.repoRoot.trim()}
+            repoRoot={error.repoRoot}
             reason={`${error.message}.`}
             returnFocusTo={primaryButtonRef}
             onTrusted={() => {
               setError(error.saved
-                ? { message: "Trusted. The saved task can launch from the backlog.", fix: null, saved: true, tone: "notice" }
+                ? { message: "Trusted. The saved task can launch from the backlog.", fix: null, saved: true, tone: "notice", repoRoot: null }
                 : null);
             }}
           />

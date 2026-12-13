@@ -21,6 +21,7 @@ const live: BacklogTrustView = {
   autoBacklog: true,
   repoAllowlist: [],
 };
+const KNOWN = ["/work/code/api", "/work/code/web", "/work/other/docs"];
 const draft = (over: Partial<DispatchTrustDraft> = {}): DispatchTrustDraft => ({
   repoRoot: "/work/code/api",
   extraRepoRoots: [],
@@ -30,27 +31,27 @@ const draft = (over: Partial<DispatchTrustDraft> = {}): DispatchTrustDraft => ({
 });
 
 test("an untrusted repository with autopilot armed is held, and named", () => {
-  assert.deepEqual(dispatchAutopilotTrustHold(draft(), live), ["/work/code/api"]);
+  assert.deepEqual(dispatchAutopilotTrustHold(draft(), live, KNOWN), ["/work/code/api"]);
 });
 
 test("nothing is held unless Foreman is enabled, Live, running and taking the backlog", () => {
-  assert.equal(dispatchAutopilotTrustHold(draft(), null), null, "a posture not yet read never guesses");
-  assert.equal(dispatchAutopilotTrustHold(draft(), { ...live, enabled: false }), null);
-  assert.equal(dispatchAutopilotTrustHold(draft(), { ...live, mode: "dry-run" }), null, "dry-run launches nothing");
-  assert.equal(dispatchAutopilotTrustHold(draft(), { ...live, running: false }), null);
-  assert.equal(dispatchAutopilotTrustHold(draft(), { ...live, autoBacklog: false }), null, "autopilot off");
+  assert.equal(dispatchAutopilotTrustHold(draft(), null, KNOWN), null, "a posture not yet read never guesses");
+  assert.equal(dispatchAutopilotTrustHold(draft(), { ...live, enabled: false }, KNOWN), null);
+  assert.equal(dispatchAutopilotTrustHold(draft(), { ...live, mode: "dry-run" }, KNOWN), null, "dry-run launches nothing");
+  assert.equal(dispatchAutopilotTrustHold(draft(), { ...live, running: false }, KNOWN), null);
+  assert.equal(dispatchAutopilotTrustHold(draft(), { ...live, autoBacklog: false }, KNOWN), null, "autopilot off");
 });
 
 test("the draft's own autopilot switch off, or an empty repository, holds nothing", () => {
-  assert.equal(dispatchAutopilotTrustHold(draft({ enabled: false }), live), null);
-  assert.equal(dispatchAutopilotTrustHold(draft({ repoRoot: "  " }), live), null);
+  assert.equal(dispatchAutopilotTrustHold(draft({ enabled: false }), live, KNOWN), null);
+  assert.equal(dispatchAutopilotTrustHold(draft({ repoRoot: "  " }), live, KNOWN), null);
 });
 
 test("a repository the allowlist covers, by its own entry or a folder, is not held", () => {
-  assert.equal(dispatchAutopilotTrustHold(draft(), { ...live, repoAllowlist: ["/work/code/api"] }), null);
-  assert.equal(dispatchAutopilotTrustHold(draft(), { ...live, repoAllowlist: ["/work/code"] }), null);
+  assert.equal(dispatchAutopilotTrustHold(draft(), { ...live, repoAllowlist: ["/work/code/api"] }, KNOWN), null);
+  assert.equal(dispatchAutopilotTrustHold(draft(), { ...live, repoAllowlist: ["/work/code"] }, KNOWN), null);
   assert.deepEqual(
-    dispatchAutopilotTrustHold(draft(), { ...live, repoAllowlist: ["/work/code/api-v2"] }),
+    dispatchAutopilotTrustHold(draft(), { ...live, repoAllowlist: ["/work/code/api-v2"] }, KNOWN),
     ["/work/code/api"],
     "a sibling sharing a prefix is not a parent",
   );
@@ -58,16 +59,29 @@ test("a repository the allowlist covers, by its own entry or a folder, is not he
 
 test("attached repositories are held too, in dispatch order, after the primary", () => {
   const multi = draft({ extraRepoRoots: ["/work/code/web", " ", "/work/other/docs"] });
-  assert.deepEqual(dispatchAutopilotTrustHold(multi, live), ["/work/code/api", "/work/code/web", "/work/other/docs"]);
+  assert.deepEqual(dispatchAutopilotTrustHold(multi, live, KNOWN), ["/work/code/api", "/work/code/web", "/work/other/docs"]);
   assert.deepEqual(
-    dispatchAutopilotTrustHold(multi, { ...live, repoAllowlist: ["/work/code"] }),
+    dispatchAutopilotTrustHold(multi, { ...live, repoAllowlist: ["/work/code"] }, KNOWN),
     ["/work/other/docs"],
     "a trusted primary does not launder an untrusted attachment",
   );
 });
 
+test("a repository the form does not list yet, such as a path half typed, is not judged", () => {
+  // The repository field commits on every keystroke: a partial path must raise no card.
+  assert.equal(dispatchAutopilotTrustHold(draft({ repoRoot: "/work/co" }), live, KNOWN), null);
+  assert.equal(dispatchAutopilotTrustHold(draft({ repoRoot: "/work/code/api/" }), live, KNOWN)?.length, 1,
+    "a trailing slash is still the listed repository");
+  assert.equal(
+    dispatchAutopilotTrustHold(draft({ extraRepoRoots: ["/work/code/we"] }), live, KNOWN),
+    null,
+    "an attachment not listed yet withholds the judgement too",
+  );
+  assert.equal(dispatchAutopilotTrustHold(draft(), live, []), null, "nothing listed, nothing judged");
+});
+
 test("a kind autopilot never takes is not held", () => {
-  assert.equal(dispatchAutopilotTrustHold(draft({ kind: "chat" }), live), null);
+  assert.equal(dispatchAutopilotTrustHold(draft({ kind: "chat" }), live, KNOWN), null);
 });
 
 test("the folder button names the folder and its repository count, and drops an unknown count", () => {

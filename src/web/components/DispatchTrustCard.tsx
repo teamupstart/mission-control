@@ -49,25 +49,41 @@ export function DispatchTrustCard({
       if (next && !rootRef.current?.contains(next)) holdsFocus.current = false;
     },
   };
-  const [offer, setOffer] = useState<TrustedRepositoryOffer | null>(null);
-  // Whether the folder offer is still being read. Announced as `aria-busy` on the group, so
-  // assistive technology (and a test) can tell "no folder to offer" from "not asked yet".
-  const [offerPending, setOfferPending] = useState(true);
+  // The card is not remounted when it moves to the next missing repository, so everything it
+  // learned is recorded with the repository it is about and read only while that is still the
+  // one shown: the render that switches repositories never draws the previous one's folder or
+  // refusal, even for the frame before the next read starts.
+  const [offerRead, setOfferRead] = useState<{ repoRoot: string; offer: TrustedRepositoryOffer | null } | null>(null);
+  const [refusal, setRefusal] = useState<{ repoRoot: string; message: string } | null>(null);
   const [pending, setPending] = useState<null | "folder" | "repository">(null);
-  const [refusal, setRefusal] = useState<string | null>(null);
+  // Whether this repository's folder offer is still being read. Announced as `aria-busy` on the
+  // group, so assistive technology (and a test) can tell "no folder to offer" from "not asked yet".
+  const offerPending = offerRead?.repoRoot !== repoRoot;
 
   // Ask the daemon which folder it would accept. A failed read only hides the folder button:
-  // trusting the repository alone never depended on it.
+  // trusting the repository alone never depended on it. A read that answers after the card has
+  // moved to another repository is dropped.
   useEffect(() => {
     let live = true;
-    setOffer(null);
-    setOfferPending(true);
     void api.fetchRepositoryTrustOffer(repoRoot).then((result) => {
-      if (!live) return;
-      if (result.ok) setOffer(result.view);
-      setOfferPending(false);
+      if (live) setOfferRead({ repoRoot, offer: result.ok ? result.view : null });
     });
     return () => { live = false; };
+  }, [repoRoot]);
+
+  // Moving to the next repository can remove the button that held focus (the previous
+  // repository's folder button). Focus then goes to this repository's own button, still on the
+  // card, rather than falling to the page - and never to `returnFocusTo`, which is for the card
+  // leaving: a keyboard user's next Enter must act on the repository now shown, not shelve.
+  const repositoryButtonRef = useRef<HTMLButtonElement>(null);
+  const shownRepo = useRef(repoRoot);
+  useEffect(() => {
+    if (shownRepo.current === repoRoot) return;
+    shownRepo.current = repoRoot;
+    const active = document.activeElement;
+    if (holdsFocus.current && (active === null || active === document.body || !active.isConnected)) {
+      repositoryButtonRef.current?.focus({ preventScroll: true });
+    }
   }, [repoRoot]);
 
   // The card leaves once trust lands - at once on the refusal path, when Foreman's allowlist
@@ -86,12 +102,13 @@ export function DispatchTrustCard({
 
   const write = async (which: "folder" | "repository", path: string): Promise<void> => {
     if (pending) return;
+    const target = repoRoot;
     setPending(which);
     setRefusal(null);
     const result = which === "folder" ? await api.trustFolder(path) : await api.trustRepository(path);
     setPending(null);
     if (!result.ok) {
-      setRefusal(result.error);
+      setRefusal({ repoRoot: target, message: result.error });
       return;
     }
     onTrusted();
@@ -99,7 +116,8 @@ export function DispatchTrustCard({
 
   // `aria-disabled` rather than `disabled` while a write is in flight: a disabled button drops
   // focus to the page, and the operator's place in the dialog is what the write must keep.
-  const folder = offer?.folder ?? null;
+  const folder = offerPending ? null : offerRead?.offer?.folder ?? null;
+  const refusalShown = refusal?.repoRoot === repoRoot ? refusal.message : null;
   const repositoryLabel = trustRepositoryButtonLabel(repoRoot, missingCount);
   return (
     <div
@@ -126,6 +144,7 @@ export function DispatchTrustCard({
         )}
         <Tooltip label={`Trust ${repoRoot} for Foreman, Workflows and GitHub Inspector`}>
           <button
+            ref={repositoryButtonRef}
             type="button"
             className="btn btn-ghost"
             aria-disabled={pending !== null}
@@ -136,7 +155,7 @@ export function DispatchTrustCard({
           </button>
         </Tooltip>
       </div>
-      {refusal && <p className="dispatch-trust-refusal" role="alert">{refusal}</p>}
+      {refusalShown && <p className="dispatch-trust-refusal" role="alert">{refusalShown}</p>}
     </div>
   );
 }

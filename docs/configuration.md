@@ -584,7 +584,8 @@ you to **Settings > Trust**. A card appears in two cases:
   delivery** link is unchanged, because that is a switch in Settings, not a grant.
 - Before you submit, Foreman is enabled, Live and running with backlog autopilot on, the draft
   keeps **Allow backlog autopilot** on, and one of its repositories is not trusted for Foreman.
-  The card appears in the dispatch form, above its buttons, with the backlog's own sentence
+  The draft is judged only once every repository it names is one the repository picker lists,
+  so a path still being typed raises no card. The card appears in the dispatch form, above its buttons, with the backlog's own sentence
   ("Autopilot cannot schedule this task: … Manual launch still works."). It shows even while
   **Backlog details**, which holds the autopilot switch, is collapsed. With several untrusted
   repositories it offers them one at a time, and it leaves once Foreman's allowlist covers every

@@ -338,7 +338,8 @@ test("an autopilot hold over two repositories moves to the second after the firs
   await expect(card.getByRole("button", { name: FOLDER_BUTTON })).toBeVisible();
   await shoot(dashboard, card, "autopilot-hold-two-repositories");
 
-  await first.click();
+  await first.focus();
+  await dashboard.keyboard.press("Enter");
 
   await expect.poll(async () => (await allowlists(daemon)).foreman).toEqual([alpha]);
   await expect(card).toContainText(
@@ -348,8 +349,11 @@ test("an autopilot hold over two repositories moves to the second after the firs
   await expect(card.getByRole("button", { name: `Trust only ${basename(alpha)}` })).toHaveCount(0);
   await expect(card.getByRole("button", { name: FOLDER_BUTTON })).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Add to backlog" })).toBeEnabled();
+  // The same card moved on, so focus stays on it rather than going to Add to backlog.
+  const second = card.getByRole("button", { name: "Trust only this repository" });
+  await expect(second).toBeFocused();
 
-  await card.getByRole("button", { name: "Trust only this repository" }).click();
+  await dashboard.keyboard.press("Enter");
 
   await expect.poll(() => allowlists(daemon)).toEqual({
     foreman: [alpha, beta],
@@ -477,4 +481,42 @@ test("with trusted folders off, an autopilot hold draws no card and Add to backl
   await expect(shelve).toBeEnabled();
   await expect(dialog.getByRole("button", { name: "Dispatch now" })).toBeEnabled();
   expect(await allowlists(daemon)).toEqual({ foreman: [], workflows: [], inspector: [] });
+});
+
+test("a repository path typed key by key raises no card or offer read until it names a listed repository", async ({
+  dashboard,
+  daemon,
+}) => {
+  await api(daemon, "/api/foreman/config", {
+    enabled: true,
+    mode: "live",
+    autoBacklog: true,
+    repoAllowlist: [],
+  }, "PUT");
+  await api(daemon, "/api/foreman/heartbeat", { workerId: "e2e-dispatch-trust-card" });
+  await turnOnTrustedFolders(dashboard, daemon);
+  const offerReads: string[] = [];
+  dashboard.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/trust/repositories" && request.method() === "GET") {
+      offerReads.push(url.searchParams.get("path") ?? "");
+    }
+  });
+
+  await dashboard.getByRole("button", { name: "Dispatch" }).click();
+  const dialog = dashboard.getByRole("dialog", { name: "Dispatch an agent" });
+  await dialog.getByPlaceholder("What should this agent do?").fill("Add a changelog entry for the new flag.");
+  const repoField = dialog.getByPlaceholder("search repos or type a path…");
+  // The field commits every keystroke; stop one character short of beta's path.
+  await repoField.pressSequentially(beta.slice(0, -1));
+  await expect(repoField).toHaveValue(beta.slice(0, -1));
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  await expect(card).toHaveCount(0);
+  expect(offerReads).toEqual([]);
+
+  await repoField.pressSequentially(beta.slice(-1));
+  await dashboard.keyboard.press("Escape");
+  await expect(card).toContainText(`${basename(beta)} is not trusted for Foreman`);
+  await expect(card).toHaveAttribute("aria-busy", "false");
+  expect(offerReads).toEqual([beta]);
 });

@@ -4,7 +4,7 @@ Talk to one running session as if you were on a call. You can put the screen awa
 
 **Default experience.** Say “talk to Finch” or use the session’s Conversation button. Hear “Finch here. I’m checking the build.” Ask “What failed?” without repeating a name. Say “talk to Luna” to switch, or “end conversation” to hang up. Tapping the active button ends the call too. Other sessions wait silently in the inbox.
 
-**Optional experience.** With contextual routing enabled, hear “Steve has a question” between turns. “What does he need?” can give Steve the floor for one question. “Keep checking the build” stays with Finch. If the intended recipient is unclear, hear “Finch or Steve?” and answer once without repeating the message.
+**Optional experience.** With contextual routing enabled, hear “Steve has a question” between turns. “What does he need?” can give Steve the floor for one question. “Keep checking the build” stays with Finch. If the intended recipient is unclear, hear “Finch or Steve?” Choosing Finch sends your original message once. Choosing Steve opens his question. Hear it first, then give your answer.
 
 ## What Jordan decided
 
@@ -34,7 +34,7 @@ The December 13, 2026 operator brief and four interview rounds govern this featu
 | 3.3 · Interruption | **An early yes counts** during readback, superseding any requirement to hear the whole line. |
 | 4.1 · Candidates | Consider the current session and sessions with announced questions only. An explicit “talk to” can always select another running session. |
 | 4.2 · Cost | Routing is off by default. Disclose extra usage and charges before opt-in. Ask the model only on a plausible change of recipient. |
-| 4.3 · Uncertainty | Hold the original words, ask who they were for and release them once after clarification. Never guess on timeout. |
+| 4.3 · Uncertainty | Hold the original words and ask who they were for. Resolve the turn once, either as a message to the current session or as a request to hear the guest’s question. Never guess on timeout. |
 
 ## From microphone to reply
 
@@ -87,8 +87,8 @@ Read back the proposed answer and ask for confirmation. The ordinary Voice timer
 
 1. Offer a separate searchable Voice setting, proposed key `voice.conversationRouting`, default false. Explain the selected provider, possible fallback, shared text, added latency and potential API charges or subscription usage before enabling. Only the operator can enable it. A key, preview rollout, restore or session action cannot grant consent. Turning it off cancels pending routing, closes any guest exchange and restores the original target without submitting.
 2. Keep the current session and a bounded set of actually announced, still-open ordinary questions in memory. When a recent alert, reference or answer makes a change plausible, send only the necessary recent spoken context, current words and allowed candidates to the configured provider. No continuous stream, raw audio, full transcripts or arbitrary fleet search. Resolve unambiguous local controls and bound confirmations locally. “Yes” to a readback cannot be reassigned.
-3. Accept only a validated, confident choice from that set. Recheck target and question identity before handing over. A timeout, refusal, invalid candidate or uncertain result holds one utterance in memory. Ask “Finch or Steve?” Resolve a clear spoken selection locally and deliver the original words once. Discard on cancellation, expiry or invalidation and say why when possible. Never send a late result.
-4. Introduce the guest by name. Confine the exchange to the question, clarification, readback and correction. Pause the original speaker without stopping its work. No nested guests or unrelated task dispatch. After submission, dismissal, expiry or guest loss, announce the return and surface any still-relevant blocker or result from the original session. An explicit switch replaces the conversation instead of returning.
+3. Accept only a validated, confident choice from that set. Recheck target and question identity before handing over. A timeout, refusal, invalid candidate or uncertain result holds one utterance in memory. Ask “Finch or Steve?” Resolve a clear spoken selection locally. For the current session, deliver the original words once. For a guest, consume the turn only to open the question. Discard on cancellation, expiry or invalidation and say why when possible. Never send a late result.
+4. Introduce the guest by name and play the question. Whether routing was inferred or clarified, only a fresh answer begun after the guest’s question finishes playing can stage a proposal. Neither the held words nor the recipient choice can stage an answer, trigger readback or confirm it. Read back the fresh answer and require a separate explicit “yes” once readback starts. Confine the exchange to the question, clarification, readback and correction. Pause the original speaker without stopping its work. No nested guests or unrelated task dispatch. After submission, dismissal, expiry or guest loss, announce the return and surface any still-relevant blocker or result from the original session. An explicit switch replaces the conversation instead of returning.
 
 ## Reuse and evidence
 

@@ -42,7 +42,7 @@ The managed Voice-filled forms plan, revision 4, describes broader provider fall
 
 **D · Audio boundary.** Phase 1 defines the normalized completed-turn and interruption contracts and a listener eligibility check. Phase 3 alone extends the native protocol, grants and acoustic timing. Every producer uses the existing speech manager. Phase 4 consumes timestamps through the coordinator, without reading the microphone or adding timers that submit answers.
 
-**E · Questions and routing.** Phase 4 binds one ordinary input review and answer revision to the active target and emits a terminal outcome. Phase 5 uses that same exchange for a guest. It owns consent, candidate scope and one held clarification. End and switch take precedence, then bound confirmation or clarification, then optional inference, then ordinary delivery. A control never becomes a message by falling through.
+**E · Questions and routing.** Phase 4 binds one ordinary input review and answer revision to the active target and emits a terminal outcome. Phase 5 uses that same exchange for a guest. It owns consent, candidate scope and one held clarification. Choosing the current session delivers the held words once. Choosing a guest, by inference or clarification, consumes the turn only to open the question. Neither the held words nor the recipient choice may stage an answer. Phase 4 requires a fresh answer begun after the guest’s question finishes playing, followed by readback and a separate explicit “yes” once readback starts. End and switch take precedence, then bound confirmation or clarification, then optional inference, then ordinary delivery. A control never becomes a message by falling through.
 
 ## Parallel work and reconciliation
 

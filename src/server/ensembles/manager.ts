@@ -190,11 +190,11 @@ export interface EnsembleManagerOptions {
    *
    * Injected rather than imported so the manager never depends on the Workflow store: it hands back
    * the pinned display snapshot plus whether this build can EXECUTE the chosen mode as an
-   * after-selection handoff. On this baseline only Preview + manual is executable, so a Live/Foreman
-   * selection comes back `supported: false` with a reason, and creation refuses it - never a silent
-   * Preview downgrade.
+   * after-selection handoff with the current policy and potential winner runtimes.
    */
-  resolveWorkflowVersion?: (workflowId: string, version: number) => ResolvedWorkflowVersion | null;
+  resolveWorkflowVersion?: (
+    workflowId: string, version: number, repoRoot: string, agents: AgentType[],
+  ) => ResolvedWorkflowVersion | null;
   agentBinPresent?: (agent: AgentType) => Promise<boolean>;
   missionMcpAvailable?: () => Promise<boolean>;
   /**
@@ -222,7 +222,7 @@ export interface ResolvedWorkflowVersion {
   maxRepairRounds: number;
   completionPolicy: string;
   supported: boolean;
-  /** One sentence when unsupported (Live/Foreman on this baseline), else null. */
+  /** One sentence when unsupported, else null. */
   unsupportedReason: string | null;
 }
 
@@ -243,7 +243,7 @@ export interface EnsemblePreviewResult {
 export class EnsembleManager {
   private readonly catalog: StrategyCatalog;
   private readonly resolvePersona: (personaId: string) => ResolvedReviewPersona | null;
-  private readonly resolveWorkflowVersion: ((workflowId: string, version: number) => ResolvedWorkflowVersion | null) | null;
+  private readonly resolveWorkflowVersion: NonNullable<EnsembleManagerOptions["resolveWorkflowVersion"]> | null;
   private readonly engine: EnsembleEngine | null;
   private readonly adapters: ArtifactAdapterRegistry;
   private readonly hasAgentBin: (agent: AgentType) => Promise<boolean>;
@@ -644,7 +644,7 @@ export class EnsembleManager {
     if (existing) return existing;
     const compiled = this.compile(input, now);
     if (!compiled.ok) return compiled.outcome;
-    const handoff = this.resolveHandoff(compiled.value.request.workflow);
+    const handoff = this.resolveHandoff(compiled.value.request.workflow, input.repoRoot, compiled.value.plan);
     if (!handoff.ok) return handoff.outcome;
     const write = this.persistRun(compiled.value, null, null, "planning", now, undefined, handoff.value);
     return this.published(write);
@@ -700,7 +700,7 @@ export class EnsembleManager {
   /**
    * The ONE validation/preflight projection preview and create share, so their verdicts cannot drift.
    *
-   * Compile the strategy, resolve an optional Workflow handoff to an immutable version (a Live/Foreman
+   * Compile the strategy, resolve an optional Workflow handoff to an immutable version (an unsupported
    * mode or an archived version is a refusal, never a silent downgrade), and run the read-only launch
    * preflight (repository, one pinned base commit, agent binaries, effort support, Mission MCP).
    * Everything here is side-effect-free: it pins no base into the store and dispatches nothing, so it
@@ -734,62 +734,47 @@ export class EnsembleManager {
     }
     const estimate = compiled.value.descriptor.estimate(compiled.value.config);
     const placement = compiled.value.request.workflow ?? null;
-    let workflow: ResolvedWorkflowVersion | null = null;
-    let handoff: EnsembleWorkflowHandoff | null = null;
-    if (placement !== null) {
-      workflow = this.resolveWorkflowVersion?.(placement.workflowId, placement.workflowVersion) ?? null;
-      const resolved = this.resolveHandoff(placement);
-      if (!resolved.ok) {
-        return {
-          ok: false,
-          reason: resolved.outcome.ok ? "workflow_unavailable" : resolved.outcome.reason,
-          issues: resolved.outcome.ok ? [] : resolved.outcome.issues,
-          estimate,
-          workflow,
-        };
-      }
-      handoff = resolved.value;
-    }
     const preflight = await this.preflight(compiled.value.plan, input.repoRoot);
+    const resolved = this.resolveHandoff(placement, preflight.ok ? preflight.value.repoRoot : input.repoRoot, compiled.value.plan);
+    const { workflow } = resolved;
+    if (!resolved.ok) {
+      return { ...resolved.outcome, estimate, workflow };
+    }
     if (!preflight.ok) {
       return { ok: false, reason: "preflight_failed", issues: preflight.issues, estimate, workflow };
     }
-    return { ok: true, compiled: compiled.value, estimate, workflow, handoff, preflight: preflight.value };
+    return { ok: true, compiled: compiled.value, estimate, workflow, handoff: resolved.value, preflight: preflight.value };
   }
 
   /**
    * Turn an operator's Workflow placement into a pinned handoff snapshot, or a typed create refusal.
    *
-   * The one place a Live/Foreman selection is refused rather than downgraded: `resolveWorkflowVersion`
-   * reports whether this build can execute the chosen mode, and an unsupported one comes back as a
-   * `workflow_unavailable` refusal with a sentence for the form. Absent placement is `{ ok, value: null }` -
-   * most runs choose no handoff.
+   * Use the same resolution for the operator's verdict and the persisted pin.
    */
   private resolveHandoff(
     placement: { workflowId: string; workflowVersion: number } | null,
-  ): { ok: true; value: EnsembleWorkflowHandoff | null } | { ok: false; outcome: EnsembleCreateOutcome } {
-    if (placement === null) return { ok: true, value: null };
-    if (!this.resolveWorkflowVersion) {
+    repoRoot: string,
+    plan: CompiledEnsemblePlan,
+  ): { workflow: ResolvedWorkflowVersion | null } & (
+    | { ok: true; value: EnsembleWorkflowHandoff | null }
+    | { ok: false; outcome: Extract<EnsembleCreateOutcome, { ok: false }> }
+  ) {
+    if (placement === null) return { ok: true, value: null, workflow: null };
+    const resolved = this.resolveWorkflowVersion?.(
+      placement.workflowId, placement.workflowVersion, repoRoot, plan.roles.map(role => role.agent ?? AGENT_TYPES[0]),
+    ) ?? null;
+    if (!resolved?.supported) {
+      const message = !this.resolveWorkflowVersion ? "this build cannot resolve a workflow handoff"
+        : !resolved ? `no published workflow ${placement.workflowId} version ${placement.workflowVersion}`
+        : resolved.unsupportedReason ?? "this workflow mode is not available on this build";
       return {
-        ok: false,
-        outcome: { ok: false, reason: "workflow_unavailable", issues: [{ path: "workflow", message: "this build cannot resolve a workflow handoff" }] },
-      };
-    }
-    const resolved = this.resolveWorkflowVersion(placement.workflowId, placement.workflowVersion);
-    if (!resolved) {
-      return {
-        ok: false,
-        outcome: { ok: false, reason: "workflow_unavailable", issues: [{ path: "workflow", message: `no published workflow ${placement.workflowId} version ${placement.workflowVersion}` }] },
-      };
-    }
-    if (!resolved.supported) {
-      return {
-        ok: false,
-        outcome: { ok: false, reason: "workflow_unavailable", issues: [{ path: "workflow", message: resolved.unsupportedReason ?? "this workflow mode is not available on this build" }] },
+        ok: false, workflow: resolved,
+        outcome: { ok: false, reason: "workflow_unavailable", issues: [{ path: "workflow", message }] },
       };
     }
     return {
       ok: true,
+      workflow: resolved,
       value: {
         workflowId: resolved.workflowId,
         workflowVersionId: resolved.workflowVersionId,

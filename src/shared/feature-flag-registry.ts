@@ -60,6 +60,7 @@ export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
  */
 export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 /**
@@ -167,6 +168,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["inbox", "launch failure", "did not start", "dispatch", "retry"],
+  },
+  {
+    id: ENSEMBLE_LIVE_REVIEW_FLAG_ID,
+    label: "Live review for ensemble winners",
+    description: "Start a Live workflow on the winning session after you confirm the winner in Ensemble.",
+    stage: "preview",
+    sessionSetting: "Only the operator can enable Live workflow handoffs to winning sessions.",
+    keywords: ["dispatch", "ensemble", "workflow", "winner", "foreman"],
   },
   {
     id: SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID,

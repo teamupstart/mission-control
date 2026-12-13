@@ -740,6 +740,16 @@ function backlogPlannerCitingIds(prompt) {
 }
 
 function headlessAnswer(prompt) {
+  if (isEnsembleReviewPrompt(prompt) && prompt.includes("E2E_WINNER_LIVE_REVIEW")) {
+    const labels = prompt.match(/Rank exactly these submissions, each once: (.+)\./)[1].split(", ");
+    return JSON.stringify({
+      recommendation: labels[0], comparison: "The first change is simpler.", caveats: [],
+      subjects: labels.map((label, index) => ({
+        label, score: 95 - index, rank: index + 1, strengths: ["Small change"], risks: [],
+        rationale: "Reviewed the patch.", confidence: 0.9,
+      })),
+    });
+  }
   if (prompt.includes("intent-change-untrusted")) {
     const { current, proposed } = untrustedJsonInput(prompt, "intent-change");
     if (proposed === "Publish the release guide with diagrams") {

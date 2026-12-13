@@ -693,10 +693,13 @@ mismatch, finalization can restore the snapshot and retry the same submission. B
 it verifies that the same idle conversation still owns the checkout, the checkout has stayed
 unchanged since capture, and Live delivery is still authorized for a Live handoff.
 
-After a restart, restoration still checks the checkout against the original mismatch. If you
-made further edits, Mission Control leaves them in place. After a successful restore, Preview
-with Manual submission retries round one automatically once. New edits stop that retry
-without another reset.
+If Workflow saved a mismatch but Ensemble never received the response, recovery can
+automatically restore the selected snapshot once after restart. The checkout must still
+match the saved checkpoint. If you made further edits, Mission Control leaves them in place.
+
+After a successful restore, **Live** waits for **Retry finalization** to resume the same
+submission, even when recovery restored the checkout automatically. **Preview with Manual**
+retries round one automatically once. New edits stop that retry without another reset.
 
 While the first Live capture is in progress, finalization stays pending. Once Workflow accepts
 the review, recovery links the existing run even if you archived the binding. It does not
@@ -704,8 +707,8 @@ recapture or reset the checkout.
 
 If the first Live capture is interrupted, loses authorization, or fails to capture a staged
 image, restart leaves the checkout untouched and waits for your decision. Restoring
-authorization alone does not retry capture or reset the checkout. Live also waits after a
-restore. Both modes wait after a stale capture, failed restore or interrupted retry.
+authorization alone does not retry capture or reset the checkout. Both modes wait after
+a stale capture, failed restore or interrupted retry.
 
 Save any work outside the checkout before clicking
 **Retry finalization**. Retry can discard local edits and untracked files. Reconnect the original

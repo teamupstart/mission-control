@@ -8,7 +8,7 @@
 | Base | `main` at `97de065a5` (v2 mod PR 9 of 9, [#2154](https://github.com/teamupstart/mission-control/pull/2154)), database schema 131 (`CURRENT_DATABASE_SCHEMA_VERSION` in `src/server/db.ts`). No setup check, setup task, nudge or `.agents/repo-facts.json` reader exists. |
 | Reused, not redesigned | Task creation (`TaskManager.create` and the shared repository and policy preparation), the `ship` kind and its contract, the after-work workflow and its Pull Request action, the home-session rules and `/dispatch` route table, the registration answer's additive blocks, `insideWorkTree`, `mainRepoRoot`, `sourceRef`, the `repository-files` gatherer and its facts definition, the dispatch form's per-repository note pattern, and the required-skill dispatch gate. |
 | Not done here | No code. Phase 1 (the skill), FR-06 steps 3 to 5, the headless API wrappers and any CODEOWNERS edit are out of scope (section 9). |
-| Revision | 8. Answers repair round 4 (Plan Consistency). One durable record of setup tasks, `repo_setup_tasks`, now backs the previous-run lookup, the launch recheck and the Pull Request stage check, and the launch recheck counts the launching task's own pull request (4.2, 4.3). Each refusal has one task state and receipt (4.3). Phase 3a alone defines the marker (6.2), and the final by-hand pass checks filing and dismissal on separate repositories (`phased-plan.md` section 6). Revision 7 rendered every page in full. The changes made by each earlier revision are recorded in `phased-plan.md` sections 1 and 2 and in each phase file's audit record. |
+| Revision | 9. Answers repair round 5 of the Plan Validation workflow. What each revision changed is recorded in `phased-plan.md` sections 1 and 2 and in each phase file's audit record. |
 
 ## 1. The answer in brief
 
@@ -125,7 +125,7 @@ Mission Control local state, as Q9 decided: the daemon's SQLite, on this machine
 
 A row is a setup task's one durable identity. `isRepoSetupTask(taskId)` in `state.ts` is true when the task has a row, whatever its status and however many setup tasks the repository has had since. The previous-run lookup, the launch recheck and the Pull Request stage check (4.3) all use it. The `agent-setup` label is for people to filter by, not the identity, because an operator can edit labels.
 
-`openPreviousSetupRun(repoRoot, { launching? })` in `state.ts` reads those rows and answers `{ openTask, candidates }`. `openTask` is the newest setup task for the repository that is not done, cancelled or failed, leaving out `launching`. `candidates` are the recorded, unmerged pull request URLs (`primaryRepoPrForTask`) of every setup task for the repository, `launching` included. The view and the filer pass no `launching`; the launch recheck passes the task being launched (4.3).
+`openPreviousSetupRun(repoRoot, { launching? })` in `state.ts` is the local record reader, with no network call. It reads those rows and answers `{ openTask, candidates }`. `openTask` is the newest setup task for the repository that is not done, cancelled or failed, leaving out `launching`. `candidates` are the recorded, unmerged pull request URLs of every setup task for the repository, `launching` included, from a new reader, `unmergedPrUrlsForTask(taskId)` in `src/server/db.ts`: every URL on the task's current and historical bindings that no binding records as merged. `primaryRepoPrForTask` is not used here, because it returns one URL and prefers a merged one, which would hide a current open pull request behind an earlier merged one. The view calls this reader directly; the filer and the launch recheck reach it through phase 2's full lookup, `findPreviousSetupRun` (4.3).
 
 `src/server/repo-setup/state.ts` calls the gatherer's `checkRepositorySetup` and folds its answer and the row into one view. Renderers draw `prompt.show` and never recompute it:
 
@@ -167,7 +167,7 @@ This answers FR-03 Q6 for Ife's side: `ship`, with no special casing of reposito
 
 1. **Flag, checkout and a first commit.** The flag is on, and the check is not `not-applicable` or `error`. A repository with no commit yet answers 409 `{ kind: "no-commits" }`, nothing filed: a task worktree is branched from a commit (`git worktree add <path> -b <branch> <base>` in `src/server/dispatcher.ts`), so there is nothing to start from until the first one.
 2. **Already set up?** The check says `set-up`: 409 `{ kind: "set-up" }`, nothing filed.
-3. **A previous run in Mission Control's own record?** `openPreviousSetupRun(repoRoot)` (4.2) reads every `repo_setup_tasks` row for this repository, whatever the task's status.
+3. **A previous run in Mission Control's own record?** Steps 3 and 4 are one function, `findPreviousSetupRun(repoRoot, { launching? })` in `src/server/repo-setup/open-pr.ts`, answering `none`, `existing`, `open` or `unknown`. It first calls the local reader `openPreviousSetupRun` (4.2) with the same `launching`, which reads every `repo_setup_tasks` row for this repository, whatever the task's status.
    - An `openTask`: 200 `{ kind: "existing", task }`, nothing filed. A `ship` task stays open until its pull request merges.
    - The `candidates`, every setup task's recorded, unmerged pull request URL, cancelled and failed tasks included, go to step 4. None is refused on the record alone, because the record reads a pull request closed unmerged as `open`.
 4. **A previous run's open pull request on GitHub, from any machine?** When the repository's `origin` is on GitHub, list its open pull requests once, in the repository root as `src/server/pr.ts` runs `gh`: `gh pr list --state open --limit 1000 --json url,headRefName,body,files`. A pull request counts as a previous setup run when any one of these holds, so none is relied on alone:
@@ -180,17 +180,17 @@ This answers FR-03 Q6 for Ife's side: `ship`, with no special casing of reposito
 5. **Skill gate.** The setup skill must be enabled for the harness the task will run, through the required-skill pattern (`skillInvocationForAgent`): "Enable Skills and the setup skill before starting an agent setup task."
 6. **File.** `TaskManager.create` with kind `ship`, title `Set up agent context in {repoName}`, the task label `agent-setup`, the operator's default `ship` after-work (`workflowId` omitted), and the intent below. Then add its `repo_setup_tasks` row. With `start`, dispatch it through the same path the dashboard and `drafts.ts` use. What a refused launch leaves behind is in the refusal table below.
 
-**Again at every launch.** In `src/server/dispatcher.ts`, beside the pinned base and the planning-skill resolution that already run before anything is provisioned, a task with a `repo_setup_tasks` row (`isRepoSetupTask`) reruns the step 3 and 4 lookup with all four signals, as `openPreviousSetupRun(repoRoot, { launching: taskId })`: its own open status does not count, another open setup task does, and its own recorded pull request is a candidate. A row never moves, so an older setup task retried after a newer one was filed is checked the same way. Another open setup task, a matching pull request or an `unknown` answer throws there, so the task lands in `failed` with the reason and the pull request's URL on its card, before any worktree or model turn. This covers a task that waited in the backlog, a retry, and a dispatch from any surface. A Start with `start: true` runs the lookup at filing and again at launch, a few seconds apart; the cost is one more `gh` call.
+**Again at every launch.** In `src/server/dispatcher.ts`, beside the pinned base and the planning-skill resolution that already run before anything is provisioned, a task with a `repo_setup_tasks` row (`isRepoSetupTask`) calls the same step 3 and 4 lookup, `findPreviousSetupRun(repoRoot, { launching: taskId })`, with all four signals: its own open status does not count, another open setup task does, and its own recorded pull request is a candidate. A row never moves, so an older setup task retried after a newer one was filed is checked the same way. Another open setup task, a matching pull request or an `unknown` answer throws there, so the task lands in `failed` with the reason and the pull request's URL on its card, before any worktree or model turn. This covers a task that waited in the backlog, a retry, and a dispatch from any surface. A Start with `start: true` runs the lookup at filing and again at launch, a few seconds apart; the cost is one more `gh` call.
 
 **Where each refusal lands.** Each refusal leaves one task state and gives one receipt:
 
 | Refused by | Refusals | Task | Start answers |
 |---|---|---|---|
-| The filer, steps 1 to 5 | `no-commits`, `set-up`, an open setup task, a previous run's open pull request, a `gh` failure, the skill gate | None filed | 409 with its `kind`, 200 `existing`, or 503 (a `gh` failure, or the skill gate with its fix as the receipt), each with its receipt |
+| The filer, steps 1 to 5 | `no-commits`, `set-up`, an open setup task, a previous run's open pull request, a `gh` failure, the skill gate | None filed | 409 with its `kind`, 200 `existing`, or 503 `unavailable` (a `gh` failure, or the skill gate with its fix as the receipt) |
 | `TaskManager.dispatch`'s door, before `dispatch` runs (`src/server/tasks.ts`: the launch hold, a disabled agent, dependency blockers) | The door's own reason | Filed and left in the backlog with that reason | 200 `filed` with `task`, and a receipt that names the refusal |
-| The launch recheck inside `dispatch` | Another open setup task, a previous run's open pull request, or a `gh` failure | Filed, then `failed` with the reason and URL on its card | 200 `existing` with the other open setup task, 409 `open-pr` with `url` and `task`, or 503 with `task`, each with a receipt that names the failed task |
+| The launch recheck inside `dispatch` | Another open setup task, a previous run's open pull request, or a `gh` failure | Filed, then `failed` with the reason and URL on its card | 200 `existing` with the other open setup task, 409 `open-pr` with `url` and `task`, or 503 `unavailable` with `task`; each receipt names the failed task |
 
-A setup task launched later, from the backlog, a schedule or a retry, has no Start answer; its card carries the same reason.
+Every Start answer, 200, 409 or 503, carries `receipt` from `repoSetupReceipt`, and both surfaces show it as it is (4.4, 4.5). A setup task launched later, from the backlog, a schedule or a retry, has no Start answer; its card carries the same reason.
 
 **The intent**, built by one browser-safe function, `repoSetupTaskIntent({ repoName, invocation })` in `src/shared/repo-setup.ts`, with the skill invocation rendered by the server for the task's harness, so the dashboard and home dispatch file identical tasks:
 
@@ -200,10 +200,11 @@ A setup task launched later, from the backlog, a schedule or a retry, has no Sta
 
 **Draft.** The Pull Request skill follows the task's own instructions when `alwaysDraftPr` is off and forces a draft when it is on, so either way the setup pull request opens as a draft.
 
-**Never pushing to a default branch (R8).** No kind has a git-level push guard today, and this plan does not add one: it would apply to every kind and needs its own design (section 9). The guarantee rests on four things:
+**Never pushing to a default branch (R8).** No kind has a git-level push guard today, and this plan does not add one: it would apply to every kind and needs its own design (section 9). The guarantee rests on five things:
 
 - **Construction.** The task works on its own `harness/` branch or a detached lease, and the ship contract forbids any push in the work turn.
 - **Instruction.** The only push Mission Control ever asks for, in the Pull Request action, is the task branch, and the intent forbids any other.
+- **A check before the push, in phase 2.** Before the Pull Request action asks a setup task to push, phase 2 compares the branch the action would name with the repository's default branch (the branch `sourceRef` resolves). When they match, the stage fails with the reason below and no push is asked for, so the only branch a setup task is ever asked to push is its own.
 - **The skill's own rule.** FR-03 section 2 step 6.
 - **A deterministic check in phase 2, in the Pull Request stage.** The stage's publication proof (`readUnchangedRepository` in `src/server/workflows/unchanged-repository.ts`) treats a checkout whose head is already contained in the default branch as unchanged, which would let a push straight to the default branch pass quietly. For a setup task with no recorded pull request, that case fails the stage instead, with the reason "Agent setup work reached the default branch without a pull request", so the run parks where the operator sees it (Runs, Needs you). A session blocker would not do: blockers are cleared when a task ends.
 
@@ -213,7 +214,7 @@ A setup task launched later, from the backlog, a schedule or a retry, has no Sta
 
 - **Where.** `RepoSetupNote` inside the new-task form body, directly under `StandingInstructionsNote`, following every attached repository the way that note does (250 ms debounce, aborted stale reads, one `GET /api/repos/setup` per repository). The modal shell supplies the inset. One row per repository whose `prompt.show` is true. It shows on every visit until a choice is made (D2): each time a new-task form has the repository selected.
 - **What it says.** `{repoName} is not set up for agents: no AGENTS.md · no repo facts · no memory index`, listing only the reasons present (shared copy, section 4.7). Three buttons: **Start agent setup** (primary), **Not now** (tooltip "Hide for 7 days") and **Never for this repository**.
-- **What the buttons do.** Each posts `POST /api/repos/setup`. Start files and starts the separate setup task and replaces the row with a receipt, "Agent setup task started: {title}", with an Open link. A refusal shows its reason in the row (for example "An open setup pull request already exists" with its link). The user's own task, its fields and its Submit are never touched.
+- **What the buttons do.** Each posts `POST /api/repos/setup`. Start files the separate setup task and replaces the row with the answer's shared `receipt` (`repoSetupReceipt`), with an Open link whenever the answer carries `task`. The receipt says what happened: the task started; it was filed but held in the backlog, naming the hold (for example the launch hold); an open setup task already exists; or a refusal, with the pull request link for `open-pr`. A 200, 409 or 503 answer renders the same way. The user's own task, its fields and its Submit are never touched.
 - **Not a status notice.** It draws controls, so it does not hide on click (`AGENTS.md`, status-notice rule). The receipt after Start draws no control and hides on click like any status notice.
 - **"Ask again".** Settings > Dispatch gets a short list, "Repositories that never show the agent setup note", each row with **Ask again** (`choice: "reset"`). It reads `GET /api/repos/setup/never`; it is operational state, not a `mission_settings` key.
 - **Not in v1.** The resident and ensemble dispatch forms, the board, and the task detail.
@@ -303,7 +304,7 @@ Absent whenever the view's `show` is false or the registration conditions in 4.5
 
 | Route | Body | Answer |
 |---|---|---|
-| `POST /dispatch/repo-setup` | `{ sessionId, choice: "start" \| "later" \| "never" }` | 200 `{ choice, outcome: "filed" \| "existing" \| "recorded", receipt, task?: { id, title } }`, where `existing` returns the open setup task instead of filing another. 409 `{ error, kind: "set-up" \| "open-pr" \| "no-commits", url?, task?, receipt }`, with `task` when a filed task's launch was refused (4.3); every refusal carries its receipt, which the surface shows as it is. 503 when the pull request check could not answer or the setup skill is off (4.3). 404 with the flag off. |
+| `POST /dispatch/repo-setup` | `{ sessionId, choice: "start" \| "later" \| "never" }` | 200 `{ choice, outcome: "filed" \| "existing" \| "recorded", receipt, task?: { id, title } }`, where `existing` returns the open setup task instead of filing another. 409 and 503 share one refusal shape, `{ error, kind, url?, task?, receipt }`. With 409, `kind` is `set-up`, `open-pr` or `no-commits`. With 503 it is `unavailable`: the pull request check could not answer, the setup skill is off, or `start` before phase 2. `task` is present when a filed task's launch was refused (4.3). Every answer carries its receipt, which the surface shows as it is. 404 with the flag off. |
 
 `reset` is dashboard-only. The repository is always the stored session's, never the body's.
 
@@ -353,6 +354,7 @@ Exit:
 - An open setup task hides the nudge. A cancelled setup task with a recorded pull request does not, because the record cannot say whether that pull request is still open.
 - A linked worktree shares its main checkout's answer.
 - An older setup task keeps `isRepoSetupTask` after a newer one is filed, and `openPreviousSetupRun` with `launching` leaves out that task's open status but keeps its recorded pull request among the candidates.
+- A setup task with an earlier merged binding and a current open pull request keeps the open URL among the candidates (`unmergedPrUrlsForTask`).
 - The registration block appears only under the 4.5 conditions.
 - The gatherer's existing shaping tests and the standards reader's tests pass unchanged.
 - Flag off: 404 and no block.
@@ -375,6 +377,8 @@ Exit:
 - A repository with no commit refuses Start with `no-commits`.
 - A setup task launched from the backlog while a previous run's pull request is open lands in `failed` with that pull request's URL, before any worktree.
 - An older setup task retried after a newer one was filed is rechecked at launch, and a retry whose own recorded pull request is the only match is refused.
+- The Pull Request action for a setup task names only its own branch, and a push run as asked leaves the default branch where it was; an action that would name the default branch fails before any push is asked for.
+- A retry whose only match is a current open pull request, on a task that also has an earlier merged binding, is refused.
 - With the launch hold on, Start leaves the filed task in the backlog and says so. A pull request that opens between filing and launch leaves the task `failed`, and Start answers 409 `open-pr` with the task.
 - A cancelled setup task whose recorded pull request is in GitHub's open list refuses with that URL, with no marker, setup branch or facts change needed; one whose recorded pull request was closed unmerged does not refuse.
 - A list of 1000 open pull requests answers 503.
@@ -390,7 +394,7 @@ Exit:
 Goal: the nudge in the new-task form, with its three choices and its receipt.
 
 - Add `RepoSetupNote` beside `StandingInstructionsNote`, the receipt, and the Settings > Dispatch list with Ask again.
-- Add `e2e/specs/repo-setup-nudge.spec.ts`: a fixture repository with no AGENTS.md shows the note. Not now hides it and survives a reload. Never hides it and Ask again brings it back. Start files a second task while the user's own task submits unchanged. A set-up fixture, a plain directory and flag off show nothing. Fake agents only, no model tokens.
+- Add `e2e/specs/repo-setup-nudge.spec.ts`: a fixture repository with no AGENTS.md shows the note. Not now hides it and survives a reload. Never hides it and Ask again brings it back. Start files a second task while the user's own task submits unchanged, and the row shows the shared receipt; with the launch hold on, the receipt names the hold. A set-up fixture, a plain directory and flag off show nothing. Fake agents only, no model tokens.
 
 Exit: the spec above passes, with a screenshot of the note in light and dark attached to the pull request.
 

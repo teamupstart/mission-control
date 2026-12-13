@@ -11,20 +11,12 @@ The implementation index for [the repository setup plan](plan.md). Each phase is
 
 ## 1. Source and decisions
 
-- Source: `docs/plans/repo-setup-detection-and-nudge/plan.md`, managed plan `a6d193a9-cfda-4c6e-a929-de6a63e46143`. Revision 2 was approved as filed. Revision 3 recorded the decisions below, added the phase files, and was approved in review `68cf487e-b816-4cfb-8b50-cfa9c9542506`. Revision 4 answers repair round 1 of the Plan Validation workflow (the fifth and sixth rows of section 2). Revision 5 corrects how revision 4 read a recorded pull request (the seventh row of section 2). Revision 6 answers repair round 2 (the eighth and ninth rows of section 2). Revision 7 renders every page in full. Revision 8 answers repair round 4 (the last row of section 2).
-- Decisions submitted on 2026-12-12 in review `c88741fd-72c6-4685-9d94-ad31dfd91a3b`:
-  - D1: the check runs on demand where work starts: the new-task form with a repository selected, and a Claude Code session's registration.
-  - D2: the nudge shows on every repository visit until a choice is made.
-  - D3: Ife builds phase 4 against the phase 1 contract.
-  - D4: if time forces a cut, the order is 3a, 2, 3b, 4, cut from the end.
-  - D5: all four phases merge by about 2026-12-23.
-  - D6: v1 ships the three presence checks; a staleness stamp is settled with Deepak in Q1.
-  - D7: create this phased plan.
-- Requirements from the brief: deterministic detection with no model call; one result for both surfaces; a separate setup task offered beside the user's own; no pull request opened by the nudge; dismissible; not the stalled-workflow nudge; Q9 (per repository, 7 days) and Q10 (no nudge outside a git checkout, "never ask"); a `ship` setup task that checks for an open pull request first and never pushes to a default branch.
+- Source: `docs/plans/repo-setup-detection-and-nudge/plan.md`, managed plan `a6d193a9-cfda-4c6e-a929-de6a63e46143`. Revision 2 was approved as filed. Revision 3 recorded the decisions below, added the phase files, and was approved in review `68cf487e-b816-4cfb-8b50-cfa9c9542506`. Revisions 4 to 9 answer the Plan Validation workflow's repair rounds; section 2's rows that start "Repair round" record each change, and revision 7 rendered every page in full.
+- Decisions D1 to D7, submitted on 2026-12-12 in review `c88741fd-72c6-4685-9d94-ad31dfd91a3b`, are in `plan.md` section 10, and the requirements in `plan.md` section 3. This index applies them unchanged: Ife builds phase 4 (D3), the cut order is 3a, 2, 3b, 4 (D4), and all four phases target about 2026-12-23 (D5).
 
 ## 2. What the repository showed during phasing
 
-Read on `main` at `97de065a5`. Each finding is the reason for a choice in a phase file. The first four changed `plan.md` in revision 3, the next two in revision 4, the seventh in revision 5, the next two in revision 6, and the last in revision 8.
+Read on `main` at `97de065a5`. Each finding is the reason for a choice in a phase file. The first four changed `plan.md` in revision 3; the rest came from the repair rounds.
 
 | Finding | Consequence |
 |---|---|
@@ -37,12 +29,13 @@ Read on `main` at `97de065a5`. Each finding is the reason for a choice in a phas
 | Home dispatch's `fileTask` in `drafts.ts` is private, and the dashboard's `createTaskFromDispatch` repeats the same sequence | Phase 2 extracts one helper both callers share instead of a third copy |
 | Shared code cannot render a skill invocation | Phase 2's `repoSetupTaskIntent` takes the rendered invocation from the server |
 | Receipt wording is needed by both surfaces and both routes | Phase 1 owns `repoSetupReceipt`; no later phase writes its own wording |
-| Repair round 1: the check belongs in the repository-files gatherer, whose module owns `parseFacts` and `REPOSITORY_FACTS_MAX_BYTES` | Phase 1 adds `checkRepositorySetup` to that module, called on demand (plan 4.1) |
-| Repair round 1: the previous-run check must not rest on the marker. `slugify` fixes the setup branch prefix; only the setup skill writes `.agents/repo-facts.json` | Phase 2 also matches Mission Control's record, the branch prefix and setup files (plan 4.3) |
-| `primaryRepoPrForTask` (`src/server/db.ts`) reads a pull request closed unmerged as `open` | Revision 5: a recorded pull request is a candidate that GitHub's open list confirms, and never hides the nudge (plan 4.2, 4.3) |
-| Repair round 2: every previous run's open pull request must stop the task. The skill writes only setup files, an empty diff opens no pull request, and `dispatch` already refuses before provisioning | Phase 2 matches any open pull request that changes a setup file and rechecks at every launch (plan 4.3) |
-| Repair round 2: a git checkout missing setup files must be nudged. `sourceRef` finds no ref with no commit or no `main`, `master` or `origin/HEAD` | Phase 1 reads `HEAD`, and answers `needed` with no commit; phase 2 refuses Start with `no-commits` (plan 4.1, 4.3) |
-| Repair round 4: `setup_task_id` held only the newest setup task, the lookup left out the launching task's pull request, two refusal paths disagreed, and the marker was listed twice | Phase 1 adds `repo_setup_tasks` (`isRepoSetupTask`) and `launching`; plan 4.3 gives each refusal one state; phase 1 owns the marker; section 6 separates filing and dismissal |
+| Repair round 1: the check belongs in the repository-files gatherer | `checkRepositorySetup` joins that module, on demand (plan 4.1) |
+| Repair round 1: the previous-run check must not rest on the marker | Phase 2 also matches the record, the branch prefix and setup files (plan 4.3) |
+| `primaryRepoPrForTask` reads a pull request closed unmerged as `open` | Revision 5: a recorded pull request is only a candidate that GitHub confirms (plan 4.2, 4.3) |
+| Repair round 2: every previous run's open pull request must stop the task | Phase 2 matches any pull request that changes a setup file and rechecks at every launch (plan 4.3) |
+| Repair round 2: a checkout missing setup files must be nudged, even with no commit | Phase 1 reads `HEAD` and answers `needed`; phase 2 refuses Start with `no-commits` (plan 4.1, 4.3) |
+| Repair round 4: setup-task identity, the launching task's own pull request, refusal states, the marker owner, dismissal checks | `repo_setup_tasks` and `launching` (phase 1), the refusal table (plan 4.3), phase 1's marker, section 6 |
+| Repair round 5: one name for two lookups, a merged-first pull request reader, no 503 shape, no push-step test | `findPreviousSetupRun` over `openPreviousSetupRun`, `unmergedPrUrlsForTask`, one refusal shape and the dashboard receipts, the push-target check (plan 4.2 to 4.4) |
 
 ## 3. Size and phase count
 
@@ -89,7 +82,8 @@ flowchart LR
 |---|---|---|---|
 | `src/shared/repo-setup.ts`: flag id, reasons, choices, quiet period, marker, task label, schemas, `repoSetupCopy`, `repoSetupReceipt` | 1 | 2, 3, 4 | Additive only, in a `contract:` commit; reasons append-only |
 | `checkRepositorySetup` in `src/server/shaping/builtin/repository-files.ts` | 1 | 2 (preflight), through `src/server/repo-setup/state.ts` | Returns `RepoSetupCheckSchema`; the gatherer's shaping reply is unchanged |
-| `isRepoSetupTask` and `openPreviousSetupRun(repoRoot, { launching? })` in `src/server/repo-setup/state.ts` (`{ openTask, candidates }`; the candidates include the launching task's own recorded pull request) | 1 | 2 (filer, launch recheck, Pull Request stage) | One reading of the record; a candidate is never a refusal by itself |
+| `isRepoSetupTask` and `openPreviousSetupRun(repoRoot, { launching? })` in `src/server/repo-setup/state.ts` (the local record reader, no network: `{ openTask, candidates }`, candidates from `unmergedPrUrlsForTask`, the launching task's own included) | 1 | 2 (`findPreviousSetupRun`, Pull Request stage), 3a's view | One reading of the record; a candidate is never a refusal by itself |
+| `findPreviousSetupRun(repoRoot, { launching? })` in `src/server/repo-setup/open-pr.ts` (the full lookup, record and GitHub: `none`, `existing`, `open`, `unknown`) | 2 | 2 (filer, launch recheck) | The one previous-run lookup |
 | `repoSetupTaskIntent`, `repoSetupTaskTitle`, `REPO_SETUP_TASK_BRANCH_PREFIX`, `isRepoSetupPath`, `repoSetupPrCheckCommand` | 2 | (none) | Fixed |
 | `repo_setup_prompts` and the append-only `repo_setup_tasks` tables and their migration | 1 | 2 (writes `repo_setup_tasks` rows) | No column renamed or reused; `repo_setup_tasks` rows never updated or deleted |
 | `GET`/`POST /api/repos/setup`, `GET /api/repos/setup/never` | 1 (`start` by 2) | 3 | Shapes fixed |

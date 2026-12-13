@@ -46,7 +46,7 @@ Not here: any server or shared contract change (phases 1 and 2 own them), the re
    - It refetches on `repo_setup_changed` for its repositories.
    - Every visit shows it again until a choice is made (D2), so it keeps no per-window "already shown" state.
 3. **Choices.**
-   - Start posts `start` and replaces the row with the receipt and an Open link to the filed or existing task.
+   - Start posts `start` and replaces the row with the answer's shared `receipt`, plus an Open link whenever the answer carries `task`. That covers a started task, a task filed but held in the backlog (the receipt names the hold), an existing setup task, and a task refused after filing.
    - Not now and Never post their choice, and the row leaves.
    - A refusal (409, 503) shows its receipt in the row, with the pull request link for `open-pr`.
    - Buttons are disabled while a request is in flight.
@@ -66,7 +66,8 @@ Browser only. It consumes phase 1's routes and event and phase 2's `start`, and 
   - a fixture repository with no `AGENTS.md` shows the note naming it and the missing pieces;
   - Not now hides it, and it stays hidden after a reload;
   - Never hides it, it appears in Settings > Dispatch, and Ask again brings the note back;
-  - Start files a second task (visible on the board) while the person's own task submits unchanged;
+  - Start files a second task (visible on the board) while the person's own task submits unchanged, and the row shows the shared receipt;
+  - with the operator's launch hold on, Start shows the receipt naming the hold, with an Open link to the task left in the backlog;
   - a set-up fixture, a plain directory and flag off show nothing.
 - `test/repo-setup-note.test.ts`, with `renderToStaticMarkup`: the row's markup for one, two and three reasons, and the receipt.
 - Commands: `npm run build`, then `npx playwright test e2e/specs/repo-setup-nudge.spec.ts`; `node --test --import ./test/setup-state.mjs --import tsx test/repo-setup-note.test.ts`; `npm run typecheck`, `npm run lint` and `npm run konsistent`. CI runs the full suites.
@@ -84,3 +85,4 @@ Phase 4 renders the same copy and receipts from the same shared functions. Nothi
 
 - 2026-12-12, phasing: this phase starts on phase 1 and merges after phase 2, so D5's date holds while phase 2 is in review. The 503 "unavailable" receipt covers the interval.
 - 2026-12-12, phasing: the never list reads phase 1's `GET /api/repos/setup/never`, so this phase adds no route.
+- 2026-12-13, repair round 5 (Plan Consistency): after Start, the row shows the answer's shared receipt for every outcome, filed, held, existing or refused; the spec checks a held launch's hold reason.

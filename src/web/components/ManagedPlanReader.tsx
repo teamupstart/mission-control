@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { managedPlanPreview, type ManagedPlanRevision, type ManagedPlanCatalog } from "@shared/managed-plans.ts";
-import type { SessionFileDocument } from "@shared/types.ts";
+import type { ServerEvent, SessionFileDocument } from "@shared/types.ts";
 import { fetchSessionFile, fetchSessionFiles } from "../lib/api.ts";
 import { HTML_PREVIEW_LINK_MESSAGE, HTML_PREVIEW_SANDBOX, htmlPreviewSource, inlinePreviewStyles } from "../lib/htmlPreview.ts";
 import { FEATURE_FLAGS_DEFAULTS, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
@@ -67,17 +67,25 @@ export function ManagedPlanReader({
   const [refresh, setRefresh] = useState(0);
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // This page is mounted instead of the dashboard, so no event stream feeds the flag provider.
-  // Read the stored choices once instead; until they arrive, or if they cannot be read, every
-  // preview is off, which is what a reader with no provider already gets.
+  // The standalone reader has no dashboard provider. Use the same ordered stream for
+  // initial state, live toggles and the fresh snapshot after a reconnect.
   const [flags, setFlags] = useState<FeatureFlagsConfig>(FEATURE_FLAGS_DEFAULTS);
   useEffect(() => {
-    const controller = new AbortController();
-    void fetch("/api/feature-flags", { signal: controller.signal })
-      .then(async (response) => response.ok ? (await response.json()) as { config: FeatureFlagsConfig } : null)
-      .then((body) => { if (body?.config) setFlags(body.config); })
-      .catch(() => undefined);
-    return () => controller.abort();
+    const events = new EventSource("/events");
+    events.onmessage = (event) => {
+      let message: ServerEvent;
+      try {
+        message = JSON.parse(event.data) as ServerEvent;
+      } catch {
+        return;
+      }
+      if (message.type === "snapshot") setFlags(message.featureFlags ?? FEATURE_FLAGS_DEFAULTS);
+      if (message.type === "feature_flags") setFlags(message.config);
+    };
+    return () => {
+      events.onmessage = null;
+      events.close();
+    };
   }, []);
   const [listing, setListing] = useState<CheckoutListing | null>(session ? { state: "loading" } : null);
   const [listingAttempt, setListingAttempt] = useState(0);

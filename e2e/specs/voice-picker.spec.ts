@@ -246,7 +246,7 @@ test("Play sample waits for the speech speed save and sends the saved speed to t
     await speedSave.arrived;
     const audition = page.waitForResponse(response => response.url().endsWith("/api/voice/speech/audition"));
     await play.click();
-    await expect(play).toBeDisabled();
+    await expect(group.getByRole("button", { name: "Cancel sample", exact: true })).toBeEnabled();
     expect(auditionRequests).toEqual([]);
     const config = await page.request.get(daemon.baseURL + "/api/voice/config");
     expect((await config.json()).config.speech.speedIncrease).toBe(25);
@@ -288,7 +288,7 @@ test("Play sample waits for a newer speech speed save before starting", async ({
     await slider.fill("50");
     await firstSave.arrived;
     await play.click();
-    await expect(play).toBeDisabled();
+    await expect(group.getByRole("button", { name: "Cancel sample", exact: true })).toBeEnabled();
     await slider.press("End");
     await expect(slider).toHaveValue("100");
     expect(auditionRequests).toEqual([]);
@@ -317,7 +317,7 @@ test("Play sample waits for a newer speech speed save before starting", async ({
 
 type AuditionProbe = Window & { auditionAttempts: number };
 
-test("Stop cancels a sample waiting for a speech speed save", async ({ dashboard: page, daemon }) => {
+test("Cancel sample drops an audition waiting for a speech speed save", async ({ dashboard: page, daemon }) => {
   await enableVoice(daemon);
   const speaker = await beSpeaker(daemon, { holdPlayback: true });
   const speedSave = await holdSpeechSpeedSave(page, 0);
@@ -338,26 +338,23 @@ test("Stop cancels a sample waiting for a speech speed save", async ({ dashboard
     await group.getByRole("slider", { name: "Speech speed" }).press("Home");
     await speedSave.arrived;
     await play.click();
-    await expect(play).toBeDisabled();
     expect(await page.evaluate(() => (window as AuditionProbe).auditionAttempts)).toBe(0);
 
-    // A sample from another window makes Stop available while this window is waiting to save.
-    const other = await page.request.post(daemon.baseURL + "/api/voice/speech/audition");
-    expect(other.ok()).toBe(true);
-    const { id } = await other.json();
-    await expect.poll(() => speaker.playing).toBe(true);
-    const stopped = page.waitForRequest(request => request.url().endsWith("/api/voice/speech/stop"));
-    await group.getByRole("button", { name: "Stop", exact: true }).click();
-    expect((await stopped).postDataJSON()).toEqual({ id });
-    await expect.poll(() => speaker.playing).toBe(false);
-    await expect(play).toBeDisabled();
+    const cancel = group.getByRole("button", { name: "Cancel sample", exact: true });
+    await expect(cancel).toBeEnabled();
+    await capture(group, "cancel-waiting-sample");
+    await cancel.click();
+    await expect(play).toBeEnabled({ timeout: 5000 });
+    const config = await page.request.get(daemon.baseURL + "/api/voice/config");
+    expect((await config.json()).config.speech.speedIncrease).toBe(25);
 
     const saved = page.waitForResponse(response => response.url().endsWith("/api/voice/config") && response.request().method() === "PUT");
     speedSave.release();
     expect((await saved).ok()).toBe(true);
-    await expect(play).toBeEnabled();
+    const updated = await page.request.get(daemon.baseURL + "/api/voice/config");
+    expect((await updated.json()).config.speech.speedIncrease).toBe(0);
     expect(await page.evaluate(() => (window as AuditionProbe).auditionAttempts)).toBe(0);
-    expect(speaker.acceptedStarts).toBe(1);
+    expect(speaker.acceptedStarts).toBe(0);
   } finally { speedSave.release(); await speaker.exit(); }
 });
 
@@ -380,7 +377,7 @@ test("a refused speech speed save restores the slider and plays the waiting samp
     await speedSave.arrived;
     await expect(slider).toHaveValue("100");
     await play.click();
-    await expect(play).toBeDisabled();
+    await expect(group.getByRole("button", { name: "Cancel sample", exact: true })).toBeEnabled();
     expect((await speaker.poll()).speak).toBeNull();
     speedSave.release();
 

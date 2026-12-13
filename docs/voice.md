@@ -1769,14 +1769,17 @@ the picker is waiting for the reply to its play request.
 
 ### Speech speed
 
-In **Settings > Voice > Spoken replies**, **Speech speed** sets how fast Mission Control
-voices speak. It accepts whole percentages from **0% (Normal)** to **100% faster (2×)**.
+With the **Voice addressing** preview enabled, **Speech speed** in **Settings > Voice >
+Spoken replies** sets how fast Mission Control voices speak. It accepts whole percentages
+from **0% (Normal)** to **100% faster (2×)**.
 The default is **25% faster (1.25×)** for any profile that has yet to save a speed,
 including profiles created before the slider was available.
 
 The next reply, announcement, routing question, focus confirmation or voice sample uses
 the saved speed. A reply already underway keeps its speed through its last part.
 Apple voices use their usual speed.
+While a speed change is saving, **Cancel sample** drops the queued sample and lets the speed
+save finish.
 
 ### Direct spoken answers (preview)
 

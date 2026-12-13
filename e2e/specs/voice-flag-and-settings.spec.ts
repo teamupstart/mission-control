@@ -270,6 +270,7 @@ test("the voice flag brings Settings > Voice and the Setup family, and the mode 
     await peer.goto(`${daemon.baseURL}/#/settings/voice`);
     await expect(peer.getByRole("tab", { name: "Display", selected: true })).toBeVisible();
     await expect(voiceTab(peer)).toHaveCount(0);
+    await expect(peer.getByRole("slider", { name: "Speech speed" })).toHaveCount(0);
     let peerNavigations = 0;
     peer.on("framenavigated", (frame) => { if (frame === peer.mainFrame()) peerNavigations++; });
 
@@ -291,6 +292,7 @@ test("the voice flag brings Settings > Voice and the Setup family, and the mode 
     await expect(panel.getByRole("radio", { name: "Show" })).toBeChecked();
     await openVoiceTab(peer, "Spoken replies");
     await expect(panel.getByRole("checkbox", { name: "Plan forms by voice" })).toBeChecked();
+    await expect(panel.getByRole("slider", { name: "Speech speed" })).toHaveValue("25");
 
     await openVoiceTab(peer, "Listening");
     await panel.getByRole("combobox", { name: "Cancel window" }).selectOption("8");

@@ -239,6 +239,7 @@ export function SpokenReplies({ state, voice, replyMutes }: {
 }): React.JSX.Element {
   const [pickerPending, setPickerPending] = useState(false);
   const [stopPending, setStopPending] = useState(false);
+  const [waitingForSpeed, setWaitingForSpeed] = useState(false);
   const busy = pickerPending || stopPending;
   const announcements = useFeatureFlag(VOICE_SPOKEN_REPLIES_FLAG);
   const inboxReplies = useFeatureFlag(VOICE_INBOX_REPLIES_FLAG);
@@ -257,6 +258,7 @@ export function SpokenReplies({ state, voice, replyMutes }: {
   const unlisted = choice && !choices.some(v => v.id === choice.id);
   const canDownload = model?.revision && (model.status === "missing" || model.status === "failed");
   const liveSample = speech?.job?.purpose === "audition" ? speech.job : null;
+  const canCancelSample = waitingForSpeed && !liveSample;
   // The config write is optimistic. Wait for its matching speech state before offering a sample.
   const resolved = config && speech ? resolveSpeechVoice(config, speech.catalog) : null;
   const pendingVoice = !!speech?.voice && optionValue(resolved?.voice ?? null) !== optionValue(speech.voice);
@@ -298,18 +300,26 @@ export function SpokenReplies({ state, voice, replyMutes }: {
     } else {
       const request = new AbortController();
       auditionRequest.current = request;
-      // The slider can queue another save while this sample waits.
-      let pendingSave: typeof speedSave.current;
-      do {
-        pendingSave = speedSave.current;
-        await pendingSave;
+      const cancelled = new Promise<void>(resolve =>
+        request.signal.addEventListener("abort", () => resolve(), { once: true }));
+      setWaitingForSpeed(true);
+      try {
+        // The slider can queue another save while this sample waits.
+        let pendingSave: typeof speedSave.current;
+        do {
+          pendingSave = speedSave.current;
+          await Promise.race([pendingSave, cancelled]);
+          if (request.signal.aborted) return;
+        } while (pendingSave !== speedSave.current);
+        setWaitingForSpeed(false);
+        const result = await api.auditionVoiceSpeech(request.signal);
         if (request.signal.aborted) return;
-      } while (pendingSave !== speedSave.current);
-      const result = await api.auditionVoiceSpeech(request.signal);
-      auditionRequest.current = null;
-      if (request.signal.aborted) return;
-      if (!result.ok) setError(result.reason ?? result.error ?? "Could not play the sample.");
-      setSampleId(result.id);
+        if (!result.ok) setError(result.reason ?? result.error ?? "Could not play the sample.");
+        setSampleId(result.id);
+      } finally {
+        setWaitingForSpeed(false);
+        auditionRequest.current = null;
+      }
     }
   }
   return (
@@ -335,13 +345,15 @@ export function SpokenReplies({ state, voice, replyMutes }: {
       <div className="kb-row" data-anchor={VOICE_SPEECH_SPEED_CONTROL.anchor}>
         <div className="kb-row-text">
           <label className="kb-row-label" htmlFor="speech-speed">{VOICE_SPEECH_SPEED_CONTROL.label}</label>
-          <span className="kb-row-desc" id="speech-speed-desc">{VOICE_SPEECH_SPEED_CONTROL.description}</span>
+          <span className="kb-row-desc">{VOICE_SPEECH_SPEED_CONTROL.description}</span>
         </div>
         <div className="kb-row-controls voice-speech-speed">
-          <input id="speech-speed" type="range" min={VOICE_SPEECH_SPEED_INCREASE.min}
-            max={VOICE_SPEECH_SPEED_INCREASE.max} value={speedIncrease} disabled={!config}
-            aria-describedby="speech-speed-desc" aria-valuetext={speedLabel}
-            onChange={e => { speedSave.current = update({ speech: { speedIncrease: e.target.valueAsNumber } }); }} />
+          <Tooltip label={VOICE_SPEECH_SPEED_CONTROL.description}>
+            <input id="speech-speed" type="range" min={VOICE_SPEECH_SPEED_INCREASE.min}
+              max={VOICE_SPEECH_SPEED_INCREASE.max} value={speedIncrease} disabled={!config}
+              aria-valuetext={speedLabel}
+              onChange={e => { speedSave.current = update({ speech: { speedIncrease: e.target.valueAsNumber } }); }} />
+          </Tooltip>
           <span aria-hidden="true">{speedLabel}</span>
         </div>
       </div>
@@ -380,9 +392,13 @@ export function SpokenReplies({ state, voice, replyMutes }: {
               {unlisted && <option value={optionValue(choice)}>{choice.id}, not available</option>}
             </select>
           </Tooltip>
-          <Tooltip label={liveSample ? "Stop the current voice sample" : sampleReason ?? "Hear a sample in the selected voice"}>
-            <button className="btn btn-ghost" type="button" disabled={liveSample ? stopPending || liveSample.state === "stopping" : busy || !!sampleReason}
-              onClick={() => void perform(sample, liveSample ? setStopPending : setPickerPending)}>{liveSample ? "Stop" : "Play sample"}</button>
+          <Tooltip label={liveSample ? "Stop the current voice sample" : canCancelSample ? "Cancel the queued voice sample" : sampleReason ?? "Hear a sample in the selected voice"}>
+            <button className="btn btn-ghost" type="button"
+              disabled={liveSample ? stopPending || liveSample.state === "stopping" : !canCancelSample && (busy || !!sampleReason)}
+              onClick={() => {
+                if (canCancelSample) auditionRequest.current?.abort();
+                else void perform(sample, liveSample ? setStopPending : setPickerPending);
+              }}>{liveSample ? "Stop" : canCancelSample ? "Cancel sample" : "Play sample"}</button>
           </Tooltip>
         </div>
         <p className="kb-row-desc" id="spoken-voice-status" role="status">{status}</p>

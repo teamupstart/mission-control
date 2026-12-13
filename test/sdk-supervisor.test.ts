@@ -3761,7 +3761,7 @@ async function startWorking(t: import("node:test").TestContext) {
 }
 
 test("a capacity failure holds the turn open and retries with progressive backoff", async (t) => {
-  const { handle, registry, session, continuations } = await startWorking(t);
+  const { handle, registry, supervisor, session, continuations } = await startWorking(t);
   const generation = registry.getSession(session.id)?.workCycle?.generation;
 
   handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
@@ -3776,6 +3776,9 @@ test("a capacity failure holds the turn open and retries with progressive backof
   t.mock.timers.tick(14_999);
   await drain();
   assert.equal(continuations(), 0, "nothing is sent before the backoff elapses");
+  const restore = t.mock.fn(async () => {});
+  await assert.rejects(supervisor.withIdleCheckout(session.id, restore), /turn to finish/);
+  assert.equal(restore.mock.callCount(), 0);
   t.mock.timers.tick(1);
   await drain();
   assert.equal(continuations(), 1, "the continuation is sent after 15 seconds");
@@ -3799,6 +3802,8 @@ test("a capacity failure holds the turn open and retries with progressive backof
   assert.equal(card?.state, "idle", "a turn that finishes settles the card as usual");
   assert.equal(card?.workCycle?.active, false);
   assert.equal(getSdkSession(session.id)?.turnInProgress, false);
+  await supervisor.withIdleCheckout(session.id, restore);
+  assert.equal(restore.mock.callCount(), 1);
 
   handle.push({ kind: "state", state: "working", activity: null });
   handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });

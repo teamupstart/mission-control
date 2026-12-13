@@ -5672,7 +5672,7 @@ export class WorkflowStore {
     try { return parseWorkflowBindingClaimRow(row); } catch (error) { diagnose(error); return null; }
   }
 
-  /** Before round one, the claim holds the policy message or the session_unavailable reason. */
+  /** Before round one, the claim holds a policy message or a session or transfer refusal. */
   recordExternalClaimRefusal(bindingId: string, refusal: string): void {
     this.db.prepare("UPDATE workflow_binding_claims SET pre_reservation_refusal = ? WHERE binding_id = ?")
       .run(refusal, bindingId);
@@ -13770,6 +13770,20 @@ export class WorkflowStore {
     }, (result) => result ? { kind: "run_cancelled", runId: id, now } : null);
   }
 
+  /** An unaccepted Live reservation must remain resumable by the same source after reconnect. */
+  private interruptDetachedCapture(binding: WorkflowBinding, run: WorkflowRun, now: number): boolean {
+    if (binding.deliveryMode !== "live") return false;
+    const claim = this.claimForBinding(binding.id);
+    if (!claim || this.acceptedExternalSubmission(binding.id, claim.sourceKey)) return false;
+    const initial = this.latestSubmissionMetadata(run.id);
+    if (initial?.triggerKey !== claim.sourceKey) return false;
+    this.setSubmissionState(initial.id, "failed", now);
+    this.setRunState(run.id, "blocked", "capture_interrupted", {
+      error: "Reconnect the winning session and retry the workflow handoff.",
+    }, now);
+    return true;
+  }
+
   orphanBinding(
     id: string,
     reason: WorkflowRunPhase,
@@ -13783,7 +13797,7 @@ export class WorkflowStore {
       this.db.prepare(
         `UPDATE workflow_bindings SET state = 'orphaned', session_id = NULL, updated_at = ? WHERE id = ?`,
       ).run(now, id);
-      if (active) {
+      if (active && !this.interruptDetachedCapture(binding, active, now)) {
         this.db.prepare(
           `UPDATE workflow_node_attempts SET state = 'cancelled', error = ?, updated_at = ?,
                   finished_at = COALESCE(finished_at, ?)
@@ -13804,8 +13818,8 @@ export class WorkflowStore {
             WHERE run_id = ? AND state = 'running'`,
         ).run(now, now, reason, active.id);
         this.setRunState(active.id, "blocked", reason, { reason }, now);
-        this.appendEvent(active.id, "binding_orphaned", { reason }, now);
       }
+      if (active) this.appendEvent(active.id, "binding_orphaned", { reason }, now);
       return this.getBinding(id);
     });
   }
@@ -13823,7 +13837,7 @@ export class WorkflowStore {
       this.db.prepare(
         `UPDATE workflow_bindings SET state = 'paused', updated_at = ? WHERE id = ?`,
       ).run(now, id);
-      if (active) {
+      if (active && !this.interruptDetachedCapture(binding, active, now)) {
         this.db.prepare(
           `UPDATE workflow_node_attempts SET state = 'cancelled', error = ?, updated_at = ?,
                   finished_at = COALESCE(finished_at, ?)
@@ -13844,8 +13858,8 @@ export class WorkflowStore {
             WHERE run_id = ? AND state = 'running'`,
         ).run(now, now, reason, active.id);
         this.setRunState(active.id, "blocked", reason, { reason }, now);
-        this.appendEvent(active.id, "binding_paused", { reason }, now);
       }
+      if (active) this.appendEvent(active.id, "binding_paused", { reason }, now);
       return this.getBinding(id);
     });
   }

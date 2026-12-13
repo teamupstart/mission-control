@@ -1254,8 +1254,8 @@ test("a bound Live winner rechecks the conversation, checkout and grant before r
     const { bindingId } = bound;
     const binding = store.getBinding(bindingId)!;
     const claim = store.claimForBinding(bindingId)!;
-    const submit = () => deps.workflow!.submit({ ...source, bindingId, expectedHeadSha: snapshotSha });
-    const retryCapture = () => deps.workflow!.submit({ ...source, bindingId, expectedHeadSha: snapshotSha, retryFailedCapture: true });
+    const submit = () => deps.workflow!.submit({ ...source, bindingId, winnerSessionId: sessionId, expectedHeadSha: snapshotSha });
+    const retryCapture = () => deps.workflow!.submit({ ...source, bindingId, winnerSessionId: sessionId, expectedHeadSha: snapshotSha, retryFailedCapture: true });
     const restore = () => deps.restoreWinner({ sessionId, snapshotSha, ref, retryBindingId: bindingId });
 
     // The winner advances HEAD and leaves untracked work after binding but before capture.
@@ -1291,6 +1291,13 @@ test("a bound Live winner rechecks the conversation, checkout and grant before r
       });
       return pending;
     };
+    const moved = await restoreAfter(() => {
+      winner.terminals = [mkMuxHandle({ paneId: "%2" })];
+    });
+    assert.ok(!moved.ok);
+    assert.match(moved.detail, /winning pane.*retry/i);
+    assert.equal(gitIn(cwd, "rev-parse", "HEAD"), drift);
+    assert.equal(readFileSync(join(cwd, "untracked.txt"), "utf8"), "dirty");
     const changed = await restoreAfter(() => {
       winner.agentSessionId = "replacement-note";
       writeFileSync(join(cwd, "keep.txt"), "replacement work");

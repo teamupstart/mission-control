@@ -52,6 +52,8 @@ export interface ExternalBindingResult {
 export interface SubmitExternalInput {
   source: WorkflowExternalSourceRef;
   expectation: WorkflowCaptureExpectation;
+  /** Current winner verified by Ensemble, required to reconnect a detached claim. */
+  winnerSessionId?: string;
   /** True requests recapture. False replays a saved stale capture or mismatch.
    * Only direct Preview + Manual callers default to recapture. */
   retryFailedCapture?: boolean;

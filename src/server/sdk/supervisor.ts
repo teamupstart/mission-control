@@ -1066,7 +1066,9 @@ export class SdkSupervisor {
   /** Wait behind earlier sends and exclude new turns until the checkout is stable. */
   withIdleCheckout<T>(id: string, restore: () => Promise<T>): Promise<T> {
     return this.serialize(id, async () => {
-      if (this.unfinishedTurns.get(id)) throw new Error("Wait for the winning SDK turn to finish before retrying.");
+      if (this.unfinishedTurns.get(id) || this.capacityRetries.has(id)) {
+        throw new Error("Wait for the winning SDK turn to finish before retrying.");
+      }
       return restore();
     });
   }

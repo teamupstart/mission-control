@@ -333,7 +333,7 @@ async function lostResponseFixture(t: TestContext, scenario: string, deliveryMod
   }).ok);
   assert.ok(reviews.publishWorkflow(workflowId, 1, workflowVersionId, 2).ok);
   const initial = createFinalizeDeps({ registry, tasks: new TaskManager(registry), workflows }).workflow!;
-  const interruptFirst = scenario === "initial-interrupted" || scenario === "initial-skip";
+  const interruptFirst = scenario === "initial-interrupted" || scenario === "initial-skip" || scenario === "reserved-reconnect";
   const reserve = reviews.reserveInitialSubmission.bind(reviews);
   const crash = interruptFirst && t.mock.method(reviews, "reserveInitialSubmission", (...args: Parameters<typeof reserve>) => {
     const created = reserve(...args);
@@ -343,6 +343,21 @@ async function lostResponseFixture(t: TestContext, scenario: string, deliveryMod
   finalize.workflow = interruptFirst ? initial : {
     ...initial,
     async submit(input) {
+      if (scenario === "transfer-before-reservation") {
+        const { reserveSessionTransfer, updateSessionTransfer } = await import("../src/server/session-transfers/store.ts");
+        const noteKey = reviews.getBinding(input.bindingId)!.noteKey;
+        const transfer = reserveSessionTransfer({ sourceSessionId: sessionId, noteKey, taskId: null, facts: {
+          agent: "claude", nativeId: noteKey, sourceName: "Transfer", sourceRuntime: "sdk", sourceEpisodeId: null,
+          cwd, repoRoot: cwd, taskIdentity: null, taskEpisodeId: null, bindings: [], leaseRoot: cwd,
+          leaseId: "lease", backend: null, home: null, sourceStopped: false, stopStarted: false, sourceProcess: null,
+          launchAt: null, launchOutcome: "not_started", canEnd: false,
+        } });
+        const refused = await initial.submit(input);
+        assert.ok(!refused.ok && refused.reason === "conflict");
+        assert.match(refused.detail, /transfer in Sitrep/);
+        updateSessionTransfer(transfer, { state: "aborted" });
+        throw new Error("crash before Ensemble records the transfer refusal");
+      }
       if (scenario === "session-before-reservation") {
         registry.getSession(sessionId)!.state = "exited";
         const refused = await initial.submit(input);
@@ -421,7 +436,7 @@ async function lostResponseFixture(t: TestContext, scenario: string, deliveryMod
     return next;
   };
   return { ...first, restartDaemon, cwd, draft, drift, snapshotSha, store, gateway, finalize,
-    runId, reviews, bindingId, registry, sessionId, interruptFirst, revokeDuringCapture };
+    runId, reviews, bindingId, registry, sessionId, winnerTask, interruptFirst, revokeDuringCapture };
 }
 
 async function interruptedCaptureFixture(t: TestContext, scenario: string, deliveryMode: "live" | "preview" = "live") {
@@ -796,6 +811,55 @@ test("restoring trust after first Live capture revocation preserves new work unt
   h.assertCompleted();
 });
 
+test("a lost Live transfer refusal holds capture across restart and wake until explicit retry", async t => {
+  const h = await lostResponseFixture(t, "transfer-before-reservation");
+  writeFileSync(h.draft, "work during transfer");
+  h.manager.start();
+  await h.engine.recover(h.runId);
+  await h.engine.wake(h.runId);
+  assert.match(h.store.getRun(h.runId)!.workflowHandoff!.error!, /transfer in Sitrep/);
+  assert.equal(h.reviews.bindingHasRun(h.bindingId), false);
+  assert.equal(h.readContextRaw.mock.callCount(), 0);
+  assert.equal(h.restore.mock.callCount(), 0);
+  assert.equal(readFileSync(h.draft, "utf8"), "work during transfer");
+  renameSync(h.draft, join(home, "saved-after-transfer.txt"));
+  await h.engine.resolveFinalization(h.runId, false);
+  const handoff = h.store.getRun(h.runId)!.workflowHandoff!;
+  assert.equal(handoff.state, "submitted");
+  assert.equal(handoff.bindingId, h.bindingId);
+  assert.deepEqual(h.reviews.listSubmissions(handoff.runId!).map(s => s.id), [handoff.submissionId]);
+});
+
+test("a detached Live reservation resumes on the original conversation only by explicit retry", async t => {
+  const h = await interruptedCaptureFixture(t, "reserved-reconnect");
+  h.registry.emit("event", { type: "session_remove", id: h.sessionId });
+  assert.equal(h.reviews.getBinding(h.bindingId)?.state, "orphaned");
+  const winner = h.registry.getSession(h.sessionId)!;
+  const original = winner.agentSessionId;
+  winner.agentSessionId = "different-conversation";
+  assert.equal(h.manager.reattach(h.bindingId, h.sessionId).ok, false);
+  await h.engine.resolveFinalization(h.runId, false);
+  assert.equal(h.reviews.getBinding(h.bindingId)?.state, "orphaned");
+  const reconnected = "reconnected-winner";
+  h.registry.applyDiscovery([discovered({
+    syntheticId: reconnected, agentSessionId: original, cwd: h.cwd, gitRoot: h.cwd, repoRoot: h.cwd,
+  })]);
+  h.registry.upsertGoal(reconnected, { prompt: "Keep the winner", text: "Keep the winner", source: "heuristic" });
+  // The same conversation exists again, but the winner task has not yet followed it.
+  await h.engine.resolveFinalization(h.runId, false);
+  assert.equal(h.reviews.getBinding(h.bindingId)?.state, "orphaned");
+  h.gateway.running(h.winnerTask, h.gateway.worktreePath(h.winnerTask)!, reconnected);
+  await h.engine.wake(h.runId);
+  assert.equal(h.readContextRaw.mock.callCount(), 0);
+  assert.equal(h.restore.mock.callCount(), 0);
+  assert.equal(readFileSync(h.draft, "utf8"), "new work during downtime");
+  renameSync(h.draft, join(home, "saved-before-retry.txt"));
+  await h.engine.resolveFinalization(h.runId, false);
+  assert.equal(h.reviews.getBinding(h.bindingId)?.state, "active");
+  assert.equal(h.reviews.getBinding(h.bindingId)?.sessionId, reconnected);
+  h.assertCompleted();
+});
+
 test("a lost Live session refusal before reservation protects a draft across reconnect, restart and wake", async t => {
   const h = await lostResponseFixture(t, "session-before-reservation");
   h.manager.start();
@@ -809,6 +873,8 @@ test("a lost Live session refusal before reservation protects a draft across rec
   assert.equal(parked.status, "finalizing");
   assert.equal(parked.workflowHandoff?.restoreRetryRequired, true);
   assert.match(parked.workflowHandoff.error!, /retry finalization.*skip workflow handoff.*reconnect the winning session/i);
+  h.registry.emit("event", { type: "session_remove", id: h.sessionId });
+  assert.equal(h.reviews.getBinding(h.bindingId)?.state, "orphaned");
   renameSync(h.draft, join(home, "saved-after-reconnect.txt"));
   await h.engine.resolveFinalization(h.runId, false);
   const handoff = h.store.getRun(h.runId)!.workflowHandoff!;
@@ -829,7 +895,7 @@ test("Live replay during first capture stays pending when the original capture f
     throw new Error("first capture failed");
   });
   const first = h.finalize.workflow!.submit({
-    bindingId: h.bindingId, sourceId: h.runId, resultId: winnerArtifact(h.store, h.runId).id, expectedHeadSha: h.snapshotSha,
+    bindingId: h.bindingId, winnerSessionId: h.sessionId, sourceId: h.runId, resultId: winnerArtifact(h.store, h.runId).id, expectedHeadSha: h.snapshotSha,
   });
   await Promise.race([entered.promise, first]);
   assert.equal(h.readContextRaw.mock.callCount(), 1);
@@ -864,7 +930,7 @@ test("Live replay during first capture stays pending when the original capture f
 test("an archived accepted Live handoff refuses Skip and reconciles the lost receipt without a continuation", async t => {
   const h = await lostResponseFixture(t, "archived-accepted");
   const accepted = await h.finalize.workflow!.submit({
-    bindingId: h.bindingId, sourceId: h.runId, resultId: winnerArtifact(h.store, h.runId).id, expectedHeadSha: h.snapshotSha,
+    bindingId: h.bindingId, winnerSessionId: h.sessionId, sourceId: h.runId, resultId: winnerArtifact(h.store, h.runId).id, expectedHeadSha: h.snapshotSha,
   });
   assert.ok(accepted.ok);
   assert.ok(h.manager.archiveBinding(h.bindingId).ok);

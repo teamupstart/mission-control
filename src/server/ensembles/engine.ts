@@ -124,6 +124,7 @@ export interface EnsembleWorkflowHandoffDeps {
     | { ok: false; reason: "conflict" | "unavailable" | "ineligible" | "other"; detail: string };
   submit(input: {
     bindingId: string;
+    winnerSessionId: string;
     sourceId: string;
     resultId: string;
     expectedHeadSha: string;
@@ -3344,7 +3345,7 @@ export class EnsembleEngine {
       }, this.now());
     }
     const submitted = await deps.workflow.submit({
-      bindingId, sourceId: run.id, resultId, expectedHeadSha: snapshotSha, retryFailedCapture,
+      bindingId, winnerSessionId: sessionId, sourceId: run.id, resultId, expectedHeadSha: snapshotSha, retryFailedCapture,
     });
     if (!submitted.ok) {
       if (submitted.reason === "stale_capture" || (handoff.deliveryMode === "live" && submitted.reason === "unavailable")

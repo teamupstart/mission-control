@@ -1,5 +1,6 @@
 import type { AgentType } from "@shared/types.ts";
 import { questionsAwaitingOperator } from "@shared/async-input.ts";
+import { paneToken } from "@shared/pane.ts";
 import type { Registry } from "../registry.ts";
 import type { PauseRelease } from "../pause/release.ts";
 import { TaskIdCollisionError, type TaskManager } from "../tasks.ts";
@@ -71,8 +72,9 @@ export function createFinalizeDeps(deps: {
               : "other";
       return { ok: false, reason, detail: result.message };
     },
-    async submit({ bindingId, sourceId, resultId, expectedHeadSha, retryFailedCapture = false }) {
+    async submit({ bindingId, winnerSessionId, sourceId, resultId, expectedHeadSha, retryFailedCapture = false }) {
       const result = await workflows.submitExternal(bindingId, {
+        winnerSessionId,
         source: { kind: "ensemble", sourceId, resultId },
         expectation: { expectedHeadSha, requireCleanWorktree: true },
         retryFailedCapture,
@@ -116,13 +118,18 @@ export function createFinalizeDeps(deps: {
         // Promotion already reconciled this conversation. A second session reset would
         // delete the Workflow claim along with the very submission we must resume.
         const runtime = session.runtime;
+        const pane = paneToken(session);
         const restore = () => withPaneLockWait<FinalizeStepResult>(session, async (owner) => {
           const current = registry.getSession(sessionId);
-          if (!current || current.runtime !== runtime) return { ok: false, detail: "Reconnect the winning session or skip the workflow handoff." };
+          if (!current || current.runtime !== runtime || paneToken(current) !== pane) {
+            return { ok: false, detail: "Reconnect the winning pane and retry, or skip the workflow handoff." };
+          }
           const checkout = current.cwd;
           const restored = await resetToCommit(current, snapshotSha, false, undefined, owner, undefined, () => {
             const winner = registry.getSession(sessionId);
-            if (!winner || winner.cwd !== checkout || winner.runtime !== runtime) return "Reconnect the winning session in its original checkout.";
+            if (!winner || winner.cwd !== checkout || winner.runtime !== runtime || paneToken(winner) !== pane) {
+              return "Reconnect the winning pane in its original checkout before retrying.";
+            }
             return workflows.externalRestoreIssue(retryBindingId, winner, snapshotSha);
           });
           return restored.ok ? { ok: true } : { ok: false, detail: restored.error ?? "Checkout restore failed." };

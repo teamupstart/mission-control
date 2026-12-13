@@ -916,6 +916,10 @@ const EXTERNAL_SESSION_UNAVAILABLE = {
   message: "Reconnect the winning session and retry the workflow handoff.",
 } as const;
 
+const EXTERNAL_TRANSFER_HOLD = {
+  ok: false, reason: "conflict", message: TRANSFER_HOLD_REASON,
+} as const;
+
 const EXTERNAL_ARTIFACT_MISMATCH = {
   ok: false,
   reason: "artifact_mismatch",
@@ -3395,6 +3399,15 @@ export class WorkflowManager {
     if (this.pendingLiveHandoff(binding)) {
       return { ok: false, reason: "conflict", message: "Retry or skip the pending workflow handoff before reattaching." };
     }
+    return this.attachBinding(binding, sessionId, now, "reattach");
+  }
+
+  private attachBinding(
+    binding: WorkflowBinding,
+    sessionId: string,
+    now: number,
+    intent: "reattach" | "resume_handoff",
+  ): WorkflowRuntimeMutation<WorkflowBinding> {
     const version = this.store.getWorkflowVersionById(binding.workflowVersionId);
     if (!version) {
       return { ok: false, reason: "not_found", message: "No such immutable workflow version" };
@@ -3437,7 +3450,7 @@ export class WorkflowManager {
       }, now);
       if (!updated) return null;
       const active = this.store.activeRunForBinding(binding.id);
-      if (active) {
+      if (active && intent === "reattach") {
         for (const delivery of this.store.listDeliveries(active.id)) {
           if (delivery.state !== "prepared" && delivery.state !== "refused") continue;
           const held = this.store.requireDeliveryRetryConfirmation(delivery.id, now);
@@ -5538,7 +5551,7 @@ export class WorkflowManager {
     return latest?.triggerKey === sourceKey && latest.status === "failed" ? run : null;
   }
 
-  /** Check the current pane owner under the caller's lock, immediately before checkout reset. */
+  /** Verify the claimed conversation and checkout after the caller validates the locked pane. */
   externalRestoreIssue(bindingId: string, session: Session, snapshotSha: string): string | null {
     const binding = this.store.getBinding(bindingId);
     if (!binding || binding.state !== "active" || binding.sessionId !== session.id
@@ -5714,11 +5727,9 @@ export class WorkflowManager {
     input: SubmitExternalInput,
     now = Date.now(),
   ): Promise<WorkflowRuntimeMutation<WorkflowSubmitResult>> {
-    const binding = this.store.getBinding(bindingId);
-    if (!binding) return { ok: false, reason: "not_found", message: "No such workflow binding" };
-    if (binding.state !== "active") {
-      return { ok: false, reason: "inactive_binding", message: "The workflow binding is not active" };
-    }
+    const original = this.store.getBinding(bindingId);
+    if (!original) return { ok: false, reason: "not_found", message: "No such workflow binding" };
+    let binding = original;
     // The commit id is the one free-form value here. An abbreviated or upper-case sha would
     // simply never equal what capture read, so the run would block forever with a message
     // that blamed the session rather than the request.
@@ -5764,6 +5775,32 @@ export class WorkflowManager {
     } as const);
     const expired = this.store.expiredSubmissionReceipt(key);
     if (expired) return expiredConflict(expired.expectedHeadSha);
+    if (binding.state !== "active") {
+      if (binding.state === "archived" || !this.pendingLiveHandoff(binding)) {
+        return { ok: false, reason: "inactive_binding", message: "The workflow binding is not active" };
+      }
+      // Only the source's explicit retry may follow its original conversation.
+      // Ordinary reattachment would replace the failed capture phase with a manual resubmit.
+      const session = this.registry.sessionForNoteKey(binding.noteKey);
+      if (!input.retryFailedCapture || !session || session.id !== input.winnerSessionId) return EXTERNAL_SESSION_UNAVAILABLE;
+      const reservation = this.failedExternalCapture(bindingId, key);
+      if (this.store.bindingHasRun(bindingId) && !reservation) {
+        return { ok: false, reason: "conflict", message: "The first capture cannot resume. Choose Skip workflow handoff." };
+      }
+      if (reservation && this.store.externalExpectationFor(reservation.id)?.expectedHeadSha !== expectation.data.expectedHeadSha) {
+        return { ok: false, reason: "conflict", message: EXTERNAL_PIN_CONFLICT };
+      }
+      if (this.captureLocks.has(binding.noteKey)) {
+        return { ok: false, reason: "conflict", message: "Wait for the previous capture to finish, then retry finalization." };
+      }
+      const blocked = this.externalCaptureBlock({ ...binding, sessionId: session.id });
+      if (blocked) return blocked;
+      const ineligible = this.options.externalBindingEligibility?.({ sessionId: session.id, source: input.source });
+      if (ineligible) return { ok: false, reason: "ineligible_session", message: ineligible };
+      const attached = this.attachBinding(binding, session.id, now, "resume_handoff");
+      if (!attached.ok) return attached;
+      binding = attached.value;
+    }
     const replay = (run: WorkflowRun, submission: WorkflowSubmission): WorkflowRuntimeMutation<WorkflowSubmitResult> => {
       if (binding.deliveryMode === "live") {
         const accepted = this.acceptedExternalReceipt(bindingId, key, expectation.data.expectedHeadSha);
@@ -5874,12 +5911,15 @@ export class WorkflowManager {
     if (binding.deliveryMode === "live" && !input.retryFailedCapture) {
       const refusal = this.store.externalClaimRefusal(binding.id);
       if (refusal === EXTERNAL_SESSION_UNAVAILABLE.reason) return EXTERNAL_SESSION_UNAVAILABLE;
+      if (refusal === "transfer_hold") return EXTERNAL_TRANSFER_HOLD;
       if (refusal) return { ok: false, reason: "unsupported_mode", message: refusal };
     }
     const blocked = this.externalCaptureBlock(binding);
     if (blocked) {
       if (blocked.reason === "session_unavailable") {
         this.store.recordExternalClaimRefusal(binding.id, blocked.reason);
+      } else if (blocked.reason === "conflict") {
+        this.store.recordExternalClaimRefusal(binding.id, "transfer_hold");
       } else if (blocked.reason === "unsupported_mode") {
         this.store.recordExternalClaimRefusal(binding.id, blocked.message);
       }
@@ -7271,7 +7311,7 @@ export class WorkflowManager {
     triggerMode: WorkflowBinding["triggerMode"],
     deliveryMode: WorkflowBinding["deliveryMode"],
   ): WorkflowRuntimeRefusal | null {
-    if (transferForNote(noteKeyFor(session))) return { ok: false, reason: "conflict", message: TRANSFER_HOLD_REASON };
+    if (transferForNote(noteKeyFor(session))) return EXTERNAL_TRANSFER_HOLD;
     const message = this.bindingPolicyIssue({ triggerMode, deliveryMode }, session.cwd, session.repoRoot, [session.agent]);
     return message ? { ok: false, reason: "unsupported_mode", message } : null;
   }

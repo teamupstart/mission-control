@@ -27,10 +27,10 @@ struct Utterance: Encodable {
         self.words = words
         self.capturedAt = capturedAt
         self.beforeInboxRewrite = beforeInboxRewrite.flatMap { original in
-            guard original.text != text,
-                  deferInboxRewrite || Recognizer.matchesInboxCommand(original.text) || Recognizer.matchesInboxCommand(text)
-            else { return nil }
-            return original
+            let keepOriginal = deferInboxRewrite
+                ? original.text != text
+                : Recognizer.needsInboxRewriteValidation(original.text, text)
+            return keepOriginal ? original : nil
         }
     }
 }
@@ -194,12 +194,16 @@ struct Recognizer {
         return inboxPattern.firstMatch(in: normalized, range: NSRange(normalized.startIndex..., in: normalized)) != nil
     }
 
-    // Only an Inbox-shaped transcript needs the daemon's roster and address rules.
+    // Both the approval request and the routing payload use this rule for complete transcripts.
+    fileprivate static func needsInboxRewriteValidation(_ original: String, _ corrected: String) -> Bool {
+        original != corrected && (matchesInboxCommand(original) || matchesInboxCommand(corrected))
+    }
+
     // Holds send both versions when either joined transcript is Inbox-shaped. The daemon
     // checks the whole hold before routing, so a pause cannot turn its first phrase into a command.
     private static func inboxRewriteAllowed(_ original: String, _ corrected: String, deferred: Bool,
                                             check: InboxRewriteCheck?) async -> Bool {
-        if deferred || original == corrected || (!matchesInboxCommand(original) && !matchesInboxCommand(corrected)) { return true }
+        guard !deferred, needsInboxRewriteValidation(original, corrected) else { return true }
         return await check?(original, corrected) ?? false
     }
 

@@ -171,6 +171,50 @@ extension ListenerTests {
         }
     }
 
+    func testMalformedInboxRewriteAcknowledgementPreservesTranscriptAndTimings() async throws {
+        final class MalformedAcknowledgementProtocol: URLProtocol {
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                XCTAssertEqual(request.url?.path, "/voice/listener/inbox-rewrite")
+                XCTAssertEqual(request.httpMethod, "POST")
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+                                               headerFields: ["Content-Type": "application/json"])!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data(#"{"accepted":"true"}"#.utf8))
+                client?.urlProtocolDidFinishLoading(self)
+            }
+            override func stopLoading() {}
+        }
+        let token = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("test".utf8).write(to: token)
+        defer { try? FileManager.default.removeItem(at: token) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MalformedAcknowledgementProtocol.self]
+        let daemon = Daemon(environment: ["MISSION_VOICE_DAEMON_URL": "http://127.0.0.1",
+                                          "MISSION_VOICE_TOKEN_FILE": token.path, "MISSION_VOICE_MODEL_DIR": token.deletingLastPathComponent().path],
+                            configuration: configuration)
+
+        let heard = "Um, INBOX!"
+        let heardWords = timed(heard)
+        var text = heard
+        var words = heardWords
+        var allowed: Bool?
+        await Recognizer.applyCustomWords([.init(range: 0..<2, original: "um inbox", word: "Index")],
+                                          roster: [], separator: nil, protecting: nil,
+                                          checkInboxRewrite: { original, corrected in
+                                              let decision = await daemon.permitsInboxRewrite(original: original, corrected: corrected)
+                                              allowed = decision
+                                              return decision
+                                          }, text: &text, words: &words)
+
+        XCTAssertEqual(allowed, false)
+        XCTAssertEqual(text, heard)
+        XCTAssertEqual(words.map(\.text), heardWords.map(\.text))
+        XCTAssertEqual(words.map(\.startMs), heardWords.map(\.startMs))
+        XCTAssertEqual(words.map(\.endMs), heardWords.map(\.endMs))
+    }
+
     func testCustomWordNeverRewritesControlsNamesOrTheAddress() async {
         let cases: [(text: String, proposal: Recognizer.WordReplacement, roster: [String], separator: String?, protected: Range<Int>?)] = [
             ("Cancel.", .init(range: 0..<1, original: "cancel", word: "Kansas"), [], nil, nil),

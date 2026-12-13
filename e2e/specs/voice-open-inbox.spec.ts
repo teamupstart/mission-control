@@ -39,7 +39,7 @@ test("native audio of Inbox after brief white noise opens the dashboard Inbox", 
   await captureCard(inbox, "spoken-inbox-native-recording");
 });
 
-test("saying Inbox after stray noise selects the current conversation's pending item and keeps it selected on repeat", async ({ dashboard: page, daemon }) => {
+test("saying Inbox after stray noise selects the current conversation's item and preserves a different selection on repeat", async ({ dashboard: page, daemon }) => {
   await setupCards(page, daemon);
   const flag = await page.request.put(`${daemon.baseURL}/api/feature-flags`, { data: {
     kind: "flag", id: "inbox-title-bar", enabled: true,
@@ -84,6 +84,11 @@ test("saying Inbox after stray noise selects the current conversation's pending 
     await expect(lunaItem).toHaveAttribute("aria-selected", "true");
     await expect(steveItem).toHaveAttribute("aria-selected", "false");
     await expectContentClearsBorder(inbox);
+    await captureCard(inbox, "spoken-inbox-current-conversation");
+
+    await steveItem.click();
+    await expect(steveItem).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator(".detail-title")).toContainText("Luna on builds");
     await page.evaluate(() => {
       window.addEventListener("voice-open-inbox", () => {
         requestAnimationFrame(() => requestAnimationFrame(() => { document.body.dataset.inboxCommandReceived = "true"; }));
@@ -91,9 +96,10 @@ test("saying Inbox after stray noise selects the current conversation's pending 
     });
     await sayAccepted(daemon, "Um, inbox!");
     await expect(page.locator("body")).toHaveAttribute("data-inbox-command-received", "true");
-    await expect(lunaItem).toHaveAttribute("aria-selected", "true");
+    await expect(inbox).toBeVisible();
+    await expect(steveItem).toHaveAttribute("aria-selected", "true");
+    await expect(lunaItem).toHaveAttribute("aria-selected", "false");
     await expect(page.locator(".voice-card")).toHaveCount(0);
-    await captureCard(inbox, "spoken-inbox-current-conversation");
   } finally {
     listener.stop();
   }

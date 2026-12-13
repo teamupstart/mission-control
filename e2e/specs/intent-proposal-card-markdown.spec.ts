@@ -73,12 +73,11 @@ function goalRow(daemon: DaemonHandle, noteKey: string): { prompt: string | null
   return row ?? { prompt: null, revision: 0 };
 }
 
-async function capture(page: Page, target: Locator, name: string): Promise<void> {
+async function capture(page: Page, target: Locator, name: string, { keepHover = false } = {}): Promise<void> {
   if (!process.env.MC_E2E_EVIDENCE) return;
   const dir = artifactsDir("intent-proposal-card-markdown");
   mkdirSync(dir, { recursive: true });
-  // Off every control, so no hover tooltip sits in the shot.
-  await page.mouse.move(0, 0);
+  if (!keepHover) await page.mouse.move(0, 0);
   await target.screenshot({ path: `${dir}${name}.png` });
 }
 
@@ -291,6 +290,10 @@ test("Advanced reveals both full intents and Keep declines the proposal from a n
   const { id, card, inbox, current, proposed } = await openDigestProposal(dashboard, daemon);
   await dashboard.setViewportSize({ width: 1280, height: 1080 });
   const advanced = card.getByText("Advanced", { exact: true });
+  await advanced.hover();
+  const help = dashboard.locator(".tooltip").filter({ hasText: "Compare the full intents and edit the proposed wording" });
+  await expect(help).toBeVisible();
+  await capture(dashboard, inbox, "advanced-tooltip", { keepHover: true });
   await advanced.click();
   await expect(card.getByRole("group", { name: "Current intent" })).toContainText(current);
   await expect(card.getByLabel("Proposed intent")).toHaveValue(proposed);

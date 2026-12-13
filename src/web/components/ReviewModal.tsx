@@ -837,11 +837,13 @@ function IntentProposalCard({
           <IntentChangeSummary details={details} edited={edited} unchanged={unchanged} />
         </div>
         <details className="intent-advanced" open={expanded} onToggle={(e) => setExpanded(e.currentTarget.open)}>
-          <summary>
-            <strong>Advanced</strong> · View and edit full intent
-            {foreman && " · Foreman’s gaps"}
-            {details.alternatives.length > 0 && " · Other wordings"}
-          </summary>
+          <Tooltip label="Compare the full intents and edit the proposed wording">
+            <summary>
+              <strong>Advanced</strong> · View and edit full intent
+              {foreman && " · Foreman’s gaps"}
+              {details.alternatives.length > 0 && " · Other wordings"}
+            </summary>
+          </Tooltip>
           {fullIntent}
         </details>
         {liftsHold && (

@@ -206,7 +206,12 @@ async function bootoutAndWait(ld, label, sleep, attempts = 120) {
   return false;
 }
 
-const failure = (label, r) => ({ label, message: String(r.stderr || r.stdout).trim() || "launchctl exited " + r.code });
+const NO_GUI_SESSION = /domain does not support|could not find domain|no such process|not permitted in this (?:domain|session)/i;
+const failure = (label, r) => {
+  const text = String(r.stderr || r.stdout).trim() || "launchctl exited " + r.code;
+  // LaunchAgents load into the per-user GUI domain, which exists only after a graphical login.
+  return { label, message: NO_GUI_SESSION.test(text) || r.code === 125 ? text + " (this Mac has no graphical login session for your user yet: log in once at the console or over Screen Sharing, then run this again)" : text };
+};
 
 /**
  * Write both plists and load them, all or nothing.

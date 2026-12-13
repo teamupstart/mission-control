@@ -332,3 +332,11 @@ test("a rollback whose own re-bootstrap is refused says the install was only par
   assert.match(message, new RegExp("reloading " + FOREMAN_LABEL));
   assert.doesNotMatch(message, /Nothing was left installed/);
 });
+
+test("a launchctl refusal that means there is no graphical session says so", async () => {
+  const f = fixture();
+  const refusing = launchd({ uid: 501, run: async (args) => (args[0] === "bootstrap" ? { code: 125, stdout: "", stderr: "Bootstrap failed: 125: Domain does not support specified action" } : { code: 113, stdout: "", stderr: "" }) });
+  const result = await installService({ ...f, ld: refusing, sleep: noSleep });
+  assert.equal(result.ok, false);
+  assert.match(result.ok ? "" : result.message, /graphical login session/);
+});

@@ -204,10 +204,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `trusted-folders` off.
   // The Dispatch trust card adds GET and POST /api/trust/repositories, which answer 404 with
   // `trusted-folders` off.
+  // The background service adds GET /api/service, whose body is host-dependent (fields only), and the
+  // POST /api/service/{install,restart,uninstall} routes, which refuse a non-loopback request with 403.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 602);
+  assert.equal(others.length, 606);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "d160db200d1003775ef0d118338b17876b2b45e8235cae1d6ffd30228f1cf995");
+    "PENDING");
 });
 
 function sourceFiles(dir: string): string[] {

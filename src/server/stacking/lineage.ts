@@ -314,6 +314,7 @@ export type PullRequestPublicationBase = { kind: "branch"; name: string } | { ki
 
 const DEFAULT_BASE_PHRASE = /^(?:the )?(?:repository(?:'s)? default(?: branch)?|default branch)\b/i;
 const EXPLICIT_DEFAULT_BASE = Symbol("explicit default PR base");
+const CONVENTIONAL_BASE_NAME = /^(?:main|trunk|staging|production)$/i;
 const PUBLICATION_CLAUSE = /(?:^|[.!?,;]\s+|\s+(?:and|then)\s+)(?:please\s+)?(?:open|create|submit)\s+(?:(?:a|the|this|its)\s+)?(?:draft\s+)?(?:PR|pull request)\s+(?:on\s+github(?:\.com)?,?\s+)?(against|into|to|on|targeting|with (?:the )?base(?: branch)?)(?:\s+|$)/gi;
 
 function prosePublicationBase(destination: string, text: string): string | typeof EXPLICIT_DEFAULT_BASE | null | undefined {
@@ -330,7 +331,9 @@ function prosePublicationBase(destination: string, text: string): string | typeo
   // Generic prose such as "against the correct base" leaves the selection to the repository.
   if (!bare) {
     if (!labeled && /^correct base\b/i.test(target)) return undefined;
-    return labeled || !target || !needsBranchHint || branchShape.test(target.split(/\s/, 1)[0]!) ? null : undefined;
+    const firstWord = target.split(/\s/, 1)[0]!;
+    return labeled || !target || !needsBranchHint || branchShape.test(firstWord) || CONVENTIONAL_BASE_NAME.test(firstWord)
+      ? null : undefined;
   }
   // “To” can introduce a purpose. Branch syntax or an independent instruction can
   // mark a destination. A timing clause alone can modify either a verb or a branch.
@@ -339,11 +342,13 @@ function prosePublicationBase(destination: string, text: string): string | typeo
   const explicitBranch = labeled || branchShape.test(bare) || /^\s+branch\b/i.test(remainder);
   const separateInstruction = requestsPullRequestUrl || /^(?:(?:,|\s+and)\s+then\b|[.!?]\s+)/i.test(remainder);
   const branch = bare.replace(/\.$/, "");
-  if (branch === "default") return EXPLICIT_DEFAULT_BASE;
+  if (branch === "default" && !labeled) return EXPLICIT_DEFAULT_BASE;
   if (needsBranchHint && !explicitBranch) {
     // A separate instruction identifies a destination for conventional repository or
     // environment names. Other plain words can be purpose verbs and need a branch cue.
-    if (separateInstruction && /^(?:main|trunk|staging|production)$/i.test(branch)) return branch;
+    if (CONVENTIONAL_BASE_NAME.test(branch)) {
+      return separateInstruction || /^,?\s+and\b/i.test(remainder) ? branch : null;
+    }
     return !remainder || separateInstruction || /^\s+(?:before|after|once|when)\b/i.test(remainder) ? null : undefined;
   }
   return branch;
@@ -357,8 +362,10 @@ function requestedPublicationBase(intent: string): PullRequestPublicationBase | 
     const directive = /^(?:PR|pull request) base(?: branch)?\s*:\s*(.*)$/i.exec(line)?.[1];
     let selections: Array<string | typeof EXPLICIT_DEFAULT_BASE | null | undefined>;
     if (directive !== undefined) {
-      const target = directive.trim().replace(/^(?:the\s+)?branch\s+/i, "");
-      selections = [target === "default" || DEFAULT_BASE_PHRASE.test(target) ? EXPLICIT_DEFAULT_BASE
+      const text = directive.trim();
+      const label = /^(?:the\s+)?branch\s+/i.exec(text);
+      const target = label ? text.slice(label[0].length) : text;
+      selections = [!label && (target === "default" || DEFAULT_BASE_PHRASE.test(target)) ? EXPLICIT_DEFAULT_BASE
         : /^[`'"]/.test(target) ? /^(`+|['"])(.*?)\1$/.exec(target)?.[2] ?? null : target];
     } else {
       const code = /^(`+)(.*?)\1(?=$|[\s.,;!?])/.exec(line)?.[2];

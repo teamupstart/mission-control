@@ -6721,6 +6721,14 @@ export class WorkflowManager {
 
     let submission = this.store.latestSubmission(run.id);
     if (!submission) return;
+    const baseAtReadback = ledger.baseRefName ?? null;
+    const waitForReadback = (gateRun: WorkflowRun, gateState: WorkflowInspectorGateState, problem: string) => {
+      const waitingForRepair = gateRun.status === "waiting_for_new_head";
+      this.transitionInspectorGate(gateRun, gateState, gateState,
+        waitingForRepair ? "waiting_for_new_head" : "waiting_for_inspector",
+        waitingForRepair ? "inspector_findings" : "inspector_awaiting_fresh_observation",
+        "pull_request_readback_unverified", { error: problem }, Date.now());
+    };
     if (state.observedHeadSha && state.prUrl) {
       let problem: string | null;
       try {
@@ -6746,11 +6754,7 @@ export class WorkflowManager {
       }
       if (this.store.latestSubmissionIdentity(run.id)?.id !== submission.id) return;
       if (problem) {
-        const waitingForRepair = run.status === "waiting_for_new_head";
-        this.transitionInspectorGate(run, state, state,
-          waitingForRepair ? "waiting_for_new_head" : "waiting_for_inspector",
-          waitingForRepair ? "inspector_findings" : "inspector_awaiting_fresh_observation",
-          "pull_request_readback_unverified", { error: problem }, Date.now());
+        waitForReadback(run, state, problem);
         return;
       }
     }
@@ -7085,6 +7089,15 @@ export class WorkflowManager {
       this.transitionInspectorGate(run, state,
         { ...state, reviewPosture: ledger.reviewPosture, waitReason: "clean_review_pending" },
         "waiting_for_inspector", "inspector_clean_review", null, null, now);
+      return;
+    }
+    // Git reads can yield after readback. A newer base observation invalidates the
+    // readback even when the head and the run's gate state stayed the same.
+    if (this.store.latestSubmissionIdentity(run.id)?.id !== submission.id) return;
+    const latestInspection = loadInspectorInspection(state.prKey!);
+    if (!latestInspection || latestInspection.state === "closed") return;
+    if ((latestInspection.baseRefName ?? null) !== baseAtReadback) {
+      waitForReadback(run, state, "The pull request base changed during readback verification. Verify the publication again.");
       return;
     }
     const cleanState: WorkflowInspectorGateState = {
@@ -8371,16 +8384,13 @@ export class WorkflowManager {
         problem = reviewed.kind === "reviewed"
           ? await this.pullRequestWriting.readbackProblem(run, binding, submission, reviewed.draft, publication.pullRequestUrl, publication.expectedHeadOid) : null;
       } catch (error) { problem = String(error); }
-      if (problem) {
-        const fresh = this.resolveSessionAction(attempt.id);
-        if (fresh && JSON.stringify(fresh.state) === JSON.stringify(state)) {
-          this.blockSessionAction(attempt.id, "capture_failed", problem, now);
-        }
-        return;
-      }
       const fresh = this.resolveSessionAction(attempt.id);
       if (!fresh || JSON.stringify(fresh.state) !== JSON.stringify(state)
           || this.registry.getSession(session.id)?.lastActivity !== session.lastActivity) return;
+      if (problem) {
+        this.blockSessionAction(attempt.id, "capture_failed", problem, now);
+        return;
+      }
     }
     this.setSessionActionWait(attempt.id, "capturing", {
       pickedUpAt,

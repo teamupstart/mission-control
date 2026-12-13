@@ -106,10 +106,12 @@ export function pullRequestCommandBase(command) {
   const flag = create ? /^(?:--base|-B)(?:=(.*))?$/ : /^(?:-[fF]|--(?:raw-)?field)(?:=(.*))?$/;
   let base;
   for (let index = 0; index < words.length; index++) {
-    const match = flag.exec(words[index]);
+    const word = words[index];
+    const decoded = literalShellArgument(word);
+    const match = flag.exec(decoded ?? word);
     if (!match) continue;
     const argument = match[1] ?? words[++index] ?? "";
-    const literal = literalShellArgument(argument);
+    const literal = decoded !== null && match[1] !== undefined ? argument : literalShellArgument(argument);
     if (api && !literal?.startsWith("base=")) {
       if (/^["']?base(?:=|["']?$)/.test(argument)) return null;
       continue;

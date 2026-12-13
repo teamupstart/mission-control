@@ -34,7 +34,7 @@ const { applySkillsConfig, getSkillsConfig, pullRequestWritingSetting, setSkills
 const { workflowPullRequestPolicySections } = await import("../src/server/skills/pull-request-policy.ts");
 const { provisionSessionScoutCredential, sessionScoutCredentialLocator } = await import("../src/server/scouts/submission-auth.ts");
 const { PullRequestDraftSchema, PullRequestWritingReadResultSchema } = await import("../src/shared/pull-request-writing.ts");
-const { getInspectorPr, openDb, updateInspectorPr } = await import("../src/server/db.ts");
+const { getInspectorPr, openDb, recordInspectorPrLineage, updateInspectorPr } = await import("../src/server/db.ts");
 const { adoptPr } = await import("../src/server/inspector/worker.ts");
 const { renderPrHandoff } = await import("../src/server/workflows/feedback.ts");
 const { pullRequestReadbackProblem } = await import("../src/server/workflows/pull-request-readback.ts");
@@ -780,6 +780,17 @@ for (const kind of ["stacked", "non-stacked"] as const) {
     assert.equal(adoptPr(wrongBaseUrl, { sessionId: session.id, repoRoot: checkout, cwd: checkout }, "hook", now), true);
     updateInspectorPr(`owner/repo#${wrongNumber}`, { observedState: "OPEN", observedHeadSha: head, headRefName: "feature", baseRefName: "main" }, now);
     assert.partialDeepStrictEqual(await checkEdit(edit.replace(url, wrongBaseUrl)), { permissionDecision: "deny" });
+    if (kind === "stacked") {
+      assert.equal(recordInspectorPrLineage(`owner/repo#${wrongNumber}`, {
+        taskId: "unrelated-task", episode: "other-episode", adoptedAt: now,
+        parentPrUrl: task.stackPrUrl!, baseSha: null, history: [],
+      }), true);
+      readback.write(target);
+      assert.equal((await verify(wrongBaseUrl)).isError, true);
+      assert.partialDeepStrictEqual(getInspectorPr(`owner/repo#${wrongNumber}`), {
+        baseRefName: "main", stack: { taskId: "unrelated-task", episode: "other-episode" },
+      });
+    }
     for (const wrong of [{ headRefName: "unrelated" }, { headRefOid: "f".repeat(40) }, { headRepository: { nameWithOwner: "fork/repo" } }]) {
       readback.write({ ...target, ...wrong });
       assert.equal((await verify()).isError, true);
@@ -1423,6 +1434,9 @@ for (const [outcome, failure, taskIntent, explicitBase] of [
   ["settles a non-stacked PR on a single-segment release base introduced by to", "requested-base-single", "Open the pull request to release-2.x.", "release-2.x"],
   ["settles a PR on a plain base introduced by to before a separate instruction", "requested-base-to-plain", "Open the pull request to staging, then report the URL.", "staging"],
   ["settles a PR on a plain base before a coordinated follow-up", "requested-base-to-and-then", "Open the pull request to staging and then report the URL", "staging"],
+  ["settles a PR on staging before a coordinated evidence instruction", "requested-base-to-and-evidence",
+    "Open the pull request to staging and include the verification results.", "staging"],
+  ["settles a PR after a failed readback from a superseded turn", "prior-turn"],
   ["settles a PR on a plain base before a URL report", "requested-base-to-and-report", "Open the pull request to staging and report the URL", "staging"],
   ["settles a PR on a plain base before a comma and URL report", "requested-base-to-comma-report", "Open the pull request to staging, and report the URL.", "staging"],
   ["settles a PR on a plain base before a request to send the link", "requested-base-to-send-link", "Open the pull request to staging and send me the link", "staging"],
@@ -1524,8 +1538,19 @@ for (const [outcome, failure, taskIntent, explicitBase] of [
         headRepository: { nameWithOwner: failure === "source" ? "fork/repo" : "owner/repo" },
         repository: { defaultBranchRef: { name: "main" } } });
       h.adoptPr({ number: created.number, key: `owner/repo#${created.number}`, url: `https://github.com/owner/repo/pull/${created.number}` });
+      const earlierReadback = failure === "prior-turn" ? t.mock.method(h.manager.pullRequestWriting, "readbackProblem", async () => {
+        h.reportWorking();
+        return "The prior turn published the wrong content.";
+      }) : null;
       h.runActionTurn();
       await h.manager.sweepSessionActions(SETTLED());
+      if (earlierReadback) {
+        assert.equal(earlierReadback.mock.callCount(), 1);
+        assert.notEqual(h.store.getAttempt(waitingActionAttemptId(h, runId))?.state, "error");
+        earlierReadback.mock.restore();
+        h.reportIdle();
+        await h.manager.sweepSessionActions(SETTLED());
+      }
       if (requestedBase) {
         assert.ok(checkedBases.length >= 2, "capture and settlement should check for unpublished work");
         assert.ok(checkedBases.every(base => base === requestedBase), JSON.stringify(checkedBases));
@@ -1535,7 +1560,7 @@ for (const [outcome, failure, taskIntent, explicitBase] of [
         assert.ok(checkedBases.every(base => base === undefined), JSON.stringify(checkedBases));
       }
       const attempt = h.store.getAttempt(waitingActionAttemptId(h, runId))!;
-      if (!failure || createsOnRequestedBase) {
+      if (!failure || createsOnRequestedBase || failure === "prior-turn") {
         await waitFor(() => h.store.getRun(runId)?.status === "completed", "the matching Pull Request action did not advance");
         assert.equal(h.store.getAttempt(attempt.id)?.state, "completed");
       } else {
@@ -1599,15 +1624,18 @@ test("legacy Inspector blocks a wrong-source or retargeted PR and settles only a
   git("remote", "add", "origin", "https://github.com/owner/repo.git");
   const head = git("rev-parse", "HEAD");
   allowFixtureCheckout(t, checkout);
+  const tree = git("rev-parse", "HEAD^{tree}");
+  let duringTreeRead = () => {};
   const h = await harness("writing-legacy-inspector", {
     actions: [],
     inspector: true,
     inspectorMissingPrAction: "offer_prepare_pr",
     resumptionPolicy: "auto",
-    probeEvidence: true,
+    probeEvidence: true, publicationEvidence: true,
+    resolveCommitTree: async () => { duringTreeRead(); return tree; },
     checkout, repositoryHeadOid: head,
   });
-  h.contentTree.oid = git("rev-parse", "HEAD^{tree}");
+  h.contentTree.oid = tree;
   const { write: writeReadback } = fakeGithubReadback(t);
   try {
     preview(true);
@@ -1662,7 +1690,18 @@ test("legacy Inspector blocks a wrong-source or retargeted PR and settles only a
     assert.equal(h.store.getRun(runId)?.status, "waiting_for_inspector");
 
     writeReadback(remote);
+    duringTreeRead = () => {
+      duringTreeRead = () => {};
+      updateInspectorPr(`owner/repo#${number}`, { baseRefName: "release" }, Date.now() + 5);
+      writeReadback({ ...remote, baseRefName: "release" });
+    };
     await observeCleanInspectorReview(h, number, head, Date.now() + 4);
+    await waitFor(() => !!mismatch(/base changed during readback verification/), "the review completed using a stale base");
+    assert.equal(h.store.getRun(runId)?.status, "waiting_for_inspector");
+
+    writeReadback(remote);
+    updateInspectorPr(`owner/repo#${number}`, { baseRefName: "main" }, Date.now() + 6);
+    await observeCleanInspectorReview(h, number, head, Date.now() + 6);
     await waitFor(() => h.store.getRun(runId)?.status === "completed", "the matching legacy Inspector gate did not advance");
     assert.equal(h.store.listSubmissions(runId).length, 1);
   } finally {

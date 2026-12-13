@@ -614,6 +614,9 @@ export function adoptVerifiedPr(url: string, ctx: PrAdoptionContext, snapshot: P
         adopted = getInspectorPrForTarget(repository, target.number);
         if (!adopted) throw new Error("Verified pull request adoption is ambiguous in the Inspector ledger.");
       }
+      if (adopted.stack && (adopted.stack.taskId !== lineage?.task?.id || adopted.stack.episode !== lineage?.episodeId)) {
+        return false;
+      }
       if (lineage && !adopted.stack && !adoptStackLineage(adopted.key, lineage, now)) {
         throw new Error("Could not record lineage for the verified stacked pull request.");
       }

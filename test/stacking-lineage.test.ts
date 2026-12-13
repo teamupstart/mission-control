@@ -363,6 +363,7 @@ test("task publication uses only an explicit base for its primary repository", (
     "Open the draft PR on staging.",
     "Open the pull request to staging, then report the URL.",
     "Open the pull request to staging and then report the URL.",
+    "Open the pull request to staging and include the verification results",
     "Open the pull request to staging and report the URL.",
     "Open the pull request to staging, and report the URL.",
     "Open the pull request to staging and send me the link.",
@@ -376,7 +377,11 @@ test("task publication uses only an explicit base for its primary repository", (
     assert.deepEqual(taskPublicationTarget(staging, undefined, "/repo").base, { kind: "branch", name: "staging" });
     assert.match(taskPullRequestInstruction(staging, undefined)!, /requested base branch `staging`/);
   }
-  for (const intent of ["Open the pull request to verify.", "Open the pull request to staging after CI passes."]) {
+  for (const intent of [
+    "Open the pull request to verify.",
+    "Open the pull request to staging after CI passes.",
+    "Open the pull request to staging while QA is available.",
+  ]) {
     const ambiguousDestination = { ...task, intent };
     assert.deepEqual(taskPublicationTarget(ambiguousDestination, undefined, "/repo").base, { kind: "unknown" });
     assert.match(taskPullRequestInstruction(ambiguousDestination, undefined)!, /Confirm the intended pull request base/);
@@ -396,6 +401,10 @@ test("explicit PR destinations preserve and validate the complete literal Git br
   const task = mkTask({ repoRoot: "/repo" });
   for (const [intent, name] of [
     ["PR base: release+hotfix", "release+hotfix"],
+    ["PR base: branch default", "default"],
+    ["Open the pull request against branch default.", "default"],
+    ["gh pr create '--base=release/next'", "release/next"],
+    [`gh api "repos/$repo/pulls" '--field=base=release/next' --jq .html_url`, "release/next"],
     ["- Pull request base branch: `release/été+hotfix`", "release/été+hotfix"],
     ["PR base: DEFAULT", "DEFAULT"],
     ["Open the pull request against `release+hotfix`.", "release+hotfix"],

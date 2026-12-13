@@ -14070,6 +14070,15 @@ select:not([multiple]) option:focus-visible {
   background: var(--panel-2);
 }
 
+.operator-name-prompt { width: min(440px, 100%); }
+.operator-name-prompt p { font-size: 13px; line-height: 1.5; }
+.operator-name-prompt .modal-foot { justify-content: flex-end; }
+.operator-name-row { flex-wrap: wrap; }
+.operator-name-row .kb-row-text { flex-basis: 200px; }
+.operator-name-row .kb-row-controls { width: min(260px, 100%); }
+.operator-name-row .field-input { min-width: 0; flex: 1 1 0; }
+.setup-panel .operator-name-row { margin-bottom: 12px; }
+
 /* ---- tour catalog ---- */
 /* The fixed picker owns scrolling while open, including over a wider dashboard at zoom. */
 .app:has(.tour-picker) { overflow-x: clip; }

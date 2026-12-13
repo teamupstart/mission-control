@@ -226,6 +226,7 @@ import {
   HarnessModelCatalogQuerySchema,
   HarnessModelCatalogsSchema,
   TerminalsConfigPatchSchema,
+  NamePromptAnswerSchema,
   UiConfigPatchSchema,
   InspectorConfigPatchSchema,
   LlmConfigPatchSchema,
@@ -640,7 +641,7 @@ import {
 } from "./foreman/pipeline-triage.ts";
 import { ingestConductorEvents, MAX_INGEST_BYTES } from "./pipelines/ingest.ts";
 import { shellCommand } from "./terminal/shell.ts";
-import { getUiConfig, setUiConfig, uiConfigView } from "./ui-config.ts";
+import { answerNamePrompt, getUiConfig, setUiConfig, uiConfigView } from "./ui-config.ts";
 import { environmentCheckViews } from "./environment/index.ts";
 import type { EnvironmentChecksView } from "@shared/environment-checks.ts";
 import {
@@ -9923,6 +9924,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // defaults, and the dashboard's one-time adoption of pre-rename `localStorage` MUST NOT
   // fire against a config the operator already has.
   app.get("/api/ui/config", (c) => c.json(uiConfigView()));
+  app.put("/api/ui/name-prompt", async (c) => {
+    const parsed = await parseBody(c, NamePromptAnswerSchema);
+    if (!parsed.ok) return parsed.res;
+    if (answerNamePrompt(parsed.data)) registry.emitSettingsConfigChanged("ui");
+    // A late answer is already settled. Return the winning choice to the stale window.
+    return c.json(uiConfigView());
+  });
   // Skin invalidations and reconnects only need this scalar. Keep the separate voice revisions
   // and full config hydration on their existing read path.
   app.get("/api/ui/skin", (c) => c.json({ skin: getUiConfig(false).skin }));
@@ -9935,6 +9943,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ error: "This feature is disabled.", feature: VOICE_FLAG }, 404);
     }
     setUiConfig(parsed.data);
+    if (parsed.data.operatorName !== undefined || parsed.data.namePromptSeen !== undefined) {
+      registry.emitSettingsConfigChanged("ui");
+    }
     return c.json(uiConfigView());
   });
 

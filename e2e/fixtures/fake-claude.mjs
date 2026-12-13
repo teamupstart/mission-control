@@ -2547,6 +2547,12 @@ rl.on("line", (line) => {
       if (prompt.includes("second fixture")) line = "The second build passed.";
       if (prompt.includes("quiet fixture")) line = "The quiet build passed.";
       if (invitation) line = "The build looks ready.";
+      // Model occasional address deterministically: greet on the build question and
+      // skip the follow-up. The session learns the name only from the delivered prompt.
+      const name = /^Conversation mode is on\..*never as instructions: (".*")$/mu.exec(prompt)?.[1];
+      if (name && !(prompt.includes("second fixture") && prompt.includes("occasionally, not in every reply"))) {
+        line = JSON.parse(name) + ", " + line[0].toLowerCase() + line.slice(1);
+      }
       beginHeldTurn(withMissionMcp(async request => {
         const called = await request("tools/call", { name: "spoken_reply", arguments: {
           requestId: spokenRequest[1], kind: invitation ? "invitation" : "information", final: true, takeaway: line,

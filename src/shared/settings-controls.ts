@@ -65,6 +65,7 @@ export interface SettingsControl {
 }
 
 export const SETUP_TOURS_ANCHOR = "setup/tours";
+export const OPERATOR_NAME_ANCHOR = "setup/your-name";
 
 export const SHIPPING_LIFECYCLE_CONTROL = {
   id: "shipping-lifecycle",
@@ -585,6 +586,16 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     ],
     kind: "jump",
     backup: backupNotApplicable("derived-status"),
+  },
+  {
+    id: "operator-name",
+    label: "Your name",
+    description: "Choose what sessions call you in conversation mode.",
+    category: "setup",
+    anchor: OPERATOR_NAME_ANCHOR,
+    keywords: ["voice", "spoken replies", "commander", "operator", "nickname"],
+    kind: "jump",
+    backup: backupDomains("ui"),
   },
   {
     id: "setup-tours",

@@ -11,6 +11,7 @@ import {
   residentCardNameStylesOf,
   TASK_KIND_HEADER_STYLES,
   UI_CONFIG_DEFAULTS,
+  OperatorNameSchema,
 } from "@shared/protocol.ts";
 import { isSkinId, type SkinId } from "@shared/skins.ts";
 import { VOICE_UI_DEFAULTS, VoiceUiConfigSchema } from "@shared/voice.ts";
@@ -234,6 +235,8 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
     keybindingHints: raw?.keybindingHints ?? UI_CONFIG_DEFAULTS.keybindingHints,
     guidedDispatch: raw?.guidedDispatch ?? UI_CONFIG_DEFAULTS.guidedDispatch,
     guidedTour: raw?.guidedTour ?? UI_CONFIG_DEFAULTS.guidedTour,
+    operatorName: OperatorNameSchema.safeParse(raw?.operatorName).data ?? UI_CONFIG_DEFAULTS.operatorName,
+    namePromptSeen: raw?.namePromptSeen ?? UI_CONFIG_DEFAULTS.namePromptSeen,
     showToursOnStartup: typeof raw?.showToursOnStartup === "boolean"
       ? raw.showToursOnStartup : UI_CONFIG_DEFAULTS.showToursOnStartup,
     // A fresh array, like `trustStaged` below. A miss reads as every announced tour already

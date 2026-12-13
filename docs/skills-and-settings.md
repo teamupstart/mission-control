@@ -970,7 +970,9 @@ radius first (Foreman, Workflows), then GitHub (GitHub Inspector, YOLO).
   checkout the scan missed, and **Add** them in one batch. Each path is resolved and
   canonicalized first, so a typo is refused. **Trusted**, on the right, is the matrix with a
   filter of its own. Each pane scrolls inside itself, so the add controls never sit below a
-  long table.
+  long table. The add list reads the workspace when the page opens and rescans it whenever the
+  window regains focus or its tab becomes visible, so a repository you clone while Settings is
+  open appears, and the **available** count rises, when you come back to the window.
 - **New repositories start with three grants.** An added repo gets **Foreman sends live**,
   **Workflows act** and **GitHub Inspector posts reviews** straight away; **YOLO merges**
   stays off until you click its cell. Every default is one click to revoke. Because the

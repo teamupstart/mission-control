@@ -154,6 +154,8 @@ test("a written cache round-trips", () => {
     guidedDispatch: false,
     guidedTour: false,
     showToursOnStartup: false,
+    operatorName: "Zoë",
+    namePromptSeen: false,
     // Empty, off the all-seen default, so only a copied field round-trips it.
     announcedTours: [],
     trustStaged: ["/work/staged"],
@@ -222,6 +224,8 @@ test("a written cache round-trips", () => {
   assert.equal(config.guidedDispatch, false);
   assert.equal(config.guidedTour, false);
   assert.equal(config.showToursOnStartup, false);
+  assert.equal(config.operatorName, "Zoë");
+  assert.equal(config.namePromptSeen, false);
   assert.deepEqual(config.announcedTours, []);
   assert.deepEqual(config.trustStaged, ["/work/staged"]);
   assert.deepEqual(config.hiddenDisplayItems, ["cost"]);

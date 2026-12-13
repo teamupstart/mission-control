@@ -17,6 +17,7 @@ export const protectedSettings = [
   operatorSetting("shaping.order", "task-shaping-shapers", "Ordering affects which executable shapers run within the budget.", "Shaper order"),
   operatorSetting("shaping.import", "task-shaping-import", "Imports or dry-runs executable shapers."),
   operatorSetting("shaping.caller", "task-shaping-identity", "Controls attribution sent to external services."),
+  operatorSetting("ui.operatorName", "operator-name", "Your personal name goes into conversation-mode guidance."),
   operatorSetting("voice.muted", "voice-mode", "Changes live microphone capture."),
   operatorSetting("voice.hotkey", "voice-hotkey", "The desktop must reserve and verify the native shortcut."),
   operatorSetting("voice.listeningMode", "voice-listening-mode", "Changes when the workstation captures microphone input."),

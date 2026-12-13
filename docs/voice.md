@@ -1373,6 +1373,21 @@ Two environment variables, read when the daemon starts:
   files whose digests the real manifest cannot name. It is held to the same schema, so its URLs
   are pinned to commits too, and a file that does not parse is ignored with a warning.
 
+## Your name
+
+See [Your name in the README](../README.md#your-name) for the upgrade prompt and how to
+change your name. The prompt appears even on upgrades with no saved dashboard preferences.
+It waits for settings to load and opens before startup tours. Fresh installations start
+with **Commander**. With Voice enabled, select the **Voice** family in **Settings > Setup**
+to find **Your name**. This name is separate from the call signs you use to address agents.
+
+With spoken replies enabled, say "Steve, start conversation mode" using the session's
+call sign. Keep addressing each message as usual. The session receives your saved name
+and guidance to use it occasionally in spoken replies. Say "Steve, end conversation" to
+stop. Repeating Start in the active session keeps the name it already has. To use an
+edited name, end the conversation and start it again. Starting a conversation with
+another session switches to that session and uses the latest saved name.
+
 ## Voice settings
 
 **Settings > Voice** opens with the mode line: a dot, the mode in words and, when voice cannot
@@ -1384,7 +1399,7 @@ search result opens the tab that holds its control before highlighting it.
 | --- | --- |
 | **Listening** | **Microphone**: Listening mode, Input device, Mute hotkey (Push-to-talk hotkey in Push-to-talk), Auto-mute on calls. **Ending a message**: End-of-speech delay, Separator word, Cancel window |
 | **Names & routing** | **When a sentence is unclear**: When unsure (Ask or Show), then the [decision model](#faster-routing) and its keys. **Who you can address**, the [roster](#who-can-be-addressed) |
-| **Spoken replies** | **Spoken replies**: Speak replies aloud, the [voice picker](#mission-control-voices), Play sample and the voice download. **Answering by voice**: Plan forms by voice |
+| **Spoken replies** | **Spoken replies**: [Your name](#your-name), Speak replies aloud, the [voice picker](#mission-control-voices), Play sample and the voice download. **Answering by voice**: Plan forms by voice |
 | **On screen** | **Live transcript**, **Confirmation card**, **In the window** (the indicators) |
 | **Recently heard** | **Heard log**: Keep a log of what voice heard, and Clear log. Then the utterances voice heard, how each was matched and what happened, Clear and Show older |
 

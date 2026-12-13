@@ -83,6 +83,9 @@ export interface PermissionModeSpec {
    * what a human may choose, this is what the setting promises on the operator's behalf.
    */
   onDispatch: PermissionMode | null;
+  /** The SDK can enforce sandboxed workspace commands and automatic review on a
+   * resident handoff in this mode. Edit-only approval is insufficient. */
+  residentWorkspaceMode?: PermissionMode;
   /**
    * How to start a session already in `mode`, as launch argv - or null when this harness
    * can only reach a mode by walking its TUI after launch.
@@ -866,6 +869,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
       pickable: ["default", "acceptEdits", "plan", "bypassPermissions", "auto"],
       liveControl: { kind: "cycle" },
       onDispatch: "auto",
+      residentWorkspaceMode: "auto",
       // `--permission-mode <mode>` starts Claude in that mode (verified against 2.1.219;
       // choices: acceptEdits, auto, bypassPermissions, manual, dontAsk, plan). One token
       // differs from our `PermissionMode`: the default mode is `default` on Claude's hooks
@@ -1067,6 +1071,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
       // reviewer. That is the autonomous posture this setting promises; a request the
       // reviewer declines to approve still reaches the card.
       onDispatch: "approveForMe",
+      residentWorkspaceMode: "approveForMe",
       launchArgs: null,
     },
     // A skills directory of its own (`~/.agents/skills`), and no reload command: Codex

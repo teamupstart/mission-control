@@ -196,10 +196,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Repository field resolves to, for the editor's hint (no new route).
   // Antigravity retires the Gemini MCP trust service from POST /api/setup/service.
   // Pull Request writing adds the operator settings pair and the signed writing and staging tools.
+  // The listener's POST /voice/listener/inbox-rewrite answers 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 594);
+  assert.equal(others.length, 595);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "c8668a483c4db3c7c7643b3b004942855499a05fd78938f0e6fd006c66760f7f");
+    "736034ab1aa8ee1594681f297f18efa0d2014426f29daf7408b4817b3a51a2b5");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -248,11 +248,15 @@ struct FixtureUtterance: HoldTranscript {
 }
 
 @MainActor struct Recognizer: SegmentTranscriber {
+    struct Boosting {
+        var withoutAddress: Self? { nil }
+    }
+
     static var pendingDecode: CheckedContinuation<Void, Never>?
     let ctc: Bool? = nil
 
     let directory: URL
-    init(directory: URL) async throws {
+    init(directory: URL, permitsInboxRewrite: ((String, String) async -> Bool)? = nil) async throws {
         self.directory = directory
         if directory.lastPathComponent == "slow-load" {
             while !FileManager.default.fileExists(atPath: directory.appending(path: "ready").path) {
@@ -261,17 +265,17 @@ struct FixtureUtterance: HoldTranscript {
             observe("model loaded")
         }
     }
-    func prime(_ roster: [String]) async throws -> Bool? {
+    func prime(_ roster: [String], words: [VocabularyWord]) async throws -> Boosting? {
         let names = try JSONEncoder().encode(roster)
         observe("prime " + String(decoding: names, as: UTF8.self))
         return nil
     }
 
-    func transcribe(_ segment: Segment, boosting: Bool?, separator: String?) async throws -> FixtureUtterance? {
+    func transcribe(_ segment: Segment, boosting: Boosting?, separator: String?, deferInboxRewrite: Bool) async throws -> FixtureUtterance? {
         try await transcribe(segment, boosting: boosting)
     }
 
-    func transcribe(_ segment: Segment, boosting: Bool?) async throws -> FixtureUtterance? {
+    func transcribe(_ segment: Segment, boosting: Boosting?) async throws -> FixtureUtterance? {
         observe("decode " + segment.label)
         if segment.label == "queued hold" {
             let gate = directory.appending(path: "decode-" + String(getpid()))

@@ -4533,6 +4533,7 @@ export type ServerEvent =
   | { type: "voice_dictation"; windowId: string; target: string; text: string; capture: string; interim: boolean }
   | { type: "voice_dictation_probe"; windowId: string; sequence: number }
   | { type: "voice_confirm_focus"; windowId: string; sequence: number }
+  | { type: "voice_open_inbox"; windowId: string; dictation?: { target: string; capture: string } }
   /**
    * A voice focus ("focus Steve"): the one dashboard window `windowId` opens the session's
    * conversation and puts the caret at the end of its message box, then claims and completes

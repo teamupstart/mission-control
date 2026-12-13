@@ -555,6 +555,7 @@
   "POST /voice/listener/dictation": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /voice/listener/dropped": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /voice/listener/hello": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
+  "POST /voice/listener/inbox-rewrite": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /voice/listener/onset-check": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /voice/listener/speech": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /voice/listener/supervised": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",

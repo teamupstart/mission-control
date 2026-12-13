@@ -907,8 +907,17 @@ fallback stays configured while the flag is off.
 Two things move a resident to its fallback, and the profile can turn off either:
 
 - **The primary harness is unavailable at launch.** Its executable is not installed, or, for
-  Claude Code, `claude auth status` reports it signed out. The launch starts on the fallback
-  instead and says why.
+  Claude Code, `claude auth status` reports it signed out. A signed-out Claude Code can still
+  support an ordinary launch on Codex if the installed CLI can report its effective
+  policy without a model turn. The daemon checks the selected roots and then the
+  actual launch workspace. Claude must confirm Auto mode, no custom permission rules,
+  and a mandatory command sandbox with no direct network access. Include the resident
+  state directory and any additional workspaces in the sandbox write list. The working
+  directory is implicit. Missing executables, incomplete reports, extra roots or
+  incompatible MCP selections block launch. Install or sign in to the primary and
+  launch again, or explicitly choose the other harness as primary and review its
+  permissions. Copilot can start on its
+  separately enforced read-only fallback.
 - **The primary runs out of usage mid-run.** A turn that ends because the account hit its usage
   or spend limit ends the run and launches the same profile revision on the fallback. This includes
   Claude's weekly limit when only its tagged assistant error carries the details, Claude's
@@ -916,32 +925,180 @@ Two things move a resident to its fallback, and the profile can turn off either:
   A prompt that outgrew the model's context window is not a usage
   limit and moves nothing, even when Claude Code closes it as `blocking_limit`. The message you
   sent that the exhausted turn never answered is sent again, once, to the new conversation,
-  including when that turn ended before the message's delivery was recorded. If the new
-  conversation refuses it, the daemon logs why and keeps it as that conversation's unanswered
-  message rather than marking it sent.
+  including when that turn ended before the message's delivery was recorded. A late
+  delivery must match the outbox turn already sending at exhaustion and the same
+  source session, conversation, working directory and work episode. If delivery
+  is uncertain after restart, takeover waits for resolution. Marking the message
+  sent confirms the original request. Retrying starts a new delivery attempt.
+  If a newer request on the original session also exhausts during launch, it
+  replaces the earlier request on the pending handoff. If launch or takeover
+  fails, the original session keeps the newer unanswered request.
+  If the new outbox refuses it, the daemon logs why and keeps the text on the handoff. After
+  the initial attempts, it retries in one minute or at the next move check, whichever
+  comes first. Each retry verifies the destination again. The resident stays on the
+  current harness until the message clears and a later move is eligible.
+  As soon as the outbox accepts a newer operator
+  message for the replacement, it cancels the pending resend. This applies as soon as
+  the task can receive input, even before the daemon finishes recording the replacement
+  session and work episode. The cancellation survives a daemon restart. If takeover
+  fails, the original session keeps its own unanswered message.
 
 A move ends the run it replaces only once the replacement has launched. The launch path's own
 checks run first, then whether the target's harness is installed and signed in, then the loop's
 iteration and spend caps for a move to the fallback. When any refuses, the run stays as it was, still waking, with your message in its conversation, and the
-daemon logs why. Otherwise the run is paused while its replacement launches. If that launch
+daemon logs why. Before checking availability, the daemon saves the unanswered text
+on the original run with its conversation, directory and work episode. Reserving the
+replacement moves that text in one transaction. A restart before reservation restores
+the unanswered state on the original conversation without sending another copy.
+If delivery is confirmed after the source changes conversations, directories
+or work episodes, the daemon retains the exhausted request with its original
+identity. It does not forward that text or replace a newer request.
+The run pauses while its replacement launches. If that launch
 fails, for example because its task cannot be dispatched, the move resumes the run, its task
 stays open, a run whose resume is refused (by its caps, most often) is paused for that reason
-as a wake would pause it, and a return that fails lets the wake go ahead on the fallback. A daemon restart in
-the middle of a move finishes it at the next start: the paused run ends if its replacement
-launched and resumes if it did not.
+as a wake would pause it, and a return that fails lets the wake go ahead on the fallback.
+If you pause or resume the original run while the replacement starts, the daemon
+cancels takeover and keeps your decision, including across a restart. Both sessions
+stay open. The original run keeps its access and its unanswered request for a later
+eligible attempt. Only the attempted replacement stops running as a resident.
+After a restart, the daemon ends the paused run only after it verifies takeover.
+If an older reservation lacks a handoff record, the daemon attempts to resume the
+original run under the usual guardrails. It leaves both sessions and their queued
+input in place. A later eligible exhaustion or return check can start a fresh
+attempt with the original run's current permissions. The older reservation
+stays unverified and cannot take over. If it launched, its opening turn and
+recorded usage count once toward the chain's rolling limits, even while its
+session remains open. If a reserved launch fails or the replacement ends before
+takeover, the daemon records that outcome and returns the unanswered request to
+the original run in one transaction. A newer pause or resume decision stays in
+effect. Startup also recovers requests left on ended attempts by older versions,
+without sending another copy. If a new conversation on the original run also
+exhausts during launch, a failed or cancelled move keeps the earlier request in
+history. Only the newer request can follow a retry after the daemon verifies
+the current conversation, working directory and work episode.
+If the original run ends independently before takeover, the daemon retires the
+attempted residency, including on restart. Its task and session stay open, the
+handoff keeps any held text, and no grant transfers.
+If a fallback launch fails or takeover is refused, the next eligible exhaustion
+can start a fresh attempt. Replaying the old request preserves its result.
+Concurrent triggers share one attempt, and each retry checks current access
+and the original chain's limits. A replacement that launched but could not
+take over still counts toward the chain's iteration and spend caps. Replaying
+the same launch does not charge it twice.
 
 A conversation cannot move between harnesses, so a fallback run always starts a new
 conversation, as [Restart on new profile](#resident-profiles) does. Its new run pins the replaced run's
 revision, keeps its repositories and run instructions, and the replaced task is completed with
-the reason. The fallback run's MCP servers are those its harness can launch: the primary
-harness's own global servers are dropped, and a custom server is kept only when it applies to the
-fallback harness.
+the reason. The Persona snapshot travels with it. A fresh task gets its own session, checkout
+or private workspace and opening turn. Uncommitted edits, transcript history, per-session
+settings and local files do not travel. Use the resident's persistent state for shared notes.
+Completion waits for an idle predecessor with no queued work, unanswered reviews (including
+snoozed ones) or control request. It records the old session's closure alongside task completion,
+even without a worktree. The daemon retries outstanding closures after restart. A pending
+handoff keeps the unanswered message until the replacement outbox accepts it.
+If a newer request on the same source conversation, directory and work episode
+exhausts during launch, takeover carries that request once in place of the
+earlier one. Newer input on the replacement still takes precedence.
+The queued request stays linked to the handoff across restart. The daemon
+checks its destination again before sending and at SDK acceptance.
+A scheduled wake while the primary is unavailable does not count as an answer
+to a held human request. While the task has no session binding, delivery waits.
+If the task switches sessions or the replacement's conversation, working directory
+or work episode changes before delivery,
+the daemon retains the unsent text on the original handoff. Newer operator
+input can proceed without sending the old request to the changed destination.
+After restart, the daemon also checks the previous conversation's queue, even
+when no live session owns it. A conversation change must be confirmed by the
+live session, task binding, work episode and saved SDK session.
+The retained text does not block a return to the primary.
+If residency ends while the session stays open, the daemon keeps any queued
+opening and unanswered request on the original handoff. The session can
+continue processing newer operator input. An uncertain delivery still needs
+operator confirmation.
+If the fallback itself has an unanswered request and its conversation or working
+directory changes within the same work episode, the fallback run keeps the
+earlier request under its original identity, even if a new request arrives
+before the SDK records the change. Return waits for the stored and live
+identities to agree. Only the current unanswered request follows the return.
+
+**Access during a move.** When the predecessor has session access, the replacement
+starts its driver and checks its identity and permissions before sending any opening
+work. Pending reviews or queued work keep the opening on hold. Successful takeover
+queues it once ahead of the unanswered request. A cancelled attempt never sends it.
+If the replacement task switches sessions, changes working directories or
+starts a new work episode in the same conversation before delivery, the daemon
+keeps the unsent opening on the original handoff and lets newer messages
+proceed once the change is confirmed. Revocation during launch prevents
+access from following the move.
+
+A desktop Launch click cannot authorize an unverified sandbox.
+The initial policy and MCP checks run before consuming a click. If the worktree
+check fails after consumption, the launch fails and no grant is applied.
+A move in either direction can continue an existing [grant](security.md#resident-launch-grants)
+at exactly its live scope. Read-only stays read-only. Menu grants still expire on daemon restart.
+Turning access off during the availability check or launch cancels the transfer.
+Turning it back on, even at the same scope, cannot authorize that pending move.
+A profile alone never authorizes it.
+For ordinary moves, enable **Auto mode on dispatch**. Claude Code **Auto** and Codex
+**Approve for me** support the required combination of automatic review and sandboxed
+workspace commands. Enabling fallback leaves the original primary's own sandbox
+and direct network access unchanged, including on resume. The daemon inspects
+the applied policy. It cannot reproduce direct network access or a custom domain
+allowlist across these harnesses. In that case it refuses the move and leaves the
+primary available. For automatic moves, configure an equivalent workspace sandbox
+with no direct network access on the primary. Claude Code must report that sandbox after
+merging settings, without unsandboxed retries or automatic approval just for running
+in the sandbox. The daemon checks Claude's live tool rules and workspace directories
+before moving and again at takeover, including on return. Claude must confirm all
+launch approvals and the rule that redirects questions to the attention inbox.
+Missing or inactive rules block takeover. Extra allow, ask or deny
+rules cannot be reproduced across harnesses. If verification fails, the original
+session stays available. Review the rules and additional directories or continue
+on the original harness. Codex must report the expected workspace, writable roots, network
+restriction and approval reviewer before the first turn. Both running drivers must
+confirm the policy. Subsequent replacements, including the returning primary,
+must enforce that boundary. Tool names and prompts can differ. Gemini's edit
+approval alone cannot enforce this combination. Choose a compatible harness or restore
+the indicated permission mode before moving. If a scheduled wake or availability
+check cannot return a resident to its primary because of permissions, the daemon
+log names the resident, the blocking policy and how to correct it. The fallback
+remains available for work and can return at a later eligible check.
+
+If a replacement changes conversations or work episodes before takeover, its resident
+run ends. Its changed conversation stays open and receives neither the predecessor's
+authority nor its message. The original resident resumes with its unanswered message,
+subject to its normal pause and spend limits. The daemon saves that message on the original
+run before resuming it. After restart it recognizes the message only in the same conversation,
+directory and work episode. It does not send another copy. An answer or a newer message
+retires the saved text.
+
+**MCP compatibility.** For automatic moves choose **Pinned** sources. At launch the daemon
+resolves selections and inherited global servers against the primary harness. Later moves in
+either direction use the running snapshot, even if a catalog changes. The target gets fresh
+per-start tickets for the same stdio, HTTP and SSE servers. A same-named target default cannot
+replace a server. Include both harnesses in each custom server's allowed harnesses.
+All native sources (including plugins and account connectors) cannot be enumerated reliably.
+A native login, missing secret, incompatible name or harness-specific options such as tool
+filters can also prevent a move. The launch error or daemon log names the problem. Choose
+pinned servers with portable credentials, then launch the updated profile. A failed move
+leaves the existing run available. [Copilot](copilot.md#model-fallback) retains its stricter
+sandbox and connector restrictions. Its Codex fallback has no connectors. Only the return
+to Claude Code can restore the pinned primary set. Custom servers used exclusively on that
+primary need only authorize Claude Code.
 
 A run on its fallback wears an amber chip on its Board card, its Console band, the Residents
 drawer and the dock, such as "On fallback: GPT-5.6 Terra, Claude Code usage limit".
 
 **Returning.** A fallback run returns to its primary at a later wake, never in the middle of a
-turn and never because you sent a message:
+turn and never because you sent a message. If the fallback also runs out of usage
+while answering you, the daemon saves the unanswered message for the next eligible
+return. The verified primary receives it once unless newer input supersedes it.
+A failed launch or refused takeover leaves the message with the verified fallback.
+A later eligible wake or availability check can try again. Concurrent checks share
+one attempt, and replay of the old request preserves its failure or refusal. If
+the fallback has entered a new work episode, the daemon retains the earlier
+episode’s text on the fallback run and returns without forwarding that text. A restart during a retry resumes
+the reserved attempt. The fallback closes only after successful takeover.
 
 - At each scheduled wake, the daemon first asks whether the primary is available again: it is
   installed, signed in, and no usage window it used up is still to reset. When it is, the

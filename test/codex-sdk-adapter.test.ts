@@ -3131,3 +3131,54 @@ test("an ordinary Codex session is not stopped by a tool that reaches outside a 
   await handle.stop();
   await drained;
 });
+
+test("resident handoff checks the applied Codex sandbox, writable roots and approval reviewer before turn one", async () => {
+  const expected = {
+    ...threadResponse(THREAD), approvalsReviewer: "auto_review",
+    sandbox: { type: "workspaceWrite", networkAccess: false, writableRoots: ["/work/other", "/state"] },
+  };
+  const opts = { residentWorkspace: true, permissionMode: "approveForMe", extraDirs: ["/work/other"], residentStateDir: "/state" } as const;
+  const options = { ...opts, extraDirs: [...opts.extraDirs] };
+  for (const change of [
+    { approvalPolicy: "never" }, { approvalsReviewer: "user" },
+    { sandbox: { type: "dangerFullAccess" } },
+    { sandbox: { ...expected.sandbox, networkAccess: true } },
+    { sandbox: { ...expected.sandbox, writableRoots: ["/state"] } },
+    { sandbox: { ...expected.sandbox, writableRoots: ["/work/other", "/state", "/outside"] } },
+  ]) {
+    const server = new FakeServer(defaultReplies({ "thread/start": { ...expected, ...change } }));
+    await assert.rejects(() => launch(server, options), /Codex could not confirm/);
+    assert.equal(server.calls("turn/start").length, 0);
+  }
+  const server = new FakeServer(defaultReplies({ "thread/start": expected }));
+  const { handle, drained } = await launch(server, options);
+  assert.equal(handle.residentWorkspaceApplied, true);
+  assert.equal(server.calls("turn/start").length, 1);
+  await handle.stop();
+  await drained;
+});
+
+test("resident primary keeps Codex direct network access and only attests a compatible native policy", async () => {
+  for (const networkAccess of [true, false]) {
+    const server = new FakeServer(defaultReplies({ "thread/start": {
+      ...threadResponse(THREAD), approvalsReviewer: "auto_review",
+      sandbox: { type: "workspaceWrite", networkAccess, writableRoots: [] },
+    } }));
+    const { handle, drained } = await launch(server, { residentWorkspace: "observe", permissionMode: "approveForMe" });
+    assert.equal(handle.residentWorkspaceApplied, !networkAccess);
+    assert.equal(server.calls("turn/start").length, 1);
+    await handle.stop();
+    await drained;
+  }
+});
+
+test("scoped opening binds Codex without starting its first turn", async () => {
+  const server = new FakeServer(defaultReplies());
+  const held: string[] = [];
+  const { handle, events, drained } = await launch(server, { deferResidentOpening: text => { held.push(text); } });
+  assert.equal(server.calls("turn/start").length, 0);
+  assert.deepEqual(held, ["do the thing"]);
+  await handle.stop();
+  await drained;
+  assert.ok(events.some(e => e.kind === "bound"));
+});

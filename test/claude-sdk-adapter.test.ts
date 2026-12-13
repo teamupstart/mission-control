@@ -43,6 +43,8 @@ import { prEditHookFixture } from "./helpers/pr-edit-hook-fixture.ts";
 
 /** A hand-driven query: frames go in when the test says so, controls are recorded. */
 class FakeQuery implements ClaudeSdkQuery {
+  getSettings?: ClaudeSdkQuery["getSettings"];
+  listPermissionRules?: ClaudeSdkQuery["listPermissionRules"];
   recoveryProcessId: number | null = null;
   runtimeClosed?: Promise<void>;
   readonly control: string[] = [];
@@ -148,6 +150,15 @@ function fakeDeps(): { deps: ClaudeSdkDeps; started: Promise<Harnessed> } {
         for await (const turn of prompt) turns.push(turn);
         query.end();
       })();
+      query.getSettings = async () => ({ effective: { sandbox: options.sandbox } });
+      if (options.allowedTools) query.listPermissionRules = async () => ({ state: {
+        originalCwd: options.cwd, managedOnly: false,
+        workspaceDirectories: (options.additionalDirectories ?? []).map(path => ({ path, source: "cliArg" })),
+        rules: [
+          ...(options.allowedTools ?? []).map(rule => ({ source: "cliArg", rule, behavior: "allow", editability: "session" } as const)),
+          ...(options.disallowedTools ?? []).map(rule => ({ source: "cliArg", rule, behavior: "deny", editability: "session" } as const)),
+        ],
+      } });
       resolveStarted({ query, options, turns });
       return query;
     },
@@ -2483,4 +2494,214 @@ test("Claude SDK PreToolUse denies a stale PR edit and allows the current writin
   });
   assert.deepEqual(await call(edit.currentCommand, "current"), {});
   edit.assertRequests("claude", "claude-pr-edit", "/wt/one");
+});
+
+test("resident handoff requires Claude automatic review and fails closed without its command sandbox", async () => {
+  const { deps, started } = fakeDeps();
+  await assert.rejects(claudeSdkSpec(deps).launch(launchOpts({ residentWorkspace: true, permissionMode: "bypassPermissions" })), /automatic review/);
+  const handle = await claudeSdkSpec(deps).launch(launchOpts({
+    residentWorkspace: true, permissionMode: "auto", extraDirs: ["/wt/two"], residentStateDir: "/state",
+  }));
+  const { options } = await started;
+  assert.equal(options.permissionMode, "auto");
+  assert.equal(handle.residentWorkspaceApplied, true);
+  assert.deepEqual(options.sandbox, {
+    enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false,
+    excludedCommands: [], network: { allowedDomains: [], strictAllowlist: true },
+    filesystem: { allowWrite: ["/wt/one", "/wt/two", "/state"] },
+  });
+  await handle.stop();
+});
+
+test("resident handoff refuses a merged Claude sandbox override even in auto mode", async () => {
+  const { deps } = fakeDeps();
+  const start = deps.query;
+  deps.query = async params => {
+    const query = await start(params);
+    query.getSettings = async () => ({ effective: { sandbox: { ...params.options.sandbox, excludedCommands: ["git"] } } });
+    return query;
+  };
+  await assert.rejects(claudeSdkSpec(deps).launch(launchOpts({
+    residentWorkspace: true, permissionMode: "auto",
+  })), /could not confirm the applied command sandbox/);
+});
+
+test("resident primary observes Claude network settings without overriding them or requiring a settings report", async () => {
+  for (const native of [undefined, { enabled: true, network: { allowedDomains: ["example.org"] } }]) {
+    const { deps, started } = fakeDeps();
+    const start = deps.query;
+    deps.query = async params => {
+      const query = await start(params);
+      query.getSettings = async () => ({ effective: { sandbox: native } });
+      return query;
+    };
+    const handle = await claudeSdkSpec(deps).launch(launchOpts({ residentWorkspace: "observe", permissionMode: "auto" }));
+    assert.equal("sandbox" in (await started).options, false);
+    assert.equal(handle.residentWorkspaceApplied, false);
+    await handle.stop();
+  }
+});
+
+test("live Claude policy accepts implicit cwd but still requires every additional write root", async () => {
+  const { deps } = fakeDeps();
+  const start = deps.query;
+  const dirs = ["/secondary", "/state/profile"];
+  let roots = dirs;
+  deps.query = async params => {
+    const query = await start(params);
+    query.getSettings = async () => ({ effective: { sandbox: {
+      ...params.options.sandbox, filesystem: { allowWrite: roots },
+    } } });
+    return query;
+  };
+  const handle = await claudeSdkSpec(deps).launch(launchOpts({
+    residentWorkspace: true, permissionMode: "auto", extraDirs: [dirs[0]!], residentStateDir: dirs[1],
+  }));
+  assert.equal(handle.residentWorkspaceApplied, true);
+  for (roots of [dirs.slice(1), [...dirs, "/other"]]) {
+    await assert.rejects(handle.refreshResidentWorkspace!(), /command sandbox/);
+    assert.equal(handle.residentWorkspaceApplied, false);
+  }
+  await handle.stop();
+});
+
+test("resident primary attests matching native Claude settings only while its permission mode is unchanged", async () => {
+  for (const changed of [false, true]) {
+    const { deps, started } = fakeDeps();
+    const start = deps.query;
+    let report!: () => void;
+    const ready = new Promise<void>(resolve => { report = resolve; });
+    deps.query = async params => {
+      const query = await start(params);
+      query.getSettings = async () => {
+        await ready;
+        return { effective: { sandbox: {
+          enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false,
+          excludedCommands: [], network: { allowedDomains: [], strictAllowlist: true },
+          filesystem: { allowWrite: ["/wt/one"] },
+        } } };
+      };
+      return query;
+    };
+    const handle = await claudeSdkSpec(deps).launch(launchOpts({ residentWorkspace: "observe", permissionMode: "auto", extraDirs: [] }));
+    assert.equal("sandbox" in (await started).options, false);
+    assert.equal(handle.residentWorkspaceApplied, false);
+    if (changed) await handle.setPermissionMode!("acceptEdits");
+    report();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(handle.residentWorkspaceApplied, !changed);
+    await handle.stop();
+  }
+});
+
+for (const direction of ["observe", true] as const) {
+  test(`resident handoff checks live Claude rules on ${direction === true ? "replacement" : "primary"} and invalidates stale approval`, async () => {
+    const { deps, started } = fakeDeps();
+    const start = deps.query;
+    deps.query = async params => {
+      const q = await start(params);
+      if (direction === "observe") q.getSettings = async () => ({ effective: { sandbox: {
+        enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false,
+        excludedCommands: [], network: { allowedDomains: [], strictAllowlist: true },
+        filesystem: { allowWrite: ["/wt/one"] },
+      } } });
+      return q;
+    };
+    const handle = await claudeSdkSpec(deps).launch(launchOpts({ residentWorkspace: direction, permissionMode: "auto" }));
+    const { query } = await started;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(handle.residentWorkspaceApplied, true);
+    const { state } = await query.listPermissionRules!();
+    const allowance = state.rules.find(entry => entry.behavior === "allow")!;
+    const redirect = state.rules.find(entry => entry.behavior === "deny" && entry.rule === "AskUserQuestion")!;
+    assert.ok(allowance && redirect);
+    for (const [reason, rules] of [
+      ["empty report", []],
+      ["missing one approval", state.rules.filter(entry => entry !== allowance)],
+      ["missing question redirect", state.rules.filter(entry => entry !== redirect)],
+      ["duplicate approval masking missing denial", state.rules.map(entry => entry === redirect ? allowance : entry)],
+      ["inactive approval", state.rules.map(entry => entry === allowance ? { ...entry, notInEffect: true } : entry)],
+    ] as const) {
+      query.listPermissionRules = async () => ({ state: { ...state, rules: [...rules] } });
+      await assert.rejects(handle.refreshResidentWorkspace!(), /tool permissions/, reason);
+      assert.equal(handle.residentWorkspaceApplied, false, reason);
+      query.listPermissionRules = async () => ({ state: { ...state, rules: [...state.rules].reverse() } });
+      await handle.refreshResidentWorkspace!();
+      assert.equal(handle.residentWorkspaceApplied, true, "a complete report in any order restores eligibility");
+    }
+    for (const behavior of ["deny", "ask", "allow"] as const) {
+      query.listPermissionRules = async () => ({ state: { ...state, rules: [...state.rules,
+        { source: "projectSettings", behavior, rule: "Bash(git *)", editability: "persistent" }] } });
+      await assert.rejects(handle.refreshResidentWorkspace!(), /custom permission rules/);
+      assert.equal(handle.residentWorkspaceApplied, false);
+    }
+    query.listPermissionRules = undefined;
+    await assert.rejects(handle.refreshResidentWorkspace!(), /tool permissions/);
+    assert.equal(handle.residentWorkspaceApplied, false);
+    await handle.stop();
+  });
+}
+
+test("resident handoff refuses a returning Claude driver with a matching sandbox and extra tool restrictions", async () => {
+  const { deps } = fakeDeps();
+  const start = deps.query;
+  deps.query = async params => {
+    const q = await start(params);
+    const { state } = await q.listPermissionRules!();
+    q.listPermissionRules = async () => ({ state: { ...state, rules: [...state.rules,
+      { behavior: "deny", source: "cliArg", rule: "Edit", editability: "session" }] } });
+    return q;
+  };
+  await assert.rejects(claudeSdkSpec(deps).launch(launchOpts({
+    residentWorkspace: true, permissionMode: "auto",
+  })), /custom permission rules/);
+});
+
+test("launch-time fallback inspects native Claude policy without sending a turn or supplying the sandbox", async () => {
+  for (const variant of ["exact", "network", "roots", "mode", "withheld", "missing", "parse error"]) {
+    const { deps, started } = fakeDeps();
+    const start = deps.query;
+    deps.query = async params => {
+      const q = await start(params);
+      q.setPermissionMode = async mode => ({ mode: variant === "mode" ? "default" : mode });
+      if (variant !== "missing") q.listPermissionRules = async () => ({ state: {
+        originalCwd: "/repo", managedOnly: false, withheld: variant === "withheld", rules: [],
+        workspaceDirectories: (variant === "roots" ? ["/state", "/extra"] : ["/state"]).map(path => ({ path, source: "cliArg" })),
+      } });
+      q.getSettings = async () => ({ errors: variant === "parse error" ? [{}] : [], effective: { sandbox: {
+        enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false,
+        allowUnsandboxedCommands: false, excludedCommands: [],
+        network: { allowedDomains: variant === "network" ? ["example.org"] : [], strictAllowlist: true },
+        filesystem: { allowWrite: ["/state"] },
+      } } });
+      return q;
+    };
+    const verified = await claudeSdkSpec(deps).verifyResidentWorkspace!({
+      cwd: "/repo", extraDirs: [], residentStateDir: "/state", model: null,
+    });
+    assert.equal(verified, variant === "exact", variant);
+    const { options, turns } = await started;
+    assert.deepEqual(turns, []);
+    assert.equal(options.sandbox, undefined);
+    assert.deepEqual(options.tools, []);
+    assert.deepEqual(options.mcpServers, {});
+    assert.equal(options.strictMcpConfig, true);
+    assert.equal(options.persistSession, false);
+    assert.equal(options.abortController?.signal.aborted, true);
+  }
+});
+
+test("scoped opening binds Claude before accepting any work", async () => {
+  const { deps, started } = fakeDeps();
+  const held: string[] = [];
+  const handle = await claudeSdkSpec(deps).launch(launchOpts({
+    residentWorkspace: true, permissionMode: "auto", deferResidentOpening: (text: string) => held.push(text),
+  }));
+  const { options, turns } = await started;
+  assert.ok(options.sessionId);
+  const bound = (await collect(handle.events, e => e.kind === "bound")).find(e => e.kind === "bound");
+  assert.equal(bound?.agentSessionId, options.sessionId);
+  assert.deepEqual(turns, []);
+  assert.deepEqual(held, ["do the thing"]);
+  await handle.stop();
 });

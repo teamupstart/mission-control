@@ -10345,6 +10345,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     probeDictation: (windowId, sequence) => registry.emitQuestionEvent({ type: "voice_dictation_probe", windowId, sequence }),
     confirmFocus: (windowId, sequence) => registry.emitQuestionEvent({ type: "voice_confirm_focus", windowId, sequence }),
     focusSession: event => registry.emitQuestionEvent(event),
+    openInbox: event => registry.emitQuestionEvent(event),
     async resolve(answer) {
       const review = registry.getReview(answer.reviewId);
       if (!featureEnabled(VOICE_FLAG) || review?.kind !== "input" || review.status !== "pending") return false;

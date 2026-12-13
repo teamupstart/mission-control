@@ -31,11 +31,20 @@ writeFileSync(settingsPath, "{}\n");
 // An empty managed-settings root, so the status read never looks at this Mac's real policy.
 process.env.MISSION_MANAGED_SETTINGS_ROOT = join(home, "managed-root");
 
-const { openDb, recordDriverSessionUsage } = await import("../src/server/db.ts");
+const { closeDb, openDb, recordDriverSessionUsage } = await import("../src/server/db.ts");
 const { costTelemetryStatus, setCostConfig } = await import("../src/server/cost.ts");
 const { writeOtelEnv } = await import("../src/shared/claude-settings.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+// Close the database before removing its home. `openDb` starts the WAL checkpoint worker, which
+// opens its own connection to `harness.db` a few milliseconds later on its own thread - and this
+// file's tests are over in about that long. A removal that unlinks `harness.db` first lets the
+// worker's open create it again, behind the removal's directory scan, and the final rmdir then
+// fails with ENOTEMPTY. `closeDb` waits for the worker to close its connection, so nothing is
+// left to write into the home by the time it goes.
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 openDb();
 

@@ -18,9 +18,23 @@ test("preview links retain the line and column on a listed sibling before fallin
   const paths = new Set(["docs/guide.md", "guide.md", "README.md"]);
   const follow = (href: string) => checkoutLinkTarget(href, paths, "docs/index.md");
   assert.deepEqual(follow("guide.md#L42"), { path: "docs/guide.md", line: 42, column: null });
+  assert.deepEqual(follow("./guide.md:12"), { path: "docs/guide.md", line: 12, column: null });
+  assert.deepEqual(follow("guide.md:12:5"), { path: "docs/guide.md", line: 12, column: 5 });
+  assert.deepEqual(follow("./guide.md%3A12"), { path: "docs/guide.md", line: 12, column: null });
   assert.deepEqual(follow("./guide.md?v=2#L8C4"), { path: "docs/guide.md", line: 8, column: 4 });
   assert.deepEqual(follow("README.md#L9"), { path: "README.md", line: 9, column: null });
   assert.equal(follow("missing.md#L9"), null);
+});
+
+test("literal sibling and root names win before parsing locations, fragments or queries", () => {
+  const paths = new Set(["docs/guide.md", "docs/guide.md#L42", "docs/guide.md:12", "docs/guide.md?v=1", "guide.md#L8"]);
+  for (const name of ["guide.md#L42", "guide.md:12", "guide.md?v=1"]) {
+    const literal = { path: `docs/${name}`, line: null, column: null };
+    assert.deepEqual(checkoutLinkTarget(`./${name}`, paths, "docs/index.md"), literal);
+    assert.deepEqual(checkoutLinkTarget(`docs/${name}`, paths, "index.md"), literal);
+  }
+  assert.deepEqual(checkoutLinkTarget("guide.md#L8", paths, "docs/index.md"), { path: "guide.md#L8", line: null, column: null });
+  assert.equal(checkoutLinkTarget("https://example.com/../../guide.md", paths, "docs/index.md"), null);
 });
 
 test("every spelling an agent writes for a mock-up resolves to the one listed file", () => {

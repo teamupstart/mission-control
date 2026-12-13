@@ -247,6 +247,51 @@ test("inbox previews render images, follow Markdown links to plain text in place
   await expect(preview.locator("pre")).toHaveText("Build finished <successfully>");
 });
 
+test("Markdown preview wraps bold prose and keeps the draft on missing links while web links open separately", async ({ dashboard: page, daemon }) => {
+  const url = "https://example.com/notes";
+  const { inbox, preview, back } = await openPreviewForm(page, daemon, "input", "[Index](docs/index.md)", cwd => {
+    writeFileSync(join(cwd, "docs/index.md"), [
+      "# Release checklist",
+      `**${"Review the build results before continuing. ".repeat(8).trim()}**`,
+      `[Missing guide](./missing.md) · [Web notes](${url}) · [Source](./guide.md:12) · [Literal](guide.md#L42)`,
+    ].join("\n\n"));
+    writeFileSync(join(cwd, "docs/guide.md"), "\n".repeat(11) + "Sibling checkpoint");
+    writeFileSync(join(cwd, "docs/guide.md#L42"), "Literal filename");
+    writeFileSync(join(cwd, "guide.md"), "Wrong root file");
+  });
+  await page.context().route(url, route => route.fulfill({ contentType: "text/html", body: "<h1>Web notes</h1>" }));
+  const draft = inbox.getByPlaceholder("Other answer, or add context…");
+  await draft.fill("Retain my feedback");
+  const index = inbox.getByRole("link", { name: "Index" });
+  const dashboardUrl = page.url();
+  await index.click();
+  await expectContentClearsBorder(preview);
+  const article = preview.locator("article");
+  await expect(article.getByRole("heading", { name: "Release checklist" })).toBeVisible();
+  await article.getByRole("link", { name: "Missing guide" }).click();
+  await expect(page).toHaveURL(dashboardUrl);
+  await expect(article.getByRole("heading", { name: "Release checklist" })).toBeVisible();
+  expect(await article.locator("strong").evaluate(el => el.getClientRects().length)).toBeGreaterThan(1);
+  expect(await article.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await capture(preview, "markdown-unresolved", page);
+  const opened = page.waitForEvent("popup");
+  await article.getByRole("link", { name: "Web notes" }).click();
+  const popup = await opened;
+  await expect(popup).toHaveURL(url);
+  await popup.close();
+  await article.getByRole("link", { name: "Source" }).click();
+  await expect(preview.getByText("docs/guide.md:12", { exact: true })).toBeVisible();
+  await expect(preview.locator("pre mark")).toHaveText("Sibling checkpoint");
+  await back.click();
+  await index.click();
+  await article.getByRole("link", { name: "Literal" }).click();
+  await expect(preview.getByText("docs/guide.md#L42", { exact: true })).toBeVisible();
+  await expect(preview.locator("pre")).toHaveText("Literal filename");
+  await back.click();
+  await expect(index).toBeFocused();
+  await expect(draft).toHaveValue("Retain my feedback");
+});
+
 test("inbox web links open separately and preview navigation accepts only listed checkout files", async ({ dashboard: page, daemon }) => {
   const { inbox, preview } = await openPreviewForm(page, daemon, "plan-decisions", PLAN, cwd => {
     writeFileSync(join(cwd, INTENT), `<a href="#checkout:${CARDS}">Open checkout reference</a>`);

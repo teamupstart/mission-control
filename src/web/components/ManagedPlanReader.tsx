@@ -4,7 +4,7 @@ import { CheckoutDocument, LinkedArticle } from "./CheckoutDocument.tsx";
 import { fetchSessionFiles } from "../lib/api.ts";
 import { HTML_PREVIEW_LINK_MESSAGE, HTML_PREVIEW_SANDBOX, htmlPreviewSource, inlinePreviewStyles } from "../lib/htmlPreview.ts";
 import { CHECKOUT_FRAGMENT_PREFIX } from "@shared/checkout-links.ts";
-import { checkoutLinkTarget, workspaceAssetPath } from "../lib/workspaceLinks.ts";
+import { checkoutLinkTarget, mayNameCheckoutFile, workspaceAssetPath } from "../lib/workspaceLinks.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -25,15 +25,6 @@ type CheckoutListing =
   | { state: "loading" }
   | { state: "failed"; error: string }
   | { state: "ready"; paths: ReadonlySet<string> };
-
-/**
- * Whether a link could name a checkout file, so a click on it waits for the listing instead of
- * navigating away. A web link, another scheme and an in-page anchor never do.
- */
-function mayNameCheckoutFile(href: string): boolean {
-  if (href.startsWith(CHECKOUT_FRAGMENT_PREFIX)) return true;
-  return Boolean(href) && !href.startsWith("#") && !href.startsWith("//") && !/^[a-z][a-z\d+.-]*:(?!\d)/i.test(href);
-}
 
 /**
  * Same sandbox as Files and Archives, with exact bundle membership for navigation.

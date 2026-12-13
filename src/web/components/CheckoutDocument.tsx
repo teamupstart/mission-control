@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { SessionFileDocument } from "@shared/types.ts";
 import { fetchSessionFile } from "../lib/api.ts";
+import { mayNameCheckoutFile } from "../lib/workspaceLinks.ts";
 import { HTML_PREVIEW_SANDBOX, htmlPreviewSource, inlinePreviewStyles } from "../lib/htmlPreview.ts";
 import { Markdown } from "./Markdown.tsx";
 
@@ -10,7 +11,9 @@ export function LinkedArticle({ onLink, children }: { onLink: (href: string) => 
     // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- Delegated link handling: Enter on a link fires the same click, and the document keeps its article role.
     <article className="markdown" onClick={(event) => {
       const href = (event.target as Element).closest("a")?.getAttribute("href");
-      if (href && onLink(href)) event.preventDefault();
+      if (href == null) return;
+      // A missing file must never replace the dashboard and its unfinished answer.
+      if (!href || onLink(href) || mayNameCheckoutFile(href)) event.preventDefault();
     }}>{children}</article>
   );
 }

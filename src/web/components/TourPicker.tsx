@@ -7,7 +7,7 @@ import { TOUR_PREFERENCE_ERROR } from "./TourPreferenceNotice.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /** Decorative product shapes, with a generic preview for future catalog registrations. */
-function TourIllustration({ kind }: { kind: TourCatalogEntry["preview"]["illustration"] }): React.JSX.Element {
+export function TourIllustration({ kind }: { kind: TourCatalogEntry["preview"]["illustration"] }): React.JSX.Element {
   return (
     <svg className="tour-picker-illustration" viewBox="0 0 440 148" aria-hidden="true" focusable="false">
       <rect className="tour-art-panel" x="12" y="8" width="416" height="132" rx="10" />
@@ -20,6 +20,18 @@ function TourIllustration({ kind }: { kind: TourCatalogEntry["preview"]["illustr
           <path className="tour-art-check" d={`M34 ${y + 8}l3 3 5-6`} />
           <path className="tour-art-line" d={`M60 ${y + 8}H${[250, 212, 276][i]}`} />
           <rect className="tour-art-panel" x="342" y={y} width="64" height="16" rx="8" />
+        </g>)}
+      </> : kind === "review" ? <>
+        <path className="tour-art-line" d="M52 90h68V60h194v60H120V90m194 0h72" />
+        {[[52, 90], [120, 60], [120, 120], [314, 90], [386, 90]].map(([x, y]) => (
+          <g key={`${x}-${y}`} transform={`translate(${x} ${y})`}>
+            <circle className="tour-art-accent" r="11" />
+            <path className="tour-art-check" d="M-5 0l4 4 6-8" />
+          </g>
+        ))}
+        {[60, 120].map(y => <g key={y}>
+          <rect className="tour-art-card" x="172" y={y - 15} width="88" height="30" rx="6" />
+          <path className="tour-art-line" d={`M188 ${y}h56`} />
         </g>)}
       </> : kind === "residents" ? <>
         {[30, 98, 166].map((x) => (

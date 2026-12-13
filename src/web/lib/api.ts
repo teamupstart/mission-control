@@ -1536,8 +1536,15 @@ const del = (path: string) => request("DELETE", path);
 const pullRequestWritingPath = "/api/skills/pull-request-writing";
 type PullRequestWritingSettingsResult = ActionResult & Partial<PullRequestWritingSettings>;
 
-export const readPullRequestWritingSettings = (signal?: AbortSignal) =>
-  request<PullRequestWritingSettingsResult>("GET", pullRequestWritingPath, undefined, { signal });
+export async function readPullRequestWritingSettings(signal?: AbortSignal): Promise<PullRequestWritingSettingsResult> {
+  const deadline = AbortSignal.timeout(5000);
+  const result = await request<PullRequestWritingSettingsResult>("GET", pullRequestWritingPath, undefined, {
+    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+  });
+  return deadline.aborted && !signal?.aborted
+    ? { ok: false, error: "Loading the active instructions timed out." }
+    : result;
+}
 export const savePullRequestWritingSettings = (update: PullRequestWritingUpdate) =>
   put<PullRequestWritingSettingsResult>(pullRequestWritingPath, { ...update, format: "body" });
 

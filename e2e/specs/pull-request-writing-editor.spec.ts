@@ -102,6 +102,19 @@ test("imports and previews Markdown locally, saves a personal copy for signed dr
   expect(shipped).toContain("For Humans");
   expect(shipped).toContain("For Agents");
   await expect(dashboard.getByText(/^Shipped · Revision [a-f\d]{12}$/)).toBeVisible();
+  const choose = dashboard.getByRole("button", { name: "Choose SKILL.md" });
+  const importDescription = "Load a local SKILL.md into your draft";
+  await expect(choose).toHaveAccessibleDescription(importDescription);
+  await choose.focus();
+  const importTooltip = dashboard.locator(".tooltip").filter({ hasText: importDescription });
+  await expect(importTooltip).toBeVisible();
+  if (process.env.MC_E2E_EVIDENCE === "1") {
+    const dir = artifactsDir("pull-request-writing-editor");
+    mkdirSync(dir, { recursive: true });
+    await dashboard.screenshot({ path: join(dir, "import-control-tooltip.png") });
+  }
+  await markdown.focus();
+  await expect(importTooltip).toBeHidden();
 
   const sourcePath = join(daemon.home, "SKILL.md");
   const imported = `\n${example}\n`;
@@ -282,38 +295,6 @@ for (const { kind, body, headings, ruleCount, listItems, blockquote, code, parag
     if (code) await expect(preview.getByRole("code")).toHaveText(code);
     if (paragraph) await expect(preview.getByRole("paragraph")).toContainText([paragraph]);
     if (bold) await expect(preview.getByRole("strong")).toHaveText(bold);
-    const unclosedHeader = "---\n\nname: example\ndescription: Writing preferences\n\n";
-    const unclosedHeaderWithList = "---\n\nname: example\n\n- Record the result.\n\n";
-    const unclosedExecutionDirective = "---\n\nallowed-tools: Bash\n\n";
-    const fence = "```yaml\nexample: value\n```\n";
-    const fenceWithLiteral = "```yaml\nexample: value\n---\n```\n";
-    for (const [source, error] of [
-      ["---\n\n## Native metadata\ncontext: fork\n---\nBody", /Execution directives and companion imports are unsupported/],
-      ["---\n\n## Native metadata\nname: [\n---\nBody", /line \d+/],
-      ['---\n\n"Unterminated quote\n---\nBody', /Missing closing.*quote/],
-      ["---\n\n- name: example\n---\nDescribe the change.", /Use only name, description, and Mission catalog metadata/],
-      ["---\n\n- Describe the change.\n\n---\n\n```yaml\ncontext: fork\n---\n```\n", /Use only name, description, and Mission catalog metadata/],
-      ["---\n\nVerification: run the tests.\n\n---\n\n```yaml\nexample: value\n---\n```\n", /Use only name, description, and Mission catalog metadata/],
-      ['---\n\n"Use a short title"\n---\nDescribe the change.', /Use only name, description, and Mission catalog metadata/],
-      ['---\n\n"**Use a short title**"\n---\nDescribe the change.', /Use only name, description, and Mission catalog metadata/],
-      ["---\n\nname: example\n", /Close the skill frontmatter/],
-      [unclosedHeader + fence, /Close the skill frontmatter/],
-      [unclosedHeader + fenceWithLiteral, /Close the skill frontmatter/],
-      [unclosedHeaderWithList + fence, /Close the skill frontmatter/],
-      [unclosedHeaderWithList + fenceWithLiteral, /Close the skill frontmatter/],
-      [unclosedExecutionDirective + fence, /Execution directives and companion imports are unsupported/],
-      [unclosedExecutionDirective + fenceWithLiteral, /Execution directives and companion imports are unsupported/],
-    ] as const) {
-      await chooseFile.setInputFiles({ name: "SKILL.md", mimeType: "text/markdown", buffer: Buffer.from(source) });
-      await expect(dashboard.getByRole("alert")).toHaveText(error);
-      await expect(markdown).toHaveValue(body);
-      if (process.env.MC_E2E_EVIDENCE === "1" && kind === "a colon paragraph and list before a fence without a delimiter"
-        && source === unclosedExecutionDirective + fenceWithLiteral) {
-        const dir = artifactsDir("pull-request-writing-editor");
-        mkdirSync(dir, { recursive: true });
-        await dashboard.locator("details").filter({ has: markdown }).screenshot({ path: join(dir, "unclosed-execution-directive-preview.png") });
-      }
-    }
     const url = `${daemon.baseURL}${route}`;
     expect(await (await dashboard.request.get(url)).json()).toMatchObject({ active: { source: "shipped", markdown: shipped } });
 
@@ -323,6 +304,61 @@ for (const { kind, body, headings, ruleCount, listItems, blockquote, code, parag
     await expect(markdown).toHaveValue(body);
   });
 }
+
+test("rejected SKILL.md imports preserve the pending draft and rendered preview", async ({ dashboard, daemon }) => {
+  await togglePreview(dashboard, daemon.baseURL, true);
+  const markdown = await openEditor(dashboard, daemon.baseURL);
+  const shipped = await markdown.inputValue();
+  const body = "---\n\nVerification: run the tests.\n\n- Record the result.\n\n```yaml\nexample: value\n```\n";
+  const chooseFile = dashboard.getByLabel("SKILL.md to import");
+  await chooseFile.setInputFiles({ name: "SKILL.md", mimeType: "text/markdown", buffer: Buffer.from(body) });
+  await expect(markdown).toHaveValue(body);
+  await dashboard.getByRole("button", { name: "Preview", exact: true }).click();
+  const preview = dashboard.getByRole("region", { name: "Instructions preview" });
+  const previewBody = preview.locator(".pr-writing-preview").first();
+  await expect(previewBody.getByRole("code")).toHaveText("example: value");
+  const rendered = await previewBody.innerText();
+  const unclosedHeader = "---\n\nname: example\ndescription: Writing preferences\n\n";
+  const unclosedHeaderWithList = "---\n\nname: example\n\n- Record the result.\n\n";
+  const unclosedExecutionDirective = "---\n\nallowed-tools: Bash\n\n";
+  const fence = "```yaml\nexample: value\n```\n";
+  const fenceWithLiteral = "```yaml\nexample: value\n---\n```\n";
+  for (const [source, error] of [
+    ["---\n\n## Native metadata\ncontext: fork\n---\nBody", /Execution directives and companion imports are unsupported/],
+    ["---\n\n## Native metadata\nname: [\n---\nBody", /line \d+/],
+    ['---\n\n"Unterminated quote\n---\nBody', /Missing closing.*quote/],
+    ["---\n\n- name: example\n---\nDescribe the change.", /Use only name, description, and Mission catalog metadata/],
+    ["---\n\n- Describe the change.\n\n---\n\n```yaml\ncontext: fork\n---\n```\n", /Use only name, description, and Mission catalog metadata/],
+    ["---\n\nVerification: run the tests.\n\n---\n\n```yaml\nexample: value\n---\n```\n", /Use only name, description, and Mission catalog metadata/],
+    ['---\n\n"Use a short title"\n---\nDescribe the change.', /Use only name, description, and Mission catalog metadata/],
+    ['---\n\n"**Use a short title**"\n---\nDescribe the change.', /Use only name, description, and Mission catalog metadata/],
+    ["---\n\nname: example\n", /Close the skill frontmatter/],
+    [unclosedHeader + fence, /Close the skill frontmatter/],
+    [unclosedHeader + fenceWithLiteral, /Close the skill frontmatter/],
+    [unclosedHeaderWithList + fence, /Close the skill frontmatter/],
+    [unclosedHeaderWithList + fenceWithLiteral, /Close the skill frontmatter/],
+    [unclosedExecutionDirective + fence, /Execution directives and companion imports are unsupported/],
+    [unclosedExecutionDirective + fenceWithLiteral, /Execution directives and companion imports are unsupported/],
+  ] as const) {
+    await chooseFile.setInputFiles({ name: "SKILL.md", mimeType: "text/markdown", buffer: Buffer.from(source) });
+    await expect(dashboard.getByRole("alert")).toHaveText(error);
+    await expect(markdown).toHaveValue(body);
+    await expect(preview).toBeVisible();
+    await expect(previewBody).toHaveText(rendered);
+    if (process.env.MC_E2E_EVIDENCE === "1" && source === unclosedExecutionDirective + fenceWithLiteral) {
+      const dir = artifactsDir("pull-request-writing-editor");
+      mkdirSync(dir, { recursive: true });
+      await dashboard.locator("details").filter({ has: markdown }).screenshot({ path: join(dir, "unclosed-execution-directive-preview.png") });
+    }
+  }
+  const url = `${daemon.baseURL}${route}`;
+  expect(await (await dashboard.request.get(url)).json()).toMatchObject({ active: { source: "shipped", markdown: shipped } });
+
+  await dashboard.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(dashboard.getByText(/^Personal copy · Revision [a-f\d]{12}$/)).toBeVisible();
+  expect(await (await dashboard.request.get(url)).json()).toMatchObject({ active: { source: "personal", markdown: body } });
+  await expect(markdown).toHaveValue(body);
+});
 
 test("accepts SKILL.md at 16383 and 16384 UTF-8 bytes and preserves the draft at 16385", async ({ dashboard, daemon }) => {
   await togglePreview(dashboard, daemon.baseURL, true);
@@ -820,6 +856,40 @@ test("a pending read of a newer revision survives a delayed Save and its failed 
   }
 });
 
+test("a timed-out settings read releases the editor after a confirmed Save", async ({ dashboard, daemon }) => {
+  await togglePreview(dashboard, daemon.baseURL, true);
+  const markdown = await openEditor(dashboard, daemon.baseURL);
+  const url = `${daemon.baseURL}${route}`;
+  const saved = "## Keep the confirmed copy after a read timeout";
+  const release = Promise.withResolvers<void>();
+  await dashboard.route(url, async request => {
+    if (request.request().method() === "PUT") {
+      await request.continue();
+      return;
+    }
+    await release.promise;
+    await request.abort().catch(() => {});
+  });
+  try {
+    await markdown.fill(saved);
+    await dashboard.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(dashboard.getByRole("alert").filter({ hasText: "Loading the active instructions timed out." })).toBeVisible();
+    await expect(markdown).toBeEditable();
+    await expect(markdown).toHaveValue(saved);
+    await expect(dashboard.getByText(/^Personal copy · Revision [a-f\d]{12}$/)).toBeVisible();
+    await expect(dashboard.getByRole("button", { name: "Choose SKILL.md" })).toBeEnabled();
+    const persisted = await dashboard.request.get(url);
+    await expect(persisted).toBeOK();
+    expect(await persisted.json()).toMatchObject({ active: { source: "personal", markdown: saved } });
+  } finally {
+    release.resolve();
+    await dashboard.unroute(url);
+  }
+  await dashboard.getByRole("button", { name: "Retry loading instructions" }).click();
+  await expect(dashboard.getByRole("alert")).toHaveCount(0);
+  await expect(dashboard.getByRole("button", { name: "Restore shipped default" })).toBeEnabled();
+});
+
 test("a late successful settings read preserves the newer revision and pending draft", async ({ dashboard, daemon }) => {
   await togglePreview(dashboard, daemon.baseURL, true);
   const markdown = await openEditor(dashboard, daemon.baseURL);
@@ -845,11 +915,13 @@ test("a late successful settings read preserves the newer revision and pending d
     const response = await request.fetch();
     captured.resolve(response);
     await release.promise;
-    await request.fulfill({ response, headers: { ...response.headers(), "x-fixture-late-read": "1" } });
+    await request.fulfill({ response });
   }, { times: 1 });
 
   try {
     await dashboard.getByRole("button", { name: "Retry loading instructions" }).click();
+    const retrying = dashboard.getByText("Retrying instruction load…", { exact: true });
+    await expect(retrying).toBeVisible();
     const held = await captured.promise;
     await expect(held).toBeOK();
     expect(await held.json()).toMatchObject({ revision: earlierRevision, active: { markdown: "## Earlier saved copy" } });
@@ -862,15 +934,10 @@ test("a late successful settings read preserves the newer revision and pending d
     await dashboard.getByText("Skills settings changed. Review the active revision.", { exact: true }).click();
     const reviewedMarkdown = dashboard.getByRole("heading", { name: "Newer saved copy" });
     await expect(reviewedMarkdown).toBeVisible();
+    await expect(retrying).toBeVisible();
 
-    const delivered = dashboard.waitForResponse(response => response.headers()["x-fixture-late-read"] === "1");
     release.resolve();
-    const late = await delivered;
-    expect(late.ok()).toBe(true);
-    expect(await late.json()).toMatchObject({ revision: earlierRevision });
-    await late.finished();
-    // Give the late response a render opportunity before reading the UI once.
-    await dashboard.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(retrying).toHaveCount(0);
     expect(await status.isVisible()).toBe(true);
     expect(await reviewedMarkdown.isVisible()).toBe(true);
     expect(await markdown.inputValue()).toBe(pending);

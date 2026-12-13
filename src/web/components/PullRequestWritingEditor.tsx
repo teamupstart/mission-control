@@ -5,6 +5,7 @@ import { PULL_REQUEST_WRITING_MAX_BYTES } from "@shared/pull-request-writing.ts"
 import { parsePullRequestWriting } from "@shared/pull-request-writing-source.ts";
 import { usePullRequestWritingSettings } from "../useSkills.ts";
 import { Markdown } from "./Markdown.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 
 const PublicationRequirements = lazy(async () => {
   const { default: markdown } = await import("../../../skills/pull-request/PUBLICATION.md?raw");
@@ -21,6 +22,7 @@ export function PullRequestWritingEditor(): React.JSX.Element {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [preview, setPreview] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -79,23 +81,37 @@ export function PullRequestWritingEditor(): React.JSX.Element {
     }
   }
 
+  async function retryRead() {
+    setRetrying(true);
+    try {
+      await refresh();
+    } finally {
+      setRetrying(false);
+    }
+  }
+
   return (
     <details className="pr-writing" data-anchor="skills/pull-request-writing">
-      <summary className="kb-row-label">
-        <span>Pull request writing instructions</span>
-        <span className="kb-row-desc pr-writing-status" role="status">
-          {active ? `${active.source === "personal" ? "Personal copy" : "Shipped"} · Revision ${active.digest.slice(0, 12)}`
-            : settings || readError ? "Active instructions unavailable" : "Loading active instructions…"}
-          {draft && " · Unsaved changes"}
-        </span>
-      </summary>
+      <Tooltip label="Show or hide the Markdown editor and active revision">
+        <summary className="kb-row-label">
+          <span>Pull request writing instructions</span>
+          <span className="kb-row-desc pr-writing-status" role="status">
+            {active ? `${active.source === "personal" ? "Personal copy" : "Shipped"} · Revision ${active.digest.slice(0, 12)}`
+              : settings || readError ? "Active instructions unavailable" : "Loading active instructions…"}
+            {draft && " · Unsaved changes"}
+          </span>
+        </summary>
+      </Tooltip>
       <div className="pr-writing-body">
         {readError && (
           <div>
             <p className="settings-error" role="alert">{readError}</p>
-            <button className="btn" type="button" onClick={() => void refresh()}>Retry loading instructions</button>
+            <Tooltip label="Fetch the current instructions again">
+              <button className="btn" type="button" disabled={retrying} onClick={() => void retryRead()}>Retry loading instructions</button>
+            </Tooltip>
           </div>
         )}
+        {retrying && <p role="status">Retrying instruction load…</p>}
         {settings?.error && <p className="settings-error" role="alert">{settings.error}</p>}
         {revision && (
           <>
@@ -117,26 +133,40 @@ export function PullRequestWritingEditor(): React.JSX.Element {
             {draft && "code" in parsed && <p className="settings-error" role="alert">{parsed.message}</p>}
             {draft && stale && (
               <details className="pr-writing-review">
-                <summary>Skills settings changed. Review the active revision.</summary>
+                <Tooltip label="Compare your unsaved edits with the currently saved instructions">
+                  <summary>Skills settings changed. Review the active revision.</summary>
+                </Tooltip>
                 {active && <div className="pr-writing-preview markdown"><Markdown textOnly>{active.markdown}</Markdown></div>}
-                <button className="btn" type="button" disabled={busy || Boolean(readError)}
-                  onClick={() => { setDraft({ ...draft, revision }); setError(null); editor.current?.focus(); }}>
-                  Keep edits against this revision
-                </button>
+                <Tooltip label="Keep your draft and use the current revision when you save">
+                  <button className="btn" type="button" disabled={busy || Boolean(readError)}
+                    onClick={() => { setDraft({ ...draft, revision }); setError(null); editor.current?.focus(); }}>
+                    Keep edits against this revision
+                  </button>
+                </Tooltip>
               </details>
             )}
             <div className="pr-writing-actions">
-              <button className="btn" type="button" disabled={busy} onClick={() => fileInput.current?.click()}>Choose SKILL.md</button>
-              <button className="btn" type="button" aria-expanded={preview} aria-controls="pr-writing-preview"
-                disabled={!preview && "code" in parsed} onClick={() => setPreview(!preview)}>Preview</button>
-              <button className="btn btn-send" type="button" disabled={busy || !draft || stale || Boolean(readError) || "code" in parsed}
-                onClick={() => { if ("markdown" in parsed) void activate(markdown); }}>
-                Save
-              </button>
-              <button className="btn btn-ghost" type="button" disabled={busy || !draft}
-                onClick={() => { setDraft(null); setError(null); setPreview(false); editor.current?.focus(); }}>Cancel</button>
-              <button className="btn" type="button" disabled={busy || stale || Boolean(readError) || active?.source === "shipped"}
-                onClick={() => void activate(null)}>Restore shipped default</button>
+              <Tooltip label="Load a local SKILL.md into your draft">
+                <button className="btn" type="button" disabled={busy} onClick={() => fileInput.current?.click()}>Choose SKILL.md</button>
+              </Tooltip>
+              <Tooltip label="Show or hide the rendered Markdown and publication requirements">
+                <button className="btn" type="button" aria-expanded={preview} aria-controls="pr-writing-preview"
+                  disabled={!preview && "code" in parsed} onClick={() => setPreview(!preview)}>Preview</button>
+              </Tooltip>
+              <Tooltip label="Make this draft the active personal copy across repositories">
+                <button className="btn btn-send" type="button" disabled={busy || !draft || stale || Boolean(readError) || "code" in parsed}
+                  onClick={() => { if ("markdown" in parsed) void activate(markdown); }}>
+                  Save
+                </button>
+              </Tooltip>
+              <Tooltip label="Discard your unsaved changes and return to the active instructions">
+                <button className="btn btn-ghost" type="button" disabled={busy || !draft}
+                  onClick={() => { setDraft(null); setError(null); setPreview(false); editor.current?.focus(); }}>Cancel</button>
+              </Tooltip>
+              <Tooltip label="Remove your personal copy and activate the shipped instructions">
+                <button className="btn" type="button" disabled={busy || stale || Boolean(readError) || active?.source === "shipped"}
+                  onClick={() => void activate(null)}>Restore shipped default</button>
+              </Tooltip>
             </div>
             <section id="pr-writing-preview" aria-label="Instructions preview" hidden={!preview}>
               {preview && "markdown" in parsed && (
@@ -144,7 +174,9 @@ export function PullRequestWritingEditor(): React.JSX.Element {
                   <p className="kb-row-label">Instructions preview</p>
                   <div className="pr-writing-preview markdown"><Markdown textOnly>{parsed.markdown}</Markdown></div>
                   <details className="pr-writing-review">
-                    <summary>Fixed publication requirements</summary>
+                    <Tooltip label="Show or hide the rules that apply to every pull request">
+                      <summary>Fixed publication requirements</summary>
+                    </Tooltip>
                     <div className="pr-writing-preview markdown">
                       <Suspense fallback={<p>Loading publication requirements…</p>}><PublicationRequirements /></Suspense>
                     </div>

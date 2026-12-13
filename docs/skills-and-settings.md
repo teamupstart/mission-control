@@ -144,7 +144,9 @@ Place required screenshots with alt text in a pull request comment.
 revision. Mission Control leaves the selected file untouched. Choose it again to import
 later edits made outside Settings. **Restore shipped default** removes the override and
 loads the current shipped instructions. If another dashboard saves first, review the
-active revision, then choose **Keep edits against this revision** to retry with your draft.
+active revision. With a pending draft, choose **Keep edits against this revision** before
+retrying. If Restore was interrupted and there are no unsaved edits, review the newly
+loaded copy and click **Restore shipped default** again.
 
 The selected outline takes precedence over suggested repository templates. Explicit task
 requirements, mandatory repository fields, title checks, CI and evidence still apply.

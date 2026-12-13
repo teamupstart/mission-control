@@ -24632,6 +24632,64 @@ button.wf-carried.is-link:focus-visible {
   margin: 8px 0 0;
   min-width: 0;
 }
+.pr-writing {
+  margin: 2px 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel);
+}
+.pr-writing > summary {
+  padding: 9px 10px;
+  cursor: pointer;
+}
+.pr-writing-status {
+  display: block;
+  margin: 2px 0 0 13px;
+}
+.pr-writing-body {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 10px 12px;
+}
+.pr-writing-body > p {
+  margin: 0;
+}
+.pr-writing-body textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 180px;
+  resize: vertical;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--fg);
+  font: 12px/1.55 var(--mono);
+}
+.pr-writing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.pr-writing-preview {
+  max-height: 320px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  margin: 6px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.pr-writing-review {
+  padding: 8px 0;
+}
+.pr-writing-review summary {
+  color: var(--fg);
+  font-size: 12px;
+  cursor: pointer;
+}
 /* Each skill row is a fieldset, with its box supplied by .kb-row. */
 .skill-row {
   margin: 0;

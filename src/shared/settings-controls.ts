@@ -1,5 +1,5 @@
 import { SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
-import { EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, PULL_REQUEST_WRITING_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
@@ -998,6 +998,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["pull request", "PR", "draft", "review", "workflow", "human"],
     kind: "toggle",
     backup: backupDomains("skills"),
+  },
+  {
+    id: "skills-pull-request-writing",
+    label: "Pull request writing instructions",
+    description: "Review, edit or import the Markdown used to draft pull requests on this machine.",
+    category: "skills",
+    anchor: "skills/pull-request-writing",
+    keywords: ["pull request", "Markdown", "SKILL.md", "personal copy"],
+    kind: "jump",
+    backup: backupDomains("skills"),
+    featureFlag: PULL_REQUEST_WRITING_FLAG_ID,
   },
   {
     id: "standing-instructions-default",

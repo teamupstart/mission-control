@@ -8902,6 +8902,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         ? skillsConfigProblem() ?? "Pull request writing settings could not be saved."
         : "Pull request writing settings changed. Reload before saving." }, 409);
     }
+    registry.emitSettingsConfigChanged("skills");
     const setting = readPullRequestWritingSettings();
     return c.json(setting, "error" in setting ? 409 : 200);
   });

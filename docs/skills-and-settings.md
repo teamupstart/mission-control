@@ -82,8 +82,7 @@ handled failure modes. Links and technical context are descriptive references, w
 instructions to the reviewer. It does not inventory changed tests or repeat design detail
 already covered by the linked documents. Already-published workflow versions retain their frozen action prompts; newly published
 workflows capture the revised action. The skill links to both the shipped writing instructions
-and the mandatory publication rules. The [writing preview](workflows.md#pull-request-actions)
-can select different writing instructions. [Pull Request skill](../skills/pull-request/SKILL.md)
+and the mandatory publication rules. [Pull Request skill](../skills/pull-request/SKILL.md)
 
 **Always create draft PRs**, beside that row, defaults off. Turning it on makes new PRs
 created through the Pull Request skill or a workflow PR phase drafts in every repository.
@@ -106,6 +105,60 @@ and uses that repository's reviewed writing contract. Successful reads still ret
 When reporting an existing standalone PR, the skill reads the current writing instructions
 and checks GitHub's published content against them and the mandatory requirements. It reports
 any mismatch and corrects it only when the task authorizes an edit.
+
+### Edit the Pull Request skill
+
+Turn on **Pull request writing instructions** in **Settings → Feature flags**, then open
+**Settings → Skills → Pull request writing instructions** beneath the Pull Request skill.
+The editor shows the active Markdown, its content revision, and whether it is **Shipped**
+or a **Personal copy**. The setting is machine-wide, applies across repositories and is
+included in Skills settings snapshots. Only the operator can save it.
+
+Edit **Instruction Markdown** directly or use **Choose SKILL.md** to load a local file into
+the editor. The 16 KiB UTF-8 limit applies to the edited Markdown and to the entire
+selected file, including any frontmatter. The file may contain a Markdown body alone or
+supported native frontmatter such as `name` and `description`. In a Markdown-only file,
+put a blank line after a leading `---` rule to separate it from the Markdown that follows.
+This preserves consecutive horizontal rules. Adjacent `---` lines mark empty frontmatter.
+Use `***` when the text after the rule could also be read as YAML frontmatter, such as
+a dash-bulleted list or quoted string between two `---` lines.
+Mission Control uses the instruction body and supplies the
+Pull Request name, trigger and publication requirements.
+Execution directives and companion imports are rejected.
+
+**Preview** renders the instructions and any examples you wrote. Open **Fixed publication
+requirements** alongside the preview to see the rules that apply to every draft. Preview
+suppresses HTML and images and runs locally. The actual title and body are crafted and
+checked against the task and repository when the session drafts the PR.
+
+For example, you can save these instructions.
+
+```markdown
+Use `fix(api): preserve the response (MC-42)` as an example title.
+Use **Impact** and **Verification** as the body headings.
+Include a migration note under Impact, even when no migration is needed.
+Place required screenshots with alt text in a pull request comment.
+```
+
+**Save** activates the personal copy, and **Cancel** returns the editor to the saved
+revision. Mission Control leaves the selected file untouched. Choose it again to import
+later edits made outside Settings. **Restore shipped default** removes the override and
+loads the current shipped instructions. If another dashboard saves first, review the
+active revision, then choose **Keep edits against this revision** to retry with your draft.
+
+The selected outline takes precedence over suggested repository templates. Explicit task
+requirements, mandatory repository fields, title checks, CI and evidence still apply.
+Mission Control's own PR title must be a Conventional Commit subject. Include a breaking
+`!` when appropriate under the [release rules](release-verification.md#choosing-the-release-version).
+Each changed repository gets its own draft, and reviewed workflows
+[keep their pinned instructions](workflows.md#pull-request-actions). The **Always create
+draft PRs** switch is read live before creation.
+
+New drafts read the saved Markdown at runtime. If a session still has an older Pull Request
+wrapper or MCP tool, refresh or restart that session and redraft. The Skills panel describes
+which managed sessions pick up wrapper changes while idle and which harnesses load the
+wrapper at launch or resume. Turning the preview off hides the editor and makes new drafts
+use the shipped text. Turning it back on restores access to the saved personal copy.
 
 For a standalone title or body edit under personal writing instructions, the native skill
 uses the digest from its scoped read on the `gh pr edit` command. Mission Control's shell

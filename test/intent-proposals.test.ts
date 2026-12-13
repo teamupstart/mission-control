@@ -33,7 +33,7 @@ const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
 const proposals = await import("../src/server/intent/proposals.ts");
-const { startIntentSummaries, summarizeIntentChange } = await import("../src/server/intent/summary.ts");
+const { parseIntentSummaryReply, startIntentSummaries, summarizeIntentChange } = await import("../src/server/intent/summary.ts");
 const { allLlmRunners } = await import("../src/server/llm/index.ts");
 const { editIntent } = await import("../src/server/intent/edit.ts");
 const { readSessionIntent } = await import("../src/server/intent/read.ts");
@@ -168,6 +168,14 @@ test("intent comparison uses the Goal job's default Haiku model, sends both text
   assert.equal(await summarizeIntentChange(current + "!", proposed, signal), null);
   assert.equal(await summarizeIntentChange(current, proposed + "!", signal), null);
   assert.equal(calls.length, 1);
+});
+
+test("intent summary parser accepts explicit abstention and rejects missing or invalid summaries", () => {
+  assert.deepEqual(parseIntentSummaryReply('{"summary":null}'), { summary: null });
+  assert.equal(parseIntentSummaryReply("{}"), null);
+  for (const summary of [false, "  ", "first\nsecond", "x".repeat(281)]) {
+    assert.equal(parseIntentSummaryReply(JSON.stringify({ summary })), null);
+  }
 });
 
 test("intent summary publishes 280 characters and marks 281, internal newlines, blanks and null unavailable", async (t) => {

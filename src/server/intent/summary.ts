@@ -8,7 +8,11 @@ import { createLimiter, parseModelJson } from "../llm/structured.ts";
 import type { IntentPair, Registry } from "../registry.ts";
 import { untrustedJsonBlock } from "../review/prompt.ts";
 
-const Summary = z.object({ summary: z.string().trim().min(1).max(280).regex(/^[^\r\n]+$/) });
+const Summary = z.object({ summary: z.string().trim().min(1).max(280).regex(/^[^\r\n]+$/).nullable() });
+
+export function parseIntentSummaryReply(raw: string) {
+  return parseModelJson(raw, Summary);
+}
 
 export async function summarizeIntentChange(current: string, proposed: string, signal: AbortSignal): Promise<string | null> {
   // The Goal can be longer than the editor permits. Never summarize a partial comparison.
@@ -22,7 +26,7 @@ export async function summarizeIntentChange(current: string, proposed: string, s
     ...untrustedJsonBlock("intent-change", { current, proposed }),
   ].join("\n");
   const result = await runJobStructured<typeof Summary>(
-    "goal", prompt, (raw) => parseModelJson(raw, Summary), "Intent change summary",
+    "goal", prompt, parseIntentSummaryReply, "Intent change summary",
     { signal, timeoutMs: 30_000, maxAttempts: 1 },
   );
   return result.kind === "ok" ? result.value.summary : null;

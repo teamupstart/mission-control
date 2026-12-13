@@ -151,26 +151,33 @@ export const attachedForeman = { stop: async () => {} };
  * While the shell is attached, watch for the service being removed (Settings > Turn off, or
  * `mctl service uninstall`). The shell never spawned the processes it attached to, so once the plist is
  * gone and the service's daemon has left, nothing would run: `takeOver` starts the shell's own daemon and
- * Foreman, exactly as an app with no service would. Fires once. Returns a function that stops watching.
+ * Foreman, exactly as an app with no service would. It fires once, unless `takeOver` reports that the service still owns the daemon (a removal that failed and was undone), in which case it keeps watching. Returns a function that stops watching.
  */
 export function watchServiceRemoval(options: {
   registered: () => boolean;
-  takeOver: () => Promise<void>;
+  /** Resolves false when the service still owns the daemon (a removal that failed and was undone): keep watching. */
+  takeOver: () => Promise<boolean | void>;
   intervalMs?: number;
   log?: (line: string) => void;
 }): () => void {
-  let done = false;
-  let busy = false;
-  const timer = setInterval(() => {
-    if (done || busy || options.registered()) return;
-    busy = true;
-    done = true;
-    clearInterval(timer);
-    options.log?.("background service removed: the app is starting its own daemon and Foreman");
-    void options.takeOver().catch((error: unknown) => options.log?.("takeover failed: " + (error instanceof Error ? error.message : String(error))));
-  }, options.intervalMs ?? 2000);
-  timer.unref?.();
-  return () => { done = true; clearInterval(timer); };
+  let stopped = false;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  const arm = (): void => {
+    timer = setInterval(() => {
+      if (stopped || options.registered()) return;
+      if (timer) clearInterval(timer);
+      timer = null;
+      options.log?.("background service removed: the app is starting its own daemon and Foreman");
+      void options.takeOver().then((tookOver) => {
+        if (tookOver !== false || stopped) return;
+        options.log?.("background service is still registered: watching for its removal again");
+        arm();
+      }).catch((error: unknown) => options.log?.("takeover failed: " + (error instanceof Error ? error.message : String(error))));
+    }, options.intervalMs ?? 2000);
+    timer.unref?.();
+  };
+  arm();
+  return () => { stopped = true; if (timer) clearInterval(timer); };
 }
 
 export type RecoveryChoice = "restart" | "turn-off" | "wait";

@@ -516,11 +516,15 @@ app.whenReady().then(async () => {
         // The plist goes before the service's daemon finishes leaving. Starting now would adopt it and then
         // find nothing running, so wait until the port is free.
         for (let i = 0; i < 80 && await daemonCompatibility() !== "unreachable"; i += 1) await new Promise((r) => setTimeout(r, 500));
+        // A removal that failed puts the plist back and leaves the daemon running: that daemon is still the
+        // service's, so adopting it would leave the app with nothing it can manage. Keep watching instead.
+        if (serviceRegistered(process.env.HOME ?? homedir()) || await daemonCompatibility() !== "unreachable") { requireFreshDaemon = true; return false; }
         // Quitting while the old daemon was leaving: the drain already ran against the attached controller, so
         // processes started now would never be stopped.
         if (isQuitting()) return;
         backgroundStart = ownProcesses();
         await backgroundStart.ready;
+        return true;
       },
       log: logMain,
     })

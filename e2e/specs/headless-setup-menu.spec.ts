@@ -51,7 +51,7 @@ const launchctl = join(scratch, "launchctl");
 writeFileSync(launchctl, [
   "#!/bin/sh",
   'case "$1" in',
-  '  print) l=${2##*/}; [ -f "' + loadedJobs + '/$l" ] && { echo "pid = 4242"; exit 0; } || exit 113 ;;',
+  '  print) l=${2##*/}; [ -f "' + loadedJobs + '/$l" ] && { echo "pid = $(curl -s http://127.0.0.1:$MISSION_PORT/api/health | grep -o \'"pid":[0-9]*\' | cut -d: -f2)"; exit 0; } || exit 113 ;;',
   '  bootstrap) l=$(basename "$3" .plist); : > "' + loadedJobs + '/$l"; exit 0 ;;',
   '  bootout) rm -f "' + loadedJobs + '/${2##*/}"; exit 0 ;;',
   "esac",

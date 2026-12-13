@@ -24,7 +24,7 @@ writeFileSync(launchctl, [
   "#!/bin/sh",
   'verb="$1"; target="$2"',
   'case "$verb" in',
-  '  print) l=${target##*/}; [ -f "' + loadedDir + '/$l" ] && { echo "pid = 4242"; exit 0; } || exit 113 ;;',
+  '  print) l=${target##*/}; [ -f "' + loadedDir + '/$l" ] && { echo "pid = $(curl -s http://127.0.0.1:$MISSION_PORT/api/health | grep -o \'"pid":[0-9]*\' | cut -d: -f2)"; exit 0; } || exit 113 ;;',
   '  bootstrap) l=$(basename "$3" .plist); : > "' + loadedDir + '/$l"; exit 0 ;;',
   '  bootout) l=${target##*/}; rm -f "' + loadedDir + '/$l"; exit 0 ;;',
   "  *) exit 0 ;;",

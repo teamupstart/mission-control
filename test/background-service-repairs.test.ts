@@ -288,3 +288,32 @@ test("a health answer counts only when it names the process launchd owns", async
     await daemon.close();
   }
 });
+
+test("a removal that was undone re-arms the watcher, so the later real removal still takes over", async () => {
+  const { watchServiceRemoval } = await import("../src/main/background-service.ts");
+  let registered = false;
+  const outcomes = [false, true];
+  let calls = 0;
+  const stop = watchServiceRemoval({
+    registered: () => registered,
+    takeOver: async () => { calls++; const outcome = outcomes.shift()!; registered = !outcome; return outcome; },
+    intervalMs: 5,
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(calls, 1, "the first takeover found the service still owning the daemon and put the plist back");
+  registered = false;
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(calls, 2, "the next removal is taken over");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(calls, 2, "and only once");
+  stop();
+});
+
+test("a failed install that is rolled back completely says nothing was left installed", async () => {
+  const f = fixture();
+  f.fake.knobs.failBootstrap = FOREMAN_LABEL;
+  const result = await installService({ ...f, ld: f.fake.ld, sleep: noSleep });
+  assert.equal(result.ok, false);
+  assert.match(result.ok ? "" : result.message, /Nothing was left installed/);
+  assert.equal(f.fake.loaded.size, 0);
+});

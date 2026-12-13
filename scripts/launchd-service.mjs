@@ -240,16 +240,19 @@ export async function installService({ home, executable, appRoot, stateDir, env 
     snapshots.push({ label: job.label, path, text: readPlist(path), wasLoaded: await isLoaded(ld, job.label) });
   }
 
+  // Every step is attempted whatever an earlier one did, and what could not be undone is returned.
   const rollback = async () => {
+    const problems = [];
+    const attempt = async (what, work) => { try { await work(); } catch (error) { problems.push(what + ": " + (error?.message ?? error)); } };
     for (const snap of [...snapshots].reverse()) {
-      if (await isLoaded(ld, snap.label)) await bootoutAndWait(ld, snap.label, sleep);
-      if (snap.text === null) rmSync(snap.path, { force: true });
-      else writeFileSync(snap.path, snap.text);
+      await attempt("stopping " + snap.label, async () => { if (await isLoaded(ld, snap.label)) await bootoutAndWait(ld, snap.label, sleep); });
+      await attempt("restoring " + snap.path, async () => { if (snap.text === null) rmSync(snap.path, { force: true }); else writeFileSync(snap.path, snap.text); });
     }
-    for (const old of older) writeFileSync(old.path, old.text);
+    for (const old of older) await attempt("restoring " + old.path, async () => { writeFileSync(old.path, old.text); });
     for (const snap of [...snapshots, ...older]) {
-      if (snap.wasLoaded && snap.text !== null) await ld.bootstrap(snap.path);
+      if (snap.wasLoaded && snap.text !== null) await attempt("reloading " + snap.label, async () => { await ld.bootstrap(snap.path); });
     }
+    return problems;
   };
 
   mkdirSync(stateDir, { recursive: true });
@@ -274,8 +277,9 @@ export async function installService({ home, executable, appRoot, stateDir, env 
       written.push(path);
     }
   } catch (error) {
-    await rollback().catch(() => undefined);
-    return { ok: false, reason: "launchctl", message: (error instanceof Error ? error.message : String(error)) + ". Nothing was left installed." };
+    const problems = await rollback();
+    const base = error instanceof Error ? error.message : String(error);
+    return { ok: false, reason: "launchctl", message: problems.length ? base + ". The install was only partly undone (" + problems.join("; ") + "). Run mctl service status." : base + ". Nothing was left installed." };
   }
   return { ok: true, plists: written };
 }

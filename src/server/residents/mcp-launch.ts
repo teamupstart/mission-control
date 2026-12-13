@@ -16,7 +16,6 @@ import {
 import { residentFallbackWithholdsMcp, type ResidentMcpNativeSources, type ResidentProfileRevision } from "@shared/residents.ts";
 import { STATE_DIR, residentMcpLauncherPath } from "../config.ts";
 import type { ResidentMcpEntry, ResidentMcpLaunch } from "../harness/types.ts";
-import { geminiServerNameProblem } from "../harness/gemini/resident-mcp.ts";
 import { resolveMissionMcpRuntime } from "../mission-mcp.ts";
 import type { GlobalMcpDefinition, GlobalMcpRead } from "./mcp-catalog.ts";
 import {
@@ -289,8 +288,6 @@ export async function resolveMoveMcp(
   for (const server of snapshot) {
     const { name, transport, options, secrets } = server;
     if (name.toLowerCase() === RESIDENT_MCP_RESERVED_NAME) return fail("Rename the server that conflicts with Mission Control.");
-    const nameProblem = control.mechanism === "gemini-home-overlay" && geminiServerNameProblem(name);
-    if (nameProblem) return fail(`Rename ${name}: ${nameProblem}`);
     if (server.harnessLogin) return fail(`${name} needs its original harness login. Configure a scoped custom server instead.`);
     if (transport.type === "redacted") return fail(`${name} was redacted. Restore its credentials and relaunch.`);
     if (!restricted && Object.keys(options).length) return fail(`${name} uses harness-specific MCP options or tool filters. Configure a portable definition.`);

@@ -30,7 +30,7 @@ import { decideWaitMode } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
 import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
 import { registerTrustedFolderRoutes } from "./trust/folder-routes.ts";
-import { newBroadAllowlistEntryRefusal } from "./trust/folder-validation.ts";
+import { BroadAllowlistEntryError, refuseNewBroadAllowlistEntry } from "./trust/folder-validation.ts";
 import { registerCopilotDocsRoutes, registerCopilotMemoryRoutes, registerCopilotSettingsRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
 import { copilotToolGate } from "./copilot/tool-gate.ts";
 import { copilotCaller } from "./copilot/caller.ts";
@@ -1943,6 +1943,12 @@ function announceRepoIndexChanged(registry: Registry): void {
   }
 }
 
+/** A config route's answer to an owner that refused a new broad allowlist entry; rethrows anything else. */
+function broadEntryAnswer(c: Context, error: unknown): Response {
+  if (error instanceof BroadAllowlistEntryError) return c.json({ error: error.message }, 400);
+  throw error;
+}
+
 function scanUnavailableAnswer(c: Context, error: unknown): Response {
   if (!isScanUnavailable(error)) throw error;
   return c.json({ error: `workspace scan unavailable: ${error.message}` }, 503);
@@ -3070,6 +3076,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     patch: Parameters<SettingsOwners["workflows"]>[0],
     confirmation?: WorkflowSettingsPatch["retentionConfirmation"],
   ) => {
+    refuseNewBroadAllowlistEntry(getWorkflowPolicy().repoAllowlist, patch.repoAllowlist);
     if (retentionNeedsConfirmation(patch.retention, confirmation)) throw new InvalidSettingValue(retentionConfirmationError);
     const error = patch.kindWorkflowDefaults && workflowDefaultError(patch.kindWorkflowDefaults);
     if (error) throw new InvalidSettingValue(error);
@@ -3080,14 +3087,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, WorkflowSettingsPatchSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
     const { retentionConfirmation, retentionRepairFrom, ...patch } = parsed.data;
-    const broad = newBroadAllowlistEntryRefusal(getWorkflowPolicy().repoAllowlist, patch.repoAllowlist);
-    if (broad) return c.json({ error: broad }, 400);
     if (retentionRepairFrom && (getWorkflowRetentionForSweep() !== null || retentionRepairFrom.mode !== workflowHistoryMode()
       || !isDeepStrictEqual(retentionRepairFrom.limits, getWorkflowPolicy().retention))) {
       return c.json({ error: "Retention settings changed. Reload Workflow settings before repairing them." }, 409);
     }
     try { applyWorkflowPreferences(patch, retentionConfirmation); }
     catch (error) {
+      if (error instanceof BroadAllowlistEntryError) return broadEntryAnswer(c, error);
       if (error instanceof InvalidSettingValue) return c.json({ error: error.message }, 409);
       throw error;
     }
@@ -3131,8 +3137,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.put("/api/workflows/config", async (c) => {
     const parsed = await parseBody(c, WorkflowConfigWriteSchema);
     if (!parsed.ok) return parsed.res;
-    const broad = newBroadAllowlistEntryRefusal(getWorkflowPolicy().repoAllowlist, parsed.data.repoAllowlist);
-    if (broad) return c.json({ error: broad }, 400);
+    // This legacy route replaces the policy through `setWorkflowPolicy`, not the Workflows owner.
+    try { refuseNewBroadAllowlistEntry(getWorkflowPolicy().repoAllowlist, parsed.data.repoAllowlist); }
+    catch (error) { return broadEntryAnswer(c, error); }
     let retention;
     try { retention = legacyWorkflowRetention(parsed.data.retention); }
     catch (error) {
@@ -8565,6 +8572,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   };
   const applyForemanSettings: SettingsOwners["foreman"] = patch => {
     const before = getForemanConfig();
+    refuseNewBroadAllowlistEntry(before.repoAllowlist, patch.repoAllowlist);
     const config = setForemanConfig(patch);
     foremanSettingsSaved(before, config);
     return config;
@@ -8573,9 +8581,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.put("/api/foreman/config", async (c) => {
     const parsed = await parseBody(c, ForemanConfigPatchSchema);
     if (!parsed.ok) return parsed.res;
-    const broad = newBroadAllowlistEntryRefusal(getForemanConfig().repoAllowlist, parsed.data.repoAllowlist);
-    if (broad) return c.json({ error: broad }, 400);
-    return c.json(applyForemanSettings(parsed.data));
+    try { return c.json(applyForemanSettings(parsed.data)); }
+    catch (error) { return broadEntryAnswer(c, error); }
   });
   app.get("/api/foreman/status", async (c) => {
     await modelCatalogs?.ensureCodexCatalog();
@@ -8888,6 +8895,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     publishSettingsStatus(registry);
   };
   const applyInspectorSettings: SettingsOwners["inspector"] = patch => {
+    refuseNewBroadAllowlistEntry(getInspectorConfig().repoAllowlist, patch.repoAllowlist);
     const next = setInspectorConfig(patch);
     inspectorSettingsSaved();
     return next;
@@ -8899,9 +8907,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (parsed.data.localReview !== undefined && !featureEnabled(LOCAL_INSPECTOR_FLAG_ID)) {
       return c.json({ error: "This feature is disabled.", feature: LOCAL_INSPECTOR_FLAG_ID }, 404);
     }
-    const broad = newBroadAllowlistEntryRefusal(getInspectorConfig().repoAllowlist, parsed.data.repoAllowlist);
-    if (broad) return c.json({ error: broad }, 400);
-    return c.json(applyInspectorSettings(parsed.data));
+    try { return c.json(applyInspectorSettings(parsed.data)); }
+    catch (error) { return broadEntryAnswer(c, error); }
   });
   // The ledger. This is what makes dry-run legible: without somewhere to read what it
   // WOULD have said, a preview mode is indistinguishable from a broken one.
@@ -9150,6 +9157,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Only the config is separate, and it is separate because the grant is.
   const applyShippingSettings: SettingsOwners["shipping"] = patch => {
     const before = getShippingConfig();
+    refuseNewBroadAllowlistEntry(before.repoAllowlist, patch.repoAllowlist);
     const next = setShippingConfig(patch);
     // The Stacked pull requests default decides which readiness stamps still stand, so a
     // dependent that would now wait for merge stops reading as ready at once.
@@ -9162,9 +9170,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.put("/api/shipping/config", async (c) => {
     const parsed = await parseBody(c, ShippingConfigPatchSchema);
     if (!parsed.ok) return parsed.res;
-    const broad = newBroadAllowlistEntryRefusal(getShippingConfig().repoAllowlist, parsed.data.repoAllowlist);
-    if (broad) return c.json({ error: broad }, 400);
-    return c.json(applyShippingSettings(parsed.data));
+    try { return c.json(applyShippingSettings(parsed.data)); }
+    catch (error) { return broadEntryAnswer(c, error); }
   });
 
   // --- Harnesses: dispatch-time defaults for launched sessions (localhost only) ---

@@ -6,8 +6,11 @@
 // invisible until it lies to someone; two features deciding whether to act on the
 // operator's behalf is exactly when you do not want two matchers.
 
-/** Drop a single trailing "/" (keeping bare "/") so "/repo/" and "/repo" compare equal. */
-function stripTrailingSlash(p: string): string {
+/**
+ * Drop a single trailing "/" (keeping bare "/") so "/repo/" and "/repo" compare equal. The one
+ * normalization every allowlist comparison uses, the matcher's and the trusted-folder writers'.
+ */
+export function stripTrailingSlash(p: string): string {
   return p.length > 1 && p.endsWith("/") ? p.slice(0, -1) : p;
 }
 

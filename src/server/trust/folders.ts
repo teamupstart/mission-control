@@ -6,7 +6,7 @@
 // without being indexed.
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { cwdAllowlisted } from "@shared/allowlist.ts";
+import { cwdAllowlisted, stripTrailingSlash } from "@shared/allowlist.ts";
 import { REPO_ALLOWLIST_MAX } from "@shared/protocol.ts";
 import { MAX_INDEXED_DIRECTORIES } from "@shared/repo-index.ts";
 import {
@@ -32,7 +32,6 @@ import { getWorkflowPolicy, patchWorkflowPolicy } from "../workflows/config.ts";
 import {
   broadAllowlistEntryRefusal,
   isFolderDirectory,
-  stripTrailingSlash,
   validateTrustedFolder,
 } from "./folder-validation.ts";
 

@@ -39,6 +39,8 @@ const { setRepoIndexConfig } = await import("../src/server/repo-index.ts");
 const { TRUSTED_FOLDERS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { REPO_ALLOWLIST_MAX } = await import("../src/shared/protocol.ts");
 const { indexedRootFor, TRUSTED_FOLDER_GRANTS } = await import("../src/shared/trusted-folders.ts");
+const { isRepositoryDirectory } = await import("../src/server/trust/folder-validation.ts");
+const { scanRepos } = await import("../src/server/repos.ts");
 const { DEFAULT_ADD_GRANTS } = await import("../src/web/lib/trust.ts");
 type ServerEvent = import("../src/shared/types.ts").ServerEvent;
 type TrustedFolderWriteResult = import("../src/shared/trusted-folders.ts").TrustedFolderWriteResult;
@@ -162,7 +164,6 @@ test("each unsafe or unsuitable folder is refused with its own sentence and writ
     [join(pools, "slot"), /is inside Mission Control's state directory/],
     [repoA, /is a repository; add it in Add repositories/],
     [bare, /is a repository; add it in Add repositories/],
-    [join(repoA, ".git"), /is a repository; add it in Add repositories/],
   ];
   for (const [path, sentence] of cases) {
     const res = await folders("POST", { path });
@@ -173,6 +174,37 @@ test("each unsafe or unsuitable folder is refused with its own sentence and writ
   assert.deepEqual(lists(), { foreman: [], workflows: [], inspector: [] });
   assert.deepEqual(getRepoIndexConfig().directories, []);
   assert.deepEqual(configChanges(), []);
+});
+
+test("folder validation and the index walk agree on what is a repository", async () => {
+  const kinds = join(home, "kinds");
+  const linked = join(kinds, "linked");
+  const dangling = join(kinds, "dangling");
+  const plain = join(kinds, "plain");
+  mkdirSync(dangling, { recursive: true });
+  mkdirSync(plain);
+  symlinkSync(join(kinds, "nowhere"), join(dangling, ".git"));
+  execFileSync("git", ["-C", repoA, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "base"]);
+  execFileSync("git", ["-C", repoA, "worktree", "add", "-q", linked], { stdio: "ignore" });
+  try {
+    const cases: [string, string, boolean][] = [
+      ["work tree", repoA, true],
+      ["linked worktree", linked, true],
+      ["bare repository", bare, true],
+      ["dangling .git", dangling, true],
+      [".git directory of a work tree", join(repoA, ".git"), false],
+      ["plain folder", plain, false],
+      ["folder inside a work tree", insideWorkTree, false],
+    ];
+    for (const [name, path, repository] of cases) {
+      const indexed = (await scanRepos([path])).length > 0;
+      assert.equal(indexed, repository, `index walk: ${name}`);
+      assert.equal(isRepositoryDirectory(path), indexed, `validation agrees with the index walk: ${name}`);
+    }
+  } finally {
+    execFileSync("git", ["-C", repoA, "worktree", "remove", "--force", linked], { stdio: "ignore" });
+    rmSync(kinds, { recursive: true, force: true });
+  }
 });
 
 test("a plain folder inside another work tree is trusted: the entry covers only what is beneath it", async () => {

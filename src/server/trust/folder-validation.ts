@@ -7,12 +7,15 @@
 // `trusted-folders` preview is on the older allowlist writers too, check an entry when it is saved.
 // Only a folder trusted through `/api/trust/folders` is stored as its resolved path, so a symlink
 // re-pointed later cannot widen it; the older allowlist writers store entries as given.
-import { lstatSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { realpathSync, statSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
+import { stripTrailingSlash } from "@shared/allowlist.ts";
 import { TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { CHECK_WORKTREES_DIR, STATE_DIR, WORKTREE_POOLS_DIR, WORKTREES_DIR } from "../config.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
+import { InvalidSettingValue } from "../settings-dispatcher.ts";
 import { canonicalize, expandHome, resolvesAtOrAboveHome } from "../repo-index-config.ts";
+import { repositoryAtPath } from "../repos.ts";
 import { sameOrInsideAny } from "../util/path-identity.ts";
 
 /** Mission Control's own roots, each with the name a refusal reads it by. */
@@ -78,20 +81,32 @@ export function newBroadAllowlistEntryRefusal(
 }
 
 /**
- * A directory that is a repository by the index walk's own rule (`scan` in `repos.ts`): it holds
- * a `.git` entry, the top level of a work tree or a linked worktree, or it is Git metadata itself
- * (`HEAD` beside `objects/` and `refs/`), a bare repository or a `.git` directory. A folder that
- * only sits somewhere inside another work tree is none of these.
+ * A new broad entry refused by an allowlist owner. An `InvalidSettingValue`, so any settings
+ * caller already treats it as a refused value; the config routes answer it with 400 and its
+ * sentence.
+ */
+export class BroadAllowlistEntryError extends InvalidSettingValue {}
+
+/**
+ * Throw `BroadAllowlistEntryError` when `next` adds an entry `newBroadAllowlistEntryRefusal`
+ * refuses. Called by each allowlist owner before it saves (the Foreman, Workflows, GitHub
+ * Inspector and Shipping settings writers in `buildApp`), so every caller of an owner is guarded,
+ * not only the route that happens to front it.
+ */
+export function refuseNewBroadAllowlistEntry(previous: readonly string[], next: readonly string[] | undefined): void {
+  const refusal = newBroadAllowlistEntryRefusal(previous, next);
+  if (refusal) throw new BroadAllowlistEntryError(refusal);
+}
+
+/**
+ * A directory the index walk would record as a repository, asked through the walk's own rule
+ * (`repositoryAt` in `repos.ts`) so validation and the index can never disagree: the top level of
+ * a work tree or a linked worktree, or a bare repository. A directory whose Git metadata cannot be
+ * read counts too, so a folder is never trusted on an answer the walk itself would not give. A
+ * folder that only sits somewhere inside another work tree is none of these.
  */
 export function isRepositoryDirectory(dir: string): boolean {
-  if (exists(join(dir, ".git"))) return true;
-  try {
-    return statSync(join(dir, "HEAD")).isFile()
-      && statSync(join(dir, "objects")).isDirectory()
-      && statSync(join(dir, "refs")).isDirectory();
-  } catch {
-    return false;
-  }
+  return repositoryAtPath(dir).kind !== "none";
 }
 
 /** Whether `dir` exists now as a directory that is not a repository: a folder entry. */
@@ -137,16 +152,3 @@ function refuse(error: string): TrustedFolderValidation {
   return { ok: false, error };
 }
 
-/** Present at all, even as a link that no longer resolves: a dangling `.git` still marks a repository. */
-function exists(path: string): boolean {
-  try {
-    lstatSync(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function stripTrailingSlash(p: string): string {
-  return p.length > 1 && p.endsWith("/") ? p.slice(0, -1) : p;
-}

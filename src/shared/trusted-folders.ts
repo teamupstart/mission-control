@@ -4,7 +4,7 @@
 // honours it, so nothing here changes a gate. Browser-safe: the daemon validates and writes, the
 // dashboard reads the view and calls the routes. See `docs/configuration.md#trusted-folders-preview`.
 import { z } from "zod";
-import { cwdAllowlisted } from "./allowlist.ts";
+import { cwdAllowlisted, stripTrailingSlash } from "./allowlist.ts";
 
 /**
  * The grants a trusted folder gives, by the allowlist each one is written to. The same set
@@ -84,10 +84,6 @@ export interface TrustedFolderWriteResult extends TrustedFoldersView {
    * each repository when removing the folder.
    */
   repositoryScanError: string | null;
-}
-
-function stripTrailingSlash(p: string): string {
-  return p.length > 1 && p.endsWith("/") ? p.slice(0, -1) : p;
 }
 
 /**

@@ -121,31 +121,21 @@ test("prose that merely quotes a background flag is still prose", () => {
   );
 });
 
-test("Gemini Node-launched ACP/MCP background workers are excluded and npm installs never match", () => {
-  const nodeEntry = "node /opt/node_modules/@google/gemini-cli/dist/index.js";
+test("agy's own subcommands are background workers, while an agy session is Gemini", () => {
   for (const bg of [
-    "gemini --acp",
-    "gemini --experimental-acp",
-    "gemini mcp",
-    `${nodeEntry} --acp`,
-    `${nodeEntry} --experimental-acp`,
-    `${nodeEntry} mcp`,
-    `node --no-warnings /opt/node_modules/@google/gemini-cli/dist/index.js --acp`,
+    "agy acp --disable-telemetry",
+    "/Users/me/.local/bin/agy acp --disable-telemetry --gemini-dir /tmp/x",
+    "agy models",
+    "agy usage --json",
+    "agy update",
   ]) {
     assert.equal(isBackgroundAgent(bg), true, `expected background: ${bg}`);
     assert.equal(classifyAgent(bg), null, `background worker must not classify as session: ${bg}`);
   }
-
-  for (const live of [
-    "gemini --model gemini-2.5-pro",
-    `${nodeEntry} --model gemini-2.5-pro`,
-    `${nodeEntry} -p Explain why --acp is excluded`,
-  ]) {
+  for (const live of ["agy", "agy --model gemini-4-neon-high", "/Users/me/.local/bin/agy"]) {
     assert.equal(isBackgroundAgent(live), false, `expected live session: ${live}`);
     assert.equal(classifyAgent(live), "gemini", `expected gemini classification: ${live}`);
   }
-
-  const installCmd = "npm install -g @google/gemini-cli";
-  assert.equal(classifyAgent(installCmd), null, "npm install must not create a phantom Gemini card");
-  assert.equal(isBackgroundAgent(installCmd), false);
+  // The Gemini CLI itself is no longer a session harness.
+  assert.equal(classifyAgent("gemini --model gemini-2.5-pro"), null);
 });

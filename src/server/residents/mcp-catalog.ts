@@ -19,8 +19,7 @@ import { RESIDENT_AGENTS, type ResidentAgent } from "@shared/residents.ts";
 import { isWorkUnitHeaderReference } from "@shared/work-unit.ts";
 import type { ResidentMcpOptions } from "../harness/types.ts";
 import { operatorCodexHome } from "../harness/codex/resident-home.ts";
-import { geminiServerNameProblem } from "../harness/gemini/resident-mcp.ts";
-import { geminiUserSettingsPath } from "../harness/gemini/settings-path.ts";
+import { agyMcpConfigPath } from "../harness/gemini/agy-home.ts";
 import { parse as parseJsonc, type ParseError } from "jsonc-parser";
 import { ResidentMcpServerError, type ResidentMcpSnapshotTransport } from "./mcp-store.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
@@ -564,11 +563,11 @@ export async function readCodexGlobalMcp(now = Date.now()): Promise<GlobalMcpRea
   }
 }
 
-// ---- Gemini CLI: user-scope `mcpServers` in `~/.gemini/settings.json` ----
+// ---- Gemini (Antigravity CLI): `mcpServers` in `~/.gemini/config/mcp_config.json` ----
 
 const GEMINI_STDIO_FIELDS = new Set(["command", "args", "env", "description"]);
-const GEMINI_HTTP_FIELDS = new Set(["url", "httpUrl", "type", "headers", "description"]);
-/** Gemini CLI expands `$VAR` and `${VAR}` in its settings from its own environment. */
+const GEMINI_HTTP_FIELDS = new Set(["url", "httpUrl", "serverUrl", "type", "headers", "description"]);
+/** agy, like Gemini CLI before it, expands `$VAR` and `${VAR}` in its settings from its own environment. */
 const GEMINI_REFERENCE = /\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/;
 
 /**
@@ -583,7 +582,8 @@ function geminiReferenceProblem(value: string): string | null {
 }
 
 /**
- * Parse one Gemini CLI server entry into a snapshot definition, or the reason it cannot be.
+ * Parse one agy server entry into a snapshot definition, or the reason it cannot be. agy reads
+ * Gemini CLI's server shape, plus `serverUrl` for a streamable HTTP server.
  *
  * Conservative by field: a server that filters its tools (`includeTools`, `excludeTools`), signs
  * in through Google (`authProviderType`, `oauth`), runs in its own directory (`cwd`) or skips
@@ -591,18 +591,19 @@ function geminiReferenceProblem(value: string): string | null {
  * as unavailable with that field named rather than carried without it.
  */
 export function parseGeminiServer(name: string, entry: unknown): GlobalMcpDefinition {
-  const badName = residentMcpGlobalNameProblem(name) ?? geminiServerNameProblem(name);
+  const badName = residentMcpGlobalNameProblem(name);
   if (badName) return unreadable(name, "stdio", badName);
   if (!PLAIN(entry)) return unreadable(name, "stdio", "its configuration is not an object");
-  const remote = entry.httpUrl !== undefined || entry.url !== undefined;
-  const type: "stdio" | "http" | "sse" = !remote ? "stdio" : entry.httpUrl !== undefined || entry.type === "http" ? "http" : "sse";
+  const remote = entry.httpUrl !== undefined || entry.serverUrl !== undefined || entry.url !== undefined;
+  const streamable = entry.httpUrl !== undefined || entry.serverUrl !== undefined;
+  const type: "stdio" | "http" | "sse" = !remote ? "stdio" : streamable || entry.type === "http" ? "http" : "sse";
   if (entry.type !== undefined && entry.type !== "http" && entry.type !== "sse") {
     return unreadable(name, type, `its transport ${String(entry.type)} cannot be started by a resident`);
   }
-  // Gemini CLI 0.72.1 connects a `url` with no `type` over streamable HTTP and falls back to
-  // SSE when that fails. A snapshot holds one transport, so either choice would drop the other.
-  if (entry.httpUrl === undefined && entry.url !== undefined && entry.type === undefined) {
-    return unreadable(name, "http", "its url has no type, so Gemini CLI picks HTTP or SSE when it connects; set type to http or sse to pin it");
+  // A `url` with no `type` is connected over streamable HTTP with an SSE fallback. A snapshot
+  // holds one transport, so either choice would drop the other.
+  if (!streamable && entry.url !== undefined && entry.type === undefined) {
+    return unreadable(name, "http", "its url has no type, so agy picks HTTP or SSE when it connects; set type to http or sse to pin it");
   }
   const allowed = type === "stdio" ? GEMINI_STDIO_FIELDS : GEMINI_HTTP_FIELDS;
   const unknownField = Object.keys(entry).find((key) => !allowed.has(key));
@@ -622,8 +623,9 @@ export function parseGeminiServer(name: string, entry: unknown): GlobalMcpDefini
     if (found) problem ??= credentialArgumentProblem(found);
     transport = { type: "stdio", command: entry.command, args, env: {}, secretEnv: Object.keys(envTable), cwd: null };
   } else {
-    const raw = entry.httpUrl ?? entry.url;
-    if (entry.httpUrl !== undefined && entry.url !== undefined) return unreadable(name, type, "it sets both url and httpUrl");
+    const urls = [entry.httpUrl, entry.serverUrl, entry.url].filter((value) => value !== undefined);
+    if (urls.length > 1) return unreadable(name, type, "it sets more than one of url, httpUrl and serverUrl");
+    const raw = urls[0];
     if (typeof raw !== "string" || !raw) return unreadable(name, type, "it has no URL");
     const headerTable = entry.headers === undefined ? {} : stringMap(entry.headers);
     if (!headerTable) return unreadable(name, type, "its headers are not a table of strings");
@@ -633,8 +635,8 @@ export function parseGeminiServer(name: string, entry: unknown): GlobalMcpDefini
     if (typeof split === "string") return unreadable(name, type, split);
     for (const [key, value] of Object.entries(headers)) secrets.set(residentMcpSecretField("header", key), value);
     if (Object.keys(headers).length > 0 || split.secretQuery.length > 0) problem ??= plaintextCredentialProblem(new URL(split.url));
-    // As for Claude Code: a server with nothing private may be one Gemini CLI signed in to itself
-    // (`~/.gemini/mcp-oauth-tokens.json`, keyed by the server's name), so it is handed to the
+    // As for Claude Code: a server with nothing private may be one agy signed in to itself,
+    // keyed by the server's name, so it is handed to the
     // harness under its own name and URL rather than through the launcher.
     const written = new URL(raw);
     harnessLogin = Object.keys(headers).length === 0
@@ -653,8 +655,8 @@ export function parseGeminiServer(name: string, entry: unknown): GlobalMcpDefini
   };
 }
 
-/** Gemini CLI's user-scope servers. A missing file means none; the file may hold comments. */
-export function readGeminiGlobalMcp(path = geminiUserSettingsPath(), now = Date.now()): GlobalMcpRead {
+/** agy's own servers. A missing file means none; the file may hold comments. Read, never written. */
+export function readGeminiGlobalMcp(path = agyMcpConfigPath(), now = Date.now()): GlobalMcpRead {
   let text: string;
   try {
     text = readFileSync(path, "utf8");

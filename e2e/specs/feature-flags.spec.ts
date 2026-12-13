@@ -25,6 +25,19 @@ function fakeAlphaBridge(): void {
   } });
 }
 
+test("the operator can enable workflow Persona model fallback", async ({ dashboard, daemon }) => {
+  await dashboard.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  await dashboard.getByRole("textbox", { name: "Filter feature flags" }).fill("Workflow Persona model fallback");
+  await dashboard.getByRole("button", { name: "Workflow Persona model fallback: off" }).click();
+  await expect(dashboard.getByRole("button", { name: "Workflow Persona model fallback: on" })).toHaveAttribute("aria-pressed", "true");
+  if (process.env.MC_E2E_EVIDENCE) {
+    mkdirSync(artifactsDir("workflow-fallback"), { recursive: true });
+    await dashboard.screenshot({ path: `${artifactsDir("workflow-fallback")}enabled.png` });
+  }
+  await dashboard.reload();
+  await expect(dashboard.getByRole("button", { name: "Workflow Persona model fallback: on" })).toBeVisible();
+});
+
 test("shipped preview, live master and individual changes, reload, search, and alpha opt-in enabling all", async ({ dashboard: page, context, daemon }) => {
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   const tabs = await page.getByRole("tab").allTextContents();

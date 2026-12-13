@@ -4838,6 +4838,7 @@ export function manualWorkflowTriggerRequestId(
 
 /** Daemon-owned structural facts frozen with a Persona attempt, without authored prose. */
 export interface WorkflowPersonaReviewInput {
+  fallbackRunner?: "codex";
   version: 1;
   /** Ordered submission row IDs. Older review inputs resolve from their captured context. */
   citationManifest?: { images: string[]; artifacts: string[] };

@@ -1,3 +1,5 @@
+import { capabilitiesFor } from "@shared/harness-capabilities.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 import { AGENT_TYPES, type AgentType } from "@shared/types.ts";
 import type { LlmRunnerId } from "@shared/llm.ts";
 import { providerModelDefault } from "@shared/model.ts";
@@ -19,6 +21,7 @@ export interface HarnessModelCatalogServiceDeps {
   now?: () => number;
   freshForMs?: number;
   onCodexDefaultChange?: () => void;
+  discoveryEnabled?: (agent: AgentType) => boolean;
 }
 
 export type ModelCatalogSpecs = Record<AgentType, ModelCatalogSpec>;
@@ -36,6 +39,7 @@ function defaultSpecs(): Record<AgentType, ModelCatalogSpec> {
 
 export class HarnessModelCatalogService {
   private readonly specs: Record<AgentType, ModelCatalogSpec>;
+  private readonly discoveryEnabled: (agent: AgentType) => boolean;
   private readonly now: () => number;
   private readonly freshForMs: number;
   private readonly cache = new Map<AgentType, CacheEntry>();
@@ -50,6 +54,7 @@ export class HarnessModelCatalogService {
     this.specs = Object.fromEntries(
       AGENT_TYPES.map((agent) => [agent, specs[agent]]),
     ) as Record<AgentType, ModelCatalogSpec>;
+    this.discoveryEnabled = deps.discoveryEnabled ?? (() => true);
     this.now = deps.now ?? Date.now;
     this.freshForMs = deps.freshForMs ?? HARNESS_MODEL_CATALOG_FRESH_FOR_MS;
     this.onCodexDefaultChange = deps.onCodexDefaultChange;
@@ -88,7 +93,7 @@ export class HarnessModelCatalogService {
 
   private async readOne(agent: AgentType, refresh: boolean): Promise<HarnessModelCatalog> {
     const spec = this.specs[agent];
-    if (!spec.discover) {
+    if (!spec.discover || !this.discoveryEnabled(agent)) {
       return {
         choices: [...spec.shipped],
         source: "shipped",
@@ -205,7 +210,13 @@ export class HarnessModelCatalogService {
 let daemonCatalogs: HarnessModelCatalogService | undefined;
 
 export function configureDaemonModelCatalogs(onCodexDefaultChange: () => void): HarnessModelCatalogService {
-  daemonCatalogs = new HarnessModelCatalogService({ onCodexDefaultChange });
+  daemonCatalogs = new HarnessModelCatalogService({
+    onCodexDefaultChange,
+    discoveryEnabled: (agent) => {
+      const flag = capabilitiesFor(agent).previewFlag;
+      return flag === null || featureEnabled(flag);
+    },
+  });
   return daemonCatalogs;
 }
 

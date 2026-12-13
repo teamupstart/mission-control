@@ -64,7 +64,7 @@ export const SYSTEM_HANDOFF_WAIT_MS = COPILOT_RELAUNCH_DELAY_MS
 const RESIDENT_EXECUTABLE = {
   claude: "claude",
   codex: "codex",
-  gemini: "gemini",
+  gemini: "agy",
 } as const satisfies Record<ResidentAgent, ExecutableId>;
 
 /**

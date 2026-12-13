@@ -260,7 +260,13 @@ function applyMcp(add: boolean, runtime: Runtime, mcp: string, flagOn: (flag: Fe
     const capabilities = capabilitiesFor(agent);
     const spec = capabilities.mcp;
     const label = AGENT_IDENTITY[agent].label;
-    if (!spec) return { ok: true, message: `${label}: no MCP client to register with.` };
+    if (!spec) {
+      // An MCP client with no machine-wide registration takes Mission's server per launch
+      // (Gemini on agy, D4): there is nothing to write, and nothing of the operator's is touched.
+      return capabilities.missionTools?.mechanism === "mcp-client"
+        ? { ok: true, message: `${label}: Mission Control's MCP server is passed to each session it launches, so nothing was registered.` }
+        : { ok: true, message: `${label}: no MCP client to register with.` };
+    }
     // A preview harness is registered only while its flag is on, and only where its CLI is
     // installed: an operator who never turned Gemini on gets no Gemini settings written, and
     // one who turned it on without installing the CLI gets a sentence rather than a failed

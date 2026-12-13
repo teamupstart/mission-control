@@ -5,7 +5,7 @@ import {
   HARNESS_CAPABILITIES,
   type ModelDiscoverySpec,
 } from "../src/shared/harness-capabilities.ts";
-import { MODEL_CATALOG, providerModelDefault } from "../src/shared/model.ts";
+import { HARNESS_MODEL_CATALOG, MODEL_CATALOG, providerModelDefault } from "../src/shared/model.ts";
 import { AGENT_TYPES, type AgentType } from "../src/shared/types.ts";
 import {
   HARNESS_MODEL_CATALOG_LIMITS,
@@ -90,7 +90,7 @@ test("the shared response is exhaustive and rejects every bounded field outside 
 test("every harness explicitly owns shipped models and a discovery decision", () => {
   assert.deepEqual(Object.keys(HARNESSES).sort(), [...AGENT_TYPES].sort());
   for (const agent of AGENT_TYPES) {
-    assert.deepEqual(HARNESSES[agent].models.shipped, MODEL_CATALOG[agent]);
+    assert.deepEqual(HARNESSES[agent].models.shipped, HARNESS_MODEL_CATALOG[agent]);
     assert.equal("discover" in HARNESSES[agent].models, true);
   }
   assert.equal(typeof HARNESSES.claude.models.discover, "function");
@@ -402,4 +402,24 @@ test("the service remains exhaustive when its specs are traversed generically", 
   const result = await service.getCatalogs();
   assert.deepEqual(Object.keys(result), [...AGENT_TYPES]);
   assert.deepEqual(seen, ["pi"]);
+});
+
+test("disabling discovery returns shipped models even when a live catalog was cached", async () => {
+  let enabled = false;
+  let probes = 0;
+  const service = new HarnessModelCatalogService({
+    specs: specs(async () => {
+      probes++;
+      return { ok: true, choices: [liveChoice] };
+    }),
+    discoveryEnabled: () => enabled,
+  });
+
+  assert.equal((await service.getCatalogs({ refresh: true })).pi.source, "shipped");
+  assert.equal(probes, 0);
+  enabled = true;
+  assert.equal((await service.getCatalogs()).pi.source, "live");
+  enabled = false;
+  assert.equal((await service.getCatalogs()).pi.source, "shipped");
+  assert.equal(probes, 1);
 });

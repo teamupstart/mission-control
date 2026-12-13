@@ -1,5 +1,5 @@
 /** Immutable identity of the Google Gemini Standard API price snapshot used for new rows. */
-export const GEMINI_PRICE_VERSION = "google-gemini-standard-2026-12-07";
+export const GEMINI_PRICE_VERSION = "google-gemini-standard-2026-12-11";
 
 export interface GeminiTokenPrice {
   inputPerM: number;
@@ -42,12 +42,35 @@ export const GEMINI_STANDARD_PRICES: Readonly<Record<string, GeminiTokenPrice>> 
   "gemini-2.5-flash": { inputPerM: 0.3, cachedInputPerM: 0.03, outputPerM: 2.5, ...FLAT_CONTEXT },
   // Gemini 2.5 Flash-Lite: flat across 1M context ($0.10 in / $0.01 cached / $0.40 out).
   "gemini-2.5-flash-lite": { inputPerM: 0.1, cachedInputPerM: 0.01, outputPerM: 0.4, ...FLAT_CONTEXT },
+  // Gemini 4 family, Standard tab of https://aistudio.google.com/docs/pricing (read 2026-12-11):
+  // no prompt-size tiers; the caching rate is implicit caching. Google's announced cache-write
+  // charge (1.25x input from 2027-01-12) is not in effect for this snapshot.
+  // Gemini 4 Neon: $3.00 in / $0.15 cached / $15.00 out.
+  "gemini-4-neon": { inputPerM: 3, cachedInputPerM: 0.15, outputPerM: 15, ...FLAT_CONTEXT },
+  // Gemini 4 Carbon: $4.00 in / $0.20 cached / $20.00 out.
+  "gemini-4-carbon": { inputPerM: 4, cachedInputPerM: 0.2, outputPerM: 20, ...FLAT_CONTEXT },
+  // Gemini 4 Hydrogen: $1.50 in / $0.075 cached / $7.50 out.
+  "gemini-4-hydrogen": { inputPerM: 1.5, cachedInputPerM: 0.075, outputPerM: 7.5, ...FLAT_CONTEXT },
+  // Gemini 4 Argon (deprecated; Google routes it to Carbon at Carbon rates): $4.00 / $0.20 / $20.00.
+  "gemini-4-argon": { inputPerM: 4, cachedInputPerM: 0.2, outputPerM: 20, ...FLAT_CONTEXT },
 };
 
 const GEMINI_PRICING_ALIASES: Readonly<Record<string, string>> = {
   "gemini-2.5-pro-preview": "gemini-2.5-pro",
   "gemini-2.5-flash-preview": "gemini-2.5-flash",
   "gemini-2.5-flash-lite-preview": "gemini-2.5-flash-lite",
+  // The Antigravity CLI names a model with its thinking level as a suffix (spike answer 7). The
+  // level changes how many tokens a turn spends, never the per-token rate, so each id the agy
+  // catalog lists maps to its base model. Listed one by one: no suffix is stripped by pattern.
+  "gemini-4-neon-low": "gemini-4-neon",
+  "gemini-4-neon-medium": "gemini-4-neon",
+  "gemini-4-neon-high": "gemini-4-neon",
+  "gemini-4-carbon-low": "gemini-4-carbon",
+  "gemini-4-carbon-medium": "gemini-4-carbon",
+  "gemini-4-carbon-high": "gemini-4-carbon",
+  "gemini-4-hydrogen-low": "gemini-4-hydrogen",
+  "gemini-4-hydrogen-medium": "gemini-4-hydrogen",
+  "gemini-4-hydrogen-high": "gemini-4-hydrogen",
 };
 
 /** Exact verified ids and aliases only; never infer rates from a model prefix. */

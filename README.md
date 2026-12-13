@@ -212,7 +212,7 @@ Mission Control supports five kinds of work:
 **Residents** are long-running agents with a standing role. Author a resident profile once - a
 Persona, instructions, a harness, model and effort - on the Residents page, then launch it from
 **Dispatch > Resident**. It runs in the Agent SDK of Claude Code, Codex or, while the
-`gemini-integration` preview flag is on, Gemini CLI, with its persona as standing instructions, and ends
+`gemini-integration` preview flag is on, Gemini on the Antigravity CLI, with its persona as standing instructions, and ends
 only when you choose **Complete & close**. Choose a repository for a task worktree, or **No repository**
 for a private working directory removed when the run ends. A profile can also let its resident
 control your other sessions; only a Launch click in the desktop app grants that, to that run. Read
@@ -258,7 +258,7 @@ confirmation stay with the operator. Turn off access in Trust to revoke it for r
 ## Mission Control skills
 
 On a new installation, Mission Control enables its shipped skills for Claude Code, Codex,
-and Pi sessions it starts or resumes, and for Gemini CLI sessions while the Gemini preview
+and Pi sessions it starts or resumes, and for Gemini sessions on Antigravity while the Gemini preview
 is on. In Settings → Skills, switch off the whole catalog or individual skills, or turn on
 **Also install for sessions Mission Control didn't start** to include sessions you start yourself.
 The Mockups rollout enables that row once for existing installations, preserving the master
@@ -522,8 +522,8 @@ repository:
 Either way, **Settings → Setup** is where Mission Control reports what this machine can already do
 and what is still missing. The [setup guide](docs/setup-guide.html) reads that panel row by row.
 Under **Agent extensions**, the Claude Code and Codex Mission Control MCP trust rows allow
-Mission Control tools by default in each agent, including auto mode. The Gemini CLI row joins
-them while the `gemini-integration` preview flag is on. See the
+Mission Control tools by default in each agent, including auto mode. Gemini needs no trust row:
+its sessions receive Mission Control's server at launch. See the
 [MCP trust settings](docs/configuration.md#mission-control-mcp-trust).
 
 Mission Control's app-owned headless calls can use either provider transport. Choose the stored

@@ -108,8 +108,8 @@ export const COST_UNSUPPORTED: Record<AgentType, string | null> = {
   // pipeline to feed the ledger), so a pi card shows the same neutral absence a session
   // shows before telemetry arrives.
   pi: null,
-  // `geminiUsage` reads every request's tokens from the chat file and prices them against
-  // Google's Standard API rates (`gemini-pricing.ts`); an unpriced model is recorded unpriced.
+  // The `agy acp` driver writes each reply's tokens to the ledger, unpriced until agy's model
+  // ids are priced (Phase 5 of the Antigravity migration).
   gemini: null,
 };
 

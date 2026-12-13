@@ -538,9 +538,19 @@ for (const [mode, expected] of [
     try {
       const mcpServers = [{ name: "mission-control", command: process.execPath, args: [stub, mode, pidFile], env: [] }];
       const { sessionId } = (await fake.request("session/new", { cwd: work, mcpServers, additionalDirectories: [] })).result as AcpNewSessionResponse;
+      // In default mode agy 1.5.28 asks before every MCP call, naming `call_mcp_tool`.
+      const asks: Frame[] = [];
+      fake.onRequest = (frame) => {
+        asks.push(frame);
+        return { outcome: { outcome: "selected", optionId: "allow" } };
+      };
       const before = fake.frames.length;
       const turn = (await fake.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "AGY_MCP" }] }, 5_000)).result as AcpPromptResponse;
       assert.equal(turn.stopReason, "end_turn");
+      assert.equal(asks.length, 1);
+      const askedCall = (asks[0]!.params as Frame).toolCall as Frame;
+      assert.equal(askedCall.name, "call_mcp_tool");
+      assert.deepEqual(((askedCall.rawInput as Frame).ToolName), "request_input");
       const replyText = fake.frames
         .slice(before)
         .map((f) => (f.params as AcpSessionNotification | undefined)?.update)
@@ -558,6 +568,30 @@ for (const [mode, expected] of [
     }
   });
 }
+
+test("fake-agy AGY_AUTO asks before its command in default mode and runs it unasked in auto mode", async () => {
+  const home = tempDir("fake-agy-auto-home-");
+  const work = tempDir("fake-agy-auto-work-");
+  const fake = new FakeAgy(home, work);
+  try {
+    const { sessionId } = (await fake.request("session/new", { cwd: work, mcpServers: [], additionalDirectories: [] })).result as AcpNewSessionResponse;
+    const asks: Frame[] = [];
+    fake.onRequest = (frame) => {
+      asks.push(frame);
+      return { outcome: { outcome: "selected", optionId: "allow" } };
+    };
+    await fake.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "AGY_AUTO" }] });
+    assert.equal(asks.length, 1, "default mode asks");
+    await fake.request("session/set_mode", { sessionId, modeId: "auto" });
+    const before = fake.frames.length;
+    const turn = (await fake.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "AGY_AUTO" }] })).result as AcpPromptResponse;
+    assert.equal(turn.stopReason, "end_turn");
+    assert.equal(asks.length, 1, "auto mode runs the command without asking");
+    assert.ok(fake.frames.slice(before).some((f) => JSON.stringify(f).includes("agy ran git status in auto mode.")));
+  } finally {
+    await fake.close();
+  }
+});
 
 test("fake-agy -p answers with the recorded print-mode envelope", async () => {
   const work = tempDir("fake-agy-print-");

@@ -898,8 +898,9 @@ cumulative iteration or reuses a sequence. Pacing receipts remain for the run's 
 Behind the **Resident model fallback** preview flag (`resident-model-fallback`), a profile can
 name a second harness, model and effort for its resident to run on when its primary cannot. The
 profile editor offers it with the profile's harness, model and effort. The fallback must use a
-different harness from the primary. A profile saved before the preview reads as having no
-fallback, and the profile keeps a saved fallback while the flag is off.
+different harness from the primary. If you switch the primary to the fallback's harness, saving
+clears that fallback. A profile saved before the preview starts without a fallback, and a saved
+fallback stays configured while the flag is off.
 
 Two things move a resident to its fallback, and the profile can turn off either:
 

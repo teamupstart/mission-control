@@ -42,7 +42,7 @@ import {
   classifyGeminiFailure,
   geminiFailureRemedy,
   geminiLaunchError,
-  isAgyQuotaText,
+  isAgyQuotaRefusal,
   redactGeminiDetail,
   type GeminiFailure,
 } from "./auth-diagnosis.ts";
@@ -109,7 +109,7 @@ const APPROVAL_PROMPT_CAP = 2000;
 /** Tool calls remembered for activity lines and PR evidence. A turn rarely runs dozens. */
 const TOOL_CALL_CAP = 256;
 /** How much of a turn's reply is kept to recognise agy's quota refusal. */
-const REPLY_TAIL_CAP = 1024;
+const REPLY_PREFIX_CAP = 1024;
 /** How long `session/close` may take before a stop goes on without it. */
 const CLOSE_SESSION_TIMEOUT_MS = 2000;
 
@@ -373,8 +373,10 @@ interface ActiveTurn {
   /** Set by `interrupt`: an ask still in transit for this turn is answered `cancelled`. */
   cancelling: boolean;
   accept(delivered?: boolean): void;
-  /** The end of the reply so far, to recognise agy's quota refusal (spike answer 15). */
-  replyTail: string;
+  /** The model selected when the prompt was sent, used to price its usage. */
+  modelId: string | null;
+  /** The start of the reply, where agy emits its quota warning (spike answer 15). */
+  replyPrefix: string;
   /** agy's `messageId` of the newest reply chunk (`step-N`), the turn's ledger identity. */
   lastMessageId: string | null;
   /** Tool calls that asked permission this turn: a call that ran without asking was auto-approved. */
@@ -718,7 +720,8 @@ class GeminiSdkSession implements SdkSessionHandle {
       sessionId,
       accepted: false,
       cancelling: false,
-      replyTail: "",
+      modelId: this.modelId,
+      replyPrefix: "",
       lastMessageId: null,
       asked: new Set(),
       autoApproved: [],
@@ -768,10 +771,9 @@ class GeminiSdkSession implements SdkSessionHandle {
     // The turn's ledger identity: agy's own step id for the reply, which no other turn of this
     // conversation shares, or a fresh one when the turn streamed no reply.
     const turnId = `${active.sessionId}:${active.lastMessageId ?? randomUUID()}`;
-    const usage = response ? usageFrom(response, this.modelId, turnId) : null;
-    // A turn that ended with no usage and agy's quota warning as its reply was refused, not run.
-    if (!failure && response && !response.usage && isAgyQuotaText(active.replyTail)) {
-      failure = { kind: "quota", message: redactGeminiDetail(active.replyTail), code: null };
+    const usage = response ? usageFrom(response, active.modelId, turnId) : null;
+    if (!failure && response && isAgyQuotaRefusal(active.replyPrefix)) {
+      failure = { kind: "quota", message: redactGeminiDetail(active.replyPrefix), code: null };
     }
     // A maintenance turn this driver reads itself (`done`) reports its failure to its own caller:
     // a capacity failure here must not arm the supervisor's ordinary continuation as well.
@@ -985,7 +987,7 @@ class GeminiSdkSession implements SdkSessionHandle {
       throw new Error(`agy did not finish the summary (${stopReason ?? "no stop reason"}), so the conversation was kept as it was.`);
     }
     const text = summary.text.trim();
-    if (!text || isAgyQuotaText(text)) throw new Error("agy returned no summary to compact into.");
+    if (!text) throw new Error("agy returned no summary to compact into.");
     // Seeded BEFORE the swap commits: until the new session has accepted the summary, the
     // original conversation stays open and is what a failure leaves the session on.
     const seeded = await this.replaceProcess(geminiCompactedSeed(text), abandoned);
@@ -1278,7 +1280,9 @@ class GeminiSdkSession implements SdkSessionHandle {
       case "agent_message_chunk":
         if (update.content?.type === "text") {
           turn.chunks?.push(update.content.text);
-          turn.replyTail = (turn.replyTail + update.content.text).slice(-REPLY_TAIL_CAP);
+          if (turn.replyPrefix.length < REPLY_PREFIX_CAP) {
+            turn.replyPrefix += update.content.text.slice(0, REPLY_PREFIX_CAP - turn.replyPrefix.length);
+          }
         }
         if (typeof update.messageId === "string" && update.messageId) turn.lastMessageId = update.messageId;
         this.activity = "Responding";

@@ -90,15 +90,11 @@ export const AGY_TOO_OLD_REMEDY = `Run \`${AGY_UPDATE_COMMAND}\` to install ${AG
 export const AGY_QUOTA_REMEDY =
   "Choose a model from another quota group, or wait for the reset agy names. `agy usage` shows what is left";
 
-/**
- * agy's quota refusal, as it streams it in place of a reply (spike answer 15): "⚠ Individual
- * quota reached. Please upgrade your subscription to increase your limits. Resets in ...".
- */
-const AGY_QUOTA_TEXT = /\b(?:individual )?quota (?:reached|exceeded)\b/i;
+const AGY_QUOTA_ERROR = /\b(?:individual )?quota (?:reached|exceeded)\b/i;
 
-/** Whether a turn's reply text is agy's quota refusal. */
-export function isAgyQuotaText(text: string): boolean {
-  return AGY_QUOTA_TEXT.test(text);
+/** The warning agy streams in place of a reply (spike answer 15). */
+export function isAgyQuotaRefusal(text: string): boolean {
+  return /^\s*(?:⚠\uFE0F?\s*)?Individual quota reached\. Please upgrade your subscription\b/i.test(text);
 }
 
 export { GEMINI_UNSUPPORTED_ACCOUNT_REMEDY };
@@ -186,7 +182,7 @@ export function classifyGeminiFailure(err: unknown): GeminiFailure {
   if (err instanceof AgyVersionError && err.kind === "too-old") return { kind: "too-old", message, code };
   // Before authentication: the refusal arrives as `-32000`, the same code as a missing login.
   if (isGeminiUnsupportedAccountText(text)) return { kind: "unsupported-account", message, code };
-  if (isAgyQuotaText(text) || isUsageExhaustion(text)) return { kind: "quota", message, code };
+  if (AGY_QUOTA_ERROR.test(text) || isUsageExhaustion(text)) return { kind: "quota", message, code };
   if (code === 429 || code === 503 || isProviderCapacityMessage(text)) {
     return { kind: "capacity", message, code };
   }

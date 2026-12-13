@@ -69,23 +69,20 @@ test("the Gemini flag defaults off, propagates live across windows, and gates Ha
   expect((await createTask("Flagged off Gemini task")).status).toBe(400);
 
   // 2. Toggle on in Window A -> Window B reveals the Gemini (Antigravity) card live, without reload.
-  const liveCatalog = peer.waitForResponse(async (response) =>
-    response.url().endsWith("/api/harnesses/models") && response.ok() &&
-    (await response.json()).gemini.source === "live",
-  );
   await geminiFlagToggle(page).click();
   await expect(geminiFlagToggle(page)).toHaveAccessibleName(`${FLAG}: on`);
 
   const geminiCard = peer.locator('[data-anchor="harnesses/gemini"]');
   await expect(geminiCard).toBeVisible();
-  await liveCatalog;
   await expect(geminiCard.getByText("Gemini (Antigravity)", { exact: true })).toBeVisible();
   await expect(geminiCard.locator(".harness-card-note")).toContainText("questions answered from the card");
   await expect(geminiCard.locator(".harness-card-note")).not.toContainText("Continue in terminal");
   const model = geminiCard.getByRole("combobox", { name: "Default model for dispatched Gemini (Antigravity) sessions" });
   await expect(model).toBeVisible();
-  // agy's own model ids, not the Gemini CLI's.
+  // The installed model list is a subset of the bundled catalog. Both windows share the
+  // daemon's successful discovery, so the peer may see its cached result.
   await expect(model.locator('option[value="gemini-4-neon-high"]')).toHaveCount(1);
+  await expect(model.locator('option[value="gemini-4-neon-medium"]')).toHaveCount(0);
   await expect(model.locator('option[value="gemini-2.5-pro"]')).toHaveCount(0);
   await expect(
     geminiCard.getByRole("combobox", { name: "Default effort for dispatched Gemini (Antigravity) sessions" }),

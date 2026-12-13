@@ -697,8 +697,8 @@ test("a resident on all native sources, or with a remote server this agy cannot 
   assert.equal(server.closed, true);
 });
 
-/** A prompt reply that streams `text` and ends the turn with usage. */
-const answerWith = (server: () => FakeAcp, text: string, usage: Record<string, number>) => (p: Record<string, unknown>) => {
+/** A prompt reply that streams `text` and ends the turn. */
+const answerWith = (server: () => FakeAcp, text: string, usage?: Record<string, number>) => (p: Record<string, unknown>) => {
   server().update(p.sessionId as string, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
   return { stopReason: "end_turn", usage };
 };
@@ -824,18 +824,36 @@ test("a summary agy cut off at its token limit is refused before any new process
   await handle.stop();
 });
 
-test("a summary that is agy's quota refusal is no summary, and the conversation is kept", async () => {
+test("agy's quota refusal preserves the existing conversation even if it reports usage", async () => {
+  for (const usage of [undefined, { inputTokens: 10, outputTokens: 1 }]) {
+    let first!: FakeAcp;
+    first = new FakeAcp(replies({
+      "session/prompt": answerWith(() => first, QUOTA_TEXT, usage),
+    }));
+    const { handle, starts } = await launchOn([first], {});
+    await assert.rejects(handle.compact!("focus"), /agy: .*Individual quota reached/);
+    assert.equal(starts.length, 1);
+    assert.equal(first.closed, false);
+    await handle.stop();
+  }
+});
+
+test("a completed summary can mention a quota warning without refusing compaction", async () => {
   let first!: FakeAcp;
+  let second!: FakeAcp;
   first = new FakeAcp(replies({
-    "session/prompt": (p: Record<string, unknown>) => {
-      first.update(p.sessionId as string, { sessionUpdate: "agent_message_chunk", messageId: "step-1", content: { type: "text", text: QUOTA_TEXT } });
-      return { stopReason: "end_turn" };
-    },
+    "session/prompt": answerWith(() => first, `Earlier agy replied "${QUOTA_TEXT.trim()}". Continue from the patch.`, {
+      inputTokens: 10, outputTokens: 1,
+    }),
   }));
-  const { handle, starts } = await launchOn([first], {});
-  await assert.rejects(handle.compact!("focus"), /agy: .*Individual quota reached/);
-  assert.equal(starts.length, 1);
-  assert.equal(first.closed, false);
+  second = new FakeAcp(replies({
+    "session/new": { ...NEW_SESSION, sessionId: SECOND },
+    "session/prompt": answerWith(() => second, "acknowledged", { inputTokens: 10, outputTokens: 1 }),
+  }));
+  const { handle } = await launchOn([first, second], {});
+  await handle.compact!("focus");
+  const seed = second.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> };
+  assert.match(seed.prompt[0]!.text, /Continue from the patch/);
   await handle.stop();
 });
 
@@ -1210,6 +1228,26 @@ test("chunks, thoughts and tool calls become the card's activity, and the turn's
   assert.ok(done.usage!.costUsd! > 0);
   assert.equal(done.failure, undefined);
   await until(() => events.at(-1)?.kind === "state" && (events.at(-1) as { state: string }).state === "idle", "idle");
+});
+
+test("a live model change prices each prompt at the model selected when it started", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const firstModel = "gemini-4-neon-high";
+  const nextModel = "gemini-4-carbon-medium";
+  const { handle, events } = await launch(server, { model: firstModel });
+  assert.equal(await handle.send({ text: "first" }), "started");
+  await handle.setModel!(nextModel);
+  assert.equal(await handle.send({ text: "next" }), "queued");
+  const response = { stopReason: "end_turn", usage: { inputTokens: 400_000, outputTokens: 100 } };
+  server.finishPrompt(response);
+  await until(() => server.prompts.length === 1, "queued prompt");
+  server.finishPrompt(response);
+  await until(() => kinds(events, "turn_done").length === 2, "both turn outcomes");
+  const usage = kinds(events, "turn_done").map((e) => (e as Extract<SdkEvent, { kind: "turn_done" }>).usage);
+  assert.deepEqual(usage.map((row) => [row?.modelId, row?.costUsd]), [firstModel, nextModel].map((modelId) =>
+    [modelId, estimateGeminiCostUsd(modelId, { input: 400_000, cacheRead: 0, output: 100 })]));
+  await handle.stop();
 });
 
 test("a turn that streamed no reply still gets a turn identity of its own", async () => {

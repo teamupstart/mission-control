@@ -3539,7 +3539,10 @@ export function App(): React.JSX.Element {
   }, [route.page]);
   useEffect(() => {
     if (!voiceHints || !connected || !voiceWindowId || route.page === "voice-card") return;
-    return listenForVoiceOpenInbox(window, voiceWindowId, openConversationInbox);
+    return listenForVoiceOpenInbox(window, voiceWindowId, () => {
+      window.missionDesktop?.revealVoiceDashboard?.();
+      openConversationInbox();
+    });
   }, [voiceHints, connected, voiceWindowId, route.page, openConversationInbox]);
 
   // Restoring rows are Board-only, but while they are visible there they obey the same

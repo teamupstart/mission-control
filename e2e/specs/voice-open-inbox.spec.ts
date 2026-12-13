@@ -52,6 +52,13 @@ test("saying Inbox after stray noise selects the current conversation's pending 
   await postCachePlan(daemon, luna);
   const listener = await beListener(daemon);
   try {
+    await page.addInitScript(() => {
+      Object.assign(window, { missionDesktop: {
+        ...window.missionDesktop,
+        onOpenSettings: () => () => {},
+        revealVoiceDashboard: () => { document.documentElement.dataset.voiceDashboardRevealed = "true"; },
+      } });
+    });
     const focused = page.waitForResponse(response => response.ok() && response.url().endsWith("/api/voice/open-cards") &&
       response.request().postDataJSON().focused === true);
     await page.reload();
@@ -66,11 +73,14 @@ test("saying Inbox after stray noise selects the current conversation's pending 
     await expect(lunaItem).toHaveAttribute("aria-selected", "false");
     await page.keyboard.press("Escape");
     await expect(inbox).toBeHidden();
+    const dashboard = page.locator("html");
+    await expect(dashboard).not.toHaveAttribute("data-voice-dashboard-revealed", "true");
 
     await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: "Luna" }).first().click();
     await expect(page.locator(".detail-title")).toContainText("Luna on builds");
     await sayAccepted(daemon, "Zzzt. Inbox.");
     await expect(inbox).toBeVisible();
+    await expect(dashboard).toHaveAttribute("data-voice-dashboard-revealed", "true");
     await expect(lunaItem).toHaveAttribute("aria-selected", "true");
     await expect(steveItem).toHaveAttribute("aria-selected", "false");
     await expectContentClearsBorder(inbox);

@@ -8,6 +8,13 @@ Give one open form one isolated conversation. Make each pause return validated c
 
 `src/shared/voice-decide.ts` describes fixed choices. The existing adapter names are OpenAI Decisions and Jev. `src/server/voice/decide.ts` chooses a routing job by roster and currently disables its Haiku rung. That ladder does not implement the selected subscription order. `LlmRunner.runInThread` is null today. The correction conversation in `src/server/llm/review-conversation.ts` belongs to Personas. Gemini headless uses Antigravity and cannot guarantee structured output or resume by review ID.
 
+## Qualify the production adapters first
+
+Before enabling a transport, trace its real request from `src/server/llm/index.ts` through the runner and its CLI or SDK boundary. Record the supported sign-in source, effective tool restrictions, abort behavior, authentication error mapping and native continuation or replay strategy per transport in `docs/models.md`. Reuse existing capability and account checks at selection time. Keep an unverified, unsupported or unavailable transport out of the voice-fill chain and continue to the next eligible provider. Do not make a live model call to test capability.
+
+- Exercise Claude print and Agent SDK through `claude.ts` and `claude-sdk.ts`, Codex exec and SDK through `codex.ts` and `codex-sdk.ts`, and Gemini headless through `gemini.ts` and `gemini-agy.ts` when enabled. The GenAI SDK uses API credentials or Vertex and is ineligible for subscription fallback. A configured runner name, a read-only sandbox or a null grant alone does not establish that tool use is disabled.
+- Require evidence at each boundary of subscription-only authentication, disabled tools and connectors, cancellation and isolated context. If a path cannot enforce those constraints, leave it unavailable until corrected and covered. A stateless transport qualifies with explicit bounded replay if all other checks pass.
+
 ## Implementation order
 
 1. Introduce a browser-safe field and patch contract in a dedicated `src/shared/voice-form-fill.ts`. Include stable form and field IDs, text, enum and multi-select types, required markers, bounded values, versioned snapshots, option IDs and human labels. Validate strict objects, unique IDs, choice cardinality, text lengths, disjoint changed and unsure fields, unique multi-values and finite confidence from zero to one. Make the allowed output exactly `set`, `unsure` and `submitIntent` with `wants` and `confidence`. No action, approval override, credential, hidden field or arbitrary key can be returned.
@@ -22,14 +29,16 @@ Give one open form one isolated conversation. Make each pause return validated c
 
 - Add `test/voice-form-providers.test.ts` with deterministic clocks, fake HTTPS and runner doubles. Assert one warmup, no early disclosure, turn reuse, isolation across forms, latest-only acceptance, revised text without duplication, changed options, fabricated IDs, out-of-range intent, hostile labels, elapsed limits and disposal.
 - Cover all four API preferences, key precedence, capable versus mixed turns, no-key subscriptions, gated Gemini, provider switch mid-form, reset times, authentication recovery, valid doubt, total outage and redaction. Assert unrelated jobs and routing retain their previous behavior.
-- Run `node --test --import ./test/setup-state.mjs --import tsx test/voice-form-providers.test.ts test/voice-decide.test.ts test/voice-routing-job.test.ts test/voice-decision-key-http.test.ts`.
+- Add `test/voice-form-adapters.test.ts` through the production registry and adapters, replacing only the executable, SDK endpoint and credential fixtures. Follow `test/llm-runner-contract.test.ts`, `test/claude-sdk-oneshot.test.ts`, `test/codex-sdk-transport.test.ts` and `test/gemini-llm-runner.test.ts`. Use temporary accounts and fake binaries, including `e2e/fixtures/fake-agy.mjs`. Assert the actual arguments, sanitized environment, SDK options and permission responses. Prove signed-in selection with conflicting dummy API keys, rejection of key-only paths, no tool execution, abort reaching the transport with no late patch, and two turns using either the same isolated handle or exact replay.
+- Force a mid-form auth failure and quota failure through real adapters with fake peers. Verify classification, skipped retries until recovery, a switch carrying the corrected transcript and edited values exactly once, the replacement model tag and successful continuation. Repeat for each admitted transport, assert blocked transports never launch, and verify re-entry after sign-in or reset. Service doubles alone cannot pass this gate.
+- Run `node --test --import ./test/setup-state.mjs --import tsx test/voice-form-providers.test.ts test/voice-form-adapters.test.ts test/voice-decide.test.ts test/voice-routing-job.test.ts test/voice-decision-key-http.test.ts`.
 
 Run `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm run build`, then `npm run smoke`. Use Node 24 or newer, isolated fixtures and fake models. Leave full suites to CI.
 
 ## Exit and handoff
 
-Merge when the service passes the contract and failure matrix without real calls. Phase 3 owns translating capture updates to turns, confirming application, and disposing the session. Consumers must revalidate live options and draft revisions. No provider result can execute an action.
+Merge when the service passes the contract and failure matrix without real calls and every admitted transport passes its production-adapter fixture. Phase 3 owns translating capture updates to turns, confirming application, and disposing the session. Consumers must revalidate live options and draft revisions. No provider result can execute an action.
 
 ## Cross-phase audit
 
-Rechecked the root, index and Phase 1. Provider code owns new shared form types, model adapters, model documentation and its own tests. Phase 1 owns capture types, routes and voice documentation. Neither requires the other’s edits. Only Phase 3 joins these interfaces.
+Rechecked the root, index and Phase 1. Provider code owns new shared form types, model adapters, model documentation and its own tests. Phase 1 owns capture types, routes and voice documentation. Neither requires the other’s edits. Only Phase 3 joins these interfaces. The validation repair keeps adapter qualification and switch recovery in Phase 2, before any live consumer.

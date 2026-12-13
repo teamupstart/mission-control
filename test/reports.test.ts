@@ -708,6 +708,26 @@ test("a stamp whose write fails is kept and written again, from a sighting or fr
   assert.deepEqual(a.delays(), [], "both watches are done");
 });
 
+test("a Mission Control notice whose stamp write fails is written again, not left silent", async (t) => {
+  const { openDb } = await import("../src/server/db.ts");
+  t.mock.method(console, "error", () => undefined);
+  const busy = (on: boolean) => openDb().exec(on
+    ? "CREATE TEMP TRIGGER notice_stamp_busy BEFORE UPDATE OF announced_as ON reports BEGIN SELECT RAISE(ABORT, 'database is locked'); END;"
+    : "DROP TRIGGER IF EXISTS temp.notice_stamp_busy;");
+  t.after(() => busy(false));
+  const clock = { now: 1_000 };
+  const a = announcer(clock);
+  busy(true);
+  const notice = a.reports.postNotice({ title: "Skills notice", body: "b" });
+  assert.equal(notice.announcedAs, null, "the busy database refused the stamp");
+  assert.deepEqual(a.delays(), [5_000], "the stamp is written again shortly");
+  busy(false);
+  clock.now = 6_000;
+  a.fireSetSoFar();
+  assert.equal(a.reports.get(notice.id)?.announcedAs, "back");
+  assert.deepEqual(a.delays(), [], "the watch is done");
+});
+
 test("a stamp whose write keeps failing backs off and is given up with one last log", async (t) => {
   const { openDb } = await import("../src/server/db.ts");
   const logged = t.mock.method(console, "error", () => undefined);
@@ -1103,4 +1123,24 @@ test("a Mark all read batch is one transaction: a write that fails partway reads
   assert.equal(new Set(cleared.map((report) => report.readAt)).size, 1, "one moment for the whole batch");
   const announced = upserts(events.slice(before)).filter((report) => report.readBy === "mark-all").map((report) => report.id);
   assert.deepEqual(announced, ids);
+});
+
+test("Mission Control posts a notice of its own: listed and announced at once, with no session, reply or follow-up", async () => {
+  const { registry, reports, events } = wired();
+  const { MISSION_CONTROL_REPORT_AUTHOR, MISSION_CONTROL_REPORT_SESSION_ID, isMissionControlNotice, replyRefusal, replyTarget } =
+    await import("../src/shared/reports.ts");
+  const notice = reports.postNotice({ title: "Mission Control skills are no longer installed globally", body: "Removed `mission-alpha`." });
+  assert.equal(notice.sessionId, MISSION_CONTROL_REPORT_SESSION_ID);
+  assert.equal(registry.getSession(notice.sessionId), undefined, "the reserved session id names no session");
+  assert.deepEqual([notice.author.key, notice.author.name, notice.taskId, notice.repository, notice.document],
+    [MISSION_CONTROL_REPORT_AUTHOR.key, "Mission Control", null, null, null]);
+  assert.ok(isMissionControlNotice(notice));
+  // No turn to wait out: stamped at once, which is what raises its notification.
+  assert.equal(notice.announcedAs, "back");
+  assert.ok(registry.reportsToRead().some((report) => report.id === notice.id));
+  assert.ok(upserts(events).some((report) => report.id === notice.id && report.announcedAs === "back"));
+  const target = replyTarget(notice, [mkSession({ id: MISSION_CONTROL_REPORT_SESSION_ID })], []);
+  assert.deepEqual(target, { kind: "notice" }, "even a session that took the reserved id is never offered a reply");
+  assert.match(replyRefusal({ kind: "notice" }, "Mission Control"), /no one to reply to/);
+  assert.throws(() => reports.postNotice({ title: "", body: "x" }));
 });

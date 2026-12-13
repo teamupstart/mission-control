@@ -153,6 +153,85 @@ final class HeldMessageTests: XCTestCase {
         XCTAssertNil(Utterance.message([]))
     }
 
+    func testHeldInboxMessageEncodesOriginalTranscriptAndTimingsAcrossPhrases() throws {
+        let first = Segment(samples: [], startNs: 0, capturedAt: 1_000, firstVoicedSample: 0)
+        let second = Segment(samples: [], startNs: 500_000_000, capturedAt: 1_500, firstVoicedSample: 0)
+        let original = Utterance.Transcript(text: "Buzz", words: [.init(text: "Buzz", startMs: 0, endMs: 150)])
+        let address = Utterance(text: "Bzz", words: [.init(text: "Bzz", startMs: 0, endMs: 150)],
+                                capturedAt: first.capturedAt, beforeInboxRewrite: original, deferInboxRewrite: true)
+        let inbox = Utterance(text: "inbox", words: [.init(text: "inbox", startMs: 20, endMs: 150)], capturedAt: second.capturedAt)
+        let message = try XCTUnwrap(Utterance.message([(first, address), (second, inbox)]))
+        XCTAssertEqual(message.text, "Bzz inbox")
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(message)) as? [String: Any])
+        let before = try XCTUnwrap(json["beforeInboxRewrite"] as? [String: Any])
+        XCTAssertEqual(before["text"] as? String, "Buzz inbox")
+        let originalWords = try XCTUnwrap(before["words"] as? [[String: Any]])
+        XCTAssertEqual(originalWords.compactMap { $0["text"] as? String }, ["Buzz", "inbox"])
+        XCTAssertEqual(originalWords.compactMap { $0["startMs"] as? Double }, [0, 520])
+        XCTAssertEqual(originalWords.compactMap { $0["endMs"] as? Double }, [150, 650])
+
+        let ordinary = Utterance(text: "check the inbox", words: [], capturedAt: second.capturedAt)
+        XCTAssertNil(Utterance.message([(first, address), (second, ordinary)])?.beforeInboxRewrite)
+    }
+
+    @MainActor func testHeldInboxAddressCorrectionSurvivesPauseAfterTheRecipient() async throws {
+        struct AddressTranscriber: SegmentTranscriber {
+            func transcribe(_ segment: Segment, boosting: Never?, separator: String?, deferInboxRewrite: Bool) async throws -> Utterance? {
+                if segment.startNs > 0 {
+                    return Utterance(text: "check the inbox", words: [
+                        .init(text: "check", startMs: 20, endMs: 100),
+                        .init(text: "the", startMs: 120, endMs: 160),
+                        .init(text: "inbox", startMs: 180, endMs: 330),
+                    ], capturedAt: segment.capturedAt)
+                }
+                let original = Utterance.Transcript(text: "Inbox", words: [.init(text: "Inbox", startMs: 0, endMs: 150)])
+                var text = original.text
+                var words = original.words
+                await Recognizer.applyAddressCorrection("Index", in: 0..<1, roster: ["Index"],
+                    deferInboxRewrite: deferInboxRewrite, checkInboxRewrite: { _, _ in false }, text: &text, words: &words)
+                return Utterance(text: text, words: words, capturedAt: segment.capturedAt,
+                                 beforeInboxRewrite: original, deferInboxRewrite: deferInboxRewrite)
+            }
+        }
+
+        let token = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("test".utf8).write(to: token)
+        defer { try? FileManager.default.removeItem(at: token) }
+        let daemon = Daemon(environment: ["MISSION_VOICE_DAEMON_URL": "http://127.0.0.1",
+                                          "MISSION_VOICE_TOKEN_FILE": token.path, "MISSION_VOICE_MODEL_DIR": token.deletingLastPathComponent().path])
+        let first = Segment(samples: [], startNs: 0, capturedAt: 1_000, firstVoicedSample: 0)
+        let second = Segment(samples: [], startNs: 500_000_000, capturedAt: 1_500, firstVoicedSample: 0)
+        let recognizer = AddressTranscriber()
+        let hold = Capture("hold", daemon: daemon, held: true)
+        let opening = try await hold.transcribe(first, using: recognizer, boosting: nil)
+        let body = try await hold.transcribe(second, using: recognizer, boosting: nil)
+        let joined = try XCTUnwrap(Utterance.message([(first, opening), (second, body)]))
+        XCTAssertEqual(joined.text, "Index check the inbox")
+        XCTAssertEqual(joined.words.map(\.text), ["Index", "check", "the", "inbox"])
+        XCTAssertEqual(joined.words.map(\.startMs), [0, 520, 620, 680])
+        XCTAssertNil(joined.beforeInboxRewrite)
+
+        let standalone = try XCTUnwrap(Utterance.message([(first, opening)]))
+        XCTAssertEqual(standalone.beforeInboxRewrite?.text, "Inbox")
+        XCTAssertEqual(standalone.beforeInboxRewrite?.words.first?.endMs, 150)
+        let automatic = try await Capture("automatic", daemon: daemon).transcribe(first, using: recognizer, boosting: nil)
+        XCTAssertEqual(automatic?.text, "Inbox")
+    }
+
+    func testAutomaticCorrectionOmitsOriginalUnlessEitherTranscriptCouldOpenInbox() throws {
+        let original = Utterance.Transcript(text: "Steave check the inbox", words: [.init(text: "Steave", startMs: 0, endMs: 150)])
+        let corrected = Utterance(text: "Steve check the inbox", words: [.init(text: "Steve", startMs: 0, endMs: 150)],
+                                  capturedAt: 1_000, beforeInboxRewrite: original)
+        XCTAssertNil(corrected.beforeInboxRewrite)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(corrected)) as? [String: Any])
+        XCTAssertEqual(json["text"] as? String, "Steve check the inbox")
+        XCTAssertNil(json["beforeInboxRewrite"])
+
+        let prefix = Utterance.Transcript(text: "Buzz inbox", words: [])
+        let command = Utterance(text: "Bzz inbox", words: [], capturedAt: 1_000, beforeInboxRewrite: prefix)
+        XCTAssertEqual(command.beforeInboxRewrite?.text, "Buzz inbox")
+    }
+
     @MainActor func testHeldPreviewDecodesEachCompletedPhraseOnceAndKeepsItsWords() async throws {
         // Phrases start at 0, 1 and 2 seconds; the open phrase grows from one sample to two.
         let words: [String: String] = ["0:1": "Steve, check the build.", "1:1": "Then", "1:2": "Then, bagel, run the tests.", "2:1": ""]

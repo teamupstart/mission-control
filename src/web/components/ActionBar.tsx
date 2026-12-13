@@ -10,6 +10,8 @@ import type { WorkflowRunSummary } from "@shared/workflow.ts";
 import { canCycleMode, canInterruptSession } from "@shared/session.ts";
 import { canMessage, muxHandle } from "@shared/pane.ts";
 import { taskHasRepository, taskKindTerminalHandoffRefusal, taskRequeueRefusal } from "@shared/task.ts";
+import { capabilitiesFor } from "@shared/harness-capabilities.ts";
+import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { api, type ActionResult } from "../lib/api.ts";
 import { retroOffer, retroOutcome } from "../lib/retro-offer.ts";
 import { composerAnswerCommand, inputCommandDraft, pastedCommandDraft, recalledCommandDraft } from "../lib/answer-command-draft.ts";
@@ -195,7 +197,11 @@ export function ActionBar({
   const isEmbedded = session.runtime === "sdk";
   // A resident stays in the Agent SDK. The daemon refuses the handoff on every path; the
   // footer control says so rather than offering a click that cannot succeed.
-  const handoffRefusal = session.task ? taskKindTerminalHandoffRefusal(session.task.kind) : null;
+  // A harness whose command line cannot reopen a conversation (Gemini runs on agy acp only)
+  // has no terminal to hand the session to.
+  const handoffRefusal = !capabilitiesFor(session.agent).resumes
+    ? `${AGENT_IDENTITY[session.agent].label} has no terminal runtime to continue this conversation in.`
+    : session.task ? taskKindTerminalHandoffRefusal(session.task.kind) : null;
   // Only a verified sole-pane home can be closed along with the agent.
   const killsMux = muxHandle(session);
   // Queued work is the reason to open a hidden panel, so the button carries the count

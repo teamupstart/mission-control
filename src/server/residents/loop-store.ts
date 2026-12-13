@@ -1,4 +1,7 @@
-import { RESIDENT_LOOP_OFF_REFUSAL, isSystemResident, residentLoops, type ResidentPacingReceipt, type ResidentPacingRequest, type ResidentRun } from "@shared/residents.ts";
+import {
+  RESIDENT_LOOP_OFF_REFUSAL, isSystemResident, residentFallbackRequestId, residentLoops, residentReturnRequestId,
+  type ResidentPacingReceipt, type ResidentPacingRequest, type ResidentRun,
+} from "@shared/residents.ts";
 import type { TranscriptMessage } from "@shared/types.ts";
 import { residentWakeMarker } from "@shared/resident-turn.ts";
 import type { DelegatedConversation } from "../delegated-turns.ts";
@@ -104,6 +107,11 @@ export function residentRestatementOwed(id: string): boolean {
   const row = openDb().prepare("SELECT compaction_epoch, reanchored_epoch FROM resident_runs WHERE id = ?")
     .get(id) as { compaction_epoch: number; reanchored_epoch: number } | undefined;
   return !!row && row.compaction_epoch > row.reanchored_epoch;
+}
+/** True while a failed compaction waits for its retry: the stored wake is the retry's backoff. */
+export function residentCompactionRetryPending(id: string): boolean {
+  const row = openDb().prepare("SELECT compaction_failures FROM resident_runs WHERE id = ?").get(id) as { compaction_failures: number } | undefined;
+  return !!row && row.compaction_failures > 0;
 }
 /** Count one more consecutive compaction failure and return the new total. */
 export function recordResidentCompactionFailure(id: string): number {
@@ -293,24 +301,44 @@ interface GuardrailRun { id: string; taskId: string; executionSlot: string }
 
 /**
  * The runs one resident's guardrails count together: this run, and each run a model-fallback move
- * replaced to reach it (`resident-fallback:<id>`, `resident-return:<id>`), back to the first one
- * that ended before `since`. A move between harnesses is the same standing task, so it neither
+ * replaced to reach it (`resident-fallback:<id>`, `resident-return:<id>`) with work in the window.
+ * A move between harnesses is the same standing task, so it neither
  * resets the iteration cap nor gives the resident a fresh spend cap. A Launch or Restart starts a
  * new chain, as it always has.
  */
 export function residentGuardrailRuns(run: ResidentRun, since: number): GuardrailRun[] {
-  const read = openDb().prepare("SELECT id, task_id, launch_request_id, execution_slot, ended_at FROM resident_runs WHERE id = ?");
+  const read = openDb().prepare(`SELECT id, task_id, launch_request_id, execution_slot, ended_at,
+    json_extract(handoff, '$.sourceId') AS source_id FROM resident_runs WHERE id = ?`);
   const out: GuardrailRun[] = [];
+  const legacyKeys: string[] = [];
   const seen = new Set<string>();
   let id: string | null = run.id;
-  while (id && !seen.has(id) && out.length < RESIDENT_MOVE_CHAIN_LIMIT) {
+  while (id && !seen.has(id) && seen.size < RESIDENT_MOVE_CHAIN_LIMIT) {
     seen.add(id);
-    const row = read.get(id) as { id: string; task_id: string; launch_request_id: string; execution_slot: string; ended_at: number | null } | undefined;
+    const row = read.get(id) as { id: string; task_id: string; launch_request_id: string; source_id: string | null; execution_slot: string; ended_at: number | null } | undefined;
     if (!row) break;
-    if (out.length > 0 && row.ended_at !== null && row.ended_at <= since) break;
-    out.push({ id: row.id, taskId: row.task_id, executionSlot: row.execution_slot });
+    // A live legacy sibling can outlast the predecessor's own accounting window.
+    legacyKeys.push(row.execution_slot === "fallback" ? residentReturnRequestId(row.id) : residentFallbackRequestId(row.id));
+    if (!out.length || row.ended_at === null || row.ended_at > since) {
+      out.push({ id: row.id, taskId: row.task_id, executionSlot: row.execution_slot });
+    }
     const prefix = RESIDENT_MOVE_PREFIXES.find((candidate) => row.launch_request_id.startsWith(candidate));
-    id = prefix ? row.launch_request_id.slice(prefix.length) : null;
+    // Retry keys identify the attempt. Follow the verified predecessor for
+    // current moves and retain the request-id path for pre-handoff rows.
+    id = row.source_id ?? (prefix ? row.launch_request_id.slice(prefix.length) : null);
+  }
+  // Count launched siblings once without spending traversal budget on retries.
+  // A legacy reservation may still be running after recovery. Its exact key
+  // and pinned revision are for accounting only and never authorize takeover.
+  if (out.length) {
+    const siblings = openDb().prepare(`SELECT id, task_id AS taskId, execution_slot AS executionSlot
+      FROM resident_runs WHERE launch_state = 'launched' AND (
+        (ended_at > ? AND json_extract(handoff, '$.settled') IS NULL
+          AND json_extract(handoff, '$.sourceId') IN (${out.map(() => "?").join(",")}))
+        OR (handoff IS NULL AND (ended_at IS NULL OR ended_at > ?)
+          AND profile_id = ? AND profile_revision = ? AND launch_request_id IN (${legacyKeys.map(() => "?").join(",")})))`)
+      .all(since, ...out.map(member => member.id), since, run.profileId, run.profileRevision, ...legacyKeys) as unknown as GuardrailRun[];
+    for (const attempt of siblings) if (!seen.has(attempt.id)) out.push(attempt);
   }
   return out;
 }

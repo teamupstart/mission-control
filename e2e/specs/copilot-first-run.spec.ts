@@ -8,6 +8,25 @@ import { expect, test } from "../fixtures/test.ts";
 
 const capture = evidence("copilot-first-run");
 
+test("the caret follows the composer when a slow transcript read swaps the body to the greeting", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1300, height: 860 });
+  const live = await startCopilot(daemon);
+  await waitForCopilotIdle(daemon, live.sessionId);
+  await page.reload();
+  // Until the transcript is read the body draws the conversation's box; a slow read makes the
+  // open land there first, then the greeting replaces it.
+  await page.route("**/api/sessions/*/transcript**", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    await route.continue();
+  });
+
+  await page.getByRole("button", { name: "Open Copilot", exact: true }).click();
+  const console = copilotRegion(page);
+  await expect(console.getByText(COPILOT_GREETING, { exact: true })).toBeVisible();
+  await expect(console.getByRole("textbox", { name: "Message Copilot" })).toBeFocused();
+});
+
 test("the first run greets, and a starter chip sends a question the fake SDK answers", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1300, height: 860 });

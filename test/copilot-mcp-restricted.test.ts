@@ -25,6 +25,8 @@ const home = tempDir("copilot-mcp-restricted-");
 const childTmp = tempDir("copilot-mcp-restricted-tmp-");
 const locator = randomBytes(32).toString("hex");
 const requests: { url: string; tool: string | undefined; caller: string | undefined }[] = [];
+/** A scripted answer for the next request to one path, instead of `200 []`. */
+const scripted = new Map<string, { status: number; body: unknown }>();
 const daemon = createServer((req: IncomingMessage, res) => {
   req.resume();
   req.on("end", () => {
@@ -33,7 +35,9 @@ const daemon = createServer((req: IncomingMessage, res) => {
       tool: req.headers[MISSION_MCP_TOOL_HEADER] as string | undefined,
       caller: req.headers[MISSION_MCP_CALLER_HEADER] as string | undefined,
     });
-    res.writeHead(200, { "content-type": "application/json" }).end("[]");
+    const reply = scripted.get(req.url ?? "");
+    scripted.delete(req.url ?? "");
+    res.writeHead(reply?.status ?? 200, { "content-type": "application/json" }).end(reply ? JSON.stringify(reply.body) : "[]");
   });
 });
 const client = new Client({ name: "copilot-mcp-restricted", version: "1" });
@@ -82,7 +86,11 @@ test("only the tools Copilot's calls name are offered", async () => {
   const names = new Set((await client.listTools()).tools.map((tool) => tool.name));
   const offered = new Set(COPILOT_MISSION_MCP_TOOLS.map((entry) => entry.split(":")[0]!));
   assert.deepEqual([...names].sort(), [...offered].sort());
-  for (const name of ["dispatch_task", "create_task", "request_input", "control_session", "report_status"]) {
+  // The Act tools are Copilot's since Phase 5; session control and session reads never are.
+  for (const name of ["dispatch_task", "create_task", "request_input", "update_copilot_settings", "update_schedule", "set_schedule_enabled", "archive_schedule"]) {
+    assert.equal(names.has(name), true, `${name} is offered`);
+  }
+  for (const name of ["control_session", "request_session_control", "read_sessions", "report_status", "publish_plan"]) {
     assert.equal(names.has(name), false, `${name} must not be offered`);
   }
 });
@@ -96,7 +104,7 @@ test("without a readable credential an allowed call sends nothing to the daemon"
   assert.equal(requests.length, 0);
 });
 
-test("with its credential an allowed call is sent tagged and signed, and an unlisted action is not sent", async () => {
+test("with its credential an allowed call is sent tagged and signed, and an unlisted tool is not sent", async () => {
   writeFileSync(credentialPath, "signed-credential\n");
   requests.length = 0;
   await call("list_tasks");
@@ -104,12 +112,59 @@ test("with its credential an allowed call is sent tagged and signed, and an unli
   assert.deepEqual({ tool: requests[0]!.tool, caller: requests[0]!.caller }, { tool: "list_tasks", caller: "signed-credential" });
 
   requests.length = 0;
-  // `mission_settings` reports any failure as its own `unavailable` result; what matters is that
-  // the write never left the server.
-  const set = await call("mission_settings", { operation: "set", key: "voice.enabled", value: true });
-  assert.match(set.text, /"ok":false/);
+  // A tool Copilot's calls do not name is refused before anything leaves the server.
+  const control = await call("control_session", { sessionId: "sdk:other", action: "interrupt" });
+  assert.equal(control.isError, true);
   assert.equal(requests.length, 0);
-  // The same tool's allowed actions still go out.
+  // Each `mission_settings` action goes out tagged with its own call, the write included (Phase 5):
+  // the daemon's gate and Settings > Trust decide whether a set applies.
   await call("mission_settings", { operation: "find", query: "voice" });
-  assert.deepEqual(requests.map((request) => request.tool), ["mission_settings:find"]);
+  await call("mission_settings", { operation: "set", key: "voice.enabled", value: true });
+  assert.deepEqual(requests.map((request) => request.tool), ["mission_settings:find", "mission_settings:set"]);
+});
+
+test("update_schedule sends the whole definition to the Missions page's update route, tagged", async () => {
+  writeFileSync(credentialPath, "signed-credential\n");
+  requests.length = 0;
+  await call("update_schedule", {
+    scheduleId: "sched-1",
+    name: "Weekly README check",
+    expression: "0 9 * * 1",
+    timezone: "UTC",
+    template: { title: "Check the README", intent: "Check the README matches the scripts.", repoRoot: home },
+  });
+  assert.deepEqual(requests.map(({ url, tool }) => ({ url, tool })), [
+    { url: "/mcp/schedules/sched-1/update", tool: "update_schedule" },
+  ]);
+});
+
+test("update_copilot_settings validates with the route's own schema, so a value the route refuses never leaves the server", async () => {
+  writeFileSync(credentialPath, "signed-credential\n");
+  requests.length = 0;
+  for (const args of [
+    { dailyWake: { time: "25:00" } },
+    { activeHours: { start: "9am" } },
+    { tips: { perDay: 3 } },
+    { teachingLevel: "guru" },
+    { dailyWake: { enabled: true, model: "opus" } },
+  ]) {
+    const outcome = await call("update_copilot_settings", args);
+    assert.equal(outcome.isError, true, JSON.stringify(args));
+  }
+  assert.equal(requests.length, 0);
+  await call("update_copilot_settings", { dailyWake: { time: "08:30" }, activeHours: { start: "09:00", end: "17:00" } });
+  assert.deepEqual(requests.map(({ url, tool }) => ({ url, tool })), [
+    { url: "/mcp/copilot/settings", tool: "update_copilot_settings" },
+  ]);
+});
+
+test("update_copilot_settings reports a save whose restart failed as saved, not as unchanged", async () => {
+  writeFileSync(credentialPath, "signed-credential\n");
+  scripted.set("/mcp/copilot/settings", { status: 409, body: { error: "Saved, but Copilot could not arrange its restart: busy", saved: true } });
+  const partial = await call("update_copilot_settings", { tips: { enabled: false } });
+  assert.equal(partial.isError, true);
+  assert.equal(partial.text, "Saved, but not restarted (409): Saved, but Copilot could not arrange its restart: busy");
+  scripted.set("/mcp/copilot/settings", { status: 403, body: { error: "a wake only suggests" } });
+  const refused = await call("update_copilot_settings", { tips: { enabled: false } });
+  assert.equal(refused.text, "Not changed (403): a wake only suggests");
 });

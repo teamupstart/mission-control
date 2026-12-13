@@ -20,7 +20,7 @@ const store = await import("../src/server/residents/store.ts");
 const { openDb } = await import("../src/server/db.ts");
 const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
 const { BUILTIN_PERSONAS } = await import("../src/server/workflows/builtin-personas.ts");
-const { upsertSdkSession } = await import("../src/server/sdk/store.ts");
+const { getSdkSession, upsertSdkSession } = await import("../src/server/sdk/store.ts");
 const { CopilotSupervisor, COPILOT_PROFILE_ID, COPILOT_RELAUNCH_DELAY_MS, COPILOT_RETRY_DELAYS_MS, COPILOT_SHORT_RUN_MS } =
   await import("../src/server/copilot/supervisor.ts");
 const { readSystemResidentSupervision, writeSystemResidentSupervision } = await import("../src/server/copilot/supervision-store.ts");
@@ -58,7 +58,9 @@ beforeEach(() => {
 
 type DispatchMode = "start" | "fail";
 
-function harness(mode: { current: DispatchMode } = { current: "start" }) {
+type ManagerOptions = ConstructorParameters<typeof ResidentManager>[0];
+
+function harness(mode: { current: DispatchMode } = { current: "start" }, availability?: ManagerOptions["availability"]) {
   const registry = new Registry();
   const tasks = new TaskManager(registry);
   (tasks as unknown as { dispatcher: { dispatch(id: string): Promise<void> } }).dispatcher = {
@@ -82,6 +84,7 @@ function harness(mode: { current: DispatchMode } = { current: "start" }) {
     persona: (id) => BUILTIN_PERSONAS.find((persona) => persona.id === id) ?? null,
     launchResponseWaitMs: 5_000,
     now: () => clock,
+    ...(availability ? { availability } : {}),
   });
   residents.start();
   managers.push(residents);
@@ -89,7 +92,7 @@ function harness(mode: { current: DispatchMode } = { current: "start" }) {
 }
 
 /** A supervisor on the test's clock, with timers the test fires by hand. */
-function supervise(h: ReturnType<typeof harness>, over: { digestHash?: string } = {}) {
+function supervise(h: ReturnType<typeof harness>, over: { digestHash?: string; stopSession?: (sessionId: string) => Promise<void> } = {}) {
   const timers: { fn: () => void; ms: number; cleared: boolean }[] = [];
   const completed: string[] = [];
   const flagListeners = new Set<() => void>();
@@ -113,6 +116,7 @@ function supervise(h: ReturnType<typeof harness>, over: { digestHash?: string } 
     },
     clearTimer: (timer) => { (timer as unknown as { cleared: boolean }).cleared = true; },
     resetWait: { attempts: 1, intervalMs: 1 },
+    stopSession: over.stopSession,
   });
   supervisors.push(supervisor);
   const pending = () => timers.filter((timer) => !timer.cleared);
@@ -342,7 +346,7 @@ test("overrides refuse what they may not change, and other built-ins still refus
 
 // ---- built-in tools ----
 
-test("Copilot runs only on a harness that can withhold its built-in tools", () => {
+test("Copilot runs only on a harness that can withhold its built-in tools", async () => {
   const h = harness();
   const profile = store.getResidentProfile(COPILOT_PROFILE_ID)!;
   const codex = h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, profile.revision, { execution: { agent: "codex" } });
@@ -353,23 +357,38 @@ test("Copilot runs only on a harness that can withhold its built-in tools", () =
   // The launch check refuses it too, so a profile written any other way cannot start.
   const onCodex = { ...profile.settings, execution: { ...profile.settings.execution, agent: "codex" as const, model: null } };
   assert.match(h.residents.settingsProblem(onCodex) ?? "", /built-in tools cannot be limited/);
+  // Its fallback may run on Codex, inside a read-only sandbox (Phase 5), but not on a harness with neither.
+  assert.equal(h.residents.settingsProblem(onCodex, "fallback"), null);
+  const { systemResidentHarnessProblem } = await import("../src/server/residents/launch.ts");
+  assert.equal(systemResidentHarnessProblem("codex", "fallback"), null);
+  assert.match(systemResidentHarnessProblem("codex") ?? "", /built-in tools cannot be limited/);
+  assert.match(systemResidentHarnessProblem("pi", "fallback") ?? "", /nor held in a read-only sandbox/);
   // Only a system resident is held to it.
   const shepherd = store.getResidentProfile("builtin:agent-shepherd")!;
   const ordinary = { ...shepherd.settings, execution: { ...shepherd.settings.execution, agent: "codex" as const, model: null } };
   assert.doesNotMatch(h.residents.settingsProblem(ordinary) ?? "", /built-in tools/);
 });
 
+const seededRunId = (taskId: string): string =>
+  (openDb().prepare("SELECT id FROM resident_runs WHERE task_id = ? AND ended_at IS NULL").get(taskId) as { id: string }).id;
+
 test("a system resident's run keeps no built-in tools and never reopens in a terminal", async () => {
-  const { residentBuiltinToolsForTask } = await import("../src/server/residents/launch.ts");
+  const { residentSystemBoundaryForTask } = await import("../src/server/residents/launch.ts");
   const { resumeContext, SYSTEM_RESIDENT_TERMINAL_REFUSAL } = await import("../src/server/resume-context.ts");
   const { prepareTerminalResume } = await import("../src/server/harness/resume.ts");
   const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
   seedResidentRun("copilot-task");
   seedResidentRun("shepherd-task", "builtin:agent-shepherd");
-  assert.deepEqual(await residentBuiltinToolsForTask("claude", "copilot-task"), []);
-  await assert.rejects(residentBuiltinToolsForTask("codex", "copilot-task"), /built-in tools cannot be limited/);
-  assert.equal(await residentBuiltinToolsForTask("claude", "shepherd-task"), undefined);
-  assert.equal(await residentBuiltinToolsForTask("claude", null), undefined);
+  const copilotRun = seededRunId("copilot-task");
+  assert.deepEqual(await residentSystemBoundaryForTask("claude", "copilot-task"), { kind: "builtin-tools", runId: copilotRun, builtinTools: [] });
+  await assert.rejects(residentSystemBoundaryForTask("codex", "copilot-task"), /built-in tools cannot be limited/);
+  assert.equal(await residentSystemBoundaryForTask("claude", "shepherd-task"), undefined);
+  assert.equal(await residentSystemBoundaryForTask("claude", null), undefined);
+  // On its fallback, Codex holds them in a read-only sandbox instead (Phase 5); Pi can do neither.
+  openDb().prepare("UPDATE resident_runs SET execution_slot = 'fallback' WHERE task_id = 'copilot-task'").run();
+  assert.deepEqual(await residentSystemBoundaryForTask("codex", "copilot-task"), { kind: "read-only-sandbox", runId: copilotRun });
+  await assert.rejects(residentSystemBoundaryForTask("pi", "copilot-task"), /nor held in a read-only sandbox/);
+  openDb().prepare("UPDATE resident_runs SET execution_slot = 'primary' WHERE task_id = 'copilot-task'").run();
 
   const { mkTask } = await import("./helpers/session-fixture.ts");
   const task = (id: string) => mkTask({ id, kind: "resident", agent: "claude" });
@@ -445,6 +464,30 @@ test("a restart completes the replaced run's task and leaves exactly one run", a
   assert.notEqual(liveRuns()[0]!.id, first.id);
   assert.match(liveRuns()[0]!.request, /^copilot:restart:/);
   assert.equal(s.completed.length, 1, "the replaced run's task is completed, not left for the operator");
+});
+
+test("a reset stops the ended run's session, which completing its task leaves open, before clearing state", async () => {
+  const h = harness();
+  const stopped: string[] = [];
+  const s = supervise(h, {
+    stopSession: async (sessionId) => {
+      stopped.push(sessionId);
+      const row = getSdkSession(sessionId)!;
+      upsertSdkSession({
+        id: row.id, agent: row.agent ?? "claude", agentSessionId: row.agentSessionId, cwd: row.cwd, taskId: row.taskId,
+        model: row.model, effort: row.effort, permissionMode: row.permissionMode, status: "exited", turnInProgress: false,
+      });
+    },
+  });
+  s.supervisor.start();
+  await settle();
+  const first = liveRuns()[0]!;
+  const session = h.registry.getTask(store.getResidentRun(first.id)!.run.taskId)!.sessionId!;
+  clock += COPILOT_SHORT_RUN_MS + 1;
+  assert.deepEqual(await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "reset", { resetState: true }), { ok: true });
+  assert.deepEqual(stopped, [session]);
+  assert.equal(liveRuns().length, 1);
+  assert.notEqual(liveRuns()[0]!.id, first.id);
 });
 
 test("a restart while the relaunch timer is armed cancels it, so only one replacement starts", async () => {
@@ -754,4 +797,156 @@ test("saving an override restarts Copilot on the new revision", async () => {
   assert.equal(after.length, 1);
   assert.notEqual(after[0]!.id, before.id);
   assert.equal(store.getResidentRun(after[0]!.id)!.run.profileRevision, profile.revision + 1);
+});
+
+// ---- Phase 5: self-edit restart, the shipped fallback, and fallback moves ----
+
+test("a self-edit restart waits for the turn that asked to end, then completes the old run and launches", async () => {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const first = liveRuns()[0]!;
+  const run = store.getResidentRun(first.id)!.run;
+  const task = h.registry.getTask(run.taskId)!;
+  // The tool call is inside a turn: the session is busy.
+  let busy = true;
+  const original = h.registry.getSession.bind(h.registry);
+  h.registry.getSession = ((id: string) => id === task.sessionId
+    ? { id, state: busy ? "busy" : "idle", workCycle: busy ? { active: true } : null, pendingTurns: [], pause: null }
+    : original(id)) as typeof h.registry.getSession;
+  clock += COPILOT_SHORT_RUN_MS + 1;
+  assert.deepEqual(await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "self-edit", { runId: first.id }), { ok: true });
+  await settle();
+  assert.equal(liveRuns()[0]?.id, first.id, "nothing ends mid-turn");
+  assert.equal(s.supervisor.status().waitingForIdle, "restart");
+  assert.equal(s.completed.length, 0);
+  // The turn ends.
+  busy = false;
+  h.registry.upsertTask({ ...task });
+  await settle();
+  assert.equal(liveRuns().length, 1);
+  assert.notEqual(liveRuns()[0]!.id, first.id);
+  assert.match(liveRuns()[0]!.request, /^copilot:restart:/);
+  assert.deepEqual(s.completed, [`${task.id}:Restarted on Copilot's new settings or knowledge.`], "the old conversation completes without asking");
+  // A self-edit naming a run that was already replaced changes nothing.
+  assert.deepEqual(await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "self-edit", { runId: first.id }), { ok: true });
+  assert.equal(s.supervisor.status().waitingForIdle, null);
+});
+
+test("Copilot ships GPT Terra at medium effort as its fallback, which parses and is ignored with the preview off", async () => {
+  const { ResidentProfileRevisionSchema } = await import("../src/shared/residents.ts");
+  const { residentLaunchExecution } = await import("../src/server/residents/fallback.ts");
+  const copilot = BUILTIN_RESIDENTS.find((builtin) => builtin.id === COPILOT_PROFILE_ID)!;
+  assert.deepEqual(copilot.settings.execution.fallback, {
+    agent: "codex", model: "gpt-5.6-terra", effort: "medium",
+    triggers: ["harness-unavailable", "provider-exhausted"], returnPolicy: "next-wake",
+  });
+  assert.equal(ResidentProfileRevisionSchema.safeParse(copilot.settings).success, true);
+  const signedOut = {
+    present: async () => true,
+    accountProblem: async () => "signed out",
+    usageBlockedUntil: async () => null,
+  };
+  // With `resident-model-fallback` off, a signed-out Claude Code still launches the primary.
+  assert.deepEqual(await residentLaunchExecution(copilot.settings, signedOut, false), { slot: "primary", reason: null });
+  assert.equal((await residentLaunchExecution(copilot.settings, signedOut, true)).slot, "fallback");
+  // The fallback the system-harness rule cannot run yet never stops the primary from launching.
+  const h = harness();
+  assert.equal(h.residents.settingsProblem(store.getResidentProfile(COPILOT_PROFILE_ID)!.settings), null);
+  // The shipped fallback is the only one: an override naming another, or none, is refused and nothing is stored.
+  const before = store.getResidentProfile(COPILOT_PROFILE_ID)!;
+  for (const fallback of [{ agent: "codex", model: "gpt-5.5", effort: "high" }, null]) {
+    const refused = h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, before.revision, { execution: { fallback } } as never);
+    assert.equal(refused.ok, false);
+    assert.equal(!refused.ok && refused.status, 400);
+    assert.match(!refused.ok ? refused.error : "", /model fallback ships with Mission Control/);
+  }
+  assert.equal(store.getResidentProfile(COPILOT_PROFILE_ID)!.revision, before.revision);
+});
+
+test("a fallback move's end is not a failure, and the supervisor adopts the run the move launched", async () => {
+  const { RESIDENT_FALLBACK_PAUSE_REASON, residentFallbackRequestId } = await import("../src/shared/residents.ts");
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const first = liveRuns()[0]!;
+  // The move pauses the run, ends it to free the one live slot, then launches its replacement.
+  openDb().prepare("UPDATE resident_runs SET pause_reason = ? WHERE id = ?").run(RESIDENT_FALLBACK_PAUSE_REASON, first.id);
+  h.residents.endRun(first.id);
+  await settle();
+  assert.equal(readSystemResidentSupervision(COPILOT_PROFILE_ID)?.failures, 0, "a run that ran for seconds before moving is not a failure");
+  assert.equal(s.pending()[0]?.ms, COPILOT_RELAUNCH_DELAY_MS, "only the safety-net relaunch is armed");
+  const moved = await h.residents.launch(COPILOT_PROFILE_ID, { repoRoot: null, requestId: residentFallbackRequestId(first.id), answerWhen: "accepted" }, { systemLaunch: true });
+  assert.equal(moved.ok, true);
+  await settle();
+  const replacement = liveRuns()[0]!;
+  // The safety net fires with the replacement live: it is adopted, not restarted.
+  await s.fire();
+  assert.deepEqual(liveRuns().map((run) => run.id), [replacement.id]);
+  assert.equal(readSystemResidentSupervision(COPILOT_PROFILE_ID)?.runId, replacement.id);
+  assert.equal(s.supervisor.status().waitingForIdle, null);
+  assert.equal(s.completed.length, 0);
+});
+
+test("on a fallback that cannot withhold its built-in tools, Copilot runs with no connectors; an ordinary resident keeps its own", async () => {
+  const { residentFallbackSettings } = await import("../src/shared/residents.ts");
+  const copilot = store.getResidentProfile(COPILOT_PROFILE_ID)!.settings;
+  const withConnector = { ...copilot, mcp: { ...copilot.mcp, inheritDefaults: true, selected: [{ source: "custom" as const, id: "github" }] } };
+  assert.deepEqual(residentFallbackSettings(withConnector).mcp, { ...copilot.mcp, nativeSources: "pinned", inheritDefaults: false, selected: [] });
+  assert.equal(residentFallbackSettings(withConnector).execution.agent, "codex");
+  // Its primary keeps them: a wake there refuses each connector call before it is made.
+  assert.deepEqual(withConnector.mcp.selected, [{ source: "custom", id: "github" }]);
+  const ordinary = { ...withConnector, identity: { ...withConnector.identity, system: false } };
+  assert.deepEqual(residentFallbackSettings(ordinary).mcp.selected, [{ source: "custom", id: "github" }]);
+});
+
+test("a failed move leaves Copilot in its original live slot", async (t) => {
+  const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  const { RESIDENT_MODEL_FALLBACK_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const { ResidentFallback } = await import("../src/server/residents/fallback.ts");
+  const loopStore = await import("../src/server/residents/loop-store.ts");
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  // Claude Code reads as present and signed in, so Copilot starts on its primary, wherever this runs.
+  const available = { present: async () => true, accountProblem: async () => null, usageBlockedUntil: async () => null };
+  const h = harness({ current: "start" }, available);
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const first = liveRuns()[0]!;
+  const taskId = store.getResidentRun(first.id)!.run.taskId;
+  const task = h.registry.getTask(taskId)!;
+  h.registry.registerSdkSession({ id: `sdk:${taskId}`, taskId, name: task.title, agent: task.agent, cwd: "/copilot",
+    agentSessionId: "native-copilot", initialState: "idle" });
+  h.registry.upsertTask({ ...task, sessionId: `sdk:${taskId}` });
+  const submitted: Array<{ sessionId: string; text: string }> = [];
+  const completedTasks: string[] = [];
+  const fallback = new ResidentFallback({
+    registry: {
+      getTask: (id) => h.registry.getTask(id),
+      getSession: id => h.registry.getSession(id),
+      subscribe: (fn) => h.registry.subscribe(fn),
+      onDriverTurnDone: () => () => {},
+      onTurnDelivered: () => () => {},
+    },
+    residents: h.residents,
+    pause: (id, reason) => loopStore.pauseResident(id, reason),
+    resume: id => loopStore.resumeResident(id, false, null, Date.now()),
+    submit: (sessionId, text) => { submitted.push({ sessionId, text }); return { ok: true }; },
+    completeTask: async (taskId) => { completedTasks.push(taskId); },
+    availability: available,
+    enabled: () => true,
+  });
+  fallback.start();
+  t.after(() => fallback.stop());
+
+  h.mode.current = "fail";
+  const outcome = await fallback.relaunchOnFallback(first.id, "Claude Code usage limit", "what is blocked right now?", clock);
+  assert.ok(!outcome.ok && "result" in outcome && outcome.result.state === "failed", JSON.stringify(outcome));
+  await settle();
+  assert.deepEqual(completedTasks, []);
+  assert.deepEqual(submitted, []);
+  assert.equal(liveRuns()[0]!.id, first.id);
+  assert.equal(store.liveSystemResidentRunId(COPILOT_PROFILE_ID), first.id);
 });

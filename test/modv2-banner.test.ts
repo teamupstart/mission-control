@@ -42,10 +42,10 @@ const unwell = (health: UncountedStatus["health"] | "degraded", degradedBy: Degr
 const kindsOf = (m: BannerModel) => (m.work.show === "kinds" ? m.work.kinds.map((k) => [k.label, k.count]) : m.work.text);
 const sentence = (m: NonNullable<ReturnType<typeof bannerModel>>) => `${m.daemon.before}${m.daemon.url}${m.daemon.after}`;
 
-test("needs you counts waiting tasks only, and backlog counts queued and shelved tasks", () => {
+test("needs you counts waiting and blocked tasks, the daemon's Needs you list, and backlog counts queued and shelved tasks", () => {
   assert.deepEqual(
     countsFromInbox({ waiting: 1, blocked: 1, ready: 4, running: 3, queued: 5, shelved: 2, failed: 0 }),
-    { running: 3, needsYou: 1, backlog: 7 },
+    { running: 3, needsYou: 2, backlog: 7 },
   );
 });
 

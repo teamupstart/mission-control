@@ -90,6 +90,14 @@ test("Without a stage list a card names its workflow and where it is, and a bloc
   assert.equal(workflow[0]?.role, "blocked");
 });
 
+test("A wait that clears by itself is not drawn as a blocker, and one only a person can clear still is", () => {
+  const wait = sessionCard(item({ taskId: "t", run: run({ slug: "ship", status: "waiting_for_action", phase: "pull_request", blockedReason: null }) }), 60);
+  assert.equal(spansText(wait.lines[1]!), "ship · pull_request");
+  assert.equal(wait.lines[1]![0]?.role, "workflow", "not the blocked colour");
+  const stuck = sessionCard(item({ taskId: "t", run: run({ slug: "ship", status: "waiting_for_action", phase: "pull_request", blockedReason: "pull_request_wrong_branch" }) }), 60);
+  assert.equal(stuck.lines[1]![0]?.role, "blocked");
+});
+
 const reviewer = (name: string, state: "passed" | "failed" | "running") =>
   ({ name, runner: "claude", model: null, state, attempt: 1, startedAt: null, endedAt: null, failure: null }) as const;
 

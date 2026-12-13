@@ -177,7 +177,7 @@ const CATALOG: Catalog = {
 function cfg(over: Partial<SkillsConfig> = {}): SkillsConfig {
   return {
     enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository", grillFirstKinds: [],
-    defaultSkillEnabled: true, skills: {}, generation: 3, generationAt: 0, ...over,
+    defaultSkillEnabled: true, skills: {}, globalInstall: false, generation: 3, generationAt: 0, ...over,
   };
 }
 

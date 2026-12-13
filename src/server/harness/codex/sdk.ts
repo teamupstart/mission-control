@@ -190,6 +190,95 @@ export function codexPosture(mode: PermissionMode | null): CodexPosture | null {
 }
 
 /**
+ * A system resident's posture on its fallback (`SdkLaunchOptions.systemSandbox`): read-only, and
+ * approvals `never`, so no command can be approved out of the sandbox, by anyone. Not one of the
+ * operator's permission modes, and no mode change reaches it.
+ */
+export const CODEX_SYSTEM_SANDBOX_POSTURE = {
+  sandbox: "read-only",
+  approvalPolicy: "never",
+  approvalsReviewer: "user",
+} as const satisfies CodexPosture;
+
+/** The posture a launch configuration runs under: the system sandbox's, or its permission mode's. */
+function launchPosture(config: Pick<LaunchConfig, "permissionMode" | "systemSandbox">): CodexPosture | null {
+  return config.systemSandbox ? CODEX_SYSTEM_SANDBOX_POSTURE : codexPosture(config.permissionMode);
+}
+
+/**
+ * Codex features that reach outside a read-only sandbox by their own design: connected apps and
+ * plugins, the browser, computer use, local automation, and sub-agents whose tool calls this
+ * session does not see. A system resident's fallback starts with every one of them off, through
+ * process flags, so `config/read` and every thread the app-server opens share the same switch.
+ * A name an older Codex does not know is ignored, and so is the tool it would have named.
+ */
+export const CODEX_SYSTEM_SANDBOX_FEATURES_OFF = [
+  "apps",
+  "plugins",
+  "remote_plugin",
+  "browser_use",
+  "browser_use_external",
+  "browser_use_full_cdp_access",
+  "in_app_browser",
+  "computer_use",
+  "in_app_local_automation",
+  "multi_agent",
+  "multi_agent_v2",
+] as const;
+
+/** The process flags that switch those features and web search off. */
+export function codexSystemSandboxArgs(): string[] {
+  return [...CODEX_SYSTEM_SANDBOX_FEATURES_OFF.flatMap((name) => ["-c", `features.${name}=false`]), "-c", 'web_search="disabled"'];
+}
+
+/**
+ * Why Codex's effective configuration still offers a tool that reaches outside the sandbox, or
+ * null when every feature above reads off and web search is disabled. Read before the thread
+ * opens, so the boundary rests on what Codex applied rather than on the flags that asked for it.
+ */
+export function codexSystemSandboxConfigProblem(read: unknown): string | null {
+  const config = typeof read === "object" && read !== null && "config" in read ? (read as { config: unknown }).config : null;
+  if (typeof config !== "object" || config === null) return "Codex did not report its configuration, so the fallback's tools outside the sandbox cannot be confirmed off";
+  const { features, web_search: webSearch } = config as { features?: unknown; web_search?: unknown };
+  const on = CODEX_SYSTEM_SANDBOX_FEATURES_OFF.filter((name) => typeof features !== "object" || features === null || (features as Record<string, unknown>)[name] !== false);
+  if (on.length > 0) return `Codex kept ${on.join(", ")} on, which reach outside the fallback's read-only sandbox`;
+  if (webSearch !== "disabled") return "Codex kept web search on, which reaches outside the fallback's read-only sandbox";
+  return null;
+}
+
+/**
+ * Why a tool item a system resident's fallback started reaches outside its sandbox, or null when
+ * it stays inside: a shell command or file change the sandbox holds, or a call to Mission
+ * Control's own server. The backstop behind `CODEX_SYSTEM_SANDBOX_FEATURES_OFF`: an item it
+ * names ends the session, on any turn.
+ */
+export function codexSystemSandboxItemProblem(item: ThreadItem, missionServer: string): string | null {
+  switch (item.type) {
+    case "mcpToolCall":
+      return item.server === missionServer ? null : `the MCP server ${item.server}`;
+    case "dynamicToolCall":
+      return `the tool ${item.namespace ? `${item.namespace}.` : ""}${item.tool}`;
+    case "webSearch":
+      return "web search";
+    case "collabAgentToolCall":
+      return "a sub-agent";
+    default:
+      return null;
+  }
+}
+
+/**
+ * Why a thread's reported sandbox is not a system resident's, or null when it is read-only with no
+ * network. Read off the thread Codex opened, so the boundary rests on what Codex applied rather
+ * than on what was asked for.
+ */
+export function codexSystemSandboxProblem(policy: SandboxPolicy | null | undefined): string | null {
+  if (policy?.type === "readOnly" && policy.networkAccess === false) return null;
+  const reported = !policy ? "no sandbox" : policy.type === "readOnly" ? "a read-only sandbox with network access" : `the ${policy.type} sandbox`;
+  return `Codex opened this system resident's thread in ${reported}, not a read-only sandbox with no network, so it was not started`;
+}
+
+/**
  * The flags that re-assert `mode`'s posture on a `codex resume` argv, or nothing when the
  * mode is null or not one of Codex's own profiles (a Claude mode arriving through the
  * shared union takes the same no-overrides exit `codexPosture` gives every caller).
@@ -348,12 +437,17 @@ interface Pending {
 
 /** What a launch was configured with, kept so `clearContext` can start an identical thread. */
 interface LaunchConfig {
+  residentWorkspace?: { roots: readonly string[]; enforce: boolean };
   residentCompactionTokenLimit?: number;
   cwd: string;
   model: string | null;
   effort: ThinkingLevel | null;
   permissionMode: PermissionMode | null;
   developerInstructions: string | null;
+  /** A system resident on its fallback: read-only, approvals never, checked on every bind. */
+  systemSandbox?: true;
+  /** The Mission MCP server a system sandbox may still call; every other tool server ends it. */
+  missionServer?: string;
 }
 
 /**
@@ -434,7 +528,14 @@ class CodexSdkSession implements SdkSessionHandle {
    * agent is actually running under rather than on what we last asked for.
    */
   private appliedSandbox: SandboxMode | null = null;
+  private workspaceVerified = false;
+  get residentWorkspaceApplied(): boolean {
+    return !this.stopped && this.workspaceVerified && this.appliedSandbox === "workspace-write"
+      && this.config.permissionMode === "approveForMe";
+  }
   private stopped = false;
+  /** Why a system sandbox ended its own session, reported as the exit reason. */
+  private boundaryBreach: string | null = null;
 
   constructor(
     private readonly client: AppServerClient,
@@ -530,7 +631,7 @@ class CodexSdkSession implements SdkSessionHandle {
    * right trade.
    */
   private async startTurn(threadId: string, input: UserInput[], clientUserMessageId?: string): Promise<void> {
-    const posture = codexPosture(this.config.permissionMode);
+    const posture = launchPosture(this.config);
     const effort = codexEffort(this.config.effort);
     const params: TurnStartParams = {
       ...(clientUserMessageId && { clientUserMessageId }),
@@ -593,6 +694,7 @@ class CodexSdkSession implements SdkSessionHandle {
    * are real, immediate on the next turn, and visible on the chip.
    */
   setPermissionMode = async (mode: PermissionMode): Promise<void> => {
+    if (this.config.systemSandbox) throw new Error("A system resident's sandbox and approvals are fixed: no permission mode applies to it");
     const posture = codexPosture(mode);
     if (!posture) throw new Error(`Codex has no permission profile called "${mode}"`);
     this.requireLive();
@@ -797,6 +899,28 @@ class CodexSdkSession implements SdkSessionHandle {
 
   /** Record the thread we are driving and tell the daemon who it is. */
   bind(thread: ThreadStartResponse | ThreadResumeResponse, cleared = false): void {
+    if (this.config.systemSandbox) {
+      const problem = codexSystemSandboxProblem(thread.sandbox);
+      if (problem) throw new Error(problem);
+    }
+    this.appliedSandbox = null;
+    this.workspaceVerified = false;
+    if (this.config.residentWorkspace) {
+      const { roots, enforce } = this.config.residentWorkspace;
+      // Validate the applied policy before turn/start. Managed settings may
+      // override a requested sandbox or route approvals to another reviewer.
+      const sandbox = thread.sandbox;
+      if (sandbox?.type !== "workspaceWrite" || sandbox.networkAccess !== false
+        || !Array.isArray(sandbox.writableRoots) || sandbox.writableRoots.some(root => !roots.includes(root))
+        || roots.slice(1).some(root => !sandbox.writableRoots.some(path => path === root))) {
+        if (enforce) throw new Error("Codex could not confirm workspace-only writes and restricted network. Check sandbox_workspace_write and the resident's attached directories.");
+      } else if (thread.approvalPolicy !== CODEX_POSTURES.approveForMe.approvalPolicy
+        || thread.approvalsReviewer !== CODEX_POSTURES.approveForMe.approvalsReviewer) {
+        if (enforce) throw new Error("Codex could not confirm on-request automatic review. Restore Approve for me before moving.");
+      } else {
+        this.workspaceVerified = true;
+      }
+    }
     const activeTurn = [...thread.thread.turns]
       .reverse()
       .find((turn) => turn.status === "inProgress");
@@ -1018,6 +1142,15 @@ class CodexSdkSession implements SdkSessionHandle {
       case "item/started":
       case "item/completed": {
         const item = (params as ItemStartedNotification | ItemCompletedNotification).item;
+        if (method === "item/started" && this.config.systemSandbox && !this.boundaryBreach) {
+          const outside = codexSystemSandboxItemProblem(item, this.config.missionServer ?? "");
+          if (outside) {
+            this.boundaryBreach = `A system resident's sandboxed fallback started ${outside}, which reaches outside its sandbox; the session was stopped.`;
+            console.error(`[sdk] ${this.boundaryBreach}`);
+            void this.stop().catch(() => {});
+            return;
+          }
+        }
         if (method === "item/completed" && item.type === "contextCompaction" && this.isCurrentThread(params)) {
           this.compaction.observe(this.compactContext?.tokens ?? null, this.compactContext?.window ?? null);
           // Every compaction, requested or the native backstop's: the history is a summary now.
@@ -1296,6 +1429,7 @@ class CodexSdkSession implements SdkSessionHandle {
     } catch (err) {
       reason = err instanceof Error ? err.message : String(err);
     } finally {
+      if (this.boundaryBreach) reason = this.boundaryBreach;
       this.subagentEvents.dispose();
       this.compaction.fail(reason);
       this.stopped = true;
@@ -1524,7 +1658,7 @@ export function turnInput(turn: SdkTurn): UserInput[] {
 
 /** The `thread/start` params for a configuration. Shared by `launch` and `clearContext`. */
 function threadStartParams(config: LaunchConfig): ThreadStartParams {
-  const posture = codexPosture(config.permissionMode);
+  const posture = launchPosture(config);
   return {
     cwd: config.cwd,
     ...(config.model ? { model: config.model } : {}),
@@ -1547,9 +1681,10 @@ function threadStartParams(config: LaunchConfig): ThreadStartParams {
  * beside the default ones, and its skills are listed under their frontmatter names.
  *
  * Fails OPEN, like the rest of session skill delivery: an app-server that refuses the call starts
- * without the folder and keeps whatever the machine-wide links deliver. The refusal is reported
- * through `refused` (`SdkLaunchOptions.sessionSkillsRefused`) before any thread opens, so the
- * caller stops counting the folder's skills as delivered; whatever that throws ends the launch.
+ * without the folder. The refusal is reported through `refused`
+ * (`SdkLaunchOptions.sessionSkillsRefused`) before any thread opens, so the caller stops counting
+ * the folder's skills as delivered and, when the global links were retired, writes them back and
+ * tells the operator (`refusedSessionSkills`); whatever that throws ends the launch.
  */
 async function addSessionSkillsRoot(
   client: AppServerClient,
@@ -1631,6 +1766,7 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
       // Workspace-local config still loads.
       // Use process flags so config/read, thread/start and thread/resume share the boundary.
       const residentArgs = resident ? ["-c", "project_root_markers=[]"] : [];
+      const sandboxArgs = opts.systemSandbox ? codexSystemSandboxArgs() : [];
       const overlay = pinned ? `${pinned.privateDir}/codex-home` : null;
       // For the pinned set, check credential-free entries first, then mint immediately
       // before the thread loads its servers.
@@ -1642,7 +1778,7 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
       const nativeStart = native?.prepareStart();
       const nativeArgs = nativeStart ? codexNativeResidentMcpArgs(nativeStart.entries, opts.mcp) : [];
       const transport = await deps.connect(
-        [...args, ...extraDirArgs, ...compactArgs, ...residentArgs, ...nativeArgs],
+        [...args, ...extraDirArgs, ...compactArgs, ...residentArgs, ...sandboxArgs, ...nativeArgs],
         opts.cwd,
         opts.stateHome,
         {
@@ -1655,12 +1791,14 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
         },
       );
       const config: LaunchConfig = {
+        ...(opts.residentWorkspace ? { residentWorkspace: { roots: [opts.cwd, ...writableDirs], enforce: opts.residentWorkspace === true } } : {}),
         residentCompactionTokenLimit: compactLimit,
         cwd: opts.cwd,
         model: opts.model,
         effort: opts.effort,
         permissionMode: opts.permissionMode,
         developerInstructions: null,
+        ...(opts.systemSandbox ? { systemSandbox: true as const, missionServer: opts.mcp?.serverName ?? "" } : {}),
       };
       let session: CodexSdkSession | null = null;
       // Every server Codex reports starting is checked against the run's set: the direct
@@ -1776,6 +1914,10 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
         // rule is still installed on this process or has to be repeated in turn one, and a
         // prefix does not govern later turns.
         if (standingFellBackToPrompt) session.markStandingInstructionsPrefixed();
+        if (opts.systemSandbox) {
+          const problem = codexSystemSandboxConfigProblem(await client.request("config/read", { cwd: opts.cwd, includeLayers: false }));
+          if (problem) throw new Error(problem);
+        }
         const verifyNativeMcp = native ? async () => {
           const layers = await client.request("config/read", { cwd: opts.cwd, includeLayers: true });
           const verification = checkCodexNativeResidentMcp(layers, native.names, opts.mcp);
@@ -1845,7 +1987,8 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
         // nothing else to send it is turn one by itself, for the same reason the standing block is.
         const turnOne = standingFellBackToPrompt ? opts.standingInstructionsPrompt : opts.prompt;
         const seeded = routingFellBackToPrompt ? appendBeforeRequestLine(turnOne ?? "", MISSION_CONTROL_REVIEW_INSTRUCTION) : turnOne;
-        if (seeded) await session.seed(seeded);
+        if (seeded && opts.deferResidentOpening) opts.deferResidentOpening(seeded);
+        else if (seeded) await session.seed(seeded);
         if (unexpectedServer) {
           throw new Error(`this resident's Codex session started the MCP server ${unexpectedServer}, which is not in its snapshot`);
         }

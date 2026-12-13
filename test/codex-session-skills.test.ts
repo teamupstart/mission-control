@@ -67,7 +67,7 @@ function catalog(): Catalog {
 function cfg(over: Partial<SkillsConfig> = {}): SkillsConfig {
   return {
     enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository", grillFirstKinds: [],
-    defaultSkillEnabled: true, skills: {}, generation: 4, generationAt: 0, ...over,
+    defaultSkillEnabled: true, globalInstall: false, skills: {}, generation: 4, generationAt: 0, ...over,
   };
 }
 
@@ -127,6 +127,7 @@ beforeEach(() => {
   for (const id of IDS) writeSkill(id);
   writeOperatorHome();
   bundle.resetSessionBundleState();
+  delivery.forgetSessionSkillRefusals();
   flag(false);
 });
 
@@ -354,7 +355,8 @@ test("an SDK launch whose app-server refuses its folder loses the bundle, and a 
   assert.equal(delivery.undeliveredSkillProblem("codex", launch, ["beta"]), null);
   assert.deepEqual(bundle.sessionBundleFor({ id })?.skills, ["beta"]);
 
-  // What the supervisor's `sessionSkillsRefused` asks, with the driver's reason.
+  // What the supervisor's `sessionSkillsRefused` asks, with the driver's reason. With the global
+  // links retired, a refusal also writes them back (`test/skills-global-cleanup.test.ts`).
   const reason = "codex did not accept the session skill folder: method not found";
   // Asked after the gate: the preview turned off meanwhile does not let the launch through.
   flag(false);

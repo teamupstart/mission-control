@@ -2,6 +2,7 @@ import { z } from "zod";
 import { TOUR_DEMO_LABEL } from "./protocol.ts";
 import type { Task } from "./types.ts";
 import { isReservedCallSign, reservedCallSignRefusal } from "./voice-practice-names.ts";
+import { isVoiceInboxName, voiceInboxNameRefusal } from "./voice-inbox-command.ts";
 
 // The practice call signs and the rule that reserves them live in `voice-practice-names.ts`, which
 // imports nothing heavier than `voice-names.ts`, so the card naming in every bundle can read them.
@@ -9,7 +10,6 @@ export {
   activeReferenceName,
   isReservedCallSign,
   reservedCallSignRefusal,
-  reservedReferenceNameRefusal,
   VOICE_PRACTICE_CALL_SIGNS,
   VOICE_PRACTICE_RESERVED_CALL_SIGNS,
 } from "./voice-practice-names.ts";
@@ -58,12 +58,21 @@ export const VOICE_PRACTICE_IDENTITY_REFUSAL =
  * (`isVoicePracticeTask`) takes a practice call sign. Its identity is trustworthy because only the
  * practice start may write it (`VOICE_PRACTICE_IDENTITY_REFUSAL`).
  */
-export function callSignReservationRefusal(
+function practiceCallSignRefusal(
   task: Pick<Task, "labels" | "title" | "intent">,
   callSign: string | null | undefined,
 ): string | null {
   if (!callSign || !isReservedCallSign(callSign) || isVoicePracticeTask(task)) return null;
   return reservedCallSignRefusal(callSign);
+}
+
+/** The reservation policy for task writes and the spoken roster. */
+export function callSignReservationRefusal(
+  task: Pick<Task, "labels" | "title" | "intent">,
+  callSign: string | null | undefined,
+): string | null {
+  if (callSign && isVoiceInboxName(callSign)) return voiceInboxNameRefusal(callSign, "call sign");
+  return practiceCallSignRefusal(task, callSign);
 }
 
 /**
@@ -73,12 +82,12 @@ export function callSignReservationRefusal(
  * chooses to (Settings > Voice and the practice page say so and offer a new name).
  */
 export function heldPracticeCallSign(task: Pick<Task, "labels" | "title" | "intent" | "callSign">): string | null {
-  return task.callSign && callSignReservationRefusal(task, task.callSign) ? task.callSign : null;
+  return task.callSign && practiceCallSignRefusal(task, task.callSign) ? task.callSign : null;
 }
 
-/** The call sign `task` answers to: its own, except a practice name it may not use. */
+/** The call sign `task` answers to, excluding names reserved for a command or a practice agent. */
 export function answeringCallSign(task: Pick<Task, "labels" | "title" | "intent" | "callSign">): string | null {
-  return heldPracticeCallSign(task) ? null : task.callSign ?? null;
+  return task.callSign && !callSignReservationRefusal(task, task.callSign) ? task.callSign : null;
 }
 
 const ROLE_LINE = /^role=(agent|absent)$/mu;

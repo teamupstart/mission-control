@@ -26,7 +26,12 @@ PR. Their Git facts are instead read directly from their working directory at la
 restoration and refreshed on the same cadence.
 This keeps the **PR chip** honest without a terminal session sharing the checkout. A pooled worktree is often leased with no branch at
 all, and the PR poller finds a session's pull request by asking
-`gh pr list --head <branch>`. Capturing either fact only once would leave live changes invisible.
+`gh pr list --repo <owner/name> --head <branch>`. The repository comes from the shared checkout
+resolver (`checkoutGitHubRepository`): a gh default pin (`remote.<name>.gh-resolved`, which
+`gh repo set-default` writes) when one names a GitHub remote, otherwise `origin` when it is on
+GitHub. A remote is on GitHub when its URL is, either after git's `insteadOf` rewriting (so an
+alias such as `gh:me/fork` counts) or as configured. A checkout with neither reads as a failed lookup that leaves the chip as it was, so `gh`
+never chooses for itself and falls back to a fork's parent. Capturing either fact only once would leave live changes invisible.
 
 ### Sessions started outside Mission Control
 
@@ -354,8 +359,8 @@ Mission Control *talks* to it at all. That is a session's **runtime**, and there
 - **Agent SDK** - the daemon runs the agent itself: Claude Code through
   `@anthropic-ai/claude-agent-sdk`, Codex through `codex app-server` (JSON-RPC over stdio),
   Pi through `@earendil-works/pi-coding-agent`'s own session runtime, and, behind the
-  `gemini-integration` preview flag, Gemini CLI through `gemini --acp` (the Agent Client
-  Protocol over stdio). There is no pane. On Claude, Codex and Gemini a permission prompt
+  `gemini-integration` preview flag, Gemini through Google's Antigravity CLI as
+  `agy acp --disable-telemetry` (the Agent Client Protocol over stdio). There is no pane. On Claude, Codex and Gemini a permission prompt
   or an approval arrives as data, including what is being asked and the exact rows to offer,
   which the session detail renders directly.
 
@@ -488,15 +493,13 @@ Dispatch re-checks both prerequisites and refuses an SDK launch if either one la
 Turn it on per harness when you want it. [What a managed Pi session does
 differently](#what-a-managed-pi-session-does-differently) is below.
 
-Gemini CLI is a preview harness: nothing about it is offered until the `gemini-integration`
-flag is on. Once it is, a dispatched Gemini session starts on **Agent SDK** unless you choose
-Terminal for it in **Settings → Harnesses**. Mission tools reach Gemini on both runtimes, and
-each launch registers Mission's server for itself. On Agent SDK the server is passed to its ACP
-session. In a terminal, Gemini CLI has no flag for a server, so the launch runs under a private
-`GEMINI_CLI_HOME` whose `settings.json` is a copy of yours with Mission's server added; a
-`mission-control` entry of your own is replaced for that launch only, and your file is not
-changed. The launch adds `--skip-trust` and a Mission `--policy` so that server starts and its
-question tools run. Nothing has to be registered on the machine first.
+Gemini is a preview harness: nothing about it is offered until the `gemini-integration`
+flag is on. Once it is, a dispatched Gemini session runs on Google's Antigravity CLI (`agy`)
+under your own agy login, on **Agent SDK** only: Gemini has no terminal runtime until the
+migration's optional terminal phase ([Gemini and the terminal](#gemini-and-the-terminal)), and
+a saved `terminal` choice is read as Agent SDK. Mission's server is passed to each ACP session it
+launches, so nothing has to be registered on the machine first and nothing is written to
+`~/.gemini`.
 [What a managed Gemini session does
 differently](#what-a-managed-gemini-session-does-differently) is below.
 
@@ -650,7 +653,8 @@ looking up, and everything below follows from that or from what Pi itself has.
   state and one turn completion drive the shared queue. `/skill:<name>` invokes a Pi skill.
   Terminal Pi remains ineligible for Work Queue, including sessions reporting extension hooks.
 - **PR attribution requires tool evidence.** A successful, correlated `bash` tool result must
-  follow an observed `gh pr create` command and contain a PR URL for a configured GitHub remote
+  follow an observed pull-request create command (`gh pr create`, or the REST create in
+  [Only our pull requests](inspector-and-shipping.md#only-our-pull-requests)) and contain a PR URL for a configured GitHub remote
   of the checkout. Assistant prose, failed tools and unrelated repositories do not count.
   No configured GitHub remote means no PR provenance is emitted.
 - **Terminal presentation is unavailable.** Notifications and status text produce bounded
@@ -689,102 +693,82 @@ The managed adapter pins `@earendil-works/pi-coding-agent` **0.85.1**. The
 
 #### What a managed Gemini session does differently
 
-Gemini CLI's embedded runtime is the `gemini` you already installed, started as
-`gemini --acp` and driven over the Agent Client Protocol (JSON-RPC over stdio). It is
-measured against Gemini CLI 0.72.1 and stays behind the `gemini-integration` preview flag.
+A Gemini session runs on the Antigravity CLI you already installed, started as
+`agy acp --disable-telemetry` and driven over the Agent Client Protocol (JSON-RPC over stdio).
+It is measured against agy 1.5.28, the minimum it accepts, and stays behind the
+`gemini-integration` preview flag. Offline Gemini jobs also use Antigravity in headless mode ([Models](models.md)).
 
-- **Gemini CLI owns every credential.** Export `GEMINI_API_KEY` (or your Vertex AI
-  environment) before starting Mission Control. A failed sign-in names that remedy; a key never
-  appears in the message.
-- **Personal Google accounts are refused.** From 2026-06-18 Google no longer serves personal
-  accounts (free, AI Pro, Ultra) in the Gemini CLI, and signing in again cannot change that.
-  When Google refuses the account, the launch says so and points to Antigravity
-  (`agy acp --login`), where Mission Control's Gemini sessions are moving. It never asks you to
-  sign in to the Gemini CLI again. With the flag on, Setup shows whether the Antigravity CLI is
-  installed, its version and whether it is signed in.
-- **A saved Google login choice fails fast.** If Gemini CLI's settings save the "Log in with
-  Google" (`oauth-personal`) method with no stored login, it prints a sign-in prompt instead
-  of starting. The launch stops at that prompt and says why, instead of waiting a minute for a
-  reply that never comes.
-- **Reopening needs a saved sign-in.** Gemini CLI reopens a saved conversation
-  (`session/load`) only with a sign-in method saved in its settings: an exported API key starts
-  a session but cannot reopen one. A daemon restart, or a resume, of a session that signed in
-  only through the environment says so and asks you to run `gemini` once and choose the Gemini
-  API key or Vertex AI as its sign-in method.
-- **Permission prompts arrive in the Attention Inbox** as **Yes**, **Yes, and don't ask
-  again** and **No**. "Don't ask again" is Gemini's own "Allow for this session": Mission
-  Control never chooses an option that saves a rule for every future session.
-- **A message sent mid-turn waits its turn.** Gemini CLI cancels a running turn when a new
-  prompt arrives, so Mission Control holds the message and sends it when the running turn
-  ends. The message still reports as delivered (`queued`), and each one ends in a turn of its
-  own.
-- **Folder trust can lower the approval mode, never raise it.** Gemini CLI refuses Auto Edit
-  and YOLO in a folder it has not been told to trust, and a dispatched worktree is a new
-  folder. The session then keeps Gemini's stricter Default mode, the card says so, and every
-  tool Gemini would have approved by itself is asked in the inbox instead. A session asked to
-  start in Plan mode that Gemini cannot put in Plan mode fails to launch rather than running
-  in a mode that can write. A live mode change from the card is never lowered: the refusal is
-  shown.
+Saved Gemini CLI conversations cannot reopen in Antigravity. Their original chat files
+stay on disk. Mission Control omits their historical messages and model metadata after the switch.
+
+- **agy owns every credential.** Sign in once with `agy acp --login` in a terminal. A launch
+  that agy refuses as signed out says "Not signed in to Antigravity" and names that command,
+  plus the Gemini API key (`GEMINI_API_KEY` with agy's `modelProvider` setting) and Vertex AI
+  (`AGY_ADC_AUTH`) routes. Mission Control never writes agy's settings. A missing `agy`, or one
+  older than 1.5.28, fails the launch with the install or `agy update` step, and Setup's
+  Antigravity CLI row shows the same.
+- **A spent quota is said, not retried.** agy reports a spent quota as reply text ("Individual
+  quota reached") with no token usage. The card shows it, no usage row is written, and the
+  supervisor does not retry the turn as it does a capacity failure.
+- **Permission prompts arrive in the Attention Inbox** as **Yes** and **No** (agy's
+  `allow_once` and `reject_once`). agy asks for every MCP tool call outside auto mode; Mission
+  Control answers its own operator-input tools (`request_input`, `request_plan_decisions`)
+  itself, so the question, not an approval card, reaches the inbox.
+- **Modes.** Default, Accept edits, Plan and Auto map to agy's `default`, `accept-edits`,
+  `plan` and `auto` modes through `session/set_mode`, at launch and live from the card. A
+  dispatch with auto mode on starts in Accept edits. Bypass permissions starts agy with
+  `--dangerously-skip-permissions` and cannot be switched to or from on a running session. A
+  tool call that ran without asking in auto mode, or that agy marks as auto-reviewed, shows
+  **Auto-approved** on the card.
 - **Mission tools ride the launch.** Mission Control passes its MCP server in every
-  `session/new` and `session/load`, so scouts, managed plans, operator questions, Ensemble
-  workers and workflow and session control all work here, and nothing is written to
-  `~/.gemini/settings.json`. Gemini CLI starts no MCP server in a folder it has not been told
-  to trust, so a launch carrying Mission's server trusts its workspace for that one process
-  (`GEMINI_CLI_TRUST_WORKSPACE=true`; `trustedFolders.json` is not touched). Trust also lets
-  Auto Edit apply in the dispatched worktree, and it loads that checkout's own
-  `.gemini/settings.json`, as it would for any trusted folder. See
-  [Gemini workspace trust](security.md#gemini-workspace-trust).
-- **Questions reach the Attention Inbox.** A launch policy (`--policy`, a file in the
-  session's private state directory) lets `request_input` and `request_plan_decisions` run
-  without an approval card in front of the question and denies Gemini's own `ask_user`. Every
-  other Mission tool still asks. The operator's own `policyPaths` are passed along, because
-  `--policy` replaces that setting.
-- **Several repositories, one process.** A task with attached repositories starts
-  `gemini --acp` with `--include-directories <worktree>` for each secondary worktree, so the
-  session can read and write every checkout.
-- **Standing instructions stay out of the conversation.** ACP has no field for system text, so
-  the launch runs under a private `GEMINI_CLI_HOME` in the session's state directory. Every entry
-  of your `~/.gemini` is linked back (credentials, chats, skills, extensions, settings), and its
-  global `GEMINI.md` is your own followed by the repository's standing instructions. Gemini CLI
-  reads that file into the system instruction of every request, beside the checkout's own
-  `GEMINI.md`, which is read from the workspace and never touched. Turn one is the intent alone,
-  and a reopened conversation gets the block the same way. A terminal Gemini session uses the
-  same private home, so its turn one is the intent alone too, and its chat is still written under
-  your own `~/.gemini/tmp`, where a later resume finds it. On Agent SDK, if the private home cannot
-  be written, the block is sent as a first-turn preamble instead and the session's record says
-  so; a terminal launch that cannot write it is refused with the reason. Your settings file is
-  linked into the private home rather than copied, except on a terminal launch, which writes
-  Mission's server into a copy, and for a Resident, whose copy drops your MCP servers. Gemini
-  CLI saves a settings change by writing a new file over the link, so a setting it changes
-  during the session stays in the private home and is discarded with it, as is an edit to the
-  global memory file the standing instructions were written into.
-- **Spend comes from Gemini's own chat file.** The usage poller reads each model response's
-  tokens from the chat file under `~/.gemini/tmp/` and records one `usage_ledger` row per
-  request, priced at Google's Standard API rates (cached prompt tokens at the cached rate, tool
-  prompt tokens as input, the long-context rate above 200k prompt tokens). An unpriced model is
-  recorded with its tokens and no price. The driver's own per-turn usage feeds the card's chip
-  only and never writes a second row.
+  `session/new`, resume and fork, so scouts, managed plans, operator questions, Ensemble
+  workers and workflow and session control all work here.
+- **Several repositories, one process.** A task with attached repositories passes each
+  secondary worktree in `additionalDirectories`, so the session can read and write every
+  checkout.
+- **Standing instructions stay out of the conversation.** They ride `session/new` as
+  `_meta.antigravity.systemPrompt.append`, so turn one is the intent alone and a resumed
+  conversation gets the block the same way. An agy that does not advertise the append gets them
+  in the first message instead.
+- **Your own MCP servers and skills.** agy loads the servers in
+  `~/.gemini/config/mcp_config.json` into every session, and reads skills from
+  `~/.gemini/skills`. A Resident, or a session with its own skill folder, runs from a private
+  `--gemini-dir` in its disposable state directory: a folder of links back to your `~/.gemini`,
+  whose `config` leaves out `mcp_config.json` for a Resident and whose `skills` is a real folder
+  of links plus the session's own copies. The conversation store (`antigravity-cli`) is linked,
+  so the transcript and any later resume land in your own store. The only things Mission
+  Control writes under `~/.gemini` are its owned skill links.
+- **An older `mission-control` entry is yours to remove.** Earlier builds registered Mission's
+  server in `~/.gemini/settings.json` for terminal Gemini sessions. agy does not read that
+  file's servers, and Mission Control leaves the entry untouched; delete it if you like.
+- **Spend comes from the driver.** agy reports each model turn's tokens in its prompt
+  response, as counts that do not overlap. The driver records one `usage_ledger` row per turn
+  with those tokens, valued at Google's published Standard rate for the turn's model
+  (`cost_basis` `api-equivalent`, with the Gemini price version) as Gemini sessions were before
+  Antigravity. A model with no published Google rate, such as Claude through Antigravity, records
+  its tokens with no price (`unpriced`). A turn without usage, such as a quota refusal, records
+  nothing.
+- **Resume, fork and close.** A daemon restart reopens the same conversation with
+  `session/resume` (or `session/load` when resume is not offered), then selects the model
+  again, because agy resets it on reopening. Fork opens a new conversation from the current
+  one with the same settings. Stopping an idle session closes its conversation.
 - **A Resident harness, behind the same flag.** A Gemini resident's pinned MCP set rides
-  `session/new` in a private home without your servers or extensions, under
-  `--allowed-mcp-server-names`, and a workspace or system layer declaring one of its names refuses
-  the launch. ACP has no compaction request, so compaction asks for a summary and continues in a
-  new `gemini --acp` process seeded with it. See [Residents](residents.md#compaction-and-guardrails).
-- **Stopping stops everything it started.** Each `gemini --acp` runs in its own process group.
-  Gemini CLI relaunches itself as a child process that keeps running at end of input while MCP
-  servers are connected, so a stop that only closed the connection left the agent and its servers
-  running. A stop closes the connection, waits three seconds, then signals the group.
-- **The transcript, the resume and the handoff are the same file.** Gemini CLI writes the
-  same chat file under `~/.gemini/tmp/` in this mode that its terminal UI writes, so the
-  conversation view reads it, a restart reopens it, and `gemini --resume <session id>`
-  continues it in a terminal.
+  `session/new` from a private `--gemini-dir` without your servers. ACP has no compaction
+  request, so compaction asks for a summary and continues in a new conversation seeded with it.
+  See [Residents](residents.md#compaction-and-guardrails).
+- **The transcript.** agy writes each conversation under
+  `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`, which the
+  conversation view reads. Each tool call agy recorded there appears in the conversation and
+  in the Activity rail: a shell command by its command name, a file tool by its file, and an
+  MCP call by its server and tool, such as `mission-control:request_input`.
 
 #### Continue in terminal
 
 `⇧T`, or the button where **Focus** sits on a pane-backed session detail. It stops the driver and
 reopens **the same conversation** in a terminal home in the same checkout -
-`claude --resume <session id>`, `codex resume <thread id>`, `pi --session <session id>`, or
-`gemini --resume <session id>`, whichever harness the session detail is. All four vendors keep
-one session store across
+`claude --resume <session id>`, `codex resume <thread id>` or `pi --session <session id>`,
+whichever harness the session detail is. Gemini offers no handoff for now: see
+[Gemini and the terminal](#gemini-and-the-terminal) below. All three vendors keep one session store across
 their programmatic and interactive surfaces, which is what makes this a handoff rather than
 a lost conversation. Mission Control reserves the running task and every active pinned
 workflow before stopping the SDK. Discovery must prove the same native conversation,
@@ -796,7 +780,7 @@ The permission mode crosses with it, where the harness has one - Pi does not, so
 rides along on its resume. An embedded session's mode lives in the driver's own options -
 nothing on disk records it - so a bare resume would reopen a session you were running in
 auto back in the CLI's default mode. The handoff therefore re-asserts the stored
-mode on the command line: `--permission-mode` for Claude, `--approval-mode` for Gemini, and
+mode on the command line: `--permission-mode` for Claude, and
 `--sandbox` / `--ask-for-approval` (plus the approvals-reviewer override that separates **Ask
 for approval** from **Approve for me**) for Codex. The same carry applies when an exited
 session's session detail resumes its conversation. Model and reasoning effort are deliberately not
@@ -804,9 +788,7 @@ re-stated; the resumed conversation carries those itself.
 
 Before stopping the SDK, Mission Control verifies its required tools and prepares a private
 environment. Claude and Codex receive launch-scoped Mission MCP configuration; Pi uses its
-verified installed extension. A Gemini conversation resumes in a terminal with Mission tools in
-its own private `GEMINI_CLI_HOME`, started with `--skip-trust` and the Mission `--policy`, the
-same way a terminal dispatch carries them. A missing bundle, tool, extension, executable, or unusable
+verified installed extension. A missing bundle, tool, extension, executable, or unusable
 configuration refuses the handoff while the SDK remains available. Attached worktrees keep
 their existing write scope.
 
@@ -831,6 +813,19 @@ the recovery action for a genuinely different conversation.
 a claimed or ambiguous owner keeps its credentials until proven completion. A bare manual
 resume command does not include these managed Mission tools. See the
 [resource lifetime and recheck contract](harnesses-and-terminals.md#managed-terminal-resumes).
+
+##### Gemini and the terminal
+
+Before Gemini moved to the Antigravity CLI, a Gemini session could also be continued in a
+terminal, through the Gemini CLI's own terminal interface. That handoff is **deferred, not
+dropped**. The [Gemini migration plan](plans/gemini-antigravity-migration/plan.md) runs Gemini
+on `agy acp` only (its decisions D5 and D12), and a terminal runtime for agy, with this handoff,
+is its optional Phase 7. Until then the **terminal** button and the conversation's resume
+chooser are shown but disabled on a Gemini session, with the reason "Gemini (Antigravity) has no
+terminal runtime to continue this conversation in." Everything else a Gemini session did before
+carries on in the embedded driver, including
+[hibernation](#hibernate-a-task-and-resume-it-later), which reopens the conversation through
+agy's own `session/resume`.
 
 ### Interrupt: stop the turn without ending the session
 
@@ -1041,8 +1036,9 @@ It is the last row of the pause menu (the run chip, the card's ⋯ menu and the 
 button all open that menu).
 
 **What can be hibernated.** An idle session of a running task, in a terminal or on the Agent
-SDK, with Claude Code or Codex. A terminal Pi session can be hibernated too. The row is offered but
-disabled, with the reason on it, when:
+SDK, with Claude Code or Codex. A terminal Pi session can be hibernated too, and so can a Gemini
+session on `agy acp`, which Resume reopens through agy's own `session/resume`. The row is offered
+but disabled, with the reason on it, when:
 
 - the agent is Pi on the Agent SDK, whose driver runs inside Mission Control, so there is no
   memory to free;
@@ -1160,8 +1156,8 @@ draws its permission picker using Codex's native `/permissions` menu, while
 <kbd>⇧</kbd><kbd>Tab</kbd> still does nothing because Codex has no mode cycle to walk; its
 work-queue drawer is available once that session's launch-scoped hooks have reported, so
 [Foreman](foreman.md#foreman-auto-responder) can observe and drive it; and the
-[skills](skills-and-settings.md#skills-every-session-mixed-reload-behavior) catalog links a skill into each
-harness's own directory while nudging only the one that needs telling. Where the capability
+[skills catalog](skills-and-settings.md#skills) delivers enabled skills through a private
+folder for each session Mission Control starts or resumes. Where the capability
 *is* there the branch disappears entirely: a **reset** of a Codex checkout clears its
 context with the same `/clear` a Claude one gets, because Codex declares that command too.
 

@@ -479,7 +479,11 @@ let checkpointer: WalCheckpointer | undefined;
 //      unique index. No existing run belongs to a system resident, so every slot stays NULL.
 // 136: the per-turn origin of a resident run (`resident_runs.turn_origin`, `wake` or `human`), a
 //      nullable column (C10 in `docs/plans/copilot/phased-plan.md`). Existing rows stay NULL.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 136;
+// 137: daemon-only provenance and unqueued message for an automatic resident handoff.
+// 138: unanswered message returned to a resident when its replacement cannot take over.
+// 139: historical unanswered messages from earlier resident work episodes, never queued.
+// 140: bind a resident exhaustion to the specific outbox claim awaiting confirmation.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 140;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -2744,7 +2748,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       created_at  INTEGER NOT NULL,
       updated_at  INTEGER NOT NULL,
       claimed_at  INTEGER,
-      last_error  TEXT
+      last_error  TEXT,
+      resident_exhaustion TEXT
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_turns_order
       ON pending_turns(note_key, seq);
@@ -3075,7 +3080,12 @@ function createSchemaObjects(d: DatabaseSync): void {
       control_authorized_at   INTEGER,
       control_conversation_id TEXT,
       control_cwd             TEXT,
-      control_episode_id      TEXT
+      control_episode_id      TEXT,
+      mcp_snapshot_at         INTEGER,
+      mcp_return_count        INTEGER,
+      handoff                 TEXT,
+      returned_message        TEXT,
+      retained_messages       TEXT
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_resident_runs_request
       ON resident_runs(launch_request_id);
@@ -4720,6 +4730,7 @@ function migrate(d: DatabaseSync): void {
   // which keeps the native MCP behaviour it launched with; set (even for an empty set) on
   // every run since, which starts exactly its snapshot.
   addColumn(d, "resident_runs", "mcp_snapshot_at", "INTEGER");
+  addColumn(d, "resident_runs", "mcp_return_count", "INTEGER");
   // Run now pressed while the resident was busy: fires once on the next idle observation.
   addColumn(d, "resident_runs", "run_requested_at", "INTEGER");
   // Consecutive failed compactions before a wake; reset by a measured success or Resume.
@@ -6633,6 +6644,10 @@ function migrate(d: DatabaseSync): void {
   migrateRunIntentAdoptions(d);
   migrateSystemResidents(d);
   migrateResidentTurnOrigin(d);
+  addColumn(d, "resident_runs", "handoff", "TEXT");
+  addColumn(d, "resident_runs", "returned_message", "TEXT");
+  addColumn(d, "resident_runs", "retained_messages", "TEXT");
+  addColumn(d, "pending_turns", "resident_exhaustion", "TEXT");
 
   // Spoken replies held during a call (schema 125, `src/server/voice/call-holds.ts`, the one
   // writer). One row per line a session or resident would have spoken while a call was detected,
@@ -18068,6 +18083,7 @@ export function recordDriverSessionUsage(input: {
     cacheRead: number;
     cacheWrite: number;
     reportedCostUsd: number | null;
+    apiEquivalent?: { costUsd: number; pricingVersion: string };
   }[];
 }): readonly import("@shared/llm-spend.ts").LlmSpendModelUsage[] {
   if (input.models.length === 0) return [];
@@ -18077,7 +18093,7 @@ export function recordDriverSessionUsage(input: {
        (note_key, session_id, agent, model_id, query_source, window_end_ns, ts,
         cost_usd, cost_basis, cost_known, pricing_version, input, output,
         reasoning_output, cache_read, cache_write, spend_kind, writer)
-     VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, 'session', 'driver')
+     VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'session', 'driver')
      ON CONFLICT(note_key, model_id, query_source, window_end_ns) DO NOTHING`,
   );
   try {
@@ -18120,9 +18136,11 @@ export function recordDriverSessionUsage(input: {
       // If the initial legacy snapshot had no price, the first later price is also
       // a baseline, not new spend. Preserve token deltas while marking price unknown.
       models = models.map(m => unpricedBaselineModels.includes(m.modelId)
-        ? { ...m, reportedCostUsd: null } : m);
+        ? { ...m, reportedCostUsd: null, apiEquivalent: undefined } : m);
     }
     for (const m of models) {
+      // A provider's own figure wins; otherwise a driver's own valuation is api-equivalent.
+      const estimated = m.reportedCostUsd === null ? m.apiEquivalent ?? null : null;
       insert.run(
         input.noteKey,
         input.sessionId,
@@ -18130,9 +18148,10 @@ export function recordDriverSessionUsage(input: {
         m.modelId,
         input.turnId,
         input.ts,
-        m.reportedCostUsd ?? 0,
-        m.reportedCostUsd === null ? "unpriced" : "reported",
-        m.reportedCostUsd === null ? 0 : 1,
+        m.reportedCostUsd ?? estimated?.costUsd ?? 0,
+        m.reportedCostUsd !== null ? "reported" : estimated ? "api-equivalent" : "unpriced",
+        m.reportedCostUsd !== null || estimated ? 1 : 0,
+        estimated?.pricingVersion ?? "",
         m.input,
         m.output,
         m.reasoningOutput,
@@ -18699,11 +18718,39 @@ export function listPendingTurns(noteKey: string): PendingTurn[] {
 }
 
 /**
+ * Join the operator outbox insert or delivery transaction. The replacement can
+ * accept input before takeover. Keep the original text until takeover commits
+ * so cancellation can still return it to the verified predecessor. Before
+ * both bindings exist, the task's current session establishes precedence
+ * only. Never infer a grant or a delivery identity from operator input.
+ */
+export function supersedeResidentHandoff(d: DatabaseSync, runId: string, sessionId: string): void {
+  d.prepare(`UPDATE resident_runs SET handoff = json_set(
+      CASE WHEN json_extract(handoff, '$.settled') = 1 THEN json_remove(handoff, '$.message') ELSE handoff END,
+      '$.superseded', json('true'))
+    WHERE id = $run AND ended_at IS NULL AND handoff IS NOT NULL
+      AND json_extract(handoff, '$.queued') IS NULL AND json_extract(handoff, '$.superseded') IS NULL
+      AND json_extract(handoff, '$.retained') IS NULL
+      AND (json_extract(handoff, '$.settled') IS NULL OR EXISTS (
+        SELECT 1 FROM sdk_sessions s WHERE s.id = $session AND s.task_id = resident_runs.task_id
+          AND s.agent_session_id = json_extract(resident_runs.handoff, '$.identity.conversationId')
+          AND s.cwd = json_extract(resident_runs.handoff, '$.identity.cwd')))
+      AND EXISTS (SELECT 1 FROM tasks WHERE tasks.id = resident_runs.task_id AND tasks.session_id = $session)
+      AND (json_extract(handoff, '$.targetSession') = $session OR
+           (json_extract(handoff, '$.settled') IS NULL AND json_extract(handoff, '$.targetSession') IS NULL))
+      AND ((json_extract(handoff, '$.settled') IS NULL AND json_extract(handoff, '$.identity') IS NULL)
+        OR EXISTS (SELECT 1 FROM session_work_episodes WHERE session_id = $session
+          AND episode_id = json_extract(resident_runs.handoff, '$.identity.episodeId')))`)
+    .run({ $run: runId, $session: sessionId });
+}
+
+/**
  * Every message is queued on the standard policy. `delivery_mode` and `deadline_at` carry an
  * operator's later explicit action on this row; the timed escalation is derived from
  * `created_at` instead, so it needs nothing written here to survive a restart.
  */
 export function createPendingTurn(input: {
+  joinQueue?: () => void;
   operatorTarget?: { sessionId: string; residentTaskId?: string; answerPolicy?: string | null; answerLevel?: string | null; answerChoice?: boolean; answerCommand?: boolean };
   spokenWords?: string;
   spokenSessionId?: string;
@@ -18715,6 +18762,7 @@ export function createPendingTurn(input: {
   const d = openDb();
   d.exec("BEGIN IMMEDIATE");
   try {
+    input.joinQueue?.();
     if (input.spokenWords !== undefined) {
       const existing = d.prepare("SELECT * FROM pending_turns WHERE id = ?").get(input.id) as PendingTurnRow | undefined;
       if (existing) {
@@ -18743,11 +18791,14 @@ export function createPendingTurn(input: {
     if (input.operatorTarget) {
       // The outbox owns the operation ID until a confirmed handoff. A recall drops its
       // recipient binding with the row. Legacy and internally generated rows keep NULL.
-      d.prepare(`UPDATE pending_turns SET answer_policy = ?, answer_level = ?, answer_command = ?, answer_choice = ?, operator_session_id = ?, operator_run_id = (
+      const target = d.prepare(`UPDATE pending_turns SET answer_policy = ?, answer_level = ?, answer_command = ?, answer_choice = ?, operator_session_id = ?, operator_run_id = (
         SELECT r.id FROM resident_runs r JOIN tasks t ON t.id = r.task_id
         WHERE r.task_id = ? AND t.session_id = ? AND r.ended_at IS NULL
-      ) WHERE id = ?`).run(input.operatorTarget.answerPolicy ?? null, input.operatorTarget.answerLevel ?? null, input.operatorTarget.answerCommand == null ? null : Number(input.operatorTarget.answerCommand), input.operatorTarget.answerChoice == null ? null : Number(input.operatorTarget.answerChoice), input.operatorTarget.sessionId, input.operatorTarget.residentTaskId ?? null,
+      ) WHERE id = ? RETURNING operator_run_id`).get(input.operatorTarget.answerPolicy ?? null, input.operatorTarget.answerLevel ?? null, input.operatorTarget.answerCommand == null ? null : Number(input.operatorTarget.answerCommand), input.operatorTarget.answerChoice == null ? null : Number(input.operatorTarget.answerChoice), input.operatorTarget.sessionId, input.operatorTarget.residentTaskId ?? null,
         input.operatorTarget.sessionId, input.id);
+      if (typeof target?.operator_run_id === "string") {
+        supersedeResidentHandoff(d, target.operator_run_id, input.operatorTarget.sessionId);
+      }
     }
     if (input.spokenWords !== undefined && input.spokenSessionId !== undefined) {
       // Snapshot only asks that existed when these words were queued. A replay returns above;
@@ -18834,7 +18885,7 @@ export function claimNextPendingTurn(
       .prepare(
         `UPDATE pending_turns
             SET state = 'sending', revision = revision + 1, updated_at = ?,
-                claimed_at = ?, spoken_claim_id = ?, last_error = NULL, text = ?, composed_at = ?,
+                claimed_at = ?, spoken_claim_id = ?, last_error = NULL, text = ?, composed_at = ?, resident_exhaustion = NULL,
                 spoken_requires_guard = CASE WHEN spoken_words IS NOT NULL THEN 1 END,
                 spoken_handoff_key = NULL, spoken_handoff_generation = NULL, spoken_handoff_at = NULL, spoken_reservation_id = NULL
           WHERE id = ? AND state = 'queued' AND revision = ?`,
@@ -19065,7 +19116,8 @@ function settleDeliveredPendingTurn(id: string, revision: number, deliveredAt: n
   try {
     const retired = d.prepare(`DELETE FROM pending_turns WHERE id = ? AND state = ? AND revision = ?
       AND (state = 'uncertain' OR spoken_reservation_id IS ?)
-      RETURNING note_key AS noteKey, COALESCE(spoken_handoff_key, note_key) AS receivingKey,
+      RETURNING resident_exhaustion AS exhaustion, COALESCE(spoken_words, text) AS words,
+                note_key AS noteKey, COALESCE(spoken_handoff_key, note_key) AS receivingKey,
                 spoken_words IS NOT NULL AS spoken,
                 CASE WHEN EXISTS (SELECT 1 FROM session_spoken_turns s WHERE s.id = pending_turns.spoken_reservation_id
                   AND s.outbox_turn_id = pending_turns.id) THEN spoken_handoff_generation END AS generation,
@@ -19074,9 +19126,37 @@ function settleDeliveredPendingTurn(id: string, revision: number, deliveredAt: n
                 answer_policy AS answerPolicy, answer_level AS answerLevel, operator_session_id AS operatorSessionId, operator_run_id AS operatorRunId,
                 spoken_reservation_id AS reservationId`)
       .get(id, state, revision, reservationId) as {
+        exhaustion: string | null; words: string;
         fingerprint: string | null; initialIdentity: string | null; scanFile: string | null; scanOffset: number | null; answerPolicy: string | null; answerLevel: string | null; operatorSessionId: string | null; operatorRunId: string | null;
         noteKey: string; receivingKey: string; spoken: number; generation: number | null; reservationId: string | null; handoffAt: number | null;
       } | undefined;
+    // A restart can interrupt the send before its delivery event. Confirm
+    // the original words with the outbox deletion, including "mark sent".
+    // A retry claims a different turn attempt and clears the old binding.
+    if (retired?.exhaustion) {
+      const attached = d.prepare(`UPDATE resident_runs SET returned_message = json_set($binding, '$.message', $words)
+        WHERE id = json_extract($binding, '$.sourceId') AND ended_at IS NULL
+          AND returned_message IS NULL AND EXISTS (
+            SELECT 1 FROM sdk_sessions s JOIN tasks t ON t.id = s.task_id AND t.session_id = s.id
+            JOIN session_work_episodes e ON e.session_id = s.id
+            WHERE t.id = resident_runs.task_id AND s.id = json_extract($binding, '$.sessionId')
+              AND ($receiver IS NULL OR s.id = $receiver)
+              AND s.agent_session_id = json_extract($binding, '$.conversation')
+              AND e.agent_session_id = s.agent_session_id
+              AND s.cwd IS json_extract($binding, '$.cwd')
+              AND e.episode_id = json_extract($binding, '$.sourceEpisode') AND e.awaiting_agent_rebind = 0
+          )`).run({ $binding: retired.exhaustion, $words: retired.words, $receiver: receivingSessionId ?? null });
+      if (!attached.changes) {
+        // The original binding owns the words even if the run has ended,
+        // changed identity or already holds a newer request. Only the winning
+        // outbox deletion can append this claim to non-deliverable history.
+        const retained = d.prepare(`UPDATE resident_runs SET retained_messages =
+            json_insert(COALESCE(retained_messages, '[]'), '$[#]', json_set($binding, '$.message', $words))
+          WHERE id = json_extract($binding, '$.sourceId')`)
+          .run({ $binding: retired.exhaustion, $words: retired.words });
+        if (!retained.changes) throw new Error("Cannot retain exhausted request without its original resident run");
+      }
+    }
     if (retired?.operatorSessionId && retired.operatorSessionId === receivingSessionId && state === "sending") {
       d.prepare(`INSERT INTO operator_request_deliveries
         (request_id, session_id, resident_run_id, channel, delivered_at, caller_identity, answer_policy, answer_level, scan_file, scan_offset, request_fingerprints) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)

@@ -415,6 +415,16 @@ test("a system resident launches and resumes with no built-in tools; other tasks
   // Its own Mission tools are pre-approved, so none waits on a permission answer when automatic
   // dispatch permissions are off (START carries no permission mode).
   assert.deepEqual(fake.calls[0]?.preapprovedMissionTools, copilotRequirementTools());
+  // Its connectors are refused on a wake turn, read at call time; Mission Control's own tools are the gate's.
+  const refuse = fake.calls[0]?.refuseToolCall;
+  assert.ok(refuse);
+  const { claimResidentWake, humanResidentTurn } = await import("../src/server/residents/loop-store.ts");
+  const runId = (openDb().prepare("SELECT id FROM resident_runs WHERE task_id = ?").get("copilot-builtins-task") as { id: string }).id;
+  assert.ok(claimResidentWake(runId, "loop", null, Date.now()));
+  assert.match(refuse("mcp__github__create_issue") ?? "", /may not call mcp__github__create_issue on a wake turn/);
+  assert.equal(refuse("mcp__mission-control__list_tasks"), null);
+  humanResidentTurn(runId);
+  assert.equal(refuse("mcp__github__create_issue"), null);
   await original.stopAll();
   // A restore re-derives the list from the run, so a resumed Copilot is no less limited.
   const verified: string[][] = [];
@@ -429,6 +439,7 @@ test("a system resident launches and resumes with no built-in tools; other tasks
   assert.deepEqual(resumed.builtinTools, []);
   assert.equal(resumed.mcp?.env[MISSION_MCP_ALLOWED_CALLS_ENV], COPILOT_MISSION_MCP_TOOLS.join(","));
   assert.deepEqual(resumed.preapprovedMissionTools, copilotRequirementTools());
+  assert.equal(typeof resumed.refuseToolCall, "function");
   // Its resume checks the bundle publishes Copilot's own tools too, not only the input tools.
   assert.ok(verified.some((tools) => copilotRequirementTools().every((tool) => tools.includes(tool))), JSON.stringify(verified));
   await restored.stopAll();
@@ -440,6 +451,7 @@ test("a system resident launches and resumes with no built-in tools; other tasks
   assert.equal("builtinTools" in fake.calls[before]!, false);
   assert.equal(MISSION_MCP_ALLOWED_CALLS_ENV in (fake.calls[before]!.mcp?.env ?? {}), false);
   assert.equal("preapprovedMissionTools" in fake.calls[before]!, false);
+  assert.equal("refuseToolCall" in fake.calls[before]!, false);
 });
 
 test("a resident's measured native limit is persisted and replayed by a fresh supervisor", async t => {

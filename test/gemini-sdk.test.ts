@@ -387,6 +387,29 @@ test("with no model chosen, the card names the model agy opened the session on",
   assert.equal((kinds(events, "bound")[0] as Extract<SdkEvent, { kind: "bound" }>).modelId, RECORDED_MODEL);
 });
 
+test("reselecting Neon on resume discards the pre-selection effort even without an options update", async () => {
+  const model = "gemini-4-neon-high";
+  const server = new FakeAcp(replies({
+    "session/resume": {
+      sessionId: SESSION, models: { currentModelId: model },
+      configOptions: [{ id: "thought_level", currentValue: "low" }],
+    },
+    "session/set_config_option": ({ value }: Record<string, unknown>) => ({
+      configOptions: [{ id: "thought_level", currentValue: value === "medium" ? "low" : value }],
+    }),
+  }));
+  const { handle, events } = await launch(server, { model, resume: SESSION });
+  try {
+    await until(() => kinds(events, "bound").length === 1, "bound");
+    assert.equal(events.find(e => e.kind === "bound")?.effort, "high");
+    await assert.rejects(handle.setEffort!("medium"), /did not confirm medium effort/);
+    assert.deepEqual(server.calls("session/set_config_option").map(m => m.params),
+      ["medium", "high"].map(value => ({ sessionId: SESSION, configId: "thought_level", value })));
+  } finally {
+    await handle.stop();
+  }
+});
+
 for (const explicit of [false, true]) {
   test(`suffixless Neon keeps the ACP-reported effort when ${explicit ? "explicitly selected" : "chosen by agy"}`, async () => {
     const server = new FakeAcp(replies({
@@ -397,6 +420,7 @@ for (const explicit of [false, true]) {
         configOptions: [{ id: "thought_level", currentValue: "medium" }],
       },
     }));
+    server.replies["session/set_model"] = { configOptions: [{ id: "thought_level", currentValue: "medium" }] };
     const { handle, events } = await launch(server, { model: explicit ? "gemini-4-neon" : null });
     try {
       await until(() => kinds(events, "bound").length === 1, "bound");

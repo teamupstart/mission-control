@@ -327,7 +327,7 @@ function serveAcp() {
       // agy does not keep a session's model across a restart: load and resume answer with the
       // account default (measured on 1.5.28).
       model: DEFAULT_MODEL,
-      effort: "high",
+      effort: state.silentModelReset ? "low" : "high",
       mcpServers: params.mcpServers ?? [],
       additionalDirectories: params.additionalDirectories ?? [],
       append: params._meta?.antigravity?.systemPrompt?.append ?? null,
@@ -700,6 +700,7 @@ function serveAcp() {
           ? (state.suffixlessNeon === "unreported" ? null : "medium")
           : /-(low|medium|high|xhigh)$/.exec(session.model)?.[1] ?? "high";
         ok({});
+        if (state.silentModelReset) return;
         return update(params.sessionId, { sessionUpdate: "config_option_update", configOptions: configOptions(session) });
       }
       case "session/set_config_option": {

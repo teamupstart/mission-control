@@ -526,6 +526,8 @@ test("matching effort on the wrong model leaves Neon at low after both a live ch
 });
 
 test("without an effort override the header and next prompt use the destination model's default", async ({ dashboard: page, daemon }) => {
+  // Neon opens at low. Reselecting it resets effort to high without sending an options update.
+  writeFileSync(join(daemon.recordDir, "fake-agy-state.json"), JSON.stringify({ silentModelReset: true }));
   const { task } = await enableAndDispatch(page, daemon, "AGY_EFFORT first", "gemini-4-neon-high");
   await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
   const detail = page.locator(".console-detail");

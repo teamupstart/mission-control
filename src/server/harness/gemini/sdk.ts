@@ -627,7 +627,7 @@ class GeminiSdkSession implements SdkSessionHandle {
 
   /** agy answers set_model with {} and sends the selected options in a separate update.
    * Listen before sending because either frame can arrive first. */
-  private async selectModel(model: string, prior?: ThinkingLevel | null): Promise<ThinkingLevel | null> {
+  private async selectModel(model: string): Promise<ThinkingLevel | null> {
     const sessionId = this.requireSession();
     const suffix = modelEffort(model);
     const base = modelFamily(model);
@@ -664,7 +664,9 @@ class GeminiSdkSession implements SdkSessionHandle {
         return confirmed && checkModelReply(confirmed, model) ? thoughtLevel(confirmed) : null;
       }
       const fallback = new Promise<ThinkingLevel | null>((resolve) => {
-        timer = setTimeout(() => resolve(prior ?? suffix), MODEL_OPTIONS_TIMEOUT_MS);
+        // Even reselecting the same model resets its effort. Only the selected
+        // variant's default is usable when no post-selection update arrives.
+        timer = setTimeout(() => resolve(suffix), MODEL_OPTIONS_TIMEOUT_MS);
       });
       return await Promise.race([options, fallback]);
     } finally {
@@ -677,11 +679,11 @@ class GeminiSdkSession implements SdkSessionHandle {
   private async configure(opened: AcpLoadSessionResponse): Promise<void> {
     const modes = opened?.modes ?? null;
     const currentModel = opened?.models?.currentModelId ?? null;
-    let defaultEffort = thoughtLevel(opened) ?? modelEffort(currentModel);
+    let defaultEffort: ThinkingLevel | null;
     this.config = { ...this.config, selectedModels: new Set() };
     if (this.config.model) {
       try {
-        defaultEffort = await this.selectModel(this.config.model, this.config.model === currentModel ? defaultEffort : null);
+        defaultEffort = await this.selectModel(this.config.model);
       } catch (err) {
         // Rejected rather than degraded: a card that says one model while another answers is
         // the outcome `SdkSpec.launch` forbids.
@@ -689,6 +691,7 @@ class GeminiSdkSession implements SdkSessionHandle {
       }
       this.modelId = this.config.model;
     } else {
+      defaultEffort = thoughtLevel(opened) ?? modelEffort(currentModel);
       this.modelId = currentModel || null;
       if (currentModel) this.config.selectedModels.add(currentModel);
     }
@@ -1065,7 +1068,7 @@ class GeminiSdkSession implements SdkSessionHandle {
     }
     let selected = false;
     try {
-      const defaultEffort = await this.selectModel(model, model === this.modelId ? this.config.defaultEffort : null);
+      const defaultEffort = await this.selectModel(model);
       selected = true;
       if (this.config.effort) await this.applyEffort(this.config.effort, model);
       this.config = { ...this.config, model, defaultEffort };

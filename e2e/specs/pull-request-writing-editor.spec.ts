@@ -340,6 +340,8 @@ test("rejected SKILL.md imports preserve the pending draft and rendered preview"
     [unclosedExecutionDirective + fence, /Execution directives and companion imports are unsupported/],
     [unclosedExecutionDirective + fenceWithLiteral, /Execution directives and companion imports are unsupported/],
   ] as const) {
+    await chooseFile.setInputFiles({ name: "SKILL.md", mimeType: "text/markdown", buffer: Buffer.from(body) });
+    await expect(dashboard.getByRole("alert")).toHaveCount(0);
     await chooseFile.setInputFiles({ name: "SKILL.md", mimeType: "text/markdown", buffer: Buffer.from(source) });
     await expect(dashboard.getByRole("alert")).toHaveText(error);
     await expect(markdown).toHaveValue(body);
@@ -888,6 +890,42 @@ test("a timed-out settings read releases the editor after a confirmed Save", asy
   await dashboard.getByRole("button", { name: "Retry loading instructions" }).click();
   await expect(dashboard.getByRole("alert")).toHaveCount(0);
   await expect(dashboard.getByRole("button", { name: "Restore shipped default" })).toBeEnabled();
+});
+
+test("a timed-out Save retains the draft and checks whether the write committed", async ({ dashboard, daemon }) => {
+  await togglePreview(dashboard, daemon.baseURL, true);
+  const markdown = await openEditor(dashboard, daemon.baseURL);
+  const url = `${daemon.baseURL}${route}`;
+  const pending = "## Preserve this draft after a save timeout";
+  const committed = Promise.withResolvers<APIResponse>();
+  const release = Promise.withResolvers<void>();
+  await dashboard.route(url, async request => {
+    if (request.request().method() !== "PUT") { await request.continue(); return; }
+    const response = await request.fetch();
+    committed.resolve(response);
+    await release.promise;
+    await request.abort().catch(() => {});
+  });
+  try {
+    await markdown.fill(pending);
+    const save = dashboard.getByRole("button", { name: "Save", exact: true });
+    await save.click();
+    const response = await committed.promise;
+    await expect(response).toBeOK();
+    const { active } = await response.json();
+    await expect(dashboard.getByRole("alert").filter({ hasText: "Saving the instructions timed out." })).toBeVisible();
+    await expect(markdown).toBeEditable();
+    await expect(markdown).toHaveValue(pending);
+    await expect(dashboard.getByRole("status").filter({
+      hasText: `Personal copy · Revision ${active.digest.slice(0, 12)} · Unsaved changes`,
+    })).toBeVisible();
+    await expect(dashboard.getByText("Skills settings changed. Review the active revision.")).toBeVisible();
+    await expect(save).toBeDisabled();
+    await expect(dashboard.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled();
+  } finally {
+    release.resolve();
+    await dashboard.unroute(url);
+  }
 });
 
 test("a late successful settings read preserves the newer revision and pending draft", async ({ dashboard, daemon }) => {

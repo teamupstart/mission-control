@@ -394,6 +394,7 @@ test("task publication uses only an explicit base for its primary repository", (
     "Open the pull request to staging after CI passes.",
     "Open the pull request to staging while QA is available.",
     "Open the pull request to qa while QA is available.",
+    "Open the pull request to qa if QA is available.",
   ]) {
     const ambiguousDestination = { ...task, intent };
     assert.deepEqual(taskPublicationTarget(ambiguousDestination, undefined, "/repo").base, { kind: "unknown" });

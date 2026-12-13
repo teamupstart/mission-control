@@ -351,7 +351,7 @@ function prosePublicationBase(destination: string, text: string): string | typeo
       return !remainder || separateInstruction || /^,?\s+and\b/i.test(remainder) ? branch : null;
     }
     if (REVIEW_PURPOSE_VERB.test(branch) && (!remainder || /^[.!?]\s/.test(remainder))) return undefined;
-    return !remainder || separateInstruction || /^\s+(?:before|after|once|when|while|until)\b/i.test(remainder) ? null : undefined;
+    return !remainder || separateInstruction || /^\s+(?:before|after|once|when|while|until|if)\b/i.test(remainder) ? null : undefined;
   }
   return branch;
 }

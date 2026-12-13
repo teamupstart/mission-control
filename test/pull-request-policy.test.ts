@@ -631,14 +631,27 @@ test("cached standalone creation and edits require a refresh, and REST creation 
       assert.equal(personal.active.markdown, body);
       const tagged = { format: "body", markdown: body };
       assert.deepEqual(getSkillsConfig().pullRequestSkillMarkdown, tagged);
-      const backup = settingPayloadForEntry(APP_CONFIG_ENTRIES.skills, getSkillsConfig());
-      const restored = mergeSettingPayload(APP_CONFIG_ENTRIES.skills, { ...getSkillsConfig(), pullRequestSkillMarkdown: null }, backup);
-      assert.deepEqual(APP_CONFIG_ENTRIES.skills.schema.parse(restored).pullRequestSkillMarkdown, tagged);
-      assert.deepEqual((await (await scopedRead("repo-01")).json()).writing, personal.active);
+      const { SettingsBackupService } = await import("../src/server/settings-backups/service.ts");
+      const { SettingsBackupStore } = await import("../src/server/settings-backups/store.ts");
+      const { WorkflowStore } = await import("../src/server/workflows/store.ts");
+      const backups = new SettingsBackupService(new WorkflowStore(), new SettingsBackupStore(join(home, "pr-writing-backups")),
+        undefined, undefined, { reconcileSkills: () => {} });
+      const backup = await backups.ensureDailySnapshot();
+      assert.equal(backup.status, "ready", JSON.stringify(backup));
+      const changed = "## Instructions replaced before restore";
+      assert.equal((await writeBody(personal.revision, changed)).status, 200);
+      assert.equal((await (await scopedRead("repo-01")).json()).writing.markdown, changed);
+      const restored = await backups.restore(backup.id, backup.snapshot.digest);
+      assert.equal(restored.status, "restored", JSON.stringify(restored));
+      assert.deepEqual(getSkillsConfig().pullRequestSkillMarkdown, tagged);
+      const restoredRead = await scopedRead("repo-01");
+      assert.equal(restoredRead.status, 200, await restoredRead.clone().text());
+      assert.deepEqual((await restoredRead.json()).writing, personal.active);
 
       const leadingBreak = `\n---\n\n${"é".repeat((PULL_REQUEST_WRITING_MAX_BYTES - 6) / 2)}`;
       assert.equal(Buffer.byteLength(leadingBreak), PULL_REQUEST_WRITING_MAX_BYTES);
-      const atLimit = await writeBody(personal.revision, leadingBreak);
+      const currentSettings = await (await read()).json();
+      const atLimit = await writeBody(currentSettings.revision, leadingBreak);
       assert.equal(atLimit.status, 200, await atLimit.clone().text());
       const current = await atLimit.json();
       assert.equal(current.active.markdown, leadingBreak);

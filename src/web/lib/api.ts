@@ -1534,10 +1534,11 @@ const patch = (path: string, body?: unknown) => request("PATCH", path, body);
 const del = (path: string) => request("DELETE", path);
 
 const pullRequestWritingPath = "/api/skills/pull-request-writing";
+const pullRequestWritingRequestMs = 5000;
 type PullRequestWritingSettingsResult = ActionResult & Partial<PullRequestWritingSettings>;
 
 export async function readPullRequestWritingSettings(signal?: AbortSignal): Promise<PullRequestWritingSettingsResult> {
-  const deadline = AbortSignal.timeout(5000);
+  const deadline = AbortSignal.timeout(pullRequestWritingRequestMs);
   const result = await request<PullRequestWritingSettingsResult>("GET", pullRequestWritingPath, undefined, {
     signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
   });
@@ -1545,8 +1546,13 @@ export async function readPullRequestWritingSettings(signal?: AbortSignal): Prom
     ? { ok: false, error: "Loading the active instructions timed out." }
     : result;
 }
-export const savePullRequestWritingSettings = (update: PullRequestWritingUpdate) =>
-  put<PullRequestWritingSettingsResult>(pullRequestWritingPath, { ...update, format: "body" });
+export async function savePullRequestWritingSettings(update: PullRequestWritingUpdate): Promise<PullRequestWritingSettingsResult> {
+  const deadline = AbortSignal.timeout(pullRequestWritingRequestMs);
+  const result = await put<PullRequestWritingSettingsResult>(pullRequestWritingPath, { ...update, format: "body" }, { signal: deadline });
+  return deadline.aborted
+    ? { ok: false, error: "Saving the instructions timed out. Review the active revision before retrying." }
+    : result;
+}
 
 /**
  * How long voice practice waits for start or stop, and for the repository list a start needs.

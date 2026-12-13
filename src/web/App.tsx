@@ -107,6 +107,7 @@ import { RequeueModal } from "./components/RequeueModal.tsx";
 import { ReportPanel } from "./components/ReportPanel.tsx";
 import { RecurringMissionsPanel } from "./components/RecurringMissionsPanel.tsx";
 import { AwayDigestCard } from "./components/AwayDigestCard.tsx";
+import { SETUP_TOURS_ANCHOR } from "@shared/settings-controls.ts";
 import { SettingsPage } from "./components/SettingsPage.tsx";
 import {
   DEFAULT_SETTINGS_CATEGORY,
@@ -1943,7 +1944,12 @@ export function App(): React.JSX.Element {
       startupTourHandled.current = true;
       return true;
     }
-    const snapshot: TourSnapshot = { route, layout, selectedId, boardOpen, filter, lineDrawer };
+    // A tour that returns to its launcher remounts Setup. Open the gallery before
+    // restoring keyboard focus. Tours with an explicit exit still hand over that page.
+    const origin = route.page === "settings" && route.category === "setup"
+      && focus.element?.closest(`[data-anchor="${SETUP_TOURS_ANCHOR}"]`)
+      ? { ...route, anchor: SETUP_TOURS_ANCHOR } : route;
+    const snapshot: TourSnapshot = { route: origin, layout, selectedId, boardOpen, filter, lineDrawer };
     if (!navigate(tourEntry(tourId).entryRoute)) return false;
     const starter = tourStarters[tourId];
     const run: TourRun = {
@@ -6062,6 +6068,7 @@ export function App(): React.JSX.Element {
               worktreesRevision={worktreesRevision}
               workflowSummaries={workflowSummaries}
               onOpenPalette={openPalette}
+              tours={catalog}
               onBrowseTours={() => openTourPicker()}
               onStartTour={(tourId) => {
                 startTour(tourId, captureFocusBookmark(document.activeElement));

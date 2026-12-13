@@ -1,0 +1,99 @@
+import { mkdirSync } from "node:fs";
+import { test, expect } from "../fixtures/test.ts";
+import { artifactsDir } from "../fixtures/artifacts.ts";
+import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import { openSetupFamily } from "../fixtures/setup-panel.ts";
+import { expectSpotlight } from "../fixtures/tour-spotlight.ts";
+import { tourCatalog } from "../../src/web/tour/catalog.ts";
+import { availableTourEntries } from "../../src/web/tour/entries.ts";
+
+test("Setup moves the footer to a live, keyboard-accessible tour gallery and launches tours", async ({
+  dashboard: page, daemon, context,
+}) => {
+  await page.goto(`${daemon.baseURL}/#/settings/setup`);
+  const footer = page.getByRole("group", { name: "Help & tours" });
+  const checks = page.getByRole("tab", { name: "Machine checks" });
+  const tours = page.getByRole("tab", { name: "Guided tours" });
+  const gallery = page.getByRole("tabpanel", { name: "Guided tours" });
+  await expect(footer.getByRole("button", { name: "Browse tours" })).toBeVisible();
+  await expect(tours).toHaveCount(0);
+
+  const flags = await context.newPage();
+  await flags.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  const toggle = flags.getByRole("button", { name: /^Guided tours in Setup:/ });
+  await toggle.click();
+  await expect(footer).toHaveCount(0);
+  await expect(checks).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("button", { name: "Re-check" })).toBeVisible();
+  await openSetupFamily(page, "github");
+  await checks.press("ArrowRight");
+  await expect(tours).toBeFocused();
+  await expect(gallery).toBeVisible();
+  await expect(page.getByRole("button", { name: "Re-check" })).toHaveCount(0);
+  const entries = tourCatalog(availableTourEntries({ voice: false }));
+  await expect(gallery.getByRole("article")).toHaveCount(entries.length);
+  for (const entry of entries) {
+    const card = gallery.getByRole("article", { name: entry.title });
+    await expect(card.getByRole("button", { name: entry.settings.ariaLabel })).toBeVisible();
+    await expect(card).toContainText(`${entry.stopCount} stops`);
+    await expect(card.locator("svg").first()).toBeVisible();
+  }
+  await tours.press("ArrowLeft");
+  await expect(checks).toBeFocused();
+  await expect(page.getByRole("button", { name: /^GitHub:/ })).toHaveAttribute("aria-current", "true");
+  await tours.click();
+  const browse = gallery.getByRole("button", { name: "Browse tours" });
+  await browse.click();
+  const picker = page.getByRole("dialog", { name: "Explore Mission Control" });
+  await expectContentClearsBorder(picker);
+  await picker.getByRole("button", { name: "Dismiss" }).click();
+  await expect(browse).toBeFocused();
+
+  const voice = flags.getByRole("button", { name: /^Voice addressing:/ });
+  await voice.click();
+  const practice = gallery.getByRole("article", { name: "Practice voice" });
+  await expect(practice).toContainText("9 steps");
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await tours.focus();
+  await page.mouse.move(0, 0);
+  await expect(practice.getByRole("button", { name: "Start Practice voice" })).toBeInViewport({ ratio: 1 });
+  if (process.env.MC_E2E_EVIDENCE) {
+    const dir = artifactsDir("setup-tours");
+    mkdirSync(dir, { recursive: true });
+    await expect(page.locator(".tooltip")).toHaveCount(0);
+    await page.screenshot({ path: `${dir}gallery.png`, animations: "disabled" });
+  }
+  await page.setViewportSize({ width: 660, height: 820 });
+  await expect(practice.getByRole("button", { name: "Start Practice voice" })).toBeVisible();
+  expect(await gallery.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.setViewportSize({ width: 1280, height: 880 });
+  await voice.click();
+  await expect(practice).toHaveCount(0);
+
+  for (const [label, tab] of [["Machine setup checks", checks], ["Guided tours", tours]] as const) {
+    await page.getByRole("button", { name: "Search everything" }).click();
+    await page.getByRole("combobox", { name: "Search everything" }).fill(label);
+    await page.getByRole("option", { name: new RegExp(`${label}, setting`) }).click();
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+  }
+
+  const start = gallery.getByRole("button", { name: "Start See the work tour" });
+  await start.click();
+  await expect(page.locator(".driver-popover")).toContainText("Fleet and the Line");
+  await page.getByRole("button", { name: "Exit tour" }).click();
+  await expect(start).toBeFocused();
+  await gallery.getByRole("button", { name: "Start Set up this machine tour" }).click();
+  await page.getByRole("button", { name: "Open Settings" }).click();
+  await page.getByRole("button", { name: "Open Setup" }).click();
+  await expect(checks).toHaveAttribute("aria-selected", "true");
+  await expectSpotlight(page.locator(".setup-split"));
+  await page.getByRole("button", { name: "Exit tour" }).click();
+  await expect(page).toHaveURL(/#\/settings\/trust$/);
+  await page.getByRole("tab", { name: /^Setup/ }).click();
+  await tours.click();
+  await toggle.click();
+  await expect(tours).toHaveCount(0);
+  await expect(footer.getByRole("button", { name: "Browse tours" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Re-check" })).toBeVisible();
+  await flags.close();
+});

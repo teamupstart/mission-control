@@ -96,9 +96,10 @@ explicitly select **Start this tour**. No tour starts just from opening or brows
 Uncheck **Show tours when Mission Control opens** to save an opt-out for this state home; a
 newly added tour, such as **Meet your residents**, is still announced in the picker once, and
 again after you leave that tour midway.
-**Browse tours** in **Settings > Help & tours** or the command palette always reopens it.
-Tours start at their first stop and do not save progress or resume. See the
-[guided tours reference](docs/ui.md#guided-tours) for details.
+
+Choose **Browse tours** in Settings or the command palette to reopen the picker at any time.
+See [Guided tours](docs/ui.md#guided-tours) for where to find it in Settings.
+Spotlight tours start at their first stop. Practice voice resumes where you left off.
 
 ## The board
 

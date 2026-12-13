@@ -5,8 +5,10 @@ test.use({ daemonEnv: { MISSION_PI_EXTENSION: resolve("dist/pi-integration/exten
 
 test("an untimed startup has no Timed live runs switch", async ({ dashboard: page, daemon }) => {
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  await expect(page.getByRole("button", { name: /^Session-scoped skills:/ })).toBeVisible();
-  await expect(page.getByRole("button", { name: /^Timed live runs:/ })).toHaveCount(0);
+  const flags = page.getByRole("region", { name: "Feature flags", exact: true });
+  await flags.getByRole("textbox", { name: "Filter feature flags" }).fill("Timed live runs");
+  await expect(flags.getByText("No feature flags match your filter.", { exact: true })).toBeVisible();
+  await expect(flags.getByRole("button", { name: /^Timed live runs:/ })).toHaveCount(0);
   const health = await page.request.get(`${daemon.baseURL}/api/health`);
   expect((await health.json()).liveRun).toBe("unbounded");
 });

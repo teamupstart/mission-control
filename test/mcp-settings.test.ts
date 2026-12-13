@@ -40,15 +40,15 @@ await new Promise<void>(resolve => server.listening ? resolve() : server.once("l
 const address = server.address();
 assert.ok(address && typeof address !== "string");
 process.env.MISSION_PORT = String(address.port);
-after(() => {
-  closeDb();
-  rmSync(home, { force: true, recursive: true });
-});
 const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
 const { sessionScoutCredentialDirectory, sessionScoutCredentialPath } = await import("../src/shared/harness-runtime.mjs");
 after(() => {
   rmSync(sessionScoutCredentialDirectory(), { force: true, recursive: true });
   server.close();
+});
+after(() => {
+  closeDb();
+  rmSync(home, { force: true, recursive: true });
 });
 const { managedMissionExtension } = await import("../src/pi/extension.ts");
 const { Registry } = await import("../src/server/registry.ts");

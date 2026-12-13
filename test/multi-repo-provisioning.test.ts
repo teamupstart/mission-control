@@ -61,6 +61,11 @@ function mkRepo(name: string): string {
 
 // ---- the slot, which is what makes the loop possible -----------------------------------
 
+const { resolveTaskRepoSet } = await import("../src/server/repos.ts");
+const { DispatchSchema, UpdateTaskSchema, isAnnotationOnlyUpdate } = await import(
+  "@shared/protocol.ts"
+);
+
 test("slot 0 is exactly the path single-repo dispatch has always used", () => {
   // Character for character, not merely "under WORKTREES_DIR". Every task dispatched
   // before this feature recorded this path, and startup reconciliation and teardown both
@@ -307,10 +312,6 @@ test("a repo with no worktree is left out of the manifest", () => {
 
 // ---- resolving the repo set ------------------------------------------------------------
 
-const { resolveTaskRepoSet } = await import("../src/server/repos.ts");
-const { DispatchSchema, UpdateTaskSchema, isAnnotationOnlyUpdate } = await import(
-  "@shared/protocol.ts"
-);
 
 test("the whole repo set is resolved through one door", async () => {
   const api = mkRepo("resolve-api");

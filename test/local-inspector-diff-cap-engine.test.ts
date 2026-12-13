@@ -18,12 +18,6 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-local-inspector-cap-engine-");
 process.env.MISSION_HOME = home;
-const { closeDb } = await import("../src/server/db.ts");
-after(async () => {
-  await settleRepositoryArtifacts();
-  closeDb();
-  rmSync(home, { recursive: true, force: true });
-});
 
 const CAP_KEYS = ["INSPECTOR_MAX_DIFF_BYTES", "MISSION_INSPECTOR_MAX_DIFF_BYTES", "FLEET_INSPECTOR_MAX_DIFF_BYTES",
   "HARNESS_INSPECTOR_MAX_DIFF_BYTES", "MISSION_INSPECTOR_MODEL"];
@@ -46,6 +40,12 @@ applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: tr
 after(() => {
   setInspectorConfig(prior);
   applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: false });
+});
+const { closeDb } = await import("../src/server/db.ts");
+after(async () => {
+  await settleRepositoryArtifacts();
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
 });
 
 /** A submitted commit over origin/main whose patch is about 500 KB. The caller removes `repo`. */

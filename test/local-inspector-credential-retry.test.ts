@@ -7,12 +7,6 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-local-inspector-credential-retry-");
 process.env.MISSION_HOME = home;
-const { closeDb } = await import("../src/server/db.ts");
-after(async () => {
-  await settleRepositoryArtifacts();
-  closeDb();
-  rmSync(home, { recursive: true, force: true });
-});
 
 const { settleRepositoryArtifacts } = await import("./helpers/repository-artifacts.ts");
 const { DEFAULT_WORKFLOW_POLICY } = await import("../src/shared/workflow.ts");
@@ -33,6 +27,12 @@ setInspectorConfig({ enabled: true, localReview: true, runner: "claude", model: 
 after(() => {
   setInspectorConfig(prior);
   applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: false });
+});
+const { closeDb } = await import("../src/server/db.ts");
+after(async () => {
+  await settleRepositoryArtifacts();
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
 });
 
 const FIRST = "fixture-access-token-first-0001";

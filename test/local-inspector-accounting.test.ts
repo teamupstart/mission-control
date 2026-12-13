@@ -28,11 +28,6 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-local-inspector-accounting-");
 process.env.MISSION_HOME = home;
-after(async () => {
-  await settleRepositoryArtifacts();
-  closeDb();
-  rmSync(home, { recursive: true, force: true });
-});
 
 const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
@@ -56,6 +51,11 @@ after(() => {
   catalog.replace("inspector", { ...command, expectedRevision: saved.ok ? saved.view.revision : command.revision });
   setInspectorConfig(prior);
   applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: false });
+});
+after(async () => {
+  await settleRepositoryArtifacts();
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
 });
 
 function repository(t: TestContext, baseFiles?: Record<string, string>) {

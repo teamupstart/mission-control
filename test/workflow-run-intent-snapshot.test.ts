@@ -116,6 +116,11 @@ function bindingFor(registry: InstanceType<typeof Registry>, id: string): {
   };
 }
 
+const { editIntent } = await import("../src/server/intent/edit.ts");
+const { readSessionIntent } = await import("../src/server/intent/read.ts");
+const { inSessionGoalTransaction, loadSessionIntentChanges } = await import("../src/server/db.ts");
+const { INTENT_ADOPT_ERRORS } = await import("../src/shared/intent.ts");
+
 test("a run reviews the ask it froze, and no later prompt can reach it", async () => {
   const transcriptPath = join(home, "frozen-intent.jsonl");
   const humanTurn = {
@@ -2755,10 +2760,6 @@ test("steering is bounded by count, UTF-8 bytes and the snapshot's remaining ser
 // Editable intent, phase 3 (docs/plans/editable-intent/phase-3-run-adoption.md): a run in progress
 // reviews the intent the operator approved. A clicked change is applied to the run with the Goal
 // and its log row; any other change leaves the run behind until the operator applies it.
-const { editIntent } = await import("../src/server/intent/edit.ts");
-const { readSessionIntent } = await import("../src/server/intent/read.ts");
-const { inSessionGoalTransaction, loadSessionIntentChanges } = await import("../src/server/db.ts");
-const { INTENT_ADOPT_ERRORS } = await import("../src/shared/intent.ts");
 
 const ASK_V1 = "Make the diff link settle once the diff loads";
 const ASK_V2 = "Make the diff link settle and keep the keyboard shortcut working";

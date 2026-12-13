@@ -31,10 +31,6 @@ import { tempDir } from "./temp-root.mjs";
 const FIXTURE = fileURLToPath(new URL("./fixtures/fake-guidance-mcp.mjs", import.meta.url));
 const RAW_STDIO = fileURLToPath(new URL("./fixtures/raw-stdio-mcp.mjs", import.meta.url));
 const { closeDb } = await import("../src/server/db.ts");
-after(() => {
-  closeDb();
-  rmSync(home, { recursive: true, force: true });
-});
 
 const TRACE = { traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", tracestate: "mc=launch" };
 const TRACEPARENT_SHAPE = /^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/;
@@ -1597,6 +1593,10 @@ async function oneRefresh(fake: FakeOAuthServer, from: number): Promise<void> {
 
 before(() => { shaperSignIns.start(); });
 after(() => shaperSignIns.stop());
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("a signed-in MCP server receives the token on every request of the call, to its origin only, and the reply is its guidance", async (t) => {
   const { fake, held, shaper: marked } = await signedInMcp(t);

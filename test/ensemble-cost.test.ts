@@ -20,6 +20,23 @@ import { tempDir } from "./temp-root.mjs";
 
 // ---- pure aggregation ----
 
+// ---- capture at the submission boundary ----
+
+const home = tempDir("mission-ensemble-cost-");
+process.env.HARNESS_HOME = join(home, "state");
+
+const { closeDb, openDb } = await import("../src/server/db.ts");
+const { EnsembleStore, clearEnsembleTables } = await import("../src/server/ensembles/store.ts");
+const { EnsembleEngine } = await import("../src/server/ensembles/engine.ts");
+const { FakeGateway, stubAdapters, singleWavePlan, runInsert } = await import("./ensemble-fixture.ts");
+
+const db = openDb();
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
+beforeEach(() => clearEnsembleTables(db));
+
 test("sumAgentCost keeps unknown distinct from zero", () => {
   assert.deepEqual(sumAgentCost([]), { totalUsd: null, known: 0, unknown: 0 });
   assert.deepEqual(sumAgentCost([null, null]), { totalUsd: null, known: 0, unknown: 2 }, "all-unknown stays null, never 0");
@@ -55,22 +72,6 @@ test("aggregateEnsembleAgentCost attributes per member and never double-counts a
   assert.deepEqual(cost, { totalUsd: 0.3, known: 1, unknown: 1 }, "m-1's latest cost only, m-2 unknown");
 });
 
-// ---- capture at the submission boundary ----
-
-const home = tempDir("mission-ensemble-cost-");
-process.env.HARNESS_HOME = join(home, "state");
-
-const { closeDb, openDb } = await import("../src/server/db.ts");
-const { EnsembleStore, clearEnsembleTables } = await import("../src/server/ensembles/store.ts");
-const { EnsembleEngine } = await import("../src/server/ensembles/engine.ts");
-const { FakeGateway, stubAdapters, singleWavePlan, runInsert } = await import("./ensemble-fixture.ts");
-
-const db = openDb();
-after(() => {
-  closeDb();
-  rmSync(home, { recursive: true, force: true });
-});
-beforeEach(() => clearEnsembleTables(db));
 
 async function launchAndSubmit(costs: (number | null)[]): Promise<{ store: InstanceType<typeof EnsembleStore>; runId: string }> {
   const store = new EnsembleStore(db);

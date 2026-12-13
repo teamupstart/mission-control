@@ -850,7 +850,7 @@ interface CompletionInput {
   /**
    * The session this completion also finishes with, or null when it finishes with nobody.
    *
-   * Present only for a concluded recurring mission run. Threaded through the completion
+   * Used for a concluded recurring mission or a replaced resident. Threaded through the completion
    * rather than recorded by the caller afterwards because the two writes must be ONE: a
    * daemon that died between a durable `done` task and the closure it owes leaves a live
    * agent nothing will ever revisit. See `completeTaskWithSessionClosure`.
@@ -6695,6 +6695,16 @@ export class TaskManager {
     return cancellationWarnings.length === 0
       ? { ok: true }
       : { ok: false, error: `task cancelled, but ${cancellationWarnings.join("; ")}` };
+  }
+
+  /** A resident without worktrees still owes a durable stop of this exact SDK session. */
+  completeReplacedResident(id: string, outcome: string, sessionId: string, joinCompletion: NonNullable<CompletionInput["joinCompletion"]>): Promise<Task | null> {
+    const task = this.registry.getTask(id);
+    if (task?.kind !== "resident" || task.sessionId !== sessionId || task.status !== "running") return Promise.resolve(null);
+    return this.runCompletion(id, {
+      outcome, closeSessionId: sessionId, joinCompletion,
+      satisfyDependents: false, requireStopped: false, confirmIncompleteScout: false, inferredFrom: null,
+    });
   }
 
   /**

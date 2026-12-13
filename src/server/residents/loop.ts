@@ -6,7 +6,7 @@ import { recordInjection, reserveInjection, releaseInjection } from "../injectio
 import type { Registry } from "../registry.ts";
 import { noteKeyFor } from "../registry.ts";
 import type { SdkSupervisor } from "../sdk/supervisor.ts";
-import { adoptResidentLaunch, getResidentRun, listOpenResidentRuns, residentRunForTask } from "./store.ts";
+import { residentOpeningHeld, RESIDENT_OPENING_PREFIX, adoptResidentLaunch, getResidentRun, listOpenResidentRuns, residentRunForTask } from "./store.ts";
 import { CompactionError } from "../harness/compaction.ts";
 import { residentStandingRestatement } from "./launch.ts";
 import { residentAwakeAt, residentSleepingUntil } from "@shared/resident-schedule.ts";
@@ -90,6 +90,7 @@ export class ResidentLoop {
     this.subscriptions.push(this.deps.registry.onTurnDelivered(({ sessionId, turnId }) => {
       const session = this.deps.registry.getSession(sessionId);
       const run = session?.task && residentRunForTask(session.task.id)?.run;
+      if (turnId.startsWith(RESIDENT_OPENING_PREFIX)) return;
       const prefaced = this.prefaced.get(turnId);
       if (prefaced) { this.prefaced.delete(turnId); settleResidentRestatement(prefaced.runId, prefaced.epoch); }
       if (run && run.endedAt === null) {
@@ -171,6 +172,7 @@ export class ResidentLoop {
     if (session.pause) { this.cancelTimer(id); return; }
     // A request holds delivery without discarding the durable wake or pacing intent.
     if (reportBucket(session) === "needs-you") { this.cancelTimer(id); return; }
+    if (residentOpeningHeld(run.taskId) || session.pendingTurns.some(turn => turn.id.startsWith(RESIDENT_OPENING_PREFIX))) { this.cancelTimer(id); return; }
     if (session.pendingTurns.length > 0) {
       if (run.nextWakeAt !== null) { humanResidentTurn(id, session.pendingTurns.every(turn => turn.id.startsWith("review-continuation:"))); this.publish(id); }
       this.cancelTimer(id);

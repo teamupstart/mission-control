@@ -347,12 +347,12 @@ task, and only for a caller `sessionControlCallerRefusal` accepts and a pinned r
 `Registry.setSessionControlEnabled` once the run's session has a `sessionControlIdentity` bound
 to the run's task, and records the conversation, cwd and work episode it applied to before it
 logs the grant. A grant it cannot apply or record is taken back and the record cleared. After SDK
-restore, on the first completed sweep, it re-applies the grant only when those three and the task
+restore, before resuming interrupted moves or on the first completed sweep, it re-applies the grant only when those three and the task
 match exactly, and otherwise clears the record. A revoke through the toggle route clears it
-through `ResidentManager.sessionControlRevoked` before the live grant is turned off. Resident
-launch and restore are the only resident callers of `setSessionControlEnabled(id, true)`; the
-session-control route's trusted menu click above is the other grant source, as
-[security](../security.md#delegated-session-control) states.
+through `ResidentManager.sessionControlRevoked` before the live grant is turned off.
+A same-revision model fallback or return can transfer a live grant once. The handoff record
+joins the old task's completion and durable session closure. A session-only grant stays
+ephemeral. See [security](../security.md#delegated-session-control).
 **Restart on new profile** arms the same resident-launch capability synchronously from its
 desktop click, using `residentRestartRequestId` and the displayed new revision. Its route passes
 the same caller check to `ResidentManager.launch`. The replacement receives its own grant only

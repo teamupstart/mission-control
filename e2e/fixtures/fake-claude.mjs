@@ -651,7 +651,8 @@ if (process.argv.includes("--setting-sources=")) {
       ].join("\n"));
       process.exit(0);
     }
-    const finish = () => {
+    const finish = async () => {
+      await holdIntentSummary(prompt);
       if (foremanUsageFailure(prompt)) {
         process.stderr.write("Usage limit reached for this account. Check your plan and usage limits.");
         process.exit(1);
@@ -739,6 +740,16 @@ function backlogPlannerCitingIds(prompt) {
 }
 
 function headlessAnswer(prompt) {
+  if (prompt.includes("intent-change-untrusted")) {
+    const { current, proposed } = untrustedJsonInput(prompt, "intent-change");
+    if (current.includes("every Friday") && proposed.includes("every weekday")) {
+      return JSON.stringify({ summary: "Send the sales digest **every weekday** instead of only on Fridays, and **link to the dashboard** instead of attaching a CSV." });
+    }
+    if (current.includes("ReviewModal.tsx") && proposed.includes("CHANGELOG.md")) {
+      return JSON.stringify({ summary: "Switch from shipping the intent card to **rewriting the release notes** and changelog." });
+    }
+    return "{}";
+  }
   if (prompt.includes("You are GitHub Inspector") && prompt.includes("E2E_INSPECTOR_GRANT_")) {
     const fixed = prompt.includes("+E2E_INSPECTOR_GRANT_FIXED");
     const prior = /- ([a-f0-9]+) - review\.txt:/.exec(prompt)?.[1];
@@ -986,6 +997,18 @@ function headlessAnswer(prompt) {
   return "E2E Mock Session";
 }
 
+// Hold only the comparison, never the classifier or title call carrying the same marker.
+// The review answer cancels this child, or the spec releases it after making the card stale.
+async function holdIntentSummary(prompt) {
+  if (!recordDir || !prompt.includes("intent-change-untrusted") || !prompt.includes("E2E_HOLD_INTENT_SUMMARY")) return;
+  writeFileSync(join(recordDir, "intent-summary-started"), "started");
+  const watchdog = setTimeout(() => process.exit(1), HELD_REVIEW_MS);
+  while (!existsSync(join(recordDir, "intent-summary-release"))) {
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  clearTimeout(watchdog);
+}
+
 /** Speak the Agent SDK's one-shot stream protocol without becoming a live session. */
 function runHeadlessSdk() {
   const schema = argvValue("--json-schema");
@@ -996,9 +1019,10 @@ function runHeadlessSdk() {
     process.stdout.write(`${JSON.stringify(frame)}\n`);
   };
 
-  const finish = (prompt, blocks) => {
+  const finish = async (prompt, blocks) => {
     if (answered) return;
     answered = true;
+    await holdIntentSummary(prompt);
     if (!verifyClaudeWorkflowImages(prompt, blocks)) process.exit(1);
     const ensembleReview = isEnsembleReviewPrompt(prompt);
     if (ensembleReview && prompt.includes(HELD_REVIEW)) {

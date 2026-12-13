@@ -114,6 +114,7 @@ import { setLlmSpendSink } from "./llm/spend.ts";
 import { recordSpendReport } from "./spend-ledger.ts";
 import { startGoalRefiner } from "./goal/refiner.ts";
 import { refinerIntentHooks } from "./intent/proposals.ts";
+import { startIntentSummaries } from "./intent/summary.ts";
 import { startAwayWatcher } from "./away/watcher.ts";
 import { startAchievementTracker } from "./achievements/tracker.ts";
 import { achievementAwayAlerts } from "./achievements/digest.ts";
@@ -965,6 +966,7 @@ const stopRetroWorthiness = startRetroWorthinessPoller(registry);
 const stopUsage = startUsagePoller(registry);
 // The refiner files intent cards for judged sessions while `editable-intent` is on.
 const stopGoalRefiner = startGoalRefiner(registry, { intent: refinerIntentHooks(registry, reviews) });
+const stopIntentSummaries = startIntentSummaries(registry);
 // The repeat-offender derivation is detail-only (it walks a run's submissions and attempts),
 // so it reaches the alert engine on its own channel rather than by widening the SSE summary.
 const away = startAwayWatcher(registry, undefined, {
@@ -1561,6 +1563,7 @@ async function shutdown(): Promise<void> {
   stopRetroWorthiness();
   stopUsage();
   stopGoalRefiner();
+  stopIntentSummaries();
   // Abort Pi model discovery now, then await its TERM-to-KILL cleanup before exiting.
   // Starting the stop before longer subsystem drains ensures the child cannot be left
   // behind if shutdown reaches the explicit process.exit below.

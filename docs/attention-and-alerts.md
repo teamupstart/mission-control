@@ -81,19 +81,19 @@ A plan the agent [revised](sessions.md#revising-a-filed-plan) replaces its earli
 than joining it: the inbox holds one card, tagged **Revision 2** (then 3, and so on), and
 **Earlier version** beside the tag shows the form it replaced, read-only.
 
-With the `editable-intent` preview on, an [intent card](sessions.md#intent-cards-preview) is filed
-by Mission Control, not by the agent: **Change this session's intent?** when the classifier reads
-your message in a judged session as replacing the intent or cannot tell, **The session proposes
-a new intent** when the session asked, or **Foreman thinks this session's intent is out of date**
-when Foreman found the work and the intent do not match. Foreman's card shows its reason and the
-gaps it found above the two intents, and its second button is **Keep intent and send the gaps to
-the session**; the stop-asking setting never suppresses it. It is listed among that session's questions and counts in
-**to answer**. The card holds the session's completion like an open question (prompted
-completion, workflow resumption and evidence preparation wait, and a manual workflow submission
-and Foreman's completion claim are refused) while the session keeps working. Foreman never
-answers it, and neither does a session acting through session control; only you, or `mctl`,
-decide it. It offers no **Remind me later**. A card that went stale, or one closed by your edit in
-the Intent tab, leaves the inbox as superseded.
+With the `editable-intent` preview on, Mission Control lists intent cards among the session's
+questions and counts them in **to answer**. A card can appear when your message may replace
+a judged session's intent, when the session proposes a change, or when Foreman finds that the
+work and the intent no longer match. See [Intent cards](sessions.md#intent-cards-preview) for
+how to review and answer each kind of proposal.
+
+The session keeps working, but the card pauses prompted completion, workflow resumption and
+evidence preparation. Mission Control refuses manual workflow submissions and Foreman's
+completion claim. Only you can answer, including through `mctl`. Foreman and sessions using
+session control cannot answer for you. The card offers no **Remind me later**.
+
+A stale card stops holding completion and leaves the inbox as superseded the next time it
+is read or answered. Saving an edit in the Intent tab also closes the card as superseded.
 
 ### One name for an agent
 

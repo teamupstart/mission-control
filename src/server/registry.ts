@@ -8781,6 +8781,16 @@ export class Registry extends EventEmitter {
     return !isInactiveGoalAmendment(this, review) && !isInactiveIntentProposal(this, review);
   }
 
+  /** Recheck the current card and publish its stale notice once, independent of model work.
+   * An answer publishing its own Goal change is already committed and about to settle. */
+  refreshIntentProposalApplicability(review: ReviewItem): boolean {
+    if (!review.intentProposal || review.status !== "pending" || review.id === this.publishingCommittedReview
+      || this.reviews.get(review.id) !== review || review.intentProposal.summaryState === "stale") return false;
+    if (this.reviewStillApplies(review)) return true;
+    this.setIntentSummary(review.id, { summaryState: "stale" });
+    return false;
+  }
+
   /**
    * The pending reviews a person can still act on, optionally narrowed to one session: `pendingReviews`
    * without the inactive daemon-filed cards. A question an agent asked while it kept working is kept,
@@ -8815,23 +8825,46 @@ export class Registry extends EventEmitter {
 
   /** Make the whole committed batch visible before synchronous listeners can answer any member. */
   upsertReviews(reviews: ReviewItem[]): void {
-    for (const review of reviews) this.storeReview(review);
-    for (const review of reviews) {
+    const stored = reviews.map(review => this.storeReview(review));
+    for (const review of stored) {
       if (this.reviews.get(review.id) === review) this.publishReview(review);
     }
   }
 
   upsertReview(review: ReviewItem): void {
-    this.storeReview(review);
-    this.publishReview(review);
+    this.publishReview(this.storeReview(review));
   }
 
-  private storeReview(review: ReviewItem): void {
+  /** Presentation only. Re-filing a question here would clear a new wait and notify voice again. */
+  setIntentSummary(id: string, state: Pick<NonNullable<ReviewItem["intentProposal"]>, "summary" | "summaryState">): void {
+    const current = this.reviews.get(id);
+    if (current?.status !== "pending" || !current.intentProposal) return;
+    const { summary, summaryState } = state;
+    const review = { ...current, intentProposal: { ...current.intentProposal, summary, summaryState } };
+    this.reviews.set(id, review);
+    this.emitEvent({ type: "review_upsert", review });
+  }
+
+  private storeReview(review: ReviewItem): ReviewItem {
     const previous = this.reviews.get(review.id);
+    // Database reloads (including joined alternatives) omit the in-memory comparison.
+    // Carry it across only for the same pair of texts, never onto a replacement draft.
+    const before = previous?.intentProposal;
+    const next = review.intentProposal;
+    if (before && next) {
+      const same = previous.status === "pending" && review.status === "pending"
+        && before.currentIntent === next.currentIntent && before.proposed === next.proposed;
+      review = { ...review, intentProposal: {
+        ...next,
+        summary: same ? before.summary : undefined,
+        summaryState: same ? before.summaryState : undefined,
+      } };
+    }
     this.reviews.set(review.id, review);
     if (this.voiceRouter && review.kind === "input" && featureEnabled(VOICE_FLAG)) {
       this.voiceRouter.observeQuestion(review, previous);
     }
+    return review;
   }
 
   private publishReview(review: ReviewItem): void {
@@ -12662,6 +12695,9 @@ export class Registry extends EventEmitter {
       const next = { ...s, goal: summary, pendingReviews };
       this.sessions.set(id, next);
       this.emitSession(next);
+      if (s.goal?.objectiveVersion !== summary?.objectiveVersion) {
+        for (const review of this.pendingReviews(id)) this.refreshIntentProposalApplicability(review);
+      }
     }
   }
 

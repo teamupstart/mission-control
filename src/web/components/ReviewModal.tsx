@@ -640,17 +640,33 @@ function AmendmentField({ label, value }: { label: string; value: string }) {
   return <div><dt>{label}</dt><dd>{value}</dd></div>;
 }
 
+/** Only emphasis is meaningful here. Model text cannot supply links, images or other markup. */
+function IntentChangeSummary({ details: { summary, summaryState }, edited, unchanged }: {
+  details: IntentProposalDetails;
+  edited: boolean;
+  unchanged: boolean;
+}): React.JSX.Element {
+  if (summaryState === "stale") return <p>This proposal is out of date. Check the session’s current intent.</p>;
+  if (unchanged) return <p>No wording has changed. Open Advanced to edit the proposed intent.</p>;
+  if (edited) return <p>You edited the proposal. Approval will use your wording.</p>;
+  if (summaryState === "loading") return <p>Summarizing the change…</p>;
+  if (!summary) return <p>Summary unavailable. Open Advanced to compare the full text.</p>;
+  return (
+    <div role="group" aria-label="AI summary">
+      <div className="intent-summary-label">
+        <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+          <path d="M8 4Q9 10 15 11Q9 12 8 18Q7 12 1 11Q7 10 8 4Z M15 1v6 M12 4h6" />
+        </svg>
+        AI summary
+      </div>
+      <p>{summary.split(/\*\*([^*]+)\*\*/g).map((part, i) => i % 2 ? <strong key={i}>{part}</strong> : part)}</p>
+    </div>
+  );
+}
+
 /**
- * An intent card (docs/plans/editable-intent, phase 2): what caused it, the current intent
- * read-only, and the proposed intent in a box the operator edits. **Accept** applies whatever is in
- * the box; **Keep current intent** declines. The box and the stop-asking checkbox live in the
- * review draft, so they survive a close or a reload. The click is armed for the desktop app in the
- * handler itself, so the answer is logged `desktop` there and `browser` elsewhere.
- *
- * Every free-text section is Markdown written by a person or a model, so each renders through
- * `QuestionBody`, the input review's own renderer: its headings, lists and code arrive as such,
- * raw HTML in them stays inert text, and a checkout path still opens Files. The box holds the
- * Markdown source the operator edits; **Preview** shows it rendered the same way.
+ * Approval always uses the draft, never the summary. The draft survives a close or reload,
+ * so a restored edit starts with the editor exposed. Full text renders through QuestionBody.
  */
 function IntentProposalCard({
   review,
@@ -667,6 +683,9 @@ function IntentProposalCard({
 }): React.JSX.Element {
   const [draft, updateDraft] = useReviewDraft(review.id);
   const text = draft.intentText ?? details.proposed;
+  const edited = text !== details.proposed;
+  const unchanged = text.trim() === details.currentIntent?.trim();
+  const [expanded, setExpanded] = useState(edited);
   const stopAsking = draft.stopAskingIntent === true;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -711,13 +730,8 @@ function IntentProposalCard({
     clearReviewDraft(review.id);
   }
 
-  return (
-    <section className="review review-input review-intent" data-dialog-action-scope>
-      <div className="review-head">
-        <span className="kind-tag kind-input">intent</span>
-        <h3 ref={titleRef} tabIndex={titleRef ? -1 : undefined}>{review.title}</h3>
-      </div>
-      <div className="review-content intent-card">
+  const fullIntent = expanded && (
+      <div className="intent-card-fields">
         {details.instruction && (
           <div className="intent-card-field" role="group" aria-label={trigger}>
             <span className="intent-card-label">{trigger}</span>
@@ -808,13 +822,34 @@ function IntentProposalCard({
               )}
             </div>
           )}
-          {liftsHold && (
-            <p className="intent-warning" role="status">
-              This text drops the line &quot;Automatic handoff: operator only&quot;. Accepting it lifts
-              the hold, so the session can hand off without you.
-            </p>
-          )}
         </div>
+      </div>
+  );
+
+  return (
+    <section className="review review-input review-intent" data-dialog-action-scope>
+      <div className="review-head">
+        <span className="kind-tag kind-input">intent</span>
+        <h3 ref={titleRef} tabIndex={titleRef ? -1 : undefined}>{review.title}</h3>
+      </div>
+      <div className="review-content intent-card">
+        <div className="intent-summary" aria-live="polite">
+          <IntentChangeSummary details={details} edited={edited} unchanged={unchanged} />
+        </div>
+        <details className="intent-advanced" open={expanded} onToggle={(e) => setExpanded(e.currentTarget.open)}>
+          <summary>
+            <strong>Advanced</strong> · View and edit full intent
+            {foreman && " · Foreman’s gaps"}
+            {details.alternatives.length > 0 && " · Other wordings"}
+          </summary>
+          {fullIntent}
+        </details>
+        {liftsHold && (
+          <p className="intent-warning" role="status">
+            This change removes &quot;Automatic handoff: operator only&quot;. Approving it lifts
+            the hold, so the session can hand off without you.
+          </p>
+        )}
       </div>
       <div className="review-actions intent-card-actions">
         {details.canStopAsking && (
@@ -841,7 +876,7 @@ function IntentProposalCard({
             {keepLabel}
           </button>
         </Tooltip>
-        <Tooltip label={text.trim() ? "Make the text in the box the session's intent" : "Write the intent first"}>
+        <Tooltip label={text.trim() ? "Apply the full proposed intent, including your edits" : "Write the intent first"}>
           <button
             type="button"
             className="btn btn-send"
@@ -849,7 +884,7 @@ function IntentProposalCard({
             disabled={busy || !text.trim()}
             onClick={() => void answer(INTENT_PROPOSAL_ACCEPT)}
           >
-            Accept
+            Approve change
           </button>
         </Tooltip>
       </div>

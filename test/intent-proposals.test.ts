@@ -1,4 +1,4 @@
-import { after, afterEach, beforeEach, test } from "node:test";
+import { after, afterEach, beforeEach, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
@@ -16,6 +16,7 @@ import {
 } from "../src/shared/intent.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
+import { deferred } from "./helpers/deferred.ts";
 
 // Intent cards (docs/plans/editable-intent, phase 2): filing and joining, every answer's writes
 // and log row, who may answer, stale and flag-off cards, the edit closing a card, the stop-asking
@@ -30,6 +31,8 @@ const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
 const proposals = await import("../src/server/intent/proposals.ts");
+const { startIntentSummaries, summarizeIntentChange } = await import("../src/server/intent/summary.ts");
+const { allLlmRunners } = await import("../src/server/llm/index.ts");
 const { editIntent } = await import("../src/server/intent/edit.ts");
 const { readSessionIntent } = await import("../src/server/intent/read.ts");
 const { setIntentStopAsking } = await import("../src/server/intent/stop-asking.ts");
@@ -133,12 +136,473 @@ test("a replace in a judged session files one card and moves nothing; it holds c
   assert.equal(proposals.refinerIntentHooks(registry, reviews).cardOpen(s), true);
 });
 
-test("an unclear verdict files a card whose box holds the current intent", () => {
+test("intent comparison sends both texts intact at INTENT_MAX and skips either oversized input", async (t) => {
+  const { INTENT_MAX } = await import("../src/shared/protocol.ts");
+  const prompts: string[] = [];
+  for (const runner of allLlmRunners()) {
+    t.mock.method(runner, "run", async (prompt: string) => {
+      prompts.push(prompt);
+      return JSON.stringify({ summary: "Change the final requirement." });
+    });
+  }
+  const current = "Current".padEnd(INTENT_MAX - 1, "x") + "A";
+  const proposed = "Proposed".padEnd(INTENT_MAX - 1, "y") + "B";
+  const signal = new AbortController().signal;
+  assert.equal(await summarizeIntentChange(current, proposed, signal), "Change the final requirement.");
+  assert.ok(prompts[0]?.includes(JSON.stringify(current)));
+  assert.ok(prompts[0]?.includes(JSON.stringify(proposed)));
+  assert.equal(await summarizeIntentChange(current + "!", proposed, signal), null);
+  assert.equal(await summarizeIntentChange(current, proposed + "!", signal), null);
+  assert.equal(prompts.length, 1);
+});
+
+test("intent summary publishes 280 characters and marks 281, internal newlines, blanks and null unavailable", async (t) => {
   const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const limit = "Write ".padEnd(279, "a") + ".";
+  const replies = [limit, limit + "!", "First\nsecond", "First\rsecond", "  \t ", null];
+  let calls = 0;
+  for (const runner of allLlmRunners()) {
+    t.mock.method(runner, "run", async () => JSON.stringify({ summary: replies[calls++] }));
+  }
+  t.after(startIntentSummaries(registry));
+  const published: Array<string | null> = [];
+  t.after(registry.subscribe(event => {
+    if (event.type === "review_upsert" && event.review.intentProposal?.summary !== undefined) {
+      published.push(event.review.intentProposal.summary);
+    }
+  }));
+  for (const [i, reply] of replies.entries()) {
+    const s = opened(registry, `summary-output-${i}`);
+    classifierCard(registry, reviews, s, "write the docs");
+    await new Promise<void>(done => setImmediate(done));
+    assert.equal(calls, i + 1);
+    assert.equal(card(registry, s).intentProposal?.summary, reply === limit ? limit : null);
+  }
+  assert.deepEqual(published, [limit, null, null, null, null, null]);
+});
+
+test("first session observation summarizes only the applicable restored intent proposal", async (t) => {
+  const original = new Registry();
+  const reviews = new ReviewManager(original);
+  const current = opened(original, "restored-current");
+  const stale = opened(original, "restored-stale");
+  classifierCard(original, reviews, current, "write the docs");
+  classifierCard(original, reviews, stale, "write tests", "replace", "Test the parser");
+  const currentId = card(original, current).id;
+  const staleId = card(original, stale).id;
+  original.applyIntentChange(stale.id, {
+    patch: { objective: "Ship the lexer", objectiveVersion: 2 }, origin: "amend_auto", actor: "classifier",
+  });
+
+  const restored = new Registry();
+  const calls: string[] = [];
+  const published: string[] = [];
+  t.after(startIntentSummaries(restored, async (_current, proposed) => {
+    calls.push(proposed);
+    return "Replace parser delivery with documentation.";
+  }));
+  t.after(restored.subscribe(event => {
+    if (event.type === "review_upsert" && event.review.intentProposal?.summary !== undefined) published.push(event.review.id);
+  }));
+  for (const s of [current, stale]) {
+    restored.registerSdkSession({ id: s.id, name: s.name!, cwd: s.cwd!, agent: s.agent, agentSessionId: s.agentSessionId! });
+  }
+  for (const id of [currentId, staleId]) {
+    assert.equal(restored.getReview(id)?.status, "pending");
+    assert.ok(restored.getReview(id)?.intentProposal);
+  }
+  assert.equal(restored.reviewStillApplies(restored.getReview(currentId)!), true);
+  assert.equal(restored.reviewStillApplies(restored.getReview(staleId)!), false);
+  assert.deepEqual(calls, []);
+  restored.applyDiscovery([]);
+  await new Promise<void>(done => setImmediate(done));
+  assert.deepEqual(calls, ["Write the docs"]);
+  assert.deepEqual(published, [currentId]);
+  assert.equal(restored.getReview(currentId)?.intentProposal?.summary, "Replace parser delivery with documentation.");
+  assert.equal(restored.getReview(staleId)?.intentProposal?.summary, undefined);
+  assert.equal(restored.getReview(staleId)?.intentProposal?.summaryState, "stale");
+});
+
+test("a later subscriber sees filing before loading and a settled proposal never starts loading", async (t) => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "summary-order");
+  const other = opened(registry, "summary-settled-before-loading");
+  const calls: string[] = [];
+  const events: string[] = [];
+  t.after(startIntentSummaries(registry, async (_current, proposed) => {
+    calls.push(proposed);
+    return "Write documentation instead.";
+  }));
+  t.after(registry.subscribe(event => {
+    if (event.type !== "review_upsert" || event.review.status !== "pending") return;
+    const details = event.review.intentProposal;
+    if (details) events.push(details.summaryState ?? details.summary ?? "filed");
+  }));
+  classifierCard(registry, reviews, s, "write docs");
+  assert.deepEqual(events, ["filed"]);
+  assert.equal(card(registry, s).intentProposal?.summaryState, undefined);
+  classifierCard(registry, reviews, other, "write tests", "replace", "Test the parser");
+  proposals.resolveIntentProposal(registry, reviews, card(registry, other).id, answer("keep"), "human", OPERATOR);
+  await new Promise<void>(done => setImmediate(done));
+  assert.deepEqual(events, ["filed", "filed", "loading", "Write documentation instead."]);
+  assert.deepEqual(calls, ["Write the docs"]);
+});
+
+test("one comparison of the original intents updates the pending review and preserves joined wordings", async (t) => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "summary");
+  const calls: string[][] = [];
+  const events: string[] = [];
+  const summary = "Switch from shipping the parser to **writing the docs**.";
+  t.after(startIntentSummaries(registry, async (current, proposed) => {
+    calls.push([current, proposed]);
+    return summary;
+  }));
+  t.after(registry.subscribe((event) => {
+    if (event.type === "review_upsert" && event.review.intentProposal?.summary) events.push(event.review.id);
+  }));
+  classifierCard(registry, reviews, s, "actually just write the docs");
+  const first = card(registry, s);
+  assert.equal(first.intentProposal?.summary, undefined);
+  const join = (proposed: string) => proposals.fileIntentProposal(registry, reviews, {
+    sessionId: s.id, source: "session", proposed, instruction: "Another option", objectiveVersion: 1,
+  });
+  join("Document the CLI");
+  await Promise.resolve();
+  assert.equal(card(registry, s).intentProposal?.summaryState, "loading");
+  await new Promise<void>((done) => setImmediate(done));
+  assert.deepEqual(events, [first.id]);
+  assert.equal(card(registry, s).intentProposal?.summary, summary);
+  assert.equal(card(registry, s).intentProposal?.summaryState, undefined);
+  join("Document the API");
+  assert.equal(card(registry, s).intentProposal?.summary, summary);
+  assert.equal(card(registry, s).intentProposal?.alternatives.length, 2);
+  assert.deepEqual(calls, [["Ship the parser", "Write the docs"]]);
+  assert.equal(registry.getGoal(s.id)?.objective, "Ship the parser");
+  assert.deepEqual(history(s).filter(row => row.clicked), []);
+});
+
+test("registry reloads preserve summaries only for matching intent pairs without re-filing summary updates", (t) => {
+  const registry = new Registry();
+  const s = opened(registry, "summary-reload");
+  classifierCard(registry, new ReviewManager(registry), s, "write the docs");
+  const { id } = card(registry, s);
+  const clearWait = t.mock.method(registry, "clearAwaiting");
+  const published: ReviewItem[] = [];
+  t.after(registry.subscribe(event => {
+    if (event.type === "review_upsert" && event.review.id === id) published.push(event.review);
+  }));
+  const summary = "Write documentation instead of shipping the parser.";
+  registry.setIntentSummary(id, { summaryState: "loading" });
+  registry.setIntentSummary(id, { summary });
+  assert.equal(clearWait.mock.callCount(), 0);
+  assert.equal(published.length, 2);
+  registry.upsertReviews([db.loadReview(id)!]);
+  assert.equal(published.at(-1)?.intentProposal?.summary, summary);
+  assert.equal(registry.getReview(id)?.intentProposal?.summary, summary);
+
+  for (const change of [{ currentIntent: "Ship the lexer" }, { proposed: "Test the parser" }]) {
+    registry.upsertReview(db.loadReview(id)!);
+    registry.setIntentSummary(id, { summary });
+    const original = registry.getReview(id)!;
+    registry.upsertReview({ ...original, intentProposal: { ...original.intentProposal!, ...change } });
+    assert.equal(published.at(-1)?.intentProposal?.summary, undefined);
+    assert.equal(registry.getReview(id)?.intentProposal?.summary, undefined);
+  }
+});
+
+test("a queued proposal becomes stale immediately while both comparison slots stay occupied", async (t) => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const first = deferred();
+  const second = deferred();
+  const calls: string[] = [];
+  const published: string[] = [];
+  t.after(startIntentSummaries(registry, async (_current, proposed) => {
+    calls.push(proposed);
+    if (proposed === "Write the docs") await first.promise;
+    if (proposed === "Test the parser") await second.promise;
+    return `${proposed} instead of shipping the parser.`;
+  }));
+  t.after(registry.subscribe(event => {
+    if (event.type === "review_upsert" && event.review.intentProposal?.summary !== undefined) published.push(event.review.id);
+  }));
+  function file(name: string, proposed: string) {
+    const session = opened(registry, `summary-queue-${name}`);
+    classifierCard(registry, reviews, session, proposed, "replace", proposed);
+    const review = card(registry, session);
+    assert.equal(review.status, "pending");
+    assert.equal(registry.reviewStillApplies(review), true);
+    return review;
+  }
+  const docs = file("docs", "Write the docs");
+  const tests = file("tests", "Test the parser");
+  const stale = file("stale", "Profile the parser");
+  const next = file("next", "Update the CLI");
+  await new Promise<void>(done => setImmediate(done));
+  assert.deepEqual(calls, ["Write the docs", "Test the parser"]);
+  assert.deepEqual(published, []);
+  assert.equal(registry.getReview(stale.id)?.intentProposal?.summaryState, "loading");
+
+  registry.applyIntentChange(stale.sessionId, {
+    patch: { objective: "Ship the lexer", objectiveVersion: 2 }, origin: "amend_auto", actor: "classifier",
+  });
+  assert.equal(registry.reviewStillApplies(registry.getReview(stale.id)!), false);
+  assert.equal(registry.getReview(stale.id)?.intentProposal?.summaryState, "stale");
+  assert.equal(registry.getReview(next.id)?.intentProposal?.summaryState, "loading");
+  first.resolve();
+  await new Promise<void>(done => setImmediate(done));
+  assert.deepEqual(calls, ["Write the docs", "Test the parser", "Update the CLI"]);
+  assert.deepEqual(published, [docs.id, next.id]);
+
+  second.resolve();
+  await new Promise<void>(done => setImmediate(done));
+  assert.equal(calls.length, 3);
+  assert.deepEqual(published, [docs.id, next.id, tests.id]);
+  assert.equal(registry.getReview(stale.id)?.status, "pending");
+  assert.equal(registry.getReview(stale.id)?.intentProposal?.summary, undefined);
+  assert.equal(registry.getReview(stale.id)?.intentProposal?.summaryState, "stale");
+});
+
+test("a running comparison becomes stale before its provider returns and publishes no summary", async (t) => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "stale-during-comparison");
+  const started = deferred();
+  const finish = deferred();
+  const signals: AbortSignal[] = [];
+  t.after(startIntentSummaries(registry, async (_current, _proposed, signal) => {
+    signals.push(signal);
+    started.resolve();
+    await finish.promise;
+    return "Replace parser delivery with documentation.";
+  }));
+  classifierCard(registry, reviews, s, "write the docs");
+  await started.promise;
+  assert.equal(signals[0]?.aborted, false);
+  const review = card(registry, s);
+  assert.equal(registry.reviewStillApplies(review), true);
+  assert.equal(review.intentProposal?.summaryState, "loading");
+  const states: string[] = [];
+  const published: Array<string | null> = [];
+  t.after(registry.subscribe(event => {
+    if (event.type === "review_upsert" && event.review.id === review.id && event.review.intentProposal?.summaryState) {
+      states.push(event.review.intentProposal.summaryState);
+    }
+    if (event.type === "review_upsert" && event.review.id === review.id && event.review.intentProposal?.summary !== undefined) {
+      published.push(event.review.intentProposal.summary);
+    }
+  }));
+
+  registry.applyIntentChange(s.id, {
+    patch: { objective: "Ship the lexer", objectiveVersion: 2 }, origin: "amend_auto", actor: "classifier",
+  });
+  const stale = registry.getReview(review.id)!;
+  assert.equal(stale.status, "pending");
+  assert.equal(registry.reviewStillApplies(stale), false);
+  assert.equal(stale.intentProposal?.summaryState, "stale");
+  assert.deepEqual(states, ["stale"]);
+  assert.equal(signals[0]?.aborted, true);
+  finish.resolve();
+  await new Promise<void>(done => setImmediate(done));
+
+  assert.deepEqual(published, []);
+  const latest = registry.getReview(review.id)!;
+  assert.equal(latest.status, "pending");
+  assert.ok(latest.intentProposal);
+  assert.equal(latest.intentProposal.summary, undefined);
+  assert.equal(latest.intentProposal.summaryState, "stale");
+  assert.deepEqual(states, ["stale"]);
+});
+
+test("the registry marks unchanged wording stale immediately and only once without a comparison worker", (t) => {
+  const registry = new Registry();
+  const s = opened(registry, "unchanged-stale");
+  classifierCard(registry, new ReviewManager(registry), s, "hmm, maybe the other thing", "unclear");
+  const review = card(registry, s);
+  assert.equal(review.intentProposal?.proposed, review.intentProposal?.currentIntent);
+  assert.equal(review.intentProposal?.summaryState, undefined);
+  const updates: ReviewItem[] = [];
+  t.after(registry.subscribe(event => {
+    if (event.type === "review_upsert" && event.review.id === review.id) updates.push(event.review);
+  }));
+  registry.applyIntentChange(s.id, {
+    patch: { objective: "Ship the lexer", objectiveVersion: 2 }, origin: "amend_auto", actor: "classifier",
+  });
+  const stale = registry.getReview(review.id)!;
+  assert.equal(stale.status, "pending");
+  assert.equal(stale.intentProposal?.summaryState, "stale");
+  assert.equal(stale.intentProposal?.summary, undefined);
+  assert.deepEqual(updates, [stale]);
+  registry.applyIntentChange(s.id, {
+    patch: { objective: "Ship the compiler", objectiveVersion: 3 }, origin: "amend_auto", actor: "classifier",
+  });
+  assert.deepEqual(updates, [stale]);
+});
+
+test("an objective change clears a published summary and emits stale only for the affected pending card", async (t) => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "stale-after-publication");
+  const other = opened(registry, "still-current");
+  const summary = "Write documentation instead.";
+  let calls = 0;
+  t.after(startIntentSummaries(registry, async () => { calls++; return summary; }));
+  classifierCard(registry, reviews, s, "write docs");
+  classifierCard(registry, reviews, other, "write docs");
+  await new Promise<void>(done => setImmediate(done));
+  const review = card(registry, s);
+  assert.equal(review.intentProposal?.summary, summary);
+  const updates: ReviewItem[] = [];
+  t.after(registry.subscribe(event => {
+    if (event.type === "review_upsert") updates.push(event.review);
+  }));
+  registry.applyIntentChange(s.id, {
+    patch: { objective: "Ship the lexer", objectiveVersion: 2 }, origin: "amend_auto", actor: "classifier",
+  });
+  const stale = registry.getReview(review.id)!;
+  assert.equal(stale.status, "pending");
+  assert.equal(registry.reviewStillApplies(stale), false);
+  assert.equal(stale.intentProposal?.summary, undefined);
+  assert.equal(stale.intentProposal?.summaryState, "stale");
+  assert.deepEqual(updates, [stale]);
+  assert.equal(card(registry, other).intentProposal?.summary, summary);
+  assert.equal(calls, 2);
+
+  // The objective update committed by approval must not flash a stale notice.
+  const accepting = card(registry, other);
+  proposals.resolveIntentProposal(registry, reviews, accepting.id, answer("accept"), "human", OPERATOR);
+  assert.equal(registry.getReview(accepting.id)?.status, "answered");
+  assert.ok(!updates.some(item => item.id === accepting.id && item.intentProposal?.summaryState === "stale"));
+});
+
+test("Keep aborts the comparison, a late summary cannot reopen the card, and a failed comparison leaves the proposal answerable", async (t) => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "late-summary");
+  const late = deferred();
+  const attempts: AbortSignal[] = [];
+  t.after(startIntentSummaries(registry, async (_current, _proposed, signal) => {
+    attempts.push(signal);
+    if (attempts.length === 1) { await late.promise; return "Obsolete summary"; }
+    throw new Error("provider unavailable");
+  }));
+  classifierCard(registry, reviews, s, "actually just write the docs");
+  const first = card(registry, s);
+  await new Promise<void>(done => setImmediate(done));
+  assert.equal(attempts[0]?.aborted, false);
+  proposals.resolveIntentProposal(registry, reviews, first.id, answer("keep"), "human", OPERATOR);
+  assert.equal(attempts[0]?.aborted, true);
+  late.resolve();
+  await new Promise<void>((done) => setImmediate(done));
+  assert.equal(registry.getReview(first.id)?.status, "answered");
+  assert.equal(registry.getReview(first.id)?.intentProposal?.summary, undefined);
+  classifierCard(registry, reviews, s, "write tests", "replace", "Test the parser");
+  await new Promise<void>((done) => setImmediate(done));
+  const second = card(registry, s);
+  assert.equal(second.intentProposal?.summary, null);
+  proposals.resolveIntentProposal(registry, reviews, second.id, answer("accept"), "human", OPERATOR);
+  assert.equal(registry.getGoal(s.id)?.objective, "Test the parser");
+});
+
+function heldIntentComparisons(t: TestContext) {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const late = deferred();
+  const attempts: Array<{ proposed: string; signal: AbortSignal }> = [];
+  const published: string[] = [];
+  const stop = startIntentSummaries(registry, async (_current, proposed, signal) => {
+    attempts.push({ proposed, signal });
+    await late.promise;
+    return "Obsolete summary";
+  });
+  t.after(registry.subscribe(event => {
+    if (event.type === "review_upsert" && event.review.intentProposal?.summary !== undefined) published.push(event.review.id);
+  }));
+  function file(name: string, proposed: string) {
+    const session = opened(registry, name);
+    classifierCard(registry, reviews, session, proposed, "replace", proposed);
+    return card(registry, session);
+  }
+  return { registry, file, attempts, published, late, stop };
+}
+
+test("review removal aborts the active comparison and suppresses its late summary", async (t) => {
+  const { registry, file, attempts, published, late, stop } = heldIntentComparisons(t);
+  t.after(stop);
+  const review = file("removed-summary", "Write the docs");
+  await new Promise<void>(done => setImmediate(done));
+  assert.equal(attempts[0]?.signal.aborted, false);
+  // Leave the review actionable so only the removal event can prevent publication.
+  registry.emit("event", { type: "review_remove", id: review.id });
+  assert.equal(attempts[0]?.signal.aborted, true);
+  late.resolve();
+  await new Promise<void>(done => setImmediate(done));
+  assert.deepEqual(published, []);
+  assert.equal(registry.getReview(review.id)?.intentProposal?.summary, undefined);
+});
+
+test("stopping intent summaries aborts both active comparisons, skips queued work and suppresses late results", async (t) => {
+  const { registry, file, attempts, published, late, stop } = heldIntentComparisons(t);
+  const docs = file("shutdown-docs", "Write the docs");
+  const tests = file("shutdown-tests", "Test the parser");
+  const queued = file("shutdown-queued", "Update the CLI");
+  await new Promise<void>(done => setImmediate(done));
+  assert.equal(queued.status, "pending");
+  assert.equal(registry.reviewStillApplies(queued), true);
+  assert.deepEqual(attempts.map(a => a.proposed), ["Write the docs", "Test the parser"]);
+  assert.deepEqual(attempts.map(a => a.signal.aborted), [false, false]);
+  stop();
+  assert.deepEqual(attempts.map(a => a.signal.aborted), [true, true]);
+  late.resolve();
+  await new Promise<void>(done => setImmediate(done));
+  assert.deepEqual(attempts.map(a => a.proposed), ["Write the docs", "Test the parser"]);
+  assert.deepEqual(published, []);
+  for (const review of [docs, tests, queued]) {
+    assert.equal(registry.getReview(review.id)?.intentProposal?.summary, undefined);
+  }
+});
+
+test("disabling editable intent cancels the comparison and re-enabling it resumes the pending card", async (t) => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const session = opened(registry, "summary-flag");
+  const late = deferred();
+  const attempts: AbortSignal[] = [];
+  t.after(flags.onFeatureFlagsChanged(config => registry.emitFeatureFlags(config)));
+  t.after(startIntentSummaries(registry, async (_current, _proposed, signal) => {
+    attempts.push(signal);
+    if (attempts.length === 1) {
+      await late.promise;
+      return "Cancelled summary";
+    }
+    return "Write the docs instead of shipping the parser.";
+  }));
+  classifierCard(registry, reviews, session, "write docs");
+  const { id } = card(registry, session);
+  await new Promise<void>(done => setImmediate(done));
+  setFlag(false);
+  assert.equal(attempts[0]?.aborted, true);
+  setFlag(true);
+  late.resolve();
+  await new Promise<void>((done) => setImmediate(done));
+  assert.equal(attempts.length, 2);
+  assert.equal(registry.getReview(id)?.intentProposal?.summary, "Write the docs instead of shipping the parser.");
+});
+
+test("an unclear verdict keeps the current wording and skips the model after the worker runs", async (t) => {
+  const registry = new Registry();
+  let calls = 0;
+  t.after(startIntentSummaries(registry, async () => { calls++; return null; }));
   const reviews = new ReviewManager(registry);
   const s = opened(registry, "unclear-card");
   classifierCard(registry, reviews, s, "hmm, maybe the other thing", "unclear");
   assert.equal(card(registry, s).intentProposal?.proposed, "Ship the parser");
+  await new Promise<void>(done => setImmediate(done));
+  assert.equal(calls, 0);
 });
 
 test("a later proposal joins the open card as an alternative, at most three; Foreman's never joins", () => {

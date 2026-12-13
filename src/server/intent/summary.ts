@@ -52,20 +52,16 @@ export function startIntentSummaries(registry: Registry, summarize = summarizeIn
     const pair = { currentIntent, proposed };
     const controller = new AbortController();
     pending.set(id, { controller, pair });
-    const active = () => {
-      if (controller.signal.aborted) return false;
-      const latest = registry.getReview(id);
-      return !!latest && registry.refreshIntentProposalApplicability(latest, pair);
-    };
+    const { signal } = controller;
     // Let every filing listener finish before replacing the review. A listener may
     // have answered the card or replaced its wording in the meantime.
     void Promise.resolve().then(() => {
-      if (!active()) return;
-      registry.setIntentSummary(id, pair, { summaryState: "loading" });
+      if (signal.aborted || !registry.setIntentSummary(id, pair, { summaryState: "loading" })) return;
       return limit(async () => {
-        if (!active()) return;
-        const summary = await summarize(currentIntent, proposed, controller.signal).catch(() => null);
-        if (active()) registry.setIntentSummary(id, pair, { summary });
+        const latest = registry.getReview(id);
+        if (signal.aborted || !latest || !registry.refreshIntentProposalApplicability(latest, pair)) return;
+        const summary = await summarize(currentIntent, proposed, signal).catch(() => null);
+        if (!signal.aborted) registry.setIntentSummary(id, pair, { summary });
       });
     }).catch(() => console.warn("[intent] Could not publish the summary for review", id))
       .finally(() => { if (pending.get(id)?.controller === controller) pending.delete(id); });
@@ -74,7 +70,7 @@ export function startIntentSummaries(registry: Registry, summarize = summarizeIn
   function cancelAll(): void {
     for (const [id, { controller, pair }] of pending) {
       controller.abort();
-      if (registry.getReview(id)?.intentProposal?.summaryState === "loading") registry.setIntentSummary(id, pair, {});
+      registry.cancelIntentSummary(id, pair);
     }
     pending.clear();
   }

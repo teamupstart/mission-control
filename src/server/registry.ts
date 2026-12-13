@@ -1012,6 +1012,9 @@ export interface InboxFiguresSources {
 
 
 export type IntentPair = Pick<IntentProposalDetails, "currentIntent" | "proposed">;
+type IntentSummaryUpdate =
+  | { summaryState: "loading"; summary?: never }
+  | { summary: string | null; summaryState?: never };
 
 function sameIntentPair(a: IntentPair, b: IntentPair): boolean {
   return a.currentIntent === b.currentIntent && a.proposed === b.proposed;
@@ -8794,7 +8797,7 @@ export class Registry extends EventEmitter {
       || this.reviews.get(review.id) !== review || review.intentProposal.summaryState === "stale") return false;
     if (expected && !sameIntentPair(review.intentProposal, expected)) return false;
     if (this.reviewStillApplies(review)) return true;
-    this.setIntentSummary(review.id, review.intentProposal, { summaryState: "stale" });
+    this.publishIntentSummary(review, { summaryState: "stale" });
     return false;
   }
 
@@ -8842,14 +8845,28 @@ export class Registry extends EventEmitter {
     this.publishReview(this.storeReview(review));
   }
 
-  /** Presentation only. Re-filing a question here would clear a new wait and notify voice again. */
-  setIntentSummary(id: string, expected: IntentPair, state: Pick<IntentProposalDetails, "summary" | "summaryState">): void {
+  /** A matching pair can still belong to an obsolete objective, especially before the restore scan. */
+  setIntentSummary(id: string, expected: IntentPair, state: IntentSummaryUpdate): boolean {
     const current = this.reviews.get(id);
-    if (current?.status !== "pending" || !current.intentProposal || current.intentProposal.summaryState === "stale"
+    if (!current || !this.refreshIntentProposalApplicability(current, expected)) return false;
+    this.publishIntentSummary(current, state);
+    return true;
+  }
+
+  /** Disabling the feature cancels work without making the pending proposal permanently stale. */
+  cancelIntentSummary(id: string, expected: IntentPair): void {
+    const current = this.reviews.get(id);
+    if (current?.status !== "pending" || current.intentProposal?.summaryState !== "loading"
       || !sameIntentPair(current.intentProposal, expected)) return;
+    this.publishIntentSummary(current, {});
+  }
+
+  /** Presentation only. Re-filing a question here would clear a new wait and notify voice again. */
+  private publishIntentSummary(current: ReviewItem, state: Pick<IntentProposalDetails, "summary" | "summaryState">): void {
+    if (!current.intentProposal) return;
     const { summary, summaryState } = state;
     const review = { ...current, intentProposal: { ...current.intentProposal, summary, summaryState } };
-    this.reviews.set(id, review);
+    this.reviews.set(current.id, review);
     this.emitEvent({ type: "review_upsert", review });
   }
 

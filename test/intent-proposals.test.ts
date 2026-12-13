@@ -238,6 +238,34 @@ test("first session observation summarizes only the applicable restored intent p
   assert.equal(restored.getReview(staleId)?.intentProposal?.summaryState, "stale");
 });
 
+test("registry rejects loading and results for a restored stale proposal before any worker refresh", (t) => {
+  const original = new Registry();
+  const s = opened(original, "unrefreshed-summary");
+  classifierCard(original, new ReviewManager(original), s, "write the docs");
+  const { id } = card(original, s);
+  original.applyIntentChange(s.id, {
+    patch: { objective: "Ship the lexer", objectiveVersion: 2 }, origin: "amend_auto", actor: "classifier",
+  });
+
+  // Start each write with the matching pair and no in-memory stale notice.
+  for (const state of [{ summaryState: "loading" }, { summary: "Write documentation." }, { summary: null }] as const) {
+    const restored = new Registry();
+    restored.registerSdkSession({ id: s.id, name: s.name!, cwd: s.cwd!, agent: s.agent, agentSessionId: s.agentSessionId! });
+    const review = restored.getReview(id)!;
+    assert.equal(review.status, "pending");
+    assert.ok(review.intentProposal);
+    assert.equal(review.intentProposal.summaryState, undefined);
+    assert.equal(restored.reviewStillApplies(review), false);
+    const updates: ReviewItem[] = [];
+    t.after(restored.subscribe(event => {
+      if (event.type === "review_upsert" && event.review.id === id) updates.push(event.review);
+    }));
+    assert.equal(restored.setIntentSummary(id, review.intentProposal, state), false);
+    assert.deepEqual(updates.map(item => item.intentProposal?.summaryState), ["stale"]);
+    assert.equal(restored.getReview(id)?.intentProposal?.summary, undefined);
+  }
+});
+
 test("a later subscriber sees filing before loading and a settled proposal never starts loading", async (t) => {
   const registry = new Registry();
   const reviews = new ReviewManager(registry);
@@ -368,11 +396,14 @@ test("registry preserves and publishes summaries only for matching intent pairs 
     assert.equal(replacement.summary, undefined);
 
     // Bypass the worker's cancellation checks and deliver old updates directly.
+    assert.equal(registry.setIntentSummary(id, replacement, { summaryState: "loading" }), true);
+    registry.cancelIntentSummary(id, pair);
+    assert.equal(registry.getReview(id)?.intentProposal?.summaryState, "loading");
     registry.setIntentSummary(id, replacement, { summary: "Replacement summary." });
     published.length = 0;
     registry.setIntentSummary(id, pair, { summaryState: "loading" });
     registry.setIntentSummary(id, pair, { summary });
-    registry.setIntentSummary(id, pair, {});
+    registry.cancelIntentSummary(id, replacement);
     assert.deepEqual(published, []);
     assert.equal(registry.getReview(id)?.intentProposal?.summary, "Replacement summary.");
     assert.equal(registry.getReview(id)?.intentProposal?.summaryState, undefined);
@@ -630,6 +661,7 @@ test("stopping intent summaries aborts both active comparisons, skips queued wor
   assert.deepEqual(published, []);
   for (const review of [docs, tests, queued]) {
     assert.equal(registry.getReview(review.id)?.intentProposal?.summary, undefined);
+    assert.equal(registry.getReview(review.id)?.intentProposal?.summaryState, undefined);
   }
 });
 
@@ -653,6 +685,7 @@ test("disabling editable intent cancels the comparison and re-enabling it resume
   await new Promise<void>(done => setImmediate(done));
   setFlag(false);
   assert.equal(attempts[0]?.aborted, true);
+  assert.equal(registry.getReview(id)?.intentProposal?.summaryState, undefined);
   setFlag(true);
   late.resolve();
   await new Promise<void>((done) => setImmediate(done));

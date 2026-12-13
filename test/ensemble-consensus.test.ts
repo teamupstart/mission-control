@@ -25,7 +25,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-ensemble-consensus-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { EnsembleStore, clearEnsembleTables } = await import("../src/server/ensembles/store.ts");
 const { EnsembleEngine } = await import("../src/server/ensembles/engine.ts");
 const { consensusStrategy } = await import("../src/server/ensembles/strategies/consensus.ts");
@@ -48,7 +48,10 @@ type Gateway = InstanceType<typeof FakeGateway>;
 type Store = InstanceType<typeof EnsembleStore>;
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearEnsembleTables(db));
 
 /** The REAL consensus plan, compiled deterministically. */

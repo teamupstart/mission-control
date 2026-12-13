@@ -13,7 +13,11 @@ const {
   TaskManager,
 } = await import("./helpers/task-manager-fixture.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 async function eventually(predicate: () => boolean, message: string): Promise<void> {
   for (let attempt = 0; attempt < 200; attempt += 1) {

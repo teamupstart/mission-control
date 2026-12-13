@@ -11,7 +11,10 @@ process.env.MISSION_HOME = home;
 
 const db = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const tables = (): string[] =>
   (db.openDb().prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((t) => t.name);

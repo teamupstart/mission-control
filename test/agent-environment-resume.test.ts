@@ -36,7 +36,11 @@ const { launchPreparedResume } = await import("../src/server/terminal/resume-lau
 const { saveAgentEnvironment } = await import("../src/server/agent-environment.ts");
 
 saveAgentEnvironment([token, removable]);
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function writeProfile(rotated: boolean): void {
   writeFileSync(process.env.SHELL!, [

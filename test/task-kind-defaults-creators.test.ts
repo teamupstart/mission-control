@@ -39,7 +39,10 @@ const { UpdateScheduleSchema: ScheduleDefinitionSchema } = await import("@shared
 const { TaskSourceDefaultsSchema } = await import("@shared/task-source.ts");
 type CreateScheduleInput = import("../src/server/schedules/manager.ts").CreateScheduleInput;
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 db.openDb();
 const registry = new Registry();

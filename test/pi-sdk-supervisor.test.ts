@@ -23,7 +23,7 @@ process.env.HARNESS_HOME = join(home, "state");
 // Resolvable, so the terminal-handoff argv below is composed the way a real one is.
 process.env.MISSION_PI_BIN = "/bin/echo";
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { SdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
 const { getSdkSession, upsertSdkSession } = await import("../src/server/sdk/store.ts");
@@ -38,7 +38,10 @@ const { reportBucket } = await import("../src/shared/session.ts");
 
 type LaunchOptions = import("../src/server/harness/types.ts").SdkLaunchOptions;
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   openDb().exec("DELETE FROM sdk_sessions; DELETE FROM tasks;");

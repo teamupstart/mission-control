@@ -23,7 +23,11 @@ type ReviewManager = import("../src/server/reviews.ts").ReviewManager;
 type TaskManager = import("../src/server/tasks.ts").TaskManager;
 type QueueManager = import("../src/server/queue.ts").QueueManager;
 
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const registry = {
   getSession: (id: string) => (id === "live" ? { id, cwd: checkout } : undefined),

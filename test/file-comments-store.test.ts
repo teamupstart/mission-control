@@ -13,6 +13,7 @@ const home = tempDir("mission-file-comments-store-");
 process.env.MISSION_HOME = home;
 
 const {
+  closeDb,
   FileCommentStoreError,
   appendFileCommentMessage,
   beginFileCommentDelivery,
@@ -41,7 +42,10 @@ const {
 } = await import("../src/server/db.ts");
 const { FILE_COMMENT_THREAD_MESSAGE_CAP } = await import("../src/shared/file-comments.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 let seq = 0;
 function make(over: Partial<Parameters<typeof createFileCommentThread>[0]> = {}) {

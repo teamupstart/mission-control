@@ -19,13 +19,17 @@ process.env.MISSION_REPOS_CACHE_MS = String(CACHE_MS);
 
 const { invalidateReposCache } = await import("../src/server/repos.ts");
 const { defaultSetupDeps } = await import("../src/server/setup/index.ts");
+const { closeDb } = await import("../src/server/db.ts");
 
 // Every `/api/setup/checks` read carries the repository row, whichever Setup family is on
 // screen. It answers from the shared scan cache, so reads inside one cache window do not walk
 // the indexed directories again, and it still honours that window's expiry, so a repository
 // deleted behind Mission Control's back cannot keep the required check Ready forever.
 test("the setup repository check shares the scan cache and honours its expiry", async (t) => {
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  t.after(() => {
+    closeDb();
+    rmSync(home, { recursive: true, force: true });
+  });
   const repo = join(workspace, "only-repo");
   mkdirSync(repo, { recursive: true });
   execFileSync("git", ["init", "-q", repo]);

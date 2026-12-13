@@ -54,7 +54,7 @@ async function openInbox(page: Page): Promise<Locator> {
   return inbox;
 }
 
-async function enableAndDispatch(page: Page, daemon: DaemonHandle, intent: string, model?: string): Promise<{ task: Task; session: Session }> {
+async function enableAndDispatch(page: Page, daemon: DaemonHandle, intent: string, model?: string, effort?: string): Promise<{ task: Task; session: Session }> {
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   await flagToggle(page).click();
   await expect(flagToggle(page)).toHaveAccessibleName("Gemini via Antigravity CLI: on");
@@ -64,7 +64,10 @@ async function enableAndDispatch(page: Page, daemon: DaemonHandle, intent: strin
     sessionRuntime: Record<string, string>;
   };
   expect(config.sessionRuntime.gemini).toBe("sdk");
+  return dispatchGemini(page, daemon, intent, model, effort);
+}
 
+async function dispatchGemini(page: Page, daemon: DaemonHandle, intent: string, model?: string, effort?: string): Promise<{ task: Task; session: Session }> {
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await page.getByRole("button", { name: "Dispatch" }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
@@ -73,6 +76,11 @@ async function enableAndDispatch(page: Page, daemon: DaemonHandle, intent: strin
   await dialog.getByLabel("Agent").selectOption("gemini");
   await dialog.getByPlaceholder("What should this agent do?").fill(intent);
   if (model) await dialog.getByRole("combobox", { name: /^Model/ }).selectOption(model);
+  if (effort) {
+    const choices = dialog.getByRole("combobox", { name: /^Effort for dispatched/ });
+    await expect(choices.locator('option[value="xhigh"]')).toHaveCount(1);
+    await choices.selectOption(effort);
+  }
   await dialog.locator("select").filter({ hasText: "finish without a Workflow" }).selectOption("__none");
   await expectContentClearsBorder(dialog);
   const created = page.waitForResponse((r) => r.url().endsWith("/api/tasks") && r.request().method() === "POST");
@@ -148,7 +156,7 @@ test("a Gemini session on agy acp streams, asks in the inbox, stops, switches mo
   await shoot(page, "streamed-reply");
 
   // Per-turn tokens reach the usage ledger: the session's cost summary counts them, and the
-  // header shows the token chip, valued at the model's published Google rate.
+  // header shows the token chip for the signed-in plan.
   await expect
     .poll(async () => {
       const cost = (await sessions(daemon)).find((s) => s.id === session.id)?.cost ?? null;
@@ -267,7 +275,7 @@ test("a Gemini session on agy acp streams, asks in the inbox, stops, switches mo
   await shoot(page, "no-terminal-handoff");
 });
 
-test("a Gemini session survives a daemon restart through session/resume", async ({ dashboard: page, daemon }) => {
+test("a Gemini session survives a daemon restart and uses its live effort on the first prompt after session/resume", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
   const { task, session } = await enableAndDispatch(page, daemon, "say hello before the restart", "gemini-4-carbon-medium");
   const row = page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title });
@@ -275,6 +283,14 @@ test("a Gemini session survives a daemon restart through session/resume", async 
   const detail = page.locator(".console-detail");
   await expect(detail.getByText("agy answered: say hello before the restart")).toBeVisible();
   await expect(detail.locator("span.badge").first()).toHaveText("idle");
+
+  const effort = detail.getByRole("button", { name: /^Reasoning effort:/ });
+  await expect(effort).toHaveAccessibleName(/effort: medium\./);
+  await effort.click();
+  await page.getByRole("menu", { name: "Reasoning effort" }).getByRole("menuitemradio", { name: /^low / }).click();
+  await expect(effort).toHaveAccessibleName(/effort: low\./);
+  const low = { sessionId: session.agentSessionId, configId: "thought_level", value: "low" };
+  expect(acp(daemon, "session/set_config_option")).toEqual([low]);
 
   await daemon.shutdown();
   await daemon.restart();
@@ -298,11 +314,15 @@ test("a Gemini session survives a daemon restart through session/resume", async 
   await page.reload();
   await row.click();
   await expect(detail.getByText("agy answered: say hello before the restart")).toBeVisible();
+  // Reselecting Carbon resets it to medium. The new process must receive the saved override.
+  await expect(effort).toHaveAccessibleName(/effort: low\./);
+  expect(acp(daemon, "session/set_config_option")).toEqual([low, low]);
+  expect(acp(daemon, "session/prompt")).toHaveLength(1);
   const composer = detail.getByPlaceholder(/^Reply to this session/);
-  await composer.fill("and after it");
+  await composer.fill("AGY_EFFORT after restart");
   await composer.press("Enter");
-  await expect(detail.getByText("agy answered: and after it")).toBeVisible();
-  await shoot(page, "restored-after-restart");
+  await expect(detail.getByText("agy effort: low on gemini-4-carbon-medium", { exact: true }).first()).toBeVisible();
+  await shoot(page, "live-effort-after-restart");
 });
 
 test("a Gemini task hibernates and Resume reopens the same agy conversation", async ({ dashboard: page, daemon }) => {
@@ -386,4 +406,311 @@ test("a signed-out agy refuses the dispatch with the Antigravity sign-in step", 
   expect(error).not.toMatch(/run gemini/i);
   await expect(page.getByText(remedy, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
   await shoot(page, "signed-out-remedy");
+});
+
+test("suffixless Neon with no reported effort offers unchecked choices and applies the first selection", async ({ dashboard: page, daemon }) => {
+  writeFileSync(join(daemon.recordDir, "fake-agy-state.json"), JSON.stringify({ suffixlessNeon: "unreported" }));
+  const { task } = await enableAndDispatch(page, daemon, "Check available effort", "gemini-4-neon");
+  await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
+  const detail = page.locator(".console-detail");
+  const effort = detail.getByRole("button", { name: /^Reasoning effort:/ });
+  await expect(effort).toHaveAccessibleName(/effort: unknown\./);
+  await effort.click();
+  const menu = page.getByRole("menu", { name: "Reasoning effort" });
+  await expect(menu.getByRole("menuitemradio", { checked: false })).toHaveCount(4);
+  await expect(menu.getByRole("menuitemradio", { checked: true })).toHaveCount(0);
+  await shoot(page, "neon-effort-unreported");
+  await menu.getByRole("menuitemradio", { name: /^low / }).click();
+  await expect(effort).toHaveAccessibleName(/effort: low\./);
+  const composer = detail.getByPlaceholder(/^Reply to this session/);
+  await composer.fill("AGY_EFFORT first selection");
+  await composer.press("Enter");
+  await expect(detail.getByText("agy effort: low on gemini-4-neon", { exact: true }).first()).toBeVisible();
+  await shoot(page, "neon-first-effort-confirmed");
+});
+
+test("explicit suffixless Neon shows agy's reported effort in the picker before the next prompt", async ({ dashboard: page, daemon }) => {
+  writeFileSync(join(daemon.recordDir, "fake-agy-state.json"), JSON.stringify({ suffixlessNeon: true }));
+  const { task } = await enableAndDispatch(page, daemon, "AGY_EFFORT first", "gemini-4-neon");
+  await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
+  const detail = page.locator(".console-detail");
+  await expect(detail.getByText("agy effort: medium on gemini-4-neon", { exact: true }).first()).toBeVisible();
+  const effort = detail.getByRole("button", { name: /^Reasoning effort:/ });
+  await expect(effort).toHaveAccessibleName(/effort: medium\./);
+  await effort.click();
+  const menu = page.getByRole("menu", { name: "Reasoning effort" });
+  await expect(menu.getByRole("menuitemradio", { name: /^medium/ })).toBeChecked();
+  await shoot(page, "suffixless-neon-effort");
+  await menu.getByRole("menuitemradio", { name: /^low / }).click();
+  await expect(effort).toHaveAccessibleName(/effort: low\./);
+  const composer = detail.getByPlaceholder(/^Reply to this session/);
+  await composer.fill("AGY_EFFORT after selection");
+  await composer.press("Enter");
+  await expect(detail.getByText("agy effort: low on gemini-4-neon", { exact: true }).first()).toBeVisible();
+});
+
+test("a live switch from Neon High to suffixless Neon shows the confirmed effort before the next prompt", async ({ dashboard: page, daemon }) => {
+  writeFileSync(join(daemon.recordDir, "fake-agy-state.json"), JSON.stringify({ suffixlessNeon: true }));
+  const { task } = await enableAndDispatch(page, daemon, "AGY_EFFORT before switch", "gemini-4-neon-high");
+  await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
+  const detail = page.locator(".console-detail");
+  const effort = detail.getByRole("button", { name: /^Reasoning effort:/ });
+  await expect(detail.getByText("agy effort: high on gemini-4-neon-high", { exact: true }).first()).toBeVisible();
+  await expect(effort).toHaveAccessibleName(/effort: high\./);
+  await detail.getByRole("button", { name: /^Model:/ }).click();
+  await page.getByRole("menu", { name: "Session model" }).getByRole("menuitemradio")
+    .filter({ hasText: "Gemini 4 Neon (Auto)" }).first().click();
+  await expect(effort).toHaveAccessibleName(/effort: medium\./);
+  expect(acp(daemon, "session/set_config_option")).toEqual([
+    expect.objectContaining({ configId: "model", value: "gemini-4-neon" }),
+  ]);
+  const composer = detail.getByPlaceholder(/^Reply to this session/);
+  await composer.fill("AGY_EFFORT after switch");
+  await composer.press("Enter");
+  await expect(detail.getByText("agy effort: medium on gemini-4-neon", { exact: true }).first()).toBeVisible();
+  await shoot(page, "neon-switch-confirmed");
+});
+
+test("a conflicting Carbon confirmation restores Neon High in the header and on the next prompt", async ({ dashboard: page, daemon }) => {
+  writeFileSync(join(daemon.recordDir, "fake-agy-state.json"), JSON.stringify({ suffixlessNeon: true, conflictingModel: true }));
+  const { task } = await enableAndDispatch(page, daemon, "Check model recovery", "gemini-4-neon-high");
+  await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
+  const detail = page.locator(".console-detail");
+  const model = detail.getByRole("button", { name: /^Model:/ });
+  await model.click();
+  const menu = page.getByRole("menu", { name: "Session model" });
+  await menu.getByRole("menuitemradio").filter({ hasText: "Gemini 4 Neon (Auto)" }).first().click();
+  await expect(menu.getByRole("alert")).toContainText(/gemini-4-carbon.*previous model was restored/i);
+  await expect(menu.getByRole("menuitemradio", { checked: true }).first()).toContainText("Gemini 4 Neon (High)");
+  await expect(detail.getByRole("button", { name: /^Reasoning effort:/ })).toHaveAccessibleName(/effort: high\./);
+  await menu.getByRole("alert").scrollIntoViewIfNeeded();
+  await shoot(page, "carbon-conflict-restored");
+  await page.keyboard.press("Escape");
+  const composer = detail.getByPlaceholder(/^Reply to this session/);
+  await composer.fill("AGY_EFFORT after restoration");
+  await composer.press("Enter");
+  await expect(detail.getByText("agy effort: high on gemini-4-neon-high", { exact: true }).first()).toBeVisible();
+});
+
+test("matching effort on the wrong model leaves Neon at low after both a live change and a switch", async ({ dashboard: page, daemon }) => {
+  writeFileSync(join(daemon.recordDir, "fake-agy-state.json"), JSON.stringify({ conflictingEffortModel: true }));
+  const { task, session } = await enableAndDispatch(page, daemon, "Check effort recovery", "gemini-4-neon-high", "low");
+  await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
+  const detail = page.locator(".console-detail");
+  const effort = detail.getByRole("button", { name: /^Reasoning effort:/ });
+  const model = detail.getByRole("button", { name: /^Model:/ });
+  await effort.click();
+  const efforts = page.getByRole("menu", { name: "Reasoning effort" });
+  await efforts.getByRole("menuitemradio", { name: /^medium / }).click();
+  await expect(efforts).toContainText(/gemini-4-carbon.*previous model was restored/i);
+  await expect(efforts.getByRole("menuitemradio", { name: /^low / })).toBeChecked();
+  await effort.click();
+  await expect(efforts).toBeHidden();
+  await expect(model).toBeVisible();
+  await model.click();
+  const models = page.getByRole("menu", { name: "Session model" });
+  await models.getByRole("menuitemradio").filter({ hasText: "Gemini 4 Carbon (Medium)" }).first().click();
+  await expect(models.getByRole("alert")).toContainText(/gemini-4-neon.*gemini-4-carbon.*previous model was restored/i);
+  await expect(models.getByRole("menuitemradio", { checked: true }).first()).toContainText("Gemini 4 Neon (High)");
+  await expect(effort).toHaveAccessibleName(/effort: low\./);
+  await models.getByRole("alert").scrollIntoViewIfNeeded();
+  await shoot(page, "wrong-model-effort-restored");
+  await page.keyboard.press("Escape");
+  const composer = detail.getByPlaceholder(/^Reply to this session/);
+  await composer.fill("AGY_EFFORT after both conflicts");
+  await composer.press("Enter");
+  await expect(detail.getByText("agy effort: low on gemini-4-neon-high", { exact: true }).first()).toBeVisible();
+  expect((await sessions(daemon)).find(s => s.id === session.id)).toMatchObject({
+    configuredModel: "gemini-4-neon-high", meta: { modelId: "gemini-4-neon-high", thinkingLevel: "low" },
+  });
+});
+
+test("without an effort override the header and next prompt use the destination model's default", async ({ dashboard: page, daemon }) => {
+  // Neon opens at low. Reselecting it resets effort to high without sending an options update.
+  writeFileSync(join(daemon.recordDir, "fake-agy-state.json"), JSON.stringify({ silentModelReset: true }));
+  const { task } = await enableAndDispatch(page, daemon, "AGY_EFFORT first", "gemini-4-neon-high");
+  await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
+  const detail = page.locator(".console-detail");
+  const effort = detail.getByRole("button", { name: /^Reasoning effort:/ });
+  const model = detail.getByRole("button", { name: /^Model:/ });
+  await expect(detail.getByText("agy effort: high on gemini-4-neon-high", { exact: true }).first()).toBeVisible();
+  await expect(effort).toHaveAccessibleName(/effort: high\./);
+
+  await model.click();
+  await page.getByRole("menu", { name: "Session model" }).getByRole("menuitemradio")
+    .filter({ hasText: "Gemini 4 Carbon (Medium)" }).first().click();
+  await expect(model).toHaveAccessibleName(/carbon/i);
+  // The header must reflect the switch before any new response can update it.
+  await expect(effort).toHaveAccessibleName(/effort: medium\./);
+  const composer = detail.getByPlaceholder(/^Reply to this session/);
+  await composer.fill("AGY_EFFORT after switch");
+  await composer.press("Enter");
+  await expect(detail.getByText("agy effort: medium on gemini-4-carbon-medium", { exact: true }).first()).toBeVisible();
+  await expect(effort).toHaveAccessibleName(/effort: medium\./);
+  expect(acp(daemon, "session/set_config_option").filter(p => p.configId === "thought_level")).toEqual([]);
+  await shoot(page, "model-default-effort");
+});
+
+test("a rejected agy model restoration explains how to recover before the next prompt", async ({ dashboard: page, daemon }) => {
+  writeFileSync(join(daemon.recordDir, "fake-agy-state.json"), JSON.stringify({ rejectModelRestore: true }));
+  const { task } = await enableAndDispatch(page, daemon, "AGY_EFFORT first", "gemini-4-neon-high", "low");
+  await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
+  const detail = page.locator(".console-detail");
+  await expect(detail.getByText("agy effort: low on gemini-4-neon-high", { exact: true }).first()).toBeVisible();
+  const model = detail.getByRole("button", { name: /^Model:/ });
+  await model.click();
+  const menu = page.getByRole("menu", { name: "Session model" });
+  await menu.getByRole("menuitemradio").filter({ hasText: "Gemini 4 Carbon (Medium)" }).first().click();
+  await expect(menu.getByRole("alert")).toContainText(/could not restore.*select a model again/i);
+  await menu.getByRole("alert").scrollIntoViewIfNeeded();
+  await shoot(page, "model-restore-refused");
+  await menu.getByRole("menuitemradio").filter({ hasText: "Gemini 4 Hydrogen (Low)" }).first().click();
+  await expect(model).toHaveAccessibleName(/hydrogen/i);
+  const composer = detail.getByPlaceholder(/^Reply to this session/);
+  await composer.fill("AGY_EFFORT recovered");
+  await composer.press("Enter");
+  await expect(detail.getByText("agy effort: low on gemini-4-hydrogen-low", { exact: true }).first()).toBeVisible();
+});
+
+test("Google OAuth without an ACP tier still shows quota only in Spend", async ({ dashboard: page, daemon }) => {
+  writeFileSync(join(daemon.recordDir, "fake-agy-state.json"), JSON.stringify({ omitTier: true }));
+  const { session, task } = await enableAndDispatch(page, daemon, "Check Google plan usage", "gemini-4-neon-high");
+  await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
+  await expect.poll(async () => (await sessions(daemon)).find(s => s.id === session.id)?.cost)
+    .toMatchObject({ basis: "quota-only", costUsd: null, input: 1200, cacheRead: 200, output: 40 });
+  const invocations = recordsIn<{ argv: string[] }>(join(daemon.recordDir, "agy"), () => true);
+  expect(invocations.map(call => call.argv)).toContainEqual(["login", "--status"]);
+  await page.getByRole("button", { name: /^Spend -/ }).click();
+  const panel = page.getByRole("dialog", { name: "Spend today" });
+  await expect(panel.locator(".spend-row", { hasText: "Gemini (Antigravity)" })).toContainText("1k tok · quota only");
+  await shoot(page, "google-oauth-no-tier");
+});
+
+test("Spend changes fleet estimates to partial and clears the quota-only row when switching to the paid Gemini session", async ({ dashboard: page, daemon }) => {
+  const state = join(daemon.recordDir, "fake-agy-state.json");
+  const model = "gemini-4-neon-high";
+  writeFileSync(state, JSON.stringify({ apiKey: true }));
+  const paid = await enableAndDispatch(page, daemon, "Check API key usage", model);
+  await expect.poll(async () => (await sessions(daemon)).find(s => s.id === paid.session.id)?.cost)
+    .toMatchObject({ basis: "api-equivalent", costUsd: 0.00423, input: 1200, cacheRead: 200, output: 40 });
+
+  const spend = page.getByRole("button", { name: /^Spend -/ });
+  const panel = page.getByRole("dialog", { name: "Spend today" });
+  const row = (label: string) => panel.locator(".spend-row", { hasText: label });
+  await spend.click();
+  await expect(row("Fleet today").locator(".spend-v")).toHaveText("≈<$0.01");
+  await expect(row("Rate now").locator(".spend-v")).toHaveText("<$0.01/hr");
+  await expect(row("Tokens today")).toHaveAccessibleDescription(/^1,440 tokens since midnight/);
+  await shoot(page, "fleet-spend-paid-only");
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeHidden();
+
+  writeFileSync(state, JSON.stringify({ apiKey: false }));
+  const quota = await dispatchGemini(page, daemon, "Check Google plan usage", model);
+  await expect.poll(async () => (await sessions(daemon)).find(s => s.id === quota.session.id)?.cost)
+    .toMatchObject({ basis: "quota-only", costUsd: null, input: 1200, cacheRead: 200, output: 40 });
+
+  const openMixedSpend = async (task: Task, cost: string) => {
+    await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
+    await expect(page.locator(".console-detail .cost-chip").first()).toHaveText(cost);
+    await spend.click();
+    await expect(row("Fleet today").locator(".spend-v")).toHaveText("partial");
+    await expect(row("Rate now").locator(".spend-v")).toHaveText("partial");
+    // Both turns contribute 1,440 tokens regardless of which session is selected.
+    await expect(row("Tokens today").locator(".spend-v")).toHaveText("3k");
+    await expect(row("Tokens today")).toHaveAccessibleDescription(/^2,880 tokens since midnight/);
+  };
+  const selected = panel.getByText("Selected session", { exact: true });
+  const quotaRow = row("Gemini (Antigravity)");
+  await openMixedSpend(quota.task, "1k tok · quota only");
+  await expect(selected).toBeVisible();
+  await expect(quotaRow).toContainText("1k tok · quota only");
+  await shoot(page, "fleet-spend-mixed-google-selected");
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeHidden();
+
+  await openMixedSpend(paid.task, "≈<$0.01");
+  await expect(selected).toHaveCount(0);
+  await expect(quotaRow).toHaveCount(0);
+  await shoot(page, "fleet-spend-mixed-paid-selected");
+});
+
+test("Spend scrolls within a short viewport so Cost settings stays reachable below agy quota meters", async ({ dashboard: page, daemon }) => {
+  const { task } = await enableAndDispatch(page, daemon, "Check quota in a short window", "gemini-4-neon-high");
+  await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
+  await expect(page.locator(".console-detail .cost-chip").first()).toHaveText(/tok · quota only$/);
+
+  await page.setViewportSize({ width: 1400, height: 360 });
+  await page.getByRole("button", { name: /^Spend -/ }).click();
+  const panel = page.getByRole("dialog", { name: "Spend today" });
+  const settings = panel.getByRole("button", { name: "Cost settings" });
+  await expect(panel.locator(".spend-runway", { hasText: "Gemini (Antigravity)" })).toHaveCount(4);
+  await expect(panel).toBeInViewport({ ratio: 1 });
+  await expect(settings).not.toBeInViewport();
+  await shoot(page, "short-spend-top");
+
+  // Check visibility before clicking so Playwright's automatic scrolling cannot hide a broken scrollbar.
+  await panel.hover();
+  await page.mouse.wheel(0, 500);
+  await expect(settings).toBeInViewport({ ratio: 1 });
+  await expect(panel).toBeInViewport({ ratio: 1 });
+  expect(await panel.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+  await shoot(page, "short-spend-footer");
+  await settings.click();
+  await expect(page).toHaveURL(/#\/settings\/cost$/);
+  await expect(panel).toBeHidden();
+  await expect(page.getByText("Track Claude estimated cost", { exact: true })).toBeVisible();
+});
+
+test("Gemini usage panel shows agy quota and a quota-only turn, and effort reaches the next prompt", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(120_000);
+  const { session, task } = await enableAndDispatch(page, daemon, "AGY_EFFORT first", "gemini-4-neon-high", "medium");
+  await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
+  const detail = page.locator(".console-detail");
+  await expect(detail.getByText("agy effort: medium on gemini-4-neon-high", { exact: true }).first()).toBeVisible();
+  const chip = detail.getByRole("button", { name: /^Reasoning effort:/ });
+  await expect(chip).toHaveAccessibleName(/effort: medium\./);
+  const usage = detail.locator(".cost-chip").first();
+  await expect(usage).toHaveText(/tok · quota only$/);
+  await expect.poll(async () => (await sessions(daemon)).find(s => s.id === session.id)?.cost)
+    .toMatchObject({ basis: "quota-only", costUsd: null, input: 1200, cacheRead: 200, output: 40 });
+
+  await page.getByRole("button", { name: /^Spend -/ }).click();
+  const panel = page.getByRole("dialog", { name: "Spend today" });
+  await expect(panel.getByText("Selected session")).toBeVisible();
+  await expect(panel.locator(".spend-row", { hasText: "Gemini (Antigravity)" })).toContainText(await usage.innerText());
+  await expect(panel.locator(".spend-runway", { hasText: "Gemini Models · weekly" })).toContainText("20%");
+  const resetless = panel.locator(".spend-runway", { hasText: "Claude and GPT models · 5-hr" });
+  await expect(resetless.locator(".runway-meter")).toBeVisible();
+  await shoot(page, "quota-only");
+  await resetless.hover();
+  const tip = "0% used. No reset time reported.";
+  await expect(page.locator(".tooltip").and(page.getByText(tip, { exact: true }))).toBeVisible();
+  await expect(resetless).toHaveAccessibleDescription(tip);
+  await expect(resetless.locator(".runway-head b")).toHaveText("0%");
+  await expect(resetless.locator(".runway-note")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  await chip.click();
+  const menu = page.getByRole("menu", { name: "Reasoning effort" });
+  await expect(menu.getByRole("menuitemradio", { name: /^xhigh/ })).toBeVisible();
+  await menu.getByRole("menuitemradio", { name: /^low / }).click();
+  await expect(chip).toHaveAccessibleName(/effort: low\./);
+  // Selecting a model resets agy's thought level. The explicit override must win again.
+  const model = detail.getByRole("button", { name: /^Model:/ });
+  await model.click();
+  await page.getByRole("menu", { name: "Session model" }).getByRole("menuitemradio")
+    .filter({ hasText: "Gemini 4 Carbon (Medium)" }).first().click();
+  await expect(model).toHaveAccessibleName(/carbon/i);
+  await expect(chip).toHaveAccessibleName(/effort: low\./);
+  const composer = detail.getByPlaceholder(/^Reply to this session/);
+  await composer.fill("AGY_EFFORT again");
+  await composer.press("Enter");
+  await expect(detail.getByText("agy effort: low on gemini-4-carbon-medium", { exact: true }).first()).toBeVisible();
+  expect(acp(daemon, "session/set_config_option")).toEqual(["medium", "low", "low"].map(value =>
+    ({ sessionId: session.agentSessionId, configId: "thought_level", value })));
+  await page.reload();
+  await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
+  await expect(chip).toHaveAccessibleName(/effort: low\./);
+  await shoot(page, "effort-applied");
 });

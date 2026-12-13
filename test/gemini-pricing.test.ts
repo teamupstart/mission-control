@@ -202,6 +202,9 @@ test("every Gemini model in the agy catalog is priced at its base model's publis
   // No prompt-size tier: a 900k prompt is billed at the same rate.
   const big = estimateGeminiCostUsd("gemini-4-hydrogen-low", { input: 900_000, cacheRead: 0, output: 0 });
   assert.ok(Math.abs(big! - 900_000 * 1.5 / 1_000_000) < 1e-12);
-  // A suffix the catalog never lists is not stripped by pattern.
-  assert.equal(geminiTokenPrice("gemini-4-neon-xhigh"), null);
+  // The recorded account also offers xhigh on Neon and Hydrogen, but not Carbon.
+  for (const name of ["neon", "hydrogen"]) {
+    assert.deepEqual(geminiTokenPrice(`gemini-4-${name}-xhigh`), GEMINI_STANDARD_PRICES[`gemini-4-${name}`]);
+  }
+  assert.equal(geminiTokenPrice("gemini-4-carbon-xhigh"), null);
 });

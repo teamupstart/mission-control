@@ -91,7 +91,10 @@ out: its hottest call paths may include work from after the stall, and the profi
 counts as a capture nor supplies `top`. The profile's clock is not the heartbeat's: on a Mac, V8's
 profile clock stops while the machine sleeps and `process.hrtime` does not, so they differ by every
 second slept since boot. The watchdog measures that offset when the profile stops and places the
-stall's end with it. When the offset cannot be measured, or it does not hold for the whole profile,
+stall's end with it. Each measurement round starts and stops a short profile between
+`process.hrtime` reads. On a machine busy enough to stall the daemon, one round can be preempted
+too long to place the offset closely enough, so the watchdog takes up to five rounds and combines
+their readings. When the offset still cannot be measured, or it does not hold for the whole profile,
 for example because the Mac slept while the profile ran, `error` says so and `boundedToStall` is
 false. Either way, the `.cpuprofile` keeps every sample. When the
 report itself could not be written or kept, there is no report to say so: the recovery line shows

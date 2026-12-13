@@ -24,11 +24,14 @@ const home = tempDir("mission-dispatch-readiness-");
 process.env.MISSION_HOME = home;
 process.env.MISSION_DISPATCH_ACCEPT_MS = "10";
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { Dispatcher } = await import("../src/server/dispatcher.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 openDb();
 

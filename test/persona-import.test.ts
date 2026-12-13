@@ -26,7 +26,7 @@ for (const prefix of ["MISSION_", "FLEET_", "HARNESS_"]) {
   delete process.env[`${prefix}LLM_RUNNER`];
 }
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { PersonaManager } = await import("../src/server/workflows/personas.ts");
 const { WorkflowStore, clearWorkflowTables } = await import("../src/server/workflows/store.ts");
@@ -37,7 +37,10 @@ const { readPluginVersion } = await import("../src/server/workflows/persona-impo
 const db = openDb();
 const sources = join(home, "sources");
 mkdirSync(sources, { recursive: true });
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const ROLE = "# Reviewer\r\n\r\nJudge the risk of the change.  \r\n\r\n## DO\r\n\r\n- Read the diff.\r\n";
 

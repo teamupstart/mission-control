@@ -12,7 +12,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-intent-edit-http-");
 process.env.MISSION_HOME = home;
 
-const { openDb, loadSessionIntentChanges } = await import("../src/server/db.ts");
+const { closeDb, openDb, loadSessionIntentChanges } = await import("../src/server/db.ts");
 const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
@@ -25,6 +25,7 @@ type RegistryT = InstanceType<typeof Registry>;
 
 after(() => {
   bindIntentNoticeOutbox(null);
+  closeDb();
   rmSync(home, { recursive: true, force: true });
 });
 

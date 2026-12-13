@@ -32,7 +32,10 @@ const { SCHEDULE_CATCHUP_CREATE_CAP } = await import("../src/shared/schedules.ts
 type CreateScheduleInput = import("../src/server/schedules/manager.ts").CreateScheduleInput;
 type ScheduleManagerDeps = import("../src/server/schedules/manager.ts").ScheduleManagerDeps;
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 db.openDb();
 

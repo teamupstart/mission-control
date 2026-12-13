@@ -17,7 +17,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-ensemble-http-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
@@ -30,7 +30,10 @@ const { FakeGateway, FakeFinalize, stubAdapters, decidePlan, runInsert, gitRepo 
 const { captureWorktreeSnapshot } = await import("../src/server/git/ensemble-snapshot.ts");
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearEnsembleTables(db));
 
 function req(app: ReturnType<typeof buildApp>, path: string, body?: unknown, method = "POST") {

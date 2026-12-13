@@ -18,7 +18,11 @@ legacy.exec(`
 `);
 legacy.close();
 const db = await import("../src/server/db.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("upgrade preserves owed closure deadlines and persists retirement idempotently", () => {
   assert.deepEqual(db.getTaskSessionClosure("task"), {

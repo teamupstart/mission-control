@@ -30,7 +30,11 @@ const { TaskManager } = await import("../src/server/tasks.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { backlogIndex, blockersFor, deadBlockersFor, readyBacklog } = await import("../src/shared/backlog.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function setup() {
   const registry = new Registry();

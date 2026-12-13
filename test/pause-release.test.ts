@@ -16,7 +16,11 @@ process.env.HARNESS_HOME = home;
 const { requestSessionStop, stopSession, interruptSession } = await import("../src/server/sdk/control.ts");
 const { SdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
 const { Registry } = await import("../src/server/registry.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const PAUSED = { reason: "operator", phase: "frozen", since: 1, interrupted: null, stopped: true } as const;
 

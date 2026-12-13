@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { managedPlanPreview, type ManagedPlanRevision, type ManagedPlanCatalog } from "@shared/managed-plans.ts";
-import type { ServerEvent, SessionFileDocument } from "@shared/types.ts";
-import { fetchSessionFile, fetchSessionFiles } from "../lib/api.ts";
+import type { ServerEvent } from "@shared/types.ts";
+import { CheckoutDocument, LinkedArticle } from "./CheckoutDocument.tsx";
+import { fetchSessionFiles } from "../lib/api.ts";
 import { HTML_PREVIEW_LINK_MESSAGE, HTML_PREVIEW_SANDBOX, htmlPreviewSource, inlinePreviewStyles } from "../lib/htmlPreview.ts";
 import { FEATURE_FLAGS_DEFAULTS, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import { FeatureFlagsContext } from "../useFeatureFlag.ts";
 import { CHECKOUT_FRAGMENT_PREFIX } from "@shared/checkout-links.ts";
-import { checkoutLinkTarget, workspaceAssetPath } from "../lib/workspaceLinks.ts";
+import { checkoutLinkTarget, mayNameCheckoutFile, workspaceAssetPath } from "../lib/workspaceLinks.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -27,21 +28,6 @@ type CheckoutListing =
   | { state: "loading" }
   | { state: "failed"; error: string }
   | { state: "ready"; paths: ReadonlySet<string> };
-
-/**
- * Whether a link could name a checkout file, so a click on it waits for the listing instead of
- * navigating away. A web link, another scheme and an in-page anchor never do.
- */
-function mayNameCheckoutFile(href: string): boolean {
-  if (href.startsWith(CHECKOUT_FRAGMENT_PREFIX)) return true;
-  return Boolean(href) && !href.startsWith("#") && !href.startsWith("//") && !/^[a-z][a-z\d+.-]*:(?!\d)/i.test(href);
-}
-
-/** A checkout file opened from the plan, read for the reader's own sandboxed preview. */
-type CheckoutPreview =
-  | { path: string; state: "loading" }
-  | { path: string; state: "failed"; error: string }
-  | { path: string; state: "ready"; file: SessionFileDocument; source: string | null };
 
 /**
  * Same sandbox as Files and Archives, with exact bundle membership for navigation.
@@ -94,7 +80,7 @@ export function ManagedPlanReader({
   // A `#checkout:` link the listing does not hold. Its click is already cancelled by the preview
   // bridge, so without this it would do nothing and say nothing.
   const [missingLink, setMissingLink] = useState<string | null>(null);
-  const [checkout, setCheckout] = useState<CheckoutPreview | null>(null);
+  const [checkoutPath, setCheckout] = useState<string | null>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const base = `/api/plans/${encodeURIComponent(id)}/${revision}`;
   const checkoutPaths = listing?.state === "ready" ? listing.paths : null;
@@ -110,7 +96,6 @@ export function ManagedPlanReader({
     }).catch((e: Error) => { if (live) setListing({ state: "failed", error: e.message }); });
     return () => { live = false; };
   }, [listingAttempt, session]);
-  const checkoutPath = checkout?.path ?? null;
   // Choosing a plan file always shows it, so it also closes any checkout preview open over it.
   const openFile = useCallback((name: string) => {
     // A newer choice than any link still waiting for the listing, so that link is dropped.
@@ -119,26 +104,6 @@ export function ManagedPlanReader({
     setCheckout(null);
     setFile(name);
   }, []);
-  useEffect(() => {
-    if (!session || !checkoutPath) return;
-    const controller = new AbortController();
-    const fail = (message: string) => setCheckout({ path: checkoutPath, state: "failed", error: message });
-    void fetchSessionFile(session, checkoutPath, controller.signal).then(async (result) => {
-      if (controller.signal.aborted) return;
-      if (!result.ok) return fail(result.error);
-      if (result.file.error || (result.file.text === null && !result.file.image)) {
-        return fail(result.file.error ?? "This file cannot be previewed here.");
-      }
-      const source = result.file.kind === "html" && result.file.text !== null
-        ? await inlinePreviewStyles(result.file.text, checkoutPath, async (asset) => {
-            const read = await fetchSessionFile(session, asset, controller.signal);
-            return read.ok ? read.file.text : null;
-          }, controller.signal)
-        : null;
-      if (!controller.signal.aborted) setCheckout({ path: checkoutPath, state: "ready", file: result.file, source });
-    }).catch((e: Error) => { if (!controller.signal.aborted) fail(e.message); });
-    return () => controller.abort();
-  }, [checkoutPath, session]);
   /**
    * Follow one link from what the reader is showing, or report that it is not ours.
    *
@@ -164,7 +129,7 @@ export function ManagedPlanReader({
         ? workspaceAssetPath(href, checkoutPath)
         : checkoutLinkTarget(href, checkoutPaths)?.path ?? null;
     if (target && checkoutPaths?.has(target)) {
-      if (target !== checkoutPath) setCheckout({ path: target, state: "loading" });
+      if (target !== checkoutPath) setCheckout(target);
       return true;
     }
     // Only a listing that answered can say a file is absent; a failed one is reported on its own.
@@ -229,7 +194,13 @@ export function ManagedPlanReader({
     {missingLink !== null && <p role="status">{session
       ? `${decodeLinkText(missingLink)} is not in this session's checkout.`
       : `${decodeLinkText(missingLink)} is a checkout file. Open this plan from its session's Files tab to preview it.`}</p>}
-    {checkout ? <CheckoutFilePreview preview={checkout} frame={frame} onBack={() => setCheckout(null)} onLink={follow} /> : <>
+    {checkoutPath && session ? <section className="managed-plan-checkout" aria-label={`Checkout file ${checkoutPath}`}>
+      <p>
+        <Tooltip label="Return to the plan document this link came from"><button className="btn" onClick={() => setCheckout(null)}>Back to the plan</button></Tooltip>
+        {" "}Previewing <code>{checkoutPath}</code> from the session's checkout. Open it in the session's Files tab to edit or comment.
+      </p>
+      <CheckoutDocument session={session} path={checkoutPath} frame={frame} onLink={follow} />
+    </section> : <>
       {error && <p role="alert">{error}</p>}
       {text !== null && !error && (file.endsWith(".html") ? <iframe ref={frame} title={`Plan preview: ${file}`} sandbox={HTML_PREVIEW_SANDBOX} srcDoc={htmlPreviewSource(text)} /> : file.endsWith(".md") ? (
         <LinkedArticle onLink={follow}><Markdown copyButton>{text}</Markdown></LinkedArticle>
@@ -245,44 +216,6 @@ function decodeLinkText(text: string): string {
   } catch {
     return text;
   }
-}
-
-/** A rendered Markdown document whose links the reader follows itself when they are ours. */
-function LinkedArticle({ onLink, children }: { onLink: (href: string) => boolean; children: React.ReactNode }): React.JSX.Element {
-  return (
-    // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- Delegated link handling: Enter on a link fires the same click, and the document keeps its article role.
-    <article className="markdown" onClick={(event) => {
-      const href = (event.target as Element).closest("a")?.getAttribute("href");
-      if (href && onLink(href)) event.preventDefault();
-    }}>{children}</article>
-  );
-}
-
-/** One checkout file the plan linked, previewed in the reader's sandbox, with a way back. */
-function CheckoutFilePreview({
-  preview,
-  frame,
-  onBack,
-  onLink,
-}: {
-  preview: CheckoutPreview;
-  frame: React.RefObject<HTMLIFrameElement | null>;
-  onBack: () => void;
-  onLink: (href: string) => boolean;
-}): React.JSX.Element {
-  const { path } = preview;
-  return <section className="managed-plan-checkout" aria-label={`Checkout file ${path}`}>
-    <p>
-      <Tooltip label="Return to the plan document this link came from"><button className="btn" onClick={onBack}>Back to the plan</button></Tooltip>
-      {" "}Previewing <code>{path}</code> from the session's checkout. Open it in the session's Files tab to edit or comment.
-    </p>
-    {preview.state === "loading" && <p role="status">Loading {path}…</p>}
-    {preview.state === "failed" && <p role="alert">{preview.error}</p>}
-    {preview.state === "ready" && (preview.file.image ? <img src={preview.file.image.dataUrl} alt={path} />
-      : preview.source !== null ? <iframe ref={frame} title={`Checkout preview: ${path}`} sandbox={HTML_PREVIEW_SANDBOX} srcDoc={htmlPreviewSource(preview.source)} />
-      : preview.file.kind === "markdown" ? <LinkedArticle onLink={onLink}><Markdown>{preview.file.text ?? ""}</Markdown></LinkedArticle>
-      : <pre>{preview.file.text}</pre>)}
-  </section>;
 }
 
 /** Explicit refresh avoids a new browser poll or another session-file namespace. */

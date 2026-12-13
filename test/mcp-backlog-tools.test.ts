@@ -31,7 +31,7 @@ const { QueueManager } = await import("../src/server/queue.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
-const { getTask, listTasks, openDb } = await import("../src/server/db.ts");
+const { closeDb, getTask, listTasks, openDb } = await import("../src/server/db.ts");
 const { setHarnessesConfig, resolveDispatchModel, resolveDispatchEffort } = await import("../src/server/harnesses.ts");
 const { applySkillsConfig } = await import("../src/server/skills/config.ts");
 const { savePlan } = await import("../src/server/plans/store.ts");
@@ -46,7 +46,10 @@ function gitRepo(name: string): string {
 const repoA = gitRepo("primary");
 const repoB = gitRepo("secondary");
 afterEach(() => openDb().exec("DELETE FROM app_config"));
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 /** Real stdio MCP -> authenticated HTTP -> route validation -> TaskManager -> SQLite. */
 async function fixture(t: TestContext, oldDaemon = false, archives?: TaskArchiveGate, mcpPreload?: string) {

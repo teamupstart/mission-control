@@ -14,7 +14,11 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("poller-discovery-off-");
 process.env.MISSION_HOME = home;
 process.env.MISSION_POLL_MS = "0";
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { Registry } = await import("../src/server/registry.ts");
 const { startPoller } = await import("../src/server/discovery/poller.ts");

@@ -15,7 +15,7 @@ process.env.CLAUDE_SETTINGS_PATH = join(home, "claude-settings.json");
 
 const root = resolve(import.meta.dirname, "..");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { ResidentManager } = await import("../src/server/residents/manager.ts");
 const store = await import("../src/server/residents/store.ts");
@@ -29,7 +29,10 @@ const { routeUtterance, VoiceUtteranceSchema } = await import("../src/shared/voi
 const { validateSpokenName } = await import("../src/shared/voice-names.ts");
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => {
   db.exec("DELETE FROM resident_runs; DELETE FROM resident_profile_revisions; DELETE FROM resident_profiles;");
 });
@@ -86,11 +89,12 @@ test("Sidekick ships as a launchable built-in that names the Sidekick Persona an
   assert.equal(identity.description, DESCRIPTION, "the Persona's description");
   assert.equal(persona.personaId, SIDEKICK_PERSONA, "the role is the Persona");
   assert.equal(instructions.markdown, "", "operators add their own instructions after the Persona");
-  assert.deepEqual(execution, { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" });
+  const { fallback: _fallback, ...primary } = execution;
+  assert.deepEqual(primary, { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" });
   assert.equal(authority.controlOtherSessions, true, "the same desktop-Launch grant as Agent Shepherd");
   assert.notEqual(authority.inspectOtherSessions, true, "control, not the inspector's read-only grant");
   assert.equal(loop.spendCapUsd, 40, "a rolling 24-hour cap, as Agent Shepherd");
-  assert.equal(mcp.nativeSources, "all", "all native sources: the harness loads its own servers and connectors");
+  assert.equal(mcp.nativeSources, "all", "Sidekick keeps native plugins and connectors with the fallback preview off");
   assert.equal(manager().settingsProblem(sidekick.settings), null, "the shipped settings are launchable");
 });
 

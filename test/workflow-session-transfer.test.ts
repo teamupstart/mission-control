@@ -10,9 +10,12 @@ const home = tempDir("mission-workflow-transfer-");
 process.env.MISSION_HOME = home;
 process.env.MISSION_CLAUDE_BIN = process.execPath;
 await (await import("./helpers/managed-resume-fixture.ts")).managedResumeFixture(home);
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 const { transferFixture } = await import("./helpers/session-transfer-fixture.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { handOffToTerminal } = await import("../src/server/sdk/handoff.ts");
 const { getSessionTransfer, runtimeTransferConnects } = await import("../src/server/session-transfers/store.ts");
 const { fallbackWorkflowContext } = await import("../src/server/workflows/context.ts");

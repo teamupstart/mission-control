@@ -12,12 +12,16 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-file-comment-startup-delivery-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { Registry } = await import("../src/server/registry.ts");
 const { FileCommentWalkthrough } = await import("../src/server/file-comment-walkthrough.ts");
 const { adoptQueuedOnFirstSweep } = await import("../src/server/file-comment-walkthrough-port.ts");
 const {
+  closeDb,
   beginFileCommentDelivery,
   createFileCommentThread,
   loadFileCommentReview,

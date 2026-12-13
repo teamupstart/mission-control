@@ -16,6 +16,7 @@ const home = tempDir("mission-session-awaiting-");
 process.env.MISSION_HOME = home;
 
 const {
+  closeDb,
   openDb, loadSessionAwaitings, markWorkCycleActive, completeWorkCycle, workCycleFor, getQueueRow,
   upsertSessionAwaiting, deleteSessionAwaiting,
 } = await import("../src/server/db.ts");
@@ -40,7 +41,10 @@ type ReviewManagerT = import("../src/server/reviews.ts").ReviewManager;
 type TaskManager = import("../src/server/tasks.ts").TaskManager;
 type RegistryT = InstanceType<typeof Registry>;
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 openDb();
 
 let seq = 0;

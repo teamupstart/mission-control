@@ -7,9 +7,12 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-workflow-reset-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
-const { adoptInspectorPr, openDb, upsertInspectorComment } = await import("../src/server/db.ts");
+const { closeDb, adoptInspectorPr, openDb, upsertInspectorComment } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { PersonaManager } = await import("../src/server/workflows/personas.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");

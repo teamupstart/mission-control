@@ -14,7 +14,10 @@ import { seedGoal } from "./helpers/goal-seed.ts";
 
 const home = tempDir("mission-schedule-workflow-handoff-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const db = await import("../src/server/db.ts");
 const store = await import("../src/server/schedules/store.ts");

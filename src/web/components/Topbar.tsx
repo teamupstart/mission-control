@@ -4,7 +4,7 @@ import type { Ref, RefObject } from "react";
 import { FleetPauseControl } from "./FleetPauseControl.tsx";
 import type { AwayConfig } from "@shared/protocol.ts";
 import type { AwayBufferSummary } from "@shared/away-buffer.ts";
-import type { FleetCost, KeepAwakeStatus } from "@shared/types.ts";
+import type { FleetCost, KeepAwakeStatus, Session } from "@shared/types.ts";
 import type { AlertSettings } from "../lib/alertSettings.ts";
 import { formatChord, useKeybindingHints, useKeybindings } from "../lib/keybindings.ts";
 import type { Tone } from "../lib/format.ts";
@@ -110,6 +110,7 @@ export interface TopbarProps {
   onOpenLostTasks?: () => void;
   fleetActionError?: string | null;
   fleetCost: FleetCost | null;
+  selectedUsage?: Pick<Session, "agent" | "cost"> | null;
   costView: "usd" | "plan";
   onOpenCostSettings: () => void;
   scheduleAttentionCount: number;
@@ -266,6 +267,7 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
       {isTopbarItemShown(layout, "cost") && (
         <SpendChip
           fleet={props.fleetCost}
+          selectedUsage={props.selectedUsage}
           view={props.costView}
           onOpenCostSettings={props.onOpenCostSettings}
         />

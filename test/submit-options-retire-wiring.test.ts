@@ -38,7 +38,11 @@ const { buildApp } = await import("../src/server/routes.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { dialogMarker } = await import("../src/server/foreman/pending.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 type Registry_ = InstanceType<typeof Registry>;
 type ReviewManager = import("../src/server/reviews.ts").ReviewManager;

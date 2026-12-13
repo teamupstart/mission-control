@@ -30,13 +30,16 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-ensemble-store-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { EnsembleStore, EnsembleRowError, clearEnsembleTables } = await import(
   "../src/server/ensembles/store.ts"
 );
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearEnsembleTables(db));
 
 function plan(over: Partial<CompiledEnsemblePlan> = {}): CompiledEnsemblePlan {

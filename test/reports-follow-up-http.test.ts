@@ -28,10 +28,13 @@ const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ReportManager } = await import("../src/server/reports.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 // A follow-up is filed like any dispatched task, so it takes the operator's after-work Workflow
 // for its kind. These tests are about the task and its dispatch, so they configure none; the last
 // test puts one back to show the default is honored.

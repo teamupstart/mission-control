@@ -11,7 +11,10 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-residents-control-upgrade-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 // The Phase 2 resident schema, verbatim, with one profile whose revision predates the authority
 // section and one open run pinned to it.

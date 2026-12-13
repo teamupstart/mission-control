@@ -16,7 +16,10 @@ import { tempDir } from "./temp-root.mjs";
 // instead, and a merge must never pass the gate, waive its review or complete the run.
 const home = tempDir("mission-workflow-inspector-retired-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 // The pull request read `reobserveInspectorPr` makes, scripted. A missing file is an outage.
 const github = join(home, "github-pr.json");
@@ -39,7 +42,7 @@ try {
 chmodSync(fakeGh, 0o755);
 process.env.MISSION_GH_BIN = fakeGh;
 
-const { adoptInspectorPr, getInspectorPr, loadOpenInspectorPrs, openDb, updateInspectorPr } =
+const { closeDb, adoptInspectorPr, getInspectorPr, loadOpenInspectorPrs, openDb, updateInspectorPr } =
   await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { setInspectorConfig } = await import("../src/server/inspector/config.ts");

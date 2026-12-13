@@ -28,7 +28,7 @@ const { Registry } = await import("../src/server/registry.ts");
 const { RESIDENT_LAUNCH_TASK_CREATE, TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { ResidentManager } = await import("../src/server/residents/manager.ts");
 const { RESIDENT_STANDING_HEADING, composeResidentLaunch } = await import("../src/server/residents/launch.ts");
-const { openDb, getStandingInstructions } = await import("../src/server/db.ts");
+const { closeDb, openDb, getStandingInstructions } = await import("../src/server/db.ts");
 const { setHarnessesConfig } = await import("../src/server/harnesses.ts");
 const { standingInstructionsView, updateStandingInstructions } = await import("../src/server/instructions/config.ts");
 const { STANDING_INSTRUCTIONS_HEADING } = await import("../src/server/instructions/compose.ts");
@@ -44,6 +44,7 @@ type Registry = InstanceType<typeof Registry>;
 
 const repos: string[] = [];
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   for (const repo of repos) rmSync(repo, { recursive: true, force: true });
   delete process.env.MISSION_CLAUDE_BIN;

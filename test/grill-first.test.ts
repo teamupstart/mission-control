@@ -15,7 +15,7 @@ process.env.HARNESS_HOME = home;
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager, resolveGrillFirstPin } = await import("../src/server/tasks.ts");
 const { applySkillsConfig } = await import("../src/server/skills/config.ts");
-const { getTask } = await import("../src/server/db.ts");
+const { closeDb, getTask } = await import("../src/server/db.ts");
 const { GRILL_FIRST_TASK_KINDS, taskGrillsFirst } = await import("../src/shared/task.ts");
 const { GRILL_SKILL } = await import("../src/shared/skills.ts");
 const { SkillsConfigPatchSchema } = await import("../src/shared/protocol.ts");
@@ -34,7 +34,10 @@ const { ReviewManager: LiveReviewManager } = await import("../src/server/reviews
 const { decisionLead, formatResponse } = await import("../src/shared/review-item.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 /**
  * Grill me first, for every kind that offers it: a task pinned on opens with the Library's

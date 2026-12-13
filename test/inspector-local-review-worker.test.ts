@@ -100,7 +100,7 @@ if (args[0] === "api" && args[1] === "user") {
 `);
 chmodSync(ghPath, 0o755);
 
-const { openDb, getInspectorPr, upsertInspectorComment } = await import("../src/server/db.ts");
+const { closeDb, openDb, getInspectorPr, upsertInspectorComment } = await import("../src/server/db.ts");
 const { getInspectorConfig, setInspectorConfig } = await import("../src/server/inspector/config.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { setShippingConfig } = await import("../src/server/shipping/config.ts");
@@ -179,6 +179,7 @@ beforeEach(() => {
 
 after(() => {
   restoreTransport();
+  closeDb();
   rmSync(temp, { recursive: true, force: true });
 });
 

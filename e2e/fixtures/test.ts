@@ -84,6 +84,18 @@ export const test = base.extend<{
           throw new Error("the daemon should accept the first-launch Setup acknowledgement");
         }
       }
+      // The free-space floor is switched off for the same reason the pins above exist: its
+      // 10 GiB default judges the machine running the suite, not the product. Below it, every
+      // page grows a "Disk space is running low" banner that moves the layout a geometry spec
+      // measures. A runner short of disk is enough, and so is the RAM-backed temp root Linux
+      // runs use, whose mount is sized from memory (docs/test-temp-dirs.md). The specs about the
+      // warning set a floor of their own; none depends on the default.
+      const unfloored = await fetch(`${daemon.baseURL}/api/storage/limits`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ freeFloorBytes: null }),
+      });
+      if (!unfloored.ok) throw new Error("the daemon should accept switching the free-space floor off");
       if (outsideSessions) {
         const shown = await fetch(`${daemon.baseURL}/api/terminals/config`, {
           method: "PUT",

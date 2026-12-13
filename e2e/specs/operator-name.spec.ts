@@ -260,7 +260,7 @@ test("two windows share one upgrade prompt and hand it over if the first window 
   await expect(nameField(peer)).toHaveValue("Sam");
 });
 
-test("Setup and Spoken replies share a name across two windows and retry a refused edit without the spoken replies preview", async ({ page, daemon, context }) => {
+test("Setup and Spoken replies share a name across two windows and recover from refusal and a five-second save timeout", async ({ page, daemon, context }) => {
   await enableVoice(daemon);
   await page.goto(daemon.baseURL + "/#/settings/setup");
   await page.getByRole("navigation", { name: "Setup families" }).getByRole("button", { name: /^Voice\b/ }).click();
@@ -298,9 +298,41 @@ test("Setup and Spoken replies share a name across two windows and retry a refus
   await openVoiceTab(peer, "Spoken replies");
   await expect(nameField(peer)).toHaveValue("Ari");
   expect(await config(daemon)).toMatchObject({ operatorName: "Ari", namePromptSeen: true });
+
+  const nameWrite = (request: Request) => request.method() === "PUT" && request.url().endsWith("/api/ui/config")
+    && request.postDataJSON().operatorName === "Sam";
+  await peer.route("**/api/ui/config", route => {
+    // Leave only this save unanswered until the editor's own deadline cancels it.
+    if (!nameWrite(route.request())) return route.continue();
+  });
+  await nameField(peer).fill("Sam");
+  const pending = peer.waitForRequest(nameWrite);
+  const start = performance.now();
+  await save.click();
+  const held = await pending;
+  await expect(nameField(peer)).toBeDisabled();
+  await expect(editor.getByRole("button", { name: "Saving…" })).toBeDisabled();
+  await peer.waitForEvent("requestfailed", { predicate: request => request === held, timeout: 8_000 });
+  expect(performance.now() - start).toBeGreaterThanOrEqual(4_500);
+  await expect(editor.getByRole("alert")).toContainText("Try again");
+  await expect(nameField(peer)).toBeEnabled();
+  await expect(nameField(peer)).toHaveValue("Sam");
+  await expect(save).toBeEnabled();
+  await expect(nameField(page)).toHaveValue("Ari");
+  expect(await config(daemon)).toMatchObject({ operatorName: "Ari" });
+  await capture(peer, "settings-timeout");
+
+  await peer.unroute("**/api/ui/config");
+  await save.click();
+  await expect(nameField(page)).toHaveValue("Sam");
+  await expect(nameField(peer)).toHaveValue("Sam");
+  await expect(editor.getByRole("alert")).toHaveCount(0);
+  await expect(save).toBeDisabled();
+  expect(await config(daemon)).toMatchObject({ operatorName: "Sam" });
+  await capture(peer, "settings-timeout-retry");
   await peer.keyboard.press("Meta+k");
   await peer.getByRole("combobox", { name: "Search everything" }).fill("Your name");
   await peer.getByRole("option", { name: /^Your name, setting/ }).click();
   await expect(peer.locator('[data-anchor="setup/your-name"]')).toHaveClass(/settings-flash/);
-  await expect(nameField(peer)).toHaveValue("Ari");
+  await expect(nameField(peer)).toHaveValue("Sam");
 });

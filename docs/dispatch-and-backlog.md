@@ -578,7 +578,9 @@ no list and no scan has answered yet.
 
 That Setup family is also where the index is maintained; see
 [Repositories in the setup guide](setup.md#repositories). This same repository picker is reused by Dispatch,
-**Settings → Trust**, **Standing instructions**, and **Task sources**.
+**Standing instructions**, and **Task sources**. **Settings → Trust** has its own list, with the
+picker's name matching and labels; when that list refreshes is described under
+[Trust](skills-and-settings.md#trust-who-may-act-in-which-repository).
 
 Each row is the checkout's **directory name**, not its path: every repo under one workspace
 root shares a long leading prefix, and a list of paths as narrow as the field ellipsizes away

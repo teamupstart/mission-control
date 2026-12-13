@@ -4756,6 +4756,15 @@ export function seedHiddenDisplayItems(raw: unknown): unknown {
  */
 export const ANNOUNCED_TOURS = ["residents", "voice-practice"] as const;
 
+export const OPERATOR_NAME_MAX = 80;
+export const OperatorNameSchema = z.string().trim().min(1).max(OPERATOR_NAME_MAX)
+  .regex(/^[^\p{Cc}\p{Zl}\p{Zp}<>]+$/u, "Enter a single line without angle brackets.");
+export const NamePromptAnswerSchema = z.union([
+  z.strictObject({ operatorName: OperatorNameSchema }),
+  z.strictObject({ namePromptSeen: z.literal(true) }),
+]);
+export type NamePromptAnswer = z.infer<typeof NamePromptAnswerSchema>;
+
 export const UI_CONFIG_DEFAULTS = {
   /**
    * Board, which is the product's intended first view. Retiring Cards (#706) moved this to
@@ -4836,6 +4845,9 @@ export const UI_CONFIG_DEFAULTS = {
   guidedDispatch: true,
   // Retained for clients that used the former one-time orientation.
   guidedTour: true,
+  operatorName: "Commander",
+  // Only profiles upgrading from a build without this setting are owed the prompt.
+  namePromptSeen: true,
   showToursOnStartup: true,
   /** Every announced tour: a fresh profile has nothing in the catalog to be told is new. */
   announcedTours: [...ANNOUNCED_TOURS] as readonly string[],
@@ -5094,6 +5106,8 @@ export const UiConfigSchema = z.object({
   guidedDispatch: z.boolean().default(UI_CONFIG_DEFAULTS.guidedDispatch),
   /** Legacy one-time orientation flag, no longer consumed by this dashboard. */
   guidedTour: z.boolean().default(UI_CONFIG_DEFAULTS.guidedTour),
+  operatorName: OperatorNameSchema.default(UI_CONFIG_DEFAULTS.operatorName),
+  namePromptSeen: z.boolean().default(UI_CONFIG_DEFAULTS.namePromptSeen),
   /** Offer the tour catalog once per dashboard document, including upgraded profiles. */
   showToursOnStartup: z.boolean().default(UI_CONFIG_DEFAULTS.showToursOnStartup),
   /**

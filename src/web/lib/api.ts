@@ -110,6 +110,7 @@ import type {
   ShippingConfigPatch,
   SetNote,
   UiConfig,
+  NamePromptAnswer,
   UiConfigPatch,
   UiConfigView,
   PipelinesConfigPatch,
@@ -3085,7 +3086,9 @@ export const api = {
   // --- Dashboard UI preferences (layout, keybindings, alerts, rich text) ---
   setSessionSettingsAccess: (input: import("@shared/session-control-authorization.ts").SessionSettingsAuthorization, signal: AbortSignal) =>
     put("/api/session-settings-access", input, { signal }),
-  setUiConfig: (cfg: UiConfigPatch, signal?: AbortSignal) => put(`/api/ui/config`, cfg, { signal }),
+  setUiConfig: (cfg: UiConfigPatch, signal?: AbortSignal) => put<ActionResult & Partial<UiConfigView>>(`/api/ui/config`, cfg, { signal }),
+  answerNamePrompt: (answer: NamePromptAnswer, signal: AbortSignal) =>
+    put<ActionResult & Partial<UiConfigView>>("/api/ui/name-prompt", answer, { signal }),
   setCostConfig: (cfg: CostConfigPatch) => put(`/api/cost/config`, cfg),
 
   acknowledgeWhatsNew: (id: string) =>

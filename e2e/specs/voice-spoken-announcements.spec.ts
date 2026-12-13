@@ -319,6 +319,59 @@ test("the transcript retries a typed request marker with Voice addressing off an
   }
 });
 
+test("conversation names reach spoken replies at the listener and change on reactivation", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(150_000);
+  await enableVoice(daemon);
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice-spoken-replies", enabled: true }, "PUT");
+  const speaker = await beSpeaker(daemon);
+  try {
+    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    const replies = page.getByRole("region", { name: "Spoken replies" });
+    await replies.getByRole("button", { name: /^Download/ }).click();
+    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
+    const agent = await runningAgent(page, daemon, "Finch");
+    const identity = await api<SpeakerSummary>(daemon, "/api/voice/speakers?session=" + encodeURIComponent(agent.id));
+    const save = async (name: string) => {
+      const field = replies.getByRole("textbox", { name: "Your name" });
+      await field.fill(name);
+      await field.press("Enter");
+      await field.blur();
+      const saved = async () => (await api<{ config: { operatorName: string } }>(daemon, "/api/ui/config")).config.operatorName;
+      await expect.poll(saved).toBe(name);
+      console.log("Spoken replies setting saved", await saved());
+    };
+    const latest = () => withDaemonDb(daemon, db => db.prepare(`SELECT request_id, reply_kind, final_record_id FROM operator_request_deliveries
+      WHERE session_id = ? AND channel = 'voice' ORDER BY delivered_at DESC LIMIT 1`).get(agent.id));
+    const say = async (words: string, expected?: string) => {
+      await expect.poll(() => speaker.capturing).toBe(true);
+      const previous = latest()?.request_id;
+      const starts = speaker.acceptedStarts;
+      expect((await (await speaker.say("Finch, " + words)).json()).accepted).toBe(true);
+      await expect.poll(() => latest()?.request_id, { timeout: 20_000 }).not.toBe(previous);
+      if (!expected) {
+        console.log("Delivered to Finch", words);
+        return;
+      }
+      await expect.poll(() => speaker.acceptedStarts, { timeout: 30_000 }).toBe(starts + 1);
+      await expect.poll(() => speaker.capturing).toBe(true);
+      const played = heard(speaker.lastAudio);
+      expect(played).toEqual({ voice: identity.voiceId, text: expected });
+      expect(latest()).toMatchObject({ reply_kind: "information", final_record_id: expect.any(String) });
+      console.log("Finch via spoken_reply, fixture listener WAV", played);
+    };
+    await save("Avery");
+    await say("start conversation mode");
+    await say("what is the fixture build status?", "Avery, the build passed.");
+    await say("what is the second fixture build status?", "The second build passed.");
+    await save("Sam");
+    await say("end conversation");
+    await say("start conversation mode");
+    await say("what is the fixture build status?", "Sam, the build passed.");
+  } finally {
+    await speaker.exit();
+  }
+});
+
 test("the conversation composer uses typed spoken requests and direct answers follow scope and addressed intent", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
   await enableVoice(daemon);

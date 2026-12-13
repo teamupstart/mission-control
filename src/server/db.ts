@@ -485,7 +485,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 143: reviewed pull request drafts (`workflow_pull_request_drafts`) and the nullable
 //      Inspector observations `observed_default_branch` and `observed_head_repository`.
 //      The draft table starts empty and existing Inspector rows need a fresh GitHub observation.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 143;
+// 144: record whether the installation predates the name prompt, even with no UI preferences.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 144;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -621,17 +622,20 @@ const CREATE_APP_CONFIG = `
 `;
 
 function createAppConfig(d: DatabaseSync): void {
-  const fresh = databaseSchemaVersion(d) === 0 && !d.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get();
-  if (!fresh) {
-    d.exec(CREATE_APP_CONFIG);
-    return;
+  const version = databaseSchemaVersion(d);
+  const fresh = version === 0 && !d.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get();
+  d.exec(CREATE_APP_CONFIG);
+  if (version < 144) {
+    // Store the marker separately so a missing UI row still allows legacy preference adoption.
+    d.prepare("INSERT OR IGNORE INTO app_config (key, value) VALUES (?, ?)")
+      .run(APP_CONFIG_ENTRIES.predatesNamePrompt.key, JSON.stringify(!fresh));
   }
+  if (!fresh) return;
 
   // Commit the first table and the install default together. An interrupted first start
   // either retries as a fresh database or resumes with the default already recorded. The
   // transaction that does it is the schema's own (`upgradeDatabaseToCurrentSchema`), which
   // this runs first inside, so it opens none of its own.
-  d.exec(CREATE_APP_CONFIG);
   d.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
     .run(APP_CONFIG_ENTRIES.inspector.key, JSON.stringify({ enabled: true, mode: "live" }));
   // Even hidden features predate this install. Leave future releases unseen.
@@ -739,9 +743,8 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
 }
 
 /**
- * Every table and index the current schema declares, created where missing. The one row it
- * writes is a fresh database's install default (`createAppConfig`), which has to commit with
- * the first table; upgrade steps still belong in `migrate`.
+ * Every table and index the current schema declares, created where missing. Installation
+ * history and fresh defaults (`createAppConfig`) must commit with the first table.
  */
 function createSchemaObjects(d: DatabaseSync): void {
   createAppConfig(d);

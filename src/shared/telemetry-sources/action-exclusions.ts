@@ -1,5 +1,6 @@
 /** Audited operations owned by earlier phases or explicitly excluded from action counts. */
 export const ACTION_EXCLUSIONS = [
+  ["PUT", "/api/ui/name-prompt", "One-time onboarding acknowledgement. Keep the operator's personal name and dismissal choice out of action telemetry."],
   ["PUT", "/api/skills/pull-request-writing", "Operator settings change in the Pull Request writing preview. Instruction text stays private."],
   ["POST", "/mcp/pull-request-writing", "Scoped writing lookup and optional workflow pin or adoption verification. Draft content stays private."],
   ["POST", "/mcp/pull-request-draft", "Workflow draft checkpoint in the Pull Request writing preview. Candidate content stays private."],

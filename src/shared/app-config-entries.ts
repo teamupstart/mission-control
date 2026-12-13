@@ -312,6 +312,8 @@ const uiFields = {
   keybindingHints: "setting",
   guidedDispatch: "setting",
   guidedTour: "setting",
+  operatorName: "setting",
+  namePromptSeen: "operational",
   showToursOnStartup: "setting",
   announcedTours: "setting",
   whatsNewSeen: "operational",
@@ -491,6 +493,9 @@ export const APP_CONFIG_ENTRIES = {
   shipping: fieldsEntry("shipping", ShippingConfigSchema, "shipping", shippingFields),
   pipelines: fieldsEntry("pipelines", PipelinesConfigSchema, "pipelines", pipelinesFields),
   ui: fieldsEntry("ui", UiConfigSchema, "ui", uiFields, "ui"),
+  // Installation history for dashboards without saved preferences. A settings restore
+  // from another machine cannot tell us whether this installation upgraded.
+  predatesNamePrompt: wholeEntry("installation.predatesNamePrompt", z.boolean(), "operational", null),
   // Installation consent stays outside settings snapshots, so a restore cannot undo revocation.
   sessionSettingsAccess: wholeEntry(SESSION_SETTINGS_ACCESS.key, z.boolean(), "operational", null),
   foremanLease: wholeEntry("foreman.lease", ForemanLeaseSchema, "operational", null),

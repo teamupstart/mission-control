@@ -27,9 +27,10 @@ import {
 } from "../src/shared/repository-access.ts";
 
 await initializeExecutableEnvironment();
+const providers = process.argv.includes("--codex-only") ? ["codex"] : ["claude", "codex"];
 const binaries = Object.fromEntries(
   await Promise.all(
-    ["claude", "codex", "git"].map(async (name) => {
+    [...providers, "git"].map(async (name) => {
       const binary = await locateExecutable(name);
       assert.ok(binary, `${name} must be installed`);
       return [name, binary.path];
@@ -72,9 +73,7 @@ function sse(res, events) {
       .join(""),
   );
 }
-for (const provider of process.argv.includes("--codex-only")
-  ? ["codex"]
-  : ["claude", "codex"])
+for (const provider of providers)
   for (const cancel of process.argv.includes("--cancel-only") ? [true] : [false, true]) {
     const root = await mkdtemp(join(tmpdir(), "repository-provider-proof-"));
     const data = Buffer.from(

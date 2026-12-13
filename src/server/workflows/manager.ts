@@ -2,7 +2,8 @@ import { PullRequestDraftPreflightUnavailable, ReviewedPullRequestBaseChanged, u
 import { repositoryProbeEvidence, type RepositoryProbeEvidence } from "./repository-probe-evidence.ts";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { openCheckoutWatch } from "./checkout-watch.ts";
-import { captureCheckoutRevision, confirmCaptureHandoff, publicationCheckoutRevision, PUBLICATION_REVISION_BUDGET_MS } from "./publication-revision.ts";
+import { captureCheckoutRevision, confirmCaptureHandoff, publicationCheckoutRevision, PUBLICATION_REVISION_BUDGET_MS,
+  restoreCheckpoint, restoreCheckoutUnchanged } from "./publication-revision.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
 import type { readUnchangedRepository } from "./unchanged-repository.ts";
 import { hibernationHoldsConversation } from "@shared/hibernation.ts";
@@ -15,7 +16,7 @@ import { getSessionTransfer, runtimeTransferConnects, transferForNote, transferP
 import { isActiveTask } from "@shared/task-status.ts";
 import { isImplementationTaskKind } from "@shared/task.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
-import { PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ENSEMBLE_LIVE_REVIEW_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { checkBlockedReason, WORKFLOW_OPERATOR_ANSWERS_BYTES, WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
 import type { WorkflowRepositoryArtifactCandidate } from "./repository-artifact/service.ts";
 import type { WorkflowRawCaptureRead, RawWorkflowContext } from "./context.ts";
@@ -112,6 +113,7 @@ import type {
   WorkflowLocalReviewMatch,
 } from "@shared/workflow.ts";
 import {
+  externalWorkflowModeIssue,
   WORKFLOW_EXTERNAL_SOURCE_KINDS,
   WORKFLOW_LIMITS,
   WORKFLOW_UNCHANGED_REPOSITORY_PHASE,
@@ -143,6 +145,7 @@ import {
   workflowInspectorGate,
   workflowInspectorGateNeedsFreshReview,
   workflowInspectorOnlyRepair,
+  workflowCaptureFailure,
   workflowCheckCleanupBlock,
   workflowResubmitRerunsWithheldChecks,
   workflowRoundLimitParkedPhase,
@@ -249,11 +252,13 @@ import {
   type SessionActionRepositoryFacts,
   type SessionActionCaptureFacts,
 } from "./session-action-adapters.ts";
-import { resolveCapturedCommit, resolveCommitTree } from "./commit-id.ts";
+import { capturedHead, matchesCapturedHead, resolveCapturedCommit, resolveCommitTree } from "./commit-id.ts";
 import { captureWorktreeTree } from "../git/worktree-tree.ts";
 import { deliveredCiAction, duplicatePublicationProof } from "./duplicate-publication.ts";
 import { acceptedInspectorRepair, inspectorRepairTriggerKey, type AcceptedInspectorRepair } from "./inspector-repair-proof.ts";
 import {
+  CAPTURE_RESUMABLE_PHASES,
+  externalOwnsReview,
   externalSourceKey,
   type EnsureExternalBindingInput,
   type ExternalBindingEligibility,
@@ -416,6 +421,8 @@ export type WorkflowRuntimeMutation<T> =
       message: string;
       current?: unknown;
     };
+
+type WorkflowRuntimeRefusal = Extract<WorkflowRuntimeMutation<never>, { ok: false }>;
 
 export interface WorkflowSubmitResult {
   run: WorkflowRun;
@@ -790,33 +797,9 @@ function inspectorPrRetiredClosed(
     && (inspectorStateSaysClosed(ledger.observedState) || ledger.mergedAt !== null);
 }
 
-/**
- * The blocked phases an externally sourced submission may resume capture from.
- *
- * Every one of them is produced by the capture path itself and leaves the round's evidence
- * unwritten, which is what makes resuming the SAME submission correct rather than a way to
- * paper over a run that failed for some other reason.
- */
-const CAPTURE_RESUMABLE_PHASES = [
-  "external_artifact_mismatch",
-  "capture_interrupted",
-  "capture_error",
-  "stale_capture",
-  "image_evidence_capture",
-] as const;
-
 const MANUAL_CAPTURE_RESUMABLE_PHASES = ["image_evidence_capture", "capture_interrupted"] as const;
 
-/**
- * Whether this run's evidence is pinned to an external artifact.
- *
- * The manual paths - resubmit, and the replacement round a discarded delivery creates -
- * capture whatever the session holds RIGHT NOW, with no expectation attached. On an
- * externally sourced run that is a way around exact-clean capture: one click would review a
- * working tree the external caller never selected, through a route that already exists. They
- * refuse instead, because "review this session as it stands" is not a question this kind of
- * run can be asked - its subject is one immutable artifact.
- */
+/** Preview remains pinned across decision refreshes. Live hands repairs to the ordinary workflow. */
 function externallySourced(run: WorkflowRun): boolean {
   return (WORKFLOW_EXTERNAL_SOURCE_KINDS as readonly string[]).includes(run.triggerSource);
 }
@@ -932,6 +915,22 @@ const EXPIRED_MANUAL_SUBMISSION = {
 
 const EXTERNAL_PIN_CONFLICT = "This external result already pinned a different commit; a new artifact needs its own result id";
 
+const EXTERNAL_SESSION_UNAVAILABLE = {
+  ok: false,
+  reason: "session_unavailable",
+  message: "Reconnect the winning session and retry the workflow handoff.",
+} as const;
+
+const EXTERNAL_TRANSFER_HOLD = {
+  ok: false, reason: "conflict", message: TRANSFER_HOLD_REASON,
+} as const;
+
+const EXTERNAL_ARTIFACT_MISMATCH = {
+  ok: false,
+  reason: "artifact_mismatch",
+  message: "The session is not at the expected commit with a clean working tree. Restore the exact artifact and submit the same result again.",
+} as const;
+
 const EXTERNAL_MANUAL_ROUND_REFUSAL =
   "This run reviews one exact external result, so its evidence cannot be re-captured from "
   + "the session's current state. The source that started it must submit again.";
@@ -949,7 +948,7 @@ function expectationMismatch(
   expectation: WorkflowCaptureExpectation,
   context: WorkflowContextSnapshot,
 ): CaptureExpectationMismatch | null {
-  const headSha = context.evidence.headSha;
+  const headSha = capturedHead(context.evidence);
   const workingTreeDirty = context.evidence.workingTreeDirty;
   const headMatches = headSha === expectation.expectedHeadSha;
   if (headMatches && !(expectation.requireCleanWorktree && workingTreeDirty)) return null;
@@ -1695,7 +1694,7 @@ export class WorkflowManager {
 
   private decorateRun(detail: WorkflowRunDetail): WorkflowRunDetail {
     const latest = detail.submissions.at(-1) ?? null;
-    if (externallySourced(detail.run) && this.externalFeedbackDecisionsChanged(detail.run, detail.binding, latest)
+    if (detail.binding.deliveryMode !== "live" && externallySourced(detail.run) && this.externalFeedbackDecisionsChanged(detail.run, detail.binding, latest)
         && this.store.externalExpectationFor(detail.run.id)) {
       const summary = this.store.runSummary(detail.run.id, true);
       if (summary) detail = { ...detail, summary, run: { ...detail.run, recovery: summary.recovery } };
@@ -2148,6 +2147,9 @@ export class WorkflowManager {
   ): WorkflowRuntimeMutation<WorkflowBinding> {
     const binding = this.store.getBinding(id);
     if (!binding) return { ok: false, reason: "not_found", message: "No such workflow binding" };
+    if (this.pendingLiveHandoff(binding)) {
+      return { ok: false, reason: "conflict", message: "Retry or skip the pending workflow handoff before changing this binding." };
+    }
     if (this.store.activeRunForBinding(id)) {
       return {
         ok: false,
@@ -2802,6 +2804,9 @@ export class WorkflowManager {
     if (binding.state !== "active") {
       return { ok: false, reason: "inactive_binding", message: "The workflow binding is not active" };
     }
+    if (this.pendingLiveHandoff(binding)) {
+      return { ok: false, reason: "conflict", message: "Retry or skip the pending workflow handoff before changing this binding." };
+    }
     const key = manualWorkflowTriggerKey(binding.id, input.requestId);
     const evidenceGroupKey = `manual:${binding.noteKey}:${input.requestId}`;
     const existing = this.store.submissionByTrigger(key);
@@ -3033,7 +3038,12 @@ export class WorkflowManager {
     if (!run) return { ok: false, reason: "not_found", message: "No such workflow run" };
     const binding = this.store.getBinding(run.bindingId);
     if (!binding) return { ok: false, reason: "not_found", message: "The run binding is missing" };
-    const external = externallySourced(run);
+    if (this.pendingLiveHandoff(binding)) {
+      return { ok: false, reason: "unsupported_mode", message: EXTERNAL_MANUAL_ROUND_REFUSAL };
+    }
+    const external = externallySourced(run) && externalOwnsReview(
+      binding.deliveryMode, run.currentPhase, this.store.latestSubmissionMetadata(run.id)?.triggerSource === run.triggerSource,
+    );
     const decisionRefresh = run.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE
       || (external && this.externalFeedbackDecisionsChanged(run, binding, this.store.latestSubmission(run.id)));
     const activeGate = this.gateState(run);
@@ -3404,6 +3414,18 @@ export class WorkflowManager {
   ): WorkflowRuntimeMutation<WorkflowBinding> {
     const binding = this.store.getBinding(bindingId);
     if (!binding) return { ok: false, reason: "not_found", message: "No such workflow binding" };
+    if (this.pendingLiveHandoff(binding)) {
+      return { ok: false, reason: "conflict", message: "Retry or skip the pending workflow handoff before reattaching." };
+    }
+    return this.attachBinding(binding, sessionId, now, "reattach");
+  }
+
+  private attachBinding(
+    binding: WorkflowBinding,
+    sessionId: string,
+    now: number,
+    intent: "reattach" | "resume_handoff",
+  ): WorkflowRuntimeMutation<WorkflowBinding> {
     const version = this.store.getWorkflowVersionById(binding.workflowVersionId);
     if (!version) {
       return { ok: false, reason: "not_found", message: "No such immutable workflow version" };
@@ -3446,7 +3468,7 @@ export class WorkflowManager {
       }, now);
       if (!updated) return null;
       const active = this.store.activeRunForBinding(binding.id);
-      if (active) {
+      if (active && intent === "reattach") {
         for (const delivery of this.store.listDeliveries(active.id)) {
           if (delivery.state !== "prepared" && delivery.state !== "refused") continue;
           const held = this.store.requireDeliveryRetryConfirmation(delivery.id, now);
@@ -3990,7 +4012,7 @@ export class WorkflowManager {
     const entered = this.store.enterInspectorGate({
       runId: run.id,
       submissionId,
-      headSha: context.data.evidence.headSha,
+      headSha: capturedHead(context.data.evidence),
       status: waitReason === "inspector_disabled"
         ? "blocked"
         : waitReason === "missing_pr" || waitReason === "unadopted_pr"
@@ -4925,12 +4947,12 @@ export class WorkflowManager {
       };
     }
 
-    if (externallySourced(run)) {
+    const binding = this.store.getBinding(run.bindingId);
+    if (externallySourced(run) && binding?.deliveryMode !== "live") {
       // Same hole as resubmit: this branch also creates a manual round with no expectation.
       // Marking the ambiguous packet delivered above stays available; only re-capturing does not.
       return { ok: false, reason: "unsupported_mode", message: EXTERNAL_MANUAL_ROUND_REFUSAL };
     }
-    const binding = this.store.getBinding(run.bindingId);
     if (
       !binding
       || binding.state !== "active"
@@ -5157,6 +5179,9 @@ export class WorkflowManager {
       // is held until Foreman's wrap-up is answered, so the wrap-up reaches the session first.
       this.options.afterWorkSkills?.prompt(session.id, { hold: true });
       return { claimed: false, reason: "no_binding" };
+    }
+    if (this.pendingLiveHandoff(anchor)) {
+      throw new Error("The pending workflow handoff must submit its selected commit first");
     }
     if (anchor.triggerMode !== "foreman_complete") {
       if (claim.expectedContinuationPacket) {
@@ -5494,7 +5519,8 @@ export class WorkflowManager {
     const context = WorkflowContextSnapshotSchema.safeParse(submission.context);
     if (!context.success || context.data.session.cwd !== workflowCheckoutPath(binding, session)) return null;
     const evidence = context.data.evidence;
-    if (!evidence.headSha || !evidence.contentTreeOid || workflowPublicationTree(evidence) !== acceptedTree) return null;
+    const evidenceHead = capturedHead(evidence);
+    if (!evidenceHead || !evidence.contentTreeOid || workflowPublicationTree(evidence) !== acceptedTree) return null;
     const publication = evidence.publication;
     const unpublished = publication
       ? publication.unpublishedPaths.length > 0 || publication.pathsTruncated || Boolean(publication.artifactProblems?.length)
@@ -5545,7 +5571,7 @@ export class WorkflowManager {
       },
     });
     if (repair) {
-      return Promise.all([this.inspectorRepairMatches(checkout, evidence.headSha, repair, retained), ciHead]).then(
+      return Promise.all([this.inspectorRepairMatches(checkout, evidenceHead, repair, retained), ciHead]).then(
         ([matches, identified]) => comparison(matches, identified),
         noMatch,
       );
@@ -5586,6 +5612,79 @@ export class WorkflowManager {
       && current.unpublishedPaths.length === 0;
   }
 
+  /** Reconcile a lost response without resuming capture or advancing a review.
+   * The capture event can precede activation. An interrupted first round still needs a retry. */
+  acceptedExternalReceipt(bindingId: string, sourceKey: string, expectedHeadSha: string) {
+    const receipt = this.store.acceptedExternalSubmission(bindingId, sourceKey);
+    if (!receipt) return null;
+    const pin = this.store.externalExpectationFor(receipt.runId) ?? this.store.expiredSubmissionReceipt(sourceKey);
+    return pin?.expectedHeadSha === expectedHeadSha ? receipt : null;
+  }
+
+  /** Only the source's own failed reservation is eligible for handoff recovery. */
+  private failedExternalCapture(bindingId: string, sourceKey: string): WorkflowRun | null {
+    const run = this.store.activeRunForBinding(bindingId);
+    if (!run || !CAPTURE_RESUMABLE_PHASES.some(phase => phase === run.currentPhase)) return null;
+    const latest = this.store.latestSubmissionMetadata(run.id);
+    return latest?.triggerKey === sourceKey && latest.status === "failed" ? run : null;
+  }
+
+  /** Verify the claimed conversation and checkout after the caller validates the locked pane. */
+  externalRestoreIssue(bindingId: string, session: Session, snapshotSha: string): string | null {
+    const binding = this.store.getBinding(bindingId);
+    if (!binding || binding.state !== "active" || binding.sessionId !== session.id
+        || binding.noteKey !== noteKeyFor(session) || binding.sessionCwd !== session.cwd) {
+      return "Reconnect the winning conversation in its original checkout before retrying, or skip the workflow handoff.";
+    }
+    if (session.state !== "idle") return "Wait for the bound winning session to be idle.";
+    const claim = this.store.claimForBinding(bindingId);
+    const run = claim && this.failedExternalCapture(bindingId, claim.sourceKey);
+    if (run?.currentPhase !== "external_artifact_mismatch"
+        || this.store.externalExpectationFor(run.id)?.expectedHeadSha !== snapshotSha) {
+      return "The pending capture does not match this snapshot.";
+    }
+    const denied = this.externalCaptureBlock(binding);
+    if (denied) return denied.message;
+    const gate = run.gateState;
+    if (!session.cwd || !gate || typeof gate !== "object" || Array.isArray(gate)
+        || !restoreCheckoutUnchanged(session.cwd, gate.restoreCheckpoint)) {
+      return "The checkout changed or could not be verified since capture. Save any new work before retrying, or skip the workflow handoff.";
+    }
+    return null;
+  }
+
+  /** A skip must never leave an unstarted Live binding armed for Foreman, or cancel
+   * an unrelated binding or an already accepted review after a lost response. */
+  skipExternalHandoff(bindingId: string | null, sourceKey: string): WorkflowRuntimeMutation<null> {
+    // A crash may have committed the claim before the caller recorded its binding id.
+    bindingId ??= this.store.claimBySourceKey(sourceKey)?.bindingId ?? null;
+    if (!bindingId) return { ok: true, value: null };
+    const binding = this.store.getBinding(bindingId);
+    if (!binding) return { ok: true, value: null };
+    const claim = this.store.claimForBinding(bindingId);
+    const skippable = claim?.sourceKey === sourceKey && !this.store.acceptedExternalSubmission(bindingId, sourceKey) && (
+      !this.store.bindingHasRun(bindingId)
+      || this.failedExternalCapture(bindingId, sourceKey) !== null
+      || (binding.deliveryMode === "live" && this.store.isSoleCancelledReservation(bindingId, sourceKey))
+    );
+    if (!skippable) {
+      return { ok: false, reason: "conflict", message: "This handoff is no longer pending. Retry finalization to reconcile its workflow." };
+    }
+    // Archiving can also cancel an accepted review. Only a matching, unaccepted
+    // handoff can treat the archive as a previous successful skip.
+    if (binding.state === "archived") return { ok: true, value: null };
+    const archived = this.archiveBinding(bindingId);
+    return archived.ok ? { ok: true, value: null } : archived;
+  }
+
+  /** A cancelled reservation still belongs to Ensemble until the operator skips.
+   * Only acceptance releases the binding for ordinary Start and Foreman work. */
+  private pendingLiveHandoff(binding: WorkflowBinding): boolean {
+    if (binding.deliveryMode !== "live") return false;
+    const claim = this.store.claimForBinding(binding.id);
+    return claim !== null && !this.store.acceptedExternalSubmission(binding.id, claim.sourceKey);
+  }
+
   /**
    * Resolve one external orchestrator's binding, creating it or returning the same one.
    *
@@ -5606,25 +5705,6 @@ export class WorkflowManager {
     const triggerMode = input.triggerMode ?? version.bindingDefaults.triggerMode;
     const deliveryMode = input.deliveryMode ?? version.bindingDefaults.deliveryMode;
     const maxRepairRounds = input.maxRepairRounds ?? version.bindingDefaults.maxRepairRounds;
-    // Preview and Manual only, and REFUSED rather than quietly downgraded.
-    //
-    // The external path is Preview-scoped for now: Live delivery and Foreman completion are
-    // owned by their own phases and this boundary has not been proven against either. Those
-    // modes can arrive by DEFAULT as well as by request - a published version whose binding
-    // defaults say Live would otherwise hand this new path a terminal write - so the check is
-    // on the resolved values, not on the input. Silently substituting Preview would be worse
-    // than refusing: the caller pinned a version believing it would deliver, and would get a
-    // review that never reaches the session with nothing saying so.
-    if (deliveryMode !== "preview" || triggerMode !== "manual") {
-      return {
-        ok: false,
-        reason: "unsupported_mode",
-        message:
-          "An externally sourced binding is Preview and Manual only; "
-          + "this workflow version asks for "
-          + `${deliveryMode} delivery and ${triggerMode} trigger`,
-      };
-    }
     let sourceKey: string;
     try {
       sourceKey = externalSourceKey(input.source, version.id);
@@ -5649,6 +5729,8 @@ export class WorkflowManager {
         current: claimed,
       };
     }
+    const modeIssue = externalWorkflowModeIssue({ triggerMode, deliveryMode }, featureEnabled(ENSEMBLE_LIVE_REVIEW_FLAG_ID));
+    if (modeIssue) return { ok: false, reason: "unsupported_mode", message: modeIssue };
     const workflowBlock = this.bindingWorkflowBlock(version);
     if (workflowBlock) return workflowBlock;
     const session = this.registry.getSession(input.sessionId);
@@ -5715,21 +5797,17 @@ export class WorkflowManager {
    * Start, or resume, the ONE initial submission an external result is entitled to.
    *
    * The claim's own key is the trigger key, so a lost response, a repeat call and a restart
-   * all resolve to the same run, round and model-call family. A submission still capturing
-   * from an earlier attempt is resumed in place rather than replaced - that is the whole
-   * difference between "the caller restored its artifact and asked again" and "the caller
-   * started a second review".
+   * all resolve to the same run, round and model-call family. Failed captures can
+   * resume in place. A Live reservation still capturing has no acceptance receipt.
    */
   async submitExternal(
     bindingId: string,
     input: SubmitExternalInput,
     now = Date.now(),
   ): Promise<WorkflowRuntimeMutation<WorkflowSubmitResult>> {
-    const binding = this.store.getBinding(bindingId);
-    if (!binding) return { ok: false, reason: "not_found", message: "No such workflow binding" };
-    if (binding.state !== "active") {
-      return { ok: false, reason: "inactive_binding", message: "The workflow binding is not active" };
-    }
+    const original = this.store.getBinding(bindingId);
+    if (!original) return { ok: false, reason: "not_found", message: "No such workflow binding" };
+    let binding = original;
     // The commit id is the one free-form value here. An abbreviated or upper-case sha would
     // simply never equal what capture read, so the run would block forever with a message
     // that blamed the session rather than the request.
@@ -5775,6 +5853,46 @@ export class WorkflowManager {
     } as const);
     const expired = this.store.expiredSubmissionReceipt(key);
     if (expired) return expiredConflict(expired.expectedHeadSha);
+    if (binding.state !== "active") {
+      if (binding.state === "archived" || !this.pendingLiveHandoff(binding)) {
+        return { ok: false, reason: "inactive_binding", message: "The workflow binding is not active" };
+      }
+      // Only the source's explicit retry may follow its original conversation.
+      // Ordinary reattachment would replace the failed capture phase with a manual resubmit.
+      const session = this.registry.sessionForNoteKey(binding.noteKey);
+      if (!input.retryFailedCapture || !session || session.id !== input.winnerSessionId) return EXTERNAL_SESSION_UNAVAILABLE;
+      const reservation = this.failedExternalCapture(bindingId, key);
+      if (this.store.bindingHasRun(bindingId) && !reservation) {
+        return { ok: false, reason: "conflict", message: "The first capture cannot resume. Choose Skip workflow handoff." };
+      }
+      if (reservation && this.store.externalExpectationFor(reservation.id)?.expectedHeadSha !== expectation.data.expectedHeadSha) {
+        return { ok: false, reason: "conflict", message: EXTERNAL_PIN_CONFLICT };
+      }
+      if (this.captureLocks.has(binding.noteKey)) {
+        return { ok: false, reason: "conflict", message: "Wait for the previous capture to finish, then retry finalization." };
+      }
+      const blocked = this.externalCaptureBlock({ ...binding, sessionId: session.id });
+      if (blocked) return blocked;
+      const ineligible = this.options.externalBindingEligibility?.({ sessionId: session.id, source: input.source });
+      if (ineligible) return { ok: false, reason: "ineligible_session", message: ineligible };
+      const attached = this.attachBinding(binding, session.id, now, "resume_handoff");
+      if (!attached.ok) return attached;
+      binding = attached.value;
+    }
+    const replay = (run: WorkflowRun, submission: WorkflowSubmission): WorkflowRuntimeMutation<WorkflowSubmitResult> => {
+      if (binding.deliveryMode === "live") {
+        const accepted = this.acceptedExternalReceipt(bindingId, key, expectation.data.expectedHeadSha);
+        if (accepted?.submissionId !== submission.id || accepted.runId !== run.id) {
+          if (run.status === "cancelled") {
+            return { ok: false, reason: "conflict", message: "The first capture was cancelled. Choose Skip workflow handoff to continue without review." };
+          }
+          return { ok: false, reason: "conflict", message: run.status === "capturing"
+            ? "The first workflow capture is still in progress. Wait for it to finish before retrying finalization."
+            : "Workflow has not accepted the first capture. Retry finalization or skip the workflow handoff." };
+        }
+      }
+      return { ok: true, value: { run, submission }, idempotent: true };
+    };
     const existing = this.store.submissionByTrigger(key);
     if (existing) {
       const existingRun = this.store.getRun(existing.runId);
@@ -5809,18 +5927,43 @@ export class WorkflowManager {
           current: pinned,
         };
       }
-      const latest = this.store.latestSubmission(existingRun.id);
-      if (existingRun.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE
-          || this.externalFeedbackDecisionsChanged(existingRun, binding, latest)) {
+      // Replaying a Live handoff returns round one's receipt, even after Workflow has
+      // advanced the run. Only Preview refreshes decisions via the external caller.
+      const latest = binding.deliveryMode === "preview" ? this.store.latestSubmission(existingRun.id) : null;
+      if (latest && (existingRun.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE
+          || this.externalFeedbackDecisionsChanged(existingRun, binding, latest))) {
         return this.resubmit(existingRun.id, { requestId: `external-decisions:${latest?.id ?? existing.id}` }, now);
       }
       const receipt = latest?.triggerSource === "manual" ? latest : existing;
-      if (receipt.status !== "failed") {
-        return {
-          ok: true,
-          value: { run: existingRun, submission: receipt },
-          idempotent: true,
-        };
+      if (receipt.status !== "failed" || (binding.deliveryMode === "live" && !this.failedExternalCapture(bindingId, key))) {
+        return replay(existingRun, receipt);
+      }
+      // Direct Preview + Manual callers retry by repeating the original request.
+      // Ensemble explicitly sends false to replay a saved refusal without recapture.
+      const retryFailedCapture = input.retryFailedCapture
+        ?? (binding.deliveryMode === "preview" && binding.triggerMode === "manual");
+      const replayInitial = receipt.id === existing.id && !retryFailedCapture;
+      // Only a saved mismatch can be replayed against its original checkout checkpoint.
+      // Resuming any other failed Live capture could make newer work a fresh reset target.
+      const failedLiveCapture = binding.deliveryMode === "live"
+        && existingRun.currentPhase !== "external_artifact_mismatch";
+      if (replayInitial && (existingRun.currentPhase === "stale_capture" || failedLiveCapture)) {
+        const failure = workflowCaptureFailure({
+          status: existingRun.status, phase: existingRun.currentPhase, gateState: existingRun.gateState,
+        });
+        return { ok: false, reason: "stale_capture", message: failure?.error ?? "The initial workflow capture could not be verified." };
+      }
+      const blocked = this.externalCaptureBlock(binding);
+      if (blocked) {
+        // The caller may lose this response too. Retire the saved restore checkpoint
+        // before returning so a later wake cannot reset the checkout when trust returns.
+        if (existingRun.currentPhase === "external_artifact_mismatch") {
+          this.recordExternalCaptureDenial(receipt, blocked.message);
+        }
+        return blocked;
+      }
+      if (replayInitial && existingRun.currentPhase === "external_artifact_mismatch") {
+        return { ...EXTERNAL_ARTIFACT_MISMATCH, current: existingRun.gateState };
       }
       const resumed = this.store.resumeCapture(
         existingRun.id,
@@ -5828,13 +5971,7 @@ export class WorkflowManager {
         CAPTURE_RESUMABLE_PHASES,
         now,
       );
-      if (!resumed) {
-        return {
-          ok: true,
-          value: { run: existingRun, submission: receipt },
-          idempotent: true,
-        };
-      }
+      if (!resumed) return replay(existingRun, receipt);
       this.publishRun(resumed.run.id);
       return this.captureAndActivate(
         binding,
@@ -5846,6 +5983,25 @@ export class WorkflowManager {
         // and reading the durable copy is what makes that true by construction.
         pinned,
       );
+    }
+    // A lost refusal must not become permission to recapture on a later wake.
+    // Only the explicit retry may proceed to the live policy check and reservation.
+    if (binding.deliveryMode === "live" && !input.retryFailedCapture) {
+      const refusal = this.store.externalClaimRefusal(binding.id);
+      if (refusal === EXTERNAL_SESSION_UNAVAILABLE.reason) return EXTERNAL_SESSION_UNAVAILABLE;
+      if (refusal === "transfer_hold") return EXTERNAL_TRANSFER_HOLD;
+      if (refusal) return { ok: false, reason: "unsupported_mode", message: refusal };
+    }
+    const blocked = this.externalCaptureBlock(binding);
+    if (blocked) {
+      if (blocked.reason === "session_unavailable") {
+        this.store.recordExternalClaimRefusal(binding.id, blocked.reason);
+      } else if (blocked.reason === "conflict") {
+        this.store.recordExternalClaimRefusal(binding.id, "transfer_hold");
+      } else if (blocked.reason === "unsupported_mode") {
+        this.store.recordExternalClaimRefusal(binding.id, blocked.message);
+      }
+      return blocked;
     }
     const active = this.store.activeRunForBinding(binding.id);
     if (active) {
@@ -5887,9 +6043,7 @@ export class WorkflowManager {
       { id: randomUUID(), triggerSource, triggerKey: key, context: {}, evidence: {}, now },
     );
     if ("expired" in created) return expiredConflict(created.expectedHeadSha);
-    if (created.idempotent) {
-      return { ok: true, value: { run: created.run, submission: created.submission }, idempotent: true };
-    }
+    if (created.idempotent) return replay(created.run, created.submission);
     this.publishRun(created.run.id);
     return this.captureAndActivate(
       binding,
@@ -6916,10 +7070,10 @@ export class WorkflowManager {
       );
       return;
     }
-    const capturedHead = submission.prHeadSha
-      ?? (fullContext?.success ? fullContext.data.evidence.headSha : null);
-    const submittedHead = capturedHead && repositoryRoot
-      ? await (this.options.resolveCommit ?? resolveCapturedCommit)(repositoryRoot, capturedHead).catch(() => null)
+    const submissionHead = submission.prHeadSha
+      ?? (fullContext?.success ? capturedHead(fullContext.data.evidence) : null);
+    const submittedHead = submissionHead && repositoryRoot
+      ? await (this.options.resolveCommit ?? resolveCapturedCommit)(repositoryRoot, submissionHead).catch(() => null)
       : null;
     if (submission.mode === "inspector_only" && state.prKey) {
       // A new round is already immutable here. If the PR moved during rev-parse,
@@ -6994,7 +7148,7 @@ export class WorkflowManager {
           waitReason: "reviewed_tree_changed",
           reviewedContent: {
             submissionId: parent.id,
-            headSha: accepted.data.evidence.headSha,
+            headSha: capturedHead(accepted.data.evidence),
             treeOid: acceptedTree,
             publishedTreeOid: publishedTree,
           },
@@ -7272,29 +7426,68 @@ export class WorkflowManager {
     session: Session,
     triggerMode: WorkflowBinding["triggerMode"],
     deliveryMode: WorkflowBinding["deliveryMode"],
-  ): WorkflowRuntimeMutation<never> | null {
-    if (transferForNote(noteKeyFor(session))) return { ok: false, reason: "conflict", message: TRANSFER_HOLD_REASON };
+  ): WorkflowRuntimeRefusal | null {
+    if (transferForNote(noteKeyFor(session))) return EXTERNAL_TRANSFER_HOLD;
+    const message = this.bindingPolicyIssue({ triggerMode, deliveryMode }, session.cwd, session.repoRoot, [session.agent]);
+    return message ? { ok: false, reason: "unsupported_mode", message } : null;
+  }
+
+  /** Preview/create know the canonical checkout and candidate harnesses before a session exists. */
+  externalBindingIssue(
+    modes: WorkflowVersion["bindingDefaults"],
+    repoRoot: string,
+    agents: AgentType[],
+  ): string | null {
+    return externalWorkflowModeIssue(modes, featureEnabled(ENSEMBLE_LIVE_REVIEW_FLAG_ID))
+      ?? this.bindingPolicyIssue(modes, repoRoot, repoRoot, agents);
+  }
+
+  private bindingPolicyIssue(
+    { triggerMode, deliveryMode }: Pick<WorkflowBinding, "triggerMode" | "deliveryMode">,
+    cwd: string | null,
+    repoRoot: string | null,
+    agents: AgentType[],
+  ): string | null {
     if (deliveryMode === "live") {
-      const config = getWorkflowPolicy();
-      if (!config.liveEnabled || !repoAllowlisted(session.cwd, session.repoRoot, config.repoAllowlist)) {
-        return {
-          ok: false,
-          reason: "unsupported_mode",
-          message: "Live delivery requires Workflows Live mode and an allowlisted repository",
-        };
-      }
+      const block = liveDeliveryLaunchBlock(getWorkflowPolicy(), cwd, repoRoot);
+      if (block) return block.fix === "workflow-live-delivery"
+        ? "Enable Live delivery in Settings → Workflows, then retry."
+        : "Grant Workflows act for this repository in Settings → Trust, then retry.";
     }
     if (triggerMode === "foreman_complete") {
-      const harness = harnessFor(session.agent);
-      if (!getForemanConfig().enabled || !harness.hooks || !harness.workQueue) {
-        return {
-          ok: false,
-          reason: "unsupported_mode",
-          message: "Foreman Complete requires Foreman plus measured hook and work-queue capabilities",
-        };
+      if (!getForemanConfig().enabled) return "Enable Foreman for Foreman Complete, then retry.";
+      for (const agent of agents) {
+        const harness = harnessFor(agent);
+        if (!harness.hooks || !harness.workQueue) {
+          return `Foreman Complete requires hooks and a work queue. Choose a compatible agent instead of ${agent}, or a Manual workflow.`;
+        }
       }
     }
     return null;
+  }
+
+  /** A claim may predate a restart or a revocation. Reauthorize only work still to be captured. */
+  private externalCaptureBlock(binding: WorkflowBinding): WorkflowRuntimeRefusal | null {
+    if (binding.deliveryMode !== "live") return null;
+    const message = externalWorkflowModeIssue(binding, featureEnabled(ENSEMBLE_LIVE_REVIEW_FLAG_ID));
+    if (message) return { ok: false, reason: "unsupported_mode", message };
+    const session = binding.sessionId ? this.registry.getSession(binding.sessionId) : null;
+    if (!session || session.state === "exited" || noteKeyFor(session) !== binding.noteKey) {
+      return EXTERNAL_SESSION_UNAVAILABLE;
+    }
+    return this.bindingModeBlock(session, binding.triggerMode, binding.deliveryMode);
+  }
+
+  /** Park the original reservation for explicit retry or skip, including on mismatch replay. */
+  private recordExternalCaptureDenial(submission: WorkflowSubmission, message: string): void {
+    const now = Date.now();
+    const { runId, id: submissionId } = submission;
+    this.store.transact(() => {
+      if (submission.status !== "failed") this.store.setSubmissionState(submissionId, "failed", now);
+      this.store.setRunState(runId, "blocked", "capture_error", { error: message }, now);
+      this.store.appendEvent(runId, "capture_error", { submissionId, error: message }, now);
+    });
+    this.publishRun(runId);
   }
 
   private bindingWorkflowBlock(
@@ -8534,7 +8727,7 @@ export class WorkflowManager {
     repositoryRoot: string | null,
   ): Promise<string | null> {
     const context = WorkflowContextSnapshotSchema.safeParse(child.context);
-    const headSha = context.success ? context.data.evidence.headSha : null;
+    const headSha = context.success ? capturedHead(context.data.evidence) : null;
     if (!headSha || !repositoryRoot) return null;
     const resolve = this.options.resolveCommit ?? resolveCapturedCommit;
     return resolve(repositoryRoot, headSha).catch(() => null);
@@ -9332,7 +9525,9 @@ export class WorkflowManager {
     allowUnchanged = false,
     expectation?: WorkflowCaptureExpectation,
   ): Promise<WorkflowRuntimeMutation<WorkflowSubmitResult>> {
-    if (externallySourced(run)) {
+    // Preflight can replace the evidence before the first review without opening a repair round.
+    const firstPreflight = submission.round === 1 && submission.refinementReason === "evidence_preflight";
+    if (externallySourced(run) && (binding.deliveryMode !== "live" || submission.triggerSource === run.triggerSource || firstPreflight)) {
       expectation ??= this.store.externalExpectationFor(run.id) ?? undefined;
       if (!expectation) return { ok: false, reason: "conflict", message: "The external run has no pinned artifact." };
     }
@@ -9501,9 +9696,11 @@ export class WorkflowManager {
           || (session && boundary.transcriptSeal !== undefined ? captureTranscriptFileChanged(session, boundary, verifiedTranscriptVersion) : false);
       };
       const readRevision = this.options.captureCheckoutRevision ?? captureCheckoutRevision;
+      let checkoutRevision: string | null = null;
       const checks = {
         rejected, finalChange,
         guardCheckout: async ({ boundary, raw }: WorkflowRawCaptureRead): Promise<CaptureCheckoutGuard | undefined> => {
+          checkoutRevision = null;
           if (!boundary.checkout) return undefined;
           let watch = openCheckoutWatch();
           try {
@@ -9514,6 +9711,7 @@ export class WorkflowManager {
               first = await readRevision(boundary.checkout, raw.evidence, signal, null);
             }
             if (!first.revision) throw new CaptureInputChanged(first.changed ?? "unverifiable checkout revision");
+            checkoutRevision = first.revision;
             const changed = () => watch?.changed() ?? false;
             const needsComparison = () => watch?.needsComparison() ?? false;
             const compare = async () => {
@@ -9577,7 +9775,7 @@ export class WorkflowManager {
       const checkpoint = priorCapture.data?.evidence;
       const current = captured?.context.evidence;
       const publicationChanged = !recovered && checkpoint?.publication && current && (
-        checkpoint.headSha !== current.headSha || checkpoint.contentTreeOid !== current.contentTreeOid
+        !matchesCapturedHead(checkpoint, current) || checkpoint.contentTreeOid !== current.contentTreeOid
         || checkpoint.publication.treeOid !== current.publication?.treeOid
       );
       if (!captured || (publicationChanged && !draftCapture.replacesCheckoutCheckpoint)) {
@@ -9596,11 +9794,17 @@ export class WorkflowManager {
           message,
         };
       }
-      const capturedEvidence = captured.context.evidence;
-      if (probe?.proof && !this.pullRequestWriting.unchangedProofMatches(binding, probe, capturedEvidence)) {
-        throw new Error("The checkout changed after the no-change proof. Stage a pull request draft for fresh review.");
-      }
-      const pullRequestDraft = this.pullRequestWriting.validateCaptureDraft(run, binding, draftCapture, capturedEvidence);
+      // Git and compaction both yield. A denial must survive a lost response before
+      // either a restore checkpoint or an accepted capture can become durable.
+      const recheckLiveCapture = () => {
+        if (!expectation || binding.deliveryMode !== "live") return null;
+        const denied = this.externalCaptureBlock(binding);
+        if (!denied) return null;
+        this.recordExternalCaptureDenial(submission, denied.message);
+        return denied;
+      };
+      const afterGit = recheckLiveCapture();
+      if (afterGit) return afterGit;
       // An externally sourced submission proves it captured the artifact it was told to,
       // and it proves it HERE: before the raw evidence is persisted and before a single
       // provider token is spent. A matching HEAD is not enough - uncommitted changes would
@@ -9610,21 +9814,22 @@ export class WorkflowManager {
       const mismatch = expectation ? expectationMismatch(expectation, captured.context) : null;
       if (mismatch) {
         this.store.setSubmissionState(submission.id, "failed", Date.now());
-        this.store.setRunState(run.id, "blocked", "external_artifact_mismatch", mismatch, Date.now());
+        this.store.setRunState(run.id, "blocked", "external_artifact_mismatch", {
+          ...mismatch,
+          restoreCheckpoint: checkoutRevision ? restoreCheckpoint(checkoutRevision, captured.context.evidence) : null,
+        }, Date.now());
         this.store.appendEvent(run.id, "external_artifact_mismatch", {
           submissionId: submission.id,
           ...mismatch,
         }, Date.now());
         this.publishRun(run.id);
-        return {
-          ok: false,
-          reason: "artifact_mismatch",
-          message:
-            "The session is not at the expected commit with a clean working tree; "
-            + "restore the exact artifact and submit the same result again",
-          current: mismatch,
-        };
+        return { ...EXTERNAL_ARTIFACT_MISMATCH, current: mismatch };
       }
+      const capturedEvidence = captured.context.evidence;
+      if (probe?.proof && !this.pullRequestWriting.unchangedProofMatches(binding, probe, capturedEvidence)) {
+        throw new Error("The checkout changed after the no-change proof. Stage a pull request draft for fresh review.");
+      }
+      const pullRequestDraft = this.pullRequestWriting.validateCaptureDraft(run, binding, draftCapture, capturedEvidence);
       // The reservation was frozen with the submission. Re-open those sources and copy their
       // bytes into daemon-owned immutable storage after the external artifact guard, but
       // before raw context is persisted or the compaction model can spend a token.
@@ -9712,9 +9917,13 @@ export class WorkflowManager {
       }, Date.now());
       const contextExecutions = new Map<WorkflowLlmPurpose, JobExecution>();
       const contextCallIds = new Map<string, string>();
+      let attemptDenied: WorkflowRuntimeRefusal | null = null;
       const observerFor = (purpose: WorkflowLlmPurpose): StructuredAttemptObserver => ({
         start: (attempt, prompt) => {
           if (!this.captureIsActive(run.id, submission.id)) return false;
+          // A queued attempt can outlive the grant checked after Git capture.
+          attemptDenied = recheckLiveCapture();
+          if (attemptDenied) return false;
           // `onExecution` fires ahead of the first attempt, so this is populated by now. If
           // it somehow is not, skip the row rather than labelling it with a guess - `finish`
           // finds no id and does nothing, and a missing ledger row is far easier to read
@@ -10013,6 +10222,7 @@ export class WorkflowManager {
           },
         }), "capture");
       }
+      if (attemptDenied) return attemptDenied;
       const currentRun = this.store.getRun(run.id);
       const currentSubmission = this.store.getSubmission(submission.id);
       if (
@@ -10028,6 +10238,8 @@ export class WorkflowManager {
           current: this.presentRun(currentRun),
         };
       }
+      const beforeActivation = recheckLiveCapture();
+      if (beforeActivation) return beforeActivation;
       const selectionSource = previousEvidenceSubmission(this.store, submission);
       const operatorAnswers = frozenIntent && binding.sessionId
         ? this.operatorAnswers(binding.sessionId, frozenIntent, run.id, binding)
@@ -10064,7 +10276,10 @@ export class WorkflowManager {
           observer: observerFor("pull_request_draft_preflight"),
           onExecution: (execution) => contextExecutions.set("pull_request_draft_preflight", execution),
         }), "capture");
+        if (attemptDenied) return attemptDenied;
         if (!this.captureIsActive(run.id, submission.id)) throw new Error("The submission stopped during pull request draft Preflight.");
+        const afterDraftAssessment = recheckLiveCapture();
+        if (afterDraftAssessment) return afterDraftAssessment;
         if (!draftAssessment) throw new PullRequestDraftPreflightUnavailable();
         if (draftAssessment.verdict === "needs_changes") {
           throw new Error(`Pull request draft Preflight requires changes. Stage a corrected draft for fresh review. ${draftAssessment.summary}`);

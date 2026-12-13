@@ -62,6 +62,44 @@ async function stageReviewedCandidate(h: Harness, candidate: PullRequestDraft["c
   return { binding: binding.value, session, scope };
 }
 
+test("revoking Live ensemble review during draft Preflight blocks the external submission", async t => {
+  const workflowPolicy = getWorkflowPolicy();
+  const liveReview = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "ensemble-live-review", enabled });
+  preview(true);
+  liveReview(true);
+  t.after(() => { setWorkflowPolicy(workflowPolicy); liveReview(false); preview(false); });
+  const assess = t.mock.fn(async () => {
+    setWorkflowPolicy({ repoAllowlist: [] });
+    return { kind: "ok" as const, value: { verdict: "pass" as const, summary: "The draft follows the selected instructions." } };
+  });
+  const h = await harness("live-ensemble-pr-preflight", { pullRequest: true, assessPullRequestDraft: assess });
+  t.after(() => h.stop());
+  h.reportIdle();
+  const head = h.full(h.head.sha);
+  h.captureHead.sha = head;
+  const source = { kind: "ensemble" as const, sourceId: "ensemble-pr-preflight", resultId: "winner" };
+  const bound = h.manager.ensureExternalBinding({ source, workflowVersionId: h.versionId, sessionId: h.sessionId });
+  assert.ok(bound.ok, JSON.stringify(bound));
+  const bindingId = bound.value.binding.id;
+  const session = h.registry.getSession(h.sessionId)!;
+  const scope = { version: 1 as const, repoSlot: "repo-01" };
+  const reader = h.manager.pullRequestWriting;
+  const selected = await reader.read(session, { ...scope, operation: "draft" });
+  await reader.stage(session, { ...scope, digest: selected.writing.digest,
+    candidate: { title: "fix(api): handle the reviewed response", body: "## Impact" } });
+
+  const result = await h.manager.submitExternal(bindingId, {
+    source, expectation: { expectedHeadSha: head, requireCleanWorktree: true },
+  });
+  assert.equal(assess.mock.callCount(), 1);
+  assert.ok(!result.ok && result.reason === "unsupported_mode", JSON.stringify(result));
+  assert.match(result.message, /Settings → Trust/);
+  const run = h.store.activeRunForBinding(bindingId)!;
+  assert.equal(run.currentPhase, "capture_error");
+  assert.equal(h.store.latestSubmission(run.id)!.status, "failed");
+  assert.deepEqual(h.store.listDeliveries(run.id), []);
+});
+
 function fakeGithubReadback(t: TestContext) {
   const directory = tempDir("writing-github-readback-");
   const binary = join(directory, "gh");

@@ -31,7 +31,7 @@ import { relative, sep } from "node:path";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
 import { readWorkflowRepositoryHead, workflowCheckoutPath, type WorkflowRepositoryHead } from "./context.ts";
 import { readUnchangedRepository, unchangedRepositoryMatchesEvidence, type UnchangedRepositoryProof } from "./unchanged-repository.ts";
-import { resolveCapturedCommit, resolveCommitTree } from "./commit-id.ts";
+import { capturedHead, resolveCapturedCommit, resolveCommitTree } from "./commit-id.ts";
 import { publicationBaseMatches, publicationSourceMatches, pullRequestReadbackProblem } from "./pull-request-readback.ts";
 import { isDeepStrictEqual } from "node:util";
 import type { PullRequestCandidateCheckout, WorkflowStore } from "./store.ts";
@@ -600,12 +600,14 @@ export class WorkflowPullRequestWriting {
 async function checkoutMatchesReviewedHead(checkout: string, evidence: WorkflowContextSnapshot["evidence"], head: string): Promise<boolean> {
   const tree = workflowPublicationTree(evidence);
   if (tree) return await resolveCommitTree(checkout, head).catch(() => null) === tree;
-  return !!evidence.headSha && !workflowHasUnpublishedChanges(evidence)
-    && await resolveCapturedCommit(checkout, evidence.headSha).catch(() => null) === head;
+  const reviewedHead = capturedHead(evidence);
+  return !!reviewedHead && !workflowHasUnpublishedChanges(evidence)
+    && await resolveCapturedCommit(checkout, reviewedHead).catch(() => null) === head;
 }
 
 function candidateMatchesCheckout({ headOid, treeOid }: PullRequestCandidateCheckout, evidence: WorkflowContextSnapshot["evidence"]): boolean {
-  const head = evidence.headSha;
-  const matchesHead = head === headOid || (!!head && !!headOid && (headOid.startsWith(head) || head.startsWith(headOid)));
+  const head = capturedHead(evidence);
+  const matchesHead = head === headOid || (evidence.headOid === undefined && !!head && !!headOid
+    && (headOid.startsWith(head) || head.startsWith(headOid)));
   return matchesHead && treeOid === evidence.contentTreeOid;
 }

@@ -544,7 +544,7 @@ function openDbAt(home: string) {
   );
 }
 
-test("version 140 gets a recovery point before the reviewed PR schema is installed", () => {
+test("version 142 gets a recovery point before the reviewed PR schema is installed", () => {
   const home = fixture("mission-database-backup-reviewed-pr-");
   const created = openDbAt(home);
   assert.equal(created.status, 0, created.stderr);
@@ -555,7 +555,7 @@ test("version 140 gets a recovery point before the reviewed PR schema is install
       DROP TABLE workflow_pull_request_drafts;
       ALTER TABLE inspector_prs DROP COLUMN observed_default_branch;
       ALTER TABLE inspector_prs DROP COLUMN observed_head_repository;
-      PRAGMA user_version = 140;
+      PRAGMA user_version = 142;
     `);
   } finally {
     source.close();
@@ -565,7 +565,7 @@ test("version 140 gets a recovery point before the reviewed PR schema is install
   assert.equal(opened.status, 0, opened.stderr);
   const backupRoot = join(home, "backups", "database");
   const backups = existsSync(backupRoot) ? readdirSync(backupRoot).filter(name => name.startsWith("pre-migration-")) : [];
-  assert.equal(backups.length, 1, "the version 140 upgrade must create a recovery point");
+  assert.equal(backups.length, 1, "the version 142 upgrade must create a recovery point");
 
   function reviewedPrSchema(path: string) {
     const db = new DatabaseSync(path, { readOnly: true });
@@ -584,7 +584,7 @@ test("version 140 gets a recovery point before the reviewed PR schema is install
   }
 
   assert.deepEqual(reviewedPrSchema(join(backupRoot, backups[0]!)), {
-    version: 140, draftTable: false, observationColumns: [],
+    version: 142, draftTable: false, observationColumns: [],
   });
   assert.deepEqual(reviewedPrSchema(sourcePath), {
     version: CURRENT_DATABASE_SCHEMA_VERSION, draftTable: true,

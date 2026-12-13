@@ -318,8 +318,8 @@ test("report-only edits preserve publication identity but refresh the evidence p
   const after = await captureWorkflowPublication(root);
   assert.equal(after.publication.treeOid, before.publication.treeOid);
   assert.notEqual(after.contentTreeOid, before.contentTreeOid);
-  const old = { ...evidence(before), headSha: "abcd", diffFingerprint: "same", workingTreeStatus: ["?? docs/"] };
-  const probe = { headSha: old.headSha, diffFingerprint: old.diffFingerprint, workingTreeStatus: old.workingTreeStatus,
+  const old = { ...evidence(before), headSha: before.headOid!.slice(0, 7), diffFingerprint: "same", workingTreeStatus: ["?? docs/"] };
+  const probe = { headSha: old.headSha, headOid: after.headOid, diffFingerprint: old.diffFingerprint, workingTreeStatus: old.workingTreeStatus,
     contentTreeOid: after.contentTreeOid, publicationVersion: 1 as const,
     localArtifactHashes: before.publication.localArtifacts };
   assert.equal(probeMatchesEvidence(probe, old), false);

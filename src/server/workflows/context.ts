@@ -69,7 +69,7 @@ import type { Registry } from "../registry.ts";
 import { noteKeyFor } from "../registry.ts";
 import { readStandards } from "../standards.ts";
 import { run } from "../util/exec.ts";
-import { FULL_SHA } from "./commit-id.ts";
+import { capturedHead, FULL_SHA, matchesCapturedHead } from "./commit-id.ts";
 import { captureWorktreeTree, isolatedGitEnvironment } from "../git/worktree-tree.ts";
 import { captureWorkflowPublication } from "./publication.ts";
 import { inspectCheckoutTextArtifact } from "./images.ts";
@@ -1231,6 +1231,7 @@ async function readRepositoryEvidence(
   statusFingerprint: string;
   standards: ReturnType<typeof readStandards>;
   contentTreeOid: string | null;
+  headOid: string | null;
   publication: WorkflowContextSnapshot["evidence"]["publication"];
   artifacts: NonNullable<WorkflowContextSnapshot["evidence"]["artifacts"]>;
   reviewCommit: string | null;
@@ -1241,7 +1242,7 @@ async function readRepositoryEvidence(
     if (reviewSnapshot || captureCodeRabbit) throw new Error("Could not capture repository content tree without a checkout");
     return {
       diff: await computeSessionDiff(null), allStatus: [], status: [], statusTruncated: false,
-      statusFingerprint: sha(""), standards: readStandards(null, []), contentTreeOid: null,
+      statusFingerprint: sha(""), standards: readStandards(null, []), contentTreeOid: null, headOid: null,
       publication: undefined, artifacts: [], reviewCommit: null,
       repositoryFingerprint: sha("no checkout"), coderabbit: undefined,
     };
@@ -1271,7 +1272,7 @@ async function readRepositoryEvidence(
   // already, and only the persisted capture derives it against the review snapshot.
   const { committed: _derived, ...fingerprintedCodeRabbit } = coderabbit ?? {};
   const repositoryFingerprint = sha(JSON.stringify({
-    headSha: diff.headSha,
+    headSha: headOid,
     contentTreeOid,
     ...(coderabbit ? { coderabbit: fingerprintedCodeRabbit } : {}),
     patch: diff.patch,
@@ -1284,7 +1285,7 @@ async function readRepositoryEvidence(
       truncated: doc.truncated,
     })),
   }));
-  return { ...work, standards, contentTreeOid, publication, artifacts, reviewCommit, coderabbit, repositoryFingerprint };
+  return { ...work, standards, contentTreeOid, headOid, publication, artifacts, reviewCommit, coderabbit, repositoryFingerprint };
 }
 
 function sourceFingerprintFields(
@@ -1302,7 +1303,7 @@ function sourceFingerprintFields(
     ...(context.operatorAnswers?.length ? { operatorAnswersDigest: operatorAnswersDigest(context.operatorAnswers) } : {}),
     ...(context.pullRequestDraft !== undefined ? { pullRequestDraft: context.pullRequestDraft } : {}),
     ...(context.pullRequestBase !== undefined ? { pullRequestBase: context.pullRequestBase } : {}),
-    headSha: context.evidence.headSha,
+    headSha: capturedHead(context.evidence),
     contentTreeOid: context.evidence.contentTreeOid ?? null,
     publication: context.evidence.publication ?? null,
     ...(context.evidence.coderabbit ? { coderabbit: context.evidence.coderabbit } : {}),
@@ -1728,6 +1729,7 @@ export async function readWorkflowContextRaw(
     evidence: {
       ...(coderabbit ? { coderabbit } : {}),
       headSha: diff.headSha,
+      headOid: repository.headOid,
       contentTreeOid,
       ...(publication ? { publication } : {}),
       artifacts,
@@ -1818,6 +1820,7 @@ export async function readWorkflowContext(
  * pre-filter into the full capture it exists to guard.
  */
 export interface WorkflowEvidenceProbe {
+  headOid?: string | null;
   contentTreeOid?: string;
   publicationVersion?: 1;
   localArtifactHashes?: Array<{ path: string; sha256: string | null }>;
@@ -1839,7 +1842,7 @@ export async function readWorkflowEvidenceProbe(
   const checkout = workflowCheckoutPath(binding, session);
   if (!checkout) throw new Error("The bound session has no working directory");
   const work = await readRepositoryWorkEvidence(checkout, await reviewDiffBase(registry, binding, session));
-  const { treeOid: contentTreeOid } = await captureWorktreeTree(checkout);
+  const { treeOid: contentTreeOid, headOid } = await captureWorktreeTree(checkout);
   // Git can normalize distinct report bytes to one blob. Re-read only the prior snapshot's
   // retained paths, without rediscovering or validating report groups on every observer tick.
   let artifactRoot: string | null = null;
@@ -1856,6 +1859,7 @@ export async function readWorkflowEvidenceProbe(
     contentTreeOid,
     publicationVersion: 1,
     localArtifactHashes,
+    headOid,
     headSha: work.diff.headSha,
     workingTreeStatus: work.status,
     diffFingerprint: sha(JSON.stringify({
@@ -1885,7 +1889,7 @@ export function probeMatchesRepositoryContent(
     && (probe.contentTreeOid === undefined || probe.contentTreeOid === evidence.contentTreeOid)
     && hashes.length === retained.length
     && retained.every((artifact) => hashes.some((hash) => hash.path === artifact.path && hash.sha256 === artifact.sha256))
-    && probe.headSha === evidence.headSha
+    && matchesCapturedHead(evidence, probe)
     && workingTreeStatusDigest(probe.workingTreeStatus) === ("workingTreeStatusDigest" in evidence
       ? evidence.workingTreeStatusDigest : workingTreeStatusDigest(evidence.workingTreeStatus))
     && probe.diffFingerprint === evidence.diffFingerprint;

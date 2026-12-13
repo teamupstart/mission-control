@@ -27,6 +27,8 @@ export const CODE_BLOCK_COPY_FLAG_ID = "code-block-copy" as const;
 
 export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as const;
 
+export const SETUP_TOURS_FLAG_ID = "setup-tours" as const;
+
 export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
 
 /**
@@ -497,6 +499,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Only the operator can enable Gemini integration.",
     keywords: ["gemini", "google", "antigravity", "agy", "harness", "agent", "sdk", "cli"],
+  },
+  {
+    id: SETUP_TOURS_FLAG_ID,
+    label: "Guided tours in Setup",
+    description: "Move Help & tours from the Settings sidebar to an illustrated Guided tours tab in Setup.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["setup", "tours", "walkthroughs", "gallery", "help"],
   },
   {
     id: CODE_BLOCK_COPY_FLAG_ID,

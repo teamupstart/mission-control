@@ -437,11 +437,19 @@ the provider registry behind the palette is built to take.
 
 ### Guided tours
 
+Open **Settings > Help & tours** to browse or start a tour. With the
+[Guided tours in Setup preview](feature-flags.md#guided-tours-in-setup) on, those links move to
+**Settings > Setup > Guided tours**. Setup opens on **Machine checks**. Select **Guided tours**
+or find it in the command palette to see an illustrated card for each available tour, its
+description and length. **Start** launches that tour directly. **Browse tours** opens the
+picker with learning goals and the startup preference. Switching tabs keeps the selected
+machine checks in place.
+
 Mission Control runs at most one tour at a time, from one engine. A tour is a **definition**
 registered under a `TourId`: its stops, what each stop needs on screen, what it says while
 that is still arriving, and where it goes when the fleet moves underneath it. Everything a
-tour is discovered through is derived from that registration - the Settings rail's **Help &
-tours** footer draws one row per registered tour, the palette's **Do** group draws one command
+tour is discovered through is derived from that registration - Settings draws one shortcut per
+available tour, the palette's **Do** group draws one command
 row per registered tour, and both hand the engine a tour id. There is no per-tour Settings
 row, palette provider, overlay, controller, or target registry.
 
@@ -522,23 +530,24 @@ see it.
 
 A tour whose entry needs a preview is offered only while that preview is on: **Practice voice**
 needs voice (`availableTourEntries` in `src/web/tour/entries.ts`), and the picker, the palette and
-Help & tours all list it from that one rule. Its announcement stays owed while voice is off, so the
+Settings all list it from that one rule. Its announcement stays owed while voice is off, so the
 first picker opening with voice on makes it. The automatic opening also waits for the event
 stream's first snapshot, which carries the flags: deciding before it would read such a tour as
 unavailable and settle without announcing it.
 
 **Dismiss**, the close button, Escape, or the backdrop closes the picker for the current
 document. Refocusing, navigating, or reconnecting does not reopen it. **Browse tours** in
-**Settings > Help & tours** or the command palette reopens it regardless of the saved preference.
+Settings or the command palette reopens it regardless of the saved preference.
 The existing direct tour shortcuts remain. A dirty draft keeps the picker beneath the ordinary
 leave dialog: Cancel keeps the draft; Discard and leave changes route, then **Start this tour**
 must be pressed again.
 
-Five tours are registered, and none stores progress or resumes. Exiting a tour restores the
+The five spotlight tours do not store progress. [Practice voice](voice.md) runs on its own page and resumes.
+Exiting a spotlight tour restores the
 page, asset, and control it started from, unless its entry declares an exit route because
 handing that page over is the point; see **Follow the review**, **Set up this machine** and
 **Meet your residents** below. Finishing or exiting a
-tour does not reopen the picker. Each tour can always be started manually at stop one.
+tour does not reopen the picker. Each spotlight tour can always be started manually at stop one.
 
 The tour names, stage titles, stage descriptions, and stage definition lists have one authored
 location per tour: [`tours/see-work.md`](../tours/see-work.md),
@@ -553,7 +562,7 @@ TypeScript definition because they are executable tour behavior rather than edit
 
 #### See the work
 
-**See the work** starts from the Settings rail's **Help & tours** footer or **Start See the
+**See the work** starts from Settings or **Start See the
 work tour** in the palette's **Do** group. It teaches
 the operating half of the product and runs an isolated evaluation of `driver.js@1.8.0`. It has
 no resume state, new top-bar control, or chapter beyond this one guided sequence:
@@ -617,7 +626,7 @@ a pull request, or runs a retro.
 
 #### Author what runs
 
-**Author what runs** in the same **Help & tours** footer, or **Start Author what runs tour**
+**Author what runs** in Settings, or **Start Author what runs tour**
 in the palette, teaches the AUTHORING half: the Library's four editable assets, and the
 workflow that composes them into a definition of done. It is fifteen stops and nineteen
 spotlights - five stops spend two beats on one lesson - plus a centered closing card.
@@ -691,7 +700,7 @@ no tour active.
 
 #### Follow the review
 
-**Follow the review** in the same **Help & tours** footer, or **Start Follow the review
+**Follow the review** in Settings, or **Start Follow the review
 tour** in the palette, teaches the VERIFICATION half from the run's side: what a workflow is,
 how one attaches to work, and one real run of the built-in No-Mistakes Review read in the
 order the run executes. It is thirteen stops and fourteen spotlights - the Inspector stop
@@ -760,7 +769,7 @@ exists to draw the rail and no surviving invoker reclaims focus first.
 #### Set up this machine
 
 **Set up this machine** is the startup picker’s recommended preview, and it can also be
-started directly from the Settings rail's **Help & tours** footer or **Start Set up this machine
+started directly from Settings or **Start Set up this machine
 tour** in the palette. Its subject is finding and using two panels rather than reading either,
 so it is seven stops and deliberately walks neither the dependency families nor the grant
 cells. The first four are what this machine CAN do:
@@ -816,7 +825,7 @@ than by the panel that renders it.
 
 #### Meet your residents
 
-**Meet your residents** starts from the Settings rail's **Help & tours** footer, **Start Meet your
+**Meet your residents** starts from Settings, **Start Meet your
 residents tour** in the palette, or the startup picker, which announces it once to profiles that
 predate it. It advertises the built-in **Agent Shepherd**, shows how a resident is made your own,
 then where running residents live. Ten stops, in two halves. The first seven stand on the

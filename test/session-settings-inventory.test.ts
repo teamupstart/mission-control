@@ -47,6 +47,7 @@ test("the final inventory assigns each searchable Settings control, including ge
 const neverWrite = (): never => assert.fail("inventory reads must never mutate owners");
 
 const nonPreferenceControls = {
+  "setup-tours": "Browse and start tours in the dashboard.",
   "voice-roster": "Derived from resident and session call signs.",
   "native-worktree-pools": "Pool status and individual lease operations.",
   "repository-index-rescan": "Rescans the filesystem.",

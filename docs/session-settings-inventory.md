@@ -66,6 +66,7 @@ follow the dashboard's feature and build gates.
 | `voice-focus-bring-forward` | 3 | Read/write | `voice.focusBringsForward` lets a voice focus ("focus Steve", "switch to Steve", "swap to Steve") bring Mission Control forward over another app. Off by default: the conversation is prepared behind it and a notice says to switch. |
 | `voice-focus-spoken` | 3 | Read/write | `voice.focusSpoken` speaks one short line after a voice focus, in Mission Control's voice, while Speak replies aloud is on. On by default. |
 | `voice-plan-forms` | 3 | Read/write | `voice.planFormsByVoice` controls form filling. Submission still requires a separate operator gesture. |
+| `voice-speech-speed` | 3 | Read/write | `voice.speech.speedIncrease` adjusts [Speech speed](voice.md#speech-speed) for Mission Control voices. |
 | `voice-heard-log` | 3 | Read/write and action | `voice.heardLog` keeps the text of what voice heard for seven days. A session can turn it off. Turning it on requires the operator because it keeps ambient speech. Clear log is an operator action in Settings > Voice. |
 | `voice-custom-words` | 3 | Read/write | `voice.customWords` is a versioned replacement of the whole custom word list: each entry's `word`, up to five `heardAs` forms and a `boost` of `gentle`, `normal` or `strong`. Available while the `voice` and `voice-custom-words` flags are on. A write states the voice config revision it replaces. |
 | `grill-first-defaults` | 2 | Read/write | `skills.grillFirstKinds`, a versioned replacement of the task-kind list |

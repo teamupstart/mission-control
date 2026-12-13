@@ -13,7 +13,8 @@ import type { LongAnswerLevel } from "@shared/voice-direct-answers.ts";
 import type { HeldLineKind } from "@shared/voice-call-holds.ts";
 
 export interface VoiceSynthesizer {
-  synthesize(text: string, voice: VoiceSpeechVoice, signal?: AbortSignal): Promise<{ wav: Uint8Array<ArrayBuffer>; durationMs: number }>;
+  synthesize(text: string, voice: VoiceSpeechVoice, options?: { signal?: AbortSignal; speed?: number }):
+    Promise<{ wav: Uint8Array<ArrayBuffer>; durationMs: number }>;
   warm(): void;
   stop(): void;
 }
@@ -35,6 +36,7 @@ interface SpeechDeps {
   target(purpose: VoiceSpeechJob["purpose"], voice?: VoiceSpeechVoice): { instance: string; voice: VoiceSpeechVoice; parts?: boolean } | null;
   changed(): void;
   synthesizer?: VoiceSynthesizer;
+  speechSpeed?(): number;
   /** The at-most-once owner for announcements. Without it no announcement is admitted. */
   claims?: Pick<AnnouncementClaims, "admit" | "handOff">;
   /**
@@ -175,6 +177,8 @@ interface Playback {
   wav?: Uint8Array<ArrayBuffer>;
   timer?: unknown;
   synthesis?: AbortController;
+  /** The neural speed picked at first synthesis, used for every part of this job. */
+  speed?: number;
   unanswered?: boolean;
   confirmBy?: number;
   onStop?: "failed" | "stopped" | "timed-out" | "finished";
@@ -580,6 +584,7 @@ export class VoiceSpeechManager {
     item.partsAllowed = !!announcement && !!target.parts && target.voice.engine === "neural";
     const deadline = this.deps.now() + VOICE_SPEECH_PREPARE_LIMIT_MS;
     if (target.voice.engine === "neural") {
+      const speed = item.speed ??= this.deps.speechSpeed?.() ?? 1;
       this.deps.changed();
       if (!this.jobs.has(job.id)) return;
       const expire = () => this.finish(item, "failed");
@@ -597,7 +602,7 @@ export class VoiceSpeechManager {
         item.synthesis = new AbortController();
         try {
           // A multi-part job synthesizes its first part now, within the preparation deadline.
-          const audio = await this.synth.synthesize(item.parts?.[0] ?? job.text, target.voice, item.synthesis.signal);
+          const audio = await this.synth.synthesize(item.parts?.[0] ?? job.text, target.voice, { signal: item.synthesis.signal, speed });
           if (!this.jobs.has(job.id)) return;
           if (this.deps.now() >= deadline) return expire();
           delete item.synthesis;
@@ -707,7 +712,7 @@ export class VoiceSpeechManager {
     const timer = this.deps.setTimer ? this.deps.setTimer(failed, VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS)
       : setTimeout(failed, VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS).unref();
     item.next = { controller, timer };
-    this.synth.synthesize(parts[index]!, job.voice, controller.signal).then(audio => {
+    this.synth.synthesize(parts[index]!, job.voice, { signal: controller.signal, speed: item.speed }).then(audio => {
       const pending = item.next;
       if (!pending || !("controller" in pending) || pending.controller !== controller || !this.jobs.has(job.id)) return;
       this.clearTimer(timer);

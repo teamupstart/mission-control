@@ -114,6 +114,39 @@ test("arrow keys move between Voice tabs and wrap at the ends", async ({ dashboa
   await expect(panel(page, "Listening")).toBeVisible();
 });
 
+test("Speech speed defaults to 25% faster and saves both keyboard endpoints", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  await page.goto(daemon.baseURL + "/#/settings/voice");
+  await page.keyboard.press("Meta+k");
+  await page.getByRole("combobox", { name: "Search everything" }).fill("speech speed");
+  await page.getByRole("option", { name: /^Speech speed, setting/ }).click();
+  await expect(tab(page, "Spoken replies")).toHaveAttribute("aria-selected", "true");
+
+  const replies = panel(page, "Spoken replies");
+  const slider = replies.getByRole("slider", { name: "Speech speed" });
+  await expect(slider).toHaveValue("25");
+  await expect(replies.getByText("25% faster")).toBeVisible();
+  await expect(slider).toHaveAccessibleDescription("Applies to Mission Control voices. Apple voices use their usual speed.");
+  await capture(page, "speech-speed-default");
+
+  const savedSpeed = async () => {
+    const response = await page.request.get(daemon.baseURL + "/api/voice/config");
+    return (await response.json()).config.speech.speedIncrease;
+  };
+  await slider.press("End");
+  await expect(slider).toHaveValue("100");
+  await expect(slider).toHaveAttribute("aria-valuetext", "100% faster");
+  await expect.poll(savedSpeed).toBe(100);
+
+  await slider.press("Home");
+  await expect(slider).toHaveValue("0");
+  await expect(replies.getByText("0% (Normal)")).toBeVisible();
+  await expect.poll(savedSpeed).toBe(0);
+  await page.reload();
+  await openVoiceTab(page, "Spoken replies");
+  await expect(slider).toHaveValue("0");
+});
+
 test("a settings search result opens the Voice tab that holds its control and flashes it", async ({ dashboard: page, daemon }) => {
   await enableVoice(daemon);
   await page.goto(daemon.baseURL + "/#/settings/voice");

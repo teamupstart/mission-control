@@ -202,6 +202,7 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
       field("voice", "cancelWindow.seconds", "voice-cancel-window", { label: "Voice cancel window in seconds" }),
       field("voice", "whenUnsure", "voice-when-unsure", { choices: choices(VOICE_WHEN_UNSURE) }),
       field("voice", "speech.playback", "voice-spoken-replies", { label: "Speak replies aloud" }),
+      field("voice", "speech.speedIncrease", "voice-speech-speed"),
       ...([
         ["workStarted", "Work started"],
         ["completionAcknowledgment", "Completion acknowledgment"],

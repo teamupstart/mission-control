@@ -72,6 +72,17 @@ test("the published helper synthesizes non-silent PCM for all ten published voic
       assertSpeech(t, voice.name, wav, durationMs);
     });
   }
+  await t.test("the same sentence generates shorter, non-silent audio at 1.25x and 2x", async t => {
+    const text = "The next update is ready for you.";
+    const voice = { engine: "neural", id: VOICE_SPEECH_DEFAULT_NEURAL } as const;
+    const normal = await synth.synthesize(text, voice);
+    assertSpeech(t, "1x", normal.wav, normal.durationMs);
+    for (const speed of [1.25, 2]) {
+      const { wav, durationMs } = await synth.synthesize(text, voice, { speed });
+      assertSpeech(t, `${speed}x`, wav, durationMs);
+      assert.ok(Math.abs(durationMs - normal.durationMs / speed) < 10, `${durationMs} ms at ${speed}x vs ${normal.durationMs} ms at 1x`);
+    }
+  });
 });
 
 // The packaged daemon is an Electron utility process and forks the helper with that runtime.

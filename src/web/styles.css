@@ -45906,6 +45906,8 @@ button.vi { cursor: pointer; }
 
 .voice-spoken-replies .kb-row, .voice-spoken-replies .kb-row-controls { flex-wrap: wrap; }
 .voice-spoken-replies .kb-row-controls { min-width: 0; max-width: 100%; }
+.voice-speech-speed input { width: 140px; accent-color: var(--select); }
+.voice-speech-speed span { min-width: 11ch; font-size: 12px; font-variant-numeric: tabular-nums; }
 .voice-picker-row {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);

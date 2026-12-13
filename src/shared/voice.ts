@@ -7,7 +7,10 @@
 // field means or which mode a set of facts produces. A phase that needs a new capability id adds it to
 // `VOICE_CAPABILITY_IDS` below.
 
-import { SpeechVoiceSchema, SpeechHelloSchema, SpeakDirectiveSchema, type VoiceSpeechState } from "./voice-speech.ts";
+import {
+  SpeechVoiceSchema, SpeechHelloSchema, SpeakDirectiveSchema, SpeechSpeedIncreaseSchema,
+  VOICE_SPEECH_SPEED_INCREASE, type VoiceSpeechState,
+} from "./voice-speech.ts";
 import { z } from "zod";
 import type { SpokenName } from "./voice-names.ts";
 import type { HeardCaptureMode } from "./voice-heard-log.ts";
@@ -213,6 +216,7 @@ export const VoiceConfigSchema = z.object({
     voice: SpeechVoiceSchema.nullable().default(null),
     /** Whether a listener that can play speech may speak samples and questions aloud. */
     playback: z.boolean().default(true),
+    speedIncrease: SpeechSpeedIncreaseSchema.default(VOICE_SPEECH_SPEED_INCREASE.default),
   }).prefault({}),
   /**
    * What sessions and residents may announce aloud while the `voice-spoken-replies` preview is on.
@@ -269,7 +273,9 @@ export const VoiceConfigPatchSchema = z.object({
     enabled: z.boolean(),
     seconds: z.number().int().min(VOICE_CANCEL_WINDOW_SECONDS.min).max(VOICE_CANCEL_WINDOW_SECONDS.max),
   }).partial().strict(),
-  speech: z.object({ voice: SpeechVoiceSchema.nullable(), playback: z.boolean() }).partial().strict(),
+  speech: z.object({
+    voice: SpeechVoiceSchema.nullable(), playback: z.boolean(), speedIncrease: SpeechSpeedIncreaseSchema,
+  }).partial().strict(),
   spokenReplies: z.strictObject(spokenReplyFields).partial(),
   whenUnsure: z.enum(VOICE_WHEN_UNSURE),
   planFormsByVoice: z.boolean(),

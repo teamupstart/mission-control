@@ -3,12 +3,13 @@ import {
   type DirectAnswerScope, type DirectAnswerIntent, type SpokenAnswerLevel,
 } from "@shared/voice-direct-answers.ts";
 import { useRef, useState } from "react";
+import { VOICE_SPEECH_SPEED_CONTROL } from "@shared/settings-controls.ts";
 import { REPLY_RETENTION_DAYS, VOICE_CONFIG_DEFAULTS, type ReplyFilingMode, type ReplyScope, type VoiceConfigPatch, type VoiceState } from "@shared/voice.ts";
 import { VOICE_INBOX_REPLIES_FLAG, type ReplyMute } from "@shared/voice-replies.ts";
 import { SPOKEN_REPLIES_PRIVACY_NOTE, VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { VOICE_SPEECH_MODELS, VOICE_SPEECH_NEURAL_VOICES } from "@shared/voice-models.ts";
-import { resolveSpeechVoice, type VoiceSpeechCatalog, type VoiceSpeechVoice } from "@shared/voice-speech.ts";
+import { resolveSpeechVoice, VOICE_SPEECH_SPEED_INCREASE, type VoiceSpeechCatalog, type VoiceSpeechVoice } from "@shared/voice-speech.ts";
 import { api } from "../lib/api.ts";
 import type { VoiceConfigState } from "../useVoiceConfig.ts";
 import { Tooltip } from "./Tooltip.tsx";
@@ -243,6 +244,7 @@ export function SpokenReplies({ state, voice, replyMutes }: {
   const inboxReplies = useFeatureFlag(VOICE_INBOX_REPLIES_FLAG);
   const answerLength = useFeatureFlag(VOICE_ANSWER_LENGTH_FLAG);
   const auditionRequest = useRef<AbortController | null>(null);
+  const speedSave = useRef<Promise<unknown> | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [sampleId, setSampleId] = useState<string>();
   const { config, update } = state;
@@ -263,6 +265,8 @@ export function SpokenReplies({ state, voice, replyMutes }: {
   const canPlay = output?.available === true;
   const sampleReason = pendingVoice || !canPlay ? status : speech?.job?.purpose === "ask" ? "Wait for the spoken question to finish." : undefined;
   const playback = config?.speech.playback ?? true;
+  const speedIncrease = config?.speech.speedIncrease ?? VOICE_SPEECH_SPEED_INCREASE.default;
+  const speedLabel = speedIncrease === 0 ? "0% (Normal)" : `${speedIncrease}% faster`;
   const automatic = speech && (canPlay || output?.code === "speech_voice_unavailable" || output?.code === "speech_playback_off")
     ? resolveSpeechVoice(VOICE_CONFIG_DEFAULTS, speech.catalog).voice : null;
   const downloadSize = model?.totalBytes ? `${Number((model.totalBytes / 1_000_000).toFixed(1))} MB` : "";
@@ -294,6 +298,13 @@ export function SpokenReplies({ state, voice, replyMutes }: {
     } else {
       const request = new AbortController();
       auditionRequest.current = request;
+      // The slider can queue another save while this sample waits.
+      let pendingSave: typeof speedSave.current;
+      do {
+        pendingSave = speedSave.current;
+        await pendingSave;
+        if (request.signal.aborted) return;
+      } while (pendingSave !== speedSave.current);
       const result = await api.auditionVoiceSpeech(request.signal);
       auditionRequest.current = null;
       if (request.signal.aborted) return;
@@ -319,6 +330,19 @@ export function SpokenReplies({ state, voice, replyMutes }: {
                 onChange={e => void update({ speech: { playback: e.target.checked } })} aria-label="Speak replies aloud" />
             </label>
           </Tooltip>
+        </div>
+      </div>
+      <div className="kb-row" data-anchor={VOICE_SPEECH_SPEED_CONTROL.anchor}>
+        <div className="kb-row-text">
+          <label className="kb-row-label" htmlFor="speech-speed">{VOICE_SPEECH_SPEED_CONTROL.label}</label>
+          <span className="kb-row-desc" id="speech-speed-desc">{VOICE_SPEECH_SPEED_CONTROL.description}</span>
+        </div>
+        <div className="kb-row-controls voice-speech-speed">
+          <input id="speech-speed" type="range" min={VOICE_SPEECH_SPEED_INCREASE.min}
+            max={VOICE_SPEECH_SPEED_INCREASE.max} value={speedIncrease} disabled={!config}
+            aria-describedby="speech-speed-desc" aria-valuetext={speedLabel}
+            onChange={e => { speedSave.current = update({ speech: { speedIncrease: e.target.valueAsNumber } }); }} />
+          <span aria-hidden="true">{speedLabel}</span>
         </div>
       </div>
       <div className="kb-row" data-anchor="voice/focus-spoken">

@@ -210,8 +210,16 @@ function withAnnouncementsAdded(current: UiConfig, patch: UiConfigPatch): UiConf
 /** The daemon is the sole writer. Keep this check and write synchronous so the first answer wins. */
 export function answerNamePrompt(answer: NamePromptAnswer): boolean {
   if (getUiConfig(false).namePromptSeen) return false;
-  setUiConfig(answer);
+  writeUiConfig({ ...answer, namePromptSeen: true });
   return true;
+}
+
+type DaemonUiPatch = UiConfigPatch & Pick<UiConfig, "whatsNewSeen">;
+
+export function setUiConfig(patch: DaemonUiPatch): UiConfig {
+  // A full config can satisfy a partial TypeScript type even with extra fields.
+  if ("namePromptSeen" in patch) throw new Error("namePromptSeen is owned by the name prompt");
+  return writeUiConfig(patch.operatorName === undefined ? patch : { ...patch, namePromptSeen: true });
 }
 
 /**
@@ -223,7 +231,7 @@ export function answerNamePrompt(answer: NamePromptAnswer): boolean {
  * per-key would make a reset-to-default unexpressible - dropping an override is exactly
  * an absent key - and `resetAll` would silently do nothing.
  */
-export function setUiConfig(patch: UiConfigPatch & Pick<UiConfig, "whatsNewSeen">): UiConfig {
+function writeUiConfig(patch: DaemonUiPatch & { namePromptSeen?: true }): UiConfig {
   // The stored schema reads an unknown skin as Default (a downgrade must still open), so the
   // merged parse below would quietly store Default for a bad id. Refuse it here instead, as
   // the route's patch schema does, so no caller can write a skin by accident.
@@ -234,10 +242,6 @@ export function setUiConfig(patch: UiConfigPatch & Pick<UiConfig, "whatsNewSeen"
     patch = { ...patch, whatsNewSeen: [...new Set([...(current.whatsNewSeen ?? []), ...patch.whatsNewSeen])] };
   }
   patch = withAnnouncementsAdded(current, patch);
-  // Choosing a name settles onboarding in the same write. A stale window cannot re-arm it.
-  if (patch.operatorName !== undefined || (current.namePromptSeen && patch.namePromptSeen === false)) {
-    patch = { ...patch, namePromptSeen: true };
-  }
   const next = UiConfigSchema.parse({ ...current, ...patch });
   // A dismissal can arrive before the browser has adopted its legacy preferences.
   // Keep just the history until the first actual preference write.

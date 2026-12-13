@@ -86,9 +86,10 @@ test("an upgrade without UI preferences owes the name prompt across restarts unt
   assert.equal(setUiConfig({ richText: false }).namePromptSeen, false);
   assert.equal(uiConfigView().configured, true);
   assert.deepEqual(getUiConfig().whatsNewSeen, ["board"]);
-  setUiConfig({ namePromptSeen: true });
+  assert.equal(answerNamePrompt({ namePromptSeen: true }), true);
   closeDb();
   assert.equal(getUiConfig().namePromptSeen, true);
+  assert.deepEqual(getUiConfig().whatsNewSeen, ["board"]);
   assert.equal(getUiConfig().operatorName, "Commander");
 });
 
@@ -99,13 +100,24 @@ test("only an upgrade owes a name prompt, and dismissing it preserves Commander 
   assert.equal(getUiConfig().namePromptSeen, false);
   setUiConfig({ richText: false });
   assert.equal(getUiConfig().namePromptSeen, false);
-  setUiConfig({ namePromptSeen: true });
+  assert.equal(answerNamePrompt({ namePromptSeen: true }), true);
   closeDb();
   const config = getUiConfig();
   assert.equal(config.namePromptSeen, true);
   assert.equal(config.operatorName, "Commander");
   assert.deepEqual(config.announcedTours, ["residents"]);
-  assert.equal(setUiConfig({ namePromptSeen: false }).namePromptSeen, true);
+  assert.equal(answerNamePrompt({ namePromptSeen: true }), false);
+});
+
+test("ordinary preference writes cannot acknowledge or reopen the name prompt", () => {
+  for (const seen of [false, true]) {
+    setAppConfig(APP_CONFIG_ENTRIES.ui, { namePromptSeen: seen, operatorName: "Avery" });
+    const snapshot = { ...getUiConfig(), namePromptSeen: !seen, operatorName: "Commander" };
+    assert.throws(() => setUiConfig(snapshot), /namePromptSeen/);
+    closeDb();
+    assert.equal(getUiConfig().namePromptSeen, seen);
+    assert.equal(getUiConfig().operatorName, "Avery");
+  }
 });
 
 test("a late prompt answer cannot overwrite Settings, a prior answer, or a dismissal", () => {
@@ -142,7 +154,7 @@ for (const length of [1, 80]) {
 test("invalid names leave the prompt pending and preserve Commander", () => {
   setAppConfig(APP_CONFIG_ENTRIES.ui, { layout: "console" });
   for (const operatorName of ["   ", "a".repeat(81), "a\nb", "<spoken>"]) {
-    assert.throws(() => setUiConfig({ operatorName, namePromptSeen: true }));
+    assert.throws(() => setUiConfig({ operatorName }));
     assert.equal(getUiConfig().namePromptSeen, false);
     assert.equal(getUiConfig().operatorName, "Commander");
   }

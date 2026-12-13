@@ -12,9 +12,13 @@ import { tempDir } from "./temp-root.mjs";
 // An approval of the failed head cannot leak across that repair into the second gate.
 const home = tempDir("mission-workflow-inspector-restart-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const {
+  closeDb,
   adoptInspectorPr,
   openDb,
   updateInspectorPr,

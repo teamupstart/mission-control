@@ -14,11 +14,12 @@ process.env.HARNESS_HOME = home;
 process.env.MISSION_HOME = home;
 const dir = tempDir("mission-http-shutdown-routes-tx-");
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   rmSync(dir, { recursive: true, force: true });
 });
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");

@@ -37,7 +37,7 @@ process.env.HERDR_BIN = join(home, "missing-herdr");
 process.env.MISSION_CLAUDE_BIN = "/bin/echo";
 process.env.MISSION_PI_BIN = "/bin/echo";
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const {
   upsertSessionLaunchTurn,
   getSessionLaunchTurn,
@@ -67,6 +67,7 @@ const { collectHits } = await import("../src/web/lib/find.ts");
 const assignRoots: string[] = [];
 
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   for (const root of assignRoots) rmSync(root, { recursive: true, force: true });
   delete process.env.MISSION_CLAUDE_BIN;

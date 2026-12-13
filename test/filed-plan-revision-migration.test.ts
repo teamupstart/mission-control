@@ -25,7 +25,10 @@ old.exec(`DROP INDEX idx_reviews_revises;
   PRAGMA user_version = 46`);
 old.close();
 const db = await import("../src/server/db.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("version 46 upgrade adds the revision columns and index, and every existing form revises nothing", () => {
   const d = db.openDb();

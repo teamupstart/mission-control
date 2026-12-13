@@ -19,10 +19,13 @@ const { parseRemoteConfig, needsGhDefaultPin } = await import("../src/shared/git
 const { ensureGhDefaultRepository } = await import("../src/server/github/repository.ts");
 const { prepareTaskRepositories } = await import("../src/server/task-repository-preparation.ts");
 const { sweepOnce } = await import("../src/server/task-sources/sweeper.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 
 openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const FORK = "git@github.com:me/fork.git";
 const PARENT = "https://github.com/org/parent.git";

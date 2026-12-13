@@ -21,7 +21,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-schedule-sse-");
 process.env.MISSION_HOME = home;
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const store = await import("../src/server/schedules/store.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
@@ -29,7 +29,10 @@ const { ScheduleManager } = await import("../src/server/schedules/manager.ts");
 type ScheduleManagerT = InstanceType<typeof ScheduleManager>;
 type RegistryT = InstanceType<typeof Registry>;
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 openDb();
 
 const T0 = Date.parse("2026-07-23T08:00:00Z");

@@ -25,7 +25,7 @@ process.env.MISSION_HOME = home;
 const { buildApp } = await import("../src/server/routes.ts");
 const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
 const { Registry } = await import("../src/server/registry.ts");
-const { claimNextPendingTurn, createPendingTurn, listPendingTurns } = await import(
+const { closeDb, claimNextPendingTurn, createPendingTurn, listPendingTurns } = await import(
   "../src/server/db.ts"
 );
 const { interruptSession } = await import("../src/server/sdk/control.ts");
@@ -42,7 +42,10 @@ type Registry = import("../src/server/registry.ts").Registry;
 type PaneDeps = import("../src/server/actions.ts").PaneDeps;
 type TerminalExec = import("../src/server/terminal/exec.ts").TerminalExec;
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const HEADERS = { host: "127.0.0.1:7317" };
 

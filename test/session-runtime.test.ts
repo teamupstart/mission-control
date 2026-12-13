@@ -33,14 +33,17 @@ const home = tempDir("mission-session-runtime-");
 // importing anything that resolves it, which is why every server import below is dynamic.
 process.env.MISSION_HOME = home;
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry, SDK_SESSION_ID_PREFIX } = await import("../src/server/registry.ts");
 const { SdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
 const { getSdkSession } = await import("../src/server/sdk/store.ts");
 const { activePaneDialog, reportBucket } = await import("../src/shared/session.ts");
 const { canMessage, canWriteTo } = await import("../src/shared/pane.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 openDb();
 

@@ -20,7 +20,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-outcome-ledger-receipt-");
 process.env.HARNESS_HOME = home;
 
-const { bindTaskWorkEpisode, markWorkEpisodeMerged, openDb, recordWorkEpisodeRepoPr, reserveRetroFollowup } = await import("../src/server/db.ts");
+const { closeDb, bindTaskWorkEpisode, markWorkEpisodeMerged, openDb, recordWorkEpisodeRepoPr, reserveRetroFollowup } = await import("../src/server/db.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
@@ -36,7 +36,10 @@ const { answerApproves } = await import("../src/server/outcome-ledger/receipt.ts
 const { approvalKeyOf } = await import("../src/server/outcome-ledger/git.ts");
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 afterEach(async () => {
   await drainLessonPublication();
   for (const table of [

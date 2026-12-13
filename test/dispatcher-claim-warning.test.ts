@@ -31,7 +31,9 @@ const { WorktreeClaimSchema } = await import("../src/shared/protocol.ts");
 type SdkSupervisor = import("../src/server/sdk/supervisor.ts").SdkSupervisor;
 type Session = import("../src/shared/types.ts").Session;
 
+const { closeDb } = await import("../src/server/db.ts");
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   delete process.env.MISSION_CLAUDE_BIN;
   delete process.env.MISSION_MCP_SERVER;

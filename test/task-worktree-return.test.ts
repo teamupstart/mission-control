@@ -35,7 +35,10 @@ const {
   TaskWorktreeRetentionObserver, defaultRetentionObserverDeps, defaultRetentionCleanupDeps,
   createDaemonRetentionObserver, taskResourceGeneration, RETENTION_WINDOW_MS: WEEK, backgroundWorktreeRetentionStatus,
 } = await import("../src/server/task-worktree-retention.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const DAY = WEEK / 7;
 let sequence = 0;

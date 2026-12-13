@@ -12,7 +12,7 @@ const home = tempDir("mission-harnesses-cfg-");
 // Set before importing anything that resolves the state dir.
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const {
   getHarnessesConfig,
   resolveDispatchTerminalBackend,
@@ -20,7 +20,10 @@ const {
 } = await import("../src/server/harnesses.ts");
 const { HarnessesConfigPatchSchema } = await import("../src/shared/protocol.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   openDb().exec("DELETE FROM app_config");

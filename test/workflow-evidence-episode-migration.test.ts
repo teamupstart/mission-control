@@ -46,11 +46,14 @@ raw.exec(`
 `);
 raw.close();
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { WorkflowStore } = await import("../src/server/workflows/store.ts");
 const db = openDb();
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("an upgraded evidence table gains a nullable intent-episode stamp", () => {
   const columns = db.prepare("PRAGMA table_info(workflow_evidence_staging)").all() as unknown as Array<{

@@ -28,7 +28,7 @@ const { dialogMarker } = await import("../src/server/foreman/pending.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
-const { loadHumanResolvedReviews, openDb } = await import("../src/server/db.ts");
+const { closeDb, loadHumanResolvedReviews, openDb } = await import("../src/server/db.ts");
 const { isHumanResolvedReview } = await import("../src/shared/review-item.ts");
 
 type Registry_ = InstanceType<typeof Registry>;
@@ -39,7 +39,10 @@ type SdkSupervisor = import("../src/server/sdk/supervisor.ts").SdkSupervisor;
 type TaskManager = import("../src/server/tasks.ts").TaskManager;
 type QueueManager = import("../src/server/queue.ts").QueueManager;
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 openDb();
 

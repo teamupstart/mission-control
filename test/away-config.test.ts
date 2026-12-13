@@ -12,12 +12,15 @@ const home = tempDir("mission-away-cfg-");
 // Set before importing anything that resolves the state dir.
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { getAwayConfig, setAwayConfig, stallThresholds } = await import(
   "../src/server/away/config.ts"
 );
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   openDb().exec("DELETE FROM app_config");

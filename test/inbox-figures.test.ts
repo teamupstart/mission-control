@@ -19,9 +19,12 @@ import { mkReport } from "./helpers/report-fixture.ts";
 
 const home = tempDir("mission-inbox-figures-");
 process.env.HARNESS_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry, invalidatesReportCounts } = await import("../src/server/registry.ts");
 const { setUiConfig } = await import("../src/server/ui-config.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");

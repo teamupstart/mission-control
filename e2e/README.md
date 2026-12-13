@@ -153,6 +153,15 @@ history seen by dispatch. The state-lock regression pauses a write halfway throu
 checks that inspection still sees the previous complete reservation. Failed browser tests
 attach their daemon log before the isolated fixture home is removed.
 
+Fixture daemons do not wait on the disk. On Linux the runner keeps its temp root, and with it
+every daemon home, fixture repository and browser profile, on the memory-backed `/dev/shm`.
+On a CI runner with throttled disk writes, the database and `git` syncs of four concurrent
+boots once kept a whole shard of daemons from answering `/api/health` in 30 seconds. The
+`daemon` fixture also switches off the 10 GiB free-space floor right after boot, because a
+memory mount or a runner short of disk would otherwise put a "Disk space is running low"
+banner over the layout geometry specs measure. Specs about that warning set their own floor.
+See [Test temp directories](../docs/test-temp-dirs.md#the-e2e-root-lives-in-memory-on-linux).
+
 The native-probe fixture test asserts the production one-second probe request separately from
 its bounded child execution budget. It verifies JavaScript refusal and status classification,
 including a stalled test worker, without making host scheduling part of that contract.

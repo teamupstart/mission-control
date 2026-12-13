@@ -12,7 +12,11 @@ import { tempDir } from "./temp-root.mjs";
 // the poller never visits it to confirm or retract a chip at all.
 const home = realpathSync(tempDir("resident-pr-chip-"));
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { Registry } = await import("../src/server/registry.ts");
 

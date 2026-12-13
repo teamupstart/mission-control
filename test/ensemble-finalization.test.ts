@@ -17,7 +17,7 @@ import { deferred } from "./helpers/deferred.ts";
 const home = tempDir("mission-ensemble-final-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { EnsembleStore, clearEnsembleTables } = await import("../src/server/ensembles/store.ts");
 const { EnsembleEngine } = await import("../src/server/ensembles/engine.ts");
 const { ensemblePayload } = await import("../src/shared/ensemble.ts");
@@ -26,7 +26,10 @@ import type { EnsembleFinalizeDeps } from "../src/server/ensembles/engine.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearEnsembleTables(db));
 
 function harness(finalize: EnsembleFinalizeDeps) {

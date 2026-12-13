@@ -49,7 +49,7 @@ writeFileSync(process.env.MISSION_MCP_SERVER, "// not executed by this test\n");
 const { Registry } = await import("../src/server/registry.ts");
 const { Dispatcher } = await import("../src/server/dispatcher.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
-const { openDb, getStandingInstructions, insertStandingInstructions, moveStandingInstructions } = await import(
+const { closeDb, openDb, getStandingInstructions, insertStandingInstructions, moveStandingInstructions } = await import(
   "../src/server/db.ts"
 );
 const { upsertSdkSession } = await import("../src/server/sdk/store.ts");
@@ -76,6 +76,7 @@ const MISSION_DESCRIPTOR = { serverName: "mission-control", command: "/usr/bin/n
 const clones: string[] = [];
 
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   for (const root of clones) rmSync(root, { recursive: true, force: true });
   delete process.env.MISSION_CLAUDE_BIN;

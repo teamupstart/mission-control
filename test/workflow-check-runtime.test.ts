@@ -31,7 +31,7 @@ import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 const home = realpathSync(tempDir("mission-check-runtime-"));
 process.env.HARNESS_HOME = home;
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { CheckLeaseManager, CheckLeaseStore, GitCheckTreeProvider } =
   await import("../src/server/workflows/check-lease.ts");
 const { CheckRuntime } = await import("../src/server/workflows/check-runtime.ts");
@@ -91,6 +91,7 @@ after(() => {
       // The temp tree is about to be deleted wholesale; a failed unregister costs nothing.
     }
   }
+  closeDb();
   rmSync(home, { recursive: true, force: true });
 });
 

@@ -1,8 +1,9 @@
 // Used only by the fixture provider binaries inside the executor's disposable provider cwd.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 
 const emit = value => process.stdout.write(JSON.stringify(value) + "\n");
@@ -151,6 +152,14 @@ function rotatedLoginRejection(prompt) {
 
 export async function runFakeRepositoryReview(provider, argv) {
   writeFileSync(new URL("../repository-provider-invoked", import.meta.url), provider);
+  // Optional browser evidence uses the installed CLI for startup only. Model turns
+  // always continue through the offline fixture below.
+  const inventoryCli = new URL("../codex-inventory-cli", import.meta.url);
+  if (provider === "codex" && existsSync(inventoryCli)
+    && (argv.join(" ") === "--version" || argv.slice(0, 3).join(" ") === "mcp list --json")) {
+    execFileSync(fileURLToPath(inventoryCli), argv, { stdio: "inherit" });
+    return;
+  }
   if (argv.includes("--version")) {
     process.stdout.write(provider === "codex" ? "codex-cli 0.166.0\n" : "2.1.319 (Claude Code)\n");
     return;

@@ -40,12 +40,13 @@ const notice = await import("../src/server/skills/cleanup-notice.ts");
 const skillsConfig = await import("../src/server/skills/config.ts");
 const { applySkillsConfig, getSkillsConfig, reconcileSkills, setSkillsConfig, installedSkillsDirs } = skillsConfig;
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
 const { SESSION_SCOPED_SKILLS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 
 after(() => {
   for (const dir of Object.values(folders)) if (existsSync(dir)) chmodSync(dir, 0o755);
+  closeDb();
   rmSync(home, { recursive: true, force: true });
 });
 

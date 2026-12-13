@@ -14,6 +14,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-db-");
 process.env.HARNESS_HOME = home;
 const {
+  closeDb,
   openDb,
   upsertTask,
   getTask,
@@ -26,7 +27,10 @@ const {
   await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 /** The shared task fixture with this file's defaults on top. */
 const mkTask = (over: Partial<Task> = {}): Task =>

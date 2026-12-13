@@ -349,6 +349,11 @@ export function residentGrantScope(authority: ResidentAuthoritySection): Session
   return authority.controlOtherSessions ? "control" : null;
 }
 
+/** The session menu respects the resident's pinned inspection scope on every conversation. */
+export function residentSessionMenuScope(authority: ResidentAuthoritySection): SessionGrantScope {
+  return residentGrantScope(authority) ?? "control";
+}
+
 /** How many MCP servers one profile may select. */
 export const RESIDENT_MCP_SELECTION_MAX = 32;
 

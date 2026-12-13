@@ -35,7 +35,11 @@ const { Dispatcher } = await import("../src/server/dispatcher.ts");
 const { listProcesses } = await import("../src/server/discovery/processes.ts");
 const { launchedSessionMatcher } = await import("../src/server/terminal/launch-process.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const MISSION_DESCRIPTOR = { serverName: "mission-control", command: "/usr/bin/node", args: ["/m.mjs"], env: {} };
 

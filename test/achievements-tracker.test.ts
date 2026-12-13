@@ -11,7 +11,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-achievements-tracker-");
 process.env.HARNESS_HOME = home;
 
-const { openDb, markWorkEpisodeMerged, deleteTask } = await import("../src/server/db.ts");
+const { closeDb, openDb, markWorkEpisodeMerged, deleteTask } = await import("../src/server/db.ts");
 const { streamRegistryEvents, sseHandler } = await import("../src/server/sse.ts");
 const { Hono } = await import("hono");
 const { Registry } = await import("../src/server/registry.ts");
@@ -29,7 +29,10 @@ const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts
 type Tracker = ReturnType<typeof startAchievementTracker>;
 type AchievementSource = (typeof ACHIEVEMENT_SOURCES)[number];
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const FIXTURE_TABLES = [
   "achievement_unlocks", "achievement_batches", "achievement_progress", "achievement_meta",

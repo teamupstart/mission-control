@@ -24,7 +24,10 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-pipeline-migration-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 /**
  * A pre-feature database with real settings in it, and no pipeline table anywhere.
@@ -99,7 +102,7 @@ function seedPreFeatureDb(): void {
 
 seedPreFeatureDb();
 
-const { loadPipelineCommissions, openDb, loadPipelineRuns, pipelineStoredRepos } = await import(
+const { closeDb, loadPipelineCommissions, openDb, loadPipelineRuns, pipelineStoredRepos } = await import(
   "../src/server/db.ts"
 );
 const { getPipelinesConfig } = await import("../src/server/pipelines/config.ts");

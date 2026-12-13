@@ -18,13 +18,17 @@ const { ReviewManager } = await import("../src/server/reviews.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { setShippingConfig } = await import("../src/server/shipping/config.ts");
 const {
+  closeDb,
   openDb, createSnoozeInstructionPendingTurn, createPendingTurn, listPendingTurns,
   claimNextPendingTurn, markPendingTurnUncertain,
 } = await import("../src/server/db.ts");
 const { reserveSessionTransfer, updateSessionTransfer } = await import("../src/server/session-transfers/store.ts");
 const { reviewToolResult } = await import("../src/shared/review-item.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const PR = "https://github.com/example/repo/pull/91";
 const decisions = (question: string): PlanDecision[] => [

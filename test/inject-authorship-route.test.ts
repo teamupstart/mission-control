@@ -25,9 +25,12 @@ import { LIVE_RUN_DRAINING_CODE } from "../src/shared/daemon-protocol.ts";
 
 const home = tempDir("mission-inject-authorship-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");

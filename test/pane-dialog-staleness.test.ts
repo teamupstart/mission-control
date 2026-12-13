@@ -25,7 +25,7 @@ process.env.MISSION_HOME = home;
 // All value imports of server modules load AFTER the override: a static import above
 // would be hoisted past it, config.ts would stamp the real home, and this file would
 // open the live db - which it silently did until openDb learned to refuse.
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { annotatePaneState } = await import("../src/server/discovery/pane-mode.ts");
 // The counter is harness-neutral and lives beside the parser, not inside it - but it is
@@ -35,7 +35,10 @@ const { paneMissCount, paneReadLost, paneReadOk } = await import(
   "../src/server/discovery/capture-tolerance.ts"
 );
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 openDb();
 

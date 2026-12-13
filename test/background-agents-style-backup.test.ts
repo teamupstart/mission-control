@@ -14,10 +14,13 @@ import { tempDir } from "./temp-root.mjs";
  */
 const root = tempDir("background-agents-style-backup-");
 process.env.MISSION_HOME = join(root, "state");
-after(() => rmSync(root, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(root, { recursive: true, force: true });
+});
 
 const { getUiConfig, setUiConfig } = await import("../src/server/ui-config.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { captureSettingsConfig, stageSettingsConfigRestore, restoreSettingsConfigInTransaction } = await import(
   "../src/server/settings-backups/config-registry.ts"
 );

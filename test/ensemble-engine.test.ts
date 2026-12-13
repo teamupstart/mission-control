@@ -16,7 +16,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-ensemble-engine-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { EnsembleStore, clearEnsembleTables } = await import("../src/server/ensembles/store.ts");
 const { EnsembleEngine } = await import("../src/server/ensembles/engine.ts");
 const { EnsembleManager } = await import("../src/server/ensembles/manager.ts");
@@ -33,7 +33,10 @@ const {
 } = await import("./ensemble-fixture.ts");
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearEnsembleTables(db));
 
 function harness(now = () => 1000) {

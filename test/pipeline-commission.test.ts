@@ -14,6 +14,7 @@ const home = tempDir("mission-pipeline-commission-");
 process.env.HARNESS_HOME = join(home, "state");
 
 const {
+  closeDb,
   MAX_PIPELINE_COMMISSION_EVENTS,
   advancePipelineCommissionEvidence,
   countPipelineCommissionEvents,
@@ -60,7 +61,10 @@ const { overrideConductorIntegrationForTests } = await import("../src/server/pip
 overrideConductorIntegrationForTests(true);
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const repo = realpathSync(home);
 mkdirSync(repo, { recursive: true });

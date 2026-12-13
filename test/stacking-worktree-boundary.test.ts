@@ -25,9 +25,12 @@ process.env.MISSION_GIT_BIN = shim;
 const { resolveStackDiffBase } = await import("../src/server/stacking/diff-base.ts");
 const { defaultStackGitHub } = await import("../src/server/stacking/github.ts");
 const { computeStackedDiff } = await import("../src/server/diff.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync(realGit, args, {

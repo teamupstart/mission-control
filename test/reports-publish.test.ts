@@ -22,7 +22,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-reports-publish-");
 process.env.HARNESS_HOME = home;
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ReportManager, reportDocumentDir } = await import("../src/server/reports.ts");
@@ -35,7 +35,10 @@ type ReviewManager = import("../src/server/reviews.ts").ReviewManager;
 type TaskManager = import("../src/server/tasks.ts").TaskManager;
 type QueueManager = import("../src/server/queue.ts").QueueManager;
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const LOOPBACK = { host: "127.0.0.1:7317" };
 const PRODUCER = "00000000-0000-4000-8000-0000000000aa";

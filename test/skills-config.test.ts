@@ -28,7 +28,7 @@ process.env.PI_SKILLS_DIR = piSkills;
 process.env.GEMINI_SKILLS_DIR = geminiSkills;
 process.env.FLEET_SKILLS_DIR = catalogDir;
 
-const { openDb, setAppConfig } = await import("../src/server/db.ts");
+const { closeDb, openDb, setAppConfig } = await import("../src/server/db.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { applySkillsConfig, getSkillsConfig, reconcileSkills, skillsConfigProblem } = await import(
   "../src/server/skills/config.ts"
@@ -36,7 +36,10 @@ const { applySkillsConfig, getSkillsConfig, reconcileSkills, skillsConfigProblem
 const { skillDrift } = await import("../src/server/skills/reconcile.ts");
 const { readCatalog } = await import("../src/server/skills/catalog.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const NOW = 5_000_000;
 

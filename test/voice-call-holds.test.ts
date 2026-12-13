@@ -9,14 +9,17 @@ const home = tempDir("voice-call-holds-");
 // Set before importing anything that resolves the state dir.
 process.env.MISSION_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { CallHoldQueue, databaseCallHoldStore, memoryCallHoldStore } = await import("../src/server/voice/call-holds.ts");
 const { CALL_HOLD_LIMIT, estimatedSpeechMs, playLength } = await import("../src/shared/voice-call-holds.ts");
 type HeldLine = import("../src/shared/voice-call-holds.ts").HeldLine;
 type HeldPlaybackOutcome = import("../src/server/voice/call-holds.ts").HeldPlaybackOutcome;
 
 before(() => ensureNativeStateLockAddon());
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => openDb().exec("DELETE FROM voice_call_holds; DELETE FROM voice_call_hold_state;"));
 
 /** A player that records what it was asked to play and ends each line when the test says so. */

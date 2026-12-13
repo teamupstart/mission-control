@@ -18,10 +18,13 @@ process.env.HARNESS_HOME = home;
 const { freshRemoteBranchSha } = await import("../src/server/git/remote-default.ts");
 const { computeStackedDiff } = await import("../src/server/diff.ts");
 const { resolveStackDiffBase, StackDiffBaseError } = await import("../src/server/stacking/diff-base.ts");
-const { openDb, adoptInspectorPr, recordInspectorPrLineage, updateInspectorPr } = await import("../src/server/db.ts");
+const { closeDb, openDb, adoptInspectorPr, recordInspectorPrLineage, updateInspectorPr } = await import("../src/server/db.ts");
 const { defaultStackGitHub } = await import("../src/server/stacking/github.ts");
 openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, {

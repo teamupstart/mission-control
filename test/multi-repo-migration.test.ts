@@ -96,11 +96,14 @@ function seedPreFeatureDb(): void {
 
 seedPreFeatureDb();
 
-const { openDb, getTask, listTasks, upsertTask, taskReposFor, deleteTask } = await import(
+const { closeDb, openDb, getTask, listTasks, upsertTask, taskReposFor, deleteTask } = await import(
   "../src/server/db.ts"
 );
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("a pre-feature database still opens, and gains the multi-repo schema", () => {
   const d = openDb();

@@ -7,6 +7,7 @@ const home = tempDir("mission-retro-followup-");
 process.env.MISSION_HOME = home;
 
 const {
+  closeDb,
   bindTaskWorkEpisode,
   markWorkEpisodeMerged,
   recordWorkEpisodeRepoPr,
@@ -19,7 +20,10 @@ const { Registry } = await import("../src/server/registry.ts");
 const { RETRO_NO_CHANGE_OUTCOME, TaskManager } = await import("../src/server/tasks.ts");
 const { mkTask } = await import("./helpers/session-fixture.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function binding(over: {
   taskId: string;

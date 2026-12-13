@@ -18,7 +18,7 @@ const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { MISSION_MCP_TOOLS } = await import("../src/server/mission-mcp.ts");
-const { openDb, getTask: getStoredTask } = await import("../src/server/db.ts");
+const { closeDb, openDb, getTask: getStoredTask } = await import("../src/server/db.ts");
 const { applySkillsConfig } = await import("../src/server/skills/config.ts");
 const { SessionActionManager } = await import("../src/server/workflows/session-actions.ts");
 const { GRILL_SESSION_ACTION_ID } = await import("../src/server/workflows/builtin-session-actions.ts");
@@ -33,6 +33,7 @@ const { onAchievementSignal } = await import("../src/server/achievements/signals
 const roots: string[] = [];
 
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   for (const root of roots) rmSync(root, { recursive: true, force: true });
 });

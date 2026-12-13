@@ -29,7 +29,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-session-action-durability-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { WorkflowStore, WorkflowRowError, clearWorkflowTables, parseWorkflowSubmissionRow,
   parseWorkflowNodeAttemptRow, parseWorkflowDeliveryRow } =
   await import("../src/server/workflows/store.ts");
@@ -41,7 +41,10 @@ const { workflowPullRequestCiContract } = await import("../src/server/workflows/
 
 const db = openDb();
 const store = new WorkflowStore(db, [], [], []);
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearWorkflowTables(db));
 
 // ---- append-only tuples ------------------------------------------------------------------

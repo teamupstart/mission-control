@@ -22,7 +22,7 @@ process.env.MISSION_HOME = home;
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { worktreeSlotPath } = await import("../src/server/dispatcher.ts");
-const { bindTaskWorkEpisode, getTaskWorktreeRetention } = await import("../src/server/db.ts");
+const { closeDb, bindTaskWorkEpisode, getTaskWorktreeRetention } = await import("../src/server/db.ts");
 const { ArchiveManager } = await import("../src/server/archives/manager.ts");
 const { ArchiveCaptureStore } = await import("../src/server/archives/capture-store.ts");
 const { checkoutArchiveSegments } = await import("../src/server/archives/checkout-capture-plan.ts");
@@ -36,7 +36,10 @@ const {
 const {
   createDaemonRetentionObserver, backgroundWorktreeRetentionStatus, RETENTION_WINDOW_MS: WEEK,
 } = await import("../src/server/task-worktree-retention.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 /** Direct removal for a checkout with no local-only files: the guard only lets the delete run. */
 function removeWithoutArchive(

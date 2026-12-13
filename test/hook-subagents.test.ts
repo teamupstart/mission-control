@@ -16,7 +16,7 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-hook-subagents-");
 process.env.MISSION_HOME = home;
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { HookIngestSchema } = await import("../src/shared/protocol.ts");
 const { claudeHooks } = await import("../src/server/harness/claude/hooks.ts");
@@ -29,7 +29,10 @@ const { SUBAGENT_LIMIT, subagentActivityLine } = await import("../src/shared/sub
 const { HOOK_BACKGROUND_TASKS_MAX, backgroundTaskList, backgroundTasksTruncated } = await import(
   "../src/shared/hook-subagents.mjs"
 );
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 openDb();
 
 type Signal = Parameters<typeof reduceHookSubagents>[1][number];

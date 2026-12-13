@@ -56,9 +56,12 @@ function seedFailingLegacyDb(): void {
 
 seedFailingLegacyDb();
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("a failed home-name backfill rolls back the column addition", () => {
   assert.throws(() => openDb(), /reject home backfill/);

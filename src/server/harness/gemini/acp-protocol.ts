@@ -142,14 +142,18 @@ export interface AcpSessionModels {
   currentModelId?: string;
 }
 
-/** The account's plan, as agy names it on every session result (spike answer 22). */
+/** The account's plan (spike answer 22). API-key and ADC sessions can omit it. */
 export interface AcpAntigravityTier {
   name?: string;
   id?: string;
   upgradeUri?: string;
 }
 
-export interface AcpNewSessionResponse {
+export interface AcpConfigResponse {
+  configOptions?: Array<{ id: string; currentValue?: string }>;
+}
+
+export interface AcpNewSessionResponse extends AcpConfigResponse {
   sessionId: string;
   modes?: AcpSessionModes | null;
   models?: AcpSessionModels | null;
@@ -255,7 +259,7 @@ export type AcpSessionUpdate =
   | { sessionUpdate: "usage_update"; used?: number; size?: number }
   | { sessionUpdate: "available_commands_update" }
   | { sessionUpdate: "session_info_update"; title?: string }
-  | { sessionUpdate: "config_option_update" };
+  | ({ sessionUpdate: "config_option_update" } & AcpConfigResponse);
 
 export interface AcpSessionNotification {
   sessionId: string;

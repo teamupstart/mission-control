@@ -9,7 +9,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-command-artifacts-");
 process.env.MISSION_HOME = home;
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const {
   CommandArtifactReadError,
@@ -24,7 +24,10 @@ const db = openDb();
 const bodies = join(home, "command-output-test");
 const service = new WorkflowCommandArtifactService(db, bodies);
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function capture(attemptId: string, runId = "run-1") {
   return service.beginCapture({ runId, submissionId: "submission-1", attemptId });

@@ -16,11 +16,14 @@ import { tempDir } from "./temp-root.mjs";
 // snapshot. Set before importing anything that resolves the state directory.
 const home = tempDir("mission-sign-in-service-");
 process.env.HARNESS_HOME = join(home, "state");
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
 const { SIGN_IN_REASONS, SHAPING_SIGN_IN_CLIENTS, SHAPING_SIGNED_OUT_CONNECTIONS, ShaperManifestSchema, ShapingConfigSchema, ShapingSignInConfigSchema } = await import("../src/shared/shaping.ts");
-const { openDb, getAppConfig } = await import("../src/server/db.ts");
+const { closeDb, openDb, getAppConfig } = await import("../src/server/db.ts");
 const { captureSettingsConfig } = await import("../src/server/settings-backups/config-registry.ts");
 const { appConfigSignInRegistrations, signInRedirectUri, signInUses } = await import("../src/server/shaping/sign-in/index.ts");
 const { connectionId } = await import("../src/server/shaping/sign-in/connection.ts");

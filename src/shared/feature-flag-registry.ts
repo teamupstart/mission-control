@@ -7,18 +7,6 @@ import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
-/**
- * The one owner of the modv2 launcher's id: the first menu a fresh Claude Code session shows,
- * and the `start_dispatch` tool, in the modv2 plugin. The daemon offers the menu, and tells the
- * plugin it may register the tool, only while it is on. See `docs/headless-mode.md`.
- */
-export const MODV2_LAUNCHER_FLAG_ID = "modv2-launcher" as const;
-/**
- * The one owner of the modv2 keyboard shortcuts' id: the `ctrl+x` chords that open the pane, the
- * launcher, and a numbered session or resident, in the modv2 plugin. The daemon reports it in the
- * registration answer (`keyboardShortcuts`). See `docs/headless-mode.md`.
- */
-export const MODV2_KEYS_FLAG_ID = "modv2-keys" as const;
 
 /** The one owner of the session-awaiting flag id: the daemon gates and the dashboard import it. */
 
@@ -353,24 +341,6 @@ export const FEATURE_FLAGS = [
     keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod"],
   },
   {
-    id: MODV2_LAUNCHER_FLAG_ID,
-    label: "Claude Code launcher",
-    description:
-      "Shows a menu of Mission Control tasks when a Claude Code session starts, and lets Claude start one you ask for after you confirm it. Needs Headless mode and the mission-controller plugin.",
-    stage: "preview",
-    sessionSetting: "Changes how terminal sessions dispatch work.",
-    keywords: ["launcher", "menu", "terminal", "claude code", "dispatch", "plugin"],
-  },
-  {
-    id: MODV2_KEYS_FLAG_ID,
-    label: "Claude Code keyboard shortcuts",
-    description:
-      "Adds ctrl+x shortcuts to Claude Code that open the inbox pane, the launcher, and a running session or resident by its number. Needs Headless mode and the mission-controller plugin.",
-    stage: "preview",
-    sessionSetting: "Changes how terminal sessions open Mission Control work.",
-    keywords: ["keyboard", "shortcuts", "keybindings", "terminal", "claude code", "plugin", "sessions", "residents"],
-  },
-  {
     id: "task-shaping",
     label: "Task shaping",
     description: "Call registered shapers at dispatch and add the context they return to a worker's first prompt. Register and dry-run them in Settings > Task shaping.",
@@ -562,4 +532,6 @@ export const RETIRED_FEATURE_FLAG_IDS = [
   "orphaned-worktree-reclaim",
   "native-lease-auto-return",
   "terminal-task-quarantine-cleanup",
+  "modv2-launcher",
+  "modv2-keys",
 ] as const;

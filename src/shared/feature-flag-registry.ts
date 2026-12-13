@@ -22,6 +22,9 @@ export const MODV2_KEYS_FLAG_ID = "modv2-keys" as const;
 
 /** The one owner of the session-awaiting flag id: the daemon gates and the dashboard import it. */
 
+/** Preview for the fenced code block Copy button. */
+export const CODE_BLOCK_COPY_FLAG_ID = "code-block-copy" as const;
+
 export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as const;
 
 export const SETUP_TOURS_FLAG_ID = "setup-tours" as const;
@@ -504,6 +507,16 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["setup", "tours", "walkthroughs", "gallery", "help"],
+  },
+  {
+    id: CODE_BLOCK_COPY_FLAG_ID,
+    label: "Copy button on code blocks",
+    description:
+      "Add a Copy button to the top-right corner of every fenced code block in the conversation, " +
+      "plans and reports, so a command can be copied without selecting it by hand. Files preview is unchanged.",
+    stage: "preview",
+    sessionSetting: "Controls the Copy button on fenced code blocks in conversations, plans and reports.",
+    keywords: ["copy", "clipboard", "code block", "fence", "command", "markdown"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

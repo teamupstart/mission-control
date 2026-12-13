@@ -104,7 +104,7 @@ export function ReportDocumentReader({
           />
         ) : (
           <article className="markdown report-document-markdown">
-            <Markdown>{loaded.text}</Markdown>
+            <Markdown copyButton>{loaded.text}</Markdown>
           </article>
         ))}
       </div>

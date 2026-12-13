@@ -17,6 +17,7 @@ export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
 export const MODV2_LAUNCHER_FLAG_ID = "modv2-launcher" as const;
 export const MODV2_KEYS_FLAG_ID = "modv2-keys" as const;
 export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
+export const CODE_BLOCK_COPY_FLAG_ID = "code-block-copy" as const;
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 export const RESIDENT_MODEL_FALLBACK_FLAG_ID = "resident-model-fallback" as const;

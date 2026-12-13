@@ -28,6 +28,9 @@ process.env.MISSION_INSPECTOR_POLL_MS = "25";
 process.env.FAKE_GITHUB_STATE = statePath;
 process.env.FAKE_MODEL_CALLS = modelCallsPath;
 process.env.PATH = `${binDir}${delimiter}${process.env.PATH ?? ""}`;
+// The executable locator ranks per-user tool shims (asdf, mise, volta, ~/.local/bin) ahead of the
+// inherited PATH, so a machine with a real `gh` there would win over the fake above. Name it.
+process.env.MISSION_GH_BIN = ghPath;
 
 // Every model call - review or reply - is counted. A clean verdict that is also a valid reply:
 // `resolved: null` reads as "nothing resolved" to the review schema and as `false` to the reply's.

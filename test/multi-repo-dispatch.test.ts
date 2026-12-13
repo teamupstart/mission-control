@@ -37,7 +37,9 @@ const { Dispatcher, provisionWorktree } = await import("../src/server/dispatcher
 const { WorktreeManager } = await import("../src/server/worktrees/manager.ts");
 const { WORKTREES_DIR } = await import("../src/server/config.ts");
 
+const { closeDb } = await import("../src/server/db.ts");
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   delete process.env.MISSION_CLAUDE_BIN;
   delete process.env.MISSION_PI_BIN;

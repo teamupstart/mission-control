@@ -1077,7 +1077,7 @@ export function personaEffortLevels(
   model: string | null,
 ): readonly ThinkingLevel[] {
   if (runner !== null) return launchEffortLevels(runner, model);
-  // A provider with no effort control at all (Gemini) cannot be asked for any level: it runs
+  // A provider with no effort control at all cannot be asked for any level: it runs
   // at its own default and the routing line says the level was unsupported. Counting it here
   // would empty the intersection and take effort away from every inheriting Persona, so only
   // providers that offer levels decide which ones survive whatever Inherit resolves to.

@@ -38,7 +38,10 @@ import { seedGoal } from "./helpers/goal-seed.ts";
 
 const home = tempDir("mission-workflow-run-intent-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
 const { WorkflowStore } = await import("../src/server/workflows/store.ts");
@@ -56,7 +59,7 @@ const { freezeWorkflowRunIntent, workflowRunIntentFingerprint } =
 const { WorkflowContextSnapshotSchema, WorkflowOperatorAnswersSchema, WorkflowRunIntentSnapshotSchema } =
   await import("../src/shared/protocol.ts");
 const { getWorkflowPolicy, setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
-const { insertReview, loadReview, openDb, updateReviewStatus } = await import("../src/server/db.ts");
+const { closeDb, insertReview, loadReview, openDb, updateReviewStatus } = await import("../src/server/db.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
@@ -112,6 +115,11 @@ function bindingFor(registry: InstanceType<typeof Registry>, id: string): {
     } as WorkflowBinding,
   };
 }
+
+const { editIntent } = await import("../src/server/intent/edit.ts");
+const { readSessionIntent } = await import("../src/server/intent/read.ts");
+const { inSessionGoalTransaction, loadSessionIntentChanges } = await import("../src/server/db.ts");
+const { INTENT_ADOPT_ERRORS } = await import("../src/shared/intent.ts");
 
 test("a run reviews the ask it froze, and no later prompt can reach it", async () => {
   const transcriptPath = join(home, "frozen-intent.jsonl");
@@ -2752,10 +2760,6 @@ test("steering is bounded by count, UTF-8 bytes and the snapshot's remaining ser
 // Editable intent, phase 3 (docs/plans/editable-intent/phase-3-run-adoption.md): a run in progress
 // reviews the intent the operator approved. A clicked change is applied to the run with the Goal
 // and its log row; any other change leaves the run behind until the operator applies it.
-const { editIntent } = await import("../src/server/intent/edit.ts");
-const { readSessionIntent } = await import("../src/server/intent/read.ts");
-const { inSessionGoalTransaction, loadSessionIntentChanges } = await import("../src/server/db.ts");
-const { INTENT_ADOPT_ERRORS } = await import("../src/shared/intent.ts");
 
 const ASK_V1 = "Make the diff link settle once the diff loads";
 const ASK_V2 = "Make the diff link settle and keep the keyboard shortcut working";

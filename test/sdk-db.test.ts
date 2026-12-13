@@ -64,7 +64,7 @@ function seedPreFeatureDb(): void {
 
 seedPreFeatureDb();
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { SdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
 const {
@@ -78,7 +78,10 @@ const {
   upsertSdkSession,
 } = await import("../src/server/sdk/store.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const db = openDb();
 

@@ -24,9 +24,12 @@ import { deferred } from "./helpers/deferred.ts";
 
 const stateHome = tempDir("mission-storage-usage-");
 process.env.MISSION_HOME = stateHome;
-after(() => rmSync(stateHome, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(stateHome, { recursive: true, force: true });
+});
 
-const { getAppConfig, openDb, setAppConfig } = await import("../src/server/db.ts");
+const { closeDb, getAppConfig, openDb, setAppConfig } = await import("../src/server/db.ts");
 const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");

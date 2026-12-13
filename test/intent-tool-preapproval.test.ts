@@ -18,7 +18,11 @@ const { CreateReviewSchema } = await import("../src/shared/protocol.ts");
 const { INTENT_PROPOSAL_DECISION } = await import("../src/shared/intent.ts");
 const { mkTask } = await import("./helpers/session-fixture.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const INTENT_TOOLS = ["get_intent", "propose_intent_change"];
 const setFlag = (enabled: boolean) =>

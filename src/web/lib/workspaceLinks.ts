@@ -370,19 +370,32 @@ function matchAt(
   return null;
 }
 
+/** File-like links stay in the reader even when their checkout entry is missing or still loading. */
+export function mayNameCheckoutFile(href: string): boolean {
+  if (href.startsWith(CHECKOUT_FRAGMENT_PREFIX)) return true;
+  return Boolean(href) && !href.startsWith("#") && !href.startsWith("//") && !/^[a-z][a-z\d+.-]*:(?!\d)/i.test(href);
+}
+
 /** The whole text as one listed checkout path, or null when any of it is not the path. */
 function wholeCheckoutPath(
   text: string,
   paths: ReadonlySet<string>,
+  documentPath?: string,
 ): { path: string; line: number | null; column: number | null } | null {
   // A URL is never a checkout path, however its segments normalize: `https://host/../../x`
   // collapses to `x`, and taking it would cancel a web link to open a file instead. A root
   // file's `README.md:12` reads like a scheme and stays a path.
-  if (linkScheme(text) && !isRootSourceLocation(text)) return null;
-  const [token] = matchCheckoutPaths(text, paths);
-  return token && token.start === 0 && token.end === text.length
-    ? { path: token.path, line: token.line, column: token.column }
-    : null;
+  if (text.startsWith("/") || (linkScheme(text) && !isRootSourceLocation(text))) return null;
+  const directory = documentPath?.replaceAll("\\", "/").split("/").slice(0, -1).join("/");
+  function lookup(name: string, line: number | null, column: number | null): WorkspaceFileTarget | null {
+    const sibling = directory ? listed(`${directory}/${name}`, line, column, paths) : null;
+    return sibling ?? listed(name, line, column, paths);
+  }
+  // Check both literal names before interpreting a suffix as a source location.
+  const literal = lookup(text, null, null);
+  if (literal) return literal;
+  const [name, line, column] = splitPathLocation(text);
+  return line === null ? null : lookup(name, line, column);
 }
 
 /**
@@ -430,23 +443,29 @@ function listedFragment(
  * a line, as `workspaceFileTarget` reads it.
  *
  * The href is tried whole first, so a listed file whose name really contains `#` or `?`
- * still wins over reading those characters as a fragment or query.
+ * still wins over reading those characters as a fragment or query. Inside a preview,
+ * a listed sibling takes precedence over a checkout-root link of the same name.
  */
 export function checkoutLinkTarget(
   href: string,
   paths: ReadonlySet<string>,
+  documentPath?: string,
 ): { path: string; line: number | null; column: number | null } | null {
   if (href.startsWith(CHECKOUT_FRAGMENT_PREFIX)) return listedFragment(href, paths);
   if (!href || href.startsWith("#") || href.startsWith("?") || href.startsWith("//")) return null;
-  const whole = wholeCheckoutPath(href, paths);
-  if (whole) return whole;
   const hashAt = href.indexOf("#");
   const queryAt = href.indexOf("?");
+  const whole = wholeCheckoutPath(href, paths, documentPath);
+  if (whole) return whole;
   const cutAt = [hashAt, queryAt].filter((at) => at >= 0).reduce((a, b) => Math.min(a, b), href.length);
   const decoded = decodePath(href.slice(0, cutAt));
   if (!decoded || decoded.includes("\0") || (cutAt === href.length && decoded === href)) return null;
-  const found = wholeCheckoutPath(decoded, paths);
-  if (!found || found.line !== null || hashAt < 0) return found;
+  const found = wholeCheckoutPath(decoded, paths, documentPath);
+  return found && withLineFragment(found, href, hashAt, queryAt);
+}
+
+function withLineFragment(found: WorkspaceFileTarget, href: string, hashAt: number, queryAt: number): WorkspaceFileTarget {
+  if (found.line !== null || hashAt < 0) return found;
   const fragment = href.slice(hashAt + 1, queryAt > hashAt ? queryAt : undefined);
   const location = fragment.match(/^L(\d+)(?:C(\d+))?$/i);
   return location

@@ -23,7 +23,10 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-pipeline-events-");
 process.env.HARNESS_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 /**
  * A database as the phase that shipped `pipeline_runs` left it: the identity column present,
@@ -90,6 +93,7 @@ function seedPhaseOneDb(): void {
 seedPhaseOneDb();
 
 const {
+  closeDb,
   MAX_PIPELINE_EVENTS_PER_RUN,
   appendPipelineEvents,
   countPipelineEvents,

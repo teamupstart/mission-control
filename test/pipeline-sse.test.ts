@@ -25,11 +25,14 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-pipeline-sse-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 /** A projection row, as the watcher would hand one over. */
 function run(over: Partial<PipelineRun> = {}): PipelineRun {

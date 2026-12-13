@@ -23,7 +23,7 @@ const {
 } = await import("../src/shared/protocol.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager, RESIDENT_LAUNCH_TASK_CREATE, TaskKindBacklogError, TaskCallSignReservedError } = await import("../src/server/tasks.ts");
-const { getTask, upsertTask } = await import("../src/server/db.ts");
+const { closeDb, getTask, upsertTask } = await import("../src/server/db.ts");
 const { RESIDENT_CALL_SIGN_REFUSAL } = await import("../src/shared/voice-names.ts");
 const { TOUR_DEMO_LABEL } = await import("../src/shared/protocol.ts");
 const { heldPracticeCallSign, isReservedCallSign, VOICE_PRACTICE_IDENTITY_REFUSAL, VOICE_PRACTICE_LABEL, VOICE_PRACTICE_RESERVED_CALL_SIGNS, VOICE_PRACTICE_TITLES, reservedCallSignRefusal, voicePracticeIntent } =
@@ -31,7 +31,10 @@ const { heldPracticeCallSign, isReservedCallSign, VOICE_PRACTICE_IDENTITY_REFUSA
 const { buildApp } = await import("../src/server/routes.ts");
 const { allocateCallSign } = await import("../src/server/voice/call-sign-allocation.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const dispatch = (over: Record<string, unknown>) => DispatchSchema.safeParse({ repoRoot: "/repo", intent: "fix it", ...over });
 

@@ -14,7 +14,11 @@ process.env.HARNESS_HOME = home;
 const { Registry } = await import("../src/server/registry.ts");
 const { PauseManager } = await import("../src/server/pause/manager.ts");
 const { PAUSED_SESSION_REASON } = await import("../src/shared/pause.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function sdkSession(registry: InstanceType<typeof Registry>, id: string): void {
   registry.registerSdkSession({ id, agent: "claude", name: id, cwd: `/repo/${id}`, agentSessionId: `conv:${id}` });

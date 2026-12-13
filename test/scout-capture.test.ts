@@ -43,14 +43,17 @@ const { captureArchive } = await import("../src/server/archives/capture.ts");
 const { ArchiveCaptureStore, clearArchiveCaptureJobs, archiveOperationKey } = await import(
   "../src/server/archives/capture-store.ts"
 );
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { verifyArchiveBundle } = await import("../src/server/archives/bundle.ts");
 
 const db = openDb();
 const library = realpathSync(mkdirp(join(home, "scouts")));
 const PRODUCER = "11111111-2222-4333-8444-555555555555";
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearArchiveCaptureJobs(db));
 
 function mkdirp(dir: string): string {

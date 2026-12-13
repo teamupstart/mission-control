@@ -87,7 +87,7 @@ seedPreRankDb([
   { id: "already-done", priority: "blocker", createdAt: 50, status: "done" },
 ]);
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const {
   RANK_STEP,
   appendRank,
@@ -101,7 +101,10 @@ const { byBacklogRank, byPriorityThenAge, priorityRank, TASK_PRIORITIES } = awai
 );
 const { mkTask } = await import("./helpers/session-fixture.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 /** Every backlog row's rank, in id order, for asserting on the whole column at once. */
 function ranks(): Map<string, number | null> {

@@ -18,12 +18,15 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-scout-recon-");
 process.env.MISSION_HOME = home;
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { ArchiveStore, clearArchiveTables } = await import("../src/server/archives/store.ts");
 const { ArchiveReconciler } = await import("../src/server/archives/reconciler.ts");
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearArchiveTables(db));
 
 let libraries = 0;

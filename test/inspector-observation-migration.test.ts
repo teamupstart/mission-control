@@ -75,6 +75,7 @@ function seedPreObservationDb(): void {
 seedPreObservationDb();
 
 const {
+  closeDb,
   openDb,
   getInspectorPr,
   adoptInspectorPr,
@@ -83,7 +84,10 @@ const {
   loadAdoptedInspectorPrsSince,
 } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 openDb();
 

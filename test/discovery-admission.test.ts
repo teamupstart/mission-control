@@ -11,9 +11,13 @@ import { rmSync } from "node:fs";
 
 const home = tempDir("mission-discovery-admission-");
 process.env.HARNESS_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const {
+  closeDb,
   clearTaskSessionClosure,
   openDb,
   openTaskSessionClosure,

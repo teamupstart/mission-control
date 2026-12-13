@@ -78,13 +78,16 @@ function seedPreCatalogDb(): void {
 
 seedPreCatalogDb();
 
-const { openDb, getAppConfig } = await import("../src/server/db.ts");
+const { closeDb, openDb, getAppConfig } = await import("../src/server/db.ts");
 const { WorkflowStore } = await import("../src/server/workflows/store.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { WorkflowCommandManager } = await import("../src/server/workflows/commands.ts");
 const { getWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const db = openDb();
 

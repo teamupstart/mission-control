@@ -31,7 +31,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-pipeline-projection-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { automationSpendSince, openDb, loadPipelineRuns, pipelineEventCursors } = await import(
+const { closeDb, automationSpendSince, openDb, loadPipelineRuns, pipelineEventCursors } = await import(
   "../src/server/db.ts"
 );
 const { Registry } = await import("../src/server/registry.ts");
@@ -48,7 +48,10 @@ const { seedConductorDaemon, seedConductorRun, writeShippedRecord } = await impo
 );
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 /** A throwaway repository root, one per case. */
 function repo(name: string): string {

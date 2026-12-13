@@ -8,7 +8,11 @@ import { tempDir } from "./temp-root.mjs";
 ensureNativeStateLockAddon();
 const home = realpathSync(tempDir("mission-files-list-http-"));
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { buildApp } = await import("../src/server/routes.ts");
 type Registry = import("../src/server/registry.ts").Registry;

@@ -68,7 +68,6 @@ export function codexRepositoryConfig(mcp: RepositoryProviderLaunch["mcp"]) {
   return {
     agents: { enabled: false },
     web_search: "disabled",
-    tools: { view_image: false },
     features: {
       shell_tool: false,
       unified_exec: false,
@@ -87,7 +86,7 @@ export function codexRepositoryConfig(mcp: RepositoryProviderLaunch["mcp"]) {
       hooks: false,
       code_mode: {
         enabled: true,
-        excluded_tool_namespaces: ["functions", "clock", "collaboration"],
+        excluded_tool_namespaces: ["functions", "clock", "collaboration", "message_user"],
       },
     },
     mcp_servers: {
@@ -154,7 +153,17 @@ function providerProbe(
         maxBuffer,
         encoding: "utf8",
       },
-      (error, stdout) => (error ? reject(error) : resolve(stdout)),
+      (error, stdout, stderr) => {
+        if (!error) return resolve(stdout);
+        if (args[0] !== "mcp" || launch.signal.aborted) return reject(error);
+        // execFile errors echo all config arguments, including the MCP environment.
+        if (/^\s*(?:\d+: )?TOML parse error\b/im.test(stderr))
+          return reject(new Error("Codex mcp list --json failed to parse the configuration. Correct the TOML syntax and run the repository provider isolation probe."));
+        if (/^\s*(?:\d+: )?failed to read config(?:uration)? file\b/im.test(stderr))
+          return reject(new Error("Codex mcp list --json could not read the configuration file. Check its location and read permissions, then run the repository provider isolation probe."));
+        const field = /unknown configuration field `([a-zA-Z0-9_.-]{1,100})`/.exec(stderr)?.[1];
+        reject(new Error(`Codex mcp list --json failed${field ? ` (unknown configuration field ${field})` : ""}. Check the Codex CLI version and run the repository provider isolation probe.`));
+      },
     ),
   );
 }

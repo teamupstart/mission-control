@@ -11,12 +11,13 @@ process.env.MISSION_HOME = home;
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { teardownWorktree, releasedTaskResources } = await import("../src/server/dispatcher.ts");
-const { taskWorkEpisodeForTask, markWorkEpisodeMerged, recordWorkEpisodeRepoPr } = await import("../src/server/db.ts");
+const { closeDb, taskWorkEpisodeForTask, markWorkEpisodeMerged, recordWorkEpisodeRepoPr } = await import("../src/server/db.ts");
 const roots: string[] = [];
 const managers: InstanceType<typeof TaskManager>[] = [];
 after(async () => {
   for (const manager of managers) { manager.stopMissionSessionClosures(); await manager.settleWorktreeReturns(); }
   for (const root of roots) rmSync(root, { recursive: true, force: true });
+  closeDb();
   rmSync(home, { recursive: true, force: true });
 });
 

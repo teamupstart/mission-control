@@ -18,7 +18,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-filed-plan-revision-");
 process.env.MISSION_HOME = home;
 
-const { openDb, insertReview, loadReview, reviewRevisedBy } = await import("../src/server/db.ts");
+const { closeDb, openDb, insertReview, loadReview, reviewRevisedBy } = await import("../src/server/db.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const { withdrawnByItsAgent } = await import("../src/shared/async-input.ts");
 const { Registry } = await import("../src/server/registry.ts");
@@ -27,7 +27,10 @@ const { TaskManager } = await import("../src/server/tasks.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 openDb();
 const TOKEN = ensureToken();
 

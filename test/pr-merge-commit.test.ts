@@ -19,7 +19,10 @@ const {
 const { mergeCommitShaOf, parsePrCandidate, parsePrView } = await import("../src/server/pr.ts");
 const { onWorkEpisodeMerged } = await import("../src/server/outcome-ledger/merge-signal.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const SHA = "a".repeat(40);
 const OTHER = "b".repeat(40);

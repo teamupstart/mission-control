@@ -16,7 +16,11 @@ import { tempDir } from "./temp-root.mjs";
 const nativeAddon = ensureNativeStateLockAddon();
 const home = tempDir("mission-workflow-context-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 // A checkout of its own for the cases that only need a session to stand somewhere. Reading
 // workflow context diffs the session's tree, and `process.cwd()` is the developer's checkout:

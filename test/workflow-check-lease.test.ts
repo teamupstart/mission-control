@@ -15,7 +15,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = realpathSync(tempDir("mission-check-lease-"));
 process.env.HARNESS_HOME = home;
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { CheckLeaseManager, CheckLeaseStore } =
   await import("../src/server/workflows/check-lease.ts");
 const { ModeledCheckTreeProvider, checkHolderToken } =
@@ -61,6 +61,7 @@ afterEach((t) => {
 
 after(() => {
   assert.deepEqual(liveRows(), [], "the suite ended still holding a check lease");
+  closeDb();
   rmSync(home, { recursive: true, force: true });
 });
 

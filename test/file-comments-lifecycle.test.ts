@@ -16,6 +16,7 @@ process.env.MISSION_HOME = home;
 const { FileCommentManager } = await import("../src/server/file-comments.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const {
+  closeDb,
   createFileCommentThread,
   loadFileCommentReview,
   loadFileCommentThread,
@@ -29,7 +30,10 @@ type Registry = import("../src/server/registry.ts").Registry;
 type ServerEvent = import("../src/shared/types.ts").ServerEvent;
 type FileCommentThread = import("../src/shared/types.ts").FileCommentThread;
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 /**
  * A Registry stand-in with the two subscription seams the manager uses, plus the live

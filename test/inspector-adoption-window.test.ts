@@ -24,7 +24,10 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-inspector-window-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { DB_PATH } = await import("../src/server/config.ts");
 assert.equal(
@@ -34,6 +37,7 @@ assert.equal(
 );
 
 const {
+  closeDb,
   openDb,
   adoptInspectorPr,
   loadInspectionsAdoptedSince,

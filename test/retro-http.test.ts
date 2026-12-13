@@ -10,6 +10,7 @@ const repos = tempDir("mission-retro-http-repos-");
 process.env.MISSION_HOME = home;
 
 const {
+  closeDb,
   bindTaskWorkEpisode,
   markWorkEpisodeMerged,
   openDb,
@@ -33,6 +34,7 @@ type Task = import("../src/shared/types.ts").Task;
 type DiscoveredSession = import("../src/server/discovery/correlate.ts").DiscoveredSession;
 
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   rmSync(repos, { recursive: true, force: true });
 });

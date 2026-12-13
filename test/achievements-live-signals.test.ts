@@ -21,7 +21,7 @@ process.env.HARNESS_HOME = home;
 // A binary that exists, so resolving it is never what fails a launch here.
 process.env.MISSION_CLAUDE_BIN = "/bin/echo";
 
-const { openDb, markWorkEpisodeMerged } = await import("../src/server/db.ts");
+const { closeDb, openDb, markWorkEpisodeMerged } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { Dispatcher } = await import("../src/server/dispatcher.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
@@ -43,6 +43,7 @@ type Tracker = ReturnType<typeof startAchievementTracker>;
 type SignalOf = Parameters<typeof noteAchievementSignal>[0];
 
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   delete process.env.MISSION_CLAUDE_BIN;
 });

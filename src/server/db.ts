@@ -18059,6 +18059,7 @@ export function recordDriverSessionUsage(input: {
   agent: string;
   turnId: string;
   ts: number;
+  quotaOnly?: boolean;
   snapshot?: { usage: SdkUsage; resumed: boolean };
   models: readonly {
     modelId: string;
@@ -18134,7 +18135,7 @@ export function recordDriverSessionUsage(input: {
         input.turnId,
         input.ts,
         m.reportedCostUsd ?? estimated?.costUsd ?? 0,
-        m.reportedCostUsd !== null ? "reported" : estimated ? "api-equivalent" : "unpriced",
+        m.reportedCostUsd !== null ? "reported" : estimated ? "api-equivalent" : input.quotaOnly ? "quota-only" : "unpriced",
         m.reportedCostUsd !== null || estimated ? 1 : 0,
         estimated?.pricingVersion ?? "",
         m.input,
@@ -18493,7 +18494,7 @@ export function sessionCostFor(noteKey: string): SessionCost | null {
   const known = !mixed && rows.every((r) => r.cost_known === 1);
   return {
     costUsd: known ? rows.reduce((n, r) => n + r.cost_usd, 0) : null,
-    basis: known ? basis : "unpriced",
+    basis: rawBasis === "quota-only" ? "quota-only" : known ? basis : "unpriced",
     pricingModels: [...new Set(rows.map((r) => r.model_id).filter(Boolean))].sort(),
     pricingVersions: [...new Set(rows.map((r) => r.pricing_version).filter(Boolean))].sort(),
     input: rows.reduce((n, r) => n + r.input, 0),

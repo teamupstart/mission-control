@@ -27,7 +27,11 @@ const { buildApp } = await import("../src/server/routes.ts");
 const { ReportManager } = await import("../src/server/reports.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const LOOPBACK = { host: "127.0.0.1:7317", "content-type": "application/json" };
 

@@ -635,6 +635,8 @@ and exposes an operator-input tool under `message_user` by default. The same con
 passed the isolation and cancellation probe on 0.172.0, 0.174.0 and 0.177.4.
 
 If Codex rejects an inventory configuration option, the startup diagnostic names the field.
+Malformed TOML and unreadable configuration files get specific repair guidance without
+disclosing the file path or contents.
 Run `node --import tsx scripts/probe-repository-providers.mjs --codex-only` after
 `npm run build:repository-mcp` to check the installed CLI against the localhost fixture.
 

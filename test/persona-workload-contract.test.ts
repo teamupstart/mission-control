@@ -546,6 +546,22 @@ test("Codex reports the rejected inventory configuration key without the launch 
   assert.deepEqual(await fixture.launches(), ["version", "mcp list"]);
 });
 
+for (const [failure, cause, message] of [
+  ["malformed TOML", "1: TOML parse error at line 1, column 8\n   1 | private-value = [",
+    "Codex mcp list --json failed to parse the configuration. Correct the TOML syntax and run the repository provider isolation probe."],
+  ["unreadable configuration", "Failed to read config file /private-marker/config.toml: Permission denied (os error 13)",
+    "Codex mcp list --json could not read the configuration file. Check its location and read permissions, then run the repository provider isolation probe."],
+] as const) {
+  test(`Codex reports ${failure} without disclosing configuration paths or contents`, async (t) => {
+    const fixture = await capabilityFixture(t, "codex", {
+      version: "codex-cli 0.177.4",
+      inventoryError: `Error: failed to load bootstrap configuration\n\nCaused by:\n    ${cause}`,
+    });
+    await assert.rejects(fixture.run, { message });
+    assert.deepEqual(await fixture.launches(), ["version", "mcp list"]);
+  });
+}
+
 test("Codex gives version and probe guidance without stderr or launch arguments on a generic inventory failure", async (t) => {
   const fixture = await capabilityFixture(t, "codex", {
     version: "codex-cli 0.177.4",

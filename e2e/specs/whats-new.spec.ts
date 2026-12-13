@@ -108,6 +108,7 @@ test("an upgrade shows unflagged cards immediately and follows feature and short
   await expect(shortcut).toHaveCount(0);
   const dismiss = board.getByRole("button", { name: "Dismiss" });
   await expect(dismiss).toBeEnabled();
+  await expect(dismiss).toHaveAccessibleDescription("Dismiss this card in all windows");
 
   const gallery = peer.getByRole("button", { name: /^Guided tours in Setup:/ });
   await gallery.click();
@@ -384,6 +385,11 @@ test("Open Setup waits for a fresh snapshot after reconnect and leaves Tours unr
   const shortcut = tours.getByRole("button", { name: "Open Setup" });
   const dismiss = tours.getByRole("button", { name: "Dismiss" });
   await expect(shortcut).toBeEnabled();
+  await expect(shortcut).toHaveAccessibleDescription("Open these settings and dismiss this card");
+  await shortcut.hover();
+  await expect(page.locator(".tooltip").filter({ hasText: "Open these settings and dismiss this card" })).toBeVisible();
+  await capture(page, "shortcut-tooltip");
+  await page.mouse.move(0, 0);
 
   // Hold the next real snapshot so opening the transport alone cannot enable the shortcut.
   const snapshot = await page.evaluateHandle(() => {
@@ -441,6 +447,7 @@ test("disconnected Fleet blocks Open Achievements immediately but still accepts 
   await expect(reconnecting).toBeVisible();
   await expect(shortcut).toBeDisabled();
   await expect(dismiss).toBeEnabled();
+  await expect(shortcut).toHaveAccessibleDescription("Available when Fleet reconnects");
   await capture(page, "disconnected-disabled-shortcut");
   await toggleFlag(achievements, false);
   expect(requests).toHaveLength(0);

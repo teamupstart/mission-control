@@ -314,6 +314,7 @@ const uiFields = {
   guidedTour: "setting",
   showToursOnStartup: "setting",
   announcedTours: "setting",
+  whatsNewSeen: "operational",
   trustStaged: "setting",
   hiddenDisplayItems: "setting",
   hiddenDisplayItemsSeed: "setting",

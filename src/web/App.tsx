@@ -6,6 +6,7 @@ import { FeatureFlagsContext } from "./useFeatureFlag.ts";
 import { ModelCatalogProvider } from "./model-catalog.tsx";
 
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
+import { availableCardCategory, type WhatsNewCard } from "@shared/whats-new.ts";
 import type { Stall } from "@shared/stall.ts";
 import { useNow } from "./useNow.ts";
 import { anyAwaiting, awaitingSessionIds, keepAwaitingIds, NO_AWAITING_SESSIONS } from "./lib/awaiting.ts";
@@ -259,6 +260,7 @@ import { useUpdateDialog } from "./useUpdateDialog.ts";
 import { UpdateBanner } from "./components/UpdateBanner.tsx";
 import { UpdateDialog } from "./components/UpdateDialog.tsx";
 import { SettingsRestoredBanner } from "./components/SettingsRestoredBanner.tsx";
+import { WhatsNew } from "./components/WhatsNew.tsx";
 import { SetupBanner } from "./components/SetupBanner.tsx";
 import { StorageBanner, useStorageNotifications } from "./components/StorageBanner.tsx";
 import { OrganizationTelemetryNotice } from "./components/OrganizationTelemetryNotice.tsx";
@@ -446,6 +448,8 @@ export function App(): React.JSX.Element {
     fleetCost,
     lineSummary,
     featureFlags,
+    whatsNew,
+    removeWhatsNewCard,
     subscribeFeatureFlags,
     shaping,
     subscribeShaping,
@@ -474,6 +478,7 @@ export function App(): React.JSX.Element {
     residentRuns,
     connected,
     hasSnapshot,
+    hasLiveSnapshot,
     sessionTransfers,
     latestSessionTransfer,
   } = useEventStream();
@@ -512,6 +517,18 @@ export function App(): React.JSX.Element {
   const achievementsFlag = resolveFeatureFlag(ACHIEVEMENTS_FLAG_ID, featureFlags);
   const disabledAchievementsRoute = requestedRoute.page === "achievements" && hasSnapshot && !achievementsFlag;
   const route = disabledVoiceRoute || disabledAchievementsRoute ? VOICE_DISABLED_ROUTE : requestedRoute;
+  // A successful acknowledgment can remove the card via SSE before its HTTP response.
+  const currentRoute = useRef(route);
+  useLayoutEffect(() => { currentRoute.current = route; }, [route]);
+  // A flag frame can precede the HTTP response but still be waiting for React to render.
+  const confirmedFlags = useRef(featureFlags);
+  useLayoutEffect(() => subscribeFeatureFlags(config => {
+    confirmedFlags.current = config;
+  }), [subscribeFeatureFlags]);
+  function canOpenCardShortcut(card: WhatsNewCard, category: SettingsCategoryId) {
+    return currentRoute.current === route && parseMissionRoute(window.location.hash).page === "fleet"
+      && hasLiveSnapshot() && availableCardCategory(card, confirmedFlags.current) === category;
+  }
   useEffect(() => {
     if (disabledVoiceRoute || disabledAchievementsRoute) replace({ page: "fleet" });
   }, [disabledVoiceRoute, disabledAchievementsRoute, replace]);
@@ -5826,6 +5843,17 @@ export function App(): React.JSX.Element {
           onReload={() => window.location.reload()}
         />
         <SetupBanner view={setup.view} onDismiss={setup.dismissBanner} />
+        {route.page === "fleet" && whatsNew.length > 0 && (
+          <WhatsNew
+            cards={whatsNew}
+            shortcutsReady={connected && hasSnapshot}
+            canOpenShortcut={canOpenCardShortcut}
+            onAcknowledged={(card, category) => {
+              removeWhatsNewCard(card.id);
+              if (category && canOpenCardShortcut(card, category)) navigate({ page: "settings", category });
+            }}
+          />
+        )}
         <FleetPauseBanner />
         <StorageBanner health={storageHealth} />
         <OrganizationTelemetryNotice

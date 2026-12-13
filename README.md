@@ -500,6 +500,7 @@ repository:
   To track unreleased builds, enable **Alpha updates** at the top of **Settings → Setup**.
   This defaults off. Alpha recommends the latest `main` commit and includes stable
   release news. See [alpha updates](docs/desktop-and-packaging.md#alpha-updates).
+  [What's new cards](docs/ui.md#whats-new-cards) introduce selected features after an upgrade.
   **Later** on an update banner snoozes that version for 48 hours, including across app restarts.
   You can still check for updates manually at any time. Updating drains owned background
   work; interrupted workflow checks retain a shutdown reason, and the app reopens automatically.

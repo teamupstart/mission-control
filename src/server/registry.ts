@@ -5,6 +5,8 @@ import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt, MissionReport } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import { COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
+import { whatsNewSnapshot } from "./whats-new.ts";
+import type { WhatsNewCard } from "@shared/whats-new.ts";
 import { featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
 import { recordSessionRetroCorrection } from "./outcome-ledger/store.ts";
 import type { VoiceRouter } from "./voice/router.ts";
@@ -752,7 +754,7 @@ const LINE_IDLE_INTERVAL_MS = 30 * 1000;
  * `settings_restored` is deliberately absent: it invalidates browser configuration and
  * catalogs, none of which is a Line fold input.
  */
-// feature_flags is not a Line input: flags gate surfaces, and supply no stage data.
+// Neither whats_new_seen nor feature_flags is a Line input: flags gate surfaces, and supply no stage data.
 // shaping_config is not one either: shapers are authoring state, read at dispatch, never folded.
 // Nor is shaping_sign_ins: whether a shaper is signed in is no stage figure.
 // voice_state is not one: whether voice is listening is no stage figure. Nor is voice_roster:
@@ -1961,6 +1963,7 @@ export class Registry extends EventEmitter {
     fleetCost: FleetCost | null;
     lineSummary: LineSummary;
     featureFlags: FeatureFlagsConfig;
+    whatsNew?: WhatsNewCard[];
     shaping?: ShapingConfigView;
     shapingSignIns?: ShapingSignInView[];
     voice?: VoiceState;
@@ -1975,6 +1978,7 @@ export class Registry extends EventEmitter {
     storageHealth: StorageHealth | null;
     latestSettingsRestore: SettingsRestoredEvent | null;
   } {
+    const featureFlags = getFeatureFlagsConfig();
     const voiceUi = featureEnabled(VOICE_FLAG) ? storedVoiceUi() : undefined;
     return {
       sessionTransfers: sessionTransferPage(),
@@ -2009,7 +2013,8 @@ export class Registry extends EventEmitter {
       // first mutation: the strip is permanent chrome, so a dashboard opened onto a quiet
       // fleet must read "nothing waiting · no sessions open" rather than six blanks.
       lineSummary: this.lineSummaryNow(now, fleetCost),
-      featureFlags: getFeatureFlagsConfig(),
+      featureFlags,
+      ...whatsNewSnapshot(featureFlags),
       // Behind its flag, like the routes: with it off nothing reads the stored shapers, and no
       // window is handed them. The view, never raw envelopes.
       ...(featureEnabled("task-shaping") ? { shaping: daemonShapingView(getShapingConfig()) } : {}),
@@ -2116,6 +2121,10 @@ export class Registry extends EventEmitter {
     this.emitEvent({ type: "keep_awake_status", status });
   }
 
+  emitWhatsNewSeen(id: string): void {
+    this.emitEvent({ type: "whats_new_seen", id });
+  }
+
   /** Publish the full bounded config, suppressing identical writes. */
   emitFeatureFlags(config: FeatureFlagsConfig): void {
     if (this.lastFeatureFlags && sameFeatureFlagsConfig(this.lastFeatureFlags, config)) return;
@@ -2124,7 +2133,7 @@ export class Registry extends EventEmitter {
     const amendmentsWereOn = this.lastFeatureFlags && resolveFeatureFlag(RELAYED_GOAL_FLAG, this.lastFeatureFlags);
     const intentWasOn = this.lastFeatureFlags && resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, this.lastFeatureFlags);
     this.lastFeatureFlags = { ...config, overrides: { ...config.overrides } };
-    this.emitEvent({ type: "feature_flags", config });
+    this.emitEvent({ type: "feature_flags", config, ...whatsNewSnapshot(config) });
     if (amendmentsWereOn !== resolveFeatureFlag(RELAYED_GOAL_FLAG, config)) {
       const sessions = new Set(this.pendingReviews().filter(isGoalAmendmentReview).map(review => review.sessionId));
       for (const id of sessions) this.refreshPendingCount(id);

@@ -8,6 +8,7 @@ import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
 import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import type { WhatsNewAcknowledgment } from "@shared/whats-new.ts";
 import { HEADLESS_SETUP_ROUTES, type HeadlessSetupRead, type HeadlessSetupLine, type SetupStepId } from "@shared/headless-setup.ts";
 import type { HeardEntry, VoiceCard } from "@shared/voice-routing.ts";
 import type { HeardLogPage, HeardLogStatus } from "@shared/voice-heard-log.ts";
@@ -3086,6 +3087,9 @@ export const api = {
     put("/api/session-settings-access", input, { signal }),
   setUiConfig: (cfg: UiConfigPatch, signal?: AbortSignal) => put(`/api/ui/config`, cfg, { signal }),
   setCostConfig: (cfg: CostConfigPatch) => put(`/api/cost/config`, cfg),
+
+  acknowledgeWhatsNew: (id: string) =>
+    post<ActionResult & Partial<WhatsNewAcknowledgment>>(`/api/whats-new/${encodeURIComponent(id)}/ack`),
 
   // --- First-run setup reminder ---
   dismissSetupBanner: (snapshotToken: string, acknowledged: SetupRowId[]) =>

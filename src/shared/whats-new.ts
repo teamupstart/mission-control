@@ -1,0 +1,26 @@
+import { resolveFeatureFlag, type FeatureFlagId, type FeatureFlagsConfig } from "./feature-flags.ts";
+import { isSettingsCategory, settingsCategoryAvailable, type SettingsCategoryId } from "./settings-registry.ts";
+
+export interface WhatsNewCard {
+  id: string;
+  introducedIn: string;
+  featureFlag?: FeatureFlagId;
+  title: string;
+  body: string;
+  action?: { label: string; target: `settings/${SettingsCategoryId}` };
+}
+
+export interface WhatsNewAcknowledgment {
+  /** The registered shortcut destination at acknowledgment time, or null for dismissal only. */
+  availableCategory: SettingsCategoryId | null;
+}
+
+export function cardEnabled(card: WhatsNewCard, flags: FeatureFlagsConfig): boolean {
+  return !card.featureFlag || resolveFeatureFlag(card.featureFlag, flags);
+}
+
+export function availableCardCategory(card: WhatsNewCard, flags: FeatureFlagsConfig): SettingsCategoryId | null {
+  if (!cardEnabled(card, flags)) return null;
+  const target = card.action?.target.slice("settings/".length);
+  return target && isSettingsCategory(target) && settingsCategoryAvailable(target, flags) ? target : null;
+}

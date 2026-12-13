@@ -5,9 +5,23 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tempDir } from "../../test/temp-root.mjs";
 
+const root = fileURLToPath(new URL("../..", import.meta.url));
+
+export async function bundleRegistryDaemon(daemonBundle: string, registry: "feature-flag-registry" | "whats-new-registry") {
+  const fixture = join(root, "e2e/fixtures", registry + ".ts");
+  await bundle({
+    absWorkingDir: root, entryPoints: ["src/server/index.ts"], outfile: daemonBundle,
+    bundle: true, platform: "node", format: "esm", target: "node22",
+    mainFields: ["module", "main"], alias: { "@shared": "./src/shared" },
+    banner: { js: "import{createRequire as __mcCreateRequire}from'node:module';const require=__mcCreateRequire(import.meta.url);" },
+    plugins: [{ name: registry, setup(plugin) {
+      plugin.onResolve({ filter: new RegExp("/" + registry + "[.]ts$") }, () => ({ path: fixture }));
+    } }],
+  });
+}
+
 /** Real daemon and dashboard, with only registry data substituted. No product test hook. */
 export async function buildFeatureFlags() {
-  const root = fileURLToPath(new URL("../..", import.meta.url));
   const webDir = tempDir("mission-flags-panel-");
   const daemonBundle = join(root, "dist/server", `e2e-flags-${process.pid}-${Date.now()}.mjs`);
   const fixture = join(root, "e2e/fixtures/feature-flag-registry.ts");
@@ -17,15 +31,7 @@ export async function buildFeatureFlags() {
   };
   const nodeEnv = process.env.NODE_ENV;
   try {
-    await bundle({
-      absWorkingDir: root, entryPoints: ["src/server/index.ts"], outfile: daemonBundle,
-      bundle: true, platform: "node", format: "esm", target: "node22",
-      mainFields: ["module", "main"], alias: { "@shared": "./src/shared" },
-      banner: { js: "import{createRequire as __mcCreateRequire}from'node:module';const require=__mcCreateRequire(import.meta.url);" },
-      plugins: [{ name: "feature-flag-registry", setup(plugin) {
-        plugin.onResolve({ filter: /\/feature-flag-registry\.ts$/ }, () => ({ path: fixture }));
-      } }],
-    });
+    await bundleRegistryDaemon(daemonBundle, "feature-flag-registry");
     await buildWeb({ configFile: join(root, "vite.config.ts"), logLevel: "error",
       build: { outDir: webDir, emptyOutDir: true },
       plugins: [{ name: "feature-flag-registry", enforce: "pre", transform(source, id) {

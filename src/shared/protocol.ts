@@ -5110,6 +5110,8 @@ export const UiConfigSchema = z.object({
     .array(z.string().min(1))
     .max(UI_CONFIG_LIST_MAX)
     .default([...UI_CONFIG_DEFAULTS.announcedTours]),
+  /** The daemon records released card ids here, even when their feature flags are off. */
+  whatsNewSeen: z.array(z.string()).optional(),
   /**
    * Repos the Trust panel has STAGED - added to the matrix but granted nothing yet.
    *
@@ -5290,7 +5292,7 @@ function bridgeLineDensityPatch(raw: unknown): unknown {
 
 export const UiConfigPatchSchema = z.preprocess(
   bridgeLineDensityPatch,
-  partialPatch(UiConfigSchema).extend({
+  partialPatch(UiConfigSchema.omit({ whatsNewSeen: true })).extend({
     // Strict, unlike the stored field's `.catch`: a `.partial()` of that would quietly turn
     // `{ skin: "nope" }` into a successful write of Default.
     skin: SkinIdSchema.optional(),

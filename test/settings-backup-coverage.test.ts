@@ -195,11 +195,11 @@ test("the initial app_config key and value-class partition is pinned", () => {
       assert.ok(Object.values(entry.classification.fields).every((value) => value === "setting"));
     }
   }
-  // Every UI field is a setting except the two achievements keys, which stay `operational` until
-  // Settings > Achievements gives them an owner (achievements Phase 4).
+  // One-time card history and achievement state belong to the installation.
   assert.equal(APP_CONFIG_ENTRIES.ui.classification.kind, "fields");
   if (APP_CONFIG_ENTRIES.ui.classification.kind === "fields") {
-    const { achievementsEnabled, achievementsChime, ...uiSettings } = APP_CONFIG_ENTRIES.ui.classification.fields;
+    const { achievementsEnabled, achievementsChime, whatsNewSeen, ...uiSettings } = APP_CONFIG_ENTRIES.ui.classification.fields;
+    assert.equal(whatsNewSeen, "operational");
     assert.deepEqual({ achievementsEnabled, achievementsChime }, { achievementsEnabled: "operational", achievementsChime: "operational" });
     assert.ok(Object.values(uiSettings).every((value) => value === "setting"));
   }

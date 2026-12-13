@@ -44,6 +44,11 @@ See [Pull Request workflow phases](workflows.md#pull-request-actions).
 **Enterprise package recommendations** (`enterprise-packages`) lists packages under each coding
 agent in Setup. Organizations can deploy their own [JSON catalog](enterprise-packages.md).
 
+## What's new cards
+
+See [when cards appear](ui.md#whats-new-cards) and
+[how card acknowledgments work](event-stream.md#card-acknowledgments).
+
 ## Guided tours in Setup
 
 Turn on **Guided tours in Setup** (`setup-tours`) to replace the sidebar links with an

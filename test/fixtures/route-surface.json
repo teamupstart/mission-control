@@ -441,6 +441,7 @@
   "POST /api/voice/speech/audition": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /api/voice/speech/model/download": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /api/voice/speech/stop": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
+  "POST /api/whats-new/:id/ack": "404 {\"error\":\"Card unavailable\"}",
   "POST /api/workflow-bindings": "503 {\"error\":\"Workflow manager unavailable\"}",
   "POST /api/workflow-bindings/:id/evidence/coverage": "503 {\"error\":\"Workflow manager unavailable\"}",
   "POST /api/workflow-bindings/:id/evidence/reattach": "503 {\"error\":\"Workflow manager unavailable\"}",

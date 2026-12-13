@@ -3,6 +3,7 @@ import { dispatchCopilotSession } from "./copilot/store.ts";
 import type { ReportItem, ReportMute } from "@shared/reports.ts";
 import type { ReplyMute, VoiceReplyItem } from "@shared/voice-replies.ts";
 import { withReportUpserted } from "./lib/report-state.ts";
+import type { WhatsNewCard } from "@shared/whats-new.ts";
 import { FEATURE_FLAGS_DEFAULTS, resolveFeatureFlag, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import { ACHIEVEMENTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { receiveAchievementsEvent, syncAchievements } from "./achievements/store.ts";
@@ -213,6 +214,8 @@ export interface MissionState {
   lineSummary: LineSummary | null;
   /** Whole flag config from SSE, defaulting off before the first snapshot. */
   featureFlags: FeatureFlagsConfig;
+  whatsNew: WhatsNewCard[];
+  removeWhatsNewCard: (id: string) => void;
   /** Observe each confirmed config before React can batch successive stream updates. */
   subscribeFeatureFlags: (listener: (config: FeatureFlagsConfig) => void) => () => void;
   /**
@@ -313,6 +316,8 @@ export interface MissionState {
    * connection opening). Alerting keys off this so opening the dashboard doesn't
    * diff the real snapshot against the empty first render. */
   hasSnapshot: boolean;
+  /** Check freshness at async completion, even before React renders a disconnect. */
+  hasLiveSnapshot: () => boolean;
 }
 
 // A mute reply confirms the mode. The stream owns the roster, shortcut and capabilities.
@@ -370,6 +375,14 @@ export function useEventStream(): MissionState {
   );
   const [fleetCost, setFleetCost] = useState<FleetCost | null>(null);
   const [lineSummary, setLineSummary] = useState<LineSummary | null>(null);
+  const [whatsNew, setWhatsNew] = useState<WhatsNewCard[]>([]);
+  // A confirmed dismissal outlives any older lists still in flight on the stream.
+  const seenWhatsNew = useRef(new Set<string>());
+  const removeWhatsNewCard = useCallback((id: string) => {
+    if (seenWhatsNew.current.has(id)) return;
+    seenWhatsNew.current.add(id);
+    setWhatsNew(cards => cards.filter(card => card.id !== id));
+  }, []);
   const [featureFlags, setFeatureFlags] = useState<FeatureFlagsConfig>(FEATURE_FLAGS_DEFAULTS);
   const featureFlagsListeners = useRef(new Set<(config: FeatureFlagsConfig) => void>());
   const subscribeFeatureFlags = useCallback((listener: (config: FeatureFlagsConfig) => void) => {
@@ -466,6 +479,9 @@ export function useEventStream(): MissionState {
   const [connected, setConnected] = useState(false);
   const [hasSnapshot, setHasSnapshot] = useState(false);
   const esRef = useRef<EventSource | null>(null);
+  const snapshotCurrent = useRef(false);
+  const hasLiveSnapshot = useCallback(() =>
+    snapshotCurrent.current && esRef.current?.readyState === EventSource.OPEN, []);
   const hasReceivedSnapshotRef = useRef(false);
   const latestSettingsRestoreRequestIdRef = useRef<string | null>(null);
 
@@ -540,6 +556,7 @@ export function useEventStream(): MissionState {
     };
     es.onerror = () => {
       if (esRef.current !== es) return;
+      snapshotCurrent.current = false;
       cancelClockProbe();
       setOpenVoiceQuestion(null);
       connectionStartedAt = performance.now(); // EventSource will retry after this point.
@@ -562,6 +579,10 @@ export function useEventStream(): MissionState {
       // restores the truth.
       setKeepAwakeStatus(null);
     };
+
+    function replaceWhatsNew(cards: WhatsNewCard[] = []) {
+      setWhatsNew(cards.filter(card => !seenWhatsNew.current.has(card.id)));
+    }
 
     es.onmessage = (ev) => {
       // StrictMode closes its first mount before opening the retained stream, but a browser
@@ -655,6 +676,7 @@ export function useEventStream(): MissionState {
           // chrome, so waiting for the next change would open the fleet on six blank stages.
           setLineSummary(msg.lineSummary);
           setFeatureFlags(msg.featureFlags ?? FEATURE_FLAGS_DEFAULTS);
+          replaceWhatsNew(msg.whatsNew);
           for (const listener of featureFlagsListeners.current) listener(msg.featureFlags ?? FEATURE_FLAGS_DEFAULTS);
           // The achievements view rides no snapshot, so every connect reads it again.
           syncAchievements(resolveFeatureFlag(ACHIEVEMENTS_FLAG_ID, msg.featureFlags ?? FEATURE_FLAGS_DEFAULTS), { reload: true });
@@ -712,6 +734,7 @@ export function useEventStream(): MissionState {
           }
           latestSettingsRestoreRequestIdRef.current = latestSettingsRestore?.requestId ?? null;
           hasReceivedSnapshotRef.current = true;
+          snapshotCurrent.current = true;
           setConnected(true);
           setHasSnapshot(true);
           break;
@@ -948,7 +971,11 @@ export function useEventStream(): MissionState {
         case "line_summary":
           setLineSummary(msg.line);
           break;
+        case "whats_new_seen":
+          removeWhatsNewCard(msg.id);
+          break;
         case "feature_flags":
+          replaceWhatsNew(msg.whatsNew);
           setFeatureFlags(msg.config);
           for (const listener of featureFlagsListeners.current) listener(msg.config);
           syncAchievements(resolveFeatureFlag(ACHIEVEMENTS_FLAG_ID, msg.config));
@@ -1127,10 +1154,11 @@ export function useEventStream(): MissionState {
 
     return () => {
       clearVoiceTimers();
+      snapshotCurrent.current = false;
       es.close();
       esRef.current = null;
     };
-  }, [scheduleVoiceExpiry, voiceExpiry, limitVoiceOutcomes]);
+  }, [scheduleVoiceExpiry, voiceExpiry, limitVoiceOutcomes, removeWhatsNewCard]);
 
   // Every Map above is replaced wholesale only when ITS OWN events change it - `setSessions`
   // on a `session_upsert`, `setTasks` on a task event, and so on. Spreading each one straight
@@ -1219,6 +1247,8 @@ export function useEventStream(): MissionState {
     fleetCost,
     lineSummary,
     featureFlags,
+    whatsNew,
+    removeWhatsNewCard,
     subscribeFeatureFlags,
     shaping,
     subscribeShaping,
@@ -1241,5 +1271,6 @@ export function useEventStream(): MissionState {
     settingsRestoreNotice,
     connected,
     hasSnapshot,
+    hasLiveSnapshot,
   };
 }

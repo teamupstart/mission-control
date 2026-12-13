@@ -4053,6 +4053,30 @@ body {
   }
 }
 
+.whats-new {
+  flex: none;
+  max-height: 36dvh;
+  overflow: auto;
+  padding: 12px 22px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-2);
+}
+.whats-new h2 {
+  font-size: 13px;
+  margin: 0 0 8px;
+}
+.whats-new .app-banner {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.whats-new .app-banner + .app-banner {
+  margin-top: 8px;
+}
+.whats-new .app-banner-actions {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
 /* ---- top bar ---- */
 .topbar {
   position: sticky;

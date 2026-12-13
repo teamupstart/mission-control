@@ -148,6 +148,7 @@ import {
 } from "./launch-failures.ts";
 import { dismissAttentionItems, listAttentionDismissals } from "./attention-dismissals.ts";
 import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
+import { acknowledgeCard } from "./whats-new.ts";
 import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { achievementsView, acknowledgeBatch, claimDigestBatches } from "./achievements/store.ts";
 import { achievementsShownNow, readAchievementDigest } from "./achievements/digest.ts";
@@ -10215,6 +10216,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const view = await agentEnvironmentPresence(saved.selection);
     return c.json(view, view.variables === null ? 409 : 200);
   });
+  app.post("/api/whats-new/:id/ack", (c) => {
+    const id = c.req.param("id");
+    const acknowledgment = acknowledgeCard(id, getFeatureFlagsConfig());
+    if (!acknowledgment) return c.json({ error: "Card unavailable" }, 404);
+    registry.emitWhatsNewSeen(id);
+    return c.json({ ok: true, ...acknowledgment });
+  });
+
   app.get("/api/feature-flags", (c) => c.json({ config: getFeatureFlagsConfig() }));
   app.put("/api/feature-flags", async (c) => {
     const parsed = await parseBody(c, FeatureFlagIntentSchema);

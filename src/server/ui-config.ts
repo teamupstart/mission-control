@@ -13,6 +13,7 @@ import type { SettingDescriptor } from "./settings-dispatcher.ts";
 import { SKINS, isSkinId, skinById, type SkinId } from "@shared/skins.ts";
 import { STATE_DIR } from "./config.ts";
 import { getAppConfig, setAppConfig } from "./db.ts";
+import { readUiConfigSeed } from "./ui-config-seed.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { VOICE_FLAG, VOICE_INDICATORS_MAX, VOICE_UI_DEFAULTS, VoiceUiConfigSchema, type VoiceIndicatorId, type VoiceRevision } from "@shared/voice.ts";
 import { rememberWindowBackground, windowBackgroundPath } from "./window-background.ts";
@@ -154,6 +155,8 @@ function persistUiConfig(config: UiConfig, stored: unknown, choosesSkin: boolean
 /** The current config, with schema defaults applied over whatever was stored. */
 export function getUiConfig(persistMigration = true): UiConfig {
   const stored = getAppConfig(CONFIG_ENTRY);
+  const seed = readUiConfigSeed(stored);
+  if (seed) return UiConfigSchema.parse(seed);
   // `seedHiddenDisplayItems` is shared rather than written here, for the reason its own
   // comment gives: the browser's `localStorage` copy is what the FIRST PAINT reads, so a
   // migration only the daemon performed would show the item switched on for one frame and
@@ -179,7 +182,8 @@ export function getUiConfig(persistMigration = true): UiConfig {
  * would call that unset and let the dashboard adopt stale `localStorage` over it.
  */
 export function uiConfigView(): UiConfigView {
-  const configured = getAppConfig(CONFIG_ENTRY) !== undefined;
+  const stored = getAppConfig(CONFIG_ENTRY);
+  const configured = stored !== undefined && !readUiConfigSeed(stored);
   const config = getUiConfig();
   if (featureEnabled(VOICE_FLAG)) return { configured, config, voiceIndicatorVersion: voiceIndicatorVersion(config.voice) };
   // Behind its flag like every voice surface: with it off the response is the one an install
@@ -210,13 +214,16 @@ function withAnnouncementsAdded(current: UiConfig, patch: UiConfigPatch): UiConf
  * per-key would make a reset-to-default unexpressible - dropping an override is exactly
  * an absent key - and `resetAll` would silently do nothing.
  */
-export function setUiConfig(patch: UiConfigPatch): UiConfig {
+export function setUiConfig(patch: UiConfigPatch & Pick<UiConfig, "whatsNewSeen">): UiConfig {
   // The stored schema reads an unknown skin as Default (a downgrade must still open), so the
   // merged parse below would quietly store Default for a bad id. Refuse it here instead, as
   // the route's patch schema does, so no caller can write a skin by accident.
   if (patch.skin !== undefined) SkinIdSchema.parse(patch.skin);
   const stored = getAppConfig(CONFIG_ENTRY);
   const current = getUiConfig();
+  if (patch.whatsNewSeen !== undefined) {
+    patch = { ...patch, whatsNewSeen: [...new Set([...(current.whatsNewSeen ?? []), ...patch.whatsNewSeen])] };
+  }
   patch = withAnnouncementsAdded(current, patch);
   const next = UiConfigSchema.parse({ ...current, ...patch });
   persistConfigPatch(CONFIG_ENTRY, current, next, patch, ["alerts", "inbox"]);

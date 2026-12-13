@@ -9,10 +9,14 @@ obligation:
    **Open dossier**. Nothing else in that run moves until it is answered.
 2. **Questions from agents** - every pending [review](sessions.md#review-channel-mcp), grouped by the
    session that raised it and **answered right here**: the same card the per-session review
-   modal draws, diff/plan/question and option menus included. A checkout path in a question, or a
-   link to a mock-up in a plan or decisions form, links here exactly as it does in that modal:
-   clicking it closes the inbox and opens the file in the session's Files tab, previewed when it is
-   an HTML page or an image, and the question stays pending. A member of an ensemble carries
+   modal draws, diff/plan/question and option menus included.
+   **Settings > Feature flags > Inbox file previews** controls how checkout links open in
+   inbox questions, plans and decision forms, including links to mock-ups.
+   With previews **off**, clicking a link closes the inbox and opens the file in the session's
+   **Files** tab. The question stays pending. With previews **on**, the file opens in a
+   full-window preview over the inbox. **Back to inbox** or **Escape** returns you to the link
+   with your answer and scroll position intact. Web links open separately in either case.
+   A member of an ensemble carries
    its run context on the header line - *Best of N "Fix the parser" - candidate 3 of 5* - so
    whoever answers can tell they are steering one competitor of a comparison.
 3. **Session control requests** - each request shows who asked and why.

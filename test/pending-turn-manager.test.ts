@@ -181,9 +181,17 @@ function terminalFixture(
   registry.applyDiscovery([discovered(name)]);
   stopHook(registry, name);
   const injected: string[] = [];
+  const sdkCalls: string[] = [];
   const manager = new PendingTurnManager(
     registry,
-    { ...unexpectedActiveSdkDelivery, sendWhenIdle: async () => "started" },
+    {
+      ...unexpectedActiveSdkDelivery,
+      sendWhenIdle: async (_id, turn, beforeSend) => {
+        assert.equal(beforeSend?.(), null);
+        sdkCalls.push(turn.text);
+        return "started";
+      },
+    },
     {
       idleSettleMs: 0,
       pickupTimeoutMs,
@@ -206,6 +214,7 @@ function terminalFixture(
     id: `terminal:${name}`,
     key: `agent:${name}`,
     injected,
+    sdkCalls,
   };
 }
 
@@ -269,6 +278,52 @@ for (const runtime of ["sdk", "terminal"] as const) {
     assert.doesNotMatch(restarted, /Commander/);
   });
 }
+
+test("conversation mode: a pasted terminal Start switches guidance from the SDK only after pickup", async t => {
+  const { setUiConfig } = await import("../src/server/ui-config.ts");
+  for (const id of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+  }
+  const name = "name-terminal-pickup";
+  const f = terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: false }), 10_000);
+  t.after(() => f.manager.stop());
+  const sdk = "sdk:name-before-pickup";
+  f.registry.registerSdkSession({ id: sdk, name: "first", agent: "claude", cwd: home, agentSessionId: "before-pickup" });
+  idle(f.registry, sdk);
+  const delivered = new Set<string>();
+  t.after(f.registry.onTurnDelivered(event => delivered.add(event.turnId)));
+  const sendSdk = async (words: string) => {
+    const index = f.sdkCalls.length;
+    const turn = f.manager.submitSpoken(sdk, words, "sdk-pickup-" + index).pendingTurn!;
+    await until(() => delivered.has(turn.id), "SDK delivery of " + words);
+    assert.match(f.sdkCalls[index]!, /mission-control:spoken-reply/);
+    return f.sdkCalls[index]!;
+  };
+
+  setUiConfig({ operatorName: "Avery" });
+  assert.match(await sendSdk("Start conversation mode"), /"Avery"/);
+  setUiConfig({ operatorName: "Sam" });
+  const start = f.manager.submitSpoken(f.id, "Start conversation mode", "pickup-start").pendingTurn!;
+  await until(() => f.injected.length === 1, "terminal Start paste");
+  assert.match(f.injected[0]!, /"Sam"/);
+  const pending = await sendSdk("Any updates?");
+  assert.match(pending, /"Avery"/);
+  assert.doesNotMatch(pending, /Sam/);
+  assert.equal(delivered.has(start.id), false);
+  assert.equal(listPendingTurns(f.key)[0]?.state, "sending");
+
+  userPromptHook(f.registry, name);
+  await until(() => delivered.has(start.id), "terminal Start pickup");
+  stopHook(f.registry, name);
+  const followup = f.manager.submitSpoken(f.id, "What changed?", "pickup-followup").pendingTurn!;
+  await until(() => f.injected.length === 2, "terminal follow-up paste");
+  assert.match(f.injected[1]!, /^What changed\?[\s\S]*"Sam"/);
+  assert.doesNotMatch(f.injected[1]!, /Avery/);
+  userPromptHook(f.registry, name);
+  await until(() => delivered.has(followup.id), "terminal follow-up pickup");
+  assert.doesNotMatch(await sendSdk("Anything else?"), /Conversation mode is on|Avery|Sam/);
+});
 
 test("conversation mode: only a confirmed activation switches the name guidance to another session", async t => {
   const { setUiConfig } = await import("../src/server/ui-config.ts");

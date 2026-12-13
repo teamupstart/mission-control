@@ -7933,6 +7933,7 @@ const WorkflowContextSnapshotFields = z.object({
     coderabbit: CodeRabbitConfigSnapshotSchema.optional(),
     localInspectorEnabled: z.boolean().optional(),
     headSha: z.string().max(100).nullable(),
+    headOid: CommitOidSchema.nullable().optional(),
     contentTreeOid: CommitOidSchema.nullable().optional().default(null),
     publication: z.object({
       version: z.literal(1),
@@ -8014,6 +8015,7 @@ const WorkflowContextSnapshotInputSchema = WorkflowContextSnapshotFields.and(Wor
 const capturedEvidence = WorkflowContextSnapshotFields.shape.evidence.shape;
 export const RepositoryProbeEvidenceSchema = z.object({
   headSha: capturedEvidence.headSha,
+  headOid: capturedEvidence.headOid,
   diffFingerprint: capturedEvidence.diffFingerprint,
   contentTreeOid: capturedEvidence.contentTreeOid,
   stagedImageGeneration: capturedEvidence.stagedImageGeneration,
@@ -9439,6 +9441,8 @@ export const EnsembleWorkflowHandoffSchema: z.ZodType<EnsembleWorkflowHandoff, E
   state: z.enum(ENSEMBLE_WORKFLOW_HANDOFF_STATES),
   sourceKey: z.string().max(ENSEMBLE_LIMITS.sourceKey).nullable(),
   expectedHeadSha: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/).nullable(),
+  restoreRetryRequired: z.boolean().optional(),
+  previewResumePending: z.boolean().optional(),
   bindingId: z.string().min(1).max(200).nullable(),
   runId: z.string().min(1).max(200).nullable(),
   submissionId: z.string().min(1).max(200).nullable(),
@@ -9658,8 +9662,7 @@ export const EnsembleRunDetailSchema: z.ZodType<EnsembleRunDetail, EnsembleRunDe
  * Both a workflow id AND a version number: the daemon resolves them to one immutable published
  * version at creation and pins its display snapshot, so a later edit or archive cannot re-aim it.
  * A caller never supplies the version id, binding defaults, or mode - those are read off the
- * pinned version, and an unsupported mode (Live/Foreman) is a typed refusal, not a Preview
- * downgrade.
+ * pinned version. An unavailable mode is a typed refusal.
  */
 export const EnsembleWorkflowPlacementSchema = z.object({
   workflowId: z.string().min(1).max(200),

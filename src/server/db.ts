@@ -474,7 +474,8 @@ let checkpointer: WalCheckpointer | undefined;
 //      unique index. No existing run belongs to a system resident, so every slot stays NULL.
 // 136: the per-turn origin of a resident run (`resident_runs.turn_origin`, `wake` or `human`), a
 //      nullable column (C10 in `docs/plans/copilot/phased-plan.md`). Existing rows stay NULL.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 136;
+// 137: remember a Live policy refusal on an external claim until round one is reserved.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 137;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -2339,6 +2340,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       source_kind TEXT NOT NULL,
       source_id   TEXT NOT NULL,
       binding_id  TEXT NOT NULL,
+      pre_reservation_refusal TEXT NOT NULL DEFAULT '',
       created_at  INTEGER NOT NULL
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_binding_claims_binding
@@ -4879,6 +4881,7 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_bindings", "session_cwd", "TEXT");
   addColumn(d, "workflow_bindings", "session_repo_root", "TEXT");
   addColumn(d, "workflow_bindings", "has_run", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "workflow_binding_claims", "pre_reservation_refusal", "TEXT NOT NULL DEFAULT ''");
   // The cleanup preview also used version 91, before it had this marker or trigger.
   // The trigger is installed after the backfill, so an interrupted upgrade can retry.
   const bindingsVersion = databaseSchemaVersion(d);

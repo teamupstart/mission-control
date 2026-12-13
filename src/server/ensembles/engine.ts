@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { externalSourceKey } from "../workflows/external-binding.ts";
 import {
   ENSEMBLE_DRIVER_KEYS,
   ENSEMBLE_HARD_LIMITS,
@@ -105,9 +106,14 @@ export interface ReplacementTaskRequest {
  * binding and run rather than creating a second. `ensureBinding` refuses a note key already owned
  * by a different active binding (a typed `conflict` the operator resolves or skips); `submit`
  * refuses a winner whose HEAD is not the snapshot or whose tree is dirty (a `mismatch` the engine
- * heals by restoring and resuming the SAME submission).
+ * heals by restoring and resuming the SAME submission). A stale capture instead waits for
+ * the operator to save any new work and explicitly retry or skip.
  */
 export interface EnsembleWorkflowHandoffDeps {
+  /** Read only. A held reservation must never be resumed by a background wake. */
+  acceptedReceipt(bindingId: string, sourceKey: string, expectedHeadSha: string): { runId: string; submissionId: string } | null;
+  /** Release only an unsubmitted Live claim when its operator explicitly skips it. */
+  skipPending(bindingId: string | null, sourceKey: string): FinalizeStepResult;
   ensureBinding(input: {
     sessionId: string;
     workflowVersionId: string;
@@ -121,9 +127,10 @@ export interface EnsembleWorkflowHandoffDeps {
     sourceId: string;
     resultId: string;
     expectedHeadSha: string;
+    retryFailedCapture?: boolean;
   }): Promise<
     | { ok: true; runId: string; submissionId: string }
-    | { ok: false; reason: "mismatch" | "conflict" | "unavailable" | "other"; detail: string }
+    | { ok: false; reason: "mismatch" | "stale_capture" | "conflict" | "unavailable" | "other"; detail: string }
   >;
 }
 
@@ -146,6 +153,8 @@ export interface EnsembleFinalizeDeps {
     sessionId: string;
     snapshotSha: string;
     ref: string;
+    /** Capture retries must preserve the binding, run and original conversation. */
+    retryBindingId?: string;
   }): Promise<FinalizeStepResult>;
   /** HEAD sha and cleanliness of a worktree, for the pre-handoff exactness check. */
   worktreeHead(input: { worktreePath: string }): Promise<{ headSha: string | null; clean: boolean }>;
@@ -536,6 +545,8 @@ const NON_TERMINAL_RUN_STATUSES: readonly EnsembleStatus[] = [
 
 interface RunState {
   run: RunnableEnsembleRun;
+  /** Scoped to one operator-initiated advance. Never persisted or inherited by recovery. */
+  retryHandoffBindingId?: string;
   members: EnsembleMember[];
   attempts: EnsembleAttempt[];
   artifacts: EnsembleArtifact[];
@@ -1162,14 +1173,19 @@ export class EnsembleEngine {
       if (!state) return { ok: false, detail: "no such runnable ensemble" };
       if (state.run.status !== "finalizing") return { ok: false, detail: `run is ${state.run.status}, not finalizing` };
       if (skipWorkflowHandoff && state.run.workflowHandoff && state.run.workflowHandoff.state !== "submitted") {
+        const { deliveryMode, bindingId, sourceKey } = state.run.workflowHandoff;
+        if (deliveryMode === "live" && sourceKey) {
+          const released = this.finalize?.workflow?.skipPending(bindingId, sourceKey);
+          if (!released?.ok) return { ok: false, detail: released?.detail ?? "Cannot verify the pending workflow handoff." };
+        }
         this.store.setWorkflowHandoff(
           runId,
-          { ...state.run.workflowHandoff, state: "skipped", error: null },
+          { ...state.run.workflowHandoff, state: "skipped", restoreRetryRequired: false, previewResumePending: false, error: null },
           this.now(),
         );
         this.event(runId, "workflow_handoff_skipped", {}, `workflow_handoff_skipped:${runId}:${this.now()}`);
       }
-      await this.advanceLocked(runId);
+      await this.advanceLocked(runId, skipWorkflowHandoff ? null : state.run.workflowHandoff?.bindingId);
       this.publish(runId);
       const after = this.store.getRun(runId);
       return { ok: after?.status === "completed" || after?.status === "finalizing", detail: after?.error ?? undefined };
@@ -1424,7 +1440,7 @@ export class EnsembleEngine {
    * now `launching`, and the next step waits for an event. Every decision is recomputed from durable
    * rows, so a restart mid-loop resumes correctly.
    */
-  private async advanceLocked(runId: string): Promise<void> {
+  private async advanceLocked(runId: string, retryHandoffBindingId?: string | null): Promise<void> {
     let published = false;
     for (let guard = 0; guard < 64; guard++) {
       const state = this.load(runId);
@@ -1456,6 +1472,7 @@ export class EnsembleEngine {
       // clears the timer; a waiting one leaves it armed for the next wake.
       this.armDeadline(state);
 
+      if (retryHandoffBindingId) state.retryHandoffBindingId = retryHandoffBindingId;
       const step = await this.step(state, plan);
       if (step === "progressed") {
         published = true;
@@ -2889,7 +2906,7 @@ export class EnsembleEngine {
     const handoff = run.workflowHandoff;
     const handoffActive = handoff !== null && handoff.state !== "skipped";
     if (handoffActive && handoff!.state !== "submitted") {
-      const result = await this.runWorkflowHandoff(run, handoff!, ready.sessionId, snapshotSha, ref, plan.winnerArtifactId);
+      const result = await this.runWorkflowHandoff(state, handoff!, ready.sessionId, snapshotSha, ref, plan.winnerArtifactId);
       if (!result.ok) return this.parkFinalize(run.id, stageAttempt.id, progress, result.detail ?? "the workflow handoff is blocked");
     } else if (!handoffActive) {
       const delivered = await this.deliverWinnerContinuation(
@@ -3260,7 +3277,7 @@ export class EnsembleEngine {
 
   /** Bind the winner session to the pinned Workflow version and submit its exact-clean snapshot once. */
   private async runWorkflowHandoff(
-    run: RunnableEnsembleRun,
+    { run, retryHandoffBindingId }: RunState,
     handoff: EnsembleWorkflowHandoff,
     sessionId: string | null,
     snapshotSha: string,
@@ -3269,6 +3286,17 @@ export class EnsembleEngine {
   ): Promise<{ ok: boolean; detail?: string }> {
     const deps = this.finalize!;
     const now = this.now();
+    const explicitRetry = retryHandoffBindingId !== undefined && retryHandoffBindingId === handoff.bindingId;
+    const sourceKey = externalSourceKey({ kind: "ensemble", sourceId: run.id, resultId }, handoff.workflowVersionId);
+    // A lost Live receipt can outlive the active binding, even on the first attempt.
+    if ((handoff.deliveryMode === "live" || handoff.restoreRetryRequired)
+        && handoff.bindingId && handoff.sourceKey === sourceKey && handoff.expectedHeadSha === snapshotSha) {
+      const receipt = deps.workflow?.acceptedReceipt(handoff.bindingId, sourceKey, snapshotSha);
+      if (receipt) return this.recordWorkflowReceipt(run.id, handoff, receipt);
+    }
+    if (handoff.restoreRetryRequired && !explicitRetry) {
+      return { ok: false, detail: handoff.error ?? "Retry finalization or skip the workflow handoff." };
+    }
     if (!deps.workflow) {
       this.store.setWorkflowHandoff(run.id, { ...handoff, state: "failed", error: "no workflow handoff boundary is available in this build" }, now);
       return { ok: false, detail: "no workflow handoff boundary is available" };
@@ -3278,7 +3306,6 @@ export class EnsembleEngine {
       // finalizing-run wake resumes this once its session appears.
       return { ok: false, detail: "waiting for the selected result's session before binding a workflow" };
     }
-    const sourceKey = `ensemble:${run.id}:result:${resultId}:workflow:${handoff.workflowVersionId}`;
     let bindingId = handoff.bindingId;
     if (bindingId === null) {
       this.store.setWorkflowHandoff(run.id, { ...handoff, state: "binding", sourceKey, expectedHeadSha: snapshotSha, error: null }, now);
@@ -3292,29 +3319,65 @@ export class EnsembleEngine {
       bindingId = bound.bindingId;
       this.store.setWorkflowHandoff(run.id, { ...handoff, state: "binding", sourceKey, expectedHeadSha: snapshotSha, bindingId, error: null }, this.now());
     }
-    const submitted = await deps.workflow.submit({ bindingId, sourceId: run.id, resultId, expectedHeadSha: snapshotSha });
+    const preview = handoff.deliveryMode === "preview" && handoff.triggerMode === "manual";
+    const resumePreview = preview && handoff.previewResumePending === true;
+    const retryFailedCapture = explicitRetry || resumePreview;
+    const pending = { ...handoff, sourceKey, expectedHeadSha: snapshotSha, bindingId };
+    const guidance = "Save new work outside the checkout before choosing Retry finalization, or choose Skip workflow handoff.";
+    if (retryFailedCapture) {
+      // Consume this attempt before Workflow can resume the reservation. A crash can
+      // leave it in capture_interrupted, which must not grant the next wake a reset.
+      pending.restoreRetryRequired = true;
+      pending.previewResumePending = false;
+      this.store.setWorkflowHandoff(run.id, {
+        ...pending, state: "failed", error: `Workflow recapture is unconfirmed. ${guidance}`,
+      }, this.now());
+    }
+    const submitted = await deps.workflow.submit({
+      bindingId, sourceId: run.id, resultId, expectedHeadSha: snapshotSha, retryFailedCapture,
+    });
     if (!submitted.ok) {
+      if (submitted.reason === "stale_capture" || (handoff.deliveryMode === "live" && submitted.reason === "unavailable")
+          || (resumePreview && submitted.reason === "mismatch")) {
+        const detail = boundedText(`${guidance} ${submitted.detail}`, ENSEMBLE_LIMITS.errorText);
+        this.store.setWorkflowHandoff(run.id, { ...pending, state: "failed", restoreRetryRequired: true, error: detail }, this.now());
+        return { ok: false, detail };
+      }
       if (submitted.reason === "mismatch") {
-        // HEAD drifted or the tree is dirty: restore the SAME winner exactly and resume the SAME
-        // submission next pass - never a second binding, run, or round.
-        await deps.restoreWinner({ sessionId, snapshotSha, ref }).catch(() => undefined);
+        // Persist the hold before waiting on the pane so it also survives interrupted resets.
+        this.store.setWorkflowHandoff(run.id, {
+          ...pending, state: "failed", restoreRetryRequired: true,
+          error: "Snapshot restoration is unconfirmed. Save any new work before retrying finalization or skip the workflow handoff.",
+        }, this.now());
+        const restored = await deps.restoreWinner({ sessionId, snapshotSha, ref, retryBindingId: bindingId });
+        const resumeOnWake = restored.ok && preview;
+        const detail = !restored.ok
+          ? `Could not restore the selected snapshot. ${restored.detail} Retry finalization.`
+          : resumeOnWake
+            ? "The winner's snapshot was restored. Preview will resubmit automatically."
+            : "The winner drifted during capture. Its snapshot was restored. Retry finalization.";
         this.store.setWorkflowHandoff(
           run.id,
-          { ...handoff, state: "binding", sourceKey, expectedHeadSha: snapshotSha, bindingId, error: "the winner drifted from its snapshot; restored, will resubmit" },
+          { ...pending, state: restored.ok ? "binding" : "failed", restoreRetryRequired: !resumeOnWake,
+            previewResumePending: resumeOnWake, error: detail },
           this.now(),
         );
-        return { ok: false, detail: "the winner drifted from its snapshot during capture; restored and will resubmit" };
+        return { ok: false, detail };
       }
       const state: EnsembleWorkflowHandoff["state"] = submitted.reason === "conflict" ? "conflict" : "failed";
-      this.store.setWorkflowHandoff(run.id, { ...handoff, state, sourceKey, expectedHeadSha: snapshotSha, bindingId, error: submitted.detail }, this.now());
+      this.store.setWorkflowHandoff(run.id, { ...pending, state, error: submitted.detail }, this.now());
       return { ok: false, detail: submitted.detail };
     }
+    return this.recordWorkflowReceipt(run.id, pending, submitted);
+  }
+
+  private recordWorkflowReceipt(runId: string, handoff: EnsembleWorkflowHandoff, receipt: { runId: string; submissionId: string }) {
     this.store.setWorkflowHandoff(
-      run.id,
-      { ...handoff, state: "submitted", sourceKey, expectedHeadSha: snapshotSha, bindingId, runId: submitted.runId, submissionId: submitted.submissionId, error: null },
+      runId,
+      { ...handoff, state: "submitted", restoreRetryRequired: false, runId: receipt.runId, submissionId: receipt.submissionId, error: null },
       this.now(),
     );
-    this.event(run.id, "workflow_handoff_submitted", { workflowRunId: submitted.runId }, `workflow_handoff_submitted:${run.id}:${submitted.runId}`);
+    this.event(runId, "workflow_handoff_submitted", { workflowRunId: receipt.runId }, `workflow_handoff_submitted:${runId}:${receipt.runId}`);
     return { ok: true };
   }
 

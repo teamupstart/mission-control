@@ -4608,7 +4608,7 @@ export function WorkflowRunView({
                   version?.evidenceReadinessPolicy,
                 )}
                 scopeOptions={evidenceScopeOptions}
-                canRestage={detail.binding.state === "active" && !detail.externalSource}
+                canRestage={detail.binding.state === "active" && (!detail.externalSource || detail.binding.deliveryMode === "live")}
                 overrideReason={(detail.readinessOverrides ?? [])
                   .filter((entry) => entry.submissionId === viewed.id)
                   .at(-1)?.reason ?? null}

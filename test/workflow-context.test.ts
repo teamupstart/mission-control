@@ -929,6 +929,21 @@ test("source fingerprints are deterministic and ignore compaction prose", () => 
   assert.equal(probeMatchesEvidence({ ...matchingProbe, stagedImageGeneration: 2 }, withImage.evidence), false);
 });
 
+test("legacy evidence probes retain both abbreviated HEAD and full winner ID matching", () => {
+  const evidence = { ...raw.evidence, headSha: "a".repeat(40) };
+  const probe = {
+    headSha: evidence.headSha.slice(0, 7),
+    headOid: evidence.headSha,
+    workingTreeStatus: evidence.workingTreeStatus,
+    diffFingerprint: evidence.diffFingerprint,
+  };
+  assert.equal(probeMatchesEvidence(probe, evidence), true);
+  const differentCommit = evidence.headSha.slice(0, -1) + "b";
+  assert.equal(probeMatchesEvidence({ ...probe, headOid: differentCommit }, evidence), false);
+  assert.equal(probeMatchesEvidence(probe, raw.evidence), false);
+  assert.equal(probeMatchesEvidence(probe, { ...raw.evidence, headSha: probe.headSha }), true);
+});
+
 test("intent fingerprints include only goals and genuine decision content", () => {
   const sameIntent = {
     ...raw,
@@ -1271,6 +1286,51 @@ test("an uncommitted submission with Commands pins them to a review snapshot of 
   const withoutCommands = await readWorkflowContextRaw(registry, binding, [], [], null);
   assert.equal(withoutCommands.context.evidence.reviewCommit, null);
   assert.equal(git("for-each-ref", "refs/mission-control/workflow-reviews/"), before);
+});
+
+test("repository capture fingerprints distinct full commit IDs even when abbreviated HEAD and tree match", async () => {
+  const { repositoryProbeEvidence, readRepositoryProbeEvidence } = await import("../src/server/workflows/repository-probe-evidence.ts");
+  const repo = join(home, "same-short-head");
+  // These fixed commit messages and metadata give both empty commits the prefix 17e74df.
+  // Keep their object stores separate so Git does not lengthen the ambiguous abbreviation.
+  function initCheckout(message: string) {
+    gitIn(home, "init", "-q", "--object-format=sha1", "-b", "main", repo);
+    gitIn(repo, "config", "core.abbrev", "7");
+    const tree = gitIn(repo, "write-tree");
+    const identity = "Test <test@example.com> 1700000000 +0000";
+    const oid = execFileSync("git", ["-C", repo, "hash-object", "-w", "-t", "commit", "--stdin"], {
+      input: `tree ${tree}\nauthor ${identity}\ncommitter ${identity}\n\n${message}\n`,
+      encoding: "utf8",
+    }).trim();
+    gitIn(repo, "update-ref", "HEAD", oid);
+    return oid;
+  }
+
+  const firstOid = initCheckout("3246");
+  const registry = new Registry();
+  const id = "same-short-head";
+  registry.applyDiscovery([{ syntheticId: id, agent: "claude", name: id, nameSource: "process", cwd: repo,
+    gitRoot: repo, gitBranch: "main", repoRoot: repo, pid: 501, tty: id, terminals: [], startedAt: 1 }]);
+  const binding = { sessionId: id, noteKey: noteKeyFor(registry.getSession(id)!) } as WorkflowBinding;
+  const first = await readWorkflowContextRaw(registry, binding);
+  assert.equal(first.boundary.headSha, "17e74df");
+  assert.equal(first.context.evidence.headSha, "17e74df");
+  assert.equal(first.context.evidence.headOid, firstOid);
+  const stored = readRepositoryProbeEvidence(JSON.stringify(repositoryProbeEvidence(first.context)));
+  assert.equal(stored?.headOid, firstOid);
+  assert.equal(probeMatchesEvidence(await readWorkflowEvidenceProbe(registry, binding), stored), true);
+  assert.equal(await captureBoundaryChanged(registry, binding, first.boundary), false);
+
+  renameSync(repo, join(home, "first-short-head"));
+  const secondOid = initCheckout("14745");
+  const second = await readWorkflowContextRaw(registry, binding);
+  assert.notEqual(firstOid, secondOid);
+  assert.equal(second.boundary.headSha, first.boundary.headSha);
+  assert.deepEqual(second.raw.evidence, { ...first.raw.evidence, headOid: secondOid });
+  assert.equal(probeMatchesEvidence(await readWorkflowEvidenceProbe(registry, binding), stored), false);
+  assert.notEqual(workflowContextFingerprint(second.context), workflowContextFingerprint(first.context));
+  assert.notEqual(second.boundary.repositoryFingerprint, first.boundary.repositoryFingerprint);
+  assert.equal(await captureBoundaryChanged(registry, binding, first.boundary), "repository evidence fingerprint");
 });
 
 test("repository capture fails closed and detects worktree evidence changes", async (t) => {

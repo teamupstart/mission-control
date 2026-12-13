@@ -44,6 +44,8 @@ const home = tempDir("workflow-repair-cycle-");
 process.env.MISSION_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
 
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { ENSEMBLE_LIVE_REVIEW_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { PersonaManager } = await import("../src/server/workflows/personas.ts");
@@ -57,6 +59,10 @@ const { drainCompletionClaim, promptedCompletionClaim } =
   await import("../src/server/foreman/workflow-claim.ts");
 const { runSupervisedCheck } = await import("../src/server/workflows/check-supervisor.ts");
 const { checkRuntimeSupport } = await import("../src/server/workflows/check-identity.ts");
+
+function setLiveReview(enabled: boolean) {
+  applyFeatureFlagIntent({ kind: "flag", id: ENSEMBLE_LIVE_REVIEW_FLAG_ID, enabled });
+}
 
 /**
  * The gate the check cases drive, as a REAL command whose verdict the "session" can change.
@@ -186,7 +192,7 @@ interface Harness {
  */
 async function harness(
   sessionId: string,
-  opts: { gate?: "personas" | "check" } = {},
+  opts: { gate?: "personas" | "check"; uncertainFirstDelivery?: boolean } = {},
 ): Promise<Harness> {
   const gate = opts.gate ?? "personas";
   const registry = new Registry();
@@ -208,6 +214,9 @@ async function harness(
       const blocked = beforeWrite?.();
       if (blocked) return { ok: false, error: blocked, pasted: false, submitVerified: false };
       injected.push(payload);
+      if (opts.uncertainFirstDelivery && injected.length === 1) {
+        return { ok: false, error: "connection lost after paste", pasted: true, submitVerified: false };
+      }
       return { ok: true, pasted: true, submitVerified: true };
     }) as never,
     recordInjection: (() => {}) as never,
@@ -428,6 +437,182 @@ function personaAttempts(h: Harness, submissionId: string): string[] {
     .filter((attempt) => (PERSONA_NODES as readonly string[]).includes(attempt.nodeId))
     .map((attempt) => attempt.nodeId)
     .sort();
+}
+
+for (const deliveryMode of ["live", "preview"] as const) {
+  test(`Workflow Runs recovery for a ${deliveryMode} ensemble winner before and after first capture`, async () => {
+    const h = await harness(`winner-summary-${deliveryMode}`);
+    try {
+      setLiveReview(true);
+      const source = { kind: "ensemble" as const, sourceId: h.sessionId, resultId: "winner" };
+      const bound = h.manager.ensureExternalBinding({
+        source, workflowVersionId: h.versionId, sessionId: h.sessionId, triggerMode: "manual", deliveryMode,
+      });
+      assert.ok(bound.ok);
+      const bindingId = bound.value.binding.id;
+      const expectation = { expectedHeadSha: "a".repeat(40), requireCleanWorktree: true as const };
+      // A mismatch leaves a reservation that only the ensemble may resume.
+      h.head.sha = "b".repeat(40);
+      const mismatch = await h.manager.submitExternal(bindingId, { source, expectation });
+      assert.ok(!mismatch.ok && mismatch.reason === "artifact_mismatch");
+      const runId = h.store.activeRunForBinding(bindingId)!.id;
+      const blocked = h.store.runSummary(runId)!;
+      assert.equal(blocked.phase, "external_artifact_mismatch");
+      assert.equal(blocked.recovery?.primary, null);
+      assert.ok(!blocked.recovery.operations.includes("resubmit"));
+      assert.match(blocked.recovery.resubmit?.refusal ?? "", /externally sourced/);
+
+      h.head.sha = expectation.expectedHeadSha;
+      const accepted = await h.manager.submitExternal(bindingId, { source, expectation, retryFailedCapture: true });
+      assert.ok(accepted.ok);
+      assert.equal(accepted.value.run.id, runId);
+      await waitFor(() => h.store.getRun(runId)?.currentPhase === "persona_feedback", "review did not park");
+      const parked = h.store.runSummary(runId)!;
+      assert.equal(parked.status, "waiting_for_session");
+      assert.equal(parked.deliveryMode, deliveryMode);
+      assert.equal(parked.externalSource?.kind, "ensemble");
+      const recovery = parked.recovery;
+      assert.ok(recovery);
+      if (deliveryMode === "live") {
+        assert.equal(recovery.primary, "resubmit");
+        assert.ok(recovery.operations.includes("resubmit"));
+        assert.equal(recovery.resubmit?.refusal, null);
+        // Cancellation after acceptance must not turn a review into a skippable reservation.
+        const cancelled = h.manager.cancel(runId, "cancel-accepted");
+        assert.ok(cancelled.ok && cancelled.value.status === "cancelled");
+        assert.deepEqual(h.manager.acceptedExternalReceipt(bindingId, bound.value.claim.sourceKey, expectation.expectedHeadSha),
+          { runId, submissionId: accepted.value.submission.id });
+        assert.equal(h.manager.skipExternalHandoff(bindingId, bound.value.claim.sourceKey).ok, false);
+        assert.equal(h.store.getBinding(bindingId)?.state, "active");
+        const replay = await h.manager.submitExternal(bindingId, { source, expectation });
+        assert.ok(replay.ok && replay.idempotent);
+        assert.equal(replay.value.submission.id, accepted.value.submission.id);
+      } else {
+        assert.equal(recovery.primary, null);
+        assert.ok(!recovery.operations.includes("resubmit"));
+        assert.match(recovery.resubmit?.refusal ?? "", /externally sourced/);
+      }
+    } finally {
+      setLiveReview(false);
+      h.stop();
+    }
+  });
+}
+
+async function checkWinnerRepair(expected: "delivered" | "refused") {
+  const h = await harness(`winner-repair-${expected}`);
+  try {
+    setLiveReview(true);
+    const source = { kind: "ensemble" as const, sourceId: h.sessionId, resultId: "winner" };
+    const bound = h.manager.ensureExternalBinding({ source, workflowVersionId: h.versionId, sessionId: h.sessionId });
+    assert.ok(bound.ok);
+    const bindingId = bound.value.binding.id;
+    h.head.sha = "a".repeat(40);
+    const expectation = { expectedHeadSha: h.head.sha, requireCleanWorktree: true as const };
+    const premature = drainCompletionClaim(drainedQueue(h, "winner ready"), h.head.sha, 99);
+    await assert.rejects(h.manager.claimCompletion(h.sessionId, premature), /pending workflow handoff/);
+    const initial = await h.manager.submitExternal(bindingId, { source, expectation });
+    assert.ok(initial.ok);
+    const runId = initial.value.run.id;
+    await waitFor(() => h.store.listDeliveries(runId)[0]?.state === "delivered", "no Live feedback");
+    assert.equal(h.injected.length, 1);
+    setLiveReview(false); // The handoff has finished. The binding now follows ordinary delivery consent.
+    const queue = drainedQueue(h, "repair the findings");
+    h.head.sha = "b".repeat(40);
+    if (expected === "refused") setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [] });
+    const claim = drainCompletionClaim(queue, h.head.sha, 100);
+    const result = await h.manager.claimCompletion(h.sessionId, claim);
+    assert.ok(result.claimed);
+    assert.equal(result.state, "resubmitted");
+    assert.equal(result.runId, runId);
+    await waitFor(() => h.store.listDeliveries(runId)[1]?.state === expected, `round two feedback was not ${expected}`);
+    const repair = h.store.latestSubmission(runId)!;
+    assert.equal(repair.triggerSource, "foreman");
+    assert.equal(repair.round, 2);
+    assert.equal((repair.context as { evidence: { headSha: string } }).evidence.headSha, h.head.sha);
+    assert.deepEqual(personaAttempts(h, repair.id), ["quality", "safety"]);
+    assert.deepEqual(h.store.externalExpectationFor(runId), expectation);
+    const replay = await h.manager.submitExternal(bindingId, { source, expectation });
+    assert.ok(replay.ok && replay.idempotent);
+    assert.equal(replay.value.submission.id, initial.value.submission.id);
+    assert.equal(h.store.listSubmissions(runId).length, 2);
+    const deliveries = h.store.listDeliveries(runId);
+    assert.deepEqual(deliveries.map((d) => d.submissionId), [initial.value.submission.id, repair.id]);
+    const feedback = deliveries[1]!;
+    assert.equal(feedback.runId, runId);
+    assert.equal(feedback.sessionId, h.sessionId);
+    assert.equal(feedback.kind, "persona_feedback");
+    if (expected === "delivered") {
+      assert.equal(feedback.error, null);
+      assert.deepEqual(h.injected, [deliveries[0]!.payload, feedback.payload]);
+    } else {
+      assert.equal(feedback.error, "live_not_authorized");
+      assert.deepEqual(h.injected, [deliveries[0]!.payload]);
+    }
+  } finally {
+    setWorkflowPolicy({ repoAllowlist: ["/repo"], checksEnabled: true });
+    setLiveReview(false);
+    h.stop();
+  }
+}
+
+test("Foreman repair delivers feedback for the repaired HEAD to the Live ensemble winner once on the original run", () =>
+  checkWinnerRepair("delivered"));
+
+test("Foreman repair reviews the Live ensemble winner's repaired HEAD but refuses feedback after grant revocation", () =>
+  checkWinnerRepair("refused"));
+
+for (const action of ["resubmit", "discard_and_new_round"] as const) {
+  test(`Live winner operator recovery via ${action} captures updated HEAD once on the same run`, async () => {
+    const discard = action === "discard_and_new_round";
+    const h = await harness(`winner-${action}`, { uncertainFirstDelivery: discard });
+    try {
+      setLiveReview(true);
+      const source = { kind: "ensemble" as const, sourceId: h.sessionId, resultId: "winner" };
+      const bound = h.manager.ensureExternalBinding({ source, workflowVersionId: h.versionId, sessionId: h.sessionId });
+      assert.ok(bound.ok);
+      const bindingId = bound.value.binding.id;
+      h.head.sha = "a".repeat(40);
+      const expectation = { expectedHeadSha: h.head.sha, requireCleanWorktree: true as const };
+      const first = await h.manager.submitExternal(bindingId, { source, expectation });
+      assert.ok(first.ok);
+      const runId = first.value.run.id;
+      const state = discard ? "uncertain" : "delivered";
+      await waitFor(() => h.store.listDeliveries(runId)[0]?.state === state, `first delivery never became ${state}`);
+      const packet = h.store.listDeliveries(runId)[0]!;
+      h.head.sha = "b".repeat(40);
+      const recover = () => discard
+        ? h.manager.resolveDelivery(packet.id, {
+            requestId: "replace-packet", resolution: "discard_and_new_round",
+            confirmation: "DISCARD AND SEND A NEW REPAIR ROUND",
+            expectedSessionId: h.sessionId, expectedNoteKey: h.noteKey,
+          })
+        : h.manager.resubmit(runId, { requestId: "review-repair" });
+      const result = await recover();
+      assert.ok(result.ok, result.ok ? "" : result.message);
+      assert.ok("submission" in result.value);
+      const { run, submission } = result.value;
+      assert.equal(run.id, runId);
+      assert.equal(run.bindingId, bindingId);
+      assert.equal(submission.round, 2);
+      assert.equal(submission.triggerSource, "manual");
+      assert.equal((submission.context as { evidence: { headSha: string } }).evidence.headSha, h.head.sha);
+      await waitFor(() => h.store.listDeliveries(runId)[1]?.state === "delivered", "replacement feedback never delivered");
+      if (discard) {
+        assert.equal(h.store.getDelivery(packet.id)?.state, "cancelled");
+        assert.equal(h.store.getDelivery(packet.id)?.error, "discarded_by_operator");
+      }
+      const replay = await recover();
+      assert.ok(replay.ok && replay.idempotent && "submission" in replay.value);
+      assert.equal(replay.value.submission.id, submission.id);
+      assert.deepEqual(h.store.listSubmissions(runId).map(s => s.id), [first.value.submission.id, submission.id]);
+      assert.equal(h.injected.length, 2);
+      assert.deepEqual(h.store.externalExpectationFor(runId), expectation);
+    } finally {
+      setLiveReview(false);
+      h.stop();
+    }
+  });
 }
 
 test("a drained session repairs itself: packet, re-arm, claim, and the graph re-runs from the top", async () => {

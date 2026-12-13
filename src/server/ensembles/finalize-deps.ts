@@ -1,9 +1,10 @@
+import type { AgentType } from "@shared/types.ts";
 import { questionsAwaitingOperator } from "@shared/async-input.ts";
 import type { Registry } from "../registry.ts";
 import type { PauseRelease } from "../pause/release.ts";
 import { TaskIdCollisionError, type TaskManager } from "../tasks.ts";
 import type { WorkflowManager } from "../workflows/manager.ts";
-import { injectPrompt, paneAcceptsPrompt, resetToCommit } from "../actions.ts";
+import { injectPrompt, paneAcceptsPrompt, resetToCommit, withPaneLockWait } from "../actions.ts";
 import {
   driverClearFor,
   resetSession,
@@ -46,6 +47,11 @@ export function createFinalizeDeps(deps: {
   const { registry, tasks, workflows } = deps;
 
   const workflow: EnsembleWorkflowHandoffDeps = {
+    acceptedReceipt: (bindingId, sourceKey, expectedHeadSha) => workflows.acceptedExternalReceipt(bindingId, sourceKey, expectedHeadSha),
+    skipPending(bindingId, sourceKey) {
+      const result = workflows.skipExternalHandoff(bindingId, sourceKey);
+      return result.ok ? { ok: true } : { ok: false, detail: result.message };
+    },
     ensureBinding({ sessionId, workflowVersionId, sourceId, resultId }) {
       const result = workflows.ensureExternalBinding({
         source: { kind: "ensemble", sourceId, resultId },
@@ -63,14 +69,16 @@ export function createFinalizeDeps(deps: {
               : "other";
       return { ok: false, reason, detail: result.message };
     },
-    async submit({ bindingId, sourceId, resultId, expectedHeadSha }) {
+    async submit({ bindingId, sourceId, resultId, expectedHeadSha, retryFailedCapture = false }) {
       const result = await workflows.submitExternal(bindingId, {
         source: { kind: "ensemble", sourceId, resultId },
         expectation: { expectedHeadSha, requireCleanWorktree: true },
+        retryFailedCapture,
       });
       if (result.ok) return { ok: true, runId: result.value.run.id, submissionId: result.value.submission.id };
+      if (result.reason === "stale_capture") return { ok: false, reason: result.reason, detail: result.message };
       const reason =
-        result.reason === "artifact_mismatch" || result.reason === "stale_capture" || result.reason === "unchanged_evidence"
+        result.reason === "artifact_mismatch"
           ? "mismatch"
           : result.reason === "conflict"
             ? "conflict"
@@ -99,9 +107,24 @@ export function createFinalizeDeps(deps: {
       return probe.ok;
     },
 
-    async restoreWinner({ sessionId, snapshotSha }) {
+    async restoreWinner({ sessionId, snapshotSha, retryBindingId }) {
       const session = registry.getSession(sessionId);
       if (!session) return { ok: false, detail: "the winner session is gone" };
+      if (retryBindingId) {
+        // Promotion already reconciled this conversation. A second session reset would
+        // delete the Workflow claim along with the very submission we must resume.
+        return withPaneLockWait(session, async (owner) => {
+          const current = registry.getSession(sessionId);
+          if (!current) return { ok: false, detail: "Reconnect the winning session or skip the workflow handoff." };
+          const checkout = current.cwd;
+          const restored = await resetToCommit(current, snapshotSha, false, undefined, owner, undefined, () => {
+            const winner = registry.getSession(sessionId);
+            if (!winner || winner.cwd !== checkout) return "Reconnect the winning session in its original checkout.";
+            return workflows.externalRestoreIssue(retryBindingId, winner, snapshotSha);
+          });
+          return restored.ok ? { ok: true } : { ok: false, detail: restored.error ?? "Checkout restore failed." };
+        });
+      }
       // Through `resetSession`, so every registered session-scoped family (queue, drafts, message
       // log, observed effort, work episode) is cleared once, and through
       // `resetToCommit` for the git half so the branch is reset to the exact snapshot and kept.
@@ -220,28 +243,18 @@ function readRef(locator: EnsembleJson): string | null {
   return null;
 }
 
-/**
- * Resolve an operator's Workflow placement to an immutable version plus a support verdict.
- *
- * The load-bearing field is `supported`: on this baseline only Preview + manual is executable as an
- * after-selection handoff, so a Live or Foreman-triggered version comes back unsupported with a
- * reason and creation refuses it - never a silent Preview downgrade. The version itself is immutable
- * and pinned, so a later edit or archive of the definition cannot re-aim a run created against it.
- */
+/** Resolve the immutable pin and check each possible winner before dispatch. */
 export function resolveEnsembleWorkflowVersion(
   workflows: WorkflowManager,
   workflowId: string,
   version: number,
+  repoRoot: string,
+  agents: AgentType[],
 ): ResolvedWorkflowVersion | null {
   const v = workflows.version(workflowId, version);
   if (!v) return null;
   const { triggerMode, deliveryMode, maxRepairRounds } = v.bindingDefaults;
-  const supported = deliveryMode === "preview" && triggerMode === "manual";
-  const unsupportedReason = supported
-    ? null
-    : deliveryMode !== "preview"
-      ? "Live delivery is not available for an ensemble handoff on this build; only Preview is"
-      : "This workflow's trigger mode is not available for an ensemble handoff on this build";
+  const unsupportedReason = workflows.externalBindingIssue(v.bindingDefaults, repoRoot, agents);
   return {
     workflowId,
     workflowVersionId: v.id,
@@ -251,7 +264,7 @@ export function resolveEnsembleWorkflowVersion(
     deliveryMode,
     maxRepairRounds,
     completionPolicy: v.completionPolicy.kind,
-    supported,
+    supported: unsupportedReason === null,
     unsupportedReason,
   };
 }

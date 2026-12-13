@@ -1,7 +1,7 @@
 import { deferred } from "./helpers/deferred.ts";
 import { VOICE_HELLO_LAPSE_MS, VOICE_HOLD_BLOCK_TEXT, VOICE_HOLD_NOT_SENT_GRACE_MS, VOICE_SHELL_REPORT_LAPSE_MS,
   VOICE_LISTENER_PROTOCOL_VERSION } from "../src/shared/voice.ts";
-import type { HeardEntry } from "../src/shared/voice-routing.ts";
+import type { HeardEntry, VoiceListenerUtterance } from "../src/shared/voice-routing.ts";
 import assert from "node:assert/strict";
 import { beforeEach, test, type TestContext } from "node:test";
 import { randomUUID } from "node:crypto";
@@ -1615,14 +1615,40 @@ async function directHoldSubmitter() {
     await new Promise(resolve => setTimeout(resolve, 3));
     const release = voiceHostTimeUs();
     const capturedAt = Date.now();
-    return async (id: string, signal?: AbortSignal) => (await app.request(utterancePath(`${directive.localHold.grant}:${press}`), {
+    return async (id: string, signal?: AbortSignal, transcript?: Pick<VoiceListenerUtterance, "text" | "words" | "beforeInboxRewrite">) => (await app.request(utterancePath(`${directive.localHold.grant}:${press}`), {
       signal,
       method: "POST", headers: { ...headers, "content-type": "application/json", "x-voice-local-release-us": String(release),
         "x-voice-capture-start-host-us": String(press), "x-voice-capture-end-host-ms": String(Math.floor(release / 1000)) },
-      body: JSON.stringify({ ...capture("Will wait", id), capturedAt }),
+      body: JSON.stringify({ ...capture("Will wait", id), ...transcript, capturedAt }),
     })).json();
   };
 }
+
+test("a completed hold keeps an Inbox-shaped address correction only when it has a message", async t => {
+  voiceStateStore.useRoster(() => [...roster, name("Index")]);
+  t.after(() => voiceStateStore.useRoster(() => roster));
+  const openCards = registry.voiceRouter!.openCards;
+  t.after(openCards.connect("dashboard", true));
+  openCards.report({ windowId: "dashboard", focused: true, cards: [] });
+  const inboxWindows: string[] = [];
+  t.after(registry.subscribe(event => {
+    if (event.type === "voice_open_inbox") inboxWindows.push(event.windowId);
+  }));
+  const hold = await directHoldSubmitter();
+  assert.deepEqual(await (await hold())("held-address", undefined, { text: "Index check the inbox", words: [] }), { accepted: true });
+  assert.equal(cards.at(-1)?.parts[0]?.target?.name, "Index");
+  assert.equal(cards.at(-1)?.parts[0]?.text, "check the inbox");
+  assert.equal(inboxWindows.length, 0);
+
+  const before = cards.length;
+  const command = { text: "Index", words: [], beforeInboxRewrite: { text: "Inbox", words: [] } };
+  assert.deepEqual(await (await hold())("held-command", undefined, command), { accepted: true });
+  const stored = (await readHeard()).find(entry => entry.id === "held-command");
+  assert.equal(stored?.text, "Inbox");
+  assert.equal(stored?.rule, "open-inbox");
+  assert.deepEqual(inboxWindows, ["dashboard"]);
+  assert.equal(cards.length, before);
+});
 
 // The native listener drops a refused direct hold and never posts it again. Before this, a hold the
 // dashboard could not confirm a dictation field for vanished: no row, no notice, no log line.

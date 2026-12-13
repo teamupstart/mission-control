@@ -740,11 +740,14 @@ tasks.registerPersonaLookup((id) => personas.store.getPersona(id));
 // resident's standing instructions, so both directions are installed here, after both exist.
 // Its startup reconciliation writes durable rows and starts after the port is won, below.
 const residents = new ResidentManager({
+  refreshOpening: key => registry.refreshPendingTurns(key),
   registry,
   createTask: (input, internal) => tasks.create(input, internal, RESIDENT_LAUNCH_TASK_CREATE),
   persona: (id) => personas.store.getPersona(id),
   launchResponseWaitMs: residentLaunchWaitMs(),
   hasLiveDriver: (id) => sdkSessions.handleFor(id) !== null,
+  refreshResidentWorkspace: (id) => sdkSessions.handleFor(id)?.refreshResidentWorkspace?.(),
+  residentWorkspaceApplied: (id) => sdkSessions.handleFor(id)?.residentWorkspaceApplied === true,
   // The real harness configuration, read only - never written.
   mcpCatalog: new ResidentMcpCatalogCache(readGlobalMcp),
 });
@@ -800,8 +803,8 @@ const residentFallback: ResidentFallback = new ResidentFallback({
   residents,
   pause: (runId, reason) => residentLoop.pause(runId, reason),
   resume: (runId) => residentLoop.resume(runId),
-  submit: (sessionId: string, text: string) => pendingTurns.submit(sessionId, text),
-  completeTask: (taskId: string, outcome: string): Promise<unknown> => tasks.complete(taskId, outcome),
+  submit: (sessionId, text, join, runId) => pendingTurns.submitResidentHandoff(sessionId, text, join, runId),
+  completeTask: (taskId, outcome, sessionId, join) => tasks.completeReplacedResident(taskId, outcome, sessionId, join),
 });
 tasks.registerResidentLaunch(
   (task, repository, runtime) => residents.composeLaunch(task, repository, runtime),
@@ -1321,6 +1324,7 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
     sdkSessions.restore(),
     () => {
       // Every native session must be restored before claim reconciliation reads its transcript.
+      residents.watchRestoredGrants();
       residentLoop.start();
       residentFallback.start();
       if (!shutdownStarted) {

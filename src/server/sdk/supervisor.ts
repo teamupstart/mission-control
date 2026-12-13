@@ -6,7 +6,8 @@ import { canonicalWorktreePath } from "../worktrees/path.ts";
 import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
 import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
 import { launchAgentEnvironment } from "../agent-environment.ts";
-import { residentNativeCompactionForTask, residentStateForTask, residentSystemBoundaryForTask, systemResidentWakeToolRefusal, type SystemResidentBoundary } from "../residents/launch.ts";
+import { residentOpeningForTask, residentOpeningHeld } from "../residents/store.ts";
+import { residentWorkspaceForTask, residentNativeCompactionForTask, residentStateForTask, residentSystemBoundaryForTask, systemResidentWakeToolRefusal, type SystemResidentBoundary } from "../residents/launch.ts";
 import { voicePracticeLaunch } from "../voice-practice/launch.ts";
 import { launchWorkUnitId } from "../work-unit.ts";
 import type { PauseRelease } from "../pause/release.ts";
@@ -650,6 +651,7 @@ export class SdkSupervisor {
       releaseOwnership();
       this.startOwnership.delete(ownership);
     };
+    let deferResidentOpening: ReturnType<typeof residentOpeningForTask>;
     let handle: LaunchedSdkSession;
     let namedEnvironment: NamedAgentEnvironment | undefined;
     try {
@@ -662,7 +664,9 @@ export class SdkSupervisor {
       const sessionSkills = prepareSessionSkills(input.agent, "sdk", { kind: "session", sessionId: id });
       const undeliveredSkills = undeliveredSkillProblem(input.agent, sessionSkills, input.requiredSkills ?? []);
       if (undeliveredSkills) throw new Error(undeliveredSkills);
+      deferResidentOpening = residentOpeningForTask(input.taskId, id);
       handle = await spec.launch({
+        deferResidentOpening,
         childOwner,
         ...(scriptedAgent ? { scriptedAgent } : {}),
         cwd: input.cwd,
@@ -670,6 +674,9 @@ export class SdkSupervisor {
         prompt: input.prompt,
         residentStateDir,
         ...(await systemResidentLaunch(boundary, input.mcp?.serverName ?? null)),
+        residentWorkspace: await residentWorkspaceForTask(input.agent, input.taskId, input.permissionMode, {
+          cwd: input.cwd, extraDirs, residentStateDir, namedEnvironment,
+        }),
         namedEnvironment,
         residentCompaction: await residentNativeCompactionForTask(input.taskId),
         model: input.model,
@@ -720,10 +727,14 @@ export class SdkSupervisor {
     }
     let started: Session;
     try {
+      if (deferResidentOpening && (!input.taskId || !residentOpeningHeld(input.taskId))) {
+        throw new Error("The replacement driver did not hold its opening turn. Update the harness before retrying.");
+      }
       started = this.adopt({
         registration: {
           id,
           agent: input.agent,
+          ...(deferResidentOpening && { initialState: "idle" }),
           missingEnvironment: namedEnvironment?.missing,
           unreadEnvironment: namedEnvironment?.unread,
           name: input.name,
@@ -737,7 +748,7 @@ export class SdkSupervisor {
         },
         handle,
         stateHome,
-        acceptedInitialPrompt: input.acceptedGoalPrompt ?? input.prompt,
+        acceptedInitialPrompt: deferResidentOpening ? undefined : input.acceptedGoalPrompt ?? input.prompt,
         launchPresentation: input.launchPresentation,
         durable: {
           driverInstance: childOwner.driverInstance,
@@ -747,9 +758,9 @@ export class SdkSupervisor {
           model: input.model,
           effort: input.effort,
           advisorModel: input.advisorModel,
-          // The driver accepted turn one before `adopt` can persist anything. Recording it
-          // here closes the startup window before the detached event pump catches up.
-          turnInProgress: input.prompt.length > 0,
+          // A scoped replacement binds without a turn. Its opening is owed
+          // by the handoff, so crash recovery must not inject a continuation.
+          turnInProgress: !deferResidentOpening && input.prompt.length > 0,
         },
       });
     } catch (error) {
@@ -950,7 +961,7 @@ export class SdkSupervisor {
     // A woken driver has not yet shown it reopened the task's conversation (`unboundWakes`), so a
     // turn now could land in a conversation Resume is about to refuse. Refused before anything
     // is recorded, and accepted again the moment the task is bound to it.
-    if (this.unboundWakes.has(id)) {
+    if (this.holdsDelivery(id)) {
       return Promise.reject(new Error("its conversation is still being reopened. Send again once it has resumed"));
     }
     return this.serialize(id, async (handle) => {
@@ -1024,7 +1035,7 @@ export class SdkSupervisor {
   ): Promise<"started" | null> {
     // Not idle for this purpose until its task is bound (`holdsDelivery`): the caller keeps the
     // row for the next idle transition, which the binding produces.
-    if (this.unboundWakes.has(id)) return Promise.resolve(null);
+    if (this.holdsDelivery(id)) return Promise.resolve(null);
     return this.serialize(id, async (handle) => {
       const blocked = transferForSource(id) ? TRANSFER_HOLD_REASON : beforeSend?.();
       if (blocked) throw new Error(blocked);
@@ -1383,7 +1394,9 @@ export class SdkSupervisor {
    * nothing is retried in a loop; the binding's `session_upsert` releases them.
    */
   holdsDelivery(id: string): boolean {
-    return this.unboundWakes.has(id);
+    if (this.unboundWakes.has(id)) return true;
+    const task = this.registry.getSession(id)?.task;
+    return task?.kind === "resident" && residentOpeningHeld(task.id);
   }
 
   /**
@@ -1992,6 +2005,8 @@ export class SdkSupervisor {
         prompt: "",
         residentStateDir,
         ...(await systemResidentLaunch(boundary, mcp?.serverName ?? null)),
+        deferResidentOpening: residentOpeningForTask(row.taskId, row.id, true),
+        residentWorkspace: await residentWorkspaceForTask(row.agent, row.taskId, row.permissionMode),
         residentCompaction: await residentNativeCompactionForTask(row.taskId, row.residentCompactionTokenLimit),
         model: row.model,
         effort: row.effort,

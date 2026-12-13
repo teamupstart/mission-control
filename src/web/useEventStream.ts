@@ -992,6 +992,9 @@ export function useEventStream(): MissionState {
         case "voice_focus_session":
           if (msg.windowId === windowId) window.dispatchEvent(new CustomEvent("voice-focus-session", { detail: msg }));
           break;
+        case "voice_open_inbox":
+          if (msg.windowId === windowId) window.dispatchEvent(new CustomEvent("voice-open-inbox", { detail: msg }));
+          break;
         case "copilot_show":
           // Every dashboard window shows it; the console (`src/web/copilot/`) owns what happens.
           window.dispatchEvent(new CustomEvent("copilot-show", { detail: msg }));

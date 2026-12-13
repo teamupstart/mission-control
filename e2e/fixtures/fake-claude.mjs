@@ -2352,6 +2352,31 @@ rl.on("line", (line) => {
       ok(frame.request_id, {});
       return;
     }
+    if (process.env.MC_E2E_RESIDENT_WORKSPACE === "1") {
+      const dirs = process.argv.flatMap((arg, i) => arg === "--add-dir" ? [process.argv[i + 1]]
+        : arg.startsWith("--add-dir=") ? [arg.slice("--add-dir=".length)] : []);
+      if (frame.request?.subtype === "get_settings") {
+        ok(frame.request_id, { effective: { sandbox: {
+          enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false,
+          allowUnsandboxedCommands: false, excludedCommands: [],
+          network: { allowedDomains: [], strictAllowlist: true },
+          filesystem: { allowWrite: [process.env.RESIDENT_STATE_DIR] },
+        } } });
+        return;
+      }
+      if (frame.request?.subtype === "list_permission_rules") {
+        const allowed = (argvValue("--allowedTools") ?? "").split(/[,\s]+/).filter(Boolean);
+        ok(frame.request_id, { state: {
+          originalCwd: process.cwd(),
+          workspaceDirectories: dirs.map(path => ({ path, source: "cliArg" })),
+          rules: [
+            ...allowed.map(rule => ({ rule, behavior: "allow", source: "cliArg" })),
+            ...DISALLOWED_TOOLS.map(rule => ({ rule, behavior: "deny", source: "cliArg" })),
+          ],
+        } });
+        return;
+      }
+    }
     // Every other subtype gets a success. `get_usage` arrives repeatedly (once per init and
     // per result) and the driver .catch()es a missing answer, but answering keeps the log
     // clean.

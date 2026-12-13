@@ -198,7 +198,7 @@ test("upgrade preserves external claims and keeps new Live refusals across reope
         binding_id TEXT NOT NULL, created_at INTEGER NOT NULL
       );
       INSERT INTO workflow_binding_claims VALUES ('original', 'ensemble', 'e1', 'b1', 1);
-      PRAGMA user_version = 136;
+      PRAGMA user_version = 140;
     `);
     upgradeDatabaseToCurrentSchema(old);
     const store = new WorkflowStore(old);

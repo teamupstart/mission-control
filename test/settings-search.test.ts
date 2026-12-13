@@ -513,3 +513,10 @@ test("daemon-backed toggles get no binding until their config has loaded", () =>
   assert.equal(loaded.get("skills-enabled")!.get(), true);
   for (const id of loaded.keys()) assert.ok(BINDABLE_CONTROL_IDS.includes(id), `${id} is not bindable`);
 });
+
+test("Guided tours is a Setup jump only while the gallery is available", () => {
+  const tours = (flags: typeof FLAGS_ON) => settingsControls(flags).find(control => control.id === "setup-tours");
+  assert.equal(tours(FLAGS_OFF), undefined);
+  assert.equal(tours(FLAGS_ON)?.anchor, "setup/tours");
+  assert.equal(tours(FLAGS_ON)?.kind, "jump");
+});

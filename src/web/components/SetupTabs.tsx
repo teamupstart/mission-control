@@ -67,23 +67,27 @@ export function SetupTabs({ children, jump, ...actions }: TourActions & {
     <>
       <div className="settings-tabs setup-tabs" role="tablist" aria-label="Setup views">
         {TABS.map((tab) => (
-          <button key={tab} type="button" role="tab" id={`setup-tab-${tab}`}
-            ref={el => { buttons.current[tab] = el; }}
-            aria-selected={tab === active} aria-controls={`setup-view-${tab}`}
-            tabIndex={tab === active ? 0 : -1}
-            className={`settings-tab${tab === active ? " is-active" : ""}`}
-            onClick={() => setActive(tab)}
-            onKeyDown={event => {
-              const next = event.key === "Home" ? "checks" : event.key === "End" ? "tours"
-                : event.key === "ArrowLeft" || event.key === "ArrowRight" ? (tab === "checks" ? "tours" : "checks")
-                : null;
-              if (!next) return;
-              event.preventDefault();
-              setActive(next);
-              buttons.current[next]?.focus();
-            }}>
-            {tab === "checks" ? "Machine checks" : <>Guided tours <small aria-hidden>{actions.tours.length}</small></>}
-          </button>
+          <Tooltip key={tab} label={tab === "checks"
+            ? "Check installed tools and resolve setup issues"
+            : "Browse and start guided tours"}>
+            <button type="button" role="tab" id={`setup-tab-${tab}`}
+              ref={el => { buttons.current[tab] = el; }}
+              aria-selected={tab === active} aria-controls={`setup-view-${tab}`}
+              tabIndex={tab === active ? 0 : -1}
+              className={`settings-tab${tab === active ? " is-active" : ""}`}
+              onClick={() => setActive(tab)}
+              onKeyDown={event => {
+                const next = event.key === "Home" ? "checks" : event.key === "End" ? "tours"
+                  : event.key === "ArrowLeft" || event.key === "ArrowRight" ? (tab === "checks" ? "tours" : "checks")
+                  : null;
+                if (!next) return;
+                event.preventDefault();
+                setActive(next);
+                buttons.current[next]?.focus();
+              }}>
+              {tab === "checks" ? "Machine checks" : <>Guided tours <small aria-hidden>{actions.tours.length}</small></>}
+            </button>
+          </Tooltip>
         ))}
       </div>
       {/* Preserve the selected family, in-flight repairs and desktop update state. */}

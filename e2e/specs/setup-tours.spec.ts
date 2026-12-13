@@ -24,6 +24,8 @@ test("Setup moves the footer to a live, keyboard-accessible tour gallery and lau
   await toggle.click();
   await expect(footer).toHaveCount(0);
   await expect(checks).toHaveAttribute("aria-selected", "true");
+  await expect(checks).toHaveAccessibleDescription("Check installed tools and resolve setup issues");
+  await expect(tours).toHaveAccessibleDescription("Browse and start guided tours");
   await expect(page.getByRole("button", { name: "Re-check" })).toBeVisible();
   await openSetupFamily(page, "github");
   await checks.press("ArrowRight");
@@ -54,7 +56,7 @@ test("Setup moves the footer to a live, keyboard-accessible tour gallery and lau
   const practice = gallery.getByRole("article", { name: "Practice voice" });
   await expect(practice).toContainText("9 steps");
   await page.setViewportSize({ width: 1280, height: 720 });
-  await tours.focus();
+  await gallery.getByText("Choose a tour to explore Mission Control step by step.").click();
   await page.mouse.move(0, 0);
   await expect(practice.getByRole("button", { name: "Start Practice voice" })).toBeInViewport({ ratio: 1 });
   if (process.env.MC_E2E_EVIDENCE) {

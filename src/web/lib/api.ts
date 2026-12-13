@@ -1189,9 +1189,13 @@ async function trustedFoldersRequest<T>(method: "GET" | "POST" | "DELETE", body?
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     });
-    const data = (await res.json().catch(() => ({}))) as T & { error?: string };
-    if (!res.ok) return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
-    return { ok: true, view: data };
+    const read = await res.json().then((data: T & { error?: string }) => ({ data }), () => null);
+    if (!res.ok) return { ok: false, error: read?.data?.error ?? `HTTP ${res.status}`, status: res.status };
+    // A success whose body cannot be read is not a view: never hand back `{}` as one.
+    if (!read || read.data === null || typeof read.data !== "object") {
+      return { ok: false, error: "The daemon's answer could not be read.", status: res.status };
+    }
+    return { ok: true, view: read.data };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }

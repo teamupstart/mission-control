@@ -29,7 +29,8 @@ export function sameOrInsideAny(path: string, roots: readonly string[]): boolean
 
 function statIdentity(path: string): string | null {
   try {
-    const s = statSync(path);
+    // BigInt, so a large device or inode number never loses precision and aliases another.
+    const s = statSync(path, { bigint: true });
     return `${s.dev}:${s.ino}`;
   } catch {
     return null;

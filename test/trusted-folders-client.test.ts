@@ -67,6 +67,14 @@ test("an HTTP refusal comes back as the daemon's sentence and status", async (t)
   assert.deepEqual(await fetchTrustedFolders(), { ok: false, error: sentence, status: 400 });
 });
 
+test("a success whose body cannot be read is a failure, never an empty view", async (t) => {
+  record(t, async () => new Response("{trunc", { status: 200, headers: { "content-type": "application/json" } }));
+  assert.deepEqual(await fetchTrustedFolders(), { ok: false, error: "The daemon's answer could not be read.", status: 200 });
+  assert.deepEqual(await trustFolder("~/code"), { ok: false, error: "The daemon's answer could not be read.", status: 200 });
+  record(t, async () => Response.json(null));
+  assert.deepEqual(await untrustFolder("~/code"), { ok: false, error: "The daemon's answer could not be read.", status: 200 });
+});
+
 test("a refusal without a sentence names the status, and a failed fetch names its error", async (t) => {
   record(t, async () => new Response("not json", { status: 404 }));
   assert.deepEqual(await fetchTrustedFolders(), { ok: false, error: "HTTP 404", status: 404 });

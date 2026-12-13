@@ -10,6 +10,7 @@ import {
 import { requireFeature } from "../feature-flags/index.ts";
 import { getForemanConfig } from "../foreman/config.ts";
 import { parseBody } from "../http-body.ts";
+import { trustedLoopbackJsonRequest } from "../loopback.ts";
 import { isScanUnavailable, listRepos } from "../repos.ts";
 import { listTrustedFolders, trustFolder, untrustFolder, type TrustedFolderWrite } from "./folders.ts";
 
@@ -42,6 +43,9 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
   });
 
   app.post("/api/trust/folders", gate, async (c) => {
+    // A page on another site can send a simple `text/plain` POST to the loopback daemon; refuse
+    // it before the body is read, as the other browser-write routes do.
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
     const parsed = await parseBody(c, TrustedFolderAddSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
     const before = getForemanConfig();
@@ -49,6 +53,7 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
   });
 
   app.delete("/api/trust/folders", gate, async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
     const parsed = await parseBody(c, TrustedFolderRemoveSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
     // Read before writing: keeping each repository needs the list of what the folder covers, and

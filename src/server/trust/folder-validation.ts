@@ -8,6 +8,7 @@
 // Only a folder trusted through `/api/trust/folders` is stored as its resolved path, so a symlink
 // re-pointed later cannot widen it; the older allowlist writers store entries as given.
 import { realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { stripTrailingSlash } from "@shared/allowlist.ts";
 import { TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
@@ -37,7 +38,9 @@ function missionControlRoots(): { path: string; name: string }[] {
 export function broadAllowlistEntryRefusal(entry: string, shown: string = entry): string | null {
   const canonical = canonicalize(entry);
   if (canonical === "/") return `"${shown}" is the filesystem root. Name the folder that holds your repositories.`;
-  if (resolvesAtOrAboveHome(canonical)) {
+  // By spelling and by identity: on a case-insensitive volume `/Users/ALICE` is the home directory
+  // `/Users/alice`, and a realpath keeps the spelling it was given.
+  if (resolvesAtOrAboveHome(canonical) || sameOrInsideAny(canonicalize(homedir()), [canonical])) {
     return `"${shown}" is at or above your home directory. Name the folder that holds your repositories.`;
   }
   for (const root of missionControlRoots()) {
@@ -130,7 +133,9 @@ export function validateTrustedFolder(input: string): TrustedFolderValidation {
   if (!isAbsolute(expanded)) return refuse(`"${typed}" is not an absolute path. Start it with / or ~/.`);
   let canonical: string;
   try {
-    canonical = realpathSync(resolve(expanded));
+    // `native` answers with the folder's on-disk spelling, which is what the matcher compares
+    // repositories' real paths against; the JavaScript realpath keeps a case alias as typed.
+    canonical = realpathSync.native(resolve(expanded));
   } catch {
     return refuse(`"${typed}" does not exist. Name a folder that is already on disk.`);
   }

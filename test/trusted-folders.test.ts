@@ -207,6 +207,43 @@ test("folder validation and the index walk agree on what is a repository", async
   }
 });
 
+test("a write from another site, or not declared as JSON, is refused before the body is read", async () => {
+  const send = (method: "POST" | "DELETE", headers: Record<string, string>) => app.request("/api/trust/folders", {
+    method, headers: { host: "127.0.0.1:7317", ...headers }, body: JSON.stringify({ path: code }),
+  });
+  for (const method of ["POST", "DELETE"] as const) {
+    const refused: Record<string, string>[] = [{ "content-type": "text/plain" }, { "content-type": "application/json", origin: "https://evil.example" }];
+    for (const headers of refused) {
+      const res = await send(method, headers);
+      assert.equal(res.status, 403, `${method} ${JSON.stringify(headers)}`);
+    }
+  }
+  assert.deepEqual(lists(), { foreman: [], workflows: [], inspector: [] });
+  const sameOrigin = await send("POST", { "content-type": "application/json", origin: "http://127.0.0.1:7317" });
+  assert.equal(sameOrigin.status, 200, "the dashboard's own origin is accepted");
+});
+
+test("on a case-insensitive volume, a case alias of home is refused and a folder is stored as spelled on disk", async (t) => {
+  const alias = join(root, "HOME");
+  let caseInsensitive = false;
+  try { caseInsensitive = realpathSync(alias) !== undefined; } catch { /* case-sensitive volume */ }
+  if (!caseInsensitive) {
+    t.skip("the fixture volume is case-sensitive");
+    return;
+  }
+  const res = await folders("POST", { path: alias });
+  assert.equal(res.status, 400);
+  assert.match((await res.json() as { error: string }).error, /is at or above your home directory/);
+  const writer = await request("/api/foreman/config", "PUT", { repoAllowlist: [alias] });
+  assert.equal(writer.status, 400, "the existing writers compare home by identity too");
+  // The home sentence, not the state-directory one this fixture's layout would also produce.
+  assert.match((await writer.json() as { error: string }).error, /is at or above your home directory/);
+  assert.deepEqual(lists(), { foreman: [], workflows: [], inspector: [] });
+
+  assert.equal((await folders("POST", { path: join(home, "CODE") })).status, 200);
+  assert.deepEqual(lists().foreman, [code], "the entry the matcher compares is the folder's on-disk spelling");
+});
+
 test("a plain folder inside another work tree is trusted: the entry covers only what is beneath it", async () => {
   const res = await folders("POST", { path: insideWorkTree });
   assert.equal(res.status, 200, await res.clone().text());

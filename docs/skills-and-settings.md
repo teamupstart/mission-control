@@ -50,7 +50,7 @@ Two things worth knowing:
 ## Skills
 
 In Settings > **Skills**, switch on a catalog skill to make it available to Claude Code,
-Codex, Pi and Gemini CLI sessions that Mission Control starts or resumes. Gemini CLI
+Codex, Pi and Gemini sessions that Mission Control starts or resumes. Gemini
 also requires its own preview flag. Each session gets its enabled skills from a private
 folder. To include sessions you start yourself, turn on **Also install for sessions Mission
 Control didn't start**.
@@ -249,9 +249,8 @@ How a running session picks up changes depends on its harness and runtime.
   its skill roots and needs no reload command.
 - A Mission Control Pi terminal session gets `/reload` when its transcript confirms it is
   idle. Embedded Pi and hand-started Pi sessions read changes at their next launch.
-- A Gemini CLI terminal session gets `/skills reload` when its transcript confirms it is
-  idle. Embedded Gemini CLI (`gemini --acp`) reads changes at its next launch. Workflows ask
-  Gemini CLI to activate a required skill by name.
+- A Gemini session reads changes when it next launches or resumes. Workflows ask it to
+  activate a required skill by name.
 
 - **The master switch disables the catalog.** Turning it off removes enabled skills from
   session folders and removes Mission Control's global links. The tray's **Remove Claude
@@ -291,11 +290,11 @@ Feature flags > Advanced**. An explicit off choice still takes precedence.
   at. A real folder, an unprefixed entry, a prefixed link to any skill outside a Mission Control
   installation (your own, even one that copies that block), and a link whose target is gone are
   never touched.
-  `~/.agents/skills` follows Codex alone, although Pi and Gemini CLI read it too. The cleanup runs
+  `~/.agents/skills` follows Codex alone, although other harnesses can read it too. The cleanup runs
   when the daemon starts, when the flag changes, and when the switch changes.
 - **Running sessions keep every skill.** Before it removes a folder's links, the reconciler marks
   that folder as retiring, so the rule below stops counting its links. It then copies the
-  affected skills into every live session's folder (and its private Gemini CLI home), removes the
+  affected skills into every live session's folder, removes the
   links, and clears the mark. The skills generation moves, so each running session is owed its
   harness's reload. A launch during the pass also gets the copies. If the catalog can't be read or
   any live folder can't be brought up to date, the links stay, the reconcile reports why, and the
@@ -338,7 +337,7 @@ Feature flags > Advanced**. An explicit off choice still takes precedence.
 - **The folder.** `<state>/session-skills/<key>/<harness>/...`, under the daemon's state home,
   holding **copies** of the enabled catalog skills: `claude/.claude/skills/mission-<id>/` for
   Claude, `codex/skills/mission-<id>/` for Codex, `pi/mission-<id>/` for Pi and `gemini/mission-<id>/`
-  for Gemini CLI. Nothing is
+  for Gemini. Nothing is
   written into a checkout or worktree. A `manifest.json` beside it records the skills it holds
   and the skills generation they were last changed at. Each skill is copied aside and published
   by rename, so a running session never reads half a skill.
@@ -354,18 +353,16 @@ Feature flags > Advanced**. An explicit off choice still takes precedence.
   resource loader as `additionalSkillPaths`. The pinned SDK has a loader reload, but the
   reload loop reaches an embedded session by sending `/reload` as a turn, which the SDK does not
   run as a command, so an embedded Pi session reads its folder at its next launch.
-- **How it reaches a Gemini CLI session.** Both runtimes already run from a private
-  `GEMINI_CLI_HOME` when they carry anything else of Mission Control's (`home-overlay.ts`); a
-  launch with a folder builds that home even when it carries nothing else, and asks for no
-  folder trust. Gemini CLI reads skills one level deep, so the home's `.gemini/skills` becomes a
-  real folder: a link to each entry of your own `~/.gemini/skills` and a link to each of the
-  session's copies. `.agents` stays linked to yours. Every Skills change refreshes that folder
-  for each running terminal session before the reload loop types `/skills reload`. An embedded
-  session (`gemini --acp`) has no reload command and reads it at its next launch. A launch whose
-  private home cannot be written fails rather than starting without its folder, on either
-  runtime. A skill you add to `~/.gemini/skills` by hand appears in a
-  running session's home at the next Skills change or launch, and a skill Gemini CLI installs
-  while a session runs lands in that session's private home and goes with it.
+- **How it reaches a Gemini session.** A launch with a folder starts agy from a private
+  `--gemini-dir` (`agy-gemini-dir` in the launch's state home, `agy-home.ts`): links back to
+  every entry of your `~/.gemini`, with `skills` a real folder holding a link to each entry of
+  your own `~/.gemini/skills` and a link to each of the session's copies. agy reads skills from
+  `<gemini-dir>/skills` when given a private dir, and only when a session opens: agy acp has no
+  reload command. The folder is rebuilt from the session's bundle at each launch and
+  restore, so a Skills change reaches a Gemini session when it next launches or resumes; until
+  then its private dir keeps the links it opened with. A launch whose private dir cannot be written, or that finds agy has
+  never run on the machine (no `~/.gemini/antigravity-cli` to link), fails rather than starting
+  without its folder. A skill you add to `~/.gemini/skills` by hand appears in a session's dir at its next launch or resume.
 - **Trust.** A real terminal asks "Adding a new directory ... Is this a directory you created
   or one you trust?" for every `--add-dir` folder a session has not worked in, with "No, start
   without it" preselected. It does not ask when an ancestor is a trusted project, so before a
@@ -391,13 +388,12 @@ Feature flags > Advanced**. An explicit off choice still takes precedence.
   therefore empty; a skill whose link is missing, dangling or pointed elsewhere is copied in
   instead.
 - **Toggles.** A Skills change updates every live session's folder after the links are
-  reconciled, then the private Gemini CLI home of each running terminal session. A folder that
+  reconciled. A folder that
   moved bumps the skills generation like a link change does, so the reload loop owes those
-  sessions their harness's reload (`/reload-skills`, `/reload`, `/skills reload`) exactly as
-  before.
+  sessions their harness's reload (`/reload-skills`, `/reload`) exactly as before.
 - **Lifetime.** A terminal session's folder belongs to its launch's private state home and lives
   as long as that home, which the launch wrapper removes only after the agent exits, across
-  daemon restarts. A Gemini CLI session's private home lives in that same state home and goes
+  daemon restarts. A Gemini session's private `--gemini-dir` lives in its state home and goes
   with it. An SDK session's folder is keyed by its session id and is removed when the
   session leaves (`session_remove`). Folders whose owner is gone are swept when the daemon's
   first discovery pass completes, on each new launch, and on each toggle.

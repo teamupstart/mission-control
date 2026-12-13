@@ -10,10 +10,11 @@
  * between `init` and `result`), the fake answers only with what was measured.
  *
  * Accepts:
- *   - `--version` (`FAKE_AGY_VERSION` overrides what it prints), `login --status`,
- *     `usage --json` and `models`, for Setup, quota and the model
- *     catalog. `FAKE_AGY_SIGNED_OUT=1` makes `login --status` and `usage --json` fail as a
- *     signed-out agy does.
+ *   - `--version` (also overridden by `FAKE_AGY_VERSION`), `login --status`, `usage --json` and `models`, for Setup, quota and the model
+ *     catalog. `FAKE_AGY_SIGNED_OUT=1`, or `{"signedIn": false}` in `fake-agy-state.json` under
+ *     `MC_E2E_RECORD_DIR` (read on every invocation, so a spec can flip it), makes
+ *     `login --status`, `usage --json`, `models` and `session/new` fail as a signed-out agy does.
+ *     `{"version": "1.5.25"}` in the same file changes what `--version` prints.
  *   - `-p <prompt>` / `--print=<prompt>` with `--output-format json`: the print-mode JSON
  *     envelope. The prompt is the flag's value; agy does not read stdin in this form.
  *   - `--input-format stream-json --output-format stream-json -p=`: one prompt per stdin line,
@@ -22,10 +23,16 @@
  *
  * In `acp` mode the prompt text picks the script:
  *   - `AGY_ASK`: asks permission to write NOTES.md, then reports which option was chosen.
+ *   - `AGY_ASK_HOLD`: stops after the approved write begins until the turn is interrupted.
  *   - `SLOWLY`: streams one chunk and holds the turn open until `session/cancel`.
  *   - `AGY_MCP`: starts the Mission Control MCP server `session/new` passed, asks through its
  *     real `request_input` tool, writes `AGY_SECONDARY.md` into every `additionalDirectories`
- *     root, and reports one long-context request (400k input).
+ *     root, and reports one long-context request (400k input). Outside `auto` mode the
+ *     `call_mcp_tool` call first asks permission, as agy 1.5.28 does for every MCP call.
+ *   - `AGY_AUTO`: runs one `run_command` call. In `auto` mode it runs without asking, as agy's
+ *     auto mode does for a safe command; in any other mode it asks first.
+ *   - `AGY_AUTO_HOLD`: starts the same `run_command` call without asking and holds it running
+ *     until `session/cancel`, so a spec can read a card while an auto-approved call is live.
  *   - `AGY_QUOTA`: the measured quota refusal, a warning streamed as the reply with
  *     `stopReason: end_turn` and no usage.
  *   - a background job's prompt (the task titler's, for one): that job's canned JSON answer, so
@@ -49,7 +56,17 @@ const VERSION = "1.5.28";
 const argv = process.argv.slice(2);
 const MCP_INIT_TIMEOUT_MS = Number(process.env.FAKE_AGY_MCP_INIT_TIMEOUT_MS) || 15_000;
 const recordDir = process.env.MC_E2E_RECORD_DIR;
-const signedOut = process.env.FAKE_AGY_SIGNED_OUT === "1";
+/** A spec's switches, read on every invocation so a running suite can flip them. */
+const state = (() => {
+  const file = recordDir ? join(recordDir, "fake-agy-state.json") : null;
+  try {
+    return file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+  } catch {
+    return {};
+  }
+})();
+const signedOut = process.env.FAKE_AGY_SIGNED_OUT === "1" || state.signedIn === false;
+const REPORTED_VERSION = typeof state.version === "string" ? state.version : (process.env.FAKE_AGY_VERSION || VERSION);
 
 function record(extra) {
   if (!recordDir) return;
@@ -107,7 +124,7 @@ const write = (text) => new Promise((resolve) => process.stdout.write(text, reso
 
 if (argv.length === 1 && argv[0] === "--version") {
   record({});
-  await write(`${process.env.FAKE_AGY_VERSION || VERSION}\n`);
+  await write(`${REPORTED_VERSION}\n`);
 } else if (argv[0] === "login" && argv.includes("--status")) {
   record({});
   if (signedOut) {
@@ -126,7 +143,13 @@ if (argv.length === 1 && argv[0] === "--version") {
   }
 } else if (argv[0] === "models") {
   record({});
-  await write(`Fetching available models...\n${MODELS.map((m) => `${m.modelId}\t${m.name}`).join("\n")}\n`);
+  if (signedOut) {
+    await write("Fetching available models...\n");
+    process.stderr.write("Error: Not signed in. Run agy acp --login.\n");
+    process.exitCode = 1;
+  } else {
+    await write(`Fetching available models...\n${MODELS.map((m) => `${m.modelId}\t${m.name}`).join("\n")}\n`);
+  }
 } else if (argv[0] === "acp") {
   // Whether the launch was a headless one-shot, and which human pane (if any) it could be
   // attributed to: the offline runner must strip every pane identity it inherited.
@@ -201,6 +224,8 @@ function usageEnvelope() {
 
 function serveAcp() {
   const geminiDir = flagValue("--gemini-dir") ?? join(homedir(), ".gemini");
+  // `--dangerously-skip-permissions` is a launch flag: nothing this process runs asks.
+  const skipPermissions = argv.includes("--dangerously-skip-permissions");
   const brain = join(geminiDir, "antigravity-cli", "brain");
   const MODES = [
     { id: "default", name: "Default", description: "Ask before edits and commands, per your permission settings." },
@@ -357,6 +382,30 @@ function serveAcp() {
     });
   };
 
+  /**
+   * A tool call as agy's transcript keeps it: a `PLANNER_RESPONSE` whose `tool_calls` entry
+   * JSON-encodes each argument value, then a `GENERIC` step with the result, carrying `error`
+   * and status `ERROR` when the call failed (measured on 1.5.28, `probe-1.5.28.jsonl`).
+   */
+  const toolSteps = (session, sessionId, call, outcome) => {
+    const args = Object.fromEntries(Object.entries(call.rawInput ?? call.args ?? {}).map(([k, v]) => [k, JSON.stringify(v)]));
+    transcriptLine(session, sessionId, {
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      model: session.model,
+      input_tokens: 300,
+      cache_read_tokens: 200,
+      output_tokens: 20,
+      tool_calls: [{ name: call.name, args }],
+    });
+    transcriptLine(session, sessionId, {
+      source: "MODEL",
+      type: "GENERIC",
+      ...(outcome.error ? { status: "ERROR", error: outcome.error } : {}),
+      content: outcome.content ?? "",
+    });
+  };
+
   async function runPrompt(sessionId, text) {
     const session = sessions.get(sessionId);
     transcriptLine(session, sessionId, { source: "USER_EXPLICIT", type: "USER_INPUT", content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` });
@@ -379,6 +428,24 @@ function serveAcp() {
         title: "MCP Tool request_input",
       };
       update(sessionId, { sessionUpdate: "tool_call", ...toolCall, status: "in_progress", rawInput: toolCall.args });
+      if (session.mode !== "auto" && !skipPermissions) {
+        const answer = await ask({
+          sessionId,
+          toolCall: { sessionUpdate: "tool_call", ...toolCall, status: "pending", rawInput: toolCall.args },
+          options: [
+            { optionId: "allow", name: "Allow", kind: "allow_once" },
+            { optionId: "deny", name: "Deny", kind: "reject_once" },
+          ],
+        });
+        const outcome = answer?.outcome?.outcome === "selected" ? answer.outcome.optionId : "cancelled";
+        recordAcp("permission_answer", { outcome, tool: "call_mcp_tool" });
+        if (outcome !== "allow") {
+          update(sessionId, { sessionUpdate: "tool_call_update", ...toolCall, status: "failed", rawOutput: "user denied permission for call_mcp_tool" });
+          toolSteps(session, sessionId, toolCall, { error: "user denied permission for call_mcp_tool" });
+          reply(sessionId, session, "agy did not call request_input.");
+          return { stopReason: "end_turn", usage: usage() };
+        }
+      }
       const receipt = await withMissionMcp(session, async (request) => {
         const called = await request("tools/call", {
           name: "request_input",
@@ -396,8 +463,64 @@ function serveAcp() {
         rawOutput: receipt,
         content: [{ type: "content", content: { type: "text", text: receipt } }],
       });
+      toolSteps(session, sessionId, toolCall, { content: receipt });
       reply(sessionId, session, `request_input answered: ${receipt}\nwrote ${session.additionalDirectories.length} secondary checkout(s)`, 400_000);
       return { stopReason: "end_turn", usage: usage(400_000) };
+    }
+    if (text.includes("AGY_AUTO_HOLD")) {
+      const toolCall = {
+        toolCallId: `toolu_fake_${randomUUID().slice(0, 8)}`,
+        name: "run_command",
+        args: { CommandLine: JSON.stringify("git status"), Cwd: JSON.stringify(session.cwd) },
+        kind: "execute",
+        title: "git status",
+        rawInput: { CommandLine: "git status", Cwd: session.cwd },
+      };
+      update(sessionId, { sessionUpdate: "tool_call", ...toolCall, status: "in_progress" });
+      await new Promise((resolve) => {
+        session.cancel = resolve;
+      });
+      session.cancel = null;
+      return { stopReason: "cancelled", usage: usage() };
+    }
+    if (text.includes("AGY_AUTO")) {
+      const toolCall = {
+        toolCallId: `toolu_fake_${randomUUID().slice(0, 8)}`,
+        name: "run_command",
+        args: { CommandLine: JSON.stringify("git status"), Cwd: JSON.stringify(session.cwd) },
+        kind: "execute",
+        title: "git status",
+        rawInput: { CommandLine: "git status", Cwd: session.cwd },
+      };
+      update(sessionId, { sessionUpdate: "tool_call", ...toolCall, status: "in_progress" });
+      if (session.mode !== "auto" && !skipPermissions) {
+        const answer = await ask({
+          sessionId,
+          toolCall: { sessionUpdate: "tool_call", ...toolCall, status: "pending" },
+          options: [
+            { optionId: "allow", name: "Allow", kind: "allow_once" },
+            { optionId: "deny", name: "Deny", kind: "reject_once" },
+          ],
+        });
+        const outcome = answer?.outcome?.outcome === "selected" ? answer.outcome.optionId : "cancelled";
+        recordAcp("permission_answer", { outcome, tool: "run_command" });
+        if (outcome !== "allow") {
+          update(sessionId, { sessionUpdate: "tool_call_update", ...toolCall, status: "failed", rawOutput: "user denied permission for run_command" });
+          toolSteps(session, sessionId, toolCall, { error: "user denied permission for run_command" });
+          reply(sessionId, session, "agy did not run git status.");
+          return { stopReason: "end_turn", usage: usage() };
+        }
+      }
+      update(sessionId, {
+        sessionUpdate: "tool_call_update",
+        ...toolCall,
+        status: "completed",
+        rawOutput: "nothing to commit, working tree clean",
+        content: [{ type: "content", content: { type: "text", text: "nothing to commit, working tree clean" } }],
+      });
+      toolSteps(session, sessionId, toolCall, { content: "Command exited with code 0.\n\nnothing to commit, working tree clean" });
+      reply(sessionId, session, `agy ran git status in ${session.mode} mode.`);
+      return { stopReason: "end_turn", usage: usage() };
     }
     if (text.includes("SLOWLY")) {
       update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working slowly" }, messageId: `step-${session.step}` });
@@ -432,6 +555,14 @@ function serveAcp() {
       recordAcp("permission_answer", { outcome });
       if (outcome === "cancelled") return { stopReason: "cancelled", usage: usage() };
       const allowed = outcome === "allow";
+      if (allowed && text.includes("AGY_ASK_HOLD")) {
+        update(sessionId, { sessionUpdate: "tool_call_update", ...toolCall, status: "in_progress" });
+        await new Promise((resolve) => {
+          session.cancel = resolve;
+        });
+        session.cancel = null;
+        return { stopReason: "cancelled", usage: usage() };
+      }
       if (allowed) writeFileSync(path, "notes\n");
       update(sessionId, {
         sessionUpdate: "tool_call_update",
@@ -441,6 +572,9 @@ function serveAcp() {
           ? { rawOutput: {}, content: [{ type: "diff", path, newText: "notes\n" }] }
           : { rawOutput: `permission check failed for write_file "${path}": user denied permission for write_file(${path})` }),
       });
+      toolSteps(session, sessionId, toolCall, allowed
+        ? { content: "Created file." }
+        : { error: `permission check failed for write_file "${path}": user denied permission for write_file(${path})` });
       reply(sessionId, session, allowed ? `agy wrote NOTES.md after ${outcome}.` : "agy left NOTES.md alone.");
       return { stopReason: "end_turn", usage: usage() };
     }

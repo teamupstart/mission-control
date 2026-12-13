@@ -5,6 +5,7 @@ import type { ReviewItem } from "@shared/types.ts";
 import { explicitAnswerText, matchAnswer, requestedChoice, spokenIndex, verbChoice, VoiceOpenCards, type VoiceQuestions } from "./questions.ts";
 import {
   fillerOnlyCapture,
+  isUnaddressedInboxCommand,
   messageAfterOpeningWord,
   routeUtterance,
   voiceCardCanExpire,
@@ -653,7 +654,9 @@ export class VoiceRouter {
     capture.boundSequence = sequence;
     // A preview that could still become a focus command is not typed: the command may move the
     // caret away, and its words would then be left in this field. Later words show at the final.
-    if (preview !== undefined && !voiceVerbCommandCouldStart(preview)) this.questions?.dictate?.(field.windowId, field.target, preview, key, true);
+    if (preview !== undefined && !voiceVerbCommandCouldStart(preview) && !isUnaddressedInboxCommand(preview, this.state())) {
+      this.questions?.dictate?.(field.windowId, field.target, preview, key, true);
+    }
     return true;
   }
 
@@ -813,10 +816,11 @@ export class VoiceRouter {
     if (this.recentIds.size > HISTORY_LIMIT) this.recentIds.delete(this.recentIds.values().next().value!);
   }
 
-  async accept(utterance: VoiceUtterance, timing: { heldBeforeRelease?: boolean; localHold?: boolean; startHostUs?: number; speechStartHostUs?: number; captureKey?: string; dictation?: { windowId: string; target: string } | null; onCapacity?: () => void } = {}): Promise<boolean> {
+  async accept(utterance: VoiceUtterance, timing: { heldBeforeRelease?: boolean; localHold?: boolean; startHostUs?: number; speechStartHostUs?: number; captureKey?: string; dictation?: { windowId: string; target: string } | null; onCapacity?: () => void } = {},
+    state = this.state()): Promise<boolean> {
     const { heldBeforeRelease, startHostUs, speechStartHostUs } = timing;
     const onsetUs = speechStartHostUs ?? startHostUs;
-    const { mode, roster, backend, separatorWord } = this.state();
+    const { mode, roster, backend, separatorWord } = state;
     if (!(voiceCaptures(mode) || (awaitingVoiceHold(mode) && heldBeforeRelease)) || backend !== utterance.backend) return false;
     const { id, capturedAt } = utterance;
     // Released holds already passed the route's monotonic key-down/key-up bounds.
@@ -837,6 +841,29 @@ export class VoiceRouter {
       ?? capture?.field;
     const leadMs = speechStartHostUs !== undefined && startHostUs !== undefined ? (speechStartHostUs - startHostUs) / 1000 : 0;
     const time = { openedAt: capturedAt + leadMs, openedAtHostUs: onsetUs };
+    // A very late final with no surviving record might belong to an expired editor claim.
+    if (!field && timing.captureKey && !capture && speechStartHostUs !== undefined && speechStartHostUs <= this.expiredDictationThroughUs) return false;
+    // Only automatic capture ends at the separator. A hold ends on key release, so the word is text.
+    const automatic = mode === "listening" && !heldBeforeRelease;
+    // Refuse stale automatic captures before reading the current separator or running a command.
+    const stale = automatic && (onsetUs !== undefined ? (hostNowUs - onsetUs) / 1000 : Date.now() - capturedAt) > SEPARATED_RETRY_MS;
+    if (!field && stale && onsetUs !== undefined) return false;
+    // An unaddressed Inbox command can open from a focused editor. It bypasses dictation,
+    // separator splitting, the question picker and the model.
+    if (isUnaddressedInboxCommand(utterance.text, state)) {
+      this.rememberUtterance(id);
+      const windowId = this.openCards.focusWindow(field?.windowId);
+      const open = this.questions?.openInbox;
+      this.heard.record({ id, time: capturedAt, text: utterance.text, outcome: windowId && open ? "control" : "failed",
+        rule: "open-inbox", matchedName: null, pauseMs: null,
+        detail: windowId && open ? "Open Inbox" : "Open the Mission Control dashboard, then say Inbox again." },
+      heardCaptureMode(mode, heldBeforeRelease) ?? undefined);
+      if (windowId && open) {
+        const dictation = field?.windowId === windowId ? { target: field.target, capture: timing.captureKey ?? id } : undefined;
+        open({ type: "voice_open_inbox", windowId, ...(dictation && { dictation }) });
+      }
+      return true;
+    }
     if (field) {
       this.rememberUtterance(id);
       // The dictation exception: a focus command heard in any field still focuses. Its phrase is
@@ -851,18 +878,6 @@ export class VoiceRouter {
       return this.routeFocus(utterance, focus, time, { localHold: timing.localHold,
         mode: heardCaptureMode(mode, heldBeforeRelease) ?? undefined, owner: field.windowId, dictation: held });
     }
-    // A very late final with no surviving record might belong to an expired
-    // editor claim. It cannot safely become a command.
-    if (timing.captureKey && !capture && speechStartHostUs !== undefined && speechStartHostUs <= this.expiredDictationThroughUs) return false;
-    // Only automatic capture ends at the separator. A hold ends on key release, so the word is text.
-    const automatic = mode === "listening" && !heldBeforeRelease;
-    // An automatic capture this old may have been separated before, perhaps under a since-edited
-    // word, and any record of its routed parts has expired. A listener's host timing measures that
-    // age on the monotonic clock, so refuse such a capture before reading the current separator:
-    // it can neither split again nor route whole and repeat a message already routed. A capture
-    // with wall time only is refused below, when it splits.
-    const stale = automatic && (onsetUs !== undefined ? (hostNowUs - onsetUs) / 1000 : Date.now() - capturedAt) > SEPARATED_RETRY_MS;
-    if (stale && onsetUs !== undefined) return false;
     // A call sign spelled like the separator still addresses its agent as the capture's first word.
     const separated = automatic && separatorWord
       ? splitAtSeparator(utterance.text, utterance.words, separatorWord, {

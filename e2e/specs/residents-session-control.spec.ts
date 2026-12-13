@@ -25,6 +25,8 @@ const PERSONA_ID = "builtin:code-risk-reviewer";
 const PROFILE = "Fleet Steward";
 const EVIDENCE = artifactsDir("residents-session-control");
 
+test.use({ daemonEnv: { MC_E2E_RESIDENT_WORKSPACE: "1" } });
+
 async function capture(target: Page | Locator, name: string): Promise<void> {
   if (!process.env.MC_E2E_EVIDENCE) return;
   mkdirSync(EVIDENCE, { recursive: true });
@@ -433,9 +435,7 @@ for (const { name, slug, option, inspection } of [
       await reply.press("Enter");
 
       const replacement = async () => (await residentSessions(daemon)).find((session) => session.id !== primary.id);
-      await expect.poll(replacement, { timeout: 60_000 }).toMatchObject({
-        state: "idle", sessionInspectionOnly: false, sessionControlEnabled: false,
-      });
+      await expect.poll(replacement, { timeout: 60_000 }).toMatchObject({ state: "idle", ...grant });
       const codex = (await replacement())!;
       const replacementId = codex.id;
       const grantRoute = `${daemon.baseURL}/api/sessions/${encodeURIComponent(replacementId)}/session-control`;
@@ -447,8 +447,16 @@ for (const { name, slug, option, inspection } of [
       await openResident();
       const resident = page.getByRole("group", { name: `Resident ${name}` });
       await expect(resident.getByText("On fallback: GPT-6.1 Terra, Claude Code usage limit")).toBeVisible();
-      await resident.getByRole("button", { name: "Session control: Off", exact: true }).click();
       const menu = page.getByRole("menu", { name: "Control other sessions" });
+      const withoutAccess = { sessionInspectionOnly: false, sessionControlEnabled: false };
+      const revoke = async (sessionId: string) => {
+        await page.getByRole("tablist", { name: "Session detail" }).getByRole("button", { name: `Session control: ${option}`, exact: true }).click();
+        await menu.getByRole("menuitemradio", { name: "Off", exact: true }).click();
+        await expect.poll(() => sessionById(sessionId)).toMatchObject(withoutAccess);
+        await page.keyboard.press("Escape");
+      };
+      await revoke(replacementId);
+      await resident.getByRole("button", { name: "Session control: Off", exact: true }).click();
       if (inspection) await capture(menu, "inspector-fallback-read-only-menu");
       await menu.getByRole("menuitemradio", { name: option, exact: true }).click();
       await expect.poll(() => sessionById(replacementId)).toMatchObject(grant);
@@ -457,6 +465,7 @@ for (const { name, slug, option, inspection } of [
 
       if (inspection) {
         await expect(page.locator(".console-detail .turn").getByText("Mock reply to: E2E_CLAUDE_USAGE_LIMIT")).toBeVisible();
+        await revoke(replacementId);
         const nextWake = () => withDaemonDb(daemon, (db) => (db.prepare(`SELECT next_wake_at FROM resident_runs
           WHERE task_id = ? AND loop_state = 'waiting' AND consumed_generation IS NOT NULL`).get(codex.task!.id) as
           { next_wake_at: number | null } | undefined)?.next_wake_at ?? 0);
@@ -482,7 +491,7 @@ for (const { name, slug, option, inspection } of [
         const returned = async () => (await residentSessions(daemon))
           .find((session) => session.agent === "claude" && session.id !== primary.id);
         await expect.poll(returned, { timeout: 30_000 }).toMatchObject({
-          state: "idle", sessionInspectionOnly: false, sessionControlEnabled: false,
+          state: "idle", ...withoutAccess,
         });
         const returnedId = (await returned())!.id;
         await openResident();

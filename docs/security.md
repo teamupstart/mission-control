@@ -269,6 +269,125 @@ its own. It lets the operator's **Launch** or **Restart on new profile** click i
 app give a resident run the grant above. Restart authorizes the replacement launch, never
 copies the old run's grant.
 
+An [automatic model fallback or return](residents.md#model-fallback-preview) continues the same
+authorized work on the same revision. A daemon-only reservation links the two runs. A request
+id, profile preference or previous audit entry grants nothing. On restart, a legacy
+reservation without a handoff record cannot transfer a grant or authorize closure
+of the original session. The daemon checks the live
+Registry grant and scope before the first availability check and again at completion,
+the original session, conversation,
+working directory, task and episode, and the replacement's own first bound identity.
+For a move with a captured grant, the driver binds before receiving the opening
+prompt. Claude Code uses a fresh SDK session UUID and Codex binds its new thread.
+The completion transaction queues that prompt once as daemon work. Delivery waits
+for grant publication and rechecks the destination. A confirmed change of session,
+episode or working directory retires queued handoff turns, preserving their text
+under the original binding. For a session change, the live owner, stored task
+binding and recorded work episode must agree on the new session for the same
+conversation. The live session and stored SDK record must agree on the
+new directory for the same task and conversation.
+An unresolved binding or uncertain delivery still waits. After restart a recorded launch
+grant must be verified before the outbox sends the opening. Revocation removes
+the authorization, and a session-only grant never survives a daemon restart.
+A fallback or return retry after a failed launch or refused takeover checks current authority again. The
+failed reservation cannot restore a revoked grant.
+It switches the durable launch authorization to that identity in the transaction that completes
+the old task and requests closure. A menu-only grant can follow a live move at the same scope
+but creates no restart authorization. Each menu grant has a fresh identifier. Only a
+verified launch grant can resume with its original run identifier. The identifier
+alone confers no access. Revocation cancels transfer even before reservation,
+and a new grant of the same scope cannot revive the pending transfer. Replaying a
+settled move cannot apply a grant again. An identity mismatch cancels takeover, including
+on restart. If the original run loses its handoff pause, cancellation returns the
+bound message without transferring access, closing either session or changing the
+new pause state. Only the original identity can recover that message. Launch failure or an
+independent replacement end before takeover returns the same binding atomically,
+even after an operator pause or resume. Startup recovery accepts only the latest
+unsettled, ended attempt for the same open source run, profile revision and
+opposite execution slot. A completed takeover cannot return the message again.
+If the source already holds a newer request under a different identity, the
+daemon archives the earlier request with its original binding before clearing
+the reservation. Archived requests are never delivered on retry.
+The source holds the text before the first asynchronous check, and reservation transfers
+ownership atomically. At takeover, a request saved on the source since reservation
+replaces the earlier text only if the session, conversation, working directory
+and work episode match the reservation. This check also covers turns delivered
+before exhaustion, which have no outstanding outbox claim.
+After takeover, delivery requires the bound replacement identity.
+The outbox records newer operator input and blocks the pending resend in one
+transaction. Before the handoff has both bindings, the task's current session can
+establish message precedence only. It cannot establish authority or a delivery
+identity. Recovery checks accepted operator rows for the same run and session.
+In either direction, a confirmed change of task session, conversation, working directory or work
+episode permanently excludes the retained text from delivery. The current resident
+can still return to the primary. The daemon discards superseded text when takeover
+commits so a cancelled move can still return it to the original identity. The outbox
+transaction rechecks the task session, conversation, directory and work episode before consuming
+the message, even for runs without a grant. Live retries after an outbox refusal
+and startup recovery use the same checks. Only a committed queue insert consumes
+the pending handoff text. The queued request carries the replacement run ID.
+Before delivery and again at SDK acceptance, the daemon verifies the binding
+against the settled handoff. On a confirmed mismatch, one transaction returns
+the queued text to the original handoff as retained and removes that exact
+outbox revision. When the conversation changes, recovery finds queued handoff
+turns by run ID even if the queue still uses the old conversation key. It
+requires the live owner, task, recorded episode and SDK binding to agree on
+the new destination before retiring those rows. Ending residency atomically
+retains its queued handoff turns even if the session stays open. Startup
+recovers queued turns left by earlier versions. In-flight and uncertain
+sends remain with the outbox until their delivery status is resolved.
+If exhaustion precedes delivery confirmation, the
+outbox binds the sending claim to the original run and work episode. Confirmation
+rechecks the source identity and saves the words in the same transaction that
+removes the row. If confirmation cannot attach the words to the original
+identity or a newer request occupies the slot, the same transaction archives
+the words and original binding. If that write fails, the outbox row remains.
+A new claim clears that binding. When the source conversation,
+working directory or work episode changes, the source run retains the old text
+with its original binding. New input cannot erase that history while SDK
+verification is pending, including across a restart. The daemon verifies
+the session, conversation and directory against the stored SDK session before
+allowing a return without that text.
+Copilot never participates in grant transfer.
+
+Ordinary automatic moves require [compatible sandbox and approval controls](residents.md#model-fallback-preview)
+on both harnesses. The original primary keeps its native policy on launch and resume.
+For launch-time fallback from signed-out Claude Code, the daemon opens a temporary
+CLI query without a prompt, tools, hooks or MCP servers. It supplies no sandbox
+override. It checks the accepted review mode, live permission rules, workspace
+directories and merged sandbox against the required policy before consuming a
+desktop authorization and repeats the check in the final worktree before starting
+Codex. Missing or incompatible reports block launch. A consumed click cannot
+grant access to a failed launch.
+Neither a dispatch mode nor another session's policy can authorize workspace writes.
+Copilot uses its own read-only system boundary.
+The original primary driver observes its policy without injecting sandbox settings. A missing report
+or incompatible network policy prevents takeover and leaves the primary available.
+Fallback and return drivers enforce the compatible boundary at startup and resume. Permission mode labels cannot establish compatibility.
+The live driver must confirm the policy before a move and again at takeover. Codex must report workspace writes limited to the launch roots, no direct network
+access and on-request automatic review. Claude Code must run in auto mode with command
+sandboxing required, no unsandboxed fallback and an empty network allowlist. A missing
+Claude Code settings report or a merged sandbox override fails the check.
+The daemon refreshes Claude's live permission rules and workspace directories
+before dispatch and at takeover. Claude must report every tool approval supplied by Mission Control
+and the denial of `AskUserQuestion` that routes questions to the attention inbox.
+Each rule must be active and match its launch argument exactly once. Unavailable, withheld or
+incomplete reports, custom tool rules and unexpected directories block the move. These controls
+apply to command execution. External MCP servers retain their separately authorized access.
+
+The replacement has fresh session credentials. Pinned server definitions and their secret
+values stay in daemon storage under the new run. Scoped launchers receive single-use tickets
+for that run, server and start. Native logins, all-native configurations and untranslatable
+tool policies block a move. Custom servers must authorize the destination harness.
+
+Copilot's Codex fallback cannot check connector calls on wakes. Its active MCP snapshot
+is empty. The daemon stores the pinned Claude Code definitions and secrets separately
+under a return-only key, outside the run IDs used for ticket issuance and redemption.
+The same backup redaction and end-of-run cleanup apply. A return checks the saved set
+and custom server eligibility before issuing fresh process credentials. A missing or
+redacted connector snapshot blocks restoration. A legacy fallback with no selected or
+inherited servers can return with an empty set.
+
 Bug Fix Inspector uses the same trusted launch click with a read-only scope pinned to its profile
 revision. The Registry binds that scope to the same identity and restores it on the same terms.
 It permits cross-session reads of sessions, transcripts, workflow runs and command output.
@@ -276,9 +395,10 @@ The session control menu shows **Read-only** and **Off** revokes the grant.
 
 An inspection-only resident's session control menu grants the read scope from its pinned
 revision on both its primary and fallback harnesses. Its full-control requests are refused.
-Moving to the fallback or returning to the primary starts a conversation that needs a fresh
-desktop click. A menu grant ends when you choose **Off**, the conversation changes, or the daemon
-restarts. The restart restoration rules below apply to launch grants.
+When an automatic move leaves the replacement without access, grant access with a fresh desktop
+click. A menu grant can follow a verified move as described above. It ends when you choose
+**Off**, the session's conversation identity changes, or the daemon restarts. The restart
+restoration rules below apply to launch grants.
 
 - **The click.** Inside the click, before the launch request is sent, the dashboard arms a
   single-use authorization bound to that launch's request id, the profile id and the profile
@@ -311,7 +431,7 @@ restarts. The restart restoration rules below apply to launch grants.
 - **Revocation.** Turning control off from the session's menu revokes the grant and clears the
   record, so a restart cannot restore it.
 
-A launch from the standalone browser, from a desktop app that adopted a standalone daemon, or
+An initial launch from the standalone browser, from a desktop app that adopted a standalone daemon, or
 from any caller other than that click starts without control. Dispatch says so before a launch
 from the standalone browser, the Residents dock and the Console band say so after any launch, and
 the session's menu stays the only way to grant control afterwards.
@@ -491,49 +611,29 @@ the daemon, which could read an owner-only file before the launcher does.
 
 ## Gemini workspace trust
 
-Gemini CLI starts no MCP server, and allows no automatic approval mode, in a folder it has not
-been told to trust. An embedded Gemini session (`gemini --acp`) that carries Mission Control's
-MCP server is therefore started with `GEMINI_CLI_TRUST_WORKSPACE=true`, which trusts that
-process's workspace for its lifetime and writes nothing to `~/.gemini/trustedFolders.json`.
-A terminal Gemini session that carries Mission's server is started (and resumed) with
-`--skip-trust`, the argv spelling of the same per-process trust. A launch without Mission's
-server is not trusted.
+A Gemini session runs on Google's Antigravity CLI (`agy acp --disable-telemetry`) under your own
+agy login. Mission Control passes its MCP server, any attached worktrees
+(`additionalDirectories`) and the standing instructions (`_meta.antigravity.systemPrompt.append`)
+in each ACP session request, so it writes no setting, trust record or policy file for agy and
+nothing under `~/.gemini` apart from the skill links it owns. agy loads the MCP servers in your
+own `~/.gemini/config/mcp_config.json` into every session, beside Mission's.
 
-What that trust covers, as Gemini CLI 0.72.1 measures it (`scripts/probe-gemini-harness.ts
---phase3`):
+agy asks for every MCP tool call outside auto mode. The driver answers the ask itself only for
+Mission's own operator-input tools (`request_input` and `request_plan_decisions`), so the question
+reaches the Attention Inbox rather than an approval card. Every other Mission tool, and every other
+server's tool, is asked in the inbox. Bypass permissions starts agy with
+`--dangerously-skip-permissions`, and nothing that process runs asks.
 
-- The worktree's own `.gemini/settings.json` is loaded, including any MCP servers it declares,
-  as it would be for any folder you trusted yourself. Review a repository's `.gemini/` before
-  dispatching Gemini into it, as you would before running `gemini` there.
-- The operator's own user-settings MCP servers start beside Mission's, as in any Gemini session.
-- Auto Edit and YOLO, when the dispatch asks for them, are no longer refused for the worktree.
-
-A launch policy (`--policy`, written with mode `0600` into the session's private state
-directory) allows only `request_input` and `request_plan_decisions` from Mission's server without
-an approval card, and denies Gemini's own `ask_user`. Every other Mission tool, and every other
-server's tool, still follows your Gemini approval settings. Your own `policyPaths` are passed
-along unchanged; a policy path containing a comma is refused, because `--policy` would split it.
-
-A Gemini Resident pins its MCP set by three moves, measured by `scripts/probe-resident-mcp.ts
---gemini` against Gemini CLI 0.72.1. Its private `GEMINI_CLI_HOME` holds a copy of your settings
-without `mcpServers` or `mcp` and links no extension, because an extension can declare servers. The
-set arrives in `session/new`, with secret-bearing and global servers as scoped-launcher entries
-whose single-use credentials are minted for each process start. `--allowed-mcp-server-names`
-names exactly Mission's server and the set. The allowlist matches by name, so a server another
-layer declares under one of those names would start beside the pinned copy: a launch where the
-workspace's `.gemini/settings.json`, the system settings or the system defaults declare one is
-refused before any process starts. The settings copy is written with mode `0600` and carries the
-compaction threshold, never a secret.
-
-A Gemini session that carries standing instructions, and a terminal Gemini session that carries
-Mission's server, runs under a private `GEMINI_CLI_HOME` inside its state directory (mode `0700`).
-The overlay holds symbolic links back to every entry of your `~/.gemini`, so Gemini CLI reads your
-own credentials and extensions, and writes its chats to your own `~/.gemini/tmp`. Its real files,
-each written with mode `0600`, are the global `GEMINI.md` (your own global memory followed by the
-standing instructions) and, for a terminal launch carrying Mission's server, `settings.json`: a
-copy of yours with Mission's server added under `mission-control`, its environment naming the
-launch's loopback port and the path of its credential file. Nothing in the overlay is copied out
-of your credential files, and the overlay is removed with the session's state directory.
+A Gemini Resident pins its MCP set with a private `--gemini-dir`, measured by
+`scripts/probe-antigravity.ts` against agy 1.5.28 (`docs/plans/gemini-antigravity-migration/spike-findings.md`,
+answer 18): only a private dir keeps your `mcp_config.json` servers out of a session. The dir,
+inside the run's state directory, is a folder of symbolic links back to your `~/.gemini`, except
+that its `config` folder leaves out `mcp_config.json`. The pinned set arrives in `session/new`, with
+secret-bearing and global servers as scoped-launcher entries whose single-use credentials are
+minted for each process start. A session with its own skill folder uses the same kind of private
+dir, with your `config` linked and a real `skills` folder of links. The conversation store
+(`antigravity-cli`) is linked, so the transcript stays in your own store. Nothing in the dir is
+copied out of your credential files, and it is removed with the session's state directory.
 
 ## Task shaping
 

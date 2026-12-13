@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import type { Session, Task } from "../../src/shared/types.ts";
@@ -7,19 +7,21 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { recordsIn } from "../fixtures/records.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
-import { expectRowStatus, openSetupFamily, setupRow } from "../fixtures/setup-panel.ts";
+import { openSetupFamily, setupRow } from "../fixtures/setup-panel.ts";
 
 /**
- * Gemini CLI inside the Mission Control ecosystem (Phase 3), end to end on the embedded runtime:
- * a two-repository task dispatched from the dashboard reaches `gemini --acp` with the secondary
- * checkout as an `--include-directories` root, Mission's MCP server in `session/new`, the
- * workspace trust that lets it start and the policy that lets its question tool run. The agent
- * asks through the real `request_input` tool, the question is answered in the Attention Inbox
- * and the answer reaches the agent as its next turn, and the chat file's tokens become the
- * card's spend through the one `usage_ledger` writer.
+ * Gemini (Antigravity) inside the Mission Control ecosystem, end to end on `agy acp`: a
+ * two-repository task dispatched from the dashboard reaches agy with the secondary checkout in
+ * `session/new`'s `additionalDirectories` and Mission's MCP server in its `mcpServers`, never as
+ * command-line flags. agy asks permission for every MCP call (`call_mcp_tool`); the driver allows
+ * Mission's own operator-input tool without a card, so the agent asks through the real
+ * `request_input` tool, the question is answered in the Attention Inbox and the answer reaches
+ * the agent as its next turn. Each turn's `PromptResponse.usage` is one `usage_ledger` row,
+ * valued at Google's published rate for the model. The MCP call is in the Activity rail under
+ * its server and tool, read back from agy's transcript.
  *
- * The agent is `e2e/fixtures/fake-gemini.mjs --acp`: no model tokens, no Google API, and no read
- * of the operator's `~/.gemini` (the daemon's `GEMINI_CLI_HOME` is disposable).
+ * The agent is `e2e/fixtures/fake-agy.mjs`: no model tokens, no Google API, and no read of the
+ * operator's `~/.gemini` (the daemon's `HOME` is disposable).
  */
 
 test.use({ viewport: { width: 1400, height: 900 }, daemonEnv: { MISSION_POLL_MS: "100" } });
@@ -36,7 +38,7 @@ async function shoot(page: Page, name: string): Promise<void> {
 /** Every ACP request the fake received for one method, oldest first. */
 function acp<T = Record<string, unknown>>(daemon: DaemonHandle, method: string): T[] {
   const prefix = `${method.replace(/\//g, "_")}-`;
-  return recordsIn<{ params: T }>(join(daemon.recordDir, "gemini-acp"), (file) => file.startsWith(prefix)).map((r) => r.params);
+  return recordsIn<{ params: T }>(join(daemon.recordDir, "agy-acp"), (file) => file.startsWith(prefix)).map((r) => r.params);
 }
 
 async function sessions(daemon: DaemonHandle): Promise<Session[]> {
@@ -48,15 +50,15 @@ async function task(daemon: DaemonHandle, id: string): Promise<Task | undefined>
   return tasks.find((t) => t.id === id);
 }
 
-test("a two-repo Gemini task carries Mission's tools, asks in the inbox, writes both checkouts and shows its spend", async ({
+test("a two-repo Gemini task carries Mission's tools, asks in the inbox, writes both checkouts and records its tokens", async ({
   dashboard: page,
   daemon,
 }) => {
   test.setTimeout(180_000);
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const flag = page.getByRole("button", { name: /^Gemini CLI and SDK:/ });
+  const flag = page.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
   await flag.click();
-  await expect(flag).toHaveAccessibleName("Gemini CLI and SDK: on");
+  await expect(flag).toHaveAccessibleName("Gemini via Antigravity CLI: on");
 
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await page.getByRole("button", { name: "Dispatch" }).click();
@@ -71,7 +73,7 @@ test("a two-repo Gemini task carries Mission's tools, asks in the inbox, writes 
   await page.keyboard.press("Escape");
   await dialog.getByRole("button", { name: "Attach repo" }).click();
   await expect(dialog.getByRole("button", { name: `Detach repo: ${daemon.secondRepo}` })).toBeVisible();
-  await dialog.getByPlaceholder("What should this agent do?").fill("GEMINI_MCP choose the schema");
+  await dialog.getByPlaceholder("What should this agent do?").fill("AGY_MCP choose the schema");
   await dialog.getByLabel("Kind").selectOption("ship");
   await dialog.locator("select").filter({ hasText: "finish without a Workflow" }).selectOption("__none");
   await expectContentClearsBorder(dialog);
@@ -93,20 +95,23 @@ test("a two-repo Gemini task carries Mission's tools, asks in the inbox, writes 
   const secondary = running!.extraRepos[0]!.worktreePath!;
   expect(secondary).not.toBe(running!.worktreePath);
 
-  // The launch: the secondary checkout as a workspace root, Mission's policy, and workspace trust.
+  // The private agy directory carries session-scoped skills. The repo and MCP server ride session/new.
   await expect.poll(() => acp(daemon, "session/new").length, { timeout: 30_000 }).toBe(1);
-  const launch = recordsIn<{ argv: string[]; trustWorkspace: string | null }>(join(daemon.recordDir, "gemini"), () => true)
-    .find((i) => i.argv[0] === "--acp")!;
-  expect(launch.argv).toContain("--include-directories");
-  expect(launch.argv[launch.argv.indexOf("--include-directories") + 1]).toBe(secondary);
-  expect(launch.argv).toContain("--policy");
-  expect(launch.trustWorkspace).toBe("true");
-  const opened = acp<{ cwd: string; mcpServers: Array<{ name: string; command: string }> }>(daemon, "session/new")[0]!;
+  const launch = recordsIn<{ argv: string[] }>(join(daemon.recordDir, "agy"), () => true).find((i) => i.argv[0] === "acp")!;
+  expect(launch.argv).toEqual([
+    "acp", "--disable-telemetry", "--gemini-dir", expect.stringMatching(/[/\\]agy-gemini-dir$/),
+  ]);
+  const opened = acp<{ cwd: string; additionalDirectories: string[]; mcpServers: Array<{ name: string; command: string }> }>(daemon, "session/new")[0]!;
   expect(opened.cwd).toBe(running!.worktreePath);
+  expect(opened.additionalDirectories).toEqual([secondary]);
   expect(opened.mcpServers.map((s) => s.name)).toEqual(["mission-control"]);
 
   // The agent wrote into the secondary checkout it was granted.
-  await expect.poll(() => existsSync(join(secondary, "GEMINI_SECONDARY.md")), { timeout: 30_000 }).toBe(true);
+  await expect.poll(() => existsSync(join(secondary, "AGY_SECONDARY.md")), { timeout: 30_000 }).toBe(true);
+  // agy asked to call Mission's operator-input tool; the driver allowed it without a card.
+  await expect
+    .poll(() => acp<{ outcome: string; tool: string }>(daemon, "permission_answer"), { timeout: 30_000 })
+    .toEqual([{ outcome: "allow", tool: "call_mcp_tool" }]);
 
   const session = (await sessions(daemon)).find((s) => s.task?.id === taskId)!;
   expect(session.runtime).toBe("sdk");
@@ -117,11 +122,17 @@ test("a two-repo Gemini task carries Mission's tools, asks in the inbox, writes 
   await expect(detail.getByText(/request_input answered: Filed, not answered/)).toBeVisible({ timeout: 30_000 });
   await expect(detail.getByText("wrote 1 secondary checkout(s)")).toBeVisible();
 
-  // The chat file's one long-context request (400k in, 2k out on gemini-2.5-pro) is the spend:
-  // 400k x $1.25 x 2 + 2k x $10 x 1.5 per million = $1.03. A second writer would double it.
+  // The turn's one long-context request (400k in, 200 cached, 40 out) on Gemini 4 Neon is a single
+  // driver-written ledger row, valued at Google's published rate ($3.00 in, $0.15 cached, $15.00
+  // out per 1M tokens, so about $1.20). A second writer would double it.
   const cost = detail.locator(".cost-chip");
-  await expect(cost).toHaveText("≈$1.03", { timeout: 30_000 });
-  await shoot(page, "asked-and-priced");
+  await expect(cost).toHaveText("≈$1.20", { timeout: 30_000 });
+  const rail = detail.getByRole("region", { name: "Conversation rail" });
+  await rail.getByRole("tab", { name: "Activity" }).click();
+  await expect(rail.getByText("mission-control:request_input", { exact: true })).toBeVisible();
+  const ledger = async () => (await sessions(daemon)).find((s) => s.task?.id === taskId)?.cost ?? null;
+  expect(await ledger()).toMatchObject({ input: 400_000, cacheRead: 200, output: 40, basis: "api-equivalent" });
+  await shoot(page, "asked-and-recorded");
 
   // Answered in the Attention Inbox; the answer is the agent's next turn.
   await page.locator("button.pulse-seg", { hasText: "to answer" }).click();
@@ -139,9 +150,10 @@ test("a two-repo Gemini task carries Mission's tools, asks in the inbox, writes 
   await expect
     .poll(() => acp<{ prompt: Array<{ text: string }> }>(daemon, "session/prompt").map((p) => p.prompt.map((b) => b.text).join("\n")), { timeout: 30_000 })
     .toContainEqual(expect.stringMatching(/Which schema should Gemini use\?\s+→ v2/));
-  await expect(detail.getByText(/gemini answered: \[mission-control:answer review=/).first()).toBeVisible({ timeout: 30_000 });
-  // The answer turn's small request adds to the same ledger, and the chip stays one count.
-  await expect(cost).toHaveText("≈$1.03");
+  await expect(detail.getByText(/agy answered: \[mission-control:answer review=/).first()).toBeVisible({ timeout: 30_000 });
+  // The answer turn's small request (1,200 in, 200 cached, 40 out) is one more row on the same card.
+  await expect.poll(async () => (await ledger())?.input ?? 0, { timeout: 30_000 }).toBe(401_200);
+  await expect(cost).toHaveText("≈$1.20");
   await shoot(page, "answered");
 });
 
@@ -152,9 +164,9 @@ test("a Gemini SDK session receives the repository's standing instructions out o
   test.setTimeout(120_000);
   const rule = "Run the Gemini linter before every commit.";
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const flag = page.getByRole("button", { name: /^Gemini CLI and SDK:/ });
+  const flag = page.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
   await flag.click();
-  await expect(flag).toHaveAccessibleName("Gemini CLI and SDK: on");
+  await expect(flag).toHaveAccessibleName("Gemini via Antigravity CLI: on");
 
   await page.goto(`${daemon.baseURL}/#/settings/standing-instructions`);
   await page.getByPlaceholder("/path/to/repository (or a subdirectory)").fill(daemon.repo);
@@ -170,15 +182,14 @@ test("a Gemini SDK session receives the repository's standing instructions out o
     }).repositories[daemon.repo] ?? null)
     .toBe(rule);
 
-  // The reach block names how each Gemini runtime carries the rule: out of band on both.
+  // The reach block names how Gemini's one runtime carries the rule: agy's system-prompt append.
   const reach = card.locator(".si-reach");
   await reach.scrollIntoViewIfNeeded();
-  for (const runtime of ["sdk", "terminal"]) {
-    const row = reach.locator("li").filter({ hasText: `gemini · ${runtime}` });
-    await expect(row).toContainText("system prompt");
-    await expect(row).toContainText("global GEMINI.md in a launch-private GEMINI_CLI_HOME");
-    await expect(row).not.toContainText("composed above turn one");
-  }
+  const sdkRow = reach.locator("li").filter({ hasText: "gemini · sdk" });
+  await expect(sdkRow).toContainText("system prompt");
+  await expect(sdkRow).toContainText("_meta.antigravity.systemPrompt.append");
+  await expect(sdkRow).not.toContainText("composed above turn one");
+  await expect(reach.locator("li").filter({ hasText: "gemini · terminal" })).toHaveCount(0);
   await shoot(page, "gemini-standing-reach");
 
   await page.goto(`${daemon.baseURL}/#/fleet`);
@@ -193,14 +204,10 @@ test("a Gemini SDK session receives the repository's standing instructions out o
   await dialog.getByRole("button", { name: "Dispatch now" }).click();
   await expect(dialog).toBeHidden();
 
-  // The launch ran under a private home whose global memory holds the rule...
+  // The session opened with the rule in agy's system-prompt append...
   await expect.poll(() => acp(daemon, "session/prompt").length, { timeout: 30_000 }).toBeGreaterThan(0);
-  const launch = recordsIn<{ argv: string[]; envHome: string | null; globalMemory: string | null }>(
-    join(daemon.recordDir, "gemini"),
-    () => true,
-  ).find((i) => i.argv[0] === "--acp")!;
-  expect(launch.envHome).toMatch(/gemini-home$/);
-  expect(launch.globalMemory).toContain(rule);
+  const opened = acp<{ _meta?: { antigravity?: { systemPrompt?: { append?: string } } } }>(daemon, "session/new")[0]!;
+  expect(opened._meta?.antigravity?.systemPrompt?.append).toContain(rule);
   // ...and turn one is the intent alone.
   const first = acp<{ prompt: Array<{ text: string }> }>(daemon, "session/prompt")[0]!;
   const turnOne = first.prompt.map((b) => b.text).join("\n");
@@ -214,7 +221,7 @@ test("a Gemini SDK session receives the repository's standing instructions out o
       const res = await page.request.get(`${daemon.baseURL}/api/sessions/${encodeURIComponent(session.id)}/standing-instructions`);
       return res.ok() ? ((await res.json()) as { mechanism: string }).mechanism : null;
     })
-    .toBe("gemini-home-memory");
+    .toBe("agy-system-prompt-append");
   await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();
   await page.getByRole("button", { name: "See standing instructions" }).click();
   const received = page.getByRole("dialog", { name: "Standing instructions this session received" });
@@ -223,7 +230,7 @@ test("a Gemini SDK session receives the repository's standing instructions out o
   await shoot(page, "gemini-standing-received");
 });
 
-test("the Skills panel names Gemini CLI's skills directory only while its preview flag is on", async ({
+test("the Skills panel names Gemini's skills directory only while its preview flag is on", async ({
   dashboard: page,
   daemon,
 }) => {
@@ -235,16 +242,18 @@ test("the Skills panel names Gemini CLI's skills directory only while its previe
   await expect(globalInstall).toContainText("~/.claude/skills");
   // Off: the reconciler writes nothing into ~/.gemini/skills, so the panel does not claim it.
   await expect(globalInstall).not.toContainText("~/.gemini/skills");
-  await expect(blurb).not.toContainText("Gemini CLI");
+  await expect(blurb).not.toContainText("Gemini");
 
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const flag = page.getByRole("button", { name: /^Gemini CLI and SDK:/ });
+  const flag = page.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
   await flag.click();
-  await expect(flag).toHaveAccessibleName("Gemini CLI and SDK: on");
+  await expect(flag).toHaveAccessibleName("Gemini via Antigravity CLI: on");
 
   await page.goto(`${daemon.baseURL}/#/settings/skills`);
   await expect(globalInstall).toContainText("~/.gemini/skills");
-  await expect(blurb).toContainText("Dispatched, identity-bound Pi or Gemini CLI sessions also reload at idle");
+  // agy acp has no reload command: its sessions read a change when they next open.
+  await expect(blurb).toContainText("Dispatched, identity-bound Pi sessions also reload at idle");
+  await expect(blurb).toContainText("Gemini (Antigravity) sessions load changes when they next launch or resume.");
   await shoot(page, "skills-panel-gemini-on");
 });
 
@@ -266,50 +275,57 @@ test("the Ensemble roster offers Gemini as a candidate only while its preview fl
     await expect(dialog).toBeHidden();
     return offered;
   };
-  expect(await rosterOffers()).not.toContain("Gemini CLI");
+  expect(await rosterOffers()).not.toContain("Gemini (Antigravity)");
 
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const flag = page.getByRole("button", { name: /^Gemini CLI and SDK:/ });
+  const flag = page.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
   await flag.click();
-  await expect(flag).toHaveAccessibleName("Gemini CLI and SDK: on");
-  expect(await rosterOffers()).toEqual(expect.arrayContaining(["Claude Code", "Codex", "Gemini CLI"]));
+  await expect(flag).toHaveAccessibleName("Gemini via Antigravity CLI: on");
+  expect(await rosterOffers()).toEqual(expect.arrayContaining(["Claude Code", "Codex", "Gemini (Antigravity)"]));
   await shoot(page, "ensemble-roster");
 });
 
-test("Setup offers Gemini CLI MCP trust only while the preview is on, and trusts the registered entry", async ({
+test("Setup has no Gemini MCP trust row, and a session leaves an old Gemini CLI registration untouched", async ({
   dashboard: page,
   daemon,
 }) => {
+  test.setTimeout(120_000);
   const rowIds = async (): Promise<string[]> => {
     const checks = (await (await fetch(`${daemon.baseURL}/api/setup/checks`)).json()) as {
       rows: Array<{ rowId: { source: string; id: string } }>;
     };
     return checks.rows.filter((r) => r.rowId.source === "dependency").map((r) => r.rowId.id);
   };
-  expect(await rowIds()).not.toContain("gemini-mcp-trust");
-
-  // A registration as `gemini mcp add` writes it, with a comment Gemini CLI would keep.
-  const settings = join(daemon.home, "gemini-home", ".gemini", "settings.json");
-  mkdirSync(join(daemon.home, "gemini-home", ".gemini"), { recursive: true });
+  // A registration an older build wrote, as `gemini mcp add` does, with the operator's comment.
+  const geminiHome = join(daemon.home, ".gemini");
+  const settings = join(geminiHome, "settings.json");
   const original = '{\n  // mine\n  "mcpServers": {\n    "mission-control": { "command": "node", "args": ["server.mjs"] }\n  }\n}\n';
   writeFileSync(settings, original);
 
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const flag = page.getByRole("button", { name: /^Gemini CLI and SDK:/ });
+  const flag = page.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
   await flag.click();
-  await expect(flag).toHaveAccessibleName("Gemini CLI and SDK: on");
-  await expect.poll(rowIds).toContain("gemini-mcp-trust");
-
+  await expect(flag).toHaveAccessibleName("Gemini via Antigravity CLI: on");
+  // agy takes Mission's server per session, so Setup has nothing to trust: the row is retired.
+  await expect.poll(rowIds).toContain("agy-cli");
+  expect(await rowIds()).not.toContain("gemini-mcp-trust");
   await page.goto(`${daemon.baseURL}/#/settings/setup`);
   await openSetupFamily(page, "extensions");
-  const anchor = "dependency-gemini-mcp-trust";
-  const row = setupRow(page, anchor);
-  await expect(row.getByText("Gemini CLI Mission Control MCP trust", { exact: true })).toBeVisible();
-  await expectRowStatus(page, anchor, "Needs setup");
-  await row.getByRole("button", { name: "Trust Mission Control in Gemini CLI" }).click();
-  await expectRowStatus(page, anchor, "Ready");
-  await shoot(page, "gemini-mcp-trust-ready");
-  const written = readFileSync(settings, "utf8");
-  expect(written).toContain("// mine");
-  expect(written).toMatch(/"trust": true/);
+  await expect(setupRow(page, "dependency-gemini-mcp-trust")).toHaveCount(0);
+  await shoot(page, "setup-no-gemini-mcp-trust");
+
+  // A Gemini session runs, and nothing in the operator's ~/.gemini is written.
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await page.getByRole("button", { name: "Dispatch" }).click();
+  const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+  await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);
+  await page.keyboard.press("Escape");
+  await dialog.getByLabel("Agent").selectOption("gemini");
+  await dialog.getByPlaceholder("What should this agent do?").fill("say hello");
+  await dialog.locator("select").filter({ hasText: "finish without a Workflow" }).selectOption("__none");
+  await dialog.getByRole("button", { name: "Dispatch now" }).click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(() => acp(daemon, "session/prompt").length, { timeout: 30_000 }).toBeGreaterThan(0);
+  expect(readFileSync(settings, "utf8")).toBe(original);
+  expect(readdirSync(geminiHome).sort()).toEqual(["antigravity-cli", "settings.json"]);
 });

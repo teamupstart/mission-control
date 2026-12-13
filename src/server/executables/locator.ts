@@ -445,7 +445,8 @@ export class ExecutableLocator {
   }
 
   async diagnostic(id: Parameters<typeof executableSpec>[0]): Promise<ExecutableDiagnostic> {
-    const resolved = await this.resolve(executableSpec(id));
+    const spec = executableSpec(id);
+    const resolved = spec ? await this.resolve(spec) : null;
     if (resolved) {
       const { env: _env, ...diagnostic } = resolved;
       return { ...diagnostic, id };
@@ -672,6 +673,7 @@ export async function locateExecutable(
   signal?: AbortSignal,
 ): Promise<ResolvedExecutable | null> {
   const spec = executableSpec(id);
+  if (!spec) return null;
   if (!signal) return executableLocator.resolve(spec);
   signal.throwIfAborted();
   // Discovery can share a login-shell refresh with other callers. Each waiter can leave independently.
@@ -689,7 +691,8 @@ export async function locateExecutable(
 export function locateExecutableSync(
   id: Parameters<typeof executableSpec>[0],
 ): ResolvedExecutable | null {
-  return executableLocator.resolveSync(executableSpec(id));
+  const spec = executableSpec(id);
+  return spec ? executableLocator.resolveSync(spec) : null;
 }
 
 export function locateCommandSync(command: string): ResolvedExecutable | null {

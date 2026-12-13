@@ -32,14 +32,18 @@ type Session = import("../src/shared/types.ts").Session;
 
 after(() => rmSync(home, { recursive: true, force: true }));
 
-test("every harness declares its runtimes, and terminal is always one of them", () => {
+test("every harness declares its runtimes, and one without a terminal has a driver", () => {
   for (const agent of AGENT_TYPES) {
     const runtimes = capabilitiesFor(agent).runtimes;
     assert.ok(runtimes.length > 0, `${agent} declares no runtime at all`);
-    // A harness we cannot type at is not a harness - the same reason `ControlSpec` is not
-    // nullable. Every shipped agent is reachable in a terminal, whatever else it offers.
-    assert.ok(runtimes.includes("terminal"), `${agent} must declare the terminal runtime`);
+    // A harness we cannot reach is not a harness. Gemini runs on agy acp only, so it is
+    // reachable through its driver; every other shipped agent is reachable in a terminal.
+    if (!runtimes.includes("terminal")) {
+      assert.deepEqual([...runtimes], ["sdk"], `${agent}: without a terminal, the driver is its runtime`);
+      assert.notEqual(HARNESSES[agent].sdk, null, `${agent} declares no terminal and has no driver`);
+    }
   }
+  assert.deepEqual(AGENT_TYPES.filter((agent) => !capabilitiesFor(agent).runtimes.includes("terminal")), ["gemini"]);
 });
 
 test("declaring the sdk runtime and having a driver are the same fact", () => {

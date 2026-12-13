@@ -186,3 +186,13 @@ test("the three refusals are three different sentences", () => {
   }
   assert.equal(new Set(reasons).size, 3, `three fixes, three sentences: ${reasons.join(" | ")}`);
 });
+
+test("an embedded Gemini session offers no terminal handoff or resume: agy acp is its only runtime", () => {
+  const live = embedded({ agent: "gemini", agentSessionId: "agy-conversation", cwd: "/repo" });
+  assert.equal(agentLaunchAction(live), null);
+  assert.match(agentLaunchBlockedReason(live)!, /cannot reopen a conversation from its command line/);
+  const exited = embedded({ agent: "gemini", state: "exited", agentSessionId: "agy-conversation", cwd: "/repo" });
+  assert.equal(agentLaunchAction(exited), null);
+  // The same live session on Codex, which has a terminal, is handed off.
+  assert.equal(agentLaunchAction(embedded({ agent: "codex", agentSessionId: "thread", cwd: "/repo" })), "handoff");
+});

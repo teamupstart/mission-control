@@ -361,6 +361,11 @@ test("every executable id has exactly one complete catalog declaration", () => {
   assert.deepEqual(Object.keys(EXECUTABLE_SPECS).sort(), [...EXECUTABLE_IDS].sort());
   for (const id of EXECUTABLE_IDS) {
     const spec = EXECUTABLE_SPECS[id];
+    if (id === "gemini") {
+      assert.equal(spec, null);
+      continue;
+    }
+    assert.ok(spec, `${id} declaration`);
     assert.equal(spec.id, id);
     assert.ok(spec.label.trim(), `${id} label`);
     assert.match(spec.command, /^[^/\\\s]+$/, `${id} command`);
@@ -369,7 +374,7 @@ test("every executable id has exactly one complete catalog declaration", () => {
 });
 
 test("literal external commands are declared or fixed absolute OS utilities", () => {
-  const declared = new Set(Object.values(EXECUTABLE_SPECS).map((spec) => spec.command));
+  const declared = new Set(Object.values(EXECUTABLE_SPECS).flatMap((spec) => spec ? [spec.command] : []));
   const fixed = new Set<string>(Object.values(FIXED_OS_EXECUTABLES));
   const problems: string[] = [];
   for (const file of sourceFiles(join(ROOT, "src"))) {

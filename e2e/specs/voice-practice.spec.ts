@@ -184,8 +184,10 @@ test("every step passes by voice through the real router, and Practise again sta
       await drawn;
       await sayAccepted(daemon, "option B");
       await expect(heading(page, "Make it yours")).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByText(/Say “Inbox” on its own to open your Inbox/)).toBeVisible();
       await expect(inbox).toBeHidden();
       await expect(page.getByRole("listitem", { name: /Answer a question: passed/ })).toBeVisible();
+      await evidence(page, "step-9-inbox-command");
     });
 
     await test.step("Finish closes the practice agents and Practise again starts over", async () => {

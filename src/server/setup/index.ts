@@ -70,6 +70,7 @@ import { MIN_NODE_MAJOR, nodePrerequisiteMessage } from "../../../scripts/init-p
 import { servingRuntime } from "../owned-runtime.ts";
 import type { FeatureFlagId } from "@shared/feature-flags.ts";
 import { AGY_SIGN_IN_COMMAND } from "@shared/gemini-sign-in.ts";
+import { AGY_MINIMUM_VERSION, AGY_UPDATE_COMMAND, agyVersionAtLeast } from "../agy/version.ts";
 import { AGY_PROBE_TIMEOUT_MS, readAgySignIn, readAgyVersion } from "./agy.ts";
 import { voiceMicrophoneSetupStatus, voiceModelSetupStatus } from "@shared/voice-models.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
@@ -94,14 +95,13 @@ const DEPENDENCY_AGENT: Partial<Record<SetupDependencyId, AgentType>> = {
   "claude-cli": "claude",
   "codex-cli": "codex",
   "pi-cli": "pi",
-  "gemini-cli": "gemini",
 };
 
 const AGENT_EXECUTABLE: Record<AgentType, ExecutableId> = {
   claude: "claude",
   codex: "codex",
   pi: "pi",
-  gemini: "gemini",
+  gemini: "agy",
 };
 
 async function present(bin: string, deps: SetupDeps, id?: ExecutableId): Promise<SetupStatus> {
@@ -180,7 +180,17 @@ async function agyCliStatus(deps: SetupDeps): Promise<SetupStatus> {
       evidence: status.evidence,
     };
   }
-  return { ...status, evidence: `${status.evidence} (Antigravity CLI ${version})` };
+  const evidence = `${status.evidence} (Antigravity CLI ${version})`;
+  // Gemini sessions refuse an agy older than the one the driver was measured against (D16).
+  if (!agyVersionAtLeast(version)) {
+    return {
+      ...status,
+      state: "needs-setup",
+      why: `The installed Antigravity CLI ${version} is older than ${AGY_MINIMUM_VERSION}, which Gemini sessions need. Run \`${AGY_UPDATE_COMMAND}\` in a terminal, then press Re-check.`,
+      evidence,
+    };
+  }
+  return { ...status, evidence };
 }
 
 /**
@@ -587,12 +597,10 @@ async function codeRabbitAuthStatus(deps: SetupDeps): Promise<SetupStatus | Setu
 export const SETUP_PROBES: Record<ActiveSetupDependencyId, SetupProbe> = {
   "claude-mcp-trust": async (deps) => deps.mcpTrust?.("claude") ?? { state: "unknown", why: "MCP trust check unavailable.", evidence: null },
   "codex-mcp-trust": async (deps) => deps.mcpTrust?.("codex") ?? { state: "unknown", why: "MCP trust check unavailable.", evidence: null },
-  "gemini-mcp-trust": async (deps) => deps.mcpTrust?.("gemini") ?? { state: "unknown", why: "MCP trust check unavailable.", evidence: null },
   "coderabbit-cli": codeRabbitStatus,
   "claude-cli": (deps) => agentStatus("claude-cli", deps),
   "codex-cli": (deps) => agentStatus("codex-cli", deps),
   "pi-cli": (deps) => agentStatus("pi-cli", deps),
-  "gemini-cli": (deps) => agentStatus("gemini-cli", deps),
   tmux: (deps) => terminalStatus("tmux", deps),
   cmux: cmuxStatus,
   herdr: herdrStatus,

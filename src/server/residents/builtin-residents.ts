@@ -144,14 +144,12 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
     authority: { controlOtherSessions: true },
   },
   sidekick: {
-    // The project manager on call. Settings follow Agent Shepherd, the closest built-in, except its MCP sources. Its
-    // role is the Sidekick Persona (`personas/sidekick.md`), so a duplicate starts from that Persona with
-    // instructions of its own to write.
+    // The project manager on call. A duplicate starts with the Sidekick Persona and
+    // can add its own instructions.
     persona: "sidekick",
     identity: { referenceName: "Sidekick" },
-    // The operator chose all native sources: the Persona tells Sidekick to use the MCP servers it has,
-    // claude.ai connectors included, and Claude Code handles their sign-in itself.
-    mcp: { nativeSources: "all" },
+    // Automatic handoffs require a pinned set so both harnesses can verify the same servers.
+    mcp: { nativeSources: "pinned" },
     execution: SONNET_EXTRA_HIGH_EXECUTION,
     board: { colorId: "teal", label: null, pin: true },
     // On call: it runs its opening turn and then acts only when the operator talks to it. A

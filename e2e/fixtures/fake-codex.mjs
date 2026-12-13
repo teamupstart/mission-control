@@ -605,6 +605,11 @@ const turnOf = (id, status) => ({ id, items: [], itemsView: "full", status });
 function reportedSandbox(mode) {
   if (mode === "read-only") return { type: "readOnly", networkAccess: false };
   if (mode === "danger-full-access") return { type: "dangerFullAccess" };
+  if (mode === "workspace-write") {
+    const key = "sandbox_workspace_write.writable_roots=";
+    const roots = process.argv.find(arg => arg.startsWith(key))?.slice(key.length);
+    return { type: "workspaceWrite", networkAccess: false, writableRoots: JSON.parse(roots ?? "[]") };
+  }
   return { type: "workspaceWrite" };
 }
 

@@ -1,6 +1,13 @@
+import type { LlmRunnerId } from "@shared/llm.ts";
 import { scrubSecrets } from "../util/scrub-secrets.ts";
 /** A failure emitted by a provider, rather than by the local runner or its timeout. */
 export type ProviderFailureKind = "retryable" | "token_exhausted" | "authentication" | "turn_limit";
+
+/** Cross-provider review fallback supported for account exhaustion. */
+const USAGE_FALLBACK: Partial<Record<LlmRunnerId, "codex">> = { claude: "codex" };
+export function usageFallbackRunner(runner: LlmRunnerId | null): "codex" | null {
+  return runner ? USAGE_FALLBACK[runner] ?? null : null;
+}
 
 /** Exhaustion codes that describe one conversation's context, which a new window refills. */
 const CONTEXT_EXHAUSTION_CODES = new Set(["context_length_exceeded", "max_output_tokens", "prompt_too_long"]);

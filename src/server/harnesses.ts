@@ -36,7 +36,8 @@ const LEGACY_SESSION_RUNTIMES: HarnessesConfig["sessionRuntime"] = {
   claude: "terminal",
   codex: "terminal",
   pi: "terminal",
-  gemini: "terminal",
+  // Gemini runs on `agy acp` alone (D12): an upgrade carries its SDK runtime, not a terminal.
+  gemini: "sdk",
 };
 
 function isPreRuntimeHarnessesConfig(value: unknown): value is Record<string, unknown> {
@@ -260,8 +261,8 @@ export function resolveDispatchModelTier(
  * per-task override on purpose - one per-harness default read at launch is the whole
  * consent surface for this (a resolved decision on the plan). A stored value this build
  * cannot read, or one naming a runtime the harness has no driver behind, falls back to
- * `"terminal"` and says so out loud rather than dispatching something the operator did not
- * ask for; `resolveSessionRuntime` is the shared gate the settings panel narrows through
+ * `"terminal"` (or, for a harness with no terminal runtime, its own) and says so out loud
+ * rather than dispatching something the operator did not ask for; `resolveSessionRuntime` is the shared gate the settings panel narrows through
  * too, so the card and the daemon cannot disagree about which runtime is in force.
  */
 export function resolveDispatchRuntime(agent: AgentType): SessionRuntime {
@@ -269,13 +270,13 @@ export function resolveDispatchRuntime(agent: AgentType): SessionRuntime {
   if (resolved.unknown) {
     console.warn(
       `[mission-control] the stored session runtime ${JSON.stringify(resolved.unknown)} for ` +
-        `${agent} is not one this build knows - dispatching into a terminal instead`,
+        `${agent} is not one this build knows - dispatching on the ${resolved.runtime} runtime instead`,
     );
   }
   if (resolved.unsupported) {
     console.warn(
       `[mission-control] ${agent} is configured to dispatch over the ${resolved.unsupported} ` +
-        "runtime, but this build has no driver for it - dispatching into a terminal instead",
+        `runtime, but this build has no driver for it - dispatching on the ${resolved.runtime} runtime instead`,
     );
   }
   return resolved.runtime;

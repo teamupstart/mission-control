@@ -66,4 +66,4 @@ Ask {agent} to ask you something. Its question opens in the inbox, already selec
 ## Make it yours
 <!-- stage: settings -->
 
-You have practised everything voice does with an agent. Settings > Voice holds the cancel window, Always-on or Push-to-talk, the separator word and spoken replies. Give a session a call sign in Dispatch > Advanced to talk to it by name. Finish closes the practice agents.
+Settings > Voice holds the cancel window, Always-on or Push-to-talk, the separator word and spoken replies. Give a session a call sign in Dispatch > Advanced to talk to it by name. Say “Inbox” on its own to open your Inbox. That word is reserved for the command. Finish closes the practice agents.

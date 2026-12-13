@@ -3,6 +3,7 @@ import { reportCopilotFeatureUse, useCopilotFeatureReports } from "./copilot/fea
 import { useFeatureFlagsSettings } from "./useFeatureFlagsSettings.ts";
 import { useShapingSettings } from "./useShapingSettings.ts";
 import { FeatureFlagsContext } from "./useFeatureFlag.ts";
+import { ModelCatalogProvider } from "./model-catalog.tsx";
 
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import type { Stall } from "@shared/stall.ts";
@@ -83,6 +84,7 @@ import type {
 import { ReviewModal } from "./components/ReviewModal.tsx";
 import { requestComposerFocus } from "./lib/composer-focus.ts";
 import { useVoiceFocusRequests } from "./lib/voice-focus.ts";
+import { inboxForConversation, listenForVoiceOpenInbox } from "./lib/voice-open-inbox.ts";
 import { canMessage, composerUnavailableSentence, messageBlockReason } from "@shared/pane.ts";
 import { ReportDocumentReader } from "./components/ReportDocumentReader.tsx";
 import type { ReportPublishState } from "./lib/sessionReports.ts";
@@ -3531,6 +3533,18 @@ export function App(): React.JSX.Element {
     },
   };
 
+  const openConversationInbox = useCallback(() => {
+    const sessionId = route.page === "fleet" ? residentKeysRef.current.detailId : null;
+    setInbox(current => inboxForConversation(current, sessionId));
+  }, [route.page]);
+  useEffect(() => {
+    if (!voiceHints || !connected || !voiceWindowId || route.page === "voice-card") return;
+    return listenForVoiceOpenInbox(window, voiceWindowId, () => {
+      window.missionDesktop?.revealVoiceDashboard?.();
+      openConversationInbox();
+    });
+  }, [voiceHints, connected, voiceWindowId, route.page, openConversationInbox]);
+
   // Restoring rows are Board-only, but while they are visible there they obey the same
   // nav-bar filter contract as real session cards: title, displayed state, and agent. Keep
   // this derivation in App beside `visible`, so the layout remains an arranger rather than
@@ -4792,9 +4806,7 @@ export function App(): React.JSX.Element {
           setInbox(null);
           return;
         }
-        const conversationId = route.page === "fleet" ? residentKeysRef.current.detailId : null;
-        if (conversationId) openInboxOn(conversationId);
-        else setInbox({ focusSessionId: null });
+        openConversationInbox();
         reportCopilotFeatureUse("inbox-opened-by-key");
         return;
       }
@@ -5426,7 +5438,7 @@ export function App(): React.JSX.Element {
     // session event AND left the handler a paint behind the keycaps it has to agree with. The
     // jump arm reads `cardShortcutsRef`, which a layout effect keeps in step with the commit.
     // No `focusSession` or `boardColumns` entry: both are read through the effect events above.
-  }, [visible, foldedIds, selectedId, selected, consoleZone, boardOpen, boardDetailOpen, allSessionsRail, renamingId, bindings, layout, ensureFiles, openDispatch, setReviewSessionId, requestFilesTab, requestConversationTab, requestWorkflowsTab, showFleetActionError, openDiff, route.page, navigate, focusReaderRail, focusReaderBody, closeLineDrawer, hasAnswers, hasOtherInboxItems, inboxTitleBar, editableIntent, openInboxOn, copilotOn]);
+  }, [visible, foldedIds, selectedId, selected, consoleZone, boardOpen, boardDetailOpen, allSessionsRail, renamingId, bindings, layout, ensureFiles, openDispatch, setReviewSessionId, requestFilesTab, requestConversationTab, requestWorkflowsTab, showFleetActionError, openDiff, route.page, navigate, focusReaderRail, focusReaderBody, closeLineDrawer, hasAnswers, hasOtherInboxItems, inboxTitleBar, editableIntent, openConversationInbox, copilotOn]);
 
   // Run the chord the board's overview had to open a detail for. Deferred for the same
   // reason as the reply focus below - the action bar it drives mounts on the render this
@@ -5678,6 +5690,7 @@ export function App(): React.JSX.Element {
   return (
     <OverlayHost value={overlays}>
       <FeatureFlagsContext.Provider value={featureFlags}>
+      <ModelCatalogProvider>
       <FleetPauseContext.Provider value={fleetPause}>
       <HeldSessionsContext.Provider value={heldIds}>
       <PausedResidentsContext.Provider value={pausedResidents}>
@@ -6698,6 +6711,7 @@ export function App(): React.JSX.Element {
       </PausedResidentsContext.Provider>
       </HeldSessionsContext.Provider>
       </FleetPauseContext.Provider>
+      </ModelCatalogProvider>
       </FeatureFlagsContext.Provider>
     </OverlayHost>
   );

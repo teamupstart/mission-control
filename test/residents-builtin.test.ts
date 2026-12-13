@@ -142,7 +142,8 @@ test("the fallback upgrade appends built-in revisions and preserves pinned and o
   const beforeUpgrade = BUILTIN_RESIDENTS.map((entry) => {
     if (entry.id === COPILOT) return entry;
     const { fallback: _fallback, ...execution } = entry.settings.execution;
-    return { ...entry, settings: { ...entry.settings, execution } };
+    const mcp = entry.id === SIDEKICK ? { ...entry.settings.mcp, nativeSources: "all" as const } : entry.settings.mcp;
+    return { ...entry, settings: { ...entry.settings, execution, mcp } };
   });
   store.reconcileBuiltinResidentProfiles(beforeUpgrade, 1);
   const sidekick = store.getResidentProfile(SIDEKICK)!;
@@ -159,6 +160,7 @@ test("the fallback upgrade appends built-in revisions and preserves pinned and o
     assert.deepEqual(store.residentProfileRevision(id, 1), beforeUpgrade.find((entry) => entry.id === id)?.settings);
   }
   assert.deepEqual(store.getResidentProfile("sidekick-copy"), copy);
+  assert.equal(store.getResidentProfile(SIDEKICK)?.settings.mcp.nativeSources, "pinned");
   assert.deepEqual(store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 4), []);
 });
 

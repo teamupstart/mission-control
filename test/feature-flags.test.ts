@@ -31,6 +31,22 @@ function apply(config: FeatureFlagsConfig, intent: FeatureFlagIntent) {
   return result.config;
 }
 
+test("Enable all includes workflow Persona fallback and respects an explicit off choice", () => {
+  const flag = "workflow-persona-model-fallback";
+  assert.equal(resolveFeatureFlag(flag, FEATURE_FLAGS_DEFAULTS), false);
+  assert.equal(resolveFeatureFlag(flag, { enableAll: true, overrides: {} }), true);
+  assert.equal(resolveFeatureFlag(flag, { enableAll: true, overrides: { [flag]: false } }), false);
+});
+
+test("session-scoped skills default on and preserve an explicit opt-out", () => {
+  const id = registry.SESSION_SCOPED_SKILLS_FLAG_ID;
+  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === id)?.stage, "default-on");
+  assert.equal(resolveFeatureFlag(id, FEATURE_FLAGS_DEFAULTS), true);
+  for (const enableAll of [false, true]) {
+    assert.equal(resolveFeatureFlag(id, { enableAll, overrides: { [id]: false } }), false);
+  }
+});
+
 test("resolution: explicit choice, stage, then master; unknown ids stay off", () => {
   for (const flag of definitions) for (const enableAll of [false, true]) {
     for (const override of [undefined, false, true]) {

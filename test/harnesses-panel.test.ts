@@ -130,6 +130,8 @@ test("the panel scopes the toggle to dispatched sessions before you click anythi
   assert.match(html, /never touch/i);
 });
 
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 test("the auto-mode row names exactly the harnesses it reaches", () => {
   // A toggle that silently no-ops on half the fleet is the failure the badge exists to
   // prevent - and the scope is read off `permissionModes.onDispatch`, not written out,
@@ -139,19 +141,21 @@ test("the auto-mode row names exactly the harnesses it reaches", () => {
   for (const a of AUTO) {
     assert.match(
       html,
-      new RegExp(`When enabled, every[^<]*${AGENT_IDENTITY[a].label}`, "i"),
+      new RegExp(`When enabled, every[^<]*${escapeRegExp(AGENT_IDENTITY[a].label)}`, "i"),
     );
   }
   for (const a of EXCLUDED) {
     // Never named in the sentence describing what the switch does.
     assert.doesNotMatch(
       html,
-      new RegExp(`When enabled, every[^<]*${AGENT_IDENTITY[a].label}`, "i"),
+      new RegExp(`When enabled, every[^<]*${escapeRegExp(AGENT_IDENTITY[a].label)}`, "i"),
     );
   }
   // With the preview flag off, Gemini is omitted from the auto-mode copy as well.
   const htmlOff = render({ autoModeOnDispatch: false });
-  assert.doesNotMatch(htmlOff, /Gemini CLI/);
+  assert.doesNotMatch(htmlOff, /Gemini/);
+  // Gemini runs on agy acp only, so its sentence names no terminal dispatches.
+  assert.doesNotMatch(html, /For Gemini \(Antigravity\)[^<]*terminal dispatches/);
 });
 
 test("the auto-mode row makes no promise about harnesses it doesn't reach", () => {
@@ -345,13 +349,19 @@ test("the card sentence restates both the model and the effort a dispatch will u
 
 // ---- session runtime on the card ----
 
-test("the runtime control renders only for a harness that declares a driver", () => {
+test("the runtime control renders only for a harness with a driver and a choice to make", () => {
   const html = render({}, {}, null, true);
   // Claude declares `sdk`, so the operator gets the choice. A harness that does not is not
   // given a toggle that changes nothing - the absence is a sentence, not a greyed-out row.
+  // Nor is one whose driver is its only runtime (Gemini on agy acp): there is nothing to choose.
   for (const a of AGENT_TYPES) {
     const label = `aria-label="Session runtime for dispatched ${reEscape(AGENT_IDENTITY[a].label)} sessions"`;
-    const declares = HARNESS_CAPABILITIES[a].runtimes.includes("sdk");
+    const runtimes = HARNESS_CAPABILITIES[a].runtimes;
+    const declares = runtimes.includes("sdk");
+    if (declares && runtimes.length === 1) {
+      assert.doesNotMatch(html, new RegExp(label), `${a}: a single runtime offers no choice`);
+      continue;
+    }
     assert.equal(
       new RegExp(label).test(html),
       declares,

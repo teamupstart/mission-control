@@ -51,8 +51,8 @@ import { PIPELINE_PROVIDERS } from "../pipelines/providers.ts";
 import { conductorIntegrationEnabled } from "../pipelines/availability.ts";
 import { availableSetupDependencyIds } from "@shared/conductor-integration.ts";
 import { readCatalog } from "../skills/catalog.ts";
-import { getSkillsConfig } from "../skills/config.ts";
-import { desiredSkillIds, skillDrift, skillsDirs } from "../skills/reconcile.ts";
+import { getSkillsConfig, installedSkillsDirs } from "../skills/config.ts";
+import { desiredSkillIds, skillDrift } from "../skills/reconcile.ts";
 import { binUnsupportedReason, resolveBin } from "../terminal/bin.ts";
 import { cmuxControlProbe } from "../terminal/cmux.ts";
 import { herdrServerProbe } from "../terminal/herdr.ts";
@@ -70,6 +70,7 @@ import { MIN_NODE_MAJOR, nodePrerequisiteMessage } from "../../../scripts/init-p
 import { servingRuntime } from "../owned-runtime.ts";
 import type { FeatureFlagId } from "@shared/feature-flags.ts";
 import { AGY_SIGN_IN_COMMAND } from "@shared/gemini-sign-in.ts";
+import { AGY_MINIMUM_VERSION, AGY_UPDATE_COMMAND, agyVersionAtLeast } from "../agy/version.ts";
 import { AGY_PROBE_TIMEOUT_MS, readAgySignIn, readAgyVersion } from "./agy.ts";
 import { voiceMicrophoneSetupStatus, voiceModelSetupStatus } from "@shared/voice-models.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
@@ -94,14 +95,13 @@ const DEPENDENCY_AGENT: Partial<Record<SetupDependencyId, AgentType>> = {
   "claude-cli": "claude",
   "codex-cli": "codex",
   "pi-cli": "pi",
-  "gemini-cli": "gemini",
 };
 
 const AGENT_EXECUTABLE: Record<AgentType, ExecutableId> = {
   claude: "claude",
   codex: "codex",
   pi: "pi",
-  gemini: "gemini",
+  gemini: "agy",
 };
 
 async function present(bin: string, deps: SetupDeps, id?: ExecutableId): Promise<SetupStatus> {
@@ -180,7 +180,17 @@ async function agyCliStatus(deps: SetupDeps): Promise<SetupStatus> {
       evidence: status.evidence,
     };
   }
-  return { ...status, evidence: `${status.evidence} (Antigravity CLI ${version})` };
+  const evidence = `${status.evidence} (Antigravity CLI ${version})`;
+  // Gemini sessions refuse an agy older than the one the driver was measured against (D16).
+  if (!agyVersionAtLeast(version)) {
+    return {
+      ...status,
+      state: "needs-setup",
+      why: `The installed Antigravity CLI ${version} is older than ${AGY_MINIMUM_VERSION}, which Gemini sessions need. Run \`${AGY_UPDATE_COMMAND}\` in a terminal, then press Re-check.`,
+      evidence,
+    };
+  }
+  return { ...status, evidence };
 }
 
 /**
@@ -318,6 +328,10 @@ async function skillStatus(deps: SetupDeps): Promise<SetupStatus> {
   }
   if (reading.problems.length > 0) {
     return { state: "needs-setup", why: reading.problems.join(" "), evidence };
+  }
+  // No folder is filled when every harness gets its skills per session and the global switch is off.
+  if (reading.directories.length === 0) {
+    return { state: "satisfied", evidence: `${reading.configured} enabled, loaded in each session Mission Control starts` };
   }
   return { state: "satisfied", evidence: `${reading.configured} enabled across ${reading.directories.join(", ")}` };
 }
@@ -583,12 +597,10 @@ async function codeRabbitAuthStatus(deps: SetupDeps): Promise<SetupStatus | Setu
 export const SETUP_PROBES: Record<ActiveSetupDependencyId, SetupProbe> = {
   "claude-mcp-trust": async (deps) => deps.mcpTrust?.("claude") ?? { state: "unknown", why: "MCP trust check unavailable.", evidence: null },
   "codex-mcp-trust": async (deps) => deps.mcpTrust?.("codex") ?? { state: "unknown", why: "MCP trust check unavailable.", evidence: null },
-  "gemini-mcp-trust": async (deps) => deps.mcpTrust?.("gemini") ?? { state: "unknown", why: "MCP trust check unavailable.", evidence: null },
   "coderabbit-cli": codeRabbitStatus,
   "claude-cli": (deps) => agentStatus("claude-cli", deps),
   "codex-cli": (deps) => agentStatus("codex-cli", deps),
   "pi-cli": (deps) => agentStatus("pi-cli", deps),
-  "gemini-cli": (deps) => agentStatus("gemini-cli", deps),
   tmux: (deps) => terminalStatus("tmux", deps),
   cmux: cmuxStatus,
   herdr: herdrStatus,
@@ -752,7 +764,9 @@ export function defaultSetupDeps(): SetupDeps {
     skills: (): SetupSkillsRead => {
       const config = getSkillsConfig();
       const catalog = readCatalog();
-      const directories = skillsDirs();
+      // The folders the config fills. One the session-scoped-skills cleanup retired holds none
+      // of our links on purpose, so it is neither listed nor checked for drift.
+      const directories = installedSkillsDirs(config);
       return {
         enabled: config.enabled,
         readable: catalog.readable,

@@ -8,13 +8,16 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { recordsIn } from "../fixtures/records.ts";
+import type { ResidentProfile } from "../../src/shared/residents.ts";
 
-// Gemini CLI as a resident harness, behind its preview flag: the editor does not offer it while
-// the flag is off; with it on, a Gemini profile can pin a custom MCP server and shows the native
-// compaction backstop, and its launch reaches `gemini --acp` (the no-token fake) with exactly
-// Mission's server and the pinned one in `session/new`, the allowlist naming them, and a private
-// home whose settings carry the backstop. The server's secret is on no command line and in no
-// record.
+// Gemini (Antigravity) as a resident harness, behind its preview flag: the editor does not offer
+// it while the flag is off; with it on, the MCP catalog lists the operator's agy servers from
+// `~/.gemini/config/mcp_config.json`, a Gemini profile can pin a custom MCP server, and its launch
+// reaches `agy acp` (the no-token fake) with exactly Mission's server and the pinned one in
+// `session/new`, from a private `--gemini-dir` whose `config` leaves the operator's servers out.
+// agy has no compaction of its own, so the profile says the native backstop is unavailable. The
+// server's secret is on no command line and in no record. A looping Gemini resident keeps a spend
+// cap on any agy model Google publishes a rate for, and is refused one only on a model it does not.
 
 const SECRET = "e2e-gemini-resident-secret-7731";
 const EVIDENCE = artifactsDir("residents-gemini");
@@ -44,11 +47,22 @@ function recordedText(dir: string): string {
     .join("\n");
 }
 
-test("the resident editor and its MCP catalog offer Gemini CLI only while its preview flag is on", async ({ dashboard: page, daemon }) => {
-  // The daemon's disposable Gemini home: one user-scope server the catalog reads.
-  const geminiDir = join(daemon.home, "gemini-home", ".gemini");
-  mkdirSync(geminiDir, { recursive: true });
-  writeFileSync(join(geminiDir, "settings.json"), JSON.stringify({ mcpServers: { "gemini-global": { command: "gemini-global-mcp" } } }));
+/** The fixture operator's agy MCP config: `$HOME/.gemini/config/mcp_config.json`. */
+function writeOperatorAgyServers(daemon: DaemonHandle, servers: Record<string, unknown>): string {
+  const config = join(daemon.home, ".gemini", "config");
+  mkdirSync(config, { recursive: true });
+  const path = join(config, "mcp_config.json");
+  writeFileSync(path, JSON.stringify({ mcpServers: servers }));
+  return path;
+}
+
+test("the resident editor and its MCP catalog offer Gemini only while its preview flag is on", async ({ dashboard: page, daemon }) => {
+  // The daemon's disposable agy home: two user servers the catalog reads, one in agy's own
+  // `serverUrl` spelling.
+  writeOperatorAgyServers(daemon, {
+    "gemini-global": { command: "gemini-global-mcp" },
+    "agy-remote": { serverUrl: "https://mcp.example.com/agy" },
+  });
 
   const harness = (await newProfile(page, daemon)).getByRole("combobox", { name: "Harness" });
   expect(await harnessOptions(harness)).toEqual(["claude", "codex"]);
@@ -56,31 +70,35 @@ test("the resident editor and its MCP catalog offer Gemini CLI only while its pr
   await page.getByRole("button", { name: "Custom MCP servers" }).click();
   let panel = page.getByRole("region", { name: "Custom MCP servers" });
   await expect(panel.getByRole("region", { name: "Claude Code global MCP servers" })).toBeVisible();
-  await expect(panel.getByRole("region", { name: "Gemini CLI global MCP servers" })).toHaveCount(0);
+  await expect(panel.getByRole("region", { name: "Gemini (Antigravity) global MCP servers" })).toHaveCount(0);
   await panel.getByRole("button", { name: "New server" }).click();
-  await expect(panel.getByRole("form", { name: "New custom MCP server" }).getByRole("checkbox", { name: /Gemini CLI/ })).toHaveCount(0);
+  await expect(panel.getByRole("form", { name: "New custom MCP server" }).getByRole("checkbox", { name: /Gemini \(Antigravity\)/ })).toHaveCount(0);
 
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const flag = page.getByRole("button", { name: /^Gemini CLI and SDK:/ });
+  const flag = page.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
   await flag.click();
-  await expect(flag).toHaveAccessibleName("Gemini CLI and SDK: on");
+  await expect(flag).toHaveAccessibleName("Gemini via Antigravity CLI: on");
   const enabled = (await newProfile(page, daemon)).getByRole("combobox", { name: "Harness" });
   expect(await harnessOptions(enabled)).toEqual(["claude", "codex", "gemini"]);
   await page.goto(`${daemon.baseURL}/#/residents`);
   await page.getByRole("button", { name: "Custom MCP servers" }).click();
   panel = page.getByRole("region", { name: "Custom MCP servers" });
-  await expect(panel.getByRole("region", { name: "Gemini CLI global MCP servers" })).toContainText("gemini-global");
+  const globals = panel.getByRole("region", { name: "Gemini (Antigravity) global MCP servers" });
+  await expect(globals).toContainText("gemini-global");
+  await expect(globals).toContainText("agy-remote");
   await panel.getByRole("button", { name: "New server" }).click();
-  await expect(panel.getByRole("form", { name: "New custom MCP server" }).getByRole("checkbox", { name: /Gemini CLI/ })).toBeChecked();
+  await expect(panel.getByRole("form", { name: "New custom MCP server" }).getByRole("checkbox", { name: /Gemini \(Antigravity\)/ })).toBeChecked();
   await capture(panel, "gemini-custom-server-form");
 });
 
-test("a Gemini resident pins its MCP servers, carries the backstop, and launches on exactly that set", async ({ dashboard: page, daemon }) => {
+test("a Gemini resident pins its MCP servers and launches on exactly that set, without the operator's agy servers", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
+  // A server the operator's agy would load into every session; the resident must not see it.
+  const operatorConfig = writeOperatorAgyServers(daemon, { "operator-only": { command: "operator-only-mcp" } });
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const flag = page.getByRole("button", { name: /^Gemini CLI and SDK:/ });
+  const flag = page.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
   await flag.click();
-  await expect(flag).toHaveAccessibleName("Gemini CLI and SDK: on");
+  await expect(flag).toHaveAccessibleName("Gemini via Antigravity CLI: on");
 
   const created = await fetch(`${daemon.baseURL}/api/residents/mcp-servers`, {
     method: "POST",
@@ -100,11 +118,15 @@ test("a Gemini resident pins its MCP servers, carries the backstop, and launches
   await expect(profile.getByRole("combobox", { name: "Harness" })).toHaveValue("gemini");
   const sources = profile.getByRole("region", { name: "MCP servers" });
   await expect(sources).not.toContainText("cannot choose MCP servers");
+  // Pinned exactly: no inherited copy of the operator's agy servers, only the selection below.
+  await sources.getByRole("checkbox", { name: "Inherit harness defaults" }).uncheck();
   await sources.getByRole("combobox", { name: "Add an MCP server" }).selectOption({ label: "notes.custom" });
   await sources.getByRole("button", { name: "Add", exact: true }).click();
-  await expect(profile).toContainText("Native backstop: active");
-  // A spend cap needs a priced model; Gemini's default is a router whose model is unknown.
-  await profile.getByRole("combobox", { name: "Model", exact: true }).selectOption("gemini-2.5-pro");
+  // agy compacts nothing itself, so only Mission's own compaction between wakes applies.
+  await expect(profile).toContainText("Native backstop: unavailable on this harness");
+  // An agy model from the shipped catalog. The profile is on call, so it carries no spend cap;
+  // a capped Gemini resident is covered by the next test.
+  await profile.getByRole("combobox", { name: "Model", exact: true }).selectOption("gemini-4-carbon-medium");
   await capture(profile, "gemini-profile");
   await profile.getByRole("button", { name: "Save" }).click();
 
@@ -123,23 +145,77 @@ test("a Gemini resident pins its MCP servers, carries the backstop, and launches
   await expect(live).toContainText("idle", { timeout: 60_000 });
   await capture(live, "gemini-live");
 
-  const launches = recordsIn<{ argv: string[]; envHome: string | null; trustWorkspace: string | null }>(join(daemon.recordDir, "gemini"))
-    .filter((record) => record.argv[0] === "--acp" && record.argv.includes("--allowed-mcp-server-names"));
+  const launches = recordsIn<{ argv: string[] }>(join(daemon.recordDir, "agy"))
+    .filter((record) => record.argv[0] === "acp" && record.argv.includes("--gemini-dir"));
   expect(launches.length).toBeGreaterThan(0);
   const launch = launches.at(-1)!;
-  expect(launch.argv[launch.argv.indexOf("--allowed-mcp-server-names") + 1]).toBe("mission-control,notes.custom");
-  expect(launch.trustWorkspace).toBe("true");
-  const settings = JSON.parse(readFileSync(join(launch.envHome!, ".gemini", "settings.json"), "utf8")) as {
-    mcpServers?: unknown; model?: { compressionThreshold?: number };
-  };
-  expect(settings.mcpServers).toBeUndefined();
-  expect(settings.model?.compressionThreshold).toBe(0.7);
+  // A private agy dir of the launch's own, whose `config` holds no server file of the operator's.
+  const geminiDir = launch.argv[launch.argv.indexOf("--gemini-dir") + 1]!;
+  expect(geminiDir.endsWith("agy-gemini-dir")).toBe(true);
+  expect(existsSync(join(geminiDir, "config", "mcp_config.json"))).toBe(false);
+  expect(readFileSync(operatorConfig, "utf8")).toContain("operator-only");
 
   const opened = recordsIn<{ params: { mcpServers?: Array<{ name: string }> } }>(
-    join(daemon.recordDir, "gemini-acp"),
+    join(daemon.recordDir, "agy-acp"),
     (file) => file.startsWith("session_new-"),
   ).map((record) => (record.params.mcpServers ?? []).map((server) => server.name).sort());
   expect(opened).toContainEqual(["mission-control", "notes.custom"]);
-  expect(recordedText(join(daemon.recordDir, "gemini"))).not.toContain(SECRET);
-  expect(recordedText(join(daemon.recordDir, "gemini-acp"))).not.toContain(SECRET);
+  expect(opened.flat()).not.toContain("operator-only");
+  expect(recordedText(join(daemon.recordDir, "agy"))).not.toContain(SECRET);
+  expect(recordedText(join(daemon.recordDir, "agy-acp"))).not.toContain(SECRET);
+});
+
+test("a looping Gemini resident keeps a spend cap on a priced agy model and launches with it", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(150_000);
+  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  const flag = page.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
+  await flag.click();
+  await expect(flag).toHaveAccessibleName("Gemini via Antigravity CLI: on");
+
+  // The toggle reads "on" as soon as it is clicked; the daemon may still be saving the flag, and a
+  // refused create writes nothing, so the create is retried until the daemon accepts it.
+  let profile: ResidentProfile | null = null;
+  await expect.poll(async () => {
+    const created = await page.request.post(`${daemon.baseURL}/api/residents/profiles`, { data: { settings: {
+      identity: { name: "Gemini Spender" }, instructions: { markdown: "Watch the fleet." },
+      execution: { agent: "gemini", model: "claude-sonnet-5-5-medium" }, loop: { enabled: true, spendCapUsd: null },
+    } } });
+    if (created.ok()) profile = await created.json() as ResidentProfile;
+    return created.ok() ? "created" : await created.text();
+  }, { timeout: 15_000 }).toBe("created");
+  if (!profile) throw new Error("the Gemini profile was not created");
+  const { id: profileId } = profile as ResidentProfile;
+  await page.goto(`${daemon.baseURL}/#/residents/${profileId}`);
+  const editor = page.getByRole("region", { name: "Resident profile Gemini Spender", exact: true });
+  const select = editor.getByRole("combobox", { name: "Model", exact: true });
+  const cap = editor.getByLabel("Spend per 24 hours (USD)", { exact: true });
+
+  // Claude through agy has no Google rate, so a cap on it could never be measured.
+  await cap.fill("20");
+  await expect(select.locator("option:checked")).toContainText("spend cap unavailable");
+  await expect(cap).toHaveAttribute("aria-invalid", "true");
+  await expect(editor.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+
+  // Gemini 4 Neon has a published rate: the cap is kept and the profile saves with it.
+  await select.selectOption("gemini-4-neon-high");
+  await expect(select.locator("option:checked")).not.toContainText("spend cap unavailable");
+  await expect(cap).toHaveValue("20");
+  await expect(cap).not.toHaveAttribute("aria-invalid", "true");
+  await capture(editor.getByRole("region", { name: "Loop and guardrails", exact: true }), "gemini-spend-cap");
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(editor).toContainText("Revision 2");
+  const stored = ((await (await page.request.get(`${daemon.baseURL}/api/residents/profiles`)).json()) as ResidentProfile[])
+    .find((p) => p.id === profileId)!;
+  expect(stored.settings.execution.model).toBe("gemini-4-neon-high");
+  expect(stored.settings.loop.spendCapUsd).toBe(20);
+
+  await editor.getByRole("button", { name: "Launch" }).click();
+  const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+  await dialog.getByRole("button", { name: "Launch resident" }).click();
+  await expect(dialog).toBeHidden({ timeout: 60_000 });
+  await page.getByRole("button", { name: /^Residents - \d+ live$/ }).click();
+  const live = page.getByRole("dialog", { name: "Residents" }).getByRole("region", { name: "Live" })
+    .getByRole("listitem").filter({ hasText: "Gemini Spender" });
+  await expect(live).toBeVisible({ timeout: 60_000 });
+  await capture(live, "gemini-spend-cap-live");
 });

@@ -45,6 +45,7 @@ import {
   resolveUncertainPendingTurn,
   retryPendingTurn,
 } from "./db.ts";
+import { getSdkSession } from "./sdk/store.ts";
 import { noteKeyFor, type Registry } from "./registry.ts";
 import type { SdkTurn } from "./harness/types.ts";
 import { sdkFor, sessionMessages, type SessionMessages } from "./harness/index.ts";
@@ -58,6 +59,7 @@ import {
   stampReviewDeliveryHandoff,
 } from "./review-deliveries.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
+import { detachedResidentTurn, getResidentRun, recoverEndedResidentTurns, residentMove, residentTurnBinding, retainStaleResidentTurn, RESIDENT_OPENING_PREFIX, RESIDENT_REQUEST_PREFIX } from "./residents/store.ts";
 import { INBOX_MESSAGES, INBOX_MESSAGE_TURN_PREFIX, type InboxMessageKind } from "@shared/inbox.ts";
 import { INTENT_NOTICE_TURN_PREFIX } from "@shared/intent.ts";
 import { isReviewMessageTurn } from "@shared/review-message-envelope.ts";
@@ -166,6 +168,7 @@ interface PendingTurnDeps {
  */
 const DEFAULT_STEER_RECEIPT_POLL_MS = 500;
 const DEFAULT_AFTER_WORK_RECHECK_MS = 1_000;
+const RESIDENT_BINDING_RECHECK_MS = 1_000;
 /** The first and the longest wait before a delivered turn's failed retire is tried again. */
 const RETIRE_RETRY_BASE_MS = 1_000;
 const RETIRE_RETRY_MAX_MS = 5 * 60_000;
@@ -234,11 +237,12 @@ interface ArmedDrain {
  * them as something the operator said. Authorship changes nothing about escalation: `nextDelivery` steers and
  * interrupts these rows on the same clock as an operator message.
  */
-function daemonAuthorOf(turn: PendingTurn): TurnOrigin | null {
+export function daemonAuthorOf(turn: PendingTurn): TurnOrigin | null {
   if (turn.id.startsWith(INTENT_NOTICE_TURN_PREFIX)) return "intent";
   return turn.id.startsWith(SNOOZE_INSTRUCTION_TURN_PREFIX)
     || turn.id.startsWith(MESSAGE_ANSWER_TURN_PREFIX)
     || turn.id.startsWith(AFTER_WORK_SKILLS_TURN_PREFIX)
+    || turn.id.startsWith(RESIDENT_OPENING_PREFIX)
     || turn.id.startsWith(INBOX_MESSAGE_TURN_PREFIX)
     ? "harness"
     : null;
@@ -368,6 +372,7 @@ export class PendingTurnManager {
     if (this.started || this.stopped) return;
     this.started = true;
     recoverSendingPendingTurns(this.deps.now());
+    recoverEndedResidentTurns();
     this.unsubscribe = this.registry.subscribe((event) => this.observe(event));
     for (const session of this.registry.sessionList()) {
       followSpokenConversationKey(session.id, session.id, noteKeyFor(session));
@@ -512,6 +517,10 @@ export class PendingTurnManager {
     return this.queueMessage(sessionId, text, "", undefined, undefined, operatorRequest, answerAloud, answerCommand);
   }
 
+  submitResidentHandoff(sessionId: string, text: string, joinQueue: () => void, runId: string): PendingTurnSubmitResult {
+    return this.queueMessage(sessionId, text, "", undefined, undefined, false, undefined, undefined, { runId, joinQueue });
+  }
+
   submitSpoken(sessionId: string, words: string, utteranceId: string, onQueued?: (turnId: string) => void): PendingTurnSubmitResult {
     return this.queueMessage(sessionId, words, VOICE_TURN_PREFIX, utteranceId, onQueued, true);
   }
@@ -572,7 +581,7 @@ export class PendingTurnManager {
 
   /** The one queueing path both kinds of message share; `idPrefix` is the authorship mark. */
   private queueMessage(sessionId: string, text: string, idPrefix: string, utteranceId?: string,
-    onQueued?: (turnId: string) => void, operatorRequest = false, answerAloud?: boolean, answerCommand?: boolean): PendingTurnSubmitResult {
+    onQueued?: (turnId: string) => void, operatorRequest = false, answerAloud?: boolean, answerCommand?: boolean, handoff?: { runId: string; joinQueue: () => void }): PendingTurnSubmitResult {
     if (!this.started) {
       return {
         ok: false,
@@ -599,9 +608,10 @@ export class PendingTurnManager {
     }
     const answerPolicy = operatorRequest ? operatorAnswerPolicy(text, utteranceId === undefined ? "typed" : "voice", answerAloud ?? answerCommand) : null;
     const pendingTurn = createPendingTurn({
+      joinQueue: handoff?.joinQueue,
       ...(operatorRequest && { operatorTarget: { sessionId, residentTaskId: session.task?.id, answerChoice: answerAloud, answerCommand,
         answerPolicy, answerLevel: operatorAnswerLevel(text, answerPolicy) } }),
-      id: `${idPrefix}${utteranceId ?? this.deps.id()}`,
+      id: handoff ? RESIDENT_REQUEST_PREFIX + handoff.runId : `${idPrefix}${utteranceId ?? this.deps.id()}`,
       ...(utteranceId !== undefined && { spokenWords: text, spokenSessionId: session.id }),
       noteKey: noteKeyFor(session),
       text,
@@ -840,6 +850,15 @@ export class PendingTurnManager {
   }
 
   private observe(event: ServerEvent): void {
+    if (event.type === "resident_run_remove") {
+      // Ending residency can retire queued turns without closing the session.
+      for (const session of this.registry.sessionList()) {
+        if (session.pendingTurns.some(turn => residentTurnBinding(turn.id)?.id === event.id)) {
+          this.registry.refreshPendingTurns(noteKeyFor(session));
+        }
+      }
+      return;
+    }
     if (event.type === "session_remove") {
       const key = this.knownKeys.get(event.id);
       this.knownKeys.delete(event.id);
@@ -1084,7 +1103,7 @@ export class PendingTurnManager {
    */
   private stages(session: Session): { turn: PendingTurn; at: number; action: MessageDeliveryAction }[] {
     return session.pendingTurns.flatMap((row) => {
-      if (this.spokenBlocked(session, row) || row.interruptAttemptedAt != null) return [];
+      if (residentTurnBinding(row.id) || this.spokenBlocked(session, row) || row.interruptAttemptedAt != null) return [];
       const stage = deliveryStage(session, this.rebased(session, row), this.deps.now());
       return stage ? [{ turn: row, ...stage }] : [];
     });
@@ -1094,10 +1113,64 @@ export class PendingTurnManager {
     return turn.spokenWords !== undefined && (!featureEnabled("voice") || this.registry.hasPendingReviewCall(session.id));
   }
 
-  private nextDelivery(session: Session): { turn: PendingTurn; at: number; action: "idle" | MessageDeliveryAction } | null {
-    if (!this.canDeliver(session) || session.pendingTurns.some((turn) => turn.state !== "queued")) return null;
+  // The outbox starts before SDK restore finishes. An opening may already
+  // be committed while its recorded launch grant still awaits verification.
+  private residentTurnStatus(session: Session, turn: Pick<PendingTurn, "id">): "ready" | "waiting" | "stale" | "verify-binding" {
+    const binding = residentTurnBinding(turn.id);
+    if (!binding) return "ready";
+    const { id, request } = binding;
+    const run = getResidentRun(id)?.run;
+    const move = residentMove(id);
+    // A send refused at SDK acceptance can return to the queue after endRun.
+    if (run && run.endedAt !== null && move?.settled) return "stale";
+    if (!run || run.taskId !== session.task?.id || !move?.settled
+      || (request && !move.queued) || !move.targetSession || !move.identity || this.registry.getTask(run.taskId)?.sessionId !== session.id
+      || !session.agentSessionId) return "waiting";
+    const episode = this.registry.recordedWorkEpisodeForSession(session.id);
+    if (move.identity.conversationId !== session.agentSessionId) {
+      const sdk = getSdkSession(session.id);
+      return episode && !episode.awaitingAgentRebind && episode.agentSessionId === session.agentSessionId
+        && sdk?.taskId === run.taskId && sdk.agentSessionId === session.agentSessionId ? "stale" : "verify-binding";
+    }
+    if (!episode || episode.awaitingAgentRebind || episode.agentSessionId !== session.agentSessionId) return "waiting";
+    if (move.targetSession !== session.id || move.identity.episodeId !== episode.episodeId) return "stale";
+    // A live directory change and its SDK write can arrive in either order.
+    // Neither observation alone authorizes delivery or retirement.
+    const sdk = getSdkSession(session.id);
+    if (!session.cwd || sdk?.taskId !== run.taskId || sdk.agentSessionId !== session.agentSessionId
+      || sdk.cwd !== session.cwd) return "verify-binding";
+    if (move.identity.cwd !== session.cwd) return "stale";
+    if (run.control.authorizedAt === null || move.revoked) return "ready";
+    const grant = this.registry.sessionControlGrant(session.id);
+    return grant?.grantId === id && grant.scope === move.scope ? "ready" : "waiting";
+  }
+
+  private nextDelivery(session: Session):
+    | { turn: PendingTurn; at: number; action: "idle" | MessageDeliveryAction }
+    | { turn: Pick<PendingTurn, "id" | "noteKey" | "revision">; at: number; action: "retain-resident-turn" }
+    | { turn: Pick<PendingTurn, "id" | "noteKey" | "revision">; at: number; action: "verify-binding" }
+    | null {
+    if (!this.canDeliver(session)) return null;
+    if (session.task?.kind === "resident" && session.agentSessionId) {
+      const detached = detachedResidentTurn(session.task.id, session.agentSessionId);
+      if (detached) {
+        const status = this.residentTurnStatus(session, detached);
+        if (status === "stale") return { turn: detached, at: this.deps.now(), action: "retain-resident-turn" };
+        if (status === "verify-binding" && !session.pendingTurns.length) {
+          return { turn: detached, at: this.deps.now(), action: status };
+        }
+      }
+    }
+    if (session.pendingTurns.some((turn) => turn.state !== "queued")) return null;
     const first = session.pendingTurns.find(turn => !this.spokenBlocked(session, turn));
     if (!first) return null;
+    if (residentTurnBinding(first.id)) {
+      const status = this.residentTurnStatus(session, first);
+      if (status === "verify-binding") return { turn: first, at: this.deps.now(), action: status };
+      if (status === "stale") return { turn: first, at: this.deps.now(), action: "retain-resident-turn" };
+      if (status !== "ready" || !this.canDrain(session)) return null;
+      return { turn: first, at: (session.lastActivity ?? session.firstSeen) + this.deps.idleSettleMs, action: "idle" };
+    }
     const stages = this.stages(session);
     const due = stages.find(stage => stage.at <= this.deps.now());
     if (this.canDrain(session)) {
@@ -1206,6 +1279,18 @@ export class PendingTurnManager {
       this.scheduleDrain(key);
       return;
     }
+    if (next.action === "verify-binding") {
+      // The SDK write need not emit a session event.
+      this.armDrain(key, this.deps.now() + RESIDENT_BINDING_RECHECK_MS);
+      return;
+    }
+    if (next.action === "retain-resident-turn") {
+      if (retainStaleResidentTurn(next.turn.id, next.turn.revision, next.turn.noteKey, session)) {
+        this.registry.refreshPendingTurns(next.turn.noteKey);
+        this.scheduleDrain(key);
+      }
+      return;
+    }
     // An after-work prompt is task shaping's, and follows its flag at delivery as well as when it
     // was written: queued while the flag was on, it is dropped, never sent, once it is off. One a
     // later launch's shaping commit superseded is dropped the same way. Either may have happened
@@ -1280,7 +1365,11 @@ export class PendingTurnManager {
       const retired = !!retiredId && !!current && !current.pendingTurns.some((row) => row.id === retiredId);
       // A guard's held-back mark is consumed by every delivery that ends, so none outlives its turn.
       const recheckAfterWork = !!retiredId && this.unverifiedAfterWork.delete(retiredId);
-      if (retired && following && (session.runtime === "terminal" || next.action === "steer" || following.action !== "idle")) {
+      // The episode can change inside the serialized SDK acceptance guard.
+      // A positively refused handoff turn is queued again and can now be retained.
+      if (following?.action === "retain-resident-turn" || following?.action === "verify-binding") {
+        this.scheduleDrain(key);
+      } else if (retired && following && (session.runtime === "terminal" || next.action === "steer" || following.action !== "idle")) {
         this.scheduleDrain(key);
       } else if (!retired && current) {
         // The row is still queued: a refusal, or a stage that did not finish the message.
@@ -1800,6 +1889,7 @@ export class PendingTurnManager {
       handoff.ownershipUncertain = true;
       return "The SDK conversation owner changed before delivery.";
     }
+    if (this.residentTurnStatus(current, handoff.turn) !== "ready") return "Resident handoff is waiting for its verified session and grant.";
     if (this.spokenBlocked(current, handoff.turn)) return "Voice is off or the agent is waiting on a review.";
     if (steer ? (!this.canDeliver(current) || !canSteerMessage(current)) : !this.readyToDrain(current)) {
       return "The session reset, became busy, or opened a dialog before delivery.";

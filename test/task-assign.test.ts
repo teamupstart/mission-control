@@ -1458,7 +1458,8 @@ test("a grill-first task is refused before the reset when this session cannot lo
   for (const scenario of cases) {
     // Off first, so turning skills on (or the grill skill off) moves the generation now.
     applySkillsConfig({ enabled: false });
-    assert.deepEqual(applySkillsConfig(scenario.config).refused, [], scenario.name);
+    // These existing sessions were discovered from outside Mission Control and rely on global links.
+    assert.deepEqual(applySkillsConfig({ ...scenario.config, globalInstall: true }).refused, [], scenario.name);
     const { r, tasks, sessionId, clone } = setupInRepo("mission-assign-grill-noskill-", { startedAt: scenario.startedAt });
     gitIn(clone, "checkout", "-qb", "feature/mine");
     r.upsertTask(mkTask({ repoRoot: clone, kind: "ship", grillFirst: true }));
@@ -1487,7 +1488,7 @@ test("a grill-first task is refused before the reset when this session cannot lo
         },
       });
     } finally {
-      applySkillsConfig({ enabled: false });
+      applySkillsConfig({ enabled: false, globalInstall: false });
     }
 
     assert.equal(res.ok, false, scenario.name);
@@ -1506,7 +1507,7 @@ test("an assigned grill-first task is typed the resolved Grill action ahead of i
   // check runs; this proves a passing one ends in a prompt that actually opens with the
   // interview - the operator's edited Grill instruction, resolved against THIS session's
   // skills, ahead of the ship contract - rather than a ship prompt with nothing to grill.
-  assert.deepEqual(applySkillsConfig({ enabled: true, skills: { grill: true } }).refused, []);
+  assert.deepEqual(applySkillsConfig({ enabled: true, globalInstall: true, skills: { grill: true } }).refused, []);
   // Started after the skills generation moved, so the watermark rung admits it the way it
   // admits any session launched on the current set.
   const { r, tasks, sessionId, clone } = setupInRepo("mission-assign-grill-ok-", { startedAt: Date.now() + 1_000 });
@@ -1541,7 +1542,7 @@ test("an assigned grill-first task is typed the resolved Grill action ahead of i
     });
   } finally {
     actions.reset(GRILL_SESSION_ACTION_ID, actions.get(GRILL_SESSION_ACTION_ID)!.revision);
-    applySkillsConfig({ enabled: false });
+    applySkillsConfig({ enabled: false, globalInstall: false });
   }
 
   assert.equal(res.ok, true, res.error);

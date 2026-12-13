@@ -11149,6 +11149,29 @@ export class WorkflowStore {
     });
   }
 
+  /** Preserve the failed call and queue a fresh provider conversation with the frozen evidence. */
+  queuePersonaFallback(runId: string, attempts: WorkflowNodeAttempt[], phase: WorkflowRunPhase | null, now: number): void {
+    transaction(this.db, () => {
+      const submissionId = attempts[0]!.submissionId;
+      if (phase) {
+        if (!this.reviveFailedSubmission(submissionId, runId, phase, now)) return;
+        this.setRunState(runId, "running", "persona_review", null, now);
+      }
+      for (const failed of attempts) {
+        if (!failed.reviewInput) throw new Error("Missing frozen Persona review input");
+        this.insertAttempt({
+          id: randomUUID(), submissionId, nodeId: failed.nodeId, attempt: failed.attempt + 1,
+          state: "queued", persona: failed.persona, checkEvidence: failed.checkEvidence,
+          reviewInput: { ...failed.reviewInput, operationId: randomUUID(), fallbackRunner: "codex" },
+          inputFingerprint: failed.inputFingerprint, now,
+        });
+        this.appendEvent(runId, "persona_model_fallback", {
+          nodeId: failed.nodeId, attemptId: failed.id, from: failed.runner, to: "codex",
+        }, now);
+      }
+    });
+  }
+
   manualInfrastructureRetry(
     runId: string,
     submissionId: string,
@@ -12787,7 +12810,7 @@ export class WorkflowStore {
     outputBytes: number,
     errorCode: string | null,
     now = Date.now(),
-    turnLimitDiagnostic?: string,
+    providerDiagnostic?: string,
   ): void {
     return this.mutate(() => {
       const updated = this.db.prepare(
@@ -12808,10 +12831,10 @@ export class WorkflowStore {
       // still unwinding. Do not log the later callback as if it replaced that durable
       // outcome.
       if (!updated) return;
-      if (errorCode === PERSONA_TURN_LIMIT && turnLimitDiagnostic) {
+      if ((errorCode === PERSONA_TURN_LIMIT || errorCode === "persona_token_exhausted") && providerDiagnostic) {
         // Settle the call and save its cause together, before a restart can split them.
         this.db.prepare("UPDATE workflow_node_attempts SET error = ? WHERE id = ? AND state = 'running'")
-          .run(turnLimitDiagnostic.slice(0, 500), updated.node_attempt_id);
+          .run(providerDiagnostic.slice(0, 500), updated.node_attempt_id);
       }
       workflowLog(state === "succeeded" ? "info" : "warn", {
         run: updated.run_id,

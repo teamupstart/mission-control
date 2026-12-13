@@ -117,23 +117,26 @@ function boundTo(handle: FakeHandle, conversation: string): FakeHandle {
 }
 
 /** Claude's real driver, captured once: every restore puts back THIS one, in whatever order. */
-const REAL_CLAUDE_SDK = HARNESSES.claude.sdk;
+const REAL_SDK = { claude: HARNESSES.claude.sdk, gemini: HARNESSES.gemini.sdk } as const;
 
 /**
  * Point Claude's harness slot at a scripted driver for the duration of one test. `restore`
  * always reinstalls the real driver, never the previous fake, so restores registered with
  * `t.after` (which run in registration order) cannot leave a fake installed for the next test.
  */
-function withFakeDriver(launch: (opts: LaunchOptions) => Promise<Handle>): { restore: () => void; calls: LaunchOptions[] } {
+function withFakeDriver(
+  launch: (opts: LaunchOptions) => Promise<Handle>,
+  agent: keyof typeof REAL_SDK = "claude",
+): { restore: () => void; calls: LaunchOptions[] } {
   const calls: LaunchOptions[] = [];
-  HARNESSES.claude.sdk = {
+  HARNESSES[agent].sdk = {
     answersRequests: true,
     launch: (opts) => {
       calls.push(opts);
       return launch(opts);
     },
   };
-  return { restore: () => (HARNESSES.claude.sdk = REAL_CLAUDE_SDK), calls };
+  return { restore: () => (HARNESSES[agent].sdk = REAL_SDK[agent]), calls };
 }
 
 async function drain(turns = 20): Promise<void> {
@@ -192,9 +195,15 @@ function fleet(): Fleet {
 }
 
 /** An idle Agent SDK session bound to a running task, with its conversation id reported. */
-async function idleTask(f: Fleet, handle: FakeHandle, id: string, cwd: string): Promise<{ task: Task; sessionId: string }> {
+async function idleTask(
+  f: Fleet,
+  handle: FakeHandle,
+  id: string,
+  cwd: string,
+  agent: keyof typeof REAL_SDK = "claude",
+): Promise<{ task: Task; sessionId: string }> {
   const session = await f.supervisor.start({
-    agent: "claude",
+    agent,
     name: id,
     cwd,
     prompt: "do the thing",
@@ -228,6 +237,10 @@ test("only an idle session of a running task, with a known conversation, can be 
   assert.equal(hibernateRefusal({ ...base, runtime: "terminal" }), null);
   assert.equal(hibernateRefusal({ ...base, runtime: "terminal", agent: "codex" }), null);
   assert.equal(hibernateRefusal({ ...base, runtime: "terminal", agent: "pi" }), null);
+  // An embedded Gemini session reopens through agy's own `session/resume`, the driver restore,
+  // so it hibernates although agy has no command-line resume; a terminal one could not reopen.
+  assert.equal(hibernateRefusal({ ...base, agent: "gemini" }), null);
+  assert.match(hibernateRefusal({ ...base, runtime: "terminal", agent: "gemini" }) ?? "", /cannot reopen a conversation/);
   // Only an embedded Pi, whose driver runs inside the daemon, has no memory to free.
   assert.match(hibernateRefusal({ ...base, agent: "pi" }) ?? "", /free no memory/);
   assert.equal(hibernateRefusal({ ...base, agent: "codex" }), null);
@@ -350,12 +363,18 @@ test("hibernate is refused mid-turn or when the stop fails", async (t) => {
 
 // ---- resume -------------------------------------------------------------------------------
 
-async function hibernated(f: Fleet, t: import("node:test").TestContext, id: string, cwd: string): Promise<string> {
+async function hibernated(
+  f: Fleet,
+  t: import("node:test").TestContext,
+  id: string,
+  cwd: string,
+  agent: keyof typeof REAL_SDK = "claude",
+): Promise<string> {
   const handle = fakeHandle();
-  const first = withFakeDriver(async () => handle);
+  const first = withFakeDriver(async () => handle, agent);
   let sessionId: string;
   try {
-    ({ sessionId } = await idleTask(f, handle, id, cwd));
+    ({ sessionId } = await idleTask(f, handle, id, cwd, agent));
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const result = await f.hibernation.hibernate(sessionId);
     assert.equal(result.ok, true);
@@ -427,6 +446,26 @@ test("resume reopens the same conversation under the same session id and binds t
   assert.equal(task.hibernation ?? null, null);
   assert.equal(f.registry.getSession(sessionId)?.task?.id, "wake");
   assert.deepEqual(resumed.sent, [], "an idle conversation is reopened without a turn");
+});
+
+test("a hibernated Gemini task resumes on agy acp: its driver reopens the same conversation", async (t) => {
+  const f = fleet();
+  t.after(() => f.tasks.stopMissionSessionClosures());
+  const sessionId = await hibernated(f, t, "gemini-wake", checkout("gemini-wake"), "gemini");
+  assert.equal(f.registry.getTask("gemini-wake")!.status, "hibernated");
+
+  const resumed = boundTo(fakeHandle(), "conv-gemini-wake");
+  const fake = withFakeDriver(async () => resumed, "gemini");
+  t.after(fake.restore);
+  const result = await f.hibernation.resume("gemini-wake");
+  assert.equal(result.ok, true, result.ok ? "" : result.error);
+  assert.equal(fake.calls.length, 1);
+  assert.equal(fake.calls[0]!.resume, "conv-gemini-wake", "the driver is asked to reopen the saved conversation");
+  assert.equal(fake.calls[0]!.prompt, "", "and the task is not started over");
+  const task = f.registry.getTask("gemini-wake")!;
+  assert.equal(task.status, "running");
+  assert.equal(task.sessionId, sessionId);
+  assert.equal(f.registry.getSession(sessionId)?.agent, "gemini");
 });
 
 test("an Agent SDK Resume binds the task only once its driver reports reopening the saved conversation", async (t) => {

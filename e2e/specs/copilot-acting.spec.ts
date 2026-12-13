@@ -1,0 +1,187 @@
+import type { ResidentProfileOverridesView } from "../../src/shared/resident-overrides.ts";
+import { COPILOT_PROFILE_ID, copilotRegion, daemonApi, evidence, startCopilot, waitForCopilotIdle } from "../fixtures/copilot.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { expect, test } from "../fixtures/test.ts";
+
+// Copilot acting for you (Phase 5 of `docs/plans/copilot/`). On a person's turn Copilot creates a
+// task through the real `create_task` tool, with no confirmation step, and it is next up on the backlog;
+// it creates, edits and archives a recurring mission;
+// it changes one of its own settings with `update_copilot_settings` and restarts on it; a wake
+// turn's call to an Act tool is refused and nothing is created; and a reply that hands ongoing
+// work to Sidekick offers Launch Sidekick, then Open Sidekick. The fake Agent SDK makes every tool
+// call (`E2E_COPILOT_CALL`, `E2E_COPILOT_SAY`, `Fixture wake call:`), so no model tokens are spent.
+
+const capture = evidence("copilot-acting");
+const CALL = (name: string, args: unknown) => `E2E_COPILOT_CALL ${JSON.stringify({ name, arguments: args })}`;
+
+async function openConsole(page: import("@playwright/test").Page) {
+  await page.reload();
+  await page.getByRole("button", { name: "Open Copilot", exact: true }).click();
+  const console = copilotRegion(page);
+  await expect(console).toBeVisible();
+  return console;
+}
+
+async function send(console: import("@playwright/test").Locator, text: string) {
+  const first = console.getByRole("textbox", { name: "Message Copilot" });
+  const box = (await first.count()) > 0 ? first : console.getByPlaceholder("Ask Copilot…");
+  await box.fill(text);
+  await box.press("Enter");
+}
+
+test("asked to schedule work, Copilot creates the task with no confirmation and it is next up on the backlog", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(240_000);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const live = await startCopilot(daemon);
+  await waitForCopilotIdle(daemon, live.sessionId);
+  const console = await openConsole(page);
+
+  // "Schedule a task to update the README": one tool call, no confirmation card, a task on the backlog.
+  await send(console, CALL("create_task", {
+    title: "Update the README",
+    intent: "Update the README so its setup steps match the current scripts.",
+    repository: daemon.repo,
+    workflowId: null,
+  }));
+  await expect(console.getByText(/create_task answered:/)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect.poll(async () => {
+    const tasks = await daemonApi<Array<{ title: string; status: string }>>(daemon, "/api/tasks");
+    return tasks.find((task) => task.title === "Update the README")?.status ?? null;
+  }, { timeout: 30_000 }).toBe("backlog");
+  await capture(console, "01-created-task");
+  const backlog = page.getByRole("button", { name: /^Backlog, 1 task waiting - next up: Update the README/ });
+  await expect(backlog).toBeVisible({ timeout: 30_000 });
+  await capture(page, "02-backlog-next-up");
+});
+
+test("asked to, Copilot creates, edits and cancels a recurring mission", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(240_000);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const live = await startCopilot(daemon);
+  await waitForCopilotIdle(daemon, live.sessionId);
+  const console = await openConsole(page);
+  const definition = {
+    name: "README check", expression: "0 9 * * *", timezone: "UTC",
+    template: { title: "Check the README", intent: "Check the README's setup steps match the scripts.", repoRoot: daemon.repo },
+  };
+  const missions = () => daemonApi<Array<{ id: string; name: string; expression: string }>>(daemon, "/api/schedules");
+
+  await send(console, CALL("create_schedule", definition));
+  await expect(console.getByText(/create_schedule answered:/)).toBeVisible({ timeout: 30_000 });
+  let id = "";
+  await expect.poll(async () => {
+    id = (await missions()).find((mission) => mission.name === "README check")?.id ?? "";
+    return id;
+  }, { timeout: 30_000 }).not.toBe("");
+  await waitForCopilotIdle(daemon, live.sessionId);
+
+  // "Make it weekly": the whole definition, with only the cadence changed.
+  await send(console, CALL("update_schedule", { scheduleId: id, ...definition, name: "Weekly README check", expression: "0 9 * * 1" }));
+  await expect(console.getByText(/update_schedule answered:/)).toBeVisible({ timeout: 30_000 });
+  await expect.poll(async () => (await missions()).find((mission) => mission.id === id)?.expression, { timeout: 30_000 }).toBe("0 9 * * 1");
+  await waitForCopilotIdle(daemon, live.sessionId);
+
+  // "Cancel it": archived, so it leaves the live catalog and keeps its history.
+  await send(console, CALL("archive_schedule", { scheduleId: id }));
+  await expect(console.getByText(/archive_schedule answered:/)).toBeVisible({ timeout: 30_000 });
+  await expect.poll(async () => (await missions()).some((mission) => mission.id === id), { timeout: 30_000 }).toBe(false);
+  const archived = await daemonApi<Array<{ id: string; name: string }>>(daemon, "/api/schedules/archived");
+  expect(archived.find((mission) => mission.id === id)?.name).toBe("Weekly README check");
+  await capture(console, "07-schedule-edit-cancel");
+});
+
+test("Copilot changes its own teaching level when asked, and restarts on the new profile", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(240_000);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const live = await startCopilot(daemon);
+  await waitForCopilotIdle(daemon, live.sessionId);
+  const console = await openConsole(page);
+
+  await send(console, CALL("update_copilot_settings", { teachingLevel: "expert" }));
+  const overrides = () => daemonApi<ResidentProfileOverridesView>(daemon, `/api/residents/profiles/${encodeURIComponent(COPILOT_PROFILE_ID)}/overrides`);
+  await expect.poll(async () => (await overrides()).overrides?.teachingLevel ?? null, { timeout: 30_000 }).toBe("expert");
+  const view = await overrides();
+  // When the turn ends, a new run takes over: the old conversation stays readable.
+  await expect.poll(() => {
+    const run = withDaemonDb(daemon, (db) => db.prepare(
+      "SELECT id FROM resident_runs WHERE profile_id = ? AND ended_at IS NULL AND launch_state != 'failed'",
+    ).get(COPILOT_PROFILE_ID)) as { id: string } | undefined;
+    return run && run.id !== live.runId ? "restarted" : "waiting";
+  }, { timeout: 60_000 }).toBe("restarted");
+  // The old conversation stays readable, with the tool's answer in it.
+  const transcript = await daemonApi<{ messages: Array<{ role: string; text?: string }> }>(daemon, `/api/sessions/${encodeURIComponent(live.sessionId)}/transcript?turns=10`);
+  expect(transcript.messages.some((message) => message.role === "assistant"
+    && /update_copilot_settings answered: Saved\. Copilot restarts on its new settings/.test(message.text ?? ""))).toBe(true);
+  // The console follows the new run, which explains at the pinned level.
+  await expect(console.getByText("Expert", { exact: true })).toBeVisible({ timeout: 30_000 });
+  // The spend cap and the model stayed the shipped ones: the tool cannot name them.
+  expect(view.overrides?.execution).toBeUndefined();
+  expect(view.overrides?.loop?.spendCapUsd).toBeUndefined();
+  await capture(console, "03-self-edit");
+});
+
+test("a wake turn cannot act: Copilot's create_task is refused and no task is created", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(240_000);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  // Copilot's profile exists once the flag is on. Its instructions then tell the fake to call
+  // create_task on the opening turn of its next run, which nobody asked for: a new revision
+  // restarts Copilot at idle, so that turn is the wake under test.
+  const first = await startCopilot(daemon);
+  await waitForCopilotIdle(daemon, first.sessionId);
+  const view = await daemonApi<ResidentProfileOverridesView>(daemon, `/api/residents/profiles/${encodeURIComponent(COPILOT_PROFILE_ID)}/overrides`);
+  const wakeCall = { name: "create_task", arguments: { title: "Made on a wake", intent: "Nobody asked for this.", repository: daemon.repo, workflowId: null } };
+  await daemonApi(daemon, `/api/residents/profiles/${encodeURIComponent(COPILOT_PROFILE_ID)}/overrides`, {
+    expectedRevision: view.revision,
+    expectedOverridesRevision: view.overridesRevision,
+    overrides: { ...view.overrides, instructions: { markdown: `Fixture wake call: ${JSON.stringify(wakeCall)}` } },
+  }, "PUT");
+  let live = first;
+  await expect.poll(async () => {
+    live = await startCopilot(daemon);
+    return live.runId !== first.runId;
+  }, { timeout: 60_000 }).toBe(true);
+  await waitForCopilotIdle(daemon, live.sessionId);
+  // The console greets over the opening exchange, so read the wake turn's answer from its transcript.
+  await expect.poll(async () => {
+    const transcript = await daemonApi<{ messages: Array<{ role: string; text?: string }> }>(daemon, `/api/sessions/${encodeURIComponent(live.sessionId)}/transcript?turns=10`);
+    return transcript.messages.find((message) => message.role === "assistant" && (message.text ?? "").startsWith("create_task answered:"))?.text ?? null;
+  }, { timeout: 30_000 }).toMatch(/may not call `create_task` on a wake turn/);
+  const console = await openConsole(page);
+  const tasks = await daemonApi<Array<{ title: string }>>(daemon, "/api/tasks");
+  expect(tasks.some((task) => task.title === "Made on a wake")).toBe(false);
+  await capture(console, "04-wake-refused");
+});
+
+test("ongoing work goes to Sidekick: Launch Sidekick when it is not running, then Open Sidekick", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(240_000);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const live = await startCopilot(daemon);
+  await waitForCopilotIdle(daemon, live.sessionId);
+  const console = await openConsole(page);
+  // No footer before Copilot names Sidekick.
+  await expect(console.getByRole("button", { name: "Launch Sidekick" })).toHaveCount(0);
+
+  await send(console, "E2E_COPILOT_SAY Keeping an eye on CI all week is ongoing work, so Sidekick, the project manager on call, should take it.");
+  await expect(console.getByText("Keeping an eye on CI all week is ongoing work, so Sidekick, the project manager on call, should take it.", { exact: true }))
+    .toBeVisible({ timeout: 30_000 });
+  const launch = console.getByRole("button", { name: "Launch Sidekick" });
+  await expect(launch).toBeVisible({ timeout: 30_000 });
+  await capture(console, "05-launch-sidekick");
+
+  // Sidekick has no default repository on a fresh home: Launch opens Dispatch > Resident on it.
+  await launch.click();
+  const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+  await expect(dialog.getByRole("radio").filter({ hasText: "Sidekick" })).toHaveAttribute("aria-checked", "true");
+  await dialog.getByLabel("Repository").fill(daemon.repo);
+  await page.keyboard.press("Escape");
+  await dialog.getByRole("button", { name: "Launch resident" }).click();
+  await expect(dialog).toBeHidden({ timeout: 60_000 });
+
+  // Once Sidekick runs, the footer offers to open it instead, and Open goes to its session.
+  const open = console.getByRole("button", { name: "Open Sidekick" });
+  await expect(open).toBeVisible({ timeout: 60_000 });
+  await capture(console, "06-open-sidekick");
+  await open.click();
+  await expect(page.getByRole("group", { name: "Resident Sidekick" })).toBeVisible({ timeout: 30_000 });
+});

@@ -88,7 +88,9 @@ test("every page target names a registered tour target, and every tour is a real
 
 test("copilot_show is in Copilot's list, and refused on a wake turn (C2, C10)", () => {
   assert.ok((COPILOT_MISSION_MCP_TOOLS as readonly string[]).includes("copilot_show"));
-  assert.deepEqual([...COPILOT_WAKE_REFUSED_TOOLS], ["copilot_show"]);
+  // Phase 4 adds spoken_reply: a wake never speaks either. Phase 5 appends its self-edit and the
+  // Act group, after them: the list is append only.
+  assert.deepEqual([...COPILOT_WAKE_REFUSED_TOOLS].slice(0, 2), ["copilot_show", "spoken_reply"]);
 });
 
 test("only Copilot's own live run may call it, only with the flag on", async () => {

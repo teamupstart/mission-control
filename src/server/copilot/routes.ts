@@ -1,7 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { Context, Hono } from "hono";
-import { COPILOT_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { CopilotReadDocInputSchema, CopilotSearchDocsInputSchema } from "@shared/copilot.ts";
+import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import {
+  CopilotFeatureUseSchema,
+  CopilotForgetSchema,
+  CopilotReadDocInputSchema,
+  CopilotRecordLearningInputSchema,
+  CopilotSearchDocsInputSchema,
+  CopilotTipActionSchema,
+} from "@shared/copilot.ts";
 import {
   COPILOT_PAGE_TARGETS,
   COPILOT_SHOW_NOT_FOUND,
@@ -14,13 +21,16 @@ import {
   copilotShowTourKnown,
   type CopilotShowOutcome,
 } from "@shared/copilot-show.ts";
+import { CopilotSettingsPatchSchema, type CopilotSettingsPatch } from "@shared/resident-overrides.ts";
 import { checkToken } from "../auth.ts";
 import { requireFeature } from "../feature-flags/index.ts";
 import { parseBody } from "../http-body.ts";
 import type { Registry } from "../registry.ts";
 import { sessionControlCallerRefusal } from "../session-control.ts";
-import { copilotCaller } from "./caller.ts";
+import { copilotCaller, type CopilotCaller } from "./caller.ts";
 import { CopilotDocsIndexUnavailable, readDocSection, searchDocs } from "./docs-index.ts";
+import type { CopilotMemory, CopilotRecordOutcome } from "./memory.ts";
+import { copilotProgress } from "./settings.ts";
 import { copilotWakeTurn } from "./tool-gate.ts";
 
 /**
@@ -162,4 +172,130 @@ function answer(c: Context, read: () => Response): Response {
     if (error instanceof CopilotDocsIndexUnavailable) return c.json({ error: "docs_index_unavailable", message: error.message }, 503);
     throw error;
   }
+}
+
+/**
+ * Copilot's memory (Phase 4, `docs/copilot.md#memory`), behind the `copilot` preview.
+ *
+ * Copilot's own tools, through `copilotCaller` (C3): `copilot_get_learner` reads the learner
+ * record, `copilot_record_learning` writes one entry, and `copilot_get_achievements` reads the
+ * person's progress, behind the `achievements` preview too. A wake turn may record only the
+ * `pendingTip` rewrite: the wake can only rewrite a tip.
+ *
+ * The dashboard's routes, for the operator alone (any agent or session is refused): What Copilot
+ * knows about you, Forget, the tip card's buttons, and the feature uses only a window sees.
+ */
+export function registerCopilotMemoryRoutes(app: Hono, registry: Registry, memory: CopilotMemory | undefined): void {
+  const gate = requireFeature(COPILOT_FLAG_ID);
+  const unavailable = (c: Context) => c.json({ error: "Copilot's memory is unavailable" }, 503);
+  const outcome = (c: Context, result: CopilotRecordOutcome) =>
+    result.ok ? c.json({ ok: true, message: result.message }) : c.json({ error: result.error }, result.status);
+
+  app.post("/mcp/copilot/learning/read", gate, (c) => {
+    const refused = refuseCaller(c, registry, "read Copilot's learner record");
+    if (refused) return refused;
+    if (!memory) return unavailable(c);
+    return c.json(memory.view());
+  });
+
+  app.post("/mcp/copilot/learning", gate, async (c) => {
+    const refused = refuseCaller(c, registry, "record what the person has learned");
+    if (refused) return refused;
+    if (!memory) return unavailable(c);
+    const parsed = await parseBody(c, CopilotRecordLearningInputSchema);
+    if (!parsed.ok) return parsed.res;
+    if (parsed.data.kind !== "pendingTip" && copilotWakeTurn(c, registry)) {
+      return c.json({
+        code: COPILOT_WAKE_CANNOT_ACT,
+        error: "On a wake turn Copilot may only rewrite the pending tip (kind pendingTip). Record lessons and preferences when the person talks to you.",
+      }, 403);
+    }
+    return outcome(c, memory.record(parsed.data));
+  });
+
+  app.post("/mcp/copilot/progress", gate, requireFeature(ACHIEVEMENTS_FLAG_ID), (c) => {
+    const refused = refuseCaller(c, registry, "read the person's progress");
+    if (refused) return refused;
+    const progress = copilotProgress();
+    if (!progress) return c.json({ error: "The person has switched this off in Settings." }, 404);
+    return c.json(progress);
+  });
+
+  const operatorOnly = (c: Context): Response | null =>
+    sessionControlCallerRefusal(c) !== null ? c.json({ error: "Only the person's own dashboard can do this." }, 403) : null;
+
+  app.get("/api/copilot/learner", gate, (c) => operatorOnly(c) ?? (memory ? c.json(memory.view()) : unavailable(c)));
+
+  app.post("/api/copilot/learner/forget", gate, async (c) => {
+    const refused = operatorOnly(c);
+    if (refused) return refused;
+    if (!memory) return unavailable(c);
+    const parsed = await parseBody(c, CopilotForgetSchema);
+    if (!parsed.ok) return parsed.res;
+    return outcome(c, memory.forget(parsed.data.kind, parsed.data.id));
+  });
+
+  app.post("/api/copilot/tips/:ruleId", gate, async (c) => {
+    const refused = operatorOnly(c);
+    if (refused) return refused;
+    if (!memory) return unavailable(c);
+    const parsed = await parseBody(c, CopilotTipActionSchema);
+    if (!parsed.ok) return parsed.res;
+    return outcome(c, memory.tipAction(c.req.param("ruleId"), parsed.data.action));
+  });
+
+  app.post("/api/copilot/feature-use", gate, async (c) => {
+    const refused = operatorOnly(c);
+    if (refused) return refused;
+    if (!memory) return unavailable(c);
+    const parsed = await parseBody(c, CopilotFeatureUseSchema);
+    if (!parsed.ok) return parsed.res;
+    memory.noteUses([parsed.data.feature]);
+    return c.body(null, 204);
+  });
+}
+
+/** What a self-edit answers: the change was saved and a restart arranged, or why not. */
+/** `saved` marks the one partial outcome: the overrides were written, but the restart could not be arranged. */
+export type CopilotSelfEditOutcome = { ok: true; message: string } | { ok: false; status: 400 | 404 | 409 | 503; error: string; saved?: true };
+
+/**
+ * `update_copilot_settings` (Phase 5, `docs/copilot.md#changing-its-own-settings`), behind the
+ * `copilot` preview. Only Copilot's own live run may call it, and only on a human turn: the tool
+ * gate refuses a wake turn first, and this route checks again at call time, so a wake can never
+ * change Copilot's settings or restart it. The body is strict: only the daily wake, tips, the
+ * teaching level and active hours. `selfEdit` writes the overrides through the operator's own
+ * override path and arranges Restart on new profile for the end of this turn.
+ */
+export function registerCopilotSettingsRoutes(
+  app: Hono,
+  registry: Registry,
+  selfEdit: ((caller: CopilotCaller, patch: CopilotSettingsPatch) => Promise<CopilotSelfEditOutcome>) | undefined,
+): void {
+  app.post("/mcp/copilot/settings", requireFeature(COPILOT_FLAG_ID), async (c) => {
+    const refused = refuseCaller(c, registry, "change Copilot's settings");
+    if (refused) return refused;
+    if (copilotWakeTurn(c, registry)) {
+      return c.json({
+        code: COPILOT_WAKE_CANNOT_ACT,
+        error: "Copilot may not change its own settings on a wake turn: a wake only suggests. Only the person's own message can change them.",
+      }, 403);
+    }
+    const parsed = await parseBody(c, CopilotSettingsPatchSchema);
+    if (!parsed.ok) return parsed.res;
+    if (!selfEdit) return c.json({ error: "Copilot's settings cannot be changed right now." }, 503);
+    // Checked again after the body is read: the run may have ended (a restart) or a wake may have
+    // claimed the turn while the request was still arriving.
+    const caller = copilotCaller(c, registry);
+    if (!caller) return c.json({ error: "Only Copilot's own live session can change Copilot's settings." }, 403);
+    if (copilotWakeTurn(c, registry)) {
+      return c.json({
+        code: COPILOT_WAKE_CANNOT_ACT,
+        error: "Copilot may not change its own settings on a wake turn: a wake only suggests. Only the person's own message can change them.",
+      }, 403);
+    }
+    const outcome = await selfEdit(caller, parsed.data);
+    if (outcome.ok) return c.json({ ok: true, message: outcome.message });
+    return c.json({ error: outcome.error, ...(outcome.saved ? { saved: true } : {}) }, outcome.status);
+  });
 }

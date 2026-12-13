@@ -758,6 +758,14 @@ export type ControlSpec =
  * pane-backed whatever this slot says. See `docs/plans/agent-sdk-sessions/plan.md`.
  */
 export interface SdkSpec {
+  /** A fresh, turn-free native policy check for a primary that cannot accept work. */
+  verifyResidentWorkspace?(input: {
+    cwd: string;
+    extraDirs: readonly string[];
+    residentStateDir: string;
+    model: string | null;
+    namedEnvironment?: NamedAgentEnvironment;
+  }): Promise<boolean>;
   /** The session runtime lives entirely in its owning daemon and cannot survive that process. */
   runsInDaemon?: true;
   /** The SDK accepts a caller-supplied identifier on the native user message. */
@@ -948,9 +956,28 @@ export interface SdkLaunchOptions {
    * The only built-in tools this launch keeps; absent keeps the harness's own set. A system
    * resident launches with Copilot's list (`COPILOT_BUILTIN_TOOLS`, none today), on launch and on
    * every resume. Set only for a harness that declares `builtinToolAllowlist`: the supervisor
-   * refuses the launch on any other (`residentBuiltinToolsForTask`).
+   * refuses the launch on any other (`residentSystemBoundaryForTask`).
    */
   builtinTools?: readonly string[];
+  /**
+   * Run this launch, and every turn and resume of it, inside a read-only sandbox with no network
+   * and no approvals to leave it, and refuse a session that reports any other sandbox. A system
+   * resident on its fallback launches this way on a harness that declares `systemResidentSandbox`,
+   * which cannot remove its built-in tools (`residentSystemBoundaryForTask`).
+   */
+  systemSandbox?: true;
+  /** Observe a native primary without overriding it. Require the verified boundary on replacements. */
+  residentWorkspace?: true | "observe";
+  /** Bind and verify the driver without sending work. The handoff owns the final rendered prompt. */
+  deferResidentOpening?: (prompt: string) => void;
+  /**
+   * Asked before every tool call this session makes, at call time; a reason refuses the call and
+   * is what the model reads. A system resident's launch sets it so a wake turn cannot call a
+   * connector, which the daemon's Mission MCP gate never sees (`systemResidentWakeToolRefusal`).
+   * A harness with no per-call hook ignores it, so such a launch withholds connectors instead
+   * (`residentFallbackSettings`).
+   */
+  refuseToolCall?: (toolName: string) => string | null;
   residentCompaction?: { threshold: number; /** Previously measured native limit, replayed on resume. */ tokenLimit?: number };
   cwd: string;
   /** Disposable Mission Control state home shared by this session's agent and MCP children. */
@@ -1095,6 +1122,10 @@ export interface SdkLaunchReceipt {
 export interface SdkSessionHandle {
   /** A resumed driver may have adopted an active provider turn before the event pump starts. */
   readonly hasActiveTurn?: boolean;
+  /** Only the current driver can attest to its checked sandbox and approval policy. */
+  readonly residentWorkspaceApplied?: boolean;
+  /** Refresh mutable permission rules before relying on the driver's attestation. */
+  refreshResidentWorkspace?(): Promise<void>;
   /** Native resident backstop actually configured at launch; persisted for the next resume. */
   readonly residentCompactionTokenLimit?: number;
   /**

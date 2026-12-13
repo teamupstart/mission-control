@@ -5,11 +5,13 @@ import {
 } from "@shared/settings-mcp.ts";
 import {
   McpArchiveScheduleSchema,
+  McpUpdateScheduleSchema,
   McpCreateScheduleSchema,
   McpSchedulePreviewSchema,
   McpSetScheduleEnabledSchema,
 } from "@shared/protocol.ts";
 import { ScheduleNextIterationSchema } from "@shared/residents.ts";
+import { COPILOT_SETTINGS_PATCH_FIELDS } from "@shared/resident-overrides.ts";
 import { requestInputReview } from "@shared/request-input.ts";
 import { MEANWHILE_MAX_CHARS } from "@shared/async-input.ts";
 import {
@@ -36,6 +38,7 @@ import {
   missionMcpCallRefusal,
   missionMcpCallTag,
   missionMcpToolOffered,
+  MISSION_MCP_PROBE_ENV,
   parseMissionMcpAllowedCalls,
 } from "@shared/mission-mcp-calls.ts";
 import { setTimeout as delay } from "node:timers/promises";
@@ -48,7 +51,7 @@ import {
 import { reviewToolResult } from "@shared/review-item.ts";
 import { OUTCOME_LEDGER_FLAG_ID, RETRO_REPORT_MAX_COMMITS, RETRO_REPORT_RESULTS } from "@shared/outcome-ledger.ts";
 import { ENSEMBLE_LIMITS } from "@shared/ensemble.ts";
-import { COPILOT_SEARCH_LIMIT, CopilotReadDocInputSchema, CopilotSearchDocsInputSchema, type CopilotDocMatch, type CopilotDocPage } from "@shared/copilot.ts";
+import { COPILOT_FEATURES, COPILOT_SEARCH_LIMIT, COPILOT_TIP_RULE_IDS, CopilotReadDocInputSchema, CopilotSearchDocsInputSchema, type CopilotDocMatch, type CopilotDocPage } from "@shared/copilot.ts";
 import { COPILOT_PAGE_TARGETS, COPILOT_SHOW_TOURS, CopilotShowFieldsSchema } from "@shared/copilot-show.ts";
 import { SCOUT_REPORT_PATH_SHAPE, SCOUT_SUBMISSION_LIMITS } from "@shared/scouts.ts";
 import {
@@ -389,7 +392,7 @@ const server = new McpServer(
   const register = server.registerTool.bind(server) as (name: string, config: unknown, handler: (...args: unknown[]) => unknown) => unknown;
   // A restricted server (`ALLOWED_CALLS`) does not offer a tool its allowed calls never name.
   (server as unknown as { registerTool: typeof register }).registerTool = (name, config, handler) =>
-    missionMcpToolOffered(ALLOWED_CALLS, name)
+    missionMcpToolOffered(ALLOWED_CALLS, name, process.env[MISSION_MCP_PROBE_ENV] === "1")
       ? register(name, config, (...args: unknown[]) => currentToolCall.run(missionMcpCallTag(name, args[0]), () => handler(...args)))
       : undefined;
 }
@@ -970,6 +973,18 @@ server.registerTool("set_schedule_enabled", {
   inputSchema: McpSetScheduleEnabledSchema,
 }, async ({ scheduleId, enabled }) =>
   scheduleRequest(scheduleIdPath(scheduleId, "set-enabled"), "POST", { enabled }, "the mission was not changed"));
+
+server.registerTool("update_schedule", {
+  title: "Edit a recurring mission",
+  description: scheduleToolGuidance +
+    "Replace one live recurring mission's definition by scheduleId from list_schedules: its name, cadence, policies " +
+    "and task template, as the Missions page's edit does. Send the whole definition, starting from what list_schedules " +
+    "returned. Preview first with preview_schedule. Saved as a new revision; tasks already filed are unaffected, and " +
+    "whether it is paused is unchanged (set_schedule_enabled). Returns the updated schedule.",
+  inputSchema: McpUpdateScheduleSchema,
+}, async ({ scheduleId, ...definition }) => scheduleRequest(scheduleIdPath(scheduleId, "update"), "POST", {
+  ...definition, template: { ...definition.template, repoRoot: resolve(definition.template.repoRoot) },
+}, "the mission was not changed"));
 
 server.registerTool("archive_schedule", {
   title: "Archive a recurring mission",
@@ -1837,6 +1852,132 @@ server.registerTool(
   },
 );
 
+// Copilot's memory (docs/copilot.md#memory): what the person has learned, the tips Mission
+// Control raised for them, and their progress. Copilot only. A wake may read, and may record only
+// a rewrite of the pending tip.
+server.registerTool(
+  "copilot_get_learner",
+  {
+    title: "Read what you know about the person",
+    description:
+      "Read the learner record: the lessons you taught and whether each landed, the tips Mission Control raised " +
+      "and their state, the features the person has used (counts and times only), their stated preferences, " +
+      "the tip pending in the console, and the teaching level to answer at. Read it at the start of every " +
+      "conversation and before teaching anything.",
+    inputSchema: {},
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async () => {
+    try {
+      const res = await http("/mcp/copilot/learning/read", "POST", {}, true, AbortSignal.timeout(30_000));
+      const body = (await res.json().catch(() => ({}))) as { error?: string; status?: string };
+      if (!res.ok) return textResult(`Not read (${res.status}): ${body.error ?? "unknown refusal"}`, true);
+      const repair = body.status === "repair"
+        ? "The learner record needs repair, so it reads as empty. Tell the person they can reset it from What Copilot knows about you.\n\n"
+        : "";
+      return textResult(`${repair}${JSON.stringify(body, null, 2)}`);
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+server.registerTool(
+  "copilot_record_learning",
+  {
+    title: "Record what the person has learned",
+    description:
+      "Record one entry in the learner record. kind lesson: a topic you taught (taught), that landed (learned) or that " +
+      "the person does not want (dismissed), with an optional short evidence note and the feature that shows it landed. " +
+      "kind preference: set or clear a stated preference. kind tip: mark a tip's rule learned or dismissed. " +
+      "kind pendingTip: rewrite the text of the tip pending for a rule into one personalized suggestion, at most " +
+      "280 characters; it never creates a tip. kind connectorGrant: the person agreed, through request_input, to your " +
+      "first use of a connector; name it and the scope they allowed, and do not ask for it again. Never record message " +
+      "text, names or anything secret. On a wake, only pendingTip is accepted.",
+    inputSchema: {
+      kind: z.enum(["lesson", "preference", "tip", "pendingTip", "connectorGrant"]).describe("What to record"),
+      state: z.enum(["taught", "learned", "dismissed"]).optional().describe("lesson: taught, learned or dismissed. tip: learned or dismissed"),
+      topic: z.string().max(80).optional().describe("lesson: the topic, a few words"),
+      evidence: z.string().max(120).optional().describe("lesson: what showed it, at most 120 characters, never quoted message text"),
+      feature: z.enum(COPILOT_FEATURES).optional().describe("lesson: the feature use that will show it landed"),
+      action: z.enum(["set", "clear"]).optional().describe("preference: set or clear"),
+      key: z.string().max(40).optional().describe("preference: a short key such as verbosity"),
+      value: z.string().max(120).optional().describe("preference: the value to set"),
+      ruleId: z.enum(COPILOT_TIP_RULE_IDS).optional().describe("tip and pendingTip: the tip's rule"),
+      text: z.string().max(280).optional().describe("pendingTip: the personalized suggestion"),
+      connector: z.string().max(80).optional().describe("connectorGrant: the connector's name as your profile lists it"),
+      scope: z.string().max(120).optional().describe("connectorGrant: what the person allowed, in a few words"),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async (input) => {
+    try {
+      const body = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
+      const res = await http("/mcp/copilot/learning", "POST", body, true, AbortSignal.timeout(30_000));
+      const answer = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+      if (!res.ok) return textResult(`Not recorded (${res.status}): ${answer.error ?? "unknown refusal"}`, true);
+      return textResult(answer.message ?? "Recorded.");
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+server.registerTool(
+  "copilot_get_achievements",
+  {
+    title: "Read the person's progress",
+    description:
+      "Read the person's progress in Mission Control: their level and its name, each unlock with when it happened, " +
+      "and each ladder's value. Use it to judge what to suggest next. Refused while the person has it switched off.",
+    inputSchema: {},
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async () => {
+    try {
+      const res = await http("/mcp/copilot/progress", "POST", {}, true, AbortSignal.timeout(30_000));
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) return textResult(`Not read (${res.status}): ${body.error ?? "unknown refusal"}`, true);
+      return textResult(JSON.stringify(body, null, 2));
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+// Copilot changing its own settings (docs/copilot.md#changing-its-own-settings): only its daily
+// wake, tips, teaching level and active hours. Copilot only, never on a wake turn. Saving restarts
+// Copilot on its new profile when the current turn ends.
+server.registerTool(
+  "update_copilot_settings",
+  {
+    title: "Change your own settings",
+    description:
+      "Change your own Copilot settings when the person asks: dailyWake (enabled, and time as HH:MM or null), " +
+      "tips (enabled, and perDay 1 or 2), teachingLevel (automatic, beginner, intermediate, advanced or expert) and " +
+      "activeHours (enabled, days 0-6 from Sunday, start and end as HH:MM, timeZone). Name only what changes. " +
+      "You cannot change your model, spend cap, connectors or instructions; tell the person to edit those in your " +
+      "profile on the Residents page. After it saves you restart on the new settings when this turn ends, in a new " +
+      "conversation, so say what you changed before you finish.",
+    // The route's own schema, so a value it would refuse (a time of 25:00) is refused here first.
+    inputSchema: COPILOT_SETTINGS_PATCH_FIELDS,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async (input) => {
+    try {
+      const body = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
+      const res = await http("/mcp/copilot/settings", "POST", body, true, AbortSignal.timeout(30_000));
+      const answer = (await res.json().catch(() => ({}))) as { message?: string; error?: string; saved?: boolean };
+      // Saved but not restarted is still an error to report, never "not changed": the new settings are stored.
+      if (!res.ok && answer.saved) return textResult(`Saved, but not restarted (${res.status}): ${answer.error ?? "the restart could not be arranged"}`, true);
+      if (!res.ok) return textResult(`Not changed (${res.status}): ${answer.error ?? "unknown refusal"}`, true);
+      return textResult(answer.message ?? "Saved.");
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
 // Answer one line comment a human left on a file, in the thread it was written in.
 //
 // Non-blocking: no `extra`, no long poll. The agent posts its answer
@@ -2201,7 +2342,7 @@ async function managedPlanCall(operation: string, input: unknown) {
   } catch (error) { return textResult(`Managed plan ${operation} failed: ${String(error)}`, true); }
 }
 server.registerTool("get_pull_request_policy", {
-  description: "Read the current machine-wide PR creation policy from Settings > Skills. Call immediately before creating each PR, including workflow PR phases. When alwaysDraftPr is true, create with --draft and leave promotion to the human. An unavailable policy is not permission to create a ready PR.",
+  description: "Read the current machine-wide PR creation policy from Settings > Skills. Call immediately before creating each PR, including workflow PR phases. When alwaysDraftPr is true, create the PR as a draft by adding -F draft=true to the pull-request skill's REST create, and leave promotion to the human. An unavailable policy is not permission to create a ready PR.",
   inputSchema: {}, annotations: { readOnlyHint: true },
 }, async () => {
   try {

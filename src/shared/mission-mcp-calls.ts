@@ -46,9 +46,37 @@ export function parseMissionMcpAllowedCalls(raw: string | undefined): readonly s
   return raw.split(",").map((entry) => entry.trim()).filter((entry) => entry.length > 0);
 }
 
-/** Whether a restricted server offers `tool` at all: some allowed call names it or one of its actions. */
-export function missionMcpToolOffered(allowed: readonly string[] | null, tool: string): boolean {
-  return allowed === null || allowed.some((entry) => entry === tool || entry.startsWith(`${tool}:`));
+/**
+ * Tools only a restricted server that names them offers: Copilot's own memory and progress tools
+ * (Phase 4 of `docs/plans/copilot/`), its self-edit and its schedule edit (Phase 5). An ordinary
+ * session's server never lists them, so no other agent sees their names or descriptions. The daemon
+ * refuses any caller but Copilot for the memory and self-edit tools; `update_schedule` shares the
+ * Missions page's own update route.
+ * The one declaration: `COPILOT_MISSION_MCP_TOOLS` spreads it, and a test refuses a new `copilot_*`
+ * tool missing from it.
+ */
+export const MISSION_MCP_RESTRICTED_ONLY_TOOLS = [
+  "copilot_get_learner",
+  "copilot_record_learning",
+  "copilot_get_achievements",
+  // Phase 5: Copilot changing its own settings.
+  "update_copilot_settings",
+  // Phase 5: editing a recurring mission's definition, which Copilot's Act group needs. Other agents
+  // edit missions on the Missions page, as before, so their servers keep not offering it.
+  "update_schedule",
+] as const;
+
+/**
+ * Set to `1` only by the daemon's own probe of a bundle (`publishedTools` in
+ * `src/server/mission-mcp.ts`), which asks what the bundle can publish at all, the restricted-only
+ * tools included. No agent's server is launched with it.
+ */
+export const MISSION_MCP_PROBE_ENV = "MISSION_MCP_PROBE";
+
+/** Whether a server offers `tool` at all: some allowed call names it or one of its actions. */
+export function missionMcpToolOffered(allowed: readonly string[] | null, tool: string, probe = false): boolean {
+  if (allowed === null) return probe || !(MISSION_MCP_RESTRICTED_ONLY_TOOLS as readonly string[]).includes(tool);
+  return allowed.some((entry) => entry === tool || entry.startsWith(`${tool}:`));
 }
 
 /**

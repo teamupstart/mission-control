@@ -125,6 +125,9 @@ async function draftFor(fetcher: DaemonFetcher, session: FlowSession, task: Task
   return createDraft(fetcher, session, { ...fields, intent: task.when });
 }
 
+/** Said when the confirm got no answer and the daemon, asked again, cannot say what became of the draft. */
+export const CONFIRM_LOST_LINE = "Mission Control did not confirm the task, and its outcome could not be recovered. Check the task list before trying again.";
+
 /**
  * Creates (or updates) the draft with its description and confirms it as `task.when` says.
  * `onProgress` hears `progressLine` once the daemon holds the draft, before it is confirmed.
@@ -144,7 +147,21 @@ export async function fileTask(
   const summary = drafted.value;
   const what = { ...(task.title === undefined ? {} : { title: task.title }), kind: summary.kind, repoRoot: summary.repoRoot };
   onProgress(progressLine(task.when, what));
-  const confirmed = await confirmDraft(fetcher, session, summary.draftId, task.when === "now" ? "start" : "backlog");
+  const choice = task.when === "now" ? "start" : "backlog";
+  let confirmed = await confirmDraft(fetcher, session, summary.draftId, choice);
+  // The reply may have been lost after the daemon filed the task. The daemon answers the same confirm
+  // again with its original result (filed task, start refusal and all), so the draft is asked, not
+  // guessed at, and a second task is never filed. Only a daemon that cannot be reached twice is down.
+  if (!confirmed.ok && confirmed.kind === "down") {
+    confirmed = await confirmDraft(fetcher, session, summary.draftId, choice);
+    // Unreachable: a cancel could not reach it either, and the draft may already be a task.
+    if (!confirmed.ok && confirmed.kind === "down") return { ok: false, line: refusal(confirmed, audience), draftId: summary.draftId };
+    if (!confirmed.ok && confirmed.kind === "refused") {
+      // The daemon cannot say what became of the draft: not that nothing was filed, so no cancel.
+      if (isNoSuchDraft(confirmed)) return { ok: false, line: CONFIRM_LOST_LINE };
+      if (confirmed.status === 409 && confirmed.error === "this draft is being confirmed") return { ok: false, line: CONFIRM_LOST_LINE, draftId: summary.draftId };
+    }
+  }
   if (confirmed.ok) return { ok: true, line: receiptLine(confirmed.value.started, what) };
   // The daemon filed the task but could not start it: it exists, shelved, so this is a receipt too.
   if (filedButNotStarted(confirmed) !== null && confirmed.kind === "refused") {

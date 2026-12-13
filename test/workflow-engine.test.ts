@@ -1118,6 +1118,103 @@ test("a turn-limited persona leaves its verdict absent and the round follows its
   }
 });
 
+for (const scenario of ["live", "legacy blocked", "fallback exhausted"] as const) {
+  test(`Claude weekly usage fallback: ${scenario}`, async (t) => {
+    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+    const preview = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "workflow-persona-model-fallback", enabled });
+    preview(scenario !== "legacy blocked");
+    t.after(() => preview(false));
+    const id = "weekly-" + scenario;
+    const submissionId = "submission-" + id;
+    const artifact = { id: "txt_original_packet", ordinal: 0, displayName: "review.txt", caption: "Review evidence",
+      repositoryScope: "repo-01" as const, mimeType: "text/plain" as const, bytes: 2, content: "ok",
+      sha256: createHash("sha256").update("ok").digest("hex"), availability: "retained" as const, createdAt: 1, prunedAt: null };
+    const captured = { ...context, evidence: { ...context.evidence, artifacts: [artifact] } };
+    const store = seedSubmission(id, providerRetryGraph, captured);
+    seedPinnedTextArtifact(store, submissionId, artifact);
+    const prompts: string[] = [];
+    const launches: string[] = [];
+    const makeEngine = () => new WorkflowEngine(store, () => {}, {
+      runnerFor: (runner) => providerRetryRunner(async prompt => {
+        launches.push(runner);
+        prompts.push(prompt);
+        if (runner === "claude") {
+          const evidence = { ...captured.evidence, artifacts: [{ ...artifact, id: "txt_changed_packet" }] };
+          store.updateSubmissionCapture(submissionId, { evidence: workflowJson(evidence), context: workflowJson({ ...captured, evidence }) });
+        }
+        if (runner === "claude" || scenario === "fallback exhausted") throw new ProviderFailure("You've hit your weekly limit", "api_error");
+        return JSON.stringify({ verdict: "pass", summary: "Approved", confidence: 1,
+          approvalDetails: { reason: "Intent is met", evidence: [] } });
+      }),
+    });
+    let engine = makeEngine();
+    t.after(() => engine.stop());
+    engine.start();
+    engine.activateSubmission("submission-" + id);
+    if (scenario === "legacy blocked") {
+      await waitFor(() => store.getRun("run-" + id)?.status === "blocked");
+      await engine.stop();
+      const failed = store.latestAttemptForNode("submission-" + id, "p")!;
+      openDb().prepare("UPDATE workflow_llm_calls SET error_code='persona_provider_retryable' WHERE node_attempt_id=?").run(failed.id);
+      store.setRunState("run-" + id, "blocked", "infrastructure_error", { nodeId: "p", error: failed.error });
+      preview(true);
+      engine = makeEngine();
+      engine.start();
+    }
+    await waitFor(() => launches.length === 2 && store.getRun("run-" + id)?.status ===
+      (scenario === "fallback exhausted" ? "blocked" : "completed"));
+    assert.deepEqual(launches, ["claude", "codex"]);
+    for (const prompt of prompts) {
+      assert.match(prompt, /txt_original_packet/);
+      assert.doesNotMatch(prompt, /txt_changed_packet/);
+    }
+    const original = store.attemptForNode(submissionId, "p", 1)!;
+    const fallback = store.latestAttemptForNode(submissionId, "p")!;
+    assert.ok(original.reviewInput && fallback.reviewInput);
+    assert.notEqual(original.reviewInput.operationId, fallback.reviewInput.operationId);
+    assert.deepEqual(fallback.reviewInput.citationManifest, original.reviewInput.citationManifest);
+    assert.equal(fallback.runner, "codex");
+    assert.ok(fallback.model && !fallback.model.includes("claude"));
+  });
+}
+
+test("enabling workflow fallback resumes both quota-stopped judges at their existing join", async (t) => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const preview = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "workflow-persona-model-fallback", enabled });
+  preview(false);
+  t.after(() => preview(false));
+  const store = seedSubmission("weekly-siblings", {
+    ...graph, nodes: graph.nodes.map(node => node.kind === "persona"
+      ? { ...node, persona: { ...node.persona, runner: "claude" } } : node),
+  });
+  const runId = "run-weekly-siblings";
+  const submissionId = "submission-weekly-siblings";
+  const engine = new WorkflowEngine(store, () => {}, {
+    runnerFor: (runner) => providerRetryRunner(async () => {
+      if (runner === "claude") throw new ProviderFailure("You've hit your weekly limit", "api_error");
+      return JSON.stringify({ verdict: "pass", summary: "Approved", confidence: 1,
+        approvalDetails: { reason: "Reviewed", evidence: [] } });
+    }),
+  });
+  t.after(() => engine.stop());
+  engine.activateSubmission(submissionId);
+  engine.start();
+  await waitFor(() => store.latestAttemptForNode(submissionId, "p2")?.state === "cancelled");
+  assert.equal(store.getRun(runId)?.status, "blocked");
+  preview(true);
+  await waitFor(() => store.getRun(runId)?.status === "completed");
+  for (const nodeId of ["p1", "p2"]) {
+    const attempt = store.latestAttemptForNode(submissionId, nodeId)!;
+    assert.equal(attempt.runner, "codex");
+    assert.equal(attempt.attempt, 2);
+    const original = store.attemptForNode(submissionId, nodeId, 1)!;
+    assert.ok(original.reviewInput && attempt.reviewInput);
+    assert.notEqual(attempt.reviewInput.operationId, original.reviewInput.operationId);
+    assert.deepEqual(attempt.reviewInput.citationManifest, original.reviewInput.citationManifest);
+  }
+  assert.equal(store.latestAttemptForNode(submissionId, "session")?.attempt, 1);
+});
+
 test("provider token exhaustion blocks immediately without scheduling a retry", async () => {
   const store = seedSubmission("provider-token", providerRetryGraph);
   let calls = 0;

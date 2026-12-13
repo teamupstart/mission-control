@@ -149,7 +149,12 @@ export function hibernateRefusal(session: HibernationCandidate): string | null {
   if (session.runtime === "sdk" && !capabilities?.sdkDriverStoppable) {
     return `${AGENT_IDENTITY[session.agent].label} runs inside Mission Control, so stopping it would free no memory.`;
   }
-  if (!capabilities?.resumes) return `${AGENT_IDENTITY[session.agent].label} cannot reopen a conversation.`;
+  // An embedded session reopens through its own driver's restore (`SdkSupervisor.wake`), the
+  // one every daemon restart uses - Gemini's is agy's `session/resume` - so only a terminal
+  // session needs the harness's command-line resume (`resumes`).
+  if (session.runtime !== "sdk" && !capabilities?.resumes) {
+    return `${AGENT_IDENTITY[session.agent].label} cannot reopen a conversation.`;
+  }
   const task = session.task;
   if (!task) return "Only a task's session can be hibernated.";
   if (task.status !== "running") return "Its task is not running.";

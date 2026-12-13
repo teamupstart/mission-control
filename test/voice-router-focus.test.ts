@@ -14,24 +14,26 @@ const agent = (name: string, extra: Partial<SpokenName> = {}): SpokenName => ({ 
 
 const NEVER_ASK: VoiceDecider = { ask: async () => { throw new Error("a focus never asks a model"); } };
 
-function harness(options: { roster?: SpokenName[]; separatorWord?: string | null; windows?: string[]; focusBringsForward?: boolean } = {}) {
+function harness(options: { roster?: SpokenName[]; separatorWord?: string | null; windows?: string[]; focusBringsForward?: boolean;
+  hostNowUs?: () => number; prefixRecovery?: boolean } = {}) {
   const roster = options.roster ?? [agent("Steve"), agent("Luna"), agent("Stevie")];
   const cards: VoiceCard[] = [];
   const events: VoiceFocusSessionEvent[] = [];
+  const inboxEvents: Parameters<NonNullable<VoiceQuestions["openInbox"]>>[0][] = [];
   const dictated: { windowId: string; target: string; text: string; capture: string; interim: boolean }[] = [];
   const spoken: { name: string; background: boolean }[] = [];
   const delivered: string[] = [];
   const removed: string[] = [];
   const state = { mode: "listening" as VoiceMode, roster, backend: "fluidaudio" as const, separatorWord: options.separatorWord ?? null,
-    focusBringsForward: options.focusBringsForward ?? false };
+    focusBringsForward: options.focusBringsForward ?? false, prefixRecovery: options.prefixRecovery };
   const questions: VoiceQuestions = {
     pending: () => [], forSession: () => [], resolve: async () => false, publish() {}, removeCompanion: id => removed.push(id), open() {}, confirmFocus() {},
     dictate: (windowId, target, text, capture, interim) => dictated.push({ windowId, target, text, capture, interim }),
-    focusSession: event => events.push(event),
+    focusSession: event => events.push(event), openInbox: event => inboxEvents.push(event),
   };
   const router = new VoiceRouter(() => state, () => ({ enabled: true, seconds: 30 }),
     { deliver: async target => { delivered.push(target.name); return "queued"; } }, card => cards.push(card), NEVER_ASK,
-    undefined, questions, { unsure() {}, stop() {}, focused: (target, background) => spoken.push({ name: target.name, background }) });
+    options.hostNowUs, questions, { unsure() {}, stop() {}, focused: (target, background) => spoken.push({ name: target.name, background }) });
   const disconnect = new Map<string, () => void>();
   for (const windowId of options.windows ?? ["w1"]) disconnect.set(windowId, router.openCards.connect(windowId));
   const focus = (windowId: string, dictationTarget?: string) =>
@@ -44,10 +46,140 @@ function harness(options: { roster?: SpokenName[]; separatorWord?: string | null
     return { key, accepted };
   };
   const entry = (key: string) => router.heard.list().find(item => item.id === key)!;
-  return { router, cards, events, dictated, spoken, delivered, removed, state, say, entry, focus, disconnect };
+  return { router, cards, events, inboxEvents, dictated, spoken, delivered, removed, state, say, entry, focus, disconnect };
 }
 
 const inField = { dictation: { windowId: "w1", target: "field-1" }, captureKey: "cap-1" };
+
+test("Inbox uses the same capture gate as Cancel and focus and never opens a voice card", async () => {
+  for (const [mode, timing, accepted] of [
+    ["listening", {}, true],
+    ["push-to-talk", { localHold: true }, true],
+    ["waiting-for-key", {}, false],
+    ["waiting-for-key", { localHold: true, heldBeforeRelease: true }, true],
+    ["auto-muted", {}, false],
+    ["auto-muted", { localHold: true, heldBeforeRelease: true }, true],
+    ["muted", {}, false],
+  ] as const) {
+    const h = harness({ separatorWord: "inbox" });
+    h.state.mode = mode;
+    const said = await h.say("Um, inbox!", timing);
+    assert.equal(said.accepted, accepted, mode);
+    assert.deepEqual(h.inboxEvents, accepted ? [{ type: "voice_open_inbox", windowId: "w1" }] : []);
+    assert.deepEqual(h.cards, []);
+    assert.deepEqual(h.delivered, []);
+  }
+});
+
+test("Bzz, inbox opens the Inbox only when Bzz is absent from the roster", async () => {
+  const utterance = "Bzz, inbox";
+  const absent = harness({ roster: [agent("Buzz")] });
+  assert.equal((await absent.say(utterance)).accepted, true);
+  assert.deepEqual(absent.inboxEvents, [{ type: "voice_open_inbox", windowId: "w1" }]);
+  assert.deepEqual(absent.cards, []);
+
+  const present = harness({ roster: [agent("Bzz")] });
+  const { key, accepted } = await present.say(utterance);
+  assert.equal(accepted, true);
+  assert.deepEqual(present.inboxEvents, []);
+  assert.equal(present.entry(key).matchedName, "Bzz");
+  assert.equal(present.cards[0]?.parts[0]?.target?.name, "Bzz");
+  assert.equal(present.cards[0]?.parts[0]?.text, "inbox");
+
+  const recovered = harness({ roster: [agent("Bzz")], prefixRecovery: true });
+  const { key: recoveredKey } = await recovered.say("Uh, Bzz, inbox");
+  assert.deepEqual(recovered.inboxEvents, []);
+  assert.equal(recovered.entry(recoveredKey).rule, "recovered-prefix");
+  assert.equal(recovered.cards[0]?.parts[0]?.target?.name, "Bzz");
+});
+
+test("an unclaimed automatic Inbox capture opens at the seven-minute cutoff and is refused when one microsecond older", async () => {
+  const nowUs = 8 * 60 * 1_000_000;
+  const cutoffUs = nowUs - 7 * 60 * 1_000_000;
+  const h = harness({ hostNowUs: () => nowUs });
+  const boundary = await h.say("Inbox", { speechStartHostUs: cutoffUs });
+  assert.equal(boundary.accepted, true);
+  assert.deepEqual(h.inboxEvents, [{ type: "voice_open_inbox", windowId: "w1" }]);
+
+  const stale = await h.say("Inbox", { speechStartHostUs: cutoffUs - 1 });
+  assert.equal(stale.accepted, false);
+  assert.equal(h.inboxEvents.length, 1);
+  assert.deepEqual(h.router.heard.list().map(entry => entry.id), [boundary.key]);
+});
+
+test("Inbox from an editor requests preview retraction while a sentence routes to its agent", async () => {
+  const h = harness();
+  const { key } = await h.say("Inbox", inField);
+  assert.deepEqual(h.inboxEvents, [{ type: "voice_open_inbox", windowId: "w1", dictation: { target: "field-1", capture: "cap-1" } }]);
+  assert.deepEqual(h.dictated, []);
+  assert.equal(h.entry(key).outcome, "control");
+  assert.equal(h.cards.length, 0);
+  await h.say("Steve, check the inbox");
+  assert.equal(h.inboxEvents.length, 1);
+  assert.equal(h.cards.at(-1)?.parts[0]?.text, "check the inbox");
+});
+
+test("Inbox targets the editor that owns the capture, or the focused dashboard when no editor owns it", async () => {
+  const h = harness({ windows: ["w1", "w2"] });
+  const captureKey = "cap-1";
+  h.focus("w1", "field-1");
+  h.router.speechStarted(captureKey, voiceHostTimeUs());
+  try {
+    assert.equal(await h.router.probeDictationCapture(captureKey, () => true, "Um,"), true);
+    assert.deepEqual(h.dictated, [{ windowId: "w1", target: "field-1", text: "Um,", capture: captureKey, interim: true }]);
+    h.focus("w2");
+    assert.equal(h.router.openCards.focusWindow(), "w2");
+
+    const { accepted } = await h.say("Um, inbox", { captureKey });
+    assert.equal(accepted, true);
+    assert.deepEqual(h.inboxEvents, [{
+      type: "voice_open_inbox",
+      windowId: "w1",
+      dictation: { target: "field-1", capture: captureKey },
+    }]);
+  } finally {
+    h.router.speechFinished(captureKey);
+  }
+
+  const previousEvents = h.inboxEvents.length;
+  assert.equal((await h.say("Inbox")).accepted, true);
+  assert.deepEqual(h.inboxEvents.slice(previousEvents), [{ type: "voice_open_inbox", windowId: "w2" }]);
+});
+
+test("Inbox without a dashboard consumes the capture and records only a Recently heard failure", async () => {
+  const h = harness({ windows: [] });
+  const { key, accepted } = await h.say("Inbox", { localHold: true });
+  assert.equal(accepted, true);
+  const { rule, outcome, detail } = h.entry(key);
+  assert.deepEqual({ rule, outcome, detail }, {
+    rule: "open-inbox",
+    outcome: "failed",
+    detail: "Open the Mission Control dashboard, then say Inbox again.",
+  });
+  assert.deepEqual(h.inboxEvents, []);
+  assert.deepEqual(h.cards, []);
+  assert.deepEqual(h.delivered, []);
+});
+
+test("an Inbox command is withheld from an editor preview while a sentence about the inbox is typed", async () => {
+  const h = harness({ roster: [agent("Bzz")] });
+  h.focus("w1", "field-1");
+  h.router.speechStarted("cap-1", voiceHostTimeUs());
+  try {
+    assert.equal(await h.router.probeDictationCapture("cap-1", () => true, "Zzzt. Inbox."), true);
+    assert.equal(h.dictated.length, 0);
+    const ordinary = ["Check the inbox", "Bzz, inbox"];
+    for (const text of ordinary) assert.equal(await h.router.probeDictationCapture("cap-1", () => true, text), true);
+    assert.deepEqual(h.dictated, ordinary.map(text => ({ windowId: "w1", target: "field-1", capture: "cap-1", text, interim: true })));
+    assert.deepEqual(h.inboxEvents, [], "previews never open the Inbox");
+    assert.equal((await h.say("Bzz, inbox", { captureKey: "cap-1" })).accepted, true);
+    assert.deepEqual(h.dictated.at(-1), { windowId: "w1", target: "field-1", capture: "cap-1", text: "Bzz, inbox", interim: false });
+    assert.deepEqual(h.inboxEvents, []);
+    assert.deepEqual(h.cards, []);
+  } finally {
+    h.router.speechFinished("cap-1");
+  }
+});
 
 test("focus Steve sends the focused window a request; a completed focus shows no card and says who", async () => {
   const h = harness();

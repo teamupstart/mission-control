@@ -65,7 +65,8 @@ const PANE = { plugin: 'mission-control', component: 'Pane', requestId: 'mission
 const ABOVE = { plugin: 'mission-control', component: 'AbovePrompt', requestId: 'above', props: { hasSurvey: false }, surface: 'terminal' }
 
 test('flag on: registers, opens the pane, and draws the banner and the band with its 1 button', async ($, on) => {
-  const seen = world(on, { flag: true })
+  const seen = dispatchWorld(on)
+  on('session.turns', () => ({ value: 0 })) // a fresh session: the engine needs this answered, and 0 lets the start-up banner draw
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
   await settle(() => Boolean(seen.state.inbox))
   expect(seen.urls.some((u) => u.endsWith('/dispatch/sessions'))).toBe(true)
@@ -80,20 +81,25 @@ test('flag on: registers, opens the pane, and draws the banner and the band with
   expect(await surveyed.find({ type: 'Button', key: 'open-needs-you' })).toBe(undefined)
   await surveyed.unmount()
   const ui = await $.ui.mount(ABOVE)
-  expect((await ui.find({ type: 'Text', text: /Mission Control   / }))?.text).toBe('◆ Mission Control   ● Claude Code')
+  // The pane is already open, so the banner is the mod's own line (the fixture's daemon version differs from the mod's).
+  expect(await ui.find({ type: 'Text', text: /mod and daemon versions differ/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: 'Mission Control' })).toBeTruthy()
   const button = await ui.find({ type: 'Button', key: 'open-needs-you' })
   expect(button).toBeTruthy()
-  // The band reads: worst-state glyph, then coloured counts, then the 1 Open button.
+  // The band reads: worst-state glyph, then coloured counts (blocked only above zero), then the pane toggle.
   expect(await ui.find({ type: 'Text', text: '1 waiting' })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: '0 blocked' })).toBeTruthy()
-  expect((await ui.find({ type: 'Button', key: 'open-needs-you' }))?.text).toMatch(/1 Open/)
-  // Pressing the rendered button reopens the pane on Needs you, with focus.
+  expect(await ui.find({ type: 'Text', text: '0 blocked' })).toBe(undefined)
+  expect(button?.props.label).toBe('1 Close')
   const pane = await $.ui.mount(PANE)
   // The pane draws the two tabs, Needs you first, with the one waiting item open.
   expect(await pane.find({ type: 'Button', key: 'tab-i Needs you' })).toBeTruthy()
   expect(await pane.find({ type: 'Button', key: 'tab-t Tasks' })).toBeTruthy()
   expect((await pane.find({ type: 'Text', text: /Keep\?/ }))?.text).toBe('  Keep?')
   await pane.unmount()
+  // The pane is open, so the button closes it; pressing it again reopens the pane on Needs you, with focus.
+  await ui.press({ key: 'open-needs-you' })
+  await settle(() => seen.closed.length >= 1)
+  expect(seen.closed).toEqual(['mission'])
   await ui.press({ key: 'open-needs-you' })
   await settle(() => seen.openArgs.length >= 2)
   expect(seen.openArgs.at(-1).focus).toBe(true)
@@ -208,11 +214,12 @@ test('session end stops the scheduled inbox poll', async ($, on) => {
 })
 
 test('a new session starts clean: the last session\'s banner and band do not show when the flag is off', async ($, on) => {
-  const seen = world(on, { flag: true })
+  const seen = dispatchWorld(on)
+  on('session.turns', () => ({ value: 0 })) // a fresh session: the engine needs this answered, and 0 lets the start-up banner draw
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
   await settle(() => Boolean(seen.state.inbox))
   const before = await $.ui.mount(ABOVE)
-  expect((await before.find({ type: 'Text', text: /Mission Control   / }))?.text).toBe('◆ Mission Control   ● Claude Code')
+  expect(await before.find({ type: 'Text', text: /mod and daemon versions differ/ })).toBeTruthy()
   await before.unmount()
 
   expect(seen.opened).toEqual(['mission'])
@@ -590,11 +597,15 @@ test('overlapping session starts: the replacement owns dispatch and the held sta
 
 test('a refused pane open from the band button is logged, not left unhandled', async ($, on) => {
   const seen = dispatchWorld(on)
+  on('session.turns', () => ({ value: 0 })) // a fresh session: the engine needs this answered, and 0 lets the start-up banner draw
   const logs = []
   on('ui.log', (_, e) => { logs.push(e.text); return { value: undefined } })
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
   await settle(() => Boolean(seen.state.inbox))
   const ui = await $.ui.mount(ABOVE)
+  // The pane is open, so the first press closes it; the next press then has to open it, and that is refused.
+  await ui.press({ key: 'open-needs-you' })
+  await settle(() => seen.closed.length >= 1)
   seen.failOpen = true
   await ui.press({ key: 'open-needs-you' })
   await settle(() => logs.some((t) => /the 1 button failed: /.test(t)))
@@ -964,7 +975,8 @@ const LAUNCHER_LINE = '◆ The Mission Control start menu could not open. Run /m
 const reasonText = async (ui) => (await ui.find({ type: 'Text', text: /◆ (Mission Control isn't|Headless mode is off|The Mission Control start menu)/ }))?.text
 
 test('reason line: a daemon that is not running draws one line above the prompt, and recovery removes it', async ($, on) => {
-  const seen = world(on, { flag: true })
+  const seen = dispatchWorld(on)
+  on('session.turns', () => ({ value: 0 })) // a fresh session: the engine needs this answered, and 0 lets the start-up banner draw
   seen.reply = () => { throw new Error('connection refused') }
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
   await settle(() => seen.urls.length > 0)
@@ -977,7 +989,7 @@ test('reason line: a daemon that is not running draws one line above the prompt,
   await settle(() => seen.statuses.length > 0)
   ui = await $.ui.mount(ABOVE)
   expect(await reasonText(ui)).toBe(undefined)
-  expect(await ui.find({ type: 'Text', text: /Dispatch, check on/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Button', key: 'open-needs-you' })).toBeTruthy()
   await ui.unmount()
 })
 

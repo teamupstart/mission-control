@@ -53,6 +53,9 @@ test("Setup shows the Antigravity CLI's install, version gate and sign-in only w
   await expect(cli).toHaveCount(0);
   await expect(auth).toHaveCount(0);
   await expect(page.getByText("Antigravity CLI", { exact: true })).toHaveCount(0);
+  const catalog = await page.request.get(`${daemon.baseURL}/api/harnesses/models?refresh=1`);
+  expect(catalog.ok()).toBe(true);
+  expect((await catalog.json()).gemini.source).toBe("shipped");
   expect(agyRecords()).toEqual([]);
 
   // Flag on, signed out: installed with its version, and the sign-in row says what to run.
@@ -97,8 +100,8 @@ test("Setup shows the Antigravity CLI's install, version gate and sign-in only w
 
   // Read-only: with the flag on, agy was asked for its version, its usage and (by the model
   // catalog) its models, never a prompt or a session.
-  const argvs = new Set(agyRecords().map((r) => r.argv.join(" ")));
-  expect([...argvs].sort()).toEqual(["--version", "models", "usage --json"]);
+  await expect.poll(() => agyRecords().some((r) => r.argv.join(" ") === "models")).toBe(true);
+  expect([...new Set(agyRecords().map((r) => r.argv.join(" ")))].sort()).toEqual(["--version", "models", "usage --json"]);
 
   // Flag off again: the rows leave the open panel.
   await setFlag(false);

@@ -403,3 +403,23 @@ test("the service remains exhaustive when its specs are traversed generically", 
   assert.deepEqual(Object.keys(result), [...AGENT_TYPES]);
   assert.deepEqual(seen, ["pi"]);
 });
+
+test("disabling discovery returns shipped models even when a live catalog was cached", async () => {
+  let enabled = false;
+  let probes = 0;
+  const service = new HarnessModelCatalogService({
+    specs: specs(async () => {
+      probes++;
+      return { ok: true, choices: [liveChoice] };
+    }),
+    discoveryEnabled: () => enabled,
+  });
+
+  assert.equal((await service.getCatalogs({ refresh: true })).pi.source, "shipped");
+  assert.equal(probes, 0);
+  enabled = true;
+  assert.equal((await service.getCatalogs()).pi.source, "live");
+  enabled = false;
+  assert.equal((await service.getCatalogs()).pi.source, "shipped");
+  assert.equal(probes, 1);
+});

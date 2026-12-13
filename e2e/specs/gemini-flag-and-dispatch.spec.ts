@@ -69,11 +69,16 @@ test("the Gemini flag defaults off, propagates live across windows, and gates Ha
   expect((await createTask("Flagged off Gemini task")).status).toBe(400);
 
   // 2. Toggle on in Window A -> Window B reveals the Gemini (Antigravity) card live, without reload.
+  const liveCatalog = peer.waitForResponse(async (response) =>
+    response.url().endsWith("/api/harnesses/models") && response.ok() &&
+    (await response.json()).gemini.source === "live",
+  );
   await geminiFlagToggle(page).click();
   await expect(geminiFlagToggle(page)).toHaveAccessibleName(`${FLAG}: on`);
 
   const geminiCard = peer.locator('[data-anchor="harnesses/gemini"]');
   await expect(geminiCard).toBeVisible();
+  await liveCatalog;
   await expect(geminiCard.getByText("Gemini (Antigravity)", { exact: true })).toBeVisible();
   const model = geminiCard.getByRole("combobox", { name: "Default model for dispatched Gemini (Antigravity) sessions" });
   await expect(model).toBeVisible();

@@ -1,3 +1,4 @@
+import type { CardIllustration } from "@shared/whats-new.ts";
 import type { MissionRoute } from "../workflows/useWorkflowRoute.ts";
 import { tourContent } from "./content.ts";
 import type { TourId } from "./contracts.ts";
@@ -19,7 +20,7 @@ export interface TourEntry {
   preview: {
     summary: string;
     outcomes: readonly [string, string, string];
-    illustration?: "work" | "review" | "library" | "setup" | "residents" | "voice";
+    illustration?: CardIllustration;
   };
   /** Settings discovery copy for the footer and Setup gallery. */
   settings: {

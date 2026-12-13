@@ -13,6 +13,7 @@ export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
   {
     id: "tours", introducedIn: "2.0.0", featureFlag: "setup-tours", title: "Explore guided tours",
     body: "Choose a walkthrough in Setup to practice a workflow on your own dashboard.",
+    illustration: "setup",
     action: { label: "Open Setup", target: "settings/setup" },
   },
   {

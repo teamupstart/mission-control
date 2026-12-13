@@ -4,6 +4,7 @@ import { availableCardCategory, type WhatsNewCard } from "@shared/whats-new.ts";
 import { api } from "../lib/api.ts";
 import { FeatureFlagsContext } from "../useFeatureFlag.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { TourCardArt } from "./TourPicker.tsx";
 
 interface CardControls {
   shortcutsReady: boolean;
@@ -14,8 +15,10 @@ interface CardControls {
 export function WhatsNew({ cards, ...controls }: { cards: WhatsNewCard[] } & CardControls) {
   return (
     <section className="whats-new" aria-labelledby="whats-new-heading">
-      <h2 id="whats-new-heading">What's new</h2>
-      {cards.map(card => <Announcement key={card.id} card={card} {...controls} />)}
+      <div className="whats-new-stack">
+        <h2 id="whats-new-heading">What's new</h2>
+        {cards.map(card => <Announcement key={card.id} card={card} {...controls} />)}
+      </div>
     </section>
   );
 }
@@ -42,25 +45,29 @@ function Announcement({ card, shortcutsReady, canOpenShortcut, onAcknowledged }:
   }
 
   return (
-    <article className="app-banner" aria-label={card.title}>
-      <div className="app-banner-copy">
-        <strong>{card.title}</strong>
+    <article className="whats-new-card" aria-label={card.title}>
+      <TourCardArt kind={card.illustration} />
+      <div className="whats-new-copy">
+        <h3>{card.title}</h3>
         <p>{card.body}</p>
         {failed && <p role="alert" className="settings-error">Couldn’t save your dismissal. Try again.</p>}
-      </div>
-      <div className="app-banner-actions">
-        {card.action && target && (
-          <Tooltip label={shortcutsReady ? "Open these settings and dismiss this card" : "Available when Fleet reconnects"}>
-            <button type="button" className="btn btn-primary" disabled={busy || !shortcutsReady} onClick={() => void acknowledge(target)}>
-              {card.action.label}
-            </button>
-          </Tooltip>
-        )}
-        <Tooltip label="Dismiss this card in all windows">
-          <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void acknowledge()}>
-            Dismiss
-          </button>
-        </Tooltip>
+        <footer>
+          <small>v{card.introducedIn}</small>
+          <div className="whats-new-actions">
+            <Tooltip label="Dismiss this card in all windows">
+              <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void acknowledge()}>
+                Dismiss
+              </button>
+            </Tooltip>
+            {card.action && target && (
+              <Tooltip label={shortcutsReady ? "Open these settings and dismiss this card" : "Available when Fleet reconnects"}>
+                <button type="button" className="btn btn-send" disabled={busy || !shortcutsReady} onClick={() => void acknowledge(target)}>
+                  {card.action.label}<span aria-hidden="true">↗</span>
+                </button>
+              </Tooltip>
+            )}
+          </div>
+        </footer>
       </div>
     </article>
   );

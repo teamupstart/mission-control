@@ -19,7 +19,8 @@ the rule for which buttons the shortcut can press, shared by the overlay and the
 
 # What's new cards
 
-After an upgrade, **What's new** introduces selected features above the fleet.
+After an upgrade, **What's new** stacks illustrated cards above the fleet. Each
+card shows the release version. On narrow screens the artwork moves above the text.
 A released card appears automatically. If a feature has a
 flag, its card waits until you enable it. Turning the flag off hides the card without
 dismissing it.
@@ -30,7 +31,9 @@ You can still choose **Dismiss**. Closing the app leaves unread cards for next t
 cards already released, even for features you enable later.
 
 The [registry](../src/server/whats-new-registry.ts) sets display order. Use the release
-version for `introducedIn` and the feature's registered id for `featureFlag`. An optional
+version for `introducedIn` and the feature's registered id for `featureFlag`. Set
+`illustration` to a tour illustration such as `setup` or `voice`, or omit it for
+the default work board. An optional
 `action` pairs a label with a target such as `settings/voice`. The shortcut appears only
 when the Settings category is available.
 

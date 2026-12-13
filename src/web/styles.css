@@ -4055,26 +4055,52 @@ body {
 
 .whats-new {
   flex: none;
-  max-height: 36dvh;
+  max-height: 46dvh;
   overflow: auto;
-  padding: 12px 22px;
+  padding: 16px 22px 18px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-2);
 }
-.whats-new h2 {
-  font-size: 13px;
-  margin: 0 0 8px;
+.whats-new-stack {
+  display: grid;
+  gap: 12px;
+  max-width: 1024px;
+  margin-inline: auto;
 }
-.whats-new .app-banner {
-  margin: 0;
+.whats-new h2 { margin: 0; font-size: 14px; font-weight: 640; }
+.whats-new-card {
+  display: grid;
+  grid-template-columns: clamp(210px, 26%, 292px) minmax(0, 1fr);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
   overflow-wrap: anywhere;
 }
-.whats-new .app-banner + .app-banner {
-  margin-top: 8px;
+.whats-new-card .tour-card-art {
+  border-bottom: 0;
+  border-right: 1px solid var(--border);
+  padding: 14px;
 }
-.whats-new .app-banner-actions {
+.whats-new-copy { display: flex; flex-direction: column; padding: 16px 16px 14px 20px; }
+.whats-new-copy h3 { margin: 0 0 5px; font-size: 16px; font-weight: 620; }
+.whats-new-copy p { margin: 0 4px 12px 0; font-size: 13px; line-height: 1.5; }
+.whats-new-copy p:not(.settings-error) { color: var(--muted); }
+.whats-new-card footer, .whats-new-actions, .whats-new-actions .btn {
+  display: flex;
+  align-items: center;
   flex-wrap: wrap;
-  max-width: 100%;
+  gap: 6px;
+}
+.whats-new-card footer { justify-content: space-between; margin-top: auto; }
+.whats-new-card small { font: 11px var(--mono); color: var(--muted); }
+.whats-new-actions .btn-ghost { padding-inline: 7px; }
+.whats-new-actions .btn span { font-size: 10px; }
+@media (max-width: 620px) {
+  .whats-new { padding: 14px; max-height: 62dvh; }
+  .whats-new-card { grid-template-columns: minmax(0, 1fr); }
+  .whats-new-card .tour-card-art { border-right: 0; border-bottom: 1px solid var(--border); padding: 8px; }
+  .whats-new-card .tour-card-art .tour-picker-illustration { max-width: 210px; }
 }
 
 /* ---- top bar ---- */
@@ -43245,7 +43271,7 @@ body.foreman-sidecar-open .modal-backdrop {
 .setup-tour-card small { font: 11px var(--mono); color: var(--muted); }
 .setup-tour-card .btn { display: inline-flex; gap: 6px; align-items: center; }
 .setup-tour-card .btn span { font-size: 10px; }
-.setup-tour-art {
+.tour-card-art {
   --tour-tone: var(--working);
   display: grid;
   place-items: center;
@@ -43256,19 +43282,19 @@ body.foreman-sidecar-open .modal-backdrop {
     radial-gradient(circle, color-mix(in oklab, var(--muted) 16%, transparent) 1px, transparent 1px) center / 12px 12px,
     var(--bg-2);
 }
-.setup-tour-art[data-kind="setup"] { --tour-tone: var(--idle); }
-.setup-tour-art[data-kind="library"] { --tour-tone: var(--purple); }
-.setup-tour-art[data-kind="review"] { --tour-tone: var(--attention); }
-.setup-tour-art[data-kind="residents"] { --tour-tone: var(--delegated); }
-.setup-tour-art[data-kind="voice"] { --tour-tone: var(--voice-listening); }
-.setup-tour-art .tour-picker-illustration { max-width: 252px; }
-.setup-tour-art .tour-art-accent { fill: var(--tour-tone); }
-.setup-tour-art .tour-art-panel { stroke: color-mix(in oklab, var(--muted) 32%, var(--border)); }
+.tour-card-art[data-kind="setup"] { --tour-tone: var(--idle); }
+.tour-card-art[data-kind="library"] { --tour-tone: var(--purple); }
+.tour-card-art[data-kind="review"] { --tour-tone: var(--attention); }
+.tour-card-art[data-kind="residents"] { --tour-tone: var(--delegated); }
+.tour-card-art[data-kind="voice"] { --tour-tone: var(--voice-listening); }
+.tour-card-art .tour-picker-illustration { max-width: 252px; }
+.tour-card-art .tour-art-accent { fill: var(--tour-tone); }
+.tour-card-art .tour-art-panel { stroke: color-mix(in oklab, var(--muted) 32%, var(--border)); }
 
 /* Keep two rows of launch buttons visible above the voice bar on short laptops. */
 @media (max-height: 780px) {
-  .setup-tour-art { padding: 8px; }
-  .setup-tour-art .tour-picker-illustration { max-width: 216px; }
+  .setup-tour-card .tour-card-art { padding: 8px; }
+  .setup-tour-card .tour-picker-illustration { max-width: 216px; }
   .setup-tour-card h3 { margin-top: 11px; }
   .setup-tour-card p { margin-bottom: 10px; }
   .setup-tour-card footer { padding-bottom: 12px; }

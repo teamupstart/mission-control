@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from "react";
+import type { CardIllustration } from "@shared/whats-new.ts";
 import type { TourCatalogEntry } from "../tour/catalog.ts";
 import type { TourId } from "../tour/contracts.ts";
 import { containTourTab } from "../tour/focus-containment.ts";
@@ -7,7 +8,7 @@ import { TOUR_PREFERENCE_ERROR } from "./TourPreferenceNotice.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /** Decorative product shapes, with a generic preview for future catalog registrations. */
-export function TourIllustration({ kind }: { kind: TourCatalogEntry["preview"]["illustration"] }): React.JSX.Element {
+function TourIllustration({ kind }: { kind?: CardIllustration }): React.JSX.Element {
   return (
     <svg className="tour-picker-illustration" viewBox="0 0 440 148" aria-hidden="true" focusable="false">
       <rect className="tour-art-panel" x="12" y="8" width="416" height="132" rx="10" />
@@ -69,6 +70,14 @@ export function TourIllustration({ kind }: { kind: TourCatalogEntry["preview"]["
         </g>)}
       </>}
     </svg>
+  );
+}
+
+export function TourCardArt({ kind = "work" }: { kind?: CardIllustration }) {
+  return (
+    <div className="tour-card-art" data-kind={kind}>
+      <TourIllustration kind={kind} />
+    </div>
   );
 }
 

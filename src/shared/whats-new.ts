@@ -1,12 +1,15 @@
 import { resolveFeatureFlag, type FeatureFlagId, type FeatureFlagsConfig } from "./feature-flags.ts";
 import { isSettingsCategory, settingsCategoryAvailable, type SettingsCategoryId } from "./settings-registry.ts";
 
+export type CardIllustration = "work" | "review" | "library" | "setup" | "residents" | "voice";
+
 export interface WhatsNewCard {
   id: string;
   introducedIn: string;
   featureFlag?: FeatureFlagId;
   title: string;
   body: string;
+  illustration?: CardIllustration;
   action?: { label: string; target: `settings/${SettingsCategoryId}` };
 }
 

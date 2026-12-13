@@ -119,10 +119,35 @@ test("an upgrade shows unflagged cards immediately and follows feature and short
   await expect(tours).toBeVisible();
   await expect(stack.getByRole("article")).toHaveCount(2);
   await expect(tours).toContainText("Choose a walkthrough");
+  await expect(board.getByText("v1.9.0", { exact: true })).toBeVisible();
+  await expect(tours.getByText("v2.0.0", { exact: true })).toBeVisible();
+  for (const card of [board, tours]) {
+    const art = card.locator("svg");
+    await expect(art).toBeVisible();
+    await expect(art).toHaveAttribute("aria-hidden", "true");
+    const illustration = (await art.boundingBox())!;
+    const heading = (await card.getByRole("heading").boundingBox())!;
+    expect(illustration.x + illustration.width).toBeLessThan(heading.x);
+  }
+  await expect(tours.getByRole("button", { name: "Open Setup" })).toBeInViewport({ ratio: 1 });
   const first = (await board.boundingBox())!;
   expect((await tours.boundingBox())!.y).toBeGreaterThanOrEqual(first.y + first.height);
   await expect(peer.getByRole("region", { name: "What's new" })).toHaveCount(0);
   await capture(page, "stack");
+  await test.step("narrow cards place the illustration above the text and keep actions reachable", async () => {
+    const desktop = page.viewportSize()!;
+    await page.setViewportSize({ width: 390, height: 844 });
+    const art = (await tours.locator("svg").boundingBox())!;
+    expect(art.y + art.height).toBeLessThan((await tours.getByRole("heading").boundingBox())!.y);
+    expect(await stack.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    const open = tours.getByRole("button", { name: "Open Setup" });
+    await open.scrollIntoViewIfNeeded();
+    await expect(tours).toBeInViewport({ ratio: 1 });
+    await expect(open).toBeInViewport({ ratio: 1 });
+    await expect(tours.getByRole("button", { name: "Dismiss" })).toBeInViewport({ ratio: 1 });
+    await capture(page, "stack-narrow");
+    await page.setViewportSize(desktop);
+  });
   await peer.goto(daemon.baseURL);
   const peerStack = peer.getByRole("region", { name: "What's new" });
   await expect(peerStack.getByRole("article")).toHaveCount(2);

@@ -22,7 +22,7 @@ const { SettingsBackupService } = await import("../src/server/settings-backups/s
 const { SettingsBackupStore } = await import("../src/server/settings-backups/store.ts");
 const { ResidentManager } = await import("../src/server/residents/manager.ts");
 const store = await import("../src/server/residents/store.ts");
-const { BUILTIN_RESIDENTS, builtinResidentProfileId, builtinResidentsFrom } =
+const { BUILTIN_RESIDENTS, builtinResidentProfileId, builtinResidentsForFallbackPreview, builtinResidentsFrom } =
   await import("../src/server/residents/builtin-residents.ts");
 const { BUILTIN_RESIDENT_SOURCES } = await import("../src/server/residents/builtin-residents.generated.ts");
 const { RESIDENT_LIMITS, ResidentProfileRevisionSchema, residentProfileChoiceName } = await import("../src/shared/residents.ts");
@@ -142,8 +142,7 @@ test("the fallback upgrade appends built-in revisions and preserves pinned and o
   const beforeUpgrade = BUILTIN_RESIDENTS.map((entry) => {
     if (entry.id === COPILOT) return entry;
     const { fallback: _fallback, ...execution } = entry.settings.execution;
-    const mcp = entry.id === SIDEKICK ? { ...entry.settings.mcp, nativeSources: "all" as const } : entry.settings.mcp;
-    return { ...entry, settings: { ...entry.settings, execution, mcp } };
+    return { ...entry, settings: { ...entry.settings, execution } };
   });
   store.reconcileBuiltinResidentProfiles(beforeUpgrade, 1);
   const sidekick = store.getResidentProfile(SIDEKICK)!;
@@ -160,8 +159,36 @@ test("the fallback upgrade appends built-in revisions and preserves pinned and o
     assert.deepEqual(store.residentProfileRevision(id, 1), beforeUpgrade.find((entry) => entry.id === id)?.settings);
   }
   assert.deepEqual(store.getResidentProfile("sidekick-copy"), copy);
-  assert.equal(store.getResidentProfile(SIDEKICK)?.settings.mcp.nativeSources, "pinned");
+  assert.equal(store.getResidentProfile(SIDEKICK)?.settings.mcp.nativeSources, "all");
   assert.deepEqual(store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 4), []);
+});
+
+test("the fallback preview changes only the shipped Sidekick MCP mode for new launches", () => {
+  store.reconcileBuiltinResidentProfiles(builtinResidentsForFallbackPreview(false), 1);
+  const native = store.getResidentProfile(SIDEKICK)!;
+  assert.equal(native.settings.mcp.nativeSources, "all");
+  store.createResidentProfile({
+    id: "sidekick-copy",
+    settings: { ...native.settings, identity: { ...native.settings.identity, name: "Sidekick copy" } },
+    at: 2,
+  });
+  const copy = store.getResidentProfile("sidekick-copy");
+
+  const enabled = store.reconcileBuiltinResidentProfiles(builtinResidentsForFallbackPreview(true), 3);
+  assert.deepEqual(enabled.map(({ id }) => id), [SIDEKICK]);
+  const pinned = enabled[0]!;
+  assert.equal(pinned.revision, 2);
+  assert.equal(pinned.settings.mcp.nativeSources, "pinned");
+  assert.equal(pinned.settings.execution.fallback?.model, "gpt-6.1-terra");
+  assert.deepEqual(store.residentProfileRevision(SIDEKICK, 1), native.settings);
+  assert.deepEqual(store.reconcileBuiltinResidentProfiles(builtinResidentsForFallbackPreview(true), 4), []);
+
+  const disabled = store.reconcileBuiltinResidentProfiles(builtinResidentsForFallbackPreview(false), 5);
+  assert.deepEqual(disabled.map(({ id }) => id), [SIDEKICK]);
+  assert.equal(disabled[0]?.revision, 3);
+  assert.deepEqual(disabled[0]?.settings, native.settings);
+  assert.deepEqual(store.residentProfileRevision(SIDEKICK, 2), pinned.settings);
+  assert.deepEqual(store.getResidentProfile("sidekick-copy"), copy);
 });
 
 test("the Inspector reference-name upgrade preserves the prior pinned revision", () => {

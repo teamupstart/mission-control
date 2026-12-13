@@ -148,8 +148,8 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
     // can add its own instructions.
     persona: "sidekick",
     identity: { referenceName: "Sidekick" },
-    // Automatic handoffs require a pinned set so both harnesses can verify the same servers.
-    mcp: { nativeSources: "pinned" },
+    // Claude loads the operator's native plugins and account connectors in normal use.
+    mcp: { nativeSources: "all" },
     execution: SONNET_EXTRA_HIGH_EXECUTION,
     board: { colorId: "teal", label: null, pin: true },
     // On call: it runs its opening turn and then acts only when the operator talks to it. A
@@ -220,3 +220,11 @@ export const BUILTIN_RESIDENTS: readonly BuiltinResident[] = builtinResidentsFro
   BUILTIN_RESIDENT_SOURCES,
   BUILTIN_RESIDENT_SETTINGS,
 );
+
+export function builtinResidentsForFallbackPreview(enabled: boolean): readonly BuiltinResident[] {
+  if (!enabled) return BUILTIN_RESIDENTS;
+  // Automatic handoffs require a pinned set so both harnesses can verify the same servers.
+  return BUILTIN_RESIDENTS.map((profile) => profile.id === builtinResidentProfileId("sidekick")
+    ? { ...profile, settings: { ...profile.settings, mcp: { ...profile.settings.mcp, nativeSources: "pinned" } } }
+    : profile);
+}

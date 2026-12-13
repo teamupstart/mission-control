@@ -91,7 +91,7 @@ test("Sidekick ships as a launchable built-in that names the Sidekick Persona an
   assert.equal(authority.controlOtherSessions, true, "the same desktop-Launch grant as Agent Shepherd");
   assert.notEqual(authority.inspectOtherSessions, true, "control, not the inspector's read-only grant");
   assert.equal(loop.spendCapUsd, 40, "a rolling 24-hour cap, as Agent Shepherd");
-  assert.equal(mcp.nativeSources, "pinned", "the fallback checks the launch-time MCP snapshot");
+  assert.equal(mcp.nativeSources, "all", "Sidekick keeps native plugins and connectors with the fallback preview off");
   assert.equal(manager().settingsProblem(sidekick.settings), null, "the shipped settings are launchable");
 });
 

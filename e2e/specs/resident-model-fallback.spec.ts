@@ -140,10 +140,17 @@ test("a Claude resident with a weekly limit reported only in the assistant error
 
 test("the shipped Sidekick answers on GPT-6.1 Terra after Claude runs out of usage", async ({ daemon, dashboard: page }) => {
   seedCodexContextWindow(daemon, "gpt-6.1-terra");
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "resident-model-fallback", enabled: true }, "PUT");
   await page.setViewportSize({ width: 1500, height: 1000 });
   await page.goto(`${daemon.baseURL}/#/residents/builtin%3Asidekick`);
   const profile = page.getByRole("region", { name: "Resident profile Sidekick" });
+  const sources = profile.getByRole("region", { name: "MCP servers" });
+  const allNative = sources.getByRole("radio", { name: "All native sources (not pinned)" });
+  await expect(allNative).toBeChecked();
+  await capture(sources, "sidekick-native-sources-preview-off");
+
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "resident-model-fallback", enabled: true }, "PUT");
+  await expect(sources.getByRole("radio", { name: "Pinned at launch" })).toBeChecked();
+  await capture(sources, "sidekick-pinned-sources-preview-on");
   const execution = profile.getByRole("region", { name: "Harness, model and effort", exact: true });
   const advanced = execution.locator("summary").filter({ hasText: "Advanced: model fallback" });
   await expect(advanced).toContainText("· Codex · GPT-6.1 Terra");
@@ -178,4 +185,8 @@ test("the shipped Sidekick answers on GPT-6.1 Terra after Claude runs out of usa
     .toMatchObject({ agent: "codex", model: "gpt-6.1-terra", effort: "xhigh" });
   await page.mouse.move(0, 0);
   await capture(band, "sidekick-fallback-run");
+
+  await page.goto(`${daemon.baseURL}/#/residents/builtin%3Asidekick`);
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "resident-model-fallback", enabled: false }, "PUT");
+  await expect(allNative).toBeChecked();
 });

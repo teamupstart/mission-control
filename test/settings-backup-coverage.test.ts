@@ -119,6 +119,7 @@ test("the initial app_config key and value-class partition is pinned", () => {
       "foreman.lease",
       "harnesses",
       "inspector",
+      "installation.predatesNamePrompt",
       "instructions.standing",
       // Whether this Mac should be kept awake. `operational` with NO backup domain: a snapshot
       // restored from another installation must not hold a laptop awake.
@@ -195,11 +196,11 @@ test("the initial app_config key and value-class partition is pinned", () => {
       assert.ok(Object.values(entry.classification.fields).every((value) => value === "setting"));
     }
   }
-  // Every UI field is a setting except the two achievements keys, which stay `operational` until
-  // Settings > Achievements gives them an owner (achievements Phase 4).
+  // Keep the prompt acknowledgement local across restores, along with achievement state.
   assert.equal(APP_CONFIG_ENTRIES.ui.classification.kind, "fields");
   if (APP_CONFIG_ENTRIES.ui.classification.kind === "fields") {
-    const { achievementsEnabled, achievementsChime, ...uiSettings } = APP_CONFIG_ENTRIES.ui.classification.fields;
+    const { achievementsEnabled, achievementsChime, namePromptSeen, ...uiSettings } = APP_CONFIG_ENTRIES.ui.classification.fields;
+    assert.equal(namePromptSeen, "operational");
     assert.deepEqual({ achievementsEnabled, achievementsChime }, { achievementsEnabled: "operational", achievementsChime: "operational" });
     assert.ok(Object.values(uiSettings).every((value) => value === "setting"));
   }
@@ -237,6 +238,8 @@ test("the initial app_config key and value-class partition is pinned", () => {
   assert.equal(APP_CONFIG_ENTRIES.costOtelLastSeen.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.setupBanner.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.setupBanner.backupDomain, null);
+  assert.equal(APP_CONFIG_ENTRIES.predatesNamePrompt.classification.valueClass, "operational");
+  assert.equal(APP_CONFIG_ENTRIES.predatesNamePrompt.backupDomain, null);
   assert.equal(APP_CONFIG_ENTRIES.keepAwake.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.keepAwake.backupDomain, null);
   assert.equal(APP_CONFIG_ENTRIES.shapingSignIn.classification.valueClass, "operational");

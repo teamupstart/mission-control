@@ -677,7 +677,7 @@ test("the login picker advertises voice practice to a profile that predates it, 
     db.prepare(
       `INSERT INTO app_config (key, value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-    ).run("ui", JSON.stringify({ showToursOnStartup: false, announcedTours: ["residents"] }));
+    ).run("ui", JSON.stringify({ showToursOnStartup: false, namePromptSeen: true, announcedTours: ["residents"] }));
   });
   await page.goto(`${daemon.baseURL}/#/fleet`);
   const picker = page.getByRole("dialog", { name: "Explore Mission Control" });

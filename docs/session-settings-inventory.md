@@ -36,6 +36,7 @@ follow the dashboard's feature and build gates.
 | `headless-idle-band` | 2 | Read/write | UI config `idleBandHidden`; `mission_settings` key `ui.idleBandHidden` |
 | `keyboard-*` | 2 | Read/write | One UI config `keybindings` chord per `ACTIONS` entry. Reset one chord uses the same owner. |
 | `setup-tours` | 3 | Actions | Browse and start guided tours in the current dashboard. The tab has no saved value. |
+| `operator-name` | 3 | Protected | `ui.operatorName` is personal text included in conversation-mode guidance. See [Your name in the README](../README.md#your-name) for editing instructions. The prompt acknowledgement is operational state. |
 | `setup-checks` | 3 | Status and actions | Setup gathers executable and integration readiness. Recheck, install, repair and onboarding change machine state on operator intent. |
 | `multiplexer-terminal` | 2 | Read/write | `terminals.multiplexerTerminal` per multiplexer that uses an external terminal app, with platform-specific choices |
 | `external-sessions` | 2 | Read/write | Terminals config `externalSessions` |

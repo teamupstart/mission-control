@@ -361,7 +361,7 @@ test("a profile that opted out before the tour shipped is shown it once in the p
     db.prepare(
       `INSERT INTO app_config (key, value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-    ).run("ui", JSON.stringify({ showToursOnStartup: false, residentPlacement: "drawer" }));
+    ).run("ui", JSON.stringify({ showToursOnStartup: false, namePromptSeen: true, residentPlacement: "drawer" }));
   });
   const picker = page.getByRole("dialog", { name: PICKER });
   await page.goto(`${daemon.baseURL}/#/fleet`);
@@ -479,7 +479,7 @@ test("a refused announcement write leaves the tour owed, so the next window feat
     db.prepare(
       `INSERT INTO app_config (key, value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-    ).run("ui", JSON.stringify({ showToursOnStartup: false, residentPlacement: "drawer" }));
+    ).run("ui", JSON.stringify({ showToursOnStartup: false, namePromptSeen: true, residentPlacement: "drawer" }));
   });
   const writes = await rejectAnnouncementWrites(page);
   const picker = page.getByRole("dialog", { name: PICKER });
@@ -584,7 +584,7 @@ test("a picker save still in flight cannot clear a midway dismissal made after i
     db.prepare(
       `INSERT INTO app_config (key, value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-    ).run("ui", JSON.stringify({ showToursOnStartup: false, residentPlacement: "drawer" }));
+    ).run("ui", JSON.stringify({ showToursOnStartup: false, namePromptSeen: true, residentPlacement: "drawer" }));
   });
   // Hold that record write unanswered, as a slow daemon would.
   let release!: () => void;
@@ -689,7 +689,7 @@ test("a startup opening that waited behind a dialog re-reads an announcement ano
     db.prepare(
       `INSERT INTO app_config (key, value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-    ).run("ui", JSON.stringify({ showToursOnStartup: false, residentPlacement: "drawer" }));
+    ).run("ui", JSON.stringify({ showToursOnStartup: false, namePromptSeen: true, residentPlacement: "drawer" }));
   });
   // Window A loads that record, but its settings arrive only once a dialog is open, so its
   // startup opening has to wait behind it.
@@ -736,7 +736,7 @@ test("a startup refresh the daemon cannot answer opens on the loaded record and 
     db.prepare(
       `INSERT INTO app_config (key, value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-    ).run("ui", JSON.stringify({ showToursOnStartup: false, residentPlacement: "drawer" }));
+    ).run("ui", JSON.stringify({ showToursOnStartup: false, namePromptSeen: true, residentPlacement: "drawer" }));
   });
   // Hydration is answered; every later read of the settings - the refresh that confirms the
   // announcement just before the picker opens - fails as an unreachable daemon would.
@@ -784,7 +784,7 @@ test("a re-check that was out while a dialog came and went is read again before 
     db.prepare(
       `INSERT INTO app_config (key, value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-    ).run("ui", JSON.stringify({ showToursOnStartup: false, residentPlacement: "drawer" }));
+    ).run("ui", JSON.stringify({ showToursOnStartup: false, namePromptSeen: true, residentPlacement: "drawer" }));
   });
   // Window A's settings answer only once its first snapshot is in, so its reads come in a fixed
   // order: hydration, the preference refresh that snapshot deferred, then the pre-opening re-check.

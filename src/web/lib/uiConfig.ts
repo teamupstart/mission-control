@@ -1,6 +1,6 @@
 import { newRequestId } from "./request-id.ts";
 import { useSyncExternalStore } from "react";
-import type { UiConfig, UiConfigPatch, UiConfigView } from "@shared/protocol.ts";
+import type { NamePromptAnswer, UiConfig, UiConfigPatch, UiConfigView } from "@shared/protocol.ts";
 import type { VoiceConfirmationPlacement, VoiceIndicatorId, VoiceRevision } from "@shared/voice.ts";
 import { api, fetchUiConfig, fetchUiSkin } from "./api.ts";
 import { isSkinId } from "@shared/skins.ts";
@@ -200,6 +200,7 @@ export async function hydrateUiConfig(): Promise<void> {
     return;
   }
   hydrationRetryDelay = UI_CONFIG_HYDRATE_RETRY_MS;
+  applyHydratedConfig(view, indicatorsAtRead, skinGenerationAtRead);
   if (!view.configured) {
     // Nothing has ever been saved, so anything this origin still holds under an older
     // product name is worth rescuing. Only here: once the daemon has a config, it wins,
@@ -212,16 +213,14 @@ export async function hydrateUiConfig(): Promise<void> {
       // Legacy storage never held `voice`: `coerce` filled its default, and a patch naming it is
       // refused while the voice flag is off, which would fail the whole adoption.
       // Nor did it hold a skin. Leave the current skin alone if a session chose it during hydration.
-      const { voice: _filledDefault, skin: _legacySkin, ...adopted } = legacy;
+      // The legacy cache has no name or acknowledgement. Do not let its filled defaults
+      // settle a prompt that the daemon still owes this installation.
+      const { voice: _filledDefault, skin: _legacySkin, operatorName: _name, namePromptSeen: _seen, ...adopted } = legacy;
       if (!await updateUiConfig({ ...adopted, guidedTour: false, announcedTours: [] })) {
         retryHydration();
         return;
       }
-    } else {
-      applyHydratedConfig(view, indicatorsAtRead, skinGenerationAtRead);
     }
-  } else {
-    applyHydratedConfig(view, indicatorsAtRead, skinGenerationAtRead);
   }
   hydrated = true;
   emit();
@@ -229,11 +228,33 @@ export async function hydrateUiConfig(): Promise<void> {
   if (preferencesPending) void refreshUiPreferences();
 }
 
+function beginPreferenceWrite(): void {
+  preferenceWritesPending++;
+  preferenceRevision++;
+}
+
+function endPreferenceWrite(): void {
+  if (--preferenceWritesPending === 0 && preferencesPending) void refreshUiPreferences();
+}
+
+/** A peer may have settled onboarding. Only show the name the daemon accepted. */
+export async function answerNamePrompt(answer: NamePromptAnswer, signal: AbortSignal): Promise<boolean> {
+  beginPreferenceWrite();
+  try {
+    const { ok, config } = await api.answerNamePrompt(answer, signal);
+    if (!ok || !config?.namePromptSeen) return false;
+    commit({ ...current, operatorName: config.operatorName, namePromptSeen: true });
+    return true;
+  } finally {
+    endPreferenceWrite();
+  }
+}
+
 /**
  * Apply a patch optimistically and TAKE IT BACK if the daemon refuses, so no control ever
  * shows a setting that isn't in force. Same contract as `useHarnesses.update`.
  */
-export async function updateUiConfig(patch: UiConfigPatch): Promise<boolean> {
+export async function updateUiConfig(patch: UiConfigPatch, signal?: AbortSignal): Promise<boolean> {
   const before = current;
   const optimistic = { ...before, ...patch };
   const generations = new Map<keyof UiConfig, number>();
@@ -244,10 +265,7 @@ export async function updateUiConfig(patch: UiConfigPatch): Promise<boolean> {
     generations.set(key, generation);
   }
   const changesPreferences = Object.keys(patch).some(key => key !== "skin" && key !== "voice");
-  if (changesPreferences) {
-    preferenceWritesPending++;
-    preferenceRevision++;
-  }
+  if (changesPreferences) beginPreferenceWrite();
   const skin = patch.skin;
   if (skin !== undefined) {
     pendingSkinWrites++;
@@ -259,13 +277,10 @@ export async function updateUiConfig(patch: UiConfigPatch): Promise<boolean> {
   // write still releases the next one.
   const residentCardNames = skin === undefined && patch.residentCardNameStyles !== undefined;
   const inbox = skin === undefined && !residentCardNames && patch.inbox !== undefined;
-  const request = skin !== undefined
-    ? skinWriteTail.then(() => api.setUiConfig(patch, AbortSignal.timeout(SKIN_REQUEST_TIMEOUT_MS)))
-    : residentCardNames
-      ? residentCardNameWriteTail.then(() => api.setUiConfig(patch))
-      : inbox
-        ? inboxWriteTail.then(() => api.setUiConfig(patch, AbortSignal.timeout(INBOX_REQUEST_TIMEOUT_MS)))
-        : api.setUiConfig(patch);
+  const tail = skin !== undefined ? skinWriteTail : residentCardNames ? residentCardNameWriteTail : inbox ? inboxWriteTail : null;
+  const timeout = skin !== undefined ? SKIN_REQUEST_TIMEOUT_MS : inbox ? INBOX_REQUEST_TIMEOUT_MS : undefined;
+  const write = () => api.setUiConfig(patch, signal ?? (timeout === undefined ? undefined : AbortSignal.timeout(timeout)));
+  const request = tail ? tail.then(write) : write();
   if (skin !== undefined) skinWriteTail = request.then(() => {});
   if (residentCardNames) residentCardNameWriteTail = request.then(() => {}, () => {});
   if (inbox) inboxWriteTail = request.then(() => {}, () => {});
@@ -275,7 +290,7 @@ export async function updateUiConfig(patch: UiConfigPatch): Promise<boolean> {
     if (res.ok) confirmedSkin = skin;
     if (!pendingSkinWrites && (skinRefreshPending || !res.ok)) void refreshUiSkin();
   }
-  if (changesPreferences && --preferenceWritesPending === 0 && preferencesPending) void refreshUiPreferences();
+  if (changesPreferences) endPreferenceWrite();
   if (!res.ok) {
     // A later optimistic patch, including one setting this field to the same value, may have
     // already superseded this request. Roll back only fields this request still owns, never
@@ -290,6 +305,8 @@ export async function updateUiConfig(patch: UiConfigPatch): Promise<boolean> {
     commit(rollback);
     return false;
   }
+  // Adopt the daemon's one-way acknowledgement even if its settings event arrives later.
+  if (res.config?.namePromptSeen && !current.namePromptSeen) commit({ ...current, namePromptSeen: true });
   return true;
 }
 

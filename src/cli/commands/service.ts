@@ -1,0 +1,81 @@
+import {
+  SERVICE_CONSENT, installBackgroundService, readServiceStatus, restartBackgroundService, uninstallBackgroundService,
+} from "../../main/background-service.ts";
+import type { CommandSpec } from "./types.ts";
+
+// Owner: P13. The per-user launchd service that keeps the daemon and Foreman running with the app closed.
+
+const SUBCOMMANDS = ["install", "status", "restart", "uninstall"] as const;
+
+export const command: CommandSpec = {
+  name: "service",
+  summary: "Install, check, restart or remove the background service",
+  usage: "mctl service (install [--yes] [--replace-legacy] | status | restart | uninstall)",
+  owner: "P13",
+  implemented: true,
+  run: async (args, io) => {
+    const [sub, ...flags] = args;
+    if (!sub || !(SUBCOMMANDS as readonly string[]).includes(sub)) {
+      io.stderr("mctl service: expected one of " + SUBCOMMANDS.join(", ") + "\nusage: " + command.usage + "\n");
+      return 2;
+    }
+    const allowed = sub === "install" ? ["--yes", "--replace-legacy"] : [];
+    const bad = flags.find((f) => !allowed.includes(f));
+    if (bad !== undefined) {
+      io.stderr("mctl service " + sub + ": unexpected argument " + bad + "\nusage: " + command.usage + "\n");
+      return 2;
+    }
+    const e = { env: io.env };
+
+    if (sub === "install") {
+      // Opt-in with explicit consent: say what will run, and proceed only on --yes.
+      if (!flags.includes("--yes")) {
+        io.stdout(SERVICE_CONSENT.map((line) => line + "\n").join(""));
+        io.stderr("mctl service install: nothing was installed. Re-run with --yes to agree to the above.\n");
+        return 1;
+      }
+      const result = await installBackgroundService(e, { replaceLegacy: flags.includes("--replace-legacy") });
+      if (!result.ok) {
+        io.stderr("mctl service install: " + result.message + "\n");
+        return 1;
+      }
+      io.stdout("Installed and started the background service:\n" + result.plists.map((p) => "  " + p + "\n").join(""));
+      io.stdout("Check it with `mctl service status`. Remove it with `mctl service uninstall`.\n");
+      return 0;
+    }
+
+    if (sub === "uninstall") {
+      const result = await uninstallBackgroundService(e);
+      io.stdout(result.removed.length
+        ? "Stopped and removed the background service. Your data, token and logs were left in place.\n"
+        : "The background service is not installed.\n");
+      return 0;
+    }
+
+    if (sub === "restart") {
+      const before = await readServiceStatus(e);
+      if (before.state === "not-installed" || before.state === "legacy") {
+        io.stderr("mctl service restart: the background service is not installed (run `mctl service install --yes`)\n");
+        return 1;
+      }
+      await restartBackgroundService(e);
+      io.stdout("Restarted the background service.\n");
+      return 0;
+    }
+
+    const status = await readServiceStatus(e);
+    for (const job of status.jobs) {
+      const word = job.kind === "absent" ? "not installed" : job.kind === "owned" ? (job.loaded ? "loaded" + (job.pid ? " (pid " + job.pid + ")" : "") : "installed, not loaded") : job.kind === "legacy" ? "legacy npm install-service job" : "someone else's plist";
+      io.stdout(job.label + ": " + word + "\n");
+    }
+    const summary: Record<typeof status.state, string> = {
+      "not-installed": "not installed",
+      legacy: "the legacy `npm run install-service` job is installed; `mctl service install --yes --replace-legacy` replaces it",
+      "app-missing": "installed, but the app it runs cannot be found",
+      loaded: status.healthy === false ? "loaded, but the daemon does not answer" : "loaded and healthy",
+      "installed-not-loaded": "installed but not loaded (run `mctl service restart`)",
+    };
+    io.stdout("service: " + summary[status.state] + "\n");
+    return status.state === "loaded" && status.healthy !== false ? 0 : status.state === "not-installed" ? 3 : 1;
+  },
+};

@@ -22,6 +22,7 @@ import { readCheckProcessOwners } from './update-process-owners.mjs';
 import {
   appendFileSync,
   existsSync,
+  readFileSync,
   mkdirSync,
   realpathSync,
   renameSync,
@@ -29,8 +30,9 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { BUNDLE_COPY_ARGUMENTS } from "./app-bundle-swap.mjs";
+import { DAEMON_LABEL, plistExecutable, plistPathFor, resumeService, suspendService } from "./launchd-service.mjs";
 import { readMigrationJson, validateMigrationPlan, updateMigrationReceipt, runMigration, recoverMigration, readMigrationJournal } from "./install-migration.mjs";
 import { migrationRuntimePorts } from "./migration-runtime.mjs";
 import { fileURLToPath } from "node:url";
@@ -358,6 +360,27 @@ export function realApplyOperations(
     bundleCommit: bundleSourceCommit,
     lock: realHelperLockOperations(),
     launch: (appPath, nonce) => openAppForRelaunch(appPath, nonce),
+    // The background service runs from inside the bundle, so it must be gone before the swap and back
+    // after it, or after a rollback. Neither may ever fail an update: a person without the service
+    // sees nothing, and one whose service cannot restart can run `mctl service restart`.
+    suspendService: async () => {
+      try { return await suspendService({ home: process.env.HOME }); }
+      catch (error) { log(`could not stop the background service: ${error?.message ?? error}`); return []; }
+    },
+    resumeService: async (labels, appPath) => {
+      if (!labels?.length) return;
+      try {
+        // The jobs follow the app: when the installed bundle's binary is not the one a plist names, rewrite it.
+        const home = process.env.HOME;
+        let paths = {};
+        try {
+          const old = plistExecutable(readFileSync(plistPathFor(home, DAEMON_LABEL), "utf8"));
+          const executable = old ? join(appPath, "Contents", "MacOS", basename(old)) : null;
+          if (executable && existsSync(executable)) paths = { executable, appRoot: join(appPath, "Contents", "Resources", "app"), stateDir: dirname(logPath) };
+        } catch { /* keep the plists as they are */ }
+        await resumeService({ home, labels, ...paths });
+      } catch (error) { log(`could not restart the background service: ${error?.message ?? error}`); }
+    },
     log,
   };
 }
@@ -433,6 +456,7 @@ export async function runApplyUpdate(args, ops = realApplyOperations(args.logPat
   let heldEntry = null;
   let launchAttempted = false;
   let swapAttempted = false;
+  let suspendedService = [];
   const launchNonce = randomBytes(16).toString("hex");
 
   const record = (outcome) => writeOutcome(outcomePath, outcome);
@@ -464,6 +488,9 @@ export async function runApplyUpdate(args, ops = realApplyOperations(args.logPat
     if (swapAttempted) {
       try {
         if (launchAttempted) await ops.stopLaunch(args.appPath, launchNonce);
+        // A service resumed from the new bundle would hold it open; stop it again before the rollback.
+        const again = (await ops.suspendService?.()) ?? [];
+        if (!suspendedService.length) suspendedService = again;
         await ops.waitForBundle(args.appPath);
         await ops.preflight(args.appPath);
       } catch (error) {
@@ -529,6 +556,9 @@ export async function runApplyUpdate(args, ops = realApplyOperations(args.logPat
     } catch (launchError) {
       ops.log(`could not relaunch the working app: ${launchError?.message ?? launchError}`);
     }
+    // Whatever bundle is installed now (the restored one after a rollback, the untouched one otherwise)
+    // gets its background service back.
+    if (recoverySafe) await ops.resumeService?.(suspendedService, args.appPath);
     return { ok: false, message };
   };
 
@@ -578,6 +608,7 @@ export async function runApplyUpdate(args, ops = realApplyOperations(args.logPat
     await ops.preflight(args.appPath);
     if (parent) await migrationRuntimePorts({parent, port: 1}).waitForParent();
     else await ops.waitForParent(args.parentPid);
+    suspendedService = (await ops.suspendService?.()) ?? [];
     await ops.waitForBundle(args.appPath);
     await ops.preflight(args.appPath);
     if (!ops.exists(args.appPath)) throw new Error("the installed app is missing before the update");
@@ -603,6 +634,8 @@ export async function runApplyUpdate(args, ops = realApplyOperations(args.logPat
     if (alpha && ops.bundleCommit?.(args.appPath) !== args.targetTag) {
       throw new Error("The installed app does not match the requested main commit.");
     }
+    // The new bundle is in place: its service comes back before the app does, so the app attaches to it.
+    await ops.resumeService?.(suspendedService, args.appPath);
     await ops.prepareLaunch(args.appPath);
     for (let attempt = 0; attempt < 2; attempt++) {
       await ops.preflight(args.appPath);

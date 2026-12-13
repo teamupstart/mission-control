@@ -1,5 +1,6 @@
 import { runSetup } from "../setup-steps/run.ts";
 import type { DoctorCheck, SetupStepOptions } from "../setup-steps/types.ts";
+import { SERVICE_CONSENT, daemonAnswers, installBackgroundService } from "../../main/background-service.ts";
 import type { CommandSpec } from "./types.ts";
 
 // Owner: P14. Runs the setup steps in order; a failed step does not stop the rest.
@@ -13,21 +14,51 @@ export function formatCheck(check: DoctorCheck): string {
 export const command: CommandSpec = {
   name: "setup",
   summary: "Install and check headless mode",
-  usage: "mctl setup [--off]",
+  usage: "mctl setup [--off] [--service --yes [--replace-legacy]]",
   owner: "P14",
   implemented: true,
   run: async (args, io) => {
-    // `--off` is the only option: setup always installs the v2 mod and uninstalls a v1 it finds.
+    // `--off` leaves an installed service running. `--service` is the one opt-in that registers the background
+    // service (so a CLI-only machine gets a daemon with no window ever opened); it needs `--yes` after the
+    // consent text. The headless-mode flag never registers anything.
     let off = false;
+    let service = false;
+    let yes = false;
+    let replaceLegacy = false;
     for (const arg of args) {
       if (arg === "--off" && !off) off = true;
+      else if (arg === "--service" && !service) service = true;
+      else if (arg === "--yes" && !yes) yes = true;
+      else if (arg === "--replace-legacy" && !replaceLegacy) replaceLegacy = true;
       else {
         // Only the flags people used to pass get an explanation; a typo does not.
-        const why = arg === "--service" ? " (the Foreman service is not available in this build)"
-          : arg === "--mod" ? " (setup installs the v2 mod only; v1 is retired)" : "";
+        const why = arg === "--mod" ? " (setup installs the v2 mod only; v1 is retired)" : "";
         io.stderr("mctl setup: unexpected argument " + arg + why + "\nusage: " + command.usage + "\n");
         return 2;
       }
+    }
+    if ((yes || replaceLegacy) && !service) {
+      io.stderr("mctl setup: --yes and --replace-legacy only go with --service\nusage: " + command.usage + "\n");
+      return 2;
+    }
+    if (service) {
+      if (off) {
+        io.stderr("mctl setup: --off and --service cannot be combined\nusage: " + command.usage + "\n");
+        return 2;
+      }
+      if (!yes) {
+        io.stdout(SERVICE_CONSENT.map((line) => line + "\n").join(""));
+        io.stderr("mctl setup: nothing was installed. Re-run with --service --yes to agree to the above.\n");
+        return 1;
+      }
+      const installed = await installBackgroundService({ env: io.env }, { replaceLegacy });
+      if (!installed.ok) {
+        io.stderr("mctl setup: " + installed.message + "\n");
+        return 1;
+      }
+      io.stdout("ok    service: installed and started the background service\n");
+      // Setup reads the daemon next, so give the service a moment to answer.
+      for (let i = 0; i < 40 && !(await daemonAnswers(500, io.env)); i += 1) await new Promise((r) => setTimeout(r, 500));
     }
     // The environment comes from the caller, so the steps see what `mctl` was started with.
     const options: SetupStepOptions = { live: false, off, cwd: io.cwd, deps: { env: io.env, runCache: {} } };
@@ -39,6 +70,7 @@ export const command: CommandSpec = {
       io.stdout((line.status === "ok" ? "ok  " : "FAIL") + "  " + line.id + ": " + line.message + "\n");
       for (const check of line.checks ?? []) io.stdout(formatCheck(check));
     });
+    if (off) io.stdout("note: an installed background service keeps running; remove it with `mctl service uninstall`\n");
     if (failed > 0) {
       io.stderr("mctl setup: " + failed + " step" + (failed === 1 ? "" : "s") + " failed; fix the lines marked FAIL and run it again\n");
       return 1;

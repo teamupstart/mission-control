@@ -1,0 +1,140 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { BackgroundServiceRead } from "@shared/background-service.ts";
+import {
+  fetchBackgroundService, installBackgroundService, restartBackgroundService, uninstallBackgroundService,
+} from "../lib/api.ts";
+import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
+import { RemedyNotice, SetupStatusPill } from "./SetupParts.tsx";
+import { Tooltip } from "./Tooltip.tsx";
+
+/**
+ * Settings > Setup > Background service.
+ *
+ * Runs the daemon and Foreman as per-user launchd jobs, so headless mode keeps working with the app closed.
+ * Opt-in only, behind a consent dialog that says what will run. These controls are deliberately independent of
+ * the headless-mode flag: turning the flag off must not hide the way to remove a service.
+ */
+
+type Busy = "install" | "restart" | "uninstall" | null;
+
+const WORDS: Record<BackgroundServiceRead["state"], { pill: string; tone: "satisfied" | "missing" | "unknown"; detail: string }> = {
+  "not-installed": { pill: "Not installed", tone: "missing", detail: "The daemon and Foreman run only while the app is open. Quitting the app stops them." },
+  legacy: { pill: "Legacy job", tone: "unknown", detail: "The daemon runs from the older `npm run install-service` job, which never runs Foreman. In a terminal, `mctl service install --yes --replace-legacy` replaces it. The button below works only when the app started this daemon." },
+  "app-missing": { pill: "App not found", tone: "missing", detail: "The service points at an app that is gone. Reinstall Mission Control, or remove the service." },
+  "installed-not-loaded": { pill: "Not running", tone: "missing", detail: "The service is installed but not loaded. Restart it to load it." },
+  loaded: { pill: "Running", tone: "satisfied", detail: "The daemon and Foreman run in the background, with or without the app. Quitting the app leaves them running." },
+};
+
+export function BackgroundServiceView({
+  read, readFailed = false, busy = null, error = null, confirming = false,
+  onAsk, onCancel, onConfirm, onRestart, onUninstall,
+}: {
+  read: BackgroundServiceRead | null;
+  readFailed?: boolean;
+  busy?: Busy;
+  error?: string | null;
+  confirming?: boolean;
+  onAsk: () => void;
+  onCancel: () => void;
+  onConfirm: () => void;
+  onRestart: () => void;
+  onUninstall: () => void;
+}): React.JSX.Element {
+  const idle = busy === null;
+  const state = read?.state ?? null;
+  const words = state ? WORDS[state] : null;
+  const installed = state === "loaded" || state === "installed-not-loaded" || state === "app-missing";
+  const unhealthy = state === "loaded" && read?.healthy === false;
+  return (
+    <section className="settings-section background-service" aria-label="Background service" data-anchor="setup/background-service">
+      <header className="background-service-head">
+        <h3>Background service</h3>
+        {words && <SetupStatusPill state={unhealthy ? "missing" : words.tone}>{unhealthy ? "Not answering" : words.pill}</SetupStatusPill>}
+      </header>
+      {!read && !readFailed && <p>Checking this machine...</p>}
+      {readFailed && <p role="alert">Mission Control could not read the background service.</p>}
+      {read && words && (
+        <>
+          <p>{unhealthy ? "The service is loaded, but the daemon does not answer. Restart it, and check daemon.log in your Mission Control state folder." : words.detail}</p>
+          <p className="background-service-note">
+            This is separate from <strong>Start at login</strong> in the tray menu, which opens the app window. With the service installed, the app attaches to it and Quit only closes the window.
+          </p>
+          <div className="background-service-actions">
+            {!installed && (
+              <Tooltip label={read.installProblem ?? "Review what runs, then install the service"}>
+                <button type="button" className="btn" disabled={!idle || read.installProblem !== null} onClick={onAsk}>
+                  {busy === "install" ? "Installing..." : state === "legacy" ? "Replace with background service" : "Install background service"}
+                </button>
+              </Tooltip>
+            )}
+            {installed && (
+              <>
+                <button type="button" className="btn" disabled={!idle} onClick={onRestart}>{busy === "restart" ? "Restarting..." : "Restart service"}</button>
+                <button type="button" className="btn btn-ghost" disabled={!idle} onClick={onUninstall}>{busy === "uninstall" ? "Removing..." : "Turn off background service"}</button>
+              </>
+            )}
+          </div>
+          {read.installProblem && !installed && <RemedyNotice tone="attention" detail={read.installProblem} />}
+        </>
+      )}
+      {error && <RemedyNotice tone="error" role="alert" detail={error} />}
+      {confirming && read && (
+        <Overlay id={OVERLAY_IDS.backgroundService} className="modal background-service-consent" role="dialog" ariaLabel="Install the background service" ariaModal onClose={onCancel}>
+          <header className="modal-head">
+            <h2>Install the background service?</h2>
+          </header>
+          <div className="modal-body">
+            <ul>{read.consent.map((line) => <li key={line}>{line}</li>)}</ul>
+          </div>
+          <footer className="modal-foot">
+            <button type="button" className="btn btn-ghost" onClick={onCancel}>Cancel</button>
+            <button type="button" className="btn" onClick={onConfirm}>{state === "legacy" ? "Replace and install" : "Install and start at login"}</button>
+          </footer>
+        </Overlay>
+      )}
+    </section>
+  );
+}
+
+export function BackgroundServicePanel(): React.JSX.Element {
+  const [read, setRead] = useState<BackgroundServiceRead | null>(null);
+  const [readFailed, setReadFailed] = useState(false);
+  const [busy, setBusy] = useState<Busy>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+
+  const refresh = useCallback(async () => {
+    const next = await fetchBackgroundService();
+    if (!alive.current) return;
+    if (next) { setRead(next); setReadFailed(false); } else setReadFailed(true);
+  }, []);
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  /** A restart or removal may stop the daemon that answered, so the re-read waits for it to come back. */
+  const settle = useCallback(async () => {
+    for (let i = 0; i < 20 && alive.current; i += 1) {
+      await new Promise((r) => setTimeout(r, 500));
+      const next = await fetchBackgroundService();
+      if (next && alive.current) { setRead(next); setReadFailed(false); if (next.state !== "loaded" || next.healthy !== false) return; }
+    }
+  }, []);
+
+  const run = async (key: Exclude<Busy, null>, work: () => Promise<{ ok: boolean; error?: string; message?: string }>) => {
+    setBusy(key);
+    setError(null);
+    const result = await work();
+    if (!result.ok && alive.current) setError(result.message ?? result.error ?? "That did not work.");
+    await refresh();
+    if (key !== "install" && result.ok) await settle();
+    if (alive.current) setBusy(null);
+  };
+
+  return <BackgroundServiceView read={read} readFailed={readFailed} busy={busy} error={error} confirming={confirming}
+    onAsk={() => setConfirming(true)}
+    onCancel={() => setConfirming(false)}
+    onConfirm={() => { setConfirming(false); void run("install", () => installBackgroundService(read?.state === "legacy")); }}
+    onRestart={() => void run("restart", restartBackgroundService)}
+    onUninstall={() => void run("uninstall", uninstallBackgroundService)} />;
+}

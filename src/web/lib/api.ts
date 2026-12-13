@@ -15,6 +15,7 @@ import type {
   TrustedRepositoryOffer,
   TrustedRepositoryWriteResult,
 } from "@shared/trusted-folders.ts";
+import { BACKGROUND_SERVICE_ROUTES, type BackgroundServiceRead } from "@shared/background-service.ts";
 import { HEADLESS_SETUP_ROUTES, type HeadlessSetupRead, type HeadlessSetupLine, type SetupStepId } from "@shared/headless-setup.ts";
 import type { HeardEntry, VoiceCard } from "@shared/voice-routing.ts";
 import type { HeardLogPage, HeardLogStatus } from "@shared/voice-heard-log.ts";
@@ -478,6 +479,12 @@ export const startSetupService = (body: SetupServiceStartBody) =>
 /** The daemon's readiness rows, or null when the read failed or the flag is off. */
 /** `fresh` asks the daemon to forget its short-lived answers first, for a read that follows the person's own action. */
 export const fetchHeadlessSetup = (fresh = false) => fetchJson<HeadlessSetupRead>(HEADLESS_SETUP_ROUTES.readiness + (fresh ? "?fresh=1" : ""));
+/** The background service: not behind the headless-mode flag, so it can always be removed. */
+export const fetchBackgroundService = () => fetchJson<BackgroundServiceRead>(BACKGROUND_SERVICE_ROUTES.read);
+export const installBackgroundService = (replaceLegacy: boolean) =>
+  post<ActionResult & { message?: string }>(BACKGROUND_SERVICE_ROUTES.install, { consent: true, ...(replaceLegacy ? { replaceLegacy: true } : {}) });
+export const restartBackgroundService = () => post(BACKGROUND_SERVICE_ROUTES.restart, {});
+export const uninstallBackgroundService = () => post(BACKGROUND_SERVICE_ROUTES.uninstall, {});
 /** Write the `mctl` command shim. */
 export const installHeadlessShim = () => post(HEADLESS_SETUP_ROUTES.installShim, {});
 /** Run one `mctl setup` step. A failed step answers `ok: false` with its line's message. */

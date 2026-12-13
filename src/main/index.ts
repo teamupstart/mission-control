@@ -20,7 +20,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { stateDir, PORT, BASE_URL } from "@shared/harness-runtime.mjs";
 import { featureFlagsAt, stageBundledModAtStart } from "./headless-mod-stage.ts";
-import { startDaemon } from "./daemon.ts";
+import { daemonCompatibility, startDaemon } from "./daemon.ts";
+import { attachToService, attachedForeman, restartBackgroundService, serviceRegistered, watchServiceRemoval } from "./background-service.ts";
 import type { DaemonController } from "./daemon.ts";
 import {
   BACKGROUND_DRAIN_TIMEOUT_MS,
@@ -428,26 +429,53 @@ app.whenReady().then(async () => {
   if (launchWarning) logMain(`unmanaged app launch: ${launchWarning}`);
 
   let voiceSigner: Awaited<ReturnType<typeof shellVoiceSigner>>;
-  backgroundStart = ownElectronBackgroundStart(
+  // A registered background service owns the daemon and Foreman: the shell attaches and never stops them.
+  const attachedService = !process.env.MISSION_DEV_SERVER_URL && serviceRegistered(process.env.HOME ?? homedir());
+  if (attachedService) logMain("background service registered: attaching instead of starting the daemon and Foreman");
+  const serviceEnv = { env: process.env };
+  const ownProcesses = (): BackgroundStartOwnership<DaemonController, ForemanController> => ownElectronBackgroundStart(
     process.env.MISSION_DEV_SERVER_URL,
-    () =>
-      startDaemon({
-        serverEntry: paths.serverEntry,
-        voiceVerifier: process.platform === "darwin" ? () => voiceSigner?.daemonEnv.MISSION_VOICE_SHELL_PUBLIC_KEY : undefined,
-        webDir: paths.webDir,
-        // Logs live beside the daemon's own state (honors MISSION_HOME), matching where
-        // it keeps its db + token.
-        logPath: join(stateDir(), "daemon.log"),
-        requireFresh: requireFreshDaemon,
-        ...(runningBundle ? { app: { executable: process.execPath, appRoot } } : {}),
-      }),
-    async () =>
-      startForeman({
-        workerEntry: paths.foremanEntry,
-        cwd: appRoot,
-        logPath: foremanLogPath(),
-      }),
+    () => startDaemon({
+      serverEntry: paths.serverEntry,
+      voiceVerifier: process.platform === "darwin" ? () => voiceSigner?.daemonEnv.MISSION_VOICE_SHELL_PUBLIC_KEY : undefined,
+      webDir: paths.webDir,
+      // Logs live beside the daemon's own state (honors MISSION_HOME), matching where
+      // it keeps its db + token.
+      logPath: join(stateDir(), "daemon.log"),
+      requireFresh: requireFreshDaemon,
+      ...(runningBundle ? { app: { executable: process.execPath, appRoot } } : {}),
+    }),
+    async () => startForeman({ workerEntry: paths.foremanEntry, cwd: appRoot, logPath: foremanLogPath() }),
   );
+  backgroundStart = attachedService
+    ? ownElectronBackgroundStart(
+      process.env.MISSION_DEV_SERVER_URL,
+      () => attachToService({
+        compatibility: () => daemonCompatibility(),
+        load: async () => { await restartBackgroundService(serviceEnv); },
+        restart: async () => { await restartBackgroundService(serviceEnv); },
+        log: logMain,
+      }),
+      async () => attachedForeman,
+    )
+    : ownProcesses();
+  // Removing the service while attached must not strand the window: take over with our own processes.
+  const stopWatchingService = attachedService
+    ? watchServiceRemoval({
+      registered: () => serviceRegistered(process.env.HOME ?? homedir()),
+      takeOver: async () => {
+        if (isQuitting()) return;
+        requireFreshDaemon = false;
+        // The plist goes before the service's daemon finishes leaving. Starting now would adopt it and then
+        // find nothing running, so wait until the port is free.
+        for (let i = 0; i < 80 && await daemonCompatibility() !== "unreachable"; i += 1) await new Promise((r) => setTimeout(r, 500));
+        backgroundStart = ownProcesses();
+        await backgroundStart.ready;
+      },
+      log: logMain,
+    })
+    : () => undefined;
+  void stopWatchingService;
 
   // The window owns readiness and keeps a local starting screen visible until it can load.
   // Menu and updater setup remain independent of a slow or unavailable daemon.

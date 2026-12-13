@@ -260,7 +260,7 @@ With the flag on, **Settings > Feature flags** shows an expandable **mctl setup*
 | Mods can load | no setting, version or policy stops Claude Code loading the mod | none; the row says what to change |
 | Mission Control mod | the mod is installed and enabled for your user | Install mod |
 | Mod is current | the installed mod matches the build this app staged | Update mod |
-| Foreman background service | the LaunchAgent that runs tasks while the app is closed is installed (its file exists; the row does not say whether launchd has loaded it) | none; a link to Settings > Setup |
+| Foreman background service | the [background service](background-service.md) is installed, both jobs are loaded in launchd, and the daemon answers | none; a link to Settings > Setup, where the service has its own controls |
 
 Green means ready, amber means not set up (including a Foreman service that is not installed), and grey means unknown or waiting on an earlier row. The header says Ready only when every row is green, so install the Foreman service in Settings > Setup to reach it. The header says `N to fix` or `Ready`. **Run full setup** runs the same steps as `mctl setup`, and **Check again** reads every row again; both refresh every row when they finish. A failed action shows its message in its own row.
 

@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { installService, launchd } from "../scripts/launchd-service.mjs";
 import test from "node:test";
 import { Hono } from "hono";
 import { runChecks } from "../src/cli/setup-steps/checks.ts";
@@ -342,7 +343,7 @@ test("the readiness rows are the doctor's own results for the same machine, in m
     const foreman = rows.find((r) => r.id === "foreman-launch-agent")!;
     // Not installed is a settled fact about an optional service, so the row is missing (amber), though doctor only warns.
     assert.equal(foreman.state, "missing");
-    assert.equal(foreman.detail, checkForemanLaunchAgent(resolveDeps(m.deps.setup())).message);
+    assert.equal(foreman.detail, (await checkForemanLaunchAgent(resolveDeps(m.deps.setup()))).message);
   } finally { await m.cleanup(); }
 });
 
@@ -642,7 +643,7 @@ test("mods-can-load warns when the mod is absent, disabled, erroring or unlistab
   } finally { await m.cleanup(); }
 });
 
-test("a warning mods-can-load never fails the doctor run, and an installed Foreman LaunchAgent reads ok", async () => {
+test("a warning mods-can-load never fails the doctor run, and the background service reads ok only when loaded and answering", async () => {
   const m = await machine();
   try {
     installModAt(m, {});
@@ -656,17 +657,33 @@ test("a warning mods-can-load never fails the doctor run, and an installed Forem
     // The probe is a warning: it never fails the doctor run.
     assert.ok(!doctor.some((c) => c.name === "mods-can-load" && c.status === "fail"));
 
-    // No LaunchAgent: warn. With the plist in place: ok, and readiness says ready.
+    // No service: warn. Installed and loaded in launchd with a daemon that answers: ok. Loaded but not answering: warn.
     assert.equal(doctor.find((c) => c.name === "foreman-launch-agent")!.status, "warn");
-    const agents = join(m.home, "Library", "LaunchAgents");
-    mkdirSync(agents, { recursive: true });
-    const plist = join(agents, "com.mission-control.foreman.plist");
-    writeFileSync(plist, "<plist/>");
-    const after = (await runChecks(resolveDeps(m.deps.setup()))).find((c) => c.name === "foreman-launch-agent")!;
-    assert.equal(after.status, "ok");
-    assert.equal(after.message, "the Foreman LaunchAgent is installed at " + plist);
-    const foreman = (await headlessReadiness(m.deps)).rows.find((r) => r.id === "foreman-launch-agent")!;
+    const loaded = new Set<string>();
+    const ld = launchd({ uid: 501, run: async (args) => {
+      const label = args[0] === "bootstrap" ? /([^/]+)\.plist$/.exec(args[2]!)![1]! : args[1]!.split("/").pop()!;
+      if (args[0] === "bootstrap") loaded.add(label);
+      if (args[0] === "bootout") loaded.delete(label);
+      return args[0] === "print" && !loaded.has(label) ? { code: 113, stdout: "", stderr: "" } : { code: 0, stdout: "pid = 77\n", stderr: "" };
+    } });
+    const exe = join(m.home, "Mission Control.app", "Contents", "MacOS", "Mission Control");
+    mkdirSync(dirname(exe), { recursive: true });
+    writeFileSync(exe, "x");
+    await installService({ home: m.home, executable: exe, appRoot: join(m.home, "app"), stateDir: join(m.home, "state"), ld, sleep: async () => {} });
+    let answers = true;
+    const withService = { ...m.deps, setup: () => ({ ...m.deps.setup(), serviceLaunchd: ld, serviceHealth: async () => answers }) };
+    const after = (await runChecks(resolveDeps(withService.setup()))).find((c) => c.name === "foreman-launch-agent")!;
+    assert.equal(after.status, "ok", after.message);
+    assert.match(after.message, /loaded and healthy \(daemon pid 77, Foreman pid 77\)/);
+    const foreman = (await headlessReadiness(withService)).rows.find((r) => r.id === "foreman-launch-agent")!;
     assert.deepEqual([foreman.state, foreman.detail, foreman.fix.kind], ["ok", after.message, "none"]);
+    answers = false;
+    const down = (await runChecks(resolveDeps(withService.setup()))).find((c) => c.name === "foreman-launch-agent")!;
+    assert.equal(down.status, "warn");
+    assert.match(down.message, /does not answer/);
+    loaded.clear();
+    const idle = (await runChecks(resolveDeps(withService.setup()))).find((c) => c.name === "foreman-launch-agent")!;
+    assert.match(idle.message, /installed but .* not all loaded/);
   } finally { await m.cleanup(); }
 });
 

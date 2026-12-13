@@ -319,6 +319,15 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
         } catch { return false }
     }
 
+    func permitsInboxRewrite(original: String, corrected: String) async -> Bool {
+        struct Rewrite: Encodable { let original: String; let corrected: String }
+        do {
+            let body = try JSONEncoder().encode(Rewrite(original: original, corrected: corrected))
+            let (data, _) = try await request("voice/listener/inbox-rewrite", body: body, timeout: 1)
+            return try JSONDecoder().decode(Acknowledgement.self, from: data).accepted
+        } catch { return false }
+    }
+
     func pendingOnset(revision: String) -> Int64? {
         speechLock.withLock { starts.keys.filter { $0.revision == revision }.map(\.onset).max() }
     }
@@ -566,7 +575,7 @@ protocol HoldTranscript: Encodable {
 protocol SegmentTranscriber {
     associatedtype Boosting
     associatedtype Transcript: HoldTranscript
-    func transcribe(_ segment: Segment, boosting: Boosting?, separator: String?) async throws -> Transcript?
+    func transcribe(_ segment: Segment, boosting: Boosting?, separator: String?, deferInboxRewrite: Bool) async throws -> Transcript?
 }
 
 @MainActor final class Capture {
@@ -643,10 +652,10 @@ protocol SegmentTranscriber {
         return phrase.voicedSamples >= hold * 16
     }
 
-    /// Decodes one segment with the separator in force now, so a live edit reaches every later decode.
+    /// Decodes with the current separator. A hold keeps both versions for the daemon's check on the joined text.
     func transcribe<T: SegmentTranscriber>(_ segment: Segment, using recognizer: T,
                                            boosting: T.Boosting?) async throws -> T.Transcript? {
-        try await recognizer.transcribe(segment, boosting: boosting, separator: separator)
+        try await recognizer.transcribe(segment, boosting: boosting, separator: separator, deferInboxRewrite: held)
     }
 
     private func stopPreview() {
@@ -956,7 +965,7 @@ protocol SegmentTranscriber {
             }
         }
         defer { heartbeat.cancel(); close(.shutdown) }
-        let recognizer = try await Recognizer(directory: daemon.directory)
+        let recognizer = try await Recognizer(directory: daemon.directory, permitsInboxRewrite: daemon.permitsInboxRewrite)
         self.recognizer = recognizer
         try await hello()
         var revision: String?

@@ -104,13 +104,16 @@ export interface ClaudeSdkInterruptReceipt {
 
 /** The live query object, narrowed to the controls this driver drives. */
 export interface ClaudeSdkQuery extends AsyncIterable<ClaudeSdkMessage> {
+  /** Live get_settings control. Older transports may lack it. */
+  getSettings?(): Promise<{ effective?: { sandbox?: unknown }; errors?: unknown[] }>;
+  listPermissionRules?(): Promise<import("@anthropic-ai/claude-agent-sdk").SDKControlListPermissionRulesResponse>;
   /** Exact local child launched by sdk-deps; absent on non-process test transports. */
   readonly recoveryProcessId?: number | null;
   readonly runtimeClosed?: Promise<void>;
   /** Close the streaming query and wait for its subprocess-backed transport to drain. */
   return(value: void | PromiseLike<void>): Promise<IteratorResult<ClaudeSdkMessage, void>>;
   interrupt(): Promise<ClaudeSdkInterruptReceipt | undefined>;
-  setPermissionMode(mode: string): Promise<void>;
+  setPermissionMode(mode: string): Promise<void | { mode?: string }>;
   applyFlagSettings(settings: { effortLevel?: ThinkingLevel | null }): Promise<void>;
   setModel(model?: string): Promise<void>;
   /**
@@ -142,12 +145,23 @@ export type ClaudeSdkPermissionMode =
 
 /** The options this driver passes to `query()`. */
 export interface ClaudeSdkQueryOptions {
+  abortController?: AbortController;
+  persistSession?: boolean;
   cwd: string;
   pathToClaudeCodeExecutable: string;
   env: Record<string, string | undefined>;
   model?: string;
   effort?: ThinkingLevel;
   permissionMode?: ClaudeSdkPermissionMode;
+  sandbox?: {
+    enabled: true;
+    failIfUnavailable: true;
+    autoAllowBashIfSandboxed: false;
+    allowUnsandboxedCommands: false;
+    excludedCommands: string[];
+    network: { allowedDomains: string[]; strictAllowlist: true };
+    filesystem: { allowWrite: string[] };
+  };
   /**
    * Whether `bypassPermissions` may be REACHED by this session - not whether it is entered.
    *
@@ -187,6 +201,7 @@ export interface ClaudeSdkQueryOptions {
     append?: string;
     excludeDynamicSections?: boolean;
   };
+  sessionId?: string;
   resume?: string;
   /**
    * Tool rules the CLI auto-approves (`--allowedTools`). Adds approval, never narrows the
@@ -214,7 +229,7 @@ export interface ClaudeSdkQueryOptions {
    * `disableClaudeAiConnectors`, so claude.ai's cloud connectors cannot join its MCP set; a
    * task's advisor pin sets `advisorModel`. One object carries both when both apply.
    */
-  settings?: { disableClaudeAiConnectors?: boolean; env?: Record<string, string>; advisorModel?: string; autoMemoryDirectory?: string; autoMemoryEnabled?: boolean };
+  settings?: { disableClaudeAiConnectors?: boolean; disableAllHooks?: boolean; env?: Record<string, string>; advisorModel?: string; autoMemoryDirectory?: string; autoMemoryEnabled?: boolean };
   canUseTool: (
     toolName: string,
     input: Record<string, unknown>,

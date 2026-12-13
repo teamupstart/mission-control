@@ -269,6 +269,125 @@ its own. It lets the operator's **Launch** or **Restart on new profile** click i
 app give a resident run the grant above. Restart authorizes the replacement launch, never
 copies the old run's grant.
 
+An [automatic model fallback or return](residents.md#model-fallback-preview) continues the same
+authorized work on the same revision. A daemon-only reservation links the two runs. A request
+id, profile preference or previous audit entry grants nothing. On restart, a legacy
+reservation without a handoff record cannot transfer a grant or authorize closure
+of the original session. The daemon checks the live
+Registry grant and scope before the first availability check and again at completion,
+the original session, conversation,
+working directory, task and episode, and the replacement's own first bound identity.
+For a move with a captured grant, the driver binds before receiving the opening
+prompt. Claude Code uses a fresh SDK session UUID and Codex binds its new thread.
+The completion transaction queues that prompt once as daemon work. Delivery waits
+for grant publication and rechecks the destination. A confirmed change of session,
+episode or working directory retires queued handoff turns, preserving their text
+under the original binding. For a session change, the live owner, stored task
+binding and recorded work episode must agree on the new session for the same
+conversation. The live session and stored SDK record must agree on the
+new directory for the same task and conversation.
+An unresolved binding or uncertain delivery still waits. After restart a recorded launch
+grant must be verified before the outbox sends the opening. Revocation removes
+the authorization, and a session-only grant never survives a daemon restart.
+A fallback or return retry after a failed launch or refused takeover checks current authority again. The
+failed reservation cannot restore a revoked grant.
+It switches the durable launch authorization to that identity in the transaction that completes
+the old task and requests closure. A menu-only grant can follow a live move at the same scope
+but creates no restart authorization. Each menu grant has a fresh identifier. Only a
+verified launch grant can resume with its original run identifier. The identifier
+alone confers no access. Revocation cancels transfer even before reservation,
+and a new grant of the same scope cannot revive the pending transfer. Replaying a
+settled move cannot apply a grant again. An identity mismatch cancels takeover, including
+on restart. If the original run loses its handoff pause, cancellation returns the
+bound message without transferring access, closing either session or changing the
+new pause state. Only the original identity can recover that message. Launch failure or an
+independent replacement end before takeover returns the same binding atomically,
+even after an operator pause or resume. Startup recovery accepts only the latest
+unsettled, ended attempt for the same open source run, profile revision and
+opposite execution slot. A completed takeover cannot return the message again.
+If the source already holds a newer request under a different identity, the
+daemon archives the earlier request with its original binding before clearing
+the reservation. Archived requests are never delivered on retry.
+The source holds the text before the first asynchronous check, and reservation transfers
+ownership atomically. At takeover, a request saved on the source since reservation
+replaces the earlier text only if the session, conversation, working directory
+and work episode match the reservation. This check also covers turns delivered
+before exhaustion, which have no outstanding outbox claim.
+After takeover, delivery requires the bound replacement identity.
+The outbox records newer operator input and blocks the pending resend in one
+transaction. Before the handoff has both bindings, the task's current session can
+establish message precedence only. It cannot establish authority or a delivery
+identity. Recovery checks accepted operator rows for the same run and session.
+In either direction, a confirmed change of task session, conversation, working directory or work
+episode permanently excludes the retained text from delivery. The current resident
+can still return to the primary. The daemon discards superseded text when takeover
+commits so a cancelled move can still return it to the original identity. The outbox
+transaction rechecks the task session, conversation, directory and work episode before consuming
+the message, even for runs without a grant. Live retries after an outbox refusal
+and startup recovery use the same checks. Only a committed queue insert consumes
+the pending handoff text. The queued request carries the replacement run ID.
+Before delivery and again at SDK acceptance, the daemon verifies the binding
+against the settled handoff. On a confirmed mismatch, one transaction returns
+the queued text to the original handoff as retained and removes that exact
+outbox revision. When the conversation changes, recovery finds queued handoff
+turns by run ID even if the queue still uses the old conversation key. It
+requires the live owner, task, recorded episode and SDK binding to agree on
+the new destination before retiring those rows. Ending residency atomically
+retains its queued handoff turns even if the session stays open. Startup
+recovers queued turns left by earlier versions. In-flight and uncertain
+sends remain with the outbox until their delivery status is resolved.
+If exhaustion precedes delivery confirmation, the
+outbox binds the sending claim to the original run and work episode. Confirmation
+rechecks the source identity and saves the words in the same transaction that
+removes the row. If confirmation cannot attach the words to the original
+identity or a newer request occupies the slot, the same transaction archives
+the words and original binding. If that write fails, the outbox row remains.
+A new claim clears that binding. When the source conversation,
+working directory or work episode changes, the source run retains the old text
+with its original binding. New input cannot erase that history while SDK
+verification is pending, including across a restart. The daemon verifies
+the session, conversation and directory against the stored SDK session before
+allowing a return without that text.
+Copilot never participates in grant transfer.
+
+Ordinary automatic moves require [compatible sandbox and approval controls](residents.md#model-fallback-preview)
+on both harnesses. The original primary keeps its native policy on launch and resume.
+For launch-time fallback from signed-out Claude Code, the daemon opens a temporary
+CLI query without a prompt, tools, hooks or MCP servers. It supplies no sandbox
+override. It checks the accepted review mode, live permission rules, workspace
+directories and merged sandbox against the required policy before consuming a
+desktop authorization and repeats the check in the final worktree before starting
+Codex. Missing or incompatible reports block launch. A consumed click cannot
+grant access to a failed launch.
+Neither a dispatch mode nor another session's policy can authorize workspace writes.
+Copilot uses its own read-only system boundary.
+The original primary driver observes its policy without injecting sandbox settings. A missing report
+or incompatible network policy prevents takeover and leaves the primary available.
+Fallback and return drivers enforce the compatible boundary at startup and resume. Permission mode labels cannot establish compatibility.
+The live driver must confirm the policy before a move and again at takeover. Codex must report workspace writes limited to the launch roots, no direct network
+access and on-request automatic review. Claude Code must run in auto mode with command
+sandboxing required, no unsandboxed fallback and an empty network allowlist. A missing
+Claude Code settings report or a merged sandbox override fails the check.
+The daemon refreshes Claude's live permission rules and workspace directories
+before dispatch and at takeover. Claude must report every tool approval supplied by Mission Control
+and the denial of `AskUserQuestion` that routes questions to the attention inbox.
+Each rule must be active and match its launch argument exactly once. Unavailable, withheld or
+incomplete reports, custom tool rules and unexpected directories block the move. These controls
+apply to command execution. External MCP servers retain their separately authorized access.
+
+The replacement has fresh session credentials. Pinned server definitions and their secret
+values stay in daemon storage under the new run. Scoped launchers receive single-use tickets
+for that run, server and start. Native logins, all-native configurations and untranslatable
+tool policies block a move. Custom servers must authorize the destination harness.
+
+Copilot's Codex fallback cannot check connector calls on wakes. Its active MCP snapshot
+is empty. The daemon stores the pinned Claude Code definitions and secrets separately
+under a return-only key, outside the run IDs used for ticket issuance and redemption.
+The same backup redaction and end-of-run cleanup apply. A return checks the saved set
+and custom server eligibility before issuing fresh process credentials. A missing or
+redacted connector snapshot blocks restoration. A legacy fallback with no selected or
+inherited servers can return with an empty set.
+
 Bug Fix Inspector uses the same trusted launch click with a read-only scope pinned to its profile
 revision. The Registry binds that scope to the same identity and restores it on the same terms.
 It permits cross-session reads of sessions, transcripts, workflow runs and command output.
@@ -306,7 +425,7 @@ The session control menu shows **Read-only** and **Off** revokes the grant.
 - **Revocation.** Turning control off from the session's menu revokes the grant and clears the
   record, so a restart cannot restore it.
 
-A launch from the standalone browser, from a desktop app that adopted a standalone daemon, or
+An initial launch from the standalone browser, from a desktop app that adopted a standalone daemon, or
 from any caller other than that click starts without control. Dispatch says so before a launch
 from the standalone browser, the Residents dock and the Console band say so after any launch, and
 the session's menu stays the only way to grant control afterwards.

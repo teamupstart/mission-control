@@ -363,6 +363,12 @@ sees them.
   refused at call time. Instead Copilot runs with no connectors at all, on every turn, and the
   Codex tools that reach outside its sandbox are switched off.
 
+If you need connectors, use Copilot on Claude Code. The daemon keeps the primary's pinned
+connector definitions and secrets separate from Codex, including when Copilot starts directly
+on fallback. Returning to Claude Code uses those saved values even if you edited a server
+in the meantime. To pick up edits, restart Copilot on the updated configuration. If a secret
+or the original connector snapshot is missing, review the MCP settings and restart Copilot.
+
 ## Copilot and Sidekick
 
 Copilot answers once and does what you ask. Anything ongoing is Sidekick's:
@@ -385,10 +391,9 @@ Copilot ships with a [model fallback](residents.md#model-fallback-preview): GPT-
 at medium effort. Like any resident's, it applies only while the `resident-model-fallback` preview
 flag is on, and it answers two triggers: Claude Code is not usable at launch, or Claude reports its
 usage limit mid-run. Copilot's run then ends and a new one starts on the fallback, pinned to the
-same revision; the supervisor counts that move as neither a failure nor a relaunch, while a move
-whose launch fails counts as a failed launch and Copilot starts again. The message that turn
-never answered is sent to that next run once it launches; if none launches by a few minutes after
-the supervisor's last scheduled attempt, the daemon logs that it was not sent again. It returns to
+same revision. Copilot retains its live slot until the replacement succeeds. A failed move
+leaves the original available with the unanswered message. A successful move hands the
+message to the new session and closes the old one. It returns to
 Claude Code at its next wake once Claude is usable again.
 
 While Copilot runs on its fallback, the console's model chip reads **GPT-5.6 Terra (fallback)**, its

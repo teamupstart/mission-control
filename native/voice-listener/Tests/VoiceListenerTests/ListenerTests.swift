@@ -175,24 +175,98 @@ final class ListenerTests: XCTestCase {
         XCTAssertGreaterThan(segment.startedAtHostMs, 3000)
     }
 
-    func testRosterCorrectionPreservesStandaloneCancelAndItsPunctuation() {
+    func testRosterCorrectionPreservesStandaloneCancelAndItsPunctuation() async {
         for original in ["Cancel.", "CANCEL!", "cancel", "“Cancel”"] {
             var text = original
             var words = [TimedWord(text: original, startMs: 80, endMs: 320)]
-            Recognizer.applyAddressCorrection("Voice", in: 0..<1, roster: ["Voice"], text: &text, words: &words)
+            await Recognizer.applyAddressCorrection("Voice", in: 0..<1, roster: ["Voice"], text: &text, words: &words)
             XCTAssertEqual(text, original)
             XCTAssertEqual(words.map(\.text), [original])
         }
     }
 
-    func testRosterCorrectionPreservesAnOpeningSeparatorWord() {
+    func testRosterCorrectionPreservesInbox() async {
+        for original in ["Inbox!", "Um, INBOX."] {
+            var text = original
+            var words = original.split(separator: " ").map {
+                TimedWord(text: String($0), startMs: 80, endMs: 320)
+            }
+            await Recognizer.applyAddressCorrection("Index", in: 0..<words.count, roster: ["Index"], text: &text, words: &words)
+            XCTAssertEqual(text, original)
+            XCTAssertEqual(words.map(\.text).joined(separator: " "), original)
+        }
+        // A valid proposal to replace only the filler must also leave the command intact.
+        var text = "Um, Inbox."
+        var words = [TimedWord(text: "Um,", startMs: 0, endMs: 150), TimedWord(text: "Inbox.", startMs: 175, endMs: 500)]
+        await Recognizer.applyAddressCorrection("Un", in: 0..<1, roster: ["Un"], text: &text, words: &words)
+        XCTAssertEqual(text, "Um, Inbox.")
+        XCTAssertEqual(words.map(\.text), ["Um,", "Inbox."])
+
+        text = "Buzz inbox"
+        words[0].text = "Buzz"
+        words[1].text = "inbox"
+        await Recognizer.applyAddressCorrection("Bzz", in: 0..<1, roster: [], text: &text, words: &words)
+        XCTAssertEqual(text, "Buzz inbox")
+        XCTAssertEqual(words.map(\.text), ["Buzz", "inbox"])
+        await Recognizer.applyAddressCorrection("Bzz", in: 0..<1, roster: ["Bzz"], checkInboxRewrite: { original, corrected in
+            XCTAssertEqual(original, "Buzz inbox")
+            XCTAssertEqual(corrected, "Bzz inbox")
+            return true
+        }, text: &text, words: &words)
+        XCTAssertEqual(text, "Bzz inbox")
+        XCTAssertEqual(words.map(\.text), ["Bzz", "inbox"])
+    }
+
+    func testInboxCommandGrammar() {
+        for command in ["Inbox", "Um, Inbox.", "uh inbox", "♪ inbox", "[noise] inbox", "Bzz inbox", "frrr inbox", "The. Inbox."] {
+            XCTAssertTrue(Recognizer.matchesInboxCommand(command), command)
+        }
+        for phrase in ["Buzz inbox", "the inbox", "Inbox Monitor", "Inbox Moniter, check the build", "Inbox please",
+                       "um uh ah inbox", "uh-inbox!", "uh-inbox", "uh\u{2010}inbox!", "uh\u{2010}inbox",
+                       "uh\u{2011}inbox!", "uh\u{2011}inbox", "uh_inbox!", "uh_inbox", "uh__inbox", "uh\u{203f}inbox"] {
+            XCTAssertFalse(Recognizer.matchesInboxCommand(phrase), phrase)
+        }
+    }
+
+    func testInboxCommandApostrophesAndQuotes() {
+        for phrase in ["uh'inbox", "uh'inbox!", "uh’inbox", "uh’inbox!"] {
+            XCTAssertFalse(Recognizer.matchesInboxCommand(phrase), phrase)
+        }
+        for command in ["'Inbox!'", "‘Inbox!’", "uh 'Inbox!'", "uh ‘Inbox!’", "‘uh’ Inbox"] {
+            XCTAssertTrue(Recognizer.matchesInboxCommand(command), command)
+        }
+    }
+
+    func testRosterCorrectionAllowsMultiwordAddressContainingInbox() async {
+        var text = "Inbox Moniter, check the build"
+        var words = text.split(separator: " ").enumerated().map {
+            TimedWord(text: String($1), startMs: Double($0) * 300, endMs: Double($0) * 300 + 250)
+        }
+        await Recognizer.applyAddressCorrection("Inbox Monitor", in: 0..<2, roster: ["Inbox Monitor"], text: &text, words: &words)
+        XCTAssertEqual(text, "Inbox Monitor, check the build")
+        XCTAssertEqual(words.map(\.text), ["Inbox", "Monitor,", "check", "the", "build"])
+    }
+
+    func testRosterCorrectionPreservesInboxOutsideOpeningAddress() async {
+        var text = "Steave, check the inbox."
+        var words = text.split(separator: " ").enumerated().map {
+            TimedWord(text: String($1), startMs: Double($0) * 300, endMs: Double($0) * 300 + 250)
+        }
+        await Recognizer.applyAddressCorrection("Steve", in: 0..<1, roster: ["Steve"], text: &text, words: &words)
+        XCTAssertEqual(text, "Steve, check the inbox.")
+        XCTAssertEqual(words.map(\.text), ["Steve,", "check", "the", "inbox."])
+        XCTAssertEqual(words.map(\.startMs), [0, 300, 600, 900])
+        XCTAssertEqual(words.map(\.endMs), [250, 550, 850, 1150])
+    }
+
+    func testRosterCorrectionPreservesAnOpeningSeparatorWord() async {
         for original in ["Bagel.", "bagel Carol, check the build", "BAGEL, Carol"] {
             var text = original
             var words = original.split(separator: " ").enumerated().map {
                 TimedWord(text: String($1), startMs: Double($0) * 300, endMs: Double($0) * 300 + 250)
             }
             let decoded = words.map(\.text)
-            Recognizer.applyAddressCorrection("Carol", in: 0..<1, roster: ["Carol"], separator: "bagel", text: &text, words: &words)
+            await Recognizer.applyAddressCorrection("Carol", in: 0..<1, roster: ["Carol"], separator: "bagel", text: &text, words: &words)
             XCTAssertEqual(text, original)
             XCTAssertEqual(words.map(\.text), decoded)
         }
@@ -202,22 +276,22 @@ final class ListenerTests: XCTestCase {
             var words = quoted.split(separator: " ").enumerated().map {
                 TimedWord(text: String($1), startMs: Double($0) * 300, endMs: Double($0) * 300 + 250)
             }
-            Recognizer.applyAddressCorrection("Carol", in: 0..<1, roster: ["Carol"], separator: "bagel", text: &text, words: &words)
+            await Recognizer.applyAddressCorrection("Carol", in: 0..<1, roster: ["Carol"], separator: "bagel", text: &text, words: &words)
             XCTAssertNotEqual(text, quoted, quoted)
             XCTAssertTrue(text.contains("Carol"), text)
         }
         // Without a separator, or with a call sign spelled like it, the opening word is still corrected.
         var text = "Bagel."
         var words = [TimedWord(text: "Bagel.", startMs: 0, endMs: 250)]
-        Recognizer.applyAddressCorrection("Carol", in: 0..<1, roster: ["Carol"], text: &text, words: &words)
+        await Recognizer.applyAddressCorrection("Carol", in: 0..<1, roster: ["Carol"], text: &text, words: &words)
         XCTAssertEqual(text, "Carol.")
         text = "bagle, run it"
         words = [TimedWord(text: "bagle,", startMs: 0, endMs: 250), TimedWord(text: "run", startMs: 300, endMs: 400), TimedWord(text: "it", startMs: 450, endMs: 500)]
-        Recognizer.applyAddressCorrection("Bagel", in: 0..<1, roster: ["Bagel"], separator: "bagel", text: &text, words: &words)
+        await Recognizer.applyAddressCorrection("Bagel", in: 0..<1, roster: ["Bagel"], separator: "bagel", text: &text, words: &words)
         XCTAssertEqual(text, "Bagel, run it")
     }
 
-    func testRosterCorrectionNeverRewritesTheFocusVerb() {
+    func testRosterCorrectionNeverRewritesTheFocusVerb() async {
         func timed(_ text: String) -> [TimedWord] {
             text.split(separator: " ").enumerated().map {
                 TimedWord(text: String($1), startMs: Double($0) * 300, endMs: Double($0) * 300 + 250)
@@ -231,7 +305,7 @@ final class ListenerTests: XCTestCase {
             var text = original
             var words = timed(original)
             let decoded = words.map(\.text)
-            Recognizer.applyAddressCorrection(name, in: 0..<1, roster: roster, text: &text, words: &words)
+            await Recognizer.applyAddressCorrection(name, in: 0..<1, roster: roster, text: &text, words: &words)
             XCTAssertEqual(text, original, original)
             XCTAssertEqual(words.map(\.text), decoded, original)
         }
@@ -239,13 +313,13 @@ final class ListenerTests: XCTestCase {
         // otherwise let through as a two-word address.
         var text = "um focus, Steve"
         var words = timed(text)
-        Recognizer.applyAddressCorrection("Release Captain", in: 0..<2, roster: roster, text: &text, words: &words)
+        await Recognizer.applyAddressCorrection("Release Captain", in: 0..<2, roster: roster, text: &text, words: &words)
         XCTAssertEqual(text, "um focus, Steve")
         XCTAssertEqual(words.map(\.text), ["um", "focus,", "Steve"])
         XCTAssertEqual(words.map(\.endMs), [250, 550, 850])
     }
 
-    func testRosterCorrectionNeverRewritesSwitchToOrSwapTo() {
+    func testRosterCorrectionNeverRewritesSwitchToOrSwapTo() async {
         func timed(_ text: String) -> [TimedWord] {
             text.split(separator: " ").enumerated().map {
                 TimedWord(text: String($1), startMs: Double($0) * 300, endMs: Double($0) * 300 + 250)
@@ -257,35 +331,35 @@ final class ListenerTests: XCTestCase {
             var text = original
             var words = timed(original)
             let decoded = words.map(\.text)
-            Recognizer.applyAddressCorrection("Mitch", in: 0..<1, roster: roster, text: &text, words: &words)
+            await Recognizer.applyAddressCorrection("Mitch", in: 0..<1, roster: roster, text: &text, words: &words)
             XCTAssertEqual(text, original, original)
             XCTAssertEqual(words.map(\.text), decoded, original)
         }
         var text = "um switch to Steve"
         var words = timed(text)
-        Recognizer.applyAddressCorrection("Release Captain", in: 0..<2, roster: roster, text: &text, words: &words)
+        await Recognizer.applyAddressCorrection("Release Captain", in: 0..<2, roster: roster, text: &text, words: &words)
         XCTAssertEqual(text, "um switch to Steve")
         // Without its "to", "switch" is an ordinary word, corrected as before.
         text = "Switch, check the build"
         words = timed(text)
-        Recognizer.applyAddressCorrection("Mitch", in: 0..<1, roster: roster, text: &text, words: &words)
+        await Recognizer.applyAddressCorrection("Mitch", in: 0..<1, roster: roster, text: &text, words: &words)
         XCTAssertEqual(text, "Mitch, check the build")
     }
 
-    func testRosterCorrectionStillFixesAMisheardNameBeforeTheWordFocus() {
+    func testRosterCorrectionStillFixesAMisheardNameBeforeTheWordFocus() async {
         // An ordinary message to an agent that contains "focus" keeps its opening correction.
         var text = "Luka, focus on the failing test"
         var words = text.split(separator: " ").enumerated().map {
             TimedWord(text: String($1), startMs: Double($0) * 300, endMs: Double($0) * 300 + 250)
         }
-        Recognizer.applyAddressCorrection("Luna", in: 0..<1, roster: ["Steve", "Luna"], text: &text, words: &words)
+        await Recognizer.applyAddressCorrection("Luna", in: 0..<1, roster: ["Steve", "Luna"], text: &text, words: &words)
         XCTAssertEqual(text, "Luna, focus on the failing test")
         XCTAssertEqual(words.map(\.text), ["Luna,", "focus", "on", "the", "failing", "test"])
         // And a misheard first name in a message without the word is corrected as before.
         text = "Stee, check the build"
         words = [TimedWord(text: "Stee,", startMs: 0, endMs: 250), TimedWord(text: "check", startMs: 300, endMs: 400),
                  TimedWord(text: "the", startMs: 450, endMs: 500), TimedWord(text: "build", startMs: 550, endMs: 700)]
-        Recognizer.applyAddressCorrection("Steve", in: 0..<1, roster: ["Steve", "Luna"], text: &text, words: &words)
+        await Recognizer.applyAddressCorrection("Steve", in: 0..<1, roster: ["Steve", "Luna"], text: &text, words: &words)
         XCTAssertEqual(text, "Steve, check the build")
         XCTAssertEqual(words.map(\.text), ["Steve,", "check", "the", "build"])
     }
@@ -294,7 +368,7 @@ final class ListenerTests: XCTestCase {
         // Records the separator each decode is given, standing in for the speech model.
         final class RecordingTranscriber: SegmentTranscriber, @unchecked Sendable {
             var separators: [String?] = []
-            func transcribe(_ segment: Segment, boosting: Never?, separator: String?) async throws -> Utterance? {
+            func transcribe(_ segment: Segment, boosting: Never?, separator: String?, deferInboxRewrite: Bool) async throws -> Utterance? {
                 separators.append(separator)
                 return Utterance(text: "Steve, check the build", words: [], capturedAt: segment.capturedAt)
             }
@@ -338,7 +412,7 @@ final class ListenerTests: XCTestCase {
         XCTAssertEqual(capture.separator, "pineapple")
     }
 
-    func testMultiWordRosterCorrectionAlignsTimingLabelsWithinDecoderSpan() {
+    func testMultiWordRosterCorrectionAlignsTimingLabelsWithinDecoderSpan() async {
         var text = "maryjane,  ask mare tomorrow!"
         var words = [
             TimedWord(text: "maryjane,", startMs: 120, endMs: 375),
@@ -347,25 +421,25 @@ final class ListenerTests: XCTestCase {
             TimedWord(text: "tomorrow!", startMs: 600, endMs: 730)
         ]
         let roster = ["Mary Jane", "Mary"]
-        Recognizer.applyAddressCorrection("Mary", in: 2..<3, roster: roster, text: &text, words: &words)
-        Recognizer.applyAddressCorrection("Mary Jane", in: 0..<1, roster: roster, text: &text, words: &words)
+        await Recognizer.applyAddressCorrection("Mary", in: 2..<3, roster: roster, text: &text, words: &words)
+        await Recognizer.applyAddressCorrection("Mary Jane", in: 0..<1, roster: roster, text: &text, words: &words)
         XCTAssertEqual(text, "Mary Jane,  ask mare tomorrow!")
         XCTAssertEqual(words.map(\.text), ["Mary", "Jane,", "ask", "mare", "tomorrow!"])
         XCTAssertEqual(words.map(\.startMs), [120, 247.5, 410, 500, 600])
         XCTAssertEqual(words.map(\.endMs), [247.5, 375, 490, 580, 730])
     }
 
-    func testRosterCorrectionCannotCrossTheAddressCommaOrAnExactFirstName() {
+    func testRosterCorrectionCannotCrossTheAddressCommaOrAnExactFirstName() async {
         for original in ["Will, smith can help", "Will smith, can help", "Wyl smith can help"] {
             var text = original
             var words = text.split(separator: " ").map { TimedWord(text: String($0), startMs: 0, endMs: 10) }
-            Recognizer.applyAddressCorrection("Will Smith", in: 0..<2, roster: ["Will", "Will Smith"], text: &text, words: &words)
+            await Recognizer.applyAddressCorrection("Will Smith", in: 0..<2, roster: ["Will", "Will Smith"], text: &text, words: &words)
             XCTAssertEqual(text, original)
             XCTAssertEqual(words.map(\.text).joined(separator: " "), original)
         }
     }
 
-    func testExactMultiWordAddressWinsOverCompetingRosterCorrection() {
+    func testExactMultiWordAddressWinsOverCompetingRosterCorrection() async {
         for range in [0..<2, 0..<1] {
             var text = "Mary   Jane, check the build"
             let original = text
@@ -373,7 +447,7 @@ final class ListenerTests: XCTestCase {
             var words = decoded.enumerated().map {
                 TimedWord(text: $0.element, startMs: Double($0.offset * 100), endMs: Double($0.offset * 100 + 80))
             }
-            Recognizer.applyAddressCorrection("Mary Jean", in: range, roster: ["Mary Jean", "mary jane"],
+            await Recognizer.applyAddressCorrection("Mary Jean", in: range, roster: ["Mary Jean", "mary jane"],
                                               text: &text, words: &words)
             XCTAssertEqual(text, original)
             XCTAssertEqual(words.map(\.text), decoded)
@@ -381,39 +455,39 @@ final class ListenerTests: XCTestCase {
         }
     }
 
-    func testShortRosterEntryAllowsCorrectionOfExplicitLongerAddress() {
+    func testShortRosterEntryAllowsCorrectionOfExplicitLongerAddress() async {
         var text = "Will Smyth, check the build"
         var words = text.split(separator: " ").enumerated().map {
             TimedWord(text: String($0.element), startMs: Double($0.offset * 100), endMs: Double($0.offset * 100 + 80))
         }
-        Recognizer.applyAddressCorrection("Will Smith", in: 0..<2, roster: ["Will", "Will Smith"], text: &text, words: &words)
+        await Recognizer.applyAddressCorrection("Will Smith", in: 0..<2, roster: ["Will", "Will Smith"], text: &text, words: &words)
         XCTAssertEqual(text, "Will Smith, check the build")
         XCTAssertEqual(words.map(\.text), ["Will", "Smith,", "check", "the", "build"])
         XCTAssertEqual(words.map(\.startMs), [0, 100, 200, 300, 400])
     }
 
-    func testPartialRosterMatchCannotRewriteACommaDelimitedAddress() {
+    func testPartialRosterMatchCannotRewriteACommaDelimitedAddress() async {
         let original = "Wyl Smyth, check the build"
         let decoded = original.split(separator: " ").enumerated().map {
             TimedWord(text: String($0.element), startMs: Double($0.offset * 100), endMs: Double($0.offset * 100 + 80))
         }
         var text = original
         var words = decoded
-        Recognizer.applyAddressCorrection("Will Smith", in: 0..<1, roster: ["Will Smith"], text: &text, words: &words)
+        await Recognizer.applyAddressCorrection("Will Smith", in: 0..<1, roster: ["Will Smith"], text: &text, words: &words)
         XCTAssertEqual(text, original)
         XCTAssertEqual(words.map(\.text), decoded.map(\.text))
         XCTAssertEqual(words.map(\.startMs), decoded.map(\.startMs))
         XCTAssertEqual(words.map(\.endMs), decoded.map(\.endMs))
     }
 
-    func testMessageCommaPreservesFirstWordAddressCorrection() {
+    func testMessageCommaPreservesFirstWordAddressCorrection() async {
         for original in ["Wyl check the build, please", "Wyl stop, please"] {
             var text = original
             let decoded = original.split(separator: " ").enumerated().map {
                 TimedWord(text: String($0.element), startMs: Double($0.offset * 100), endMs: Double($0.offset * 100 + 80))
             }
             var words = decoded
-            Recognizer.applyAddressCorrection("Will", in: 0..<1, roster: ["Will"], text: &text, words: &words)
+            await Recognizer.applyAddressCorrection("Will", in: 0..<1, roster: ["Will"], text: &text, words: &words)
             XCTAssertEqual(text, "Will" + original.dropFirst(3))
             XCTAssertEqual(words.map(\.text), ["Will"] + decoded.dropFirst().map(\.text))
             XCTAssertEqual(words.map(\.startMs), decoded.map(\.startMs))

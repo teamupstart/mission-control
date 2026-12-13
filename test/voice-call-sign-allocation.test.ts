@@ -80,6 +80,11 @@ test("with every name held, a finished task's exact name is reused before the ta
   assert.equal(chooseAutoCallSign(AUTO_CALL_SIGN_DICTIONARY.map((name) => claim(name)), "seed"), null, "the whole dictionary held");
 });
 
+test("Inbox is skipped by automatic allocation even if it is the only free name", () => {
+  assert.equal(chooseAutoCallSign([], "task", [" INBOX "]), null);
+  assert.equal(chooseAutoCallSign([], "task", ["Inbox", "Maple"]), "Maple");
+});
+
 test("a voice practice call sign is never chosen, not even when it is the only free name", () => {
   assert.deepEqual([...VOICE_PRACTICE_RESERVED_CALL_SIGNS], ["Echo", "Nova"]);
   assert.equal((AUTO_CALL_SIGN_DICTIONARY as readonly string[]).some((entry) => isReservedCallSign(entry)), false, "none is in the dictionary");

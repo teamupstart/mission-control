@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ANNOUNCED_TOURS, TOUR_DEMO_LABEL } from "../src/shared/protocol.ts";
 import {
-  activeReferenceName, callSignReservationRefusal, isPracticeAnsweredText, isReservedCallSign, isVoicePracticeTask, VOICE_PRACTICE_CALL_SIGNS,
+  activeReferenceName, answeringCallSign, callSignReservationRefusal, heldPracticeCallSign, isPracticeAnsweredText, isReservedCallSign, isVoicePracticeTask, VOICE_PRACTICE_CALL_SIGNS,
   VOICE_PRACTICE_LABEL, VOICE_PRACTICE_RESERVED_CALL_SIGNS, VOICE_PRACTICE_TITLES,
   voicePracticeIntent, voicePracticeRole, voicePracticeRoleOfIntent, VoicePracticeUtteranceSchema,
 } from "../src/shared/voice-practice.ts";
@@ -73,6 +73,15 @@ test("each practice agent's call sign is reserved, and only a practice agent may
   assert.equal(activeReferenceName(" Echo "), null);
   assert.equal(activeReferenceName(" Scout "), "Scout");
   assert.equal(activeReferenceName("  "), null);
+});
+
+test("the shared task reservation keeps Inbox out of the roster and out of practice-name replacement", () => {
+  const ordinary = mkTask({ callSign: "Inbox" });
+  assert.match(callSignReservationRefusal(ordinary, ordinary.callSign) ?? "", /^Inbox is reserved for the voice command/);
+  assert.match(callSignReservationRefusal(practiceTask("agent", "Echo"), "Inbox") ?? "", /^Inbox is reserved for the voice command/);
+  assert.equal(answeringCallSign(ordinary), null);
+  assert.equal(heldPracticeCallSign(ordinary), null);
+  assert.equal(isReservedCallSign("Inbox"), false);
 });
 
 test("a typed practice line is one trimmed line of at most 500 characters", () => {

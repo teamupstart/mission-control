@@ -2255,6 +2255,15 @@ export interface SkillsView {
   grillFirstKinds: GrillFirstTaskKind[];
   /** The master switch. Off means nothing is symlinked, whatever the rows say. */
   enabled: boolean;
+  /** "Also install for sessions Mission Control didn't start" (`SkillsConfig.globalInstall`). */
+  globalInstall: boolean;
+  /**
+   * How each skill-loading harness gets the skills, while the `session-scoped-skills` preview is
+   * on; null while it is off, when the panel reads exactly as it did before the preview.
+   * `session`: Mission Control sessions get their own copies. `global`: the harness's machine-wide
+   * folder gets our links (the switch is on, or the harness has no per-session mechanism yet).
+   */
+  delivery: Array<{ agent: AgentType; session: boolean; global: boolean }> | null;
   skills: SkillRow[];
   /**
    * Live CLAUDE sessions that have yet to pick up the current symlink set - i.e.
@@ -4522,6 +4531,7 @@ export type ServerEvent =
   | { type: "voice_dictation"; windowId: string; target: string; text: string; capture: string; interim: boolean }
   | { type: "voice_dictation_probe"; windowId: string; sequence: number }
   | { type: "voice_confirm_focus"; windowId: string; sequence: number }
+  | { type: "voice_open_inbox"; windowId: string; dictation?: { target: string; capture: string } }
   /**
    * A voice focus ("focus Steve"): the one dashboard window `windowId` opens the session's
    * conversation and puts the caret at the end of its message box, then claims and completes
@@ -4542,6 +4552,13 @@ export type ServerEvent =
    * while the `copilot` flag is on, and only on a human turn. Never replayed.
    */
   | { type: "copilot_show"; requestId: string; route: string | null; target: string | null; tour: string | null; unknown: boolean }
+  /**
+   * The tip waiting in Copilot's console changed (C9, Phase 4): the tip engine raised one, the
+   * daily wake rewrote its text, a button or Forget settled it, or Reset state cleared it (null).
+   * The tab shows a dot while one waits. Sent only while the `copilot` flag is on. Never replayed: a
+   * window reads `GET /api/copilot/learner` when it loads.
+   */
+  | { type: "copilot_tip"; tip: import("./copilot.ts").CopilotPendingTip | null }
   | { type: "voice_card_remove"; id: string }
   | { type: "voice_card"; card: import("./voice-routing.ts").VoiceCard; voiceServerTime?: number; voiceStreamStartedAt?: number }
   | { type: "voice_state"; state: import("./voice.ts").VoiceState }

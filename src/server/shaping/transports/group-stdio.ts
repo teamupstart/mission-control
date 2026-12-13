@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { processLifetime } from "../../platform/process-lifetime.ts";
 import { PassThrough } from "node:stream";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
@@ -94,9 +95,9 @@ export class GroupStdioTransport implements Transport {
     const executable = this.params.command;
     return new Promise((resolve, reject) => {
       const child = spawn(executable, [...this.params.args], {
+        ...processLifetime.treeRootOptions,
         cwd: this.params.cwd,
         env: this.params.env,
-        detached: true,
         shell: false,
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
@@ -218,7 +219,7 @@ export class GroupStdioTransport implements Transport {
     // SIGTERM only to a server that has not exited: until then its pid is still its group's id.
     if (!this.finished && !this.exited) {
       try {
-        if (child.pid) process.kill(-child.pid, "SIGTERM");
+        if (child.pid) processLifetime.signalTree(child.pid, "SIGTERM");
         else child.kill("SIGTERM");
       } catch {
         try { child.kill("SIGTERM"); } catch { /* Already gone. */ }

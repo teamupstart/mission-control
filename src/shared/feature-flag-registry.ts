@@ -96,7 +96,7 @@ export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 
 /**
- * The one owner of the Gemini CLI and SDK preview's id. Persisted schemas and registries
+ * The one owner of the Gemini (Antigravity) preview's id. Persisted schemas and registries
  * accept `"gemini"` unconditionally so stored choices survive flag toggles, while new
  * dispatches, Setup checks, and dashboard pickers gate on this flag live.
  */
@@ -117,10 +117,12 @@ export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
 export const OUTCOME_LEDGER_FLAG_ID = "outcome-ledger" as const;
 
 /**
- * The one owner of the Session-scoped skills preview's id. While it is on, a Claude, Codex, Pi or
- * Gemini CLI session Mission Control launches or resumes receives the enabled skills from its own
- * private folder (`src/server/skills/session-bundle.ts`) as well as from the machine-wide links,
- * which stay as they are. See `docs/skills-and-settings.md#session-scoped-skills-preview`.
+ * The one owner of the Session-scoped skills flag's id. While it is on, a Claude, Codex, Pi or
+ * Gemini session Mission Control launches or resumes receives the enabled skills from its own
+ * private folder (`src/server/skills/session-bundle.ts`). Mission Control's machine-wide links are
+ * removed from the global skills folders of every harness with per-session delivery, unless the
+ * Settings > Skills switch (`skills.globalInstall`) keeps them installed. See
+ * `docs/skills-and-settings.md#session-scoped-skills`.
  */
 export const SESSION_SCOPED_SKILLS_FLAG_ID = "session-scoped-skills" as const;
 
@@ -135,8 +137,8 @@ export const FEATURE_FLAGS = [
   {
     id: SESSION_SCOPED_SKILLS_FLAG_ID,
     label: "Session-scoped skills",
-    description: "Give each Claude, Codex, Pi and Gemini CLI session Mission Control starts or resumes its enabled skills from a private folder of its own. Skills installed for every session on this machine stay as they are for now.",
-    stage: "preview",
+    description: "Give each Claude, Codex, Pi and Gemini session Mission Control starts or resumes its enabled skills from a private folder of its own. Mission Control stops installing them for every session on this machine unless Settings > Skills keeps them installed.",
+    stage: "default-on",
     sessionSetting: "Only the operator can change how skills reach sessions.",
     keywords: ["skills", "session", "claude", "codex", "pi", "gemini", "add-dir", "CODEX_HOME", "global", "private folder"],
   },
@@ -297,6 +299,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["residents", "reference name", "call sign", "board card", "display"],
+  },
+  {
+    id: "workflow-persona-model-fallback",
+    label: "Workflow Persona model fallback",
+    description: "Continue a Persona review on Codex when Claude reaches its account usage limit.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["workflows", "persona", "quota", "codex"],
   },
   {
     id: RESIDENT_MODEL_FALLBACK_FLAG_ID,
@@ -471,11 +481,11 @@ export const FEATURE_FLAGS = [
   },
   {
     id: GEMINI_INTEGRATION_FLAG_ID,
-    label: "Gemini CLI and SDK",
-    description: "Enable Google Gemini CLI sessions across Setup, Harnesses, Dispatch, and backlog pickers.",
+    label: "Gemini via Antigravity CLI",
+    description: "Enable Gemini sessions, run on Google's Antigravity CLI (agy), across Setup, Harnesses, Dispatch, and backlog pickers.",
     stage: "preview",
-    sessionSetting: "Only the operator can enable Gemini CLI integration.",
-    keywords: ["gemini", "google", "harness", "agent", "sdk", "cli"],
+    sessionSetting: "Only the operator can enable Gemini integration.",
+    keywords: ["gemini", "google", "antigravity", "agy", "harness", "agent", "sdk", "cli"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

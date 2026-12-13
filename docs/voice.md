@@ -19,9 +19,10 @@ later recognition for that phrase preserves your edit, including after you retur
 Once a field has claimed
 a phrase, leaving the field keeps that phrase out of session routing. Start a new phrase outside
 an editor to address a session. Names and commands such as “cancel” are ordinary draft text while editing.
-The one exception is a [focus command](#focus-a-session-by-voice) such as “focus Steve” or
+One exception is a [focus command](#focus-a-session-by-voice) such as “focus Steve” or
 “switch to Steve”: it still moves the caret from inside any field, and its words are typed only
-when it cannot move it.
+when it cannot move it. Saying [“Inbox”](#open-the-inbox-by-voice) opens the Inbox from a field
+and leaves the draft alone.
 
 The daemon accepts text captures from a token-authenticated listener. It resolves spoken names,
 settles ambiguous sentences with a model, holds each message for the configured cancel window,
@@ -1455,6 +1456,8 @@ field, in routed messages, and in the live preview.
 - “cancel” and the focus command's verbs (“focus”, “switch”, “swap”) are never replaced, so a
   form that contains one is refused, and a word that is one is refused too. A stored list that
   holds one anyway still never rewrites it.
+- A correction that would create or erase a whole-utterance Inbox command is skipped. Custom
+  words can still correct “inbox” as part of an ordinary message.
 - **Check** warns, without blocking a save, when a form is how an agent is addressed, when the
   word is already a name in Who you can address, when a word or form is the separator word, when
   a form is an everyday word (`src/shared/voice-common-words.ts`), and when another word already
@@ -2356,6 +2359,11 @@ annotation, like priority: nothing is provisioned from it, so an update may set 
 the agent runs. `POST /api/tasks` and `POST /api/tasks/:id/update` accept it, and so do the MCP
 `create_task` and `update_task` tools; `get_task` and `list_tasks` report it.
 
+`Inbox` is reserved for the [spoken Inbox command](#open-the-inbox-by-voice) in any case and with
+or without surrounding whitespace. You cannot assign
+it as a call sign, and automatic allocation skips it. A task with a call sign saved before the
+reservation keeps the stored value and leaves the voice roster until you give it a new name.
+
 The [voice practice](#the-practice-agents) names, Echo and Nova, are reserved, compared the way the
 roster compares names (any case or spacing). Giving any other task one is refused with "Echo is
 reserved for the voice practice agents, so no other agent can take it. Choose another call sign."
@@ -2451,6 +2459,10 @@ default, so a revision saved before it existed reads exactly as before. Clearing
 blank, which means none: a save that left the key out would carry the previous revision's forward.
 
 If Voice is switched off during an edit, saving the profile preserves its stored reference name.
+
+`Inbox` is reserved for the [spoken Inbox command](#open-the-inbox-by-voice). If a resident
+already has it as a reference name, Voice uses the profile name. A profile itself named Inbox
+needs a different reference name to appear in the voice roster.
 
 Echo and Nova are kept for the [practice agents](#the-practice-agents): saving one as a reference
 name is refused with "Echo is reserved for the voice practice agents, so no other agent can take
@@ -3688,6 +3700,21 @@ any different text you have typed in the report. The cancel window applies to
 inbox actions. The voice card confirms the action after the dashboard invokes the button.
 If the card closes or the control disappears before then, the voice card reports that the
 action is unavailable. “Steve, stop” keeps its immediate interrupt behavior.
+
+### Open the Inbox by voice
+
+Say “Inbox” to open the operator's Inbox. “Uh inbox” and “Um, inbox” work too. Voice can skip
+up to two leading fillers or bits of transcribed noise, such as “[noise],” “bzz,” or “zzzt.”
+Outside an editor, an exact roster address takes precedence. If an agent answers to “Bzz,” saying
+“Bzz, inbox” addresses that agent. “Echo, check the inbox” also follows ordinary recipient routing.
+In a focused editor, Voice types “Bzz, inbox” into the field under the
+[usual dictation rules](#voice-addressing).
+
+The command opens on the current conversation's first pending item when available and keeps
+your selection if the Inbox is already open. It works while you are editing a draft, sends no
+message, and opens no voice card or recipient picker. In Always-on, just say it while Voice is
+listening. In Push-to-talk, say it during the hold. If an ongoing call auto-mutes Always-on,
+use a Push-to-talk hold as you would for other spoken commands.
 
 ### Focus a session by voice
 

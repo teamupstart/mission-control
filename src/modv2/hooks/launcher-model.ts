@@ -29,6 +29,12 @@ export interface TaskProposal {
   words?: string;
   /** What Claude added from the conversation, kept apart from the words (tool only). */
   context?: string;
+  /**
+   * Opened by `/mission-control-dispatch`, which is behind Headless mode alone: filing skips the
+   * `modv2-launcher` check as opening did. Rides on the task through the menu, the chip, filing and a
+   * refusal, so it lives and dies with this launcher and no entry point has to clear it.
+   */
+  skipsLauncherFlag?: boolean;
 }
 
 export type LauncherState =
@@ -41,7 +47,7 @@ export type LauncherState =
    * Esc came back here from it, so picking a kind again keeps the choices already made. `draft` is the
    * description the box still holds from that chip: it stays there, and the menu's keys work over it.
    */
-  | { phase: "menu"; highlight: number; kept?: TaskProposal; draft?: string }
+  | { phase: "menu"; highlight: number; kept?: TaskProposal; draft?: string; skipsLauncherFlag?: boolean }
   /**
    * The task chip, with the picker card open or not. `error` is the last refusal, shown on the chip.
    * `from` is the menu row the chip was picked from: Esc goes back to it, as v1's Back does. `draftId`
@@ -78,7 +84,7 @@ export type LauncherEvent =
    * `/mission-dispatch`, at any point in the session: the menu, or with `kind` that kind's menu chip.
    * `words` (with a kind) goes into the prompt as the description, for the person to send.
    */
-  | { type: "summon"; kind?: TaskKind; words?: string }
+  | { type: "summon"; kind?: TaskKind; words?: string; skipsLauncherFlag?: boolean }
   /** A field changed in the picker card. */
   | { type: "edit"; change: Partial<Pick<TaskProposal, "kind" | "repo" | "afterWork" | "when">> }
   | { type: "openPicker" }
@@ -166,14 +172,16 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
       if (state.phase !== "menu" || event.rowCount <= 0) return stay(state);
       const highlight = (state.highlight + event.delta + event.rowCount) % event.rowCount;
       // Only the highlight moves: the choices a chip left on the menu stay.
-      return stay({ phase: "menu", highlight, ...(state.kept === undefined ? {} : { kept: state.kept }), ...(state.draft === undefined ? {} : { draft: state.draft }) });
+      return stay({ phase: "menu", highlight, ...(state.kept === undefined ? {} : { kept: state.kept }), ...(state.draft === undefined ? {} : { draft: state.draft }), ...(state.skipsLauncherFlag ? { skipsLauncherFlag: true } : {}) });
     }
 
     case "pick": {
       if (state.phase !== "menu") return stay(state);
       const row = event.row;
       if (row.id === "chat") return stay(HIDDEN);
-      return stay({ phase: "chip", origin: "menu", task: chipTask(row.kind, state.kept), picker: false, ...carried(event.index, undefined) });
+      const task = chipTask(row.kind, state.kept);
+      if (state.skipsLauncherFlag) task.skipsLauncherFlag = true;
+      return stay({ phase: "chip", origin: "menu", task, picker: false, ...carried(event.index, undefined) });
     }
 
     case "toolFiling":
@@ -184,8 +192,8 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
     case "summon": {
       // One task at a time: the wiring tells the person a chip or a filing already holds the keys.
       if (chipOwnsKeys(state)) return stay(state);
-      if (event.kind === undefined) return stay({ phase: "menu", highlight: 0 });
-      const chip: LauncherState = { phase: "chip", origin: "menu", task: { kind: event.kind, repo: null, afterWork: null, when: "now" }, picker: false };
+      if (event.kind === undefined) return stay({ phase: "menu", highlight: 0, ...(event.skipsLauncherFlag ? { skipsLauncherFlag: true } : {}) });
+      const chip: LauncherState = { phase: "chip", origin: "menu", task: { kind: event.kind, repo: null, afterWork: null, when: "now", ...(event.skipsLauncherFlag ? { skipsLauncherFlag: true } : {}) }, picker: false };
       const words = event.words?.trim() ?? "";
       return { state: chip, effects: words === "" ? [] : [{ type: "fillPrompt", text: words }] };
     }
@@ -204,7 +212,7 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
     case "cancel":
       if (state.phase === "chip" && state.picker) return stay({ ...state, picker: false });
       // Back: a chip picked from the menu returns to it, on its row, with its choices kept.
-      if (state.phase === "chip" && state.from !== undefined) return { state: { phase: "menu", highlight: state.from, kept: state.task, ...(event.draft ? { draft: event.draft } : {}) }, effects: dropping(state.draftId) };
+      if (state.phase === "chip" && state.from !== undefined) return { state: { phase: "menu", highlight: state.from, kept: state.task, ...(event.draft ? { draft: event.draft } : {}), ...(state.task.skipsLauncherFlag ? { skipsLauncherFlag: true } : {}) }, effects: dropping(state.draftId) };
       if (state.phase === "chip") return { state: HIDDEN, effects: dropping(state.draftId) };
       if (state.phase === "menu") return stay(HIDDEN);
       return stay(state);

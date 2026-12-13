@@ -136,6 +136,12 @@ export interface LlmSpendModelUsage {
    * versioned price snapshot that may not know the model at all.
    */
   reportedCostUsd: number | null;
+  /**
+   * When the provider reported no cost, the daemon's own valuation of the tokens against a
+   * versioned price snapshot, recorded as `api-equivalent`. Only a driver that prices its own
+   * turns sets it (Gemini on agy, at Google's Standard API rates); absent means unpriced.
+   */
+  apiEquivalent?: { costUsd: number; pricingVersion: string };
 }
 
 export const REVIEW_CORRECTION_SPEND_SUFFIX = ":correction";

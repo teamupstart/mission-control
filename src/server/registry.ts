@@ -1380,7 +1380,7 @@ export class Registry extends EventEmitter {
   private workflowReset: ((noteKey: string) => void) | null = null;
   private checkWorkflowReset: ((noteKey: string) => string | null) | null = null;
   /** Explicit grants, bounded by live sessions and never persisted. */
-  private sessionControlGrants = new Map<string, { identity: string; scope: SessionGrantScope }>();
+  private sessionControlGrants = new Map<string, { identity: string; scope: SessionGrantScope; grantId: string }>();
   /**
    * Each session's pending ask for a grant, keyed by session id. `SessionControlRequests` is
    * the only writer; the registry only decorates it onto every session it emits, as it does
@@ -2198,13 +2198,18 @@ export class Registry extends EventEmitter {
     this.emitEvent({ type: "voice_indicators", ...selection, voiceIndicatorVersion: voiceIndicatorVersion(selection) });
   }
 
-  emitQuestionEvent(event: Extract<ServerEvent, { type: "voice_dictation_probe" | "voice_dictation" | "voice_focus_session" | "voice_form_fill" | "voice_form_submit" | "voice_inbox_action" | "voice_answer" | "voice_open_question" | "voice_confirm_focus" | "voice_card_remove" }>): void {
+  emitQuestionEvent(event: Extract<ServerEvent, { type: "voice_dictation_probe" | "voice_dictation" | "voice_focus_session" | "voice_form_fill" | "voice_form_submit" | "voice_inbox_action" | "voice_answer" | "voice_open_question" | "voice_open_inbox" | "voice_confirm_focus" | "voice_card_remove" }>): void {
     if (featureEnabled(VOICE_FLAG)) this.emitEvent(event);
   }
 
   /** Copilot's `copilot_show` (C9), only while its flag is on. Never replayed: a reconnect carries none. */
   emitCopilotShow(event: Extract<ServerEvent, { type: "copilot_show" }>): void {
     if (featureEnabled(COPILOT_FLAG_ID)) this.emitEvent(event);
+  }
+
+  /** Copilot's pending tip changed (`copilot_tip`, C9), only while its flag is on. Never replayed. */
+  emitCopilotTip(tip: import("@shared/copilot.ts").CopilotPendingTip | null): void {
+    if (featureEnabled(COPILOT_FLAG_ID)) this.emitEvent({ type: "copilot_tip", tip });
   }
 
   emitVoiceCard(card: VoiceCard): void {
@@ -2403,12 +2408,20 @@ export class Registry extends EventEmitter {
     return valid && (required === "read" || grant.scope === "control");
   }
 
-  setSessionControlEnabled(id: string, enabled: boolean, scope: SessionGrantScope = "control"): boolean {
+  /** Comparison only. A menu grant is a new issuance even on the same
+   * conversation. A verified resident launch restores its one run-bound grant. */
+  sessionControlGrant(id: string): { scope: SessionGrantScope; grantId: string } | null {
+    if (!this.sessionControlEnabled(id, "read")) return null;
+    const { scope, grantId } = this.sessionControlGrants.get(id)!;
+    return { scope, grantId };
+  }
+
+  setSessionControlEnabled(id: string, enabled: boolean, scope: SessionGrantScope = "control", residentRunId?: string): boolean {
     const session = this.sessions.get(id);
     if (!session || session.state === "exited" || session.state === "stopping") return false;
     const identity = this.sessionControlIdentity(id);
     if (enabled && !identity) return false;
-    if (enabled) this.sessionControlGrants.set(id, { identity: identity!, scope });
+    if (enabled) this.sessionControlGrants.set(id, { identity: identity!, scope, grantId: residentRunId ?? randomUUID() });
     else this.sessionControlGrants.delete(id);
     const next = { ...session, sessionControlEnabled: enabled && scope === "control", sessionInspectionOnly: enabled && scope === "read" };
     this.sessions.set(id, next);
@@ -8025,17 +8038,18 @@ export class Registry extends EventEmitter {
     // instance's local estimate. The basis is `reported` because Claude Code priced this itself, from rates the
     // account has and this repository does not.
     for (const model of models) {
+      const estimated = model.reportedCostUsd === null ? model.apiEquivalent ?? null : null;
       observeUsageRecorded({
         identity: `${noteKey}|${usage.turnId}|${model.modelId}`,
         usageOrigin: "authoring",
-        costBasis: model.reportedCostUsd === null ? "unpriced" : "reported",
+        costBasis: model.reportedCostUsd !== null ? "reported" : estimated ? "api-equivalent" : "unpriced",
         modelId: model.modelId,
         input: model.input,
         output: model.output,
         reasoningOutput: model.reasoningOutput,
         cacheRead: model.cacheRead,
         cacheWrite: model.cacheWrite,
-        costUsd: model.reportedCostUsd,
+        costUsd: model.reportedCostUsd ?? estimated?.costUsd ?? null,
         agent: s.agent,
         sessionId: s.id,
         conversationId: s.agentSessionId,
@@ -8765,9 +8779,26 @@ export class Registry extends EventEmitter {
   private countPending(sessionId: string): number {
     let n = 0;
     for (const r of this.reviews.values())
-      if (r.sessionId === sessionId && r.status === "pending" && !agentKeepsWorking(r) && !isInactiveGoalAmendment(this, r)
-        && !isInactiveIntentProposal(this, r)) n++;
+      if (r.sessionId === sessionId && r.status === "pending" && !agentKeepsWorking(r) && this.reviewStillApplies(r)) n++;
     return n;
+  }
+
+  /**
+   * Whether a review's request still applies: false for a Goal amendment or an intent card that went
+   * inactive (superseded, its flag turned off). The one answer `countPending` and the headless inbox
+   * share, so neither shows a request the dashboard no longer asks for.
+   */
+  reviewStillApplies(review: ReviewItem): boolean {
+    return !isInactiveGoalAmendment(this, review) && !isInactiveIntentProposal(this, review);
+  }
+
+  /**
+   * The pending reviews a person can still act on, optionally narrowed to one session: `pendingReviews`
+   * without the inactive daemon-filed cards. A question an agent asked while it kept working is kept,
+   * because it is still a real question (`countOpenQuestions` counts it the same way).
+   */
+  actionablePendingReviews(sessionId?: string): ReviewItem[] {
+    return this.pendingReviews(sessionId).filter((review) => this.reviewStillApplies(review));
   }
 
   /** Pending questions filed by an agent that kept working (`agentKeepsWorking`). Snoozed ones excluded. */

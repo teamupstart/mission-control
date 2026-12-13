@@ -25,6 +25,7 @@ const SKILLED = AGENT_TYPES.filter((a) => capabilitiesFor(a).skills);
 const UNSKILLED = AGENT_TYPES.filter((a) => !capabilitiesFor(a).skills);
 /** Who a change has to be TYPED at - a strict subset of SKILLED. See `skillsAgents`. */
 const RELOADED = skillsAgents();
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // The skills panel, rendered. Static markup rather than a driven browser: this
 // dashboard's pages don't take script injection from the automation extension, and
@@ -49,7 +50,7 @@ function mkRow(over: Partial<SkillRow> = {}): SkillRow {
 }
 
 function mkView(over: Partial<SkillsView> = {}): SkillsView {
-  return { alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], enabled: true, skills: [mkRow()], pending: 0, problems: [], ...over };
+  return { alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], enabled: true, globalInstall: false, delivery: null, skills: [mkRow()], pending: 0, problems: [], ...over };
 }
 
 function render(over: Partial<SkillsState> = {}, geminiEnabled = false): string {
@@ -95,7 +96,7 @@ test("a row names who a skill LEAVES OUT, and says nothing when nobody is left o
   const htmlOff = render();
   assert.doesNotMatch(htmlOff, /skill-badge-agent/, "no caveat when preview-gated harnesses are hidden");
   assert.doesNotMatch(htmlOff, / only</, "and no 'X only' claim that is not true");
-  assert.doesNotMatch(htmlOff, /Gemini CLI/, "Gemini is hidden while gemini-integration is off");
+  assert.doesNotMatch(htmlOff, /Gemini/, "Gemini is hidden while gemini-integration is off");
 
   const htmlOn = render({}, true);
   for (const a of UNSKILLED) {
@@ -110,7 +111,7 @@ test("the panel says the change is global before you click anything", () => {
   // reconciler writes into two.
   for (const a of SKILLED) {
     assert.match(html, new RegExp(`~/${capabilitiesFor(a).skills!.homeDir.join("/")}`));
-    assert.match(html, new RegExp(AGENT_IDENTITY[a].label));
+    assert.match(html, new RegExp(escapeRegExp(AGENT_IDENTITY[a].label)));
   }
   assert.match(html, /every<\/strong>/);
 });
@@ -121,9 +122,12 @@ test("the panel distinguishes launch-scoped pi reloads from watched skills", () 
   assert.match(html, /Dispatched, identity-bound Pi sessions also reload at idle/);
   assert.match(html, /operator-started Pi sessions load changes on their next launch or restart/);
   assert.match(html, /Changes are picked up automatically by Codex/);
-  // With the preview on, Gemini CLI joins the identity-bound reloads and its directory is named.
+  // With the preview on, Gemini's directory is named. agy acp takes no reload command, so it is
+  // not among the idle reloads: its sessions load a change when they next launch or resume.
   const on = render({}, true);
-  assert.match(on, /Dispatched, identity-bound Pi or Gemini CLI sessions also reload at idle/);
+  assert.match(on, /Dispatched, identity-bound Pi sessions also reload at idle/);
+  assert.match(on, /Gemini \(Antigravity\) sessions load changes when they next launch or resume/);
+  assert.doesNotMatch(on, /picked up automatically by[^.]*Gemini/);
   assert.match(on, /~\/\.gemini\/skills/);
   assert.doesNotMatch(html, /~\/\.gemini\/skills/, "the preview harness's directory is not named while its flag is off");
 });

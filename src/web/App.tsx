@@ -1,7 +1,9 @@
 import { hibernatedTasks } from "@shared/hibernation.ts";
+import { reportCopilotFeatureUse, useCopilotFeatureReports } from "./copilot/feature-use.ts";
 import { useFeatureFlagsSettings } from "./useFeatureFlagsSettings.ts";
 import { useShapingSettings } from "./useShapingSettings.ts";
 import { FeatureFlagsContext } from "./useFeatureFlag.ts";
+import { ModelCatalogProvider } from "./model-catalog.tsx";
 
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import type { Stall } from "@shared/stall.ts";
@@ -82,6 +84,7 @@ import type {
 import { ReviewModal } from "./components/ReviewModal.tsx";
 import { requestComposerFocus } from "./lib/composer-focus.ts";
 import { useVoiceFocusRequests } from "./lib/voice-focus.ts";
+import { inboxForConversation, listenForVoiceOpenInbox } from "./lib/voice-open-inbox.ts";
 import { canMessage, composerUnavailableSentence, messageBlockReason } from "@shared/pane.ts";
 import { ReportDocumentReader } from "./components/ReportDocumentReader.tsx";
 import type { ReportPublishState } from "./lib/sessionReports.ts";
@@ -227,7 +230,7 @@ import { VoicePracticePage } from "./components/VoicePracticePage.tsx";
 import { isVoicePracticeTask } from "@shared/voice-practice.ts";
 import { ExecutionPage } from "./workflows/ExecutionPage.tsx";
 import { ResidentsPage } from "./residents/ResidentsPage.tsx";
-import { isBuiltinResidentProfileId, isSystemResident } from "@shared/residents.ts";
+import { SIDEKICK_PROFILE_ID, isBuiltinResidentProfileId, isSystemResident } from "@shared/residents.ts";
 import { CopilotConsole, copilotAskNotRunning } from "./copilot/CopilotConsole.tsx";
 import { CopilotHighlight, showCopilotHighlight } from "./copilot/CopilotHighlight.tsx";
 import { reportCopilotShow, runCopilotShow, useCopilotShowEvents, waitForElement } from "./copilot/show.ts";
@@ -638,6 +641,8 @@ export function App(): React.JSX.Element {
   // Copilot's console: its live run is the system resident's, and its session is found through
   // the unfiltered stream, since `sessions` leaves Copilot out of every fleet surface.
   const copilotOn = resolveFeatureFlag(COPILOT_FLAG_ID, featureFlags);
+  // The palette, shortcuts and the inbox key count toward Copilot's learner record (counts only).
+  useCopilotFeatureReports(copilotOn, bindings);
   const copilotRun = useMemo(
     () => copilotOn ? residentRuns.find((run) => isSystemResident(run)) ?? null : null,
     [copilotOn, residentRuns],
@@ -913,6 +918,7 @@ export function App(): React.JSX.Element {
   const openPalette = useCallback((): void => {
     paletteInvokerRef.current = captureFocusBookmark(document.activeElement);
     setPaletteOpen(true);
+    reportCopilotFeatureUse("palette-opened");
   }, []);
   /** The one Line drawer state is also part of the temporary tour's restoration snapshot. */
   const [lineDrawer, setLineDrawer] = useState<LineDrawerStage | null>(null);
@@ -2710,6 +2716,25 @@ export function App(): React.JSX.Element {
     if (!voiceFocusFleet.current.some((s) => s.id === sessionId)) setFilter("");
     openSessionOnFleet(sessionId);
   }, [openSessionOnFleet]);
+  // Copilot's footer hands ongoing work to Sidekick (R2.2): open its live session, or launch it
+  // through the dashboard's own Launch, the click that can give it its session-control grant.
+  // Copilot never launches Sidekick itself.
+  const sidekickProfile = residentProfiles.find((profile) => profile.id === SIDEKICK_PROFILE_ID) ?? null;
+  const sidekickSessionId = useMemo(() => {
+    const run = residentRuns.find((candidate) => candidate.profileId === SIDEKICK_PROFILE_ID);
+    return run ? streamSessions.find((session) => session.task?.id === run.taskId)?.id ?? null : null;
+  }, [residentRuns, streamSessions]);
+  const copilotSidekick = useMemo(() => sidekickProfile ? {
+    sessionId: sidekickSessionId,
+    launching: residentLauncher.launches[SIDEKICK_PROFILE_ID]?.busy ?? false,
+    onOpen: (sessionId: string) => openSessionFromDock(sessionId),
+    onLaunch: () => {
+      void residentLauncher.launch(sidekickProfile).then((answer) => {
+        // No default repository: Dispatch > Resident asks for one, and its Launch is the click.
+        if (answer === "needs-repository") openResidentLaunch(SIDEKICK_PROFILE_ID);
+      });
+    },
+  } : null, [sidekickProfile, sidekickSessionId, residentLauncher, openSessionFromDock, openResidentLaunch]);
   const practiceKeepsFocus = (sessionId: string): boolean => route.page === "voice-practice"
     && tasks.some((task) => task.sessionId === sessionId && isVoicePracticeTask(task));
   // A voice focus ("focus Steve") the daemon sent this dashboard window. The floating pill and
@@ -3507,6 +3532,18 @@ export function App(): React.JSX.Element {
       residentKeysRef.current.leftDetail(sessionId);
     },
   };
+
+  const openConversationInbox = useCallback(() => {
+    const sessionId = route.page === "fleet" ? residentKeysRef.current.detailId : null;
+    setInbox(current => inboxForConversation(current, sessionId));
+  }, [route.page]);
+  useEffect(() => {
+    if (!voiceHints || !connected || !voiceWindowId || route.page === "voice-card") return;
+    return listenForVoiceOpenInbox(window, voiceWindowId, () => {
+      window.missionDesktop?.revealVoiceDashboard?.();
+      openConversationInbox();
+    });
+  }, [voiceHints, connected, voiceWindowId, route.page, openConversationInbox]);
 
   // Restoring rows are Board-only, but while they are visible there they obey the same
   // nav-bar filter contract as real session cards: title, displayed state, and agent. Keep
@@ -4656,7 +4693,11 @@ export function App(): React.JSX.Element {
       ) {
         e.preventDefault();
         setPaletteOpen((open) => {
-          if (!open) paletteInvokerRef.current = captureFocusBookmark(document.activeElement);
+          if (!open) {
+            paletteInvokerRef.current = captureFocusBookmark(document.activeElement);
+            // Throttled per feature, so a repeated updater call still counts one use.
+            reportCopilotFeatureUse("palette-opened");
+          }
           return !open;
         });
         return;
@@ -4765,9 +4806,8 @@ export function App(): React.JSX.Element {
           setInbox(null);
           return;
         }
-        const conversationId = route.page === "fleet" ? residentKeysRef.current.detailId : null;
-        if (conversationId) openInboxOn(conversationId);
-        else setInbox({ focusSessionId: null });
+        openConversationInbox();
+        reportCopilotFeatureUse("inbox-opened-by-key");
         return;
       }
       // Shift+C opens Copilot's console from every page (and closes it), standing down while
@@ -5398,7 +5438,7 @@ export function App(): React.JSX.Element {
     // session event AND left the handler a paint behind the keycaps it has to agree with. The
     // jump arm reads `cardShortcutsRef`, which a layout effect keeps in step with the commit.
     // No `focusSession` or `boardColumns` entry: both are read through the effect events above.
-  }, [visible, foldedIds, selectedId, selected, consoleZone, boardOpen, boardDetailOpen, allSessionsRail, renamingId, bindings, layout, ensureFiles, openDispatch, setReviewSessionId, requestFilesTab, requestConversationTab, requestWorkflowsTab, showFleetActionError, openDiff, route.page, navigate, focusReaderRail, focusReaderBody, closeLineDrawer, hasAnswers, hasOtherInboxItems, inboxTitleBar, editableIntent, openInboxOn, copilotOn]);
+  }, [visible, foldedIds, selectedId, selected, consoleZone, boardOpen, boardDetailOpen, allSessionsRail, renamingId, bindings, layout, ensureFiles, openDispatch, setReviewSessionId, requestFilesTab, requestConversationTab, requestWorkflowsTab, showFleetActionError, openDiff, route.page, navigate, focusReaderRail, focusReaderBody, closeLineDrawer, hasAnswers, hasOtherInboxItems, inboxTitleBar, editableIntent, openConversationInbox, copilotOn]);
 
   // Run the chord the board's overview had to open a detail for. Deferred for the same
   // reason as the reply focus below - the action bar it drives mounts on the render this
@@ -5650,6 +5690,7 @@ export function App(): React.JSX.Element {
   return (
     <OverlayHost value={overlays}>
       <FeatureFlagsContext.Provider value={featureFlags}>
+      <ModelCatalogProvider>
       <FleetPauseContext.Provider value={fleetPause}>
       <HeldSessionsContext.Provider value={heldIds}>
       <PausedResidentsContext.Provider value={pausedResidents}>
@@ -6612,6 +6653,7 @@ export function App(): React.JSX.Element {
             <CopilotConsole
               session={copilotSession}
               run={copilotRun}
+              sidekick={copilotSidekick}
               onOpenSettings={() => navigate(copilotRun
                 ? { page: "residents", profileId: copilotRun.profileId }
                 : { page: "residents" })}
@@ -6669,6 +6711,7 @@ export function App(): React.JSX.Element {
       </PausedResidentsContext.Provider>
       </HeldSessionsContext.Provider>
       </FleetPauseContext.Provider>
+      </ModelCatalogProvider>
       </FeatureFlagsContext.Provider>
     </OverlayHost>
   );

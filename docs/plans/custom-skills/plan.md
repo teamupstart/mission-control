@@ -2,6 +2,11 @@
 
 Status: **built.** See "As built" at the foot for what changed on contact with the code,
 and for the answer to the packaged-Electron question this plan left open.
+
+The **Scope** and **Blast radius** decisions below were superseded by
+[Session-scoped skills](../session-scoped-skills/plan.md). Skills now default to sessions
+Mission Control starts or resumes. Installing for hand-started sessions is optional.
+
 Companion doc: the options analysis and the evidence behind every claim here live in the
 review artifact; this file is the buildable version.
 

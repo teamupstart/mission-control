@@ -1,6 +1,7 @@
 import { residentMarkerColor, type ResidentProfile, type ResidentRunSummary } from "@shared/residents.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
-import { activeReferenceName, heldPracticeCallSign, isReservedCallSign, isVoicePracticeTask, voicePracticeRole } from "@shared/voice-practice.ts";
+import { answeringCallSign, isVoicePracticeTask, voicePracticeRole } from "@shared/voice-practice.ts";
+import { activeReferenceName, residentSpokenNameRefusal } from "@shared/voice-practice-names.ts";
 import type { ServerEvent, Session, Task } from "@shared/types.ts";
 import { canonicalVoiceRoster } from "@shared/voice.ts";
 import {
@@ -118,11 +119,11 @@ export function computeVoiceRoster(inputs: VoiceRosterInputs): VoiceRosterResult
   const residents: SpokenName[] = inputs.profiles.flatMap((profile) => {
     const { identity, board, execution } = profile.settings;
     const run = openRuns.get(profile.id);
-    // A practice call sign is never a resident's: a reserved reference name (one saved before the
+    // A reserved reference name (one saved before the
     // names were reserved) gives way to the profile name, and a resident whose only name is
     // reserved is not listed until it is given a reference name.
     const referenceName = activeReferenceName(identity.referenceName);
-    if (!referenceName && isReservedCallSign(identity.name)) return [];
+    if (!referenceName && residentSpokenNameRefusal(identity.name)) return [];
     return [{
       key: residentSpokenNameKey(profile.id),
       name: referenceName || identity.name,
@@ -147,18 +148,16 @@ export function computeVoiceRoster(inputs: VoiceRosterInputs): VoiceRosterResult
     // nothing. One whose session merely ended (`failed`) stays listed as not running until the
     // practice closes it: the resend step needs Nova there.
     if ((task.status === "done" || task.status === "cancelled") && voicePracticeRole(task) !== null) continue;
-    // A practice call sign answers only for a practice agent. Ordinary work can hold one only from
-    // before the names were reserved (`heldPracticeCallSign`); whatever its state, it is never
-    // listed under it, so nothing but the practice agent is "Echo". It keeps the stored name and
-    // keeps working until the operator gives it a new one.
-    if (heldPracticeCallSign(task)) continue;
+    // Legacy reservations stay stored, but the task no longer answers to them.
+    const callSign = answeringCallSign(task);
+    if (task.callSign && !callSign) continue;
     const live = sessionForTask.get(task.id) ?? null;
     // Provisioning or cancelling an attempt before it had a session cannot claim a name.
     if (!live && !task.sessionId && (task.status === "dispatching" || task.status === "cancelled" || task.launchFailure)) continue;
     const state = taskState(task, live);
     const stoppedAt = state === "not-running" ? inputs.stoppedAt(task) : null;
-    if (!task.callSign) continue;
-    const name = normalizeSpokenName(task.callSign);
+    if (!callSign) continue;
+    const name = normalizeSpokenName(callSign);
     if (stoppedAt !== null && inputs.retiredNames?.get(task.id) === name) {
       retiredNames.set(task.id, name);
       continue;
@@ -169,7 +168,7 @@ export function computeVoiceRoster(inputs: VoiceRosterInputs): VoiceRosterResult
       stoppedAt,
       entry: {
         key: taskSpokenNameKey(task.id),
-        name: task.callSign,
+        name: callSign,
         kind: "session",
         taskId: task.id,
         sessionId: live ?? task.sessionId ?? null,

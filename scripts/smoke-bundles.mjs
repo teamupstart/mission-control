@@ -346,8 +346,12 @@ async function smokeDesktopBackgroundPaths() {
  * `dist/`. The daemon's own startup check and the dispatch guard in `mission-mcp.ts` cover that.
  */
 async function smokeMcp() {
+  // Asked as the daemon's own probe asks (`MISSION_MCP_PROBE_ENV` in
+  // `src/shared/mission-mcp-calls.ts`): what the bundle can publish at all, Copilot's
+  // restricted-only tools included, which an ordinary session's server never lists.
   const child = spawn(process.execPath, ["dist/mcp/server.mjs"], {
     stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, MISSION_MCP_PROBE: "1" },
   });
   let stderr = "";
   child.stderr.on("data", (d) => (stderr += d));
@@ -561,7 +565,6 @@ async function smokeSatellitePaths() {
   const expected = [
     ["MCP server", "dist/mcp/server.mjs"],
     ["Codex hook bridge", "dist/satellites/codex-hook.mjs"],
-    ["Gemini hook bridge", "dist/satellites/gemini-hook.mjs"],
     ["Managed resume guard", "dist/satellites/resume-guard.mjs"],
     ["resident MCP scoped launcher", "dist/satellites/resident-mcp-launcher.mjs"],
     ["Pi extension", "dist/pi-integration/extension.js"],

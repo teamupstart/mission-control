@@ -1,9 +1,10 @@
 import { useCallback, useContext, useEffect, useState } from "react";
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
-import type { CopilotStatus } from "@shared/copilot.ts";
+import { COPILOT_MEMORY_PRIVACY_NOTE, type CopilotStatus } from "@shared/copilot.ts";
 import {
   applyProfileOverrides,
+  copilotSettingsOverride,
   overriddenResidentFields,
   residentOverridesFromDraft,
   type ResidentProfileOverridesView,
@@ -192,7 +193,11 @@ export function SystemResidentEditor({ profile, personas, runs, onDirtyChange }:
     }
   }
   const overridesRevision = view?.overridesRevision ?? 0;
-  const save = () => overrides && write(() => saveResidentOverrides(profile.id, base, overridesRevision, overrides));
+  // Copilot's own settings (tips, wake time, teaching level) are not editor cards: a save keeps them.
+  const save = () => overrides && write(() => saveResidentOverrides(profile.id, base, overridesRevision, {
+    ...copilotSettingsOverride(view?.overrides),
+    ...overrides,
+  }));
   const reset = () => write(() => resetResidentOverrides(profile.id, base, overridesRevision));
   const discard = (): void => {
     setDraft(profile.settings);
@@ -232,7 +237,7 @@ export function SystemResidentEditor({ profile, personas, runs, onDirtyChange }:
         Mission Control runs {profile.name} for you and restarts it when it ends. Your
         customizations sit on top of the settings it ships with: an upgrade updates every setting
         you have not changed, and Reset to defaults removes them all. Its Persona and knowledge are
-        Mission Control&apos;s and cannot be edited.
+        Mission Control&apos;s and cannot be edited. {COPILOT_MEMORY_PRIVACY_NOTE}
       </p>
       <p className="resident-system-status" role="status">{supervisionLine(status, runs.length > 0, statusUnavailable)}</p>
       {error && <p className="resident-error" role="alert">{error}</p>}
@@ -264,7 +269,7 @@ export function SystemResidentEditor({ profile, personas, runs, onDirtyChange }:
             </section>
           );
         })}
-        <ResidentState key={profile.id} profileId={profile.id} profileName={profile.name} />
+        <ResidentState key={profile.id} profileId={profile.id} profileName={profile.name} system />
       </div>
     </section>
   );

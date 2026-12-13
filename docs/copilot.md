@@ -7,7 +7,13 @@ Mission Control and cites the docs it answers from. It is being built in phases 
 The first phase shipped the knowledge Copilot reads and the two tools it looks things up with. The
 second runs Copilot as an always-on resident that Mission Control starts and keeps running: see
 [Lifecycle and cost](#lifecycle-and-cost). The third gives it a conversation surface of its own,
-the Copilot console: see [The console](#the-console).
+the Copilot console: see [The console](#the-console). The fourth lets it remember what you have
+learned and suggest the next thing: see [Memory](#memory), [Tips](#tips) and
+[The daily wake](#the-daily-wake). The fifth lets it act when you ask, change its own settings, use
+a connector once you allow it, hand ongoing work to Sidekick and fall back to another model: see
+[Acting for you](#acting-for-you), [Changing its own settings](#changing-its-own-settings),
+[Connectors](#connectors), [Copilot and Sidekick](#copilot-and-sidekick),
+[Model fallback](#model-fallback) and [Answer quality](#answer-quality).
 
 ## Knowledge pack
 
@@ -121,9 +127,12 @@ The tab counts the replies that arrived while the console was closed.
 The console is mounted once, outside the page you are on, so moving between pages keeps it open
 with its conversation where you left it. It is a region named **Copilot** with:
 
-- **A header:** a grab handle, the model Copilot runs on, what it has spent of its cap, the size
-  buttons, **Dock left** or **Dock bottom**, a menu with **Settings** (Copilot's resident profile)
-  and **Restart**, and close.
+- **A header:** a grab handle, the model Copilot runs on, what it has spent of its cap, its
+  [teaching level](#teaching-level), the size buttons, **Dock left** or **Dock bottom**, a menu,
+  and close. The menu holds **What Copilot knows about you** (see [Memory](#memory)), **Quiet
+  mode**, **Daily wake**, the **Teaching level** choices, **Settings** (Copilot's resident
+  profile) and **Restart**.
+- **A tip card**, above the conversation while a [tip](#tips) waits.
 - **A body:** Copilot's live conversation and its message box. While no run is live it shows what
   Mission Control is doing instead: **Starting**, **Restarting**, or why it stopped, with
   **Try again**. **Restart** and **Try again** both call `POST /api/copilot/restart`, the
@@ -145,7 +154,7 @@ voice status line, and the floating voice button moves onto the left of its head
 left, it ends above the floating voice button, and an open Residents drawer stays on the right.
 
 **First run.** Until you send Copilot a message, the body shows a fixed greeting, a one-line note
-on what Copilot can see, and three starter questions. The greeting costs nothing; a starter is sent
+on what Copilot can see, one on what it remembers, and three starter questions. The greeting costs nothing; a starter is sent
 as your message. Once you have spoken in a run, every window remembers it, so a long conversation
 never falls back to the greeting. A message Mission Control could not deliver stays in its box with
 a notice, and the greeting stays until one gets through.
@@ -185,9 +194,244 @@ console shows "Copilot couldn't find that on this screen." With no dashboard win
 returns that nothing was shown.
 
 **Never on a wake.** A daily wake may only suggest. Mission Control records whether the turn
-Copilot is in started with your message or with a wake, and refuses `copilot_show` on a wake turn
-with `copilot_wake_cannot_act`. A message you send during a wake makes the rest of that turn
+Copilot is in started with your message or with a wake, and refuses `copilot_show` and
+`spoken_reply` on a wake turn with `copilot_wake_cannot_act`, so a wake never moves your screen or
+speaks. A message you send during a wake makes the rest of that turn
 yours. A turn with no recorded origin counts as a wake, so the refusal fails closed.
+
+## Memory
+
+Copilot keeps a small, structured **learner record** of what it has taught you and what you have
+used, so it does not explain the same thing twice and can suggest the next thing. The record is
+`copilot-learner.json` in Copilot's durable state folder, written only by the daemon, atomically,
+and validated on every read and write. It holds:
+
+- **Lessons:** a topic Copilot taught, whether you went on to use it, and a short evidence note of
+  at most 120 characters, never the text of a message.
+- **Tips:** each [tip](#tips) rule's latest tip and what happened to it.
+- **Feature use:** first and last seen times and a count for each feature Copilot teaches, such
+  as dispatching, queueing in the backlog, binding a Workflow, a scout, a resident, voice, call
+  signs, a preview flag, the command palette, a shortcut, or opening the inbox from the keyboard.
+  Most come from records Mission Control already keeps; the last three come from the dashboard.
+- **Preferences** you told Copilot, such as shorter answers.
+
+Copilot reads the record with `copilot_get_learner` and writes one entry at a time with
+`copilot_record_learning`. A lesson is not taught again while it is waiting to land. When a
+lesson's feature-use counter appears within 14 days, it is marked learned. After 14 days without
+that sign Copilot may offer it once more, and never a third time. A new record starts from what
+Mission Control already shows, so someone who has used it for months is not told how to dispatch.
+
+**What Copilot knows about you**, in the console's menu, lists the lessons, tips and preferences in
+plain words. **Forget** on a row removes that one entry. **Reset Copilot's memory** asks first,
+then ends Copilot's conversation, clears its state folder (the record, its notes and its
+auto-memory) and starts it again; its settings are kept. **Reset state** on the Residents page does
+the same. A record that cannot be read is treated as empty, logged once, left untouched, and shown
+as **Memory needs repair** until you reset it.
+
+What Copilot remembers about you stays on this machine, and leaves it only inside the prompts
+Copilot sends its model provider. None of it reaches telemetry.
+
+### Teaching level
+
+Copilot explains at one of four levels: **Beginner**, **Intermediate**, **Advanced** or **Expert**.
+The header shows the level, and the menu's **Teaching level** pins one or returns to
+**Automatic**, which derives it from your [achievements](achievements.md) level: Newcomer and Solo
+are Beginner, Squad is Intermediate, Fleet is Advanced, and Orchestrator and Maestro are Expert. With achievements
+off it is Beginner. The level also paces tips: Advanced halves their rate, and Expert hears only
+what is new in this release.
+
+### Your progress
+
+`copilot_get_achievements` lets Copilot read your achievements level, unlocks and ladders, to judge
+what to suggest. It is the one exception to agents never seeing achievements: only Copilot's own
+session may call it, no other agent's Mission Control server offers it, and it is refused while
+the `achievements` flag or your achievements switch in Settings is off.
+
+## Tips
+
+Mission Control raises a tip when a fixed rule fires on its own records. No model decides when a
+tip appears. The rules, in order:
+
+| Rule | Fires when | Lands when you |
+| --- | --- | --- |
+| `first-dispatch` | You have never dispatched a task | Dispatch one |
+| `backlog-unused` | You dispatched three tasks and never queued one | Queue a task in the backlog |
+| `inbox-waiting` | A question has waited over half an hour | Open the inbox from the keyboard |
+| `voice-available` | This Mac can run voice and it is off | Turn voice on |
+| `call-signs` | Voice is on and three running sessions have no call sign | Set a call sign |
+| `workflow-none` | Five pull requests shipped without a Workflow | Bind a Workflow |
+| `scout-unused` | You have dispatched, and never run a scout | Run a scout |
+| `residents-none` | You have dispatched, and never launched a resident | Launch one |
+| `shortcuts` | A week of activity with no shortcut in the last week | Use a shortcut |
+| `palette` | You have dispatched, and never opened the command palette | Open it |
+| `preview-new` | A preview flag new in this release is still off | Turn one on |
+| `spend-near-cap` | A resident paused on its spend cap | |
+
+A waiting tip lights a dot on the Copilot tab and shows as a card at the top of the console:
+
+- **Show me** sends the tip's question to Copilot.
+- **Not now** hides it until the next tip.
+- **Don't suggest this** retires the rule; it never fires again.
+
+A tip whose feature you then use within 14 days is marked learned and never comes back. A tip that
+did not land may come back once, at least 14 days later.
+
+**Limits.** The daemon enforces them, whatever Copilot is told:
+
+- At most one tip waits at a time. A waiting tip that stops being true (the question was
+  answered, the resident resumed) leaves the console on its own.
+- At most two a day, at least four hours apart. The `tips.perDay` setting lowers it to one. A
+  rule you told Copilot you already know, before any tip raised it, does not count.
+- **Quiet mode** in the menu stops tips, and a tip already waiting leaves the console. Turning the
+  daily wake off does both too.
+
+## The daily wake
+
+Once a day, inside Copilot's active hours, Copilot wakes on its own. If a tip is waiting, it reads
+your learner record and progress and rewrites the tip into one suggestion that fits you, at most 280
+characters (`copilot_record_learning` with `pendingTip`). It never creates a tip: only the rules
+do. A wake may only suggest. It cannot record lessons or preferences, move your screen, speak, or
+act, and when no tip is waiting it ends at once.
+
+- **Active hours** are Copilot's resident schedule: 09:00 to 18:00 on weekdays by default, in your
+  time zone. A wake outside them waits for the next active time. A message from you is never held.
+- **Wake time.** `dailyWake.time` (`HH:MM`) moves the wake to that time each day, at least six hours
+  after Copilot's last turn.
+- **Daily wake** in the menu turns the wake off, which also stops tips. It is the resident's loop
+  switch, so changing it restarts Copilot on the new revision. Quiet mode, the wake time and the
+  teaching level apply at once, without a restart.
+
+## Acting for you
+
+When you ask, Copilot does it, with no confirmation step: it can create, update, dispatch, cancel
+and delete tasks, create, edit, pause, resume and archive recurring missions, change settings with
+`mission_settings` set, file questions to your inbox with `request_input`, post reports and report
+a product issue. It edits a mission with `update_schedule`, the Missions page's own edit, and
+cancels one by archiving it, so its history is kept and you can unarchive it; only you can delete
+one, on the Missions page. If you say "delete the
+old scout task", it deletes it. Every call it makes is in its conversation, and what it creates is
+recorded as created by Copilot, as for any session.
+
+- **Settings still need Trust.** `mission_settings` set is refused until **Settings > Trust** allows
+  agents to change settings, which only a click in the dashboard can turn on. Copilot tells you
+  where the switch is when a write is refused.
+- **A daily wake never acts.** Mission Control records whether each Copilot turn began with your
+  message or with a wake. On a wake turn it refuses every act tool, `update_copilot_settings`,
+  `copilot_show` and `spoken_reply` with `copilot_wake_cannot_act`, whatever the wake's prompt says,
+  and a wake can never reach a connector (see [Connectors](#connectors)). A wake can only suggest
+  (see [The daily wake](#the-daily-wake)).
+- **No session control, ever.** Copilot never messages, steers, reads or controls other sessions:
+  those tools are not in its list, and the daemon refuses them with `copilot_tool_not_allowed`.
+  The supervisor launches it, never a desktop click, so it never holds a session-control grant.
+
+## Changing its own settings
+
+Tell Copilot to stop waking, wake at another time, go quiet, show one tip a day, treat you as an
+expert or keep other hours, and it changes that itself with `update_copilot_settings`. It can
+change four groups and nothing else:
+
+| Group | Fields |
+|---|---|
+| `dailyWake` | `enabled`, and `time` (`HH:MM`, or null for any time in active hours) |
+| `tips` | `enabled` (off is Quiet mode), and `perDay` (1 or 2) |
+| `teachingLevel` | `automatic`, `beginner`, `intermediate`, `advanced` or `expert` |
+| `activeHours` | `enabled`, `days` (0 is Sunday), `start`, `end` and `timeZone` |
+
+The change is saved as an override on Copilot's profile, the same as an edit on the Residents
+page, and Copilot then restarts on its new profile when the turn that asked ends. The restart
+completes the old conversation without asking, which stays readable, and starts a new one seeded
+from Copilot's memory. Copilot cannot change its model, spend cap, connectors or instructions: any
+other key is refused, and those stay yours to edit in its profile. A wake turn cannot call it.
+
+## Connectors
+
+Copilot has no connectors or other MCP servers by default. You add them in its profile's MCP
+section on the Residents page. Before its first call to a connector, Copilot asks you once through
+the inbox whether it may use it and what for. When you agree, it records the grant in its learner
+record and does not ask again. Grants are listed under **Connectors you allowed** in What Copilot
+knows about you, where **Forget** removes one, so Copilot asks again next time.
+
+Asking first rests on Copilot's Persona, with the same trust model as Sidekick's notes: the grant
+is visible and revocable, but the daemon does not check it before a call. What the daemon does
+enforce is that **a daily wake never reaches a connector**, by a different mechanism on each model.
+A connector's calls go from Copilot's harness straight to its server, so the Mission MCP gate never
+sees them.
+
+- **On Claude Code**, Copilot's Agent SDK launch asks Mission Control before each tool call, and on
+  a wake turn every call to a tool that is not Mission Control's own is refused before it is made.
+- **On its Codex [fallback](#model-fallback)**, Codex has no such check before a call, so nothing is
+  refused at call time. Instead Copilot runs with no connectors at all, on every turn, and the
+  Codex tools that reach outside its sandbox are switched off.
+
+If you need connectors, use Copilot on Claude Code. The daemon keeps the primary's pinned
+connector definitions and secrets separate from Codex, including when Copilot starts directly
+on fallback. Returning to Claude Code uses those saved values even if you edited a server
+in the meantime. To pick up edits, restart Copilot on the updated configuration. If a secret
+or the original connector snapshot is missing, review the MCP settings and restart Copilot.
+
+## Copilot and Sidekick
+
+Copilot answers once and does what you ask. Anything ongoing is Sidekick's:
+
+| You ask | Copilot |
+|---|---|
+| "What's running? What's stuck in the backlog?" | Answers once, from its read tools |
+| "Schedule this", "Change that setting", "Dispatch the top backlog item" | Does it |
+| "Keep an eye on X", "Tell session Y to...", "Follow up tomorrow" | Explains that this is Sidekick's job |
+
+When Copilot hands something to Sidekick, the console's footer offers **Open Sidekick** while
+Sidekick is running, and **Launch Sidekick** when it is not. Launch Sidekick is the dashboard's own
+Launch, so your click gives Sidekick its session-control grant; when Sidekick has no default
+repository, Dispatch opens in Resident mode for you to choose one. Copilot never launches Sidekick
+itself.
+
+## Model fallback
+
+Copilot ships with a [model fallback](residents.md#model-fallback-preview): GPT-5.6 Terra on Codex,
+at medium effort. Like any resident's, it applies only while the `resident-model-fallback` preview
+flag is on, and it answers two triggers: Claude Code is not usable at launch, or Claude reports its
+usage limit mid-run. Copilot's run then ends and a new one starts on the fallback, pinned to the
+same revision. Copilot retains its live slot until the replacement succeeds. A failed move
+leaves the original available with the unanswered message. A successful move hands the
+message to the new session and closes the old one. It returns to
+Claude Code at its next wake once Claude is usable again.
+
+While Copilot runs on its fallback, the console's model chip reads **GPT-5.6 Terra (fallback)**, its
+tooltip names the reason, and the collapsed tab carries the same words. When Copilot cannot run at
+all, because neither model is usable or it failed three times in a row, its tab reads **Paused**
+and the console names the reason with a link to **Settings > Setup**.
+
+Codex cannot remove its built-in tools the way Claude Code does, so on its fallback Copilot runs
+inside a read-only sandbox instead. Its shell and other tools stay available to it there, but they
+cannot write files or reach the network, so they cannot reach the daemon. Its thread starts
+`read-only` with approvals set to `never`, so no command can be approved out of the sandbox, and
+the launch is refused unless Codex reports a read-only sandbox with no network. Its Mission MCP
+tools are the same fixed list, it has no connectors, and its conversation never continues in a
+terminal. A shell can still read files, which a Copilot on Claude Code cannot do.
+
+Codex tools that reach outside the sandbox by their own design start switched off, whatever your
+Codex configuration says: apps, plugins, the browser, computer use, local automation, sub-agents
+and web search. The launch is refused unless Codex reports every one of them off. If one starts
+anyway, on any turn, Mission Control stops Copilot's session at once and counts the move as a
+failed launch. A daily wake on the fallback can therefore act only through Mission Control's own
+tools, which refuse every act on a wake.
+
+## Answer quality
+
+A set of 32 real "how do I" questions and four traps guards Copilot's answers, in
+`test/fixtures/copilot-eval.json`. Each row has the answer the docs give and the doc section it
+cites; each trap is something Mission Control does not do, and its expected answer says so.
+
+- **In CI**, `test/copilot-eval.test.ts` checks the set's structure only: every cited
+  `path#anchor` resolves in the docs index, every row has an expected answer and a citation, and
+  every trap's expected answer is a stated negative. No model is called.
+- **By hand**, `scripts/copilot-eval.ts` asks a running Copilot each question and scores the
+  answers. It spends model tokens, so it runs only with the operator's approval and never in CI.
+  It passes when at least 90% of the answers are correct and every answer cites a doc anchor.
+  Copilot is proposed for default-on only after it passes.
+
+Acting and refusals are not in the set: the authorization tests and the `copilot-acting` spec cover
+them.
 
 ## Lifecycle and cost
 
@@ -215,24 +459,33 @@ the top of the Residents page. See [Copilot, the system resident](residents.md#c
   Nothing is shown while it is off.
 
 **Tools.** Copilot's Mission MCP tools are a fixed list: the two lookup tools above, task,
-schedule, workflow and plan reads, `mission_settings` find and get, `schedule_next_iteration`, and
-`copilot_show`, which moves only your dashboard view (see [Showing you around](#showing-you-around)). The daemon refuses any other Mission MCP call from Copilot's session
-with `copilot_tool_not_allowed`, so it cannot change your settings, start work or message other
-sessions. Its own Mission MCP server enforces the same list before anything reaches the daemon: it
+schedule, workflow and plan reads, `mission_settings` find and get, `schedule_next_iteration`,
+`copilot_show`, which moves only your dashboard view (see [Showing you around](#showing-you-around)),
+its memory tools `copilot_get_learner`, `copilot_record_learning` and `copilot_get_achievements`
+(see [Memory](#memory)), `spoken_reply`, to answer you by voice, `update_copilot_settings` (see
+[Changing its own settings](#changing-its-own-settings)), and the act tools in
+[Acting for you](#acting-for-you). The daemon refuses any other Mission MCP call from Copilot's
+session with `copilot_tool_not_allowed`, so it cannot read, message or control other sessions,
+publish plans or drive workflows. Its own Mission MCP server enforces the same list before anything reaches the daemon: it
 offers only those tools, refuses any other call, and sends no request until the session's
 credential is readable, so no call can arrive unidentified. Its launch and every resume
 pre-approve those tools, so none waits on a permission answer when Mission Control does not set a
-permission mode at dispatch. It has no connectors or other MCP servers.
+permission mode at dispatch. It has no connectors or other MCP servers unless you add them, and a
+wake never calls one (see [Connectors](#connectors)).
 
-It also has none of its harness's built-in tools: no shell, no file reads or edits, no web fetches,
-no subagents and no skills. Its Agent SDK launch, and every resume of it, removes them from the
-model rather than denying them when called. Only a harness that can withhold them runs Copilot, so
-its harness picker offers Claude Code alone and the daemon refuses an override naming another. For
-the same reason it has no [model fallback](residents.md#model-fallback-preview): a fallback runs on
-another harness, so its editor draws no fallback row and the daemon refuses an override naming one.
+On Claude Code it also has none of its harness's built-in tools: no shell, no file reads or edits,
+no web fetches, no subagents and no skills. Its Agent SDK launch, and every resume of it, removes
+them from the model rather than denying them when called. Only a harness that can withhold them
+runs Copilot's primary, so its harness picker offers Claude Code alone and the daemon refuses an
+override naming another. Its fallback runs on Codex inside a read-only sandbox instead (see
+[Model fallback](#model-fallback)). For
+the same reason you cannot set its [model fallback](residents.md#model-fallback-preview): its editor
+draws no fallback row and the daemon refuses an override naming one. The fallback it ships with is
+described in [Model fallback](#model-fallback).
 Its conversation never continues in a terminal, where those tools would come back.
 
 **Cost.** Each launch runs one opening turn with the knowledge digest in its standing
-instructions, which is most of the tokens a launch spends. Copilot then wakes once a day for a
-check-in that is told to answer in one line without calling a tool. Its spend cap is **$10 per
+instructions, which is most of the tokens a launch spends. Copilot then wakes once a day, inside its active hours, for
+the check-in described in [The daily wake](#the-daily-wake): a few tool calls and a one-line
+answer, or nothing at all when no tip is waiting. Its spend cap is **$10 per
 rolling 24 hours**; at the cap it pauses until spend leaves the window.

@@ -36,6 +36,7 @@ export interface VoiceQuestions {
   confirmFocus(windowId: string, sequence: number): void;
   /** Ask one dashboard window to open a session's conversation with the caret in its message box. */
   focusSession?(event: VoiceFocusSessionEvent): void;
+  openInbox?(event: Extract<ServerEvent, { type: "voice_open_inbox" }>): void;
 }
 
 interface CardReportTiming {

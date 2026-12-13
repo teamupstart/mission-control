@@ -6,19 +6,16 @@ import { tempDir } from "./temp-root.mjs";
 
 // Google refuses every personal account in the Gemini CLI from 2026-06-18, and signing in again
 // cannot change that. These are the errors the scout captured against Gemini CLI 0.72.1
-// (`fixtures/gemini/sign-in-errors.json`), and what Mission Control must say about each: the
-// real reason, the way forward (Antigravity), and never "sign in to the Gemini CLI again".
-
-process.env.GEMINI_CLI_HOME = tempDir("gemini-sign-in-home-");
-process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH = join(tempDir("gemini-sign-in-system-"), "settings.json");
+// (`fixtures/gemini/sign-in-errors.json`), plus agy's own `Authentication required`, and what
+// Mission Control must say about each now that Gemini sessions run on agy: the real reason, the
+// agy sign-in step, and never "sign in to the Gemini CLI again".
 
 const {
   classifyGeminiFailure,
   geminiFailureRemedy,
   geminiLaunchError,
   GeminiInteractivePromptError,
-  GEMINI_RESUME_SIGN_IN_REMEDY,
-  GEMINI_SIGN_IN_REMEDY,
+  AGY_SIGNED_OUT_REMEDY,
 } = await import("../src/server/harness/gemini/auth-diagnosis.ts");
 const { AppServerError } = await import("../src/server/harness/codex/app-server/client.ts");
 const { geminiSdkSpec } = await import("../src/server/harness/gemini/sdk.ts");
@@ -47,12 +44,12 @@ test("Google's refusal of a personal account (T4) is unsupported-account, with t
   assert.equal(failure.code, -32000);
 
   const error = geminiLaunchError("start a session", new AppServerError(code, message));
-  assert.match(error.message, /^Gemini CLI could not start a session: This client is no longer supported/);
+  assert.match(error.message, /^agy could not start a session: This client is no longer supported/);
   assert.match(error.message, /Google stopped serving personal accounts in the Gemini CLI on 2026-06-18\. Sign in to Antigravity \(`agy acp --login`\); Mission Control's Gemini sessions move to it\.$/);
   assert.doesNotMatch(error.message, SIGN_IN_TO_GEMINI_AGAIN);
   assert.match(captured.t9PreviousDiagnosis.personalAccountLaunchError, SIGN_IN_TO_GEMINI_AGAIN, "the pattern catches what T9 said");
   // Resuming does not turn an account refusal back into a sign-in problem.
-  assert.doesNotMatch(geminiLaunchError("reopen conversation x", new AppServerError(code, message), true).message, SIGN_IN_TO_GEMINI_AGAIN);
+  assert.doesNotMatch(geminiLaunchError("reopen conversation x", new AppServerError(code, message)).message, SIGN_IN_TO_GEMINI_AGAIN);
 });
 
 test("the refusal is recognised by its stderr class name and the API's UNSUPPORTED_CLIENT reason too", () => {
@@ -62,16 +59,20 @@ test("the refusal is recognised by its stderr class name and the API's UNSUPPORT
   assert.equal(classifyGeminiFailure(wrapped).kind, "unsupported-account");
 });
 
-test("a missing sign-in (T3) stays authentication, and no remedy tells anyone to run gemini to sign in", () => {
-  const { code, message } = captured.t3AcpNoAuth.error;
-  const failure = classifyGeminiFailure(new AppServerError(code, message));
-  assert.equal(failure.kind, "authentication");
-  const error = geminiLaunchError("start a session", new AppServerError(code, message));
-  assert.match(error.message, /Set GEMINI_API_KEY \(or your Vertex AI environment\) for the Gemini CLI/);
-  assert.match(error.message, /sign in to Antigravity \(`agy acp --login`\) instead\.$/);
-  for (const remedy of [GEMINI_SIGN_IN_REMEDY, GEMINI_RESUME_SIGN_IN_REMEDY, error.message]) {
-    assert.doesNotMatch(remedy, SIGN_IN_TO_GEMINI_AGAIN);
+test("a missing sign-in is signed-out, with agy's login step and the API-key and Vertex settings agy reads", () => {
+  // agy's own refusal (plan section 6), and the -32000 the scout captured from Gemini CLI (T3).
+  for (const { code, message } of [{ code: -32000, message: "Authentication required" }, captured.t3AcpNoAuth.error]) {
+    const failure = classifyGeminiFailure(new AppServerError(code, message));
+    assert.equal(failure.kind, "signed-out", message);
+    const error = geminiLaunchError("start a session", new AppServerError(code, message));
+    assert.match(error.message, /Not signed in to Antigravity\. Run `agy acp --login` in a terminal, then try again\./);
+    assert.match(error.message, /GEMINI_API_KEY/);
+    assert.match(error.message, /AGY_ADC_AUTH/);
+    assert.match(error.message, /Mission Control never writes agy's settings\.$/);
+    assert.doesNotMatch(error.message, SIGN_IN_TO_GEMINI_AGAIN);
   }
+  // Phase 1's `authentication` kind is kept, and gets the same agy step.
+  assert.equal(geminiFailureRemedy("authentication"), AGY_SIGNED_OUT_REMEDY);
   assert.equal(geminiFailureRemedy("capacity"), null);
   assert.equal(geminiFailureRemedy("other"), null);
 });
@@ -81,23 +82,21 @@ test("the model catalog's sign-in hint names Antigravity and never says to run g
   assert.ok(hint, "Gemini discovers models, so it carries a sign-in hint");
   assert.doesNotMatch(hint, SIGN_IN_TO_GEMINI_AGAIN);
   assert.match(hint, /agy acp --login/);
-  assert.match(hint, /GEMINI_API_KEY/);
 });
 
-test("an interactive-login error is its own kind and names the saved oauth-personal choice", () => {
+test("an interactive-login error is its own kind and names agy's login step", () => {
   const failure = classifyGeminiFailure(new GeminiInteractivePromptError());
   assert.equal(failure.kind, "interactive-prompt");
   const error = geminiLaunchError("start its Agent Client Protocol server", new GeminiInteractivePromptError());
   assert.match(error.message, /asked for an interactive login/);
-  assert.match(error.message, /oauth-personal/);
   assert.match(error.message, /agy acp --login/);
 });
 
-test("a saved oauth-personal choice (T12b) fails the launch at the first prompt line, not after the 60 s timeout", { skip: process.platform === "win32" }, async (t) => {
+test("an agent that prints a login prompt (T12b) fails the launch at the first prompt line, not after the 60 s timeout", { skip: process.platform === "win32" }, async (t) => {
   const dir = tempDir("gemini-oauth-prompt-");
   // What Gemini CLI 0.72.1 did: print the OAuth prompt on stdout, then sit reading stdin (our
   // `initialize`) as the authorization code, never answering and ignoring end of input.
-  const agent = join(dir, "gemini");
+  const agent = join(dir, "agy");
   writeFileSync(agent, `#!${process.execPath}
 process.stdout.write(${JSON.stringify(`${captured.t12bSavedOauthPersonal.stdoutBeforeInitialize.join("\n")}`)});
 process.stdin.resume();
@@ -124,8 +123,7 @@ setInterval(() => {}, 1000);
       mcp: null, extraDirs: [], standingInstructions: "", standingInstructionsPrompt: "", resume: null,
     }),
     (err: Error) => {
-      assert.match(err.message, /^Gemini CLI could not start its Agent Client Protocol server: Gemini CLI asked for an interactive login/);
-      assert.match(err.message, /oauth-personal/);
+      assert.match(err.message, /^agy could not start its Agent Client Protocol server: agy asked for an interactive login/);
       assert.match(err.message, /agy acp --login/);
       assert.doesNotMatch(err.message, /did not answer initialize within/);
       // The prompt's URL is the terminal's business, not the card's.

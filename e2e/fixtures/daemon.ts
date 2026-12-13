@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import {
   ghProductScriptPath,
   ghWritebackScriptPath,
+  ghIssueListRefusalPath,
   productAuthorizationBinPath,
   productAuthorizationScriptPath,
   writeProductAuthorizationBin,
@@ -257,7 +258,13 @@ export function seedRepo(workspace: string, name: string): string {
   const origin = join(origins, `${name}.git`);
   mkdirSync(origins, { recursive: true });
   execFileSync("git", ["init", "-q", "--bare", origin], { stdio: "pipe" });
-  git("remote", "add", "origin", origin);
+  // `origin` reads as a GitHub repository, because every `gh` call resolves its `--repo` from
+  // it (`checkoutGitHubRepository`) and refuses a checkout that names none; `insteadOf` sends
+  // git's own fetches and pushes to the bare repository. The owner matches no spec's PR URLs,
+  // so no repository-provenance gate starts accepting one.
+  const githubUrl = `https://github.com/mc-e2e-fixture/${name}.git`;
+  git("config", `url.${origin}.insteadOf`, githubUrl);
+  git("remote", "add", "origin", githubUrl);
   git("push", "-qu", "origin", "main");
   execFileSync("git", ["-C", origin, "symbolic-ref", "HEAD", "refs/heads/main"], { stdio: "pipe" });
   return realpathSync(repo);
@@ -284,6 +291,9 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   const workspace = join(home, "workspace");
   const port = await freeLoopbackPort();
   const { recordDir, bins } = writeFakeAgents(home);
+  // agy has run on this machine: its conversation store exists, as it does after a real login.
+  // A Resident or session-skills Gemini launch links it into its private `--gemini-dir`.
+  mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
   if (extraEnv.MC_E2E_RESUME_PRIVATE_MCP === "1") {
     copyFileSync(join(REPO_ROOT, "dist/mcp/server.mjs"), join(home, "resume-mcp.mjs"));
     extraEnv = { ...extraEnv, MISSION_MCP_SERVER: join(home, "resume-mcp.mjs") };
@@ -514,13 +524,11 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     MISSION_CLAUDE_BIN: bins.claude,
     MISSION_CODEX_BIN: codexOnDaemonPathOnly ? "codex" : bins.codex,
     MISSION_PI_BIN: bins.pi,
-    MISSION_GEMINI_BIN: bins.gemini,
-    // Setup reads the Antigravity CLI while `gemini-integration` is on. A missing override reads
-    // as "not installed" with no PATH fallback, so a developer's real, signed-in `agy` is never
-    // run. The Setup spec points it at `fake-agy-status.mjs` through `daemonEnv`.
-    MISSION_AGY_BIN: join(home, "missing-agy"),
-    // Keep Gemini CLI config/transcript reads inside the disposable home, never host ~/.gemini.
-    GEMINI_CLI_HOME: join(home, "gemini-home"),
+    // Every Gemini session runs on the Antigravity CLI, so it is the scripted `fake-agy.mjs`:
+    // a developer's real, signed-in `agy` is never run. It reads `$HOME/.gemini`, the fixture's
+    // disposable home above. Specs flip its sign-in and version through `fake-agy-state.json`
+    // in the record directory.
+    MISSION_AGY_BIN: bins.agy,
     // Catalog-only fake has no installed extension unless a spec explicitly supplies one.
     MISSION_PI_EXTENSION: join(home, "missing-pi-extension.js"),
     // Pi's MANAGED runtime has no subprocess - its SDK is imported into the daemon - so the
@@ -610,6 +618,8 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     // the same reason: absent content means both verbs succeed, which is what every spec
     // that never turns a source's write-back switch on already expects.
     MC_E2E_GH_WRITEBACK: ghWritebackScriptPath(home),
+    // And the stderr a refused `gh issue list` prints. Absent means every list answers.
+    MC_E2E_GH_ISSUE_LIST_REFUSAL: ghIssueListRefusalPath(home),
     // The public repository product reports would target. Pointed at a fixture owner/name so
     // no run - not even one whose `gh` override somehow failed - names the real tracker. The
     // blast dam is `MISSION_GH_BIN` above; this is the second lock on the same door.

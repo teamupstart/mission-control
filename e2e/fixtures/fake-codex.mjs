@@ -400,6 +400,28 @@ if (process.env.MC_E2E_CODEX_OAUTH_MCP === "1" && process.argv.slice(2).join(" "
 
 // `spawnAppServer` is the only caller and it always leads with this word. Failing loudly
 // here is what stops a future launch-path change from being absorbed as a silent no-op.
+/**
+ * The `features.<name>` and `web_search` launch flags, as the real app-server reports them in its
+ * effective configuration: a system resident's sandboxed fallback checks they took hold.
+ */
+function sessionFlagConfig() {
+  const features = {};
+  let webSearch;
+  const argv = process.argv.slice(2);
+  for (let index = 0; index < argv.length - 1; index++) {
+    if (argv[index] !== "-c") continue;
+    const flag = argv[index + 1];
+    const feature = /^features\.([A-Za-z0-9_]+)=(true|false)$/.exec(flag);
+    if (feature) features[feature[1]] = feature[2] === "true";
+    const search = /^web_search="([a-z]+)"$/.exec(flag);
+    if (search) webSearch = search[1];
+  }
+  return {
+    ...(Object.keys(features).length > 0 ? { features } : {}),
+    ...(webSearch ? { web_search: webSearch } : {}),
+  };
+}
+
 if (process.argv[2] !== "app-server") {
   process.stderr.write(`fake-codex: expected "app-server", got ${JSON.stringify(process.argv.slice(2))}\n`);
   process.exit(1);
@@ -573,6 +595,22 @@ const notify = (method, params) => write({ jsonrpc: "2.0", method, params });
 
 /** A Turn, in the shape `TurnStartedNotification` and `TurnCompletedNotification` carry. */
 const turnOf = (id, status) => ({ id, items: [], itemsView: "full", status });
+
+/**
+ * The sandbox policy a thread reports for the mode it was opened with, as the real app-server
+ * answers: a `read-only` thread reports no network, and a thread opened with no mode the
+ * operator's default (`workspaceWrite` here). Copilot's fallback refuses any other answer.
+ */
+function reportedSandbox(mode) {
+  if (mode === "read-only") return { type: "readOnly", networkAccess: false };
+  if (mode === "danger-full-access") return { type: "dangerFullAccess" };
+  if (mode === "workspace-write") {
+    const key = "sandbox_workspace_write.writable_roots=";
+    const roots = process.argv.find(arg => arg.startsWith(key))?.slice(key.length);
+    return { type: "workspaceWrite", networkAccess: false, writableRoots: JSON.parse(roots ?? "[]") };
+  }
+  return { type: "workspaceWrite" };
+}
 
 function thread(status) {
   return {
@@ -978,7 +1016,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       // usable. An empty `{}` reads as an UNUSABLE channel, which would push every launch's
       // decision routing into turn one and change prompts the fake matches exactly.
       if (!params?.includeLayers || appClientName === "mission_control_dispatch") {
-        respond(id, { config: { developer_instructions: null, mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } }, origins: {}, layers: params?.includeLayers ? [] : null });
+        respond(id, { config: { developer_instructions: null, mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } }, ...sessionFlagConfig() }, origins: {}, layers: params?.includeLayers ? [] : null });
         return;
       }
       const file = join(process.env.CODEX_HOME || join(process.env.HOME, ".codex"), "config.toml");
@@ -1063,7 +1101,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         instructionSources: [],
         approvalPolicy: params?.approvalPolicy ?? "onRequest",
         approvalsReviewer: params?.approvalsReviewer ?? "user",
-        sandbox: { type: "workspaceWrite" },
+        sandbox: reportedSandbox(params?.sandbox),
         reasoningEffort: RECORDED_EFFORT,
       });
       return;
@@ -1080,7 +1118,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           instructionSources: [],
           approvalPolicy: params?.approvalPolicy ?? "onRequest",
           approvalsReviewer: params?.approvalsReviewer ?? "user",
-          sandbox: { type: "workspaceWrite" },
+          sandbox: reportedSandbox(params?.sandbox),
           reasoningEffort: RECORDED_EFFORT,
         });
         recordResumePhase("completed");

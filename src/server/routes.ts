@@ -29,8 +29,9 @@ import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./r
 import { decideWaitMode } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
 import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
-import { registerCopilotDocsRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
+import { registerCopilotDocsRoutes, registerCopilotMemoryRoutes, registerCopilotSettingsRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
 import { copilotToolGate } from "./copilot/tool-gate.ts";
+import { copilotCaller } from "./copilot/caller.ts";
 import { reportRetroOutcome } from "./outcome-ledger/report.ts";
 import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
@@ -46,7 +47,8 @@ import type { PauseManager } from "./pause/manager.ts";
 import { registerPauseRoutes } from "./pause/routes.ts";
 import { HibernationManager } from "./hibernation/manager.ts";
 import { registerHibernationRoutes } from "./hibernation/routes.ts";
-import { getAvailableResidentProfile as stateProfile } from "./residents/store.ts";
+import { getAvailableResidentProfile as stateProfile, liveSystemResidentRunId } from "./residents/store.ts";
+import { isSystemResident } from "@shared/residents.ts";
 import { InvalidTaskCursorError, readTaskPage, taskReadSnapshot } from "./mcp-task-reads.ts";
 import {
   CreateResidentMcpServerSchema,
@@ -62,7 +64,8 @@ import { createReviewResolver } from "./resolve-review.ts";
 import { ResidentInstructionChanges } from "./residents/instruction-changes.ts";
 import type { ResidentLoop } from "./residents/loop.ts";
 import type { CopilotSupervisor } from "./copilot/supervisor.ts";
-import type { ResidentProfileOverrides } from "@shared/resident-overrides.ts";
+import type { CopilotMemory } from "./copilot/memory.ts";
+import { copilotSettingsPatchOverrides, type ResidentProfileOverrides } from "@shared/resident-overrides.ts";
 import { UpdateResidentSkillSourcesSchema, RescanResidentSkillsSchema } from "@shared/protocol.ts";
 import { residentSkillIndex, rescanResidentSkillIndex, ResidentSkillScanCooldownError, ResidentSkillSourcesConflictError, saveResidentSkillSources } from "./residents/skill-index.ts";
 import { canMessage, paneToken } from "@shared/pane.ts";
@@ -588,8 +591,9 @@ import { deliverToDriver, injectPromptForRuntime } from "./sdk/deliver.ts";
 import { renameDriverSession } from "./sdk/rename.ts";
 import { interruptSession, requestSessionStop } from "./sdk/control.ts";
 import { spawnManagedResume, worktreeSlotPath } from "./dispatcher.ts";
+import { ensureGhDefaultRepository } from "./github/repository.ts";
 import { getTaskSourcesConfig, setTaskSourcesConfig, taskSourceById } from "./task-sources/config.ts";
-import { taskSourceKinds } from "./task-sources/index.ts";
+import { sourceRepositories, taskSourceKinds } from "./task-sources/index.ts";
 import { pushTask } from "./task-sources/push.ts";
 import { noteTaskSourceConfigChange, preflightOnce, sweepOnce, taskSourceStatuses } from "./task-sources/sweeper.ts";
 import type { TaskSourcesView } from "@shared/task-source.ts";
@@ -708,7 +712,8 @@ import { publishSettingsStatus } from "./settings-status.ts";
 import { operatorPathFromCodexSessionHome } from "./harness/codex/session-home.ts";
 import { readCatalog } from "./skills/catalog.ts";
 import { skillEnabled } from "@shared/skills.ts";
-import { applySkillsConfig, getSkillsConfig, skillsConfigProblem } from "./skills/config.ts";
+import { applySkillsConfig, getSkillsConfig, installedSkillsDirs, skillsConfigProblem } from "./skills/config.ts";
+import { skillDeliveryRows } from "./skills/delivery.ts";
 import { PlanContextInputSchema, SavePlanInputSchema, ReadPlanInputSchema, PlanCatalogCursorSchema, PLAN_CONTENT_LIMITS } from "@shared/managed-plans.ts";
 import { planAuthority, sessionPlanAuthorities } from "./plans/authority.ts";
 import { planContext, savePlan, readPlanRevision, readPlanFile, listPlans, authorizePlan, PlanStoreError } from "./plans/store.ts";
@@ -1468,6 +1473,8 @@ export interface RouteDeps {
   residentLoop?: ResidentLoop;
   /** Keeps the system resident (Copilot) running; absent in builds and tests without one. */
   copilot?: CopilotSupervisor;
+  /** Copilot's learner record and tip engine (Phase 4); absent in builds and tests without one. */
+  copilotMemory?: CopilotMemory;
   ensembles?: EnsembleManager;
   /**
    * The owner of embedded (SDK-runtime) sessions.
@@ -1618,6 +1625,7 @@ export const ROUTE_DEP_NAMES = [
   "residents",
   "residentLoop",
   "copilot",
+  "copilotMemory",
   "ensembles",
   "sdkSessions",
   "recovery",
@@ -8781,6 +8789,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const catalog = readCatalog();
     return {
       enabled: cfg.enabled,
+      globalInstall: cfg.globalInstall,
+      delivery: skillDeliveryRows(),
       commitPlanHtml: cfg.commitPlanHtml,
       alwaysDraftPr: cfg.alwaysDraftPr,
       planStorage: cfg.planStorage,
@@ -8791,7 +8801,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       // failed STARTUP reconcile from being invisible: its problems had no PUT to answer,
       // so they went to a console nobody reads, and every toggle would render on while
       // the sessions had none of them.
-      problems: [skillsConfigProblem(), ...catalog.problems, ...skillDrift(cfg, catalog)].filter((p): p is string => p !== null),
+      problems: [skillsConfigProblem(), ...catalog.problems, ...skillDrift(cfg, catalog, installedSkillsDirs(cfg))].filter((p): p is string => p !== null),
     };
   };
 
@@ -9197,7 +9207,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // `src/shared/task-source.ts`.
 
   /** The whole panel in one read: what is configured, how it is doing, what is on offer. */
-  const taskSourcesView = (): TaskSourcesView => {
+  const taskSourcesView = async (): Promise<TaskSourcesView> => {
     const cfg = getTaskSourcesConfig();
     return {
       revision: appConfigRevision(APP_CONFIG_ENTRIES.taskSources),
@@ -9212,6 +9222,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       // queue against a source nobody has any more would be a count with no control beside
       // it.
       writeback: cfg.sources.map((s) => countWritebacks(s.id)),
+      // Resolved on every read, never stored, so the editor's "Resolves to" hint follows the
+      // checkout's remotes and gh default pin exactly as the next sweep will.
+      repositories: await sourceRepositories(cfg.sources),
       kinds: taskSourceKinds(),
     };
   };
@@ -9223,7 +9236,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     publishSettingsStatus(registry);
     return saved;
   };
-  app.get("/api/task-sources/config", (c) => c.json(taskSourcesView()));
+  app.get("/api/task-sources/config", async (c) => c.json(await taskSourcesView()));
 
   app.post("/api/task-sources/:id/sync/:taskId/resolve", async (c) => {
     const parsed = await parseBody(c, ResolveSourceSyncSchema);
@@ -9232,7 +9245,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!inst) return c.json({ error: "no such task source" }, 404);
     const result = await resolveSourceSync(inst, c.req.param("taskId"), parsed.data.version, parsed.data.choice, tasks);
     if (!result.ok) return c.json(result, 409);
-    return c.json({ ok: true, view: taskSourcesView() });
+    return c.json({ ok: true, view: await taskSourcesView() });
   });
 
   /**
@@ -9273,7 +9286,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return staleSources();
     }
     applyTaskSourceSettings({ sources });
-    return c.json(taskSourcesView());
+    for (const s of sources) await ensureGhDefaultRepository(s.repoRoot);
+    return c.json(await taskSourcesView());
   });
 
   /**
@@ -9336,7 +9350,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // browser's request helper stamps the HTTP status onto every reply under that same name -
     // so a spread would hand the panel `status: 200` where it expected the per-source health
     // array, and the source lookup would fail on a 200 response.
-    return c.json({ retried, view: taskSourcesView() });
+    return c.json({ retried, view: await taskSourcesView() });
   });
 
   /**
@@ -9348,13 +9362,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
    * comment that has already been posted - nothing here can - which is why the panel asks
    * before it calls this.
    */
-  app.delete("/api/task-sources/:id/writeback", (c) => {
+  app.delete("/api/task-sources/:id/writeback", async (c) => {
     const id = c.req.param("id");
     if (!taskSourceById(id)) return c.json({ error: "no such task source" }, 404);
     const discarded = discardWritebacks(id);
     publishSettingsStatus(registry);
     // Nested, for the collision `retry` above explains.
-    return c.json({ discarded, view: taskSourcesView() });
+    return c.json({ discarded, view: await taskSourcesView() });
   });
 
   // --- Pipelines: observing an external SDLC engine (localhost only) ---
@@ -10213,6 +10227,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     probeDictation: (windowId, sequence) => registry.emitQuestionEvent({ type: "voice_dictation_probe", windowId, sequence }),
     confirmFocus: (windowId, sequence) => registry.emitQuestionEvent({ type: "voice_confirm_focus", windowId, sequence }),
     focusSession: event => registry.emitQuestionEvent(event),
+    openInbox: event => registry.emitQuestionEvent(event),
     async resolve(answer) {
       const review = registry.getReview(answer.reviewId);
       if (!featureEnabled(VOICE_FLAG) || review?.kind !== "input" || review.status !== "pending") return false;
@@ -10655,6 +10670,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // `copilot_show`: open a screen, point at an element or start a tour on the person's dashboard,
   // and the windows' reports back. See `docs/copilot.md#showing-you-around`.
   registerCopilotShowRoutes(app, registry);
+  // What Copilot remembers about the person, its tips and the one read of their progress.
+  // See `docs/copilot.md#memory`.
+  registerCopilotMemoryRoutes(app, registry, deps.copilotMemory);
 
   // ---- achievements ----
 
@@ -11004,9 +11022,22 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
     const parsed = await parseBody(c, ResetResidentStateSchema);
     if (!parsed.ok) return parsed.res;
-    // A system resident's reset is refused while its run is live, like any resident's, until
-    // Phase 4 routes it through `restartSystemResident(id, "reset", { resetState: true })`.
-    try { await residents.resetState(c.req.param("id")); return c.json({ ok: true }); }
+    // While Copilot is on, its reset completes the live run (if any, as after launch failures stop
+    // it), clears the folder and launches again (C6). With it off the state is only cleared. Every
+    // other resident's reset is refused while a run is live.
+    const id = c.req.param("id");
+    const profile = registry.listResidentProfiles().find((candidate) => candidate.id === id);
+    if (profile && isSystemResident(profile) && deps.copilot && (deps.copilot.status().enabled || liveSystemResidentRunId(id))) {
+      if (sessionControlCallerRefusal(c) !== null) return c.json({ error: "Only the operator can reset this resident's state." }, 403);
+      const reset = await deps.copilot.restartSystemResident(id, "reset", { resetState: true });
+      deps.copilotMemory?.cleared();
+      return reset.ok ? c.json({ ok: true }) : c.json({ error: reset.error }, 409);
+    }
+    try {
+      await residents.resetState(id);
+      if (profile && isSystemResident(profile)) deps.copilotMemory?.cleared();
+      return c.json({ ok: true });
+    }
     catch (error) { return c.json({ error: error instanceof Error ? error.message : "State reset failed" }, 409); }
   });
 
@@ -11017,6 +11048,22 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const view = residents.profileOverrides(c.req.param("id"));
     return view ? c.json(view) : c.json({ error: "No system resident has this id" }, 404);
   });
+  /** Write a system resident's overrides, and apply them: a new revision restarts it when idle, and its own settings apply live. */
+  const writeSystemResidentOverrides = (
+    id: string,
+    expectedRevision: number,
+    overrides: ResidentProfileOverrides | null,
+    expectedOverridesRevision?: number,
+  ) => {
+    const result = residents!.writeProfileOverrides(id, expectedRevision, overrides, expectedOverridesRevision);
+    if (!result.ok) return result;
+    if (result.changed) deps.copilot?.profileChanged();
+    // Copilot's own settings apply live: the wake time re-arms its wake, and tips are decided again.
+    const live = liveSystemResidentRunId(id);
+    if (live) deps.residentLoop?.rearm(live);
+    deps.copilotMemory?.settingsChanged();
+    return result;
+  };
   const overridesWrite = (
     c: Context,
     expected: { expectedRevision: number; expectedOverridesRevision?: number | undefined },
@@ -11025,11 +11072,27 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
     if (sessionControlCallerRefusal(c) !== null) return c.json({ error: "Only the operator can customize this resident." }, 403);
     const id = c.req.param("id")!;
-    const result = residents.writeProfileOverrides(id, expected.expectedRevision, overrides, expected.expectedOverridesRevision);
+    const result = writeSystemResidentOverrides(id, expected.expectedRevision, overrides, expected.expectedOverridesRevision);
     if (!result.ok) return c.json({ error: result.error, ...(result.profile ? { profile: result.profile } : {}) }, result.status);
-    if (result.changed) deps.copilot?.profileChanged();
     return c.json(residents.profileOverrides(id));
   };
+  // Copilot changing its own settings (`update_copilot_settings`, Phase 5): the same write as the
+  // operator's, from the stored overrides and the four groups the patch names, then Restart on new
+  // profile at the end of the turn that asked (C6). Model, spend cap, connectors and instructions
+  // are outside the patch schema, so Copilot never changes them.
+  registerCopilotSettingsRoutes(app, registry, residents && deps.copilot ? async (caller, patch) => {
+    const view = residents.profileOverrides(caller.profileId);
+    if (!view) return { ok: false, status: 404, error: "Copilot's profile is unavailable." };
+    const overrides = copilotSettingsPatchOverrides(view.overrides, view.defaults, patch);
+    const result = writeSystemResidentOverrides(caller.profileId, view.revision, overrides, view.overridesRevision);
+    if (!result.ok) return { ok: false, status: result.status, error: result.error };
+    const restart = await deps.copilot!.restartSystemResident(caller.profileId, "self-edit", { runId: caller.runId });
+    if (!restart.ok) return { ok: false, status: 409, saved: true, error: `Saved, but Copilot could not arrange its restart: ${restart.error}` };
+    return {
+      ok: true,
+      message: "Saved. Copilot restarts on its new settings when this turn ends: a new conversation begins, and this one stays readable.",
+    };
+  } : undefined);
   app.put("/api/residents/profiles/:id/overrides", async (c) => {
     if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
     const parsed = await parseBody(c, PutResidentProfileOverridesSchema);
@@ -12002,12 +12065,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.post("/api/schedules", createScheduleDefinition);
   app.post("/mcp/schedules", createScheduleDefinition);
 
-  app.post("/api/schedules/:id/update", async (c) => {
+  const updateScheduleDefinition = async (c: Context) => {
     const svc = scheduleService();
     if (!svc) return c.json({ error: "Schedule service unavailable" }, 503);
     const parsed = await parseBody(c, UpdateScheduleSchema);
     if (!parsed.ok) return parsed.res;
-    const existing = svc.get(c.req.param("id"));
+    const existing = svc.get(c.req.param("id") ?? "");
     if (!existing) return c.json({ error: "no such schedule" }, 404);
     // An archived schedule is present but out of the catalog: it cannot be edited, and that
     // is a 404 (no editable schedule under this id), not a validation 400.
@@ -12023,6 +12086,16 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       template: d.template,
     });
     return result.ok ? c.json(result.schedule) : scheduleValidationFailure(c, result.error);
+  };
+  app.post("/api/schedules/:id/update", updateScheduleDefinition);
+  // Copilot's `update_schedule`. Only Copilot's own live session may edit a mission over MCP: every
+  // other session edits missions on the Missions page, so the route checks the caller rather than
+  // resting on which servers list the tool.
+  app.post("/mcp/schedules/:id/update", async (c) => {
+    if (!copilotCaller(c, registry)) {
+      return c.json({ error: "Only Copilot's own live session can edit a recurring mission through MCP. Edit it on the Missions page." }, 403);
+    }
+    return updateScheduleDefinition(c);
   });
 
   const setScheduleEnabledRoute = async (c: Context) => {

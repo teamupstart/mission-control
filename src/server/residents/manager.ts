@@ -1,5 +1,5 @@
 import { ensureResidentState, removeResidentState, residentStateDir } from "./state.ts";
-import { isReservedCallSign, reservedReferenceNameRefusal } from "@shared/voice-practice.ts";
+import { residentSpokenNameRefusal } from "@shared/voice-practice-names.ts";
 import { normalizeSpokenName } from "@shared/voice-names.ts";
 import { residentProfileTasks } from "./store.ts";
 import { residentSpendProblem } from "./spend.ts";
@@ -305,16 +305,16 @@ function builtinRefusal(profile: ResidentProfile, verb: "edited" | "archived"): 
 }
 
 /**
- * Why a profile save cannot give the resident this reference name: a voice practice call sign is
- * the practice agents' alone. Checked on save, never at launch, and only when the name changes,
+ * Why a profile save cannot give the resident a reserved reference name.
+ * Checked on save, never at launch, and only when the name changes,
  * so a profile saved with one before the names were reserved still saves and launches; voice
  * ignores that name (`activeReferenceName`).
  */
 function reservedReferenceNameProblem(settings: ResidentProfileRevision, previous: string | null): string | null {
   const next = settings.identity.referenceName?.trim();
-  if (!next || !isReservedCallSign(next)) return null;
+  if (!next) return null;
   if (previous && normalizeSpokenName(previous) === normalizeSpokenName(next)) return null;
-  return reservedReferenceNameRefusal(next);
+  return residentSpokenNameRefusal(next);
 }
 
 export class ResidentManager {

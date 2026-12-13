@@ -23,7 +23,7 @@ const {
 } = await import("../src/shared/protocol.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager, RESIDENT_LAUNCH_TASK_CREATE, TaskKindBacklogError, TaskCallSignReservedError } = await import("../src/server/tasks.ts");
-const { getTask } = await import("../src/server/db.ts");
+const { getTask, upsertTask } = await import("../src/server/db.ts");
 const { RESIDENT_CALL_SIGN_REFUSAL } = await import("../src/shared/voice-names.ts");
 const { TOUR_DEMO_LABEL } = await import("../src/shared/protocol.ts");
 const { heldPracticeCallSign, isReservedCallSign, VOICE_PRACTICE_IDENTITY_REFUSAL, VOICE_PRACTICE_LABEL, VOICE_PRACTICE_RESERVED_CALL_SIGNS, VOICE_PRACTICE_TITLES, reservedCallSignRefusal, voicePracticeIntent } =
@@ -214,6 +214,35 @@ test("an edit cannot give a task a practice call sign, but one held from before 
   const renamed = await tasks.update("t-legacy", { callSign: "Marlowe" });
   assert.equal(renamed.ok, true, renamed.error);
   assert.equal((await tasks.update("t-legacy", { callSign: "Echo" })).ok, false, "once given up, it cannot be taken back");
+});
+
+test("Inbox is refused on task creation and on the call-sign patch route", async () => {
+  const registry = new Registry();
+  const tasks = new TaskManager(registry);
+  assert.throws(() => tasks.create(ordinary(" INBOX ")), (error) => error instanceof TaskCallSignReservedError &&
+    error.message === "INBOX is reserved for the voice command that opens the Inbox. Choose another call sign.");
+  registry.upsertTask(mkTask({ id: "t-named", callSign: "Marlowe", status: "running", dispatchedAt: 5 }));
+  const app = buildApp({ registry, tasks, reviews: {} as never, queues: {} as never });
+  const response = await app.request("/api/tasks/t-named/update", {
+    method: "POST",
+    headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    body: JSON.stringify({ callSign: " InBox " }),
+  });
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { ok: false, error: "InBox is reserved for the voice command that opens the Inbox. Choose another call sign." });
+  assert.equal(registry.getTask("t-named")?.callSign, "Marlowe");
+});
+
+test("an unrelated task edit preserves a legacy Inbox call sign", async () => {
+  const registry = new Registry();
+  const tasks = new TaskManager(registry);
+  const legacy = mkTask({ id: "t-legacy-inbox", status: "backlog", callSign: "Inbox" });
+  upsertTask(legacy);
+  registry.upsertTask(legacy);
+  const saved = await tasks.update(legacy.id, { priority: "high", callSign: legacy.callSign });
+  assert.equal(saved.ok, true, saved.error);
+  assert.equal(getTask(legacy.id)?.priority, "high");
+  assert.equal(getTask(legacy.id)?.callSign, "Inbox");
 });
 
 test("the dispatch route answers 400 with the reason, and creates nothing", async () => {

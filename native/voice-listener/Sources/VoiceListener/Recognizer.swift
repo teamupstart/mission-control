@@ -9,34 +9,67 @@ struct TimedWord: Encodable {
 }
 
 struct Utterance: Encodable {
+    struct Transcript: Encodable {
+        let text: String
+        let words: [TimedWord]
+    }
+
     let id = UUID().uuidString
     let backend = "fluidaudio"
     let text: String
     let words: [TimedWord]
     let capturedAt: Int64
+    let beforeInboxRewrite: Transcript?
+
+    init(text: String, words: [TimedWord], capturedAt: Int64, beforeInboxRewrite: Transcript? = nil,
+         deferInboxRewrite: Bool = false) {
+        self.text = text
+        self.words = words
+        self.capturedAt = capturedAt
+        self.beforeInboxRewrite = beforeInboxRewrite.flatMap { original in
+            guard original.text != text,
+                  deferInboxRewrite || Recognizer.matchesInboxCommand(original.text) || Recognizer.matchesInboxCommand(text)
+            else { return nil }
+            return original
+        }
+    }
 }
 
 extension Utterance: HoldTranscript {
     /// Word timings stay relative to the first phrase's first sample, which also dates the message.
     static func message(_ phrases: [(segment: Segment, transcript: Utterance?)]) -> Utterance? {
         guard let first = phrases.first?.segment else { return nil }
-        var text: [String] = []
-        var words: [TimedWord] = []
-        for (segment, transcript) in phrases {
-            guard let transcript else { continue }
-            let offsetMs = Double(segment.startNs - first.startNs) / 1_000_000
-            text.append(transcript.text)
-            words += transcript.words.map { TimedWord(text: $0.text, startMs: $0.startMs + offsetMs, endMs: $0.endMs + offsetMs) }
+        func joined(original: Bool) -> Transcript {
+            var text: [String] = []
+            var words: [TimedWord] = []
+            for (segment, transcript) in phrases {
+                guard let transcript else { continue }
+                let source = original ? transcript.beforeInboxRewrite : nil
+                let offsetMs = Double(segment.startNs - first.startNs) / 1_000_000
+                text.append(source?.text ?? transcript.text)
+                words += (source?.words ?? transcript.words).map {
+                    TimedWord(text: $0.text, startMs: $0.startMs + offsetMs, endMs: $0.endMs + offsetMs)
+                }
+            }
+            return Transcript(text: text.joined(separator: " "), words: words)
         }
-        return text.isEmpty ? nil : Utterance(text: text.joined(separator: " "), words: words, capturedAt: first.capturedAt)
+        let corrected = joined(original: false)
+        guard !corrected.text.isEmpty else { return nil }
+        // A held command may span phrases. Decide whether to send the original only after joining.
+        let original = phrases.contains(where: { $0.transcript?.beforeInboxRewrite != nil }) ? joined(original: true) : nil
+        return Utterance(text: corrected.text, words: corrected.words, capturedAt: first.capturedAt, beforeInboxRewrite: original)
     }
 }
 
 struct Recognizer {
+    typealias InboxRewriteCheck = (String, String) async -> Bool
+
     let asr: AsrManager
     let ctc: CtcModels?
+    let permitsInboxRewrite: InboxRewriteCheck?
 
-    init(directory: URL) async throws {
+    init(directory: URL, permitsInboxRewrite: InboxRewriteCheck? = nil) async throws {
+        self.permitsInboxRewrite = permitsInboxRewrite
         // Vocabulary rescoring can emit transcript fragments at debug level.
         AppLogger.minimumLevel = .fault
         AppLogger.mirrorsToConsole = false
@@ -154,12 +187,29 @@ struct Recognizer {
         word.trimmingCharacters(in: CharacterSet.alphanumerics.inverted).replacingOccurrences(of: "’", with: "'").lowercased()
     }
 
+    // The generated grammar is a required invariant of the rewrite guard.
+    private static let inboxPattern = try! NSRegularExpression(pattern: InboxCommandGrammar.pattern)
+    static func matchesInboxCommand(_ text: String) -> Bool {
+        let normalized = text.precomposedStringWithCanonicalMapping.lowercased()
+        return inboxPattern.firstMatch(in: normalized, range: NSRange(normalized.startIndex..., in: normalized)) != nil
+    }
+
+    // Only an Inbox-shaped transcript needs the daemon's roster and address rules.
+    // Holds send both versions when either joined transcript is Inbox-shaped. The daemon
+    // checks the whole hold before routing, so a pause cannot turn its first phrase into a command.
+    private static func inboxRewriteAllowed(_ original: String, _ corrected: String, deferred: Bool,
+                                            check: InboxRewriteCheck?) async -> Bool {
+        if deferred || original == corrected || (!matchesInboxCommand(original) && !matchesInboxCommand(corrected)) { return true }
+        return await check?(original, corrected) ?? false
+    }
+
     /// Writes the custom words the rescorer proposed into the transcript, under the same guards the
     /// daemon keeps: never over Cancel or a focus verb, the separator word or a roster name, never
     /// inside the opening address, and only where the proposal names the words it replaces. The
     /// word keeps its own spelling, and the heard words' outer punctuation.
     static func applyCustomWords(_ proposals: [WordReplacement], roster: [String], separator: String?,
-                                 protecting protected: Range<Int>?, text: inout String, words: inout [TimedWord]) {
+                                 protecting protected: Range<Int>?, deferInboxRewrite: Bool = false, checkInboxRewrite: InboxRewriteCheck? = nil,
+                                 text: inout String, words: inout [TimedWord]) async {
         guard !proposals.isEmpty,
               text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") == words.map(\.text).joined(separator: " ")
         else { return }
@@ -179,6 +229,7 @@ struct Recognizer {
             accepted.append(proposal)
         }
         guard !accepted.isEmpty else { return }
+        var correctedWords = words
         for proposal in accepted.sorted(by: { $0.range.lowerBound > $1.range.lowerBound }) {
             let range = proposal.range
             let first = words[range.lowerBound].text, last = words[range.upperBound - 1].text
@@ -201,9 +252,12 @@ struct Recognizer {
                 defer { startMs = next }
                 return TimedWord(text: part, startMs: startMs, endMs: next)
             }
-            words.replaceSubrange(range, with: replaced)
+            correctedWords.replaceSubrange(range, with: replaced)
         }
-        text = words.map(\.text).joined(separator: " ")
+        let correctedText = correctedWords.map(\.text).joined(separator: " ")
+        guard await inboxRewriteAllowed(text, correctedText, deferred: deferInboxRewrite, check: checkInboxRewrite) else { return }
+        text = correctedText
+        words = correctedWords
     }
 
     /// Rescores every window of the phrase with each custom-word session and collects the proposals,
@@ -256,7 +310,8 @@ struct Recognizer {
     }
 
     static func applyAddressCorrection(_ name: String, in range: Range<Int>, roster: [String], separator: String? = nil,
-                                       text: inout String, words: inout [TimedWord]) {
+                                       deferInboxRewrite: Bool = false, checkInboxRewrite: InboxRewriteCheck? = nil,
+                                       text: inout String, words: inout [TimedWord]) async {
         guard range.lowerBound == 0, !range.isEmpty, range.upperBound <= words.count else { return }
         // Let the router interpret a standalone Cancel, including its original quotation marks.
         // A roster suggestion for that one word would erase the control before routing.
@@ -303,7 +358,10 @@ struct Recognizer {
 
         spelling[0] = String(first[..<start]) + spelling[0]
         spelling[spelling.count - 1] += last[last.index(after: end)...]
-        text.replaceSubrange(start...end, with: name)
+        var correctedText = text
+        correctedText.replaceSubrange(start...end, with: name)
+        guard await inboxRewriteAllowed(text, correctedText, deferred: deferInboxRewrite, check: checkInboxRewrite) else { return }
+        text = correctedText
         if spelling.count == range.count {
             for (index, part) in zip(range, spelling) { words[index].text = part }
             return
@@ -323,7 +381,7 @@ struct Recognizer {
         words.replaceSubrange(range, with: corrected)
     }
 
-    func transcribe(_ segment: Segment, boosting: Boosting?, separator: String? = nil,
+    func transcribe(_ segment: Segment, boosting: Boosting?, separator: String? = nil, deferInboxRewrite: Bool = false,
                     onAddressSuggestion: ((String, Range<Int>) -> Void)? = nil) async throws -> Utterance? {
         var decoder = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)
         let result = try await asr.transcribe(segment.samples, decoderState: &decoder)
@@ -340,25 +398,28 @@ struct Recognizer {
         var words = buildWordTimings(from: tokens).map {
             TimedWord(text: $0.word, startMs: $0.startTime * 1000, endMs: $0.endTime * 1000)
         }
+        let original = Utterance.Transcript(text: text, words: words)
         let address = boosted?.replacements.first(where: { $0.shouldReplace && $0.wordRange?.lowerBound == 0 })
         // Custom words first, over the whole phrase but never inside the address the roster may correct.
         if let boosting, !boosting.words.isEmpty {
             let proposals = await customWordProposals(boosting, tokens: tokens, samples: segment.samples)
             try Task.checkCancellation()
-            Self.applyCustomWords(proposals, roster: boosting.roster, separator: separator, protecting: address?.wordRange,
-                                  text: &text, words: &words)
+            await Self.applyCustomWords(proposals, roster: boosting.roster, separator: separator, protecting: address?.wordRange,
+                                        deferInboxRewrite: deferInboxRewrite, checkInboxRewrite: permitsInboxRewrite, text: &text, words: &words)
         }
         if let boosting, let address, let range = address.wordRange, let name = address.replacementWord {
             onAddressSuggestion?(name, range)
-            Self.applyAddressCorrection(name, in: range, roster: boosting.roster, separator: separator,
-                                        text: &text, words: &words)
+            await Self.applyAddressCorrection(name, in: range, roster: boosting.roster, separator: separator,
+                                              deferInboxRewrite: deferInboxRewrite, checkInboxRewrite: permitsInboxRewrite,
+                                              text: &text, words: &words)
         }
-        return Utterance(text: text, words: words, capturedAt: segment.capturedAt)
+        return Utterance(text: text, words: words, capturedAt: segment.capturedAt,
+                         beforeInboxRewrite: original, deferInboxRewrite: deferInboxRewrite)
     }
 }
 
 extension Recognizer: SegmentTranscriber {
-    func transcribe(_ segment: Segment, boosting: Boosting?, separator: String?) async throws -> Utterance? {
-        try await transcribe(segment, boosting: boosting, separator: separator, onAddressSuggestion: nil)
+    func transcribe(_ segment: Segment, boosting: Boosting?, separator: String?, deferInboxRewrite: Bool) async throws -> Utterance? {
+        try await transcribe(segment, boosting: boosting, separator: separator, deferInboxRewrite: deferInboxRewrite, onAddressSuggestion: nil)
     }
 }

@@ -1,10 +1,11 @@
 // The voice practice agents' call signs, and the rule that keeps them for those agents alone.
 //
-// Browser-safe and light: it imports only `voice-names.ts`, so the card naming
+// Browser-safe and light, so the card naming
 // (`display-name.ts`) and the resident marker can read it without pulling the practice module's
 // protocol imports into every bundle. `voice-practice.ts` re-exports all of it.
 
 import { normalizeSpokenName } from "./voice-names.ts";
+import { isVoiceInboxName, voiceInboxNameRefusal } from "./voice-inbox-command.ts";
 
 /** Each practice agent's call sign, by role: the names the practice copy is written for. */
 export const VOICE_PRACTICE_CALL_SIGNS: Readonly<{ agent: string; absent: string }> = {
@@ -29,13 +30,13 @@ export function isReservedCallSign(name: string): boolean {
 }
 
 /**
- * A resident's reference name as voice uses it: trimmed, or null when blank or a practice call
- * sign. One saved before the names were reserved is kept on the profile but names nothing, so the
+ * A resident's reference name as voice uses it: trimmed, or null when blank or reserved.
+ * One saved before the names were reserved is kept on the profile but names nothing, so the
  * roster and the cards fall back to the profile name.
  */
 export function activeReferenceName(referenceName: string | null | undefined): string | null {
   const trimmed = referenceName?.trim();
-  return trimmed && !isReservedCallSign(trimmed) ? trimmed : null;
+  return trimmed && !residentSpokenNameRefusal(trimmed) ? trimmed : null;
 }
 
 /** Why a task that is not a practice agent cannot be given `name`. */
@@ -43,7 +44,9 @@ export function reservedCallSignRefusal(name: string): string {
   return `${name.trim()} is reserved for the voice practice agents, so no other agent can take it. Choose another call sign.`;
 }
 
-/** Why a resident cannot be given `name` as its reference name. */
-export function reservedReferenceNameRefusal(name: string): string {
+/** Why a resident cannot answer to a spelling, whether used as a reference name or profile name. */
+export function residentSpokenNameRefusal(name: string): string | null {
+  if (isVoiceInboxName(name)) return voiceInboxNameRefusal(name, "reference name");
+  if (!isReservedCallSign(name)) return null;
   return `${name.trim()} is reserved for the voice practice agents, so no other agent can take it. Choose another reference name.`;
 }

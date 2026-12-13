@@ -1,4 +1,7 @@
 import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { INBOX_FILE_PREVIEWS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { PreviewLinksContext } from "./Markdown.tsx";
+import { InboxFilePreview, type InboxFile } from "./InboxFilePreview.tsx";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { ResidentNamesContext, agentNamePairView, agentNameView, type AgentNameView } from "../lib/agent-names.ts";
@@ -238,12 +241,11 @@ export function AttentionInbox({
   /** The report a notification opened that no section lists, drawn above them; null for none. */
   pinned?: PinnedReport | null;
   /**
-   * The session files store, for the checkout listing that decides which paths a question's
-   * text names - the same listing the per-session review modal reads, so a question links its
-   * files the same way whichever surface the operator answers it from.
+   * The inbox and the per-session review modal use this store's checkout listing
+   * to identify file paths in questions and plans.
    */
   files?: SessionFilesController;
-  /** Open one checkout file in the session's Files tab. The inbox closes first, like every deep link. */
+  /** Open one checkout file in the session's Files tab. Used when inbox previews are off. */
   onOpenPath?: (sessionId: string, path: string, line?: number | null) => void;
   /** The `inbox-title-bar` preview's controls; absent while the flag is off. */
   rules?: InboxRulesControls;
@@ -302,14 +304,24 @@ export function AttentionInbox({
   const openPathRef = useRef(onOpenPath);
   openPathRef.current = onOpenPath;
   const pathsLinkable = Boolean(onOpenPath);
-  const openPathAndLeave = useMemo(
+  const previewEnabled = useFeatureFlag(INBOX_FILE_PREVIEWS_FLAG_ID);
+  const [preview, setPreview] = useState<InboxFile | null>(null);
+  const sessions = useContext(LiveSessionsContext);
+  useLayoutEffect(() => {
+    if (preview && (!previewEnabled || !sessions.some(session => session.id === preview.sessionId))) setPreview(null);
+  }, [preview, previewEnabled, sessions]);
+  const openInboxPath = useMemo(
     () => pathsLinkable
       ? (sessionId: string, path: string, line?: number | null) => {
+          if (previewEnabled) {
+            setPreview({ sessionId, path, line });
+            return;
+          }
           closeRef.current();
           openPathRef.current?.(sessionId, path, line);
         }
       : undefined,
-    [pathsLinkable],
+    [pathsLinkable, previewEnabled],
   );
   const leave = (go: () => void) => () => {
     onClose();
@@ -396,7 +408,7 @@ export function AttentionInbox({
         onComplete={onComplete && ((sessionId) => leave(() => onComplete(sessionId))())}
         onReplyBox={onReplyBox}
         files={files}
-        onOpenPath={openPathAndLeave}
+        onOpenPath={openInboxPath}
         onDismiss={dismiss(item)}
         onLeave={onClose}
         rules={rules}
@@ -426,7 +438,7 @@ export function AttentionInbox({
   const pinnedReport = pinned?.status === "ready" ? pinned.report : null;
   const splitEntries = inboxSplitEntries(fold, snoozed, pinnedReport);
 
-  return (
+  const inbox = (
     <Overlay
       id={OVERLAY_IDS.attention}
       onClose={onClose}
@@ -511,6 +523,14 @@ export function AttentionInbox({
         onEmptied={onClose}
       />
     </Overlay>
+  );
+  return (
+    <>
+      <PreviewLinksContext.Provider value={previewEnabled}>{inbox}</PreviewLinksContext.Provider>
+      {preview && previewEnabled && (
+        <InboxFilePreview file={preview} paths={files?.pathIndex?.[preview.sessionId]} onChange={setPreview} />
+      )}
+    </>
   );
 }
 
@@ -607,7 +627,7 @@ function InboxReviewCards({
 }): React.JSX.Element {
   const checkoutPaths = useWorkspacePaths(files, session.id, Boolean(session.cwd && onOpenPath));
   const sessionId = session.id;
-  // Stable while the handler and session are, for `Markdown`'s memo - see `openPathAndLeave`.
+  // Stable while the handler and session are, for `Markdown`'s memo - see `openInboxPath`.
   const openSessionFile = useCallback(
     (path: string, line?: number | null) => onOpenPath?.(sessionId, path, line),
     [onOpenPath, sessionId],

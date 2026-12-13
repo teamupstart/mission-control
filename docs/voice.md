@@ -1037,7 +1037,7 @@ be widened from real data.
 ## Voice practice
 
 Voice practice is a hands-on tour of everything voice does with an agent, on a page of its own at
-`#/voice/practice`. Start it from **Explore Mission Control**, from Settings > Help & tours, or
+`#/voice/practice`. Start it from **Explore Mission Control**, from the tour shortcuts in Settings, or
 with **Start Practice voice** in the palette. The page asks for one thing at a time:
 
 1. **Say the name first.** "Echo, hello". The step first shows how voice listens, Always-on or
@@ -1192,7 +1192,7 @@ it, because a new agent beside it would share its call sign.
 
 Voice practice is gated only by the `voice` flag, not by a preview flag of its own; see the
 [recorded exception](feature-flags.md#voice-practice-ships-behind-the-voice-flag-alone). While voice
-is off the page, its picker row, palette row and Settings > Help & tours row are gone,
+is off the page, its picker row, palette row and Settings shortcut are gone,
 `#/voice/practice` lands on the fleet, and the start route answers 404. Voice practice is listed in
 `ANNOUNCED_TOURS`, so a profile saved before it shipped sees the startup picker once with
 **Practice voice** featured. While voice is off the announcement stays owed, and it is made the

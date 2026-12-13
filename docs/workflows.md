@@ -103,8 +103,7 @@ checks, and delivery/session matching. Failed calls return the daemon's error wi
 retry or fallback. Workflow definition and Persona authoring remain in the Library.
 
 The **Follow the review** guided tour is the fastest orientation to the run side of
-everything below: it walks one real No-Mistakes Review run stage by stage, from the Settings
-rail's **Help & tours** footer or the ⌘K palette; see [guided tours](ui.md#guided-tours).
+everything below: it walks one real No-Mistakes Review run stage by stage, from Settings or the ⌘K palette; see [guided tours](ui.md#guided-tours).
 
 A Persona is a reusable Markdown review role, not an agent, terminal session, Foreman rule,
 or GitHub Inspector setting. Personas you create or import live in Mission Control's SQLite
@@ -387,7 +386,7 @@ The durable No-Mistakes workflow ID remains
 The **Author what runs** guided tour walks No-Mistakes Review - its seven stages, its disabled
 Publish, and its binding control - after teaching the three assets it is composed of, and then
 follows one already-ended run of it - completed, cancelled or failed - into the Runs page and
-its session's Workflows tab. Start it from the Settings rail's **Help & tours** footer or the
+its session's Workflows tab. Start it from Settings or the
 ⌘K palette. See [guided tours](ui.md#guided-tours).
 
 Stage 1 is a deterministic gate: the [`typecheck`, `test`, and `lint` Commands](#command-nodes),

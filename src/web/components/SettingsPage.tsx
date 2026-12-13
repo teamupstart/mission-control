@@ -54,6 +54,9 @@ import { TopbarPanel } from "./TopbarPanel.tsx";
 import { AppearancePanel } from "./AppearancePanel.tsx";
 import { UpdateSettingsPanel } from "./UpdateSettingsPanel.tsx";
 import { DispatchSettingsPanel } from "./DispatchSettingsPanel.tsx";
+import { SETUP_TOURS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { SetupTabs } from "./SetupTabs.tsx";
+import type { TourCatalogEntry } from "../tour/catalog.ts";
 import { SetupPanel } from "./SetupPanel.tsx";
 import type { SetupChecksState } from "../useSetupChecks.ts";
 import { useHarnesses } from "../useHarnesses.ts";
@@ -238,6 +241,7 @@ export function SettingsPage({
   worktreesRevision = 0,
   workflowSummaries = [],
   onOpenPalette,
+  tours,
   onStartTour,
   onBrowseTours,
   onOpenForemanProfile,
@@ -347,7 +351,7 @@ export function SettingsPage({
    * of its own - there is one input over everything, and this page is not a second one.
    */
   onOpenPalette?: () => void;
-  /** Start a user-invoked tour from the rail's permanent learning entry. */
+  tours: readonly TourCatalogEntry[];
   onStartTour: (tourId: TourId) => void;
   onBrowseTours: () => void;
   /** Leave Settings for Foreman's fixed System profile in Library. */
@@ -370,6 +374,7 @@ export function SettingsPage({
   // mount it by naming it directly. The flags are the event stream's, so a category behind one
   // appears and disappears here the moment it changes in any window.
   const flags = useContext(FeatureFlagsContext);
+  const setupTours = resolveFeatureFlag(SETUP_TOURS_FLAG_ID, flags);
   const shown = settingsCategoryAvailable(category, flags) ? category : DEFAULT_SETTINGS_CATEGORY;
   // The Setup rail row, for the tour that teaches where Setup is. One row of the same
   // registry-driven loop below, so it is registered from that loop's ref callback rather
@@ -660,11 +665,11 @@ export function SettingsPage({
         // that category into a drawer of browser preferences, which is the thing its own
         // stacking comment above exists to avoid.
         return <DispatchSettingsPanel />;
-      case "setup":
+      case "setup": {
         // Handed the jump as well as the state: the panel shows one family at a time, so a
         // link to a row in an unselected family has to move the rail before this page's
         // flash observer can ever find that row in the DOM.
-        return (
+        const checks = (
           <UpdateSettingsPanel>
             <SetupPanel
               state={setup}
@@ -674,6 +679,12 @@ export function SettingsPage({
             />
           </UpdateSettingsPanel>
         );
+        return (
+          <SetupTabs enabled={setupTours} tours={tours} onStartTour={onStartTour} onBrowseTours={onBrowseTours} jump={unhandledJump}>
+            {checks}
+          </SetupTabs>
+        );
+      }
       case "feature-flags":
         return <FeatureFlagsPanel state={featureFlagsSettings} jumpAnchor={unhandledJump?.anchor} />;
       case "task-shaping":
@@ -893,44 +904,46 @@ export function SettingsPage({
             </div>
           ))}
         </div>
-        <div
-          className="settings-rail-footer"
-          role="group"
-          aria-labelledby="settings-help-title"
-        >
-          <p className="settings-rail-footer-label" id="settings-help-title">
-            Help &amp; tours
-          </p>
-          <Tooltip label="Preview all available tours and choose a walkthrough">
-            <button type="button" className="settings-tour-start" onClick={onBrowseTours} aria-label="Browse tours">
-              <span className="settings-tour-start-icon" aria-hidden>☷</span>
-              <span className="settings-tour-start-copy"><strong>Browse tours</strong><small>Choose a walkthrough</small></span>
-              <span className="settings-tour-start-arrow" aria-hidden>→</span>
-            </button>
-          </Tooltip>
-          {/* Direct shortcuts retain registry order. */}
-          {availableTourEntries({ voice: resolveFeatureFlag(VOICE_FLAG, flags) }).map((tour) => (
-            <Tooltip key={tour.id} label={tour.settings.tooltip}>
-              <button
-                type="button"
-                className="settings-tour-start"
-                onClick={() => onStartTour(tour.id)}
-                aria-label={tour.settings.ariaLabel}
-              >
-                <span className="settings-tour-start-icon" aria-hidden>
-                  ▶
-                </span>
-                <span className="settings-tour-start-copy">
-                  <strong>{tour.settings.heading}</strong>
-                  <small>{tour.settings.hint}</small>
-                </span>
-                <span className="settings-tour-start-arrow" aria-hidden>
-                  →
-                </span>
+        {!setupTours && (
+          <div
+            className="settings-rail-footer"
+            role="group"
+            aria-labelledby="settings-help-title"
+          >
+            <p className="settings-rail-footer-label" id="settings-help-title">
+              Help &amp; tours
+            </p>
+            <Tooltip label="Preview all available tours and choose a walkthrough">
+              <button type="button" className="settings-tour-start" onClick={onBrowseTours} aria-label="Browse tours">
+                <span className="settings-tour-start-icon" aria-hidden>☷</span>
+                <span className="settings-tour-start-copy"><strong>Browse tours</strong><small>Choose a walkthrough</small></span>
+                <span className="settings-tour-start-arrow" aria-hidden>→</span>
               </button>
             </Tooltip>
-          ))}
-        </div>
+            {/* Direct shortcuts retain registry order. */}
+            {availableTourEntries({ voice: resolveFeatureFlag(VOICE_FLAG, flags) }).map((tour) => (
+              <Tooltip key={tour.id} label={tour.settings.tooltip}>
+                <button
+                  type="button"
+                  className="settings-tour-start"
+                  onClick={() => onStartTour(tour.id)}
+                  aria-label={tour.settings.ariaLabel}
+                >
+                  <span className="settings-tour-start-icon" aria-hidden>
+                    ▶
+                  </span>
+                  <span className="settings-tour-start-copy">
+                    <strong>{tour.settings.heading}</strong>
+                    <small>{tour.settings.hint}</small>
+                  </span>
+                  <span className="settings-tour-start-arrow" aria-hidden>
+                    →
+                  </span>
+                </button>
+              </Tooltip>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="settings-pane" role="tabpanel" aria-labelledby={tabDomId(shown)}>

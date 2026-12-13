@@ -11,7 +11,7 @@ The implementation index for [the repository setup plan](plan.md). Each phase is
 
 ## 1. Source and decisions
 
-- Source: `docs/plans/repo-setup-detection-and-nudge/plan.md`, managed plan `a6d193a9-cfda-4c6e-a929-de6a63e46143`. Revision 2 was approved as filed. Revision 3 recorded the decisions below, added the phase files, and was approved in review `68cf487e-b816-4cfb-8b50-cfa9c9542506`. Revision 4 answers repair round 1 of the Plan Validation workflow (the fifth and sixth rows of section 2). Revision 5 corrects how revision 4 read a recorded pull request (the seventh row of section 2). Revision 6 answers repair round 2 (the last two rows of section 2).
+- Source: `docs/plans/repo-setup-detection-and-nudge/plan.md`, managed plan `a6d193a9-cfda-4c6e-a929-de6a63e46143`. Revision 2 was approved as filed. Revision 3 recorded the decisions below, added the phase files, and was approved in review `68cf487e-b816-4cfb-8b50-cfa9c9542506`. Revision 4 answers repair round 1 of the Plan Validation workflow (the fifth and sixth rows of section 2). Revision 5 corrects how revision 4 read a recorded pull request (the seventh row of section 2). Revision 6 answers repair round 2 (the eighth and ninth rows of section 2). Revision 7 renders every page in full. Revision 8 answers repair round 4 (the last row of section 2).
 - Decisions submitted on 2026-12-12 in review `c88741fd-72c6-4685-9d94-ad31dfd91a3b`:
   - D1: the check runs on demand where work starts: the new-task form with a repository selected, and a Claude Code session's registration.
   - D2: the nudge shows on every repository visit until a choice is made.
@@ -24,7 +24,7 @@ The implementation index for [the repository setup plan](plan.md). Each phase is
 
 ## 2. What the repository showed during phasing
 
-Read on `main` at `97de065a5`. Each finding is the reason for a choice in a phase file. The first four changed `plan.md` in revision 3, the next two in revision 4, the seventh in revision 5, and the last two in revision 6.
+Read on `main` at `97de065a5`. Each finding is the reason for a choice in a phase file. The first four changed `plan.md` in revision 3, the next two in revision 4, the seventh in revision 5, the next two in revision 6, and the last in revision 8.
 
 | Finding | Consequence |
 |---|---|
@@ -37,11 +37,12 @@ Read on `main` at `97de065a5`. Each finding is the reason for a choice in a phas
 | Home dispatch's `fileTask` in `drafts.ts` is private, and the dashboard's `createTaskFromDispatch` repeats the same sequence | Phase 2 extracts one helper both callers share instead of a third copy |
 | Shared code cannot render a skill invocation | Phase 2's `repoSetupTaskIntent` takes the rendered invocation from the server |
 | Receipt wording is needed by both surfaces and both routes | Phase 1 owns `repoSetupReceipt`; no later phase writes its own wording |
-| Repair round 1 required the check in the repository-files gatherer itself. The gatherer module already owns `parseFacts`, `REPOSITORY_FACTS_MAX_BYTES` and the skip vocabulary | Phase 1 adds `checkRepositorySetup` to `src/server/shaping/builtin/repository-files.ts`, called on demand by the D1 triggers through `state.ts`; there is no separate check module (plan 4.1) |
-| Repair round 1 required the previous-run check not to rest on the marker alone. `slugify` (`src/server/dispatcher.ts`) cuts a title to 32 characters, so a setup task's git-fallback branch starts `harness/set-up-agent-context-in-`; only the setup skill writes `.agents/repo-facts.json` (FR-03 section 3); `primaryRepoPrForTask` (`src/server/db.ts`) gives a task's tracked pull request | Phase 2 counts an open pull request as a previous run on Mission Control's own record, the marker, the branch prefix or a change to the facts file (plan 4.3 steps 3 and 4) |
-| `primaryRepoPrForTask` derives `prState` from the binding, so a pull request closed unmerged still reads `open` (its doc comment in `src/server/db.ts`) | Phase 1's `openPreviousSetupRun` hides the nudge only on an open setup task and returns the other setup tasks' recorded pull request URLs as candidates; phase 2 refuses only when GitHub's open list holds one (plan 4.2, 4.3 steps 3 and 4) |
-| Repair round 2 required the stop for every previous run's open pull request. The setup skill writes only `AGENTS.md`, `CLAUDE.md`, `.agents/repo-facts.json` and `.agents/memory/` (FR-03 sections 2 and 3), and Foreman ends an empty diff with no pull request; `dispatch` in `src/server/dispatcher.ts` already refuses before provisioning (pinned base, planning skills) | Phase 2 counts an open pull request that changes any setup file (`isRepoSetupPath`) and reruns the whole lookup at every launch of a setup task, before any worktree (plan 4.3) |
-| Repair round 2 required a git checkout missing setup files to be nudged even with no commits. `sourceRef` (`src/server/diff.ts`) finds no ref for a repository with no commit, or one whose only branch is not `main` or `master` and has no `origin/HEAD` | Phase 1 reads the `HEAD` commit when `sourceRef` finds none and answers `needed` with every presence reason for a repository with no commit; phase 2 refuses Start there with `no-commits` (plan 4.1, 4.3 step 1) |
+| Repair round 1: the check belongs in the repository-files gatherer, whose module owns `parseFacts` and `REPOSITORY_FACTS_MAX_BYTES` | Phase 1 adds `checkRepositorySetup` to that module, called on demand (plan 4.1) |
+| Repair round 1: the previous-run check must not rest on the marker. `slugify` fixes the setup branch prefix; only the setup skill writes `.agents/repo-facts.json` | Phase 2 also matches Mission Control's record, the branch prefix and setup files (plan 4.3) |
+| `primaryRepoPrForTask` (`src/server/db.ts`) reads a pull request closed unmerged as `open` | Revision 5: a recorded pull request is a candidate that GitHub's open list confirms, and never hides the nudge (plan 4.2, 4.3) |
+| Repair round 2: every previous run's open pull request must stop the task. The skill writes only setup files, an empty diff opens no pull request, and `dispatch` already refuses before provisioning | Phase 2 matches any open pull request that changes a setup file and rechecks at every launch (plan 4.3) |
+| Repair round 2: a git checkout missing setup files must be nudged. `sourceRef` finds no ref with no commit or no `main`, `master` or `origin/HEAD` | Phase 1 reads `HEAD`, and answers `needed` with no commit; phase 2 refuses Start with `no-commits` (plan 4.1, 4.3) |
+| Repair round 4: `setup_task_id` held only the newest setup task, the lookup left out the launching task's pull request, two refusal paths disagreed, and the marker was listed twice | Phase 1 adds `repo_setup_tasks` (`isRepoSetupTask`) and `launching`; plan 4.3 gives each refusal one state; phase 1 owns the marker; section 6 separates filing and dismissal |
 
 ## 3. Size and phase count
 
@@ -88,9 +89,9 @@ flowchart LR
 |---|---|---|---|
 | `src/shared/repo-setup.ts`: flag id, reasons, choices, quiet period, marker, task label, schemas, `repoSetupCopy`, `repoSetupReceipt` | 1 | 2, 3, 4 | Additive only, in a `contract:` commit; reasons append-only |
 | `checkRepositorySetup` in `src/server/shaping/builtin/repository-files.ts` | 1 | 2 (preflight), through `src/server/repo-setup/state.ts` | Returns `RepoSetupCheckSchema`; the gatherer's shaping reply is unchanged |
-| `openPreviousSetupRun` in `src/server/repo-setup/state.ts` (the open setup task, and the other setup tasks' recorded pull request URLs as candidates) | 1 | 2 (filer steps 3 and 4) | One reading of the record for the view and the filer; a candidate is never a refusal by itself |
+| `isRepoSetupTask` and `openPreviousSetupRun(repoRoot, { launching? })` in `src/server/repo-setup/state.ts` (`{ openTask, candidates }`; the candidates include the launching task's own recorded pull request) | 1 | 2 (filer, launch recheck, Pull Request stage) | One reading of the record; a candidate is never a refusal by itself |
 | `repoSetupTaskIntent`, `repoSetupTaskTitle`, `REPO_SETUP_TASK_BRANCH_PREFIX`, `isRepoSetupPath`, `repoSetupPrCheckCommand` | 2 | (none) | Fixed |
-| `repo_setup_prompts` table and its migration | 1 | 2 (writes `setup_task_id`) | No column renamed or reused |
+| `repo_setup_prompts` and the append-only `repo_setup_tasks` tables and their migration | 1 | 2 (writes `repo_setup_tasks` rows) | No column renamed or reused; `repo_setup_tasks` rows never updated or deleted |
 | `GET`/`POST /api/repos/setup`, `GET /api/repos/setup/never` | 1 (`start` by 2) | 3 | Shapes fixed |
 | `POST /dispatch/repo-setup` and the registration `repoSetup` block | 1 (`start` by 2) | 4 | Shapes fixed; additive optional fields only |
 | `repo_setup_changed` event | 1 | 3 | Content-free; payload fixed |
@@ -99,13 +100,11 @@ flowchart LR
 
 ## 6. Final verification
 
-Each phase runs its focused tests and the gates its file names. CI runs the full unit and E2E suites. After phase 4 merges, one by-hand pass on a scratch repository with no `AGENTS.md`, with the flag on and `mctl setup` done:
+Each phase runs its focused tests and the gates its file names. CI runs the full unit and E2E suites. After phase 4 merges, one by-hand pass with the flag on and `mctl setup` done, on three scratch repositories with no `AGENTS.md`, so that each check starts with the nudge showing on both surfaces:
 
-1. The dashboard note shows, and Start files one setup task.
-2. A second Start, from either surface, returns that task.
-3. The CLI row does not show while the task is open.
-4. Not now hides the nudge on both surfaces for 7 days.
-5. The setup task opens a draft pull request carrying the marker.
+1. **Filing, repository A.** The dashboard note and the CLI row both show. Start files one setup task, and a second Start from either surface returns that task. While it is open, neither surface shows the nudge. The task opens a draft pull request carrying the marker.
+2. **Dismissal, repository B.** With the note and the row both showing, Not now in the CLI hides the nudge on both surfaces. The 7-day expiry itself is phase 1's faked-clock test.
+3. **Never, repository C.** With the note and the row both showing, Never in the dashboard hides the nudge on both surfaces, Settings > Dispatch lists C, and Ask again brings the nudge back on both surfaces.
 
 The pass is recorded in phase 4's pull request.
 

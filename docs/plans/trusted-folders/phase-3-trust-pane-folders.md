@@ -58,6 +58,8 @@ line in `WorkflowSettingsPanel.tsx`, and their tests. Not in scope: the Dispatch
    `ok`: path, count, and a switch labelled "Trust every repository in ~/code". Covered repositories
    stay listed in their group as "trusted by folder", not selectable. "N available" counts only
    uncovered repositories. Repositories outside every indexed directory keep today's flat list.
+   The selectable checkboxes stay inside the list named "Repositories to add"
+   (`TrustPanel.tsx:550`), which phase 1's spec and the existing Trust specs select by.
 4. **Typed path.** In `add()`, when `resolveRepo` answers "not a git repository" and the flag is on,
    call `trustFolder(path)`; show the daemon's refusal sentence or its `indexWarning` in the existing
    error line. A repository path keeps today's behavior.
@@ -100,8 +102,12 @@ unchanged when no folder is trusted. Flag off: no groups, no folder rows, no ext
   folder after a focus event; revoke from the row (confirmation names the repositories, then the
   row is gone and they return to Add repositories); **Keep each as its own grant instead** leaves
   per-repository rows. A second describe with `MC_E2E_USE_REPO_INDEX_DEFAULTS=1` types a folder path
-  outside the index and sees it trusted and listed in Setup > Repositories. Flag off renders today's
-  pane.
+  outside the index and sees it trusted and listed in Setup > Repositories. A third describe opens
+  Settings > Workflows: with the flag on, the hint "Adds one repository at a time. To trust a whole
+  folder, use Trusted folders in Trust." is visible under **Trust repositories Claude Code starts
+  in**. The flag-off case sets the flag off explicitly through `PUT /api/feature-flags`, so it
+  still tests the off path after phase 6 makes the flag default-on. It shows today's Trust pane and
+  no Workflows hint.
 - Run touched unit files alone with the preload, `test/settings-search.test.ts`,
   `test/settings-backup-coverage.test.ts`, `npm run typecheck`, `npm run lint`,
   `npm run konsistent`, `npm run build`, the new spec and the existing Trust specs.

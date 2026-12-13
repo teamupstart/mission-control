@@ -1,6 +1,6 @@
 # Trusted folders: trust every repository in a folder such as ~/code
 
-Status: revision 3, planning only; nothing here is implemented. Every review answer is applied,
+Status: approved, planning only; nothing here is implemented. Every review answer is applied,
 including the Trust pane design (B + C), which Jordan settled in the session on 2026-12-12. The
 implementation phases are in [phased-plan.md](phased-plan.md).
 
@@ -199,8 +199,9 @@ How the chosen design (B + C, below) handles each:
   that trusts the whole folder. A folder path typed into "or type a path…" trusts the folder and
   indexes it in one step. The daemon canonicalizes the folder and refuses: at or above home (reusing
   `resolvesAtOrAboveHome`), the filesystem root, Mission Control's state directory and worktree
-  pools, a path that is not a directory, and a path that is itself a repository (that is an
-  ordinary repository grant).
+  pools, a path that is not a directory, and a path that is itself a repository root (that is an
+  ordinary repository grant). A folder that only sits inside another repository's work tree, such
+  as `~/code` under a dotfiles repository at home, is allowed.
 - **Index.** Trusting a folder adds it to the indexed directories when it is not already indexed
   (unless `MISSION_WORKSPACE_DIRS` manages the index, in which case Trust says the folder is
   trusted but not indexed). The reverse never happens: indexing grants nothing.
@@ -231,7 +232,9 @@ How the chosen design (B + C, below) handles each:
   folder that nobody chose.
 - **Existing install:** decided, **offer once, do not apply.** One one-click offer to trust the
   default indexed directories that exist, naming how many repositories each covers. Upgrading
-  trusts nothing by itself. The offer is C's Setup card, shown once in Settings > Setup.
+  trusts nothing by itself. The offer is C's Setup card, shown once in Settings > Setup. A fresh
+  install records the offer as done when its database is created, so the card never appears there,
+  even after its seeded folders are revoked.
 
 ### The risk, stated plainly
 
@@ -258,8 +261,9 @@ No merge happens without the operator, because a folder never grants YOLO merges
 2. **Operator only, and never from the index.** Adding a trusted folder needs the operator.
    `trust.folders` is protected, and indexing a directory, which agents can do, never trusts it.
 3. **No broad folders.** Home or above, `/`, and any folder that is or contains Mission Control's
-   state directory or worktree roots are refused when saved, by the folders route and by the four
-   existing allowlist writers for newly added entries. An entry stores the resolved path, so a
+   state directory or worktree roots are refused when saved: by the folders route, by the
+   per-repository trust route the Dispatch card uses, and by the four existing allowlist writers
+   for newly added entries. An entry stores the resolved path, so a
    symlink re-pointed later cannot widen it, and the shared matcher stays unchanged.
 4. **Seed only what exists.** Defaults never trust a folder that does not exist yet.
 5. **Tag every arrival in Trust.** A repository first seen in a trusted folder carries a **new**
@@ -333,8 +337,9 @@ Jordan's answers to review `53af0559-4dc1-4ba6-afb8-a69dd6be6358` (revision 1, 2
 | Phase order | **Stale-list fix, daemon, Trust UI, new-arrival tag, defaults and default-on, retire the flag.** The Dispatch card, which B + C added, is its own phase placed after the Trust UI; it needs only the daemon phase, so it can be built alongside the Trust UI. |
 | After the plan | **Create the phased implementation plan.** |
 
-Revision 1 was approved as a bundle in the same answer. This revision applies every answer above
-and adds the phase files, so it needs approval again.
+Revision 1 was approved as a bundle in the same answer. Every later revision, which applied these
+answers, added the phase files and folded in review findings, was approved before it was
+committed.
 
 ## The Trust pane design (B + C)
 

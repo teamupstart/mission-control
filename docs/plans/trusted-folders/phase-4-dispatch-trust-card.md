@@ -41,9 +41,11 @@ machine switch stays a Settings decision).
 ## 5. Implementation steps
 
 1. **Route.** Add `POST /api/trust/repositories { path }` to phase 2's router module, flag-gated:
-   resolve with `resolveTaskRepoRoot`, refuse a non-repository, then append the repository root to
-   each list in `TRUSTED_FOLDER_GRANTS` that lacks it, with the same 500-entry guard, post-save
-   closures and `settings_config_changed` emits as phase 2. Add `trustRepository(path)` to
+   resolve with `resolveTaskRepoRoot`, refuse a non-repository, and refuse a root that fails phase
+   2's `broadAllowlistEntryRefusal` (for example a repository at home or above), so this new writer
+   keeps guard rail 3 like every other. Then check every list in `TRUSTED_FOLDER_GRANTS` that lacks
+   the root against the 500-entry cap before writing any, and only then append it, with the same
+   post-save closures and `settings_config_changed` emits as phase 2. Add `trustRepository(path)` to
    `src/web/lib/api.ts`. Update `test/fixtures/route-surface.json`.
 2. **Props.** Pass Foreman's `repoAllowlist`, `mode` and `autoBacklog` from App into the dispatch
    form, next to `foremanEnabled`.
@@ -77,13 +79,16 @@ flag-off path. No change to the dispatch POST.
 
 - Unit: the card's visibility rule (autopilot on and off, Foreman dry-run, covered and uncovered
   repositories, attached repositories), the button set with and without an indexed root, and the
-  route (resolve, refusal, append, cap, emits).
+  route: resolve; non-repository refusal; broad-entry refusal for a repository root at or above
+  home and for one containing a Mission Control root; append; one list full refuses and leaves all
+  three lists unchanged; emits.
 - New Playwright spec `e2e/specs/dispatch-trust-card.spec.ts`, flag on: a Live-delivery workflow
   refusal shows the card; **Trust only this repository** writes the three allowlists (checked with
   `expect.poll`) and the next **Dispatch** is not refused. With Foreman live and autopilot on,
   choosing **Add to backlog** for an untrusted repository shows the card before submit; **Trust
   ~/workspace (2 repositories)** hides it and the Foreman allowlist holds the folder. Keep
-  `dispatch-live-delivery-trust-link.spec.ts` green as the flag-off case.
+  `dispatch-live-delivery-trust-link.spec.ts` green as the flag-off case; phase 6 pins its flag off
+  explicitly when the default changes.
 - Run touched unit files alone with the preload, `test/route-surface-oracle.test.ts`,
   `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm run build`, both specs.
 
@@ -100,8 +105,8 @@ not.
 
 ## 10. Cross-phase audit
 
-- Against phase 2: uses its router module, validation, list-append and cap logic, and
-  `indexedRootFor` from `src/shared/trusted-folders.ts`.
+- Against phase 2: uses its router module, `broadAllowlistEntryRefusal`, the all-lists-first cap
+  check and list-append logic, and `indexedRootFor` from `src/shared/trusted-folders.ts`.
 - Against phase 3: no shared files. Folder paths are shown as the index view's `path` (for
   example `~/code`), the same form the Trust pane groups use.
 - Phase 6 audit: default-on needs no change here.

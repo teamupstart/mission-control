@@ -1,6 +1,6 @@
 # Trusted folders: phased implementation
 
-Source plan: [plan.md](plan.md) (revision 3). Every phase below is one mergeable pull request in
+Source plan: [plan.md](plan.md). Every phase below is one mergeable pull request in
 this repository (`mission-control`). No phase touches another repository.
 
 ## Incorporated human decisions
@@ -45,13 +45,19 @@ From review `53af0559-4dc1-4ba6-afb8-a69dd6be6358` and Jordan's in-session answe
   stores the resolved path, so it cannot widen later; "ignored when read" is met by construction.
 - **Decision recorded:** `trust.folders` is protected like the allowlist keys: findable, refused to
   sessions for reads and writes.
+- **Decision recorded:** a fresh install marks the existing-install offer as done in its own
+  app-config row, written in `createAppConfig`'s fresh branch like the Workflows row
+  (`db.ts:585-606`). It does not go in the `ui` record: `getUiConfig` migrates any stored record
+  (`src/server/ui-config.ts:155-172`), and `migrateAnnouncedTours` (`:123-127`) reads a record
+  without `announcedTours` as one from an older build, so a `ui` row written at creation would owe
+  a fresh install every announced tour.
 - **Decision recorded:** phase 7 (retire the flag) is written but not scheduled.
   `docs/feature-flags.md` requires a release at default-on first; a task would start the moment
   phase 6 merges.
 
 ## Sizing
 
-Estimated non-test implementation lines, all layers: **1,450 to 2,400**.
+Estimated non-test implementation lines, all layers: **1,500 to 2,450**.
 
 | Phase | Estimate | Main cost |
 |---|---|---|
@@ -60,7 +66,7 @@ Estimated non-test implementation lines, all layers: **1,450 to 2,400**.
 | 3 | 500 to 800 | grouped Add pane, folder rows, coverage-aware trust helpers, confirmation |
 | 4 | 200 to 350 | dispatch card, pre-flight autopilot check, per-repository trust route |
 | 5 | 150 to 250 | first-seen tracking, acknowledgement, tags |
-| 6 | 200 to 350 | seeding, Setup offer card, stage change, docs |
+| 6 | 250 to 400 | seeding and marker, offer routes and Setup card, stage change, spec updates, docs |
 | 7 | net removal | flag gates and off paths |
 
 Why not fewer phases: phase 1 is a reported defect that ships alone by decision. Phase 2 owns the
@@ -107,7 +113,11 @@ not matter: 1 touches `TrustPanel.tsx` and a new hook, 2 touches the daemon, `sr
   `indexedRootFor(repo, roots)` in `src/shared/trusted-folders.ts` (phase 2). `DEFAULT_ADD_GRANTS` in `src/web/lib/trust.ts` becomes
   an alias of it, so the two can never drift.
 - **Routes** (phase 2): `GET`, `POST` and `DELETE /api/trust/folders`. Phase 4 adds
-  `POST /api/trust/repositories` to the same router module.
+  `POST /api/trust/repositories` and phase 6 adds `GET` and `POST /api/trust/folders/offer`, all
+  in the same router module.
+- **Allowlist writes** (phase 2): every new entry, from every writer including phase 4's route,
+  passes `broadAllowlistEntryRefusal`. Every write checks the 500-entry cap on each list it would
+  change before changing any, so a refused write leaves all three lists as they were.
 - **View shape** (phase 2): `TrustedFoldersView { folders: TrustedFolderView[]; indexManagedBy }`,
   `TrustedFolderView { path; displayPath; resolvedNow; drift; grants; indexed; coveredRepos;
   unsafe }`, `coveredRepos: { path: string; firstSeenAt: number | null }[]`. `firstSeenAt` is always

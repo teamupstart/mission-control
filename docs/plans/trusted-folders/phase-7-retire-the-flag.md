@@ -21,17 +21,21 @@ removal changes what an operator sees, and that is intended.
 
 - Retirement procedure: delete the definition, append the id to `RETIRED_FEATURE_FLAG_IDS`, run
   typecheck, remove each gate and off path it reports (`docs/feature-flags.md`).
-- Gates added by phases 2 to 6: `requireFeature(TRUSTED_FOLDERS_FLAG_ID)` on the folder and
-  repository trust routes; `useFeatureFlag("trusted-folders")` in TrustPanel, the Workflows
-  settings hint, the dispatch form, the Setup offer card; the search control's `featureFlag`; the seeding call.
+- Gates added by phases 2 to 6: `requireFeature(TRUSTED_FOLDERS_FLAG_ID)` on the folder,
+  repository and offer routes; `useFeatureFlag("trusted-folders")` in TrustPanel, the Workflows
+  settings hint, the dispatch form, the Setup offer card; the search control's `featureFlag`; the
+  seeding call.
+- Specs pinned to the flag-off path in phase 6 step 6: `dispatch-live-delivery-trust-link`.
 
 ## 5. Implementation steps
 
 1. Remove the `FEATURE_FLAGS` entry and `TRUSTED_FOLDERS_FLAG_ID`; append `"trusted-folders"` to
    `RETIRED_FEATURE_FLAG_IDS`.
 2. Fix every typecheck error by deleting the gate and keeping the on path.
-3. Delete off-state tests (flag-off 404s, flag-off Trust pane, flag-off dispatch door for
-   `workflow-repo-trust` only if the card now always replaces it) and keep the on-state tests.
+3. Delete off-state tests (flag-off 404s, the flag-off case in `trust-folders`) and keep the
+   on-state tests. Delete `dispatch-live-delivery-trust-link`,
+   which phase 6 pinned off: with the flag gone the card always replaces the **Grant it in Trust**
+   door for `workflow-repo-trust`, and `dispatch-trust-card` covers that path.
 4. Remove flag wording from `docs/configuration.md` and the other guides phase 6 updated.
 
 ## 6. Data, API and compatibility

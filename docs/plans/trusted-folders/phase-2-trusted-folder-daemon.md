@@ -58,8 +58,14 @@ tracking (phase 5), seeding defaults (phase 6), any change to `src/shared/allowl
 3. **Validation** `src/server/trust/folder-validation.ts`: expand `~`, require an absolute path,
    canonicalize with realpath, then refuse, each with its own sentence: not an existing directory;
    at or above home; `/`; equal to, inside, or containing any Mission Control root named in the
-   findings; inside a git work tree or a bare repository ("this is a repository; add it in Add
-   repositories"). Export `broadAllowlistEntryRefusal(entry)` for the home-or-above and `/` checks.
+   findings; itself a repository root, meaning the top level of a git work tree or a bare
+   repository ("this is a repository; add it in Add repositories"). A folder that only sits inside
+   another work tree is allowed, for example `~/code` when the home directory is a dotfiles
+   repository: the gates match working directories and repository roots by prefix, so the entry
+   covers what is beneath it and nothing above. Export `broadAllowlistEntryRefusal(entry)` for the
+   checks every allowlist writer shares: at or above home, `/`, and equal to or containing a
+   Mission Control root. Folders add the inside-a-root check; a repository inside a worktree pool
+   is an ordinary grant.
 4. **Store module** `src/server/trust/folders.ts`:
    - `listTrustedFolders()`: entries in any of the three allowlists that are not repository roots.
      Skip the git probe for entries present in the current index repository list; probe only the
@@ -67,12 +73,17 @@ tracking (phase 5), seeding defaults (phase 6), any change to `src/shared/allowl
      resolves elsewhere), `unsafe` (fails the broad-entry refusal, so an entry written before this
      phase is flagged), `coveredRepos` from `listRepos()` filtered by `cwdAllowlisted(repo, [path])`,
      each with `firstSeenAt: null`.
-   - `trustFolder(path)`: validate, then append to each list that lacks it, refusing with a clear
-     error if a list would pass 500 entries. Idempotent. If no indexed root covers the folder and the
-     index is config-managed, add it to the indexed directories; if the index is full or
-     environment-managed, trust anyway and return `indexWarning`.
-   - `untrustFolder(path, { keepRepositories })`: with `keepRepositories`, first append each covered
-     repository's own entry to the three lists; then remove the folder entry from all three.
+   - `trustFolder(path)`: validate. Then check every list that lacks the entry against the
+     500-entry cap before writing any; if one would pass it, refuse with a sentence naming that
+     list and write nothing, so the folder is never left trusted for some subsystems and not
+     others. Only then append to each list that lacks it, in one synchronous pass with no await.
+     Idempotent. If no indexed root covers the folder and the index is config-managed, add it to the
+     indexed directories; if the index is full or environment-managed, trust anyway and return
+     `indexWarning`.
+   - `untrustFolder(path, { keepRepositories })`: with `keepRepositories`, first compute every
+     covered repository's own entry that each list would gain, and check every list against the
+     cap with the folder entry still counted; if one would pass it, refuse before any write. Then,
+     in one synchronous pass, append those entries and remove the folder entry from all three.
 5. **Routes** `src/server/trust/folder-routes.ts`, `registerTrustedFolderRoutes(app, deps)`, every
    route behind `requireFeature(TRUSTED_FOLDERS_FLAG_ID)`, using the dashboard's action token like
    the other config writes: `GET /api/trust/folders`, `POST` (add), `DELETE` (remove, body schema
@@ -102,9 +113,12 @@ are still honored by the unchanged matcher, as today. Add the routes to
 - New `test/trusted-folders.test.ts` (in-process, pattern of `test/workflows-http.test.ts`): flag
   off gives 404; add writes the canonical path to all three lists and indexes the folder; repeat
   add is a no-op; each refusal (home, above home, `/`, state root, a folder containing the state
-  root, a repository, a missing path, a relative path); the 500 cap; environment-managed index gives
-  `indexWarning`; remove with and without `keepRepositories`; the view's `drift`, `unsafe` and
-  `coveredRepos`; `settings_config_changed` is emitted.
+  root, a repository root, a bare repository, a missing path, a relative path); a plain folder
+  inside a parent work tree is accepted; the 500 cap with one list full refuses and leaves all three
+  lists unchanged; `keepRepositories` that would overflow a list refuses and leaves all three lists
+  and the folder entry unchanged; environment-managed index gives `indexWarning`; remove with and
+  without `keepRepositories`; the view's `drift`, `unsafe` and `coveredRepos`;
+  `settings_config_changed` is emitted.
 - Extend the existing config-route tests with the broad-entry refusal.
 - Run each touched test file alone with the preload, then the session-settings inventory,
   typed-owners and MCP settings tests named in CONTRIBUTING, `test/route-surface-oracle.test.ts`,
@@ -120,13 +134,14 @@ inventory and route-surface fixtures are updated; CI green.
 Phases 3 to 6 rely on the routes, the view shape, `TRUSTED_FOLDER_GRANTS`, `indexedRootFor`, the
 client helpers and the emitted events exactly as defined in the phased plan. They must not write folder entries any
 other way. Phase 4 adds `POST /api/trust/repositories` to this router module; phase 5 fills
-`firstSeenAt`; phase 6 reuses `trustFolder`'s validation for seeding.
+`firstSeenAt`; phase 6 reuses `trustFolder`'s validation for seeding and adds the offer routes.
 
 ## 10. Cross-phase audit
 
 - Against phase 1: no shared files.
 - Phase 3 audit: the view carries everything the grouped Add pane and folder rows need (`grants`,
   `coveredRepos`, `indexed`, `unsafe`, `drift`); no shape change required.
-- Phase 4 audit: the per-repository route reuses this module's list-append and cap logic.
+- Phase 4 audit: the per-repository route reuses this module's all-lists-first cap check,
+  list-append logic and `broadAllowlistEntryRefusal`.
 - Phase 5 audit: `coveredRepos[].firstSeenAt` is reserved here as null.
 - Phase 6 audit: seeding calls the same validation, so a seeded folder obeys the same refusals.

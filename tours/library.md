@@ -84,4 +84,4 @@ The same run, drawn as the vertical stage ladder in its session's Workflows tab.
 ## That is the authoring half
 <!-- stage: close -->
 
-Personas, Actions, and Commands are the parts; a workflow composes them and decides what counts as done. This tour wrote nothing: no asset was saved, duplicated, published, or bound, and no run was started. See the work, in the same Help & tours footer and the same palette group, is the other half - the Line, the Board, one session's desk, and a task from dispatch to completion.
+Personas, Actions, and Commands are the parts; a workflow composes them and decides what counts as done. This tour wrote nothing: no asset was saved, duplicated, published, or bound, and no run was started. See the work, available in Settings and the command palette, is the other half - the Line, the Board, one session's desk, and a task from dispatch to completion.

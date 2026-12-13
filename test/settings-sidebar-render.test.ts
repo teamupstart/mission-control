@@ -775,8 +775,17 @@ test("Foreman's dot follows its App-owned enabled state, not the status payload"
   assert.ok(!railDot(off, "Foreman", "foreman"), "Foreman off (or unknown) lights no dot");
 });
 
-test("the Help & tours footer draws one row per registered tour, from the registry", () => {
-  const html = render();
+test("the Setup tours preview replaces the footer and opens on machine checks", () => {
+  const html = render("setup");
+  assert.doesNotMatch(html, /settings-rail-footer/);
+  assert.match(html, /aria-selected="true"[^>]*>Machine checks/);
+  assert.match(html, /data-anchor="setup\/tours"/);
+  assert.doesNotMatch(render("display"), /settings-rail-footer/);
+  assert.doesNotMatch(render("setup", { flags: FLAGS_OFF }), /data-anchor="setup\/tours"/);
+});
+
+test("without the preview the Help & tours footer draws one row per registered tour", () => {
+  const html = render("display", { flags: { enableAll: false, overrides: { voice: true } } });
   for (const tour of TOUR_ENTRIES) {
     assert.ok(
       html.includes(`aria-label="${tour.settings.ariaLabel}"`),

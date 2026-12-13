@@ -196,17 +196,6 @@ raise the reminder. A dismissal is bound to the required rows in the checks resu
 if another tab observes repair or regression first, the stale dismissal is refused and asks the
 operator to re-check.
 
-The **Set up this machine** guided tour shows you how to reach this panel and what to do with
-it, then continues into **Trust**, in seven stops: the ⚙ gear, **Setup** in the Settings rail,
-the dependency list where you install the tools you will use, **Re-check** to confirm they
-took, then **Trust** in the rail, its repository-by-grant matrix, and the pane that adds
-repositories to it. It runs once automatically on a fresh profile, and can be started again from
-**Help & tours** at the bottom of the Settings rail or from **Start Set up this machine tour**
-in the command palette. It executes no remedy and clicks no grant, and it leaves you on Trust
-rather than returning you to the page you started from. See
-[Trust](skills-and-settings.md#trust-who-may-act-in-which-repository) for what each column
-permits.
-
 Install Node.js 24 or newer and verify it:
 
 ```sh
@@ -219,6 +208,19 @@ download it, so install it explicitly when you need e2e coverage:
 ```sh
 npx playwright install chromium
 ```
+
+### Set up this machine tour
+
+On a fresh profile, **Explore Mission Control** offers **Set up this machine** as the
+recommended tour. Choose **Start this tour** to begin, or dismiss the picker to skip it.
+
+The seven stops take you from the ⚙ gear to **Setup** in the Settings sidebar, the dependency
+list and **Re-check**. Then you visit **Trust**, its repository permissions table and the pane
+for adding repositories. The tour leaves you on [Trust](skills-and-settings.md#trust-who-may-act-in-which-repository)
+without installing tools or granting access.
+
+To take the tour later, choose **Start Set up this machine tour** in the command palette
+or see [Guided tours](ui.md#guided-tours) for where to find it in Settings.
 
 ## Bootstrap the checkout
 

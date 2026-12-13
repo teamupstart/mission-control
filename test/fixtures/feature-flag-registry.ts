@@ -29,6 +29,7 @@ export const PULL_REQUEST_WRITING_FLAG_ID = "pull-request-writing" as const;
 export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
 export const COPILOT_FLAG_ID = "copilot" as const;
+export const SETUP_TOURS_FLAG_ID = "setup-tours" as const;
 
 // Replaces only the registry module in reader tests.
 export const FEATURE_FLAGS = [

@@ -20,14 +20,17 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-workflow-delete-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { WorkflowStore, clearWorkflowTables, WORKFLOW_TABLES } = await import("../src/server/workflows/store.ts");
 const { PersonaManager } = await import("../src/server/workflows/personas.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 type ServerEvent = { type: string; id?: string };
 

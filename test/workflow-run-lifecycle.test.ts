@@ -629,7 +629,10 @@ test("the sticky gate rides beside a phase detail without becoming it", () => {
 
 const home = tempDir("mission-workflow-lifecycle-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 /**
  * A run stranded in the phase the gate's old string interpolation invented, written into the
@@ -671,7 +674,7 @@ const STRANDED_GATE: WorkflowInspectorGateState = { ...gate, waitReason: "inspec
   raw.close();
 }
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { WorkflowStore, clearWorkflowTables } = await import("../src/server/workflows/store.ts");
 const db = openDb();
 const store = new WorkflowStore(db);

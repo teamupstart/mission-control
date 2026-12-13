@@ -37,6 +37,7 @@ const home = tempDir("mission-workflow-engine-");
 process.env.MISSION_HOME = home;
 after(async () => {
   await settleRepositoryArtifacts();
+  closeDb();
   rmSync(home, { recursive: true, force: true });
 });
 
@@ -46,7 +47,7 @@ after(async () => {
 const checkTree = tempDir("mission-workflow-engine-tree-");
 after(() => rmSync(checkTree, { recursive: true, force: true }));
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { WorkflowStore, workflowJson } = await import("../src/server/workflows/store.ts");
 const { WorkflowEngine, reviewedCommit } = await import("../src/server/workflows/engine.ts");

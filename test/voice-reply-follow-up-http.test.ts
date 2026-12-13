@@ -25,12 +25,15 @@ const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ReplyManager } = await import("../src/server/voice-replies.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 const { REPLY_DAY_MS } = await import("../src/shared/voice-replies.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 setWorkflowPolicy({ kindWorkflowDefaults: { ship: null, bugfix: null, scout: null, document: null } });
 const FLAGS = ["voice", "voice-spoken-replies", "voice-inbox-replies"] as const;
 const setFlags = (enabled: boolean) => { for (const id of FLAGS) applyFeatureFlagIntent({ kind: "flag", id, enabled }); };

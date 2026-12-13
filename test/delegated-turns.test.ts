@@ -9,10 +9,13 @@ const home = tempDir("mission-delegated-turns-");
 process.env.HARNESS_HOME = home;
 const { delegatedTurnSources, forgetDelegatedTurnCache, noteOtherSend, pruneDelegatedTurns, releaseDelegatedTurn, rememberedOtherSendKeys, reserveDelegatedTurn, withdrawOtherSend } =
   await import("../src/server/delegated-turns.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { attributeTranscript } = await import("../src/server/transcript-attribution.ts");
 const { forgetInjections, recordInjection } = await import("../src/server/injections.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => { openDb().exec("DELETE FROM session_delegated_turns"); forgetDelegatedTurnCache(); });
 
 const first = { id: "sdk:first", name: "First" };

@@ -23,7 +23,7 @@ import { seedGoal } from "./helpers/goal-seed.ts";
 const home = tempDir("mission-workflow-images-");
 process.env.MISSION_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const {
   SubmitWorkflowSchema,
   SubmitWorkflowEvidenceSchema,
@@ -63,7 +63,10 @@ const { parsePersonaVerdict } = await import("../src/server/workflows/verdict.ts
 const { reconcileWorkflowCriterionMappings } = await import("../src/server/workflows/context.ts");
 
 openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",

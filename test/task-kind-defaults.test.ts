@@ -28,7 +28,7 @@ const home = tempDir("mission-kind-defaults-");
 // Set before importing anything that resolves the state dir.
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const {
   getHarnessesConfig,
   setHarnessesConfig,
@@ -49,7 +49,10 @@ const { launchEffortFor, launchModelFor, launchModelTier, resolveLaunchModel } =
 const { AGENT_TYPES, TASK_KINDS, THINKING_LEVELS } = await import("@shared/types.ts");
 const { mergeHarnessesPatch } = await import("../src/web/harnesses-reconcile.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   openDb().exec("DELETE FROM app_config");

@@ -8,9 +8,12 @@ import { tempDir } from "./temp-root.mjs";
 // (or a parent with no url) and never take out `getTask` / `listTasks`.
 const home = tempDir("mission-source-parent-db-");
 process.env.HARNESS_HOME = home;
-const { openDb, upsertTask, getTask, listTasks } = await import("../src/server/db.ts");
+const { closeDb, openDb, upsertTask, getTask, listTasks } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => openDb().exec("DELETE FROM tasks"));
 
 const REF = { sourceId: "gh", externalId: "acme/demo#3", url: "https://github.com/acme/demo/issues/3" };

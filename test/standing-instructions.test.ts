@@ -27,6 +27,7 @@ const { StandingInstructionsConfigSchema, StandingInstructionsUpdateSchema } = a
 );
 const { standingInstructionsChannel } = await import("../src/shared/harness-capabilities.ts");
 const {
+  closeDb,
   openDb,
   insertStandingInstructions,
   getStandingInstructions,
@@ -44,7 +45,10 @@ const {
 const { intentWithRepoManifest } = await import("../src/server/dispatcher.ts");
 const { mkTask } = await import("./helpers/session-fixture.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   const d = openDb();

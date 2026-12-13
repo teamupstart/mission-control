@@ -7,8 +7,10 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-local-inspector-credential-retry-");
 process.env.MISSION_HOME = home;
+const { closeDb } = await import("../src/server/db.ts");
 after(async () => {
   await settleRepositoryArtifacts();
+  closeDb();
   rmSync(home, { recursive: true, force: true });
 });
 

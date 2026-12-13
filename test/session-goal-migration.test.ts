@@ -22,10 +22,13 @@ raw.exec(`
 `);
 raw.close();
 
-const { openDb, getSessionGoal } = await import("../src/server/db.ts");
+const { closeDb, openDb, getSessionGoal } = await import("../src/server/db.ts");
 const db = openDb();
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("an existing goal table gains the durable intent columns", () => {
   const columns = db.prepare("PRAGMA table_info(session_goals)").all() as unknown as Array<{

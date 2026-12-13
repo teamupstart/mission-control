@@ -22,9 +22,12 @@ import { tempDir } from "./temp-root.mjs";
 const stateHome = tempDir("mission-storage-health-");
 // Set the supported test home before importing any server module that can resolve the DB.
 process.env.MISSION_HOME = stateHome;
-after(() => rmSync(stateHome, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(stateHome, { recursive: true, force: true });
+});
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
 const { DatabaseBackupService } = await import("../src/server/database-backups/service.ts");
 const { Registry } = await import("../src/server/registry.ts");

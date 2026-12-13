@@ -28,9 +28,12 @@ process.env.HARNESS_HOME = join(home, "state");
 
 const { dispatchPermissionModeArgs } = await import("../src/server/dispatcher.ts");
 const { setHarnessesConfig } = await import("../src/server/harnesses.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   openDb().exec("DELETE FROM app_config");

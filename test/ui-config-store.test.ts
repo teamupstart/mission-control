@@ -19,13 +19,16 @@ const home = tempDir("mission-ui-cfg-");
 // Set before importing anything that resolves the state dir.
 process.env.HARNESS_HOME = join(home, "state");
 
-const { getAppConfig, openDb, setAppConfig } = await import("../src/server/db.ts");
+const { closeDb, getAppConfig, openDb, setAppConfig } = await import("../src/server/db.ts");
 const { getUiConfig, setUiConfig, uiConfigView } = await import("../src/server/ui-config.ts");
 const { ANNOUNCED_TOURS, DISPLAY_ITEM_SEEDS, UI_CONFIG_DEFAULTS } = await import(
   "../src/shared/protocol.ts",
 );
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   openDb().exec("DELETE FROM app_config");

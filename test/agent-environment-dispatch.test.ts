@@ -20,7 +20,13 @@ import { shellWords, wrapperAgentCommand } from "../src/server/terminal/shell.ts
 import { PLAIN_NAMES } from "../src/server/terminal/names.ts";
 
 const dir = tempDir("mission-dispatch-environment-");
-after(() => rmSync(dir, { recursive: true, force: true }));
+// Each scenario sets the state home before it first imports the database module, so the
+// module is loaded here rather than above, where the home is not set yet.
+after(async () => {
+  const { closeDb } = await import("../src/server/db.ts");
+  closeDb();
+  rmSync(dir, { recursive: true, force: true });
+});
 
 // Scenarios mock setTimeout to drive launch deadlines. An allocator retry is not one of them,
 // so it waits on the real clock, as in production, instead of a mocked timer nothing ticks.

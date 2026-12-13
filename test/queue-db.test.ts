@@ -13,6 +13,7 @@ const home = tempDir("mission-queue-db-");
 process.env.MISSION_HOME = home;
 
 const {
+  closeDb,
   openDb,
   upgradeDatabaseToCurrentSchema,
   upsertQueue,
@@ -39,7 +40,10 @@ const {
   resolvePromptedRecoveryDelivery,
 } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 openDb();
 

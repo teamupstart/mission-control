@@ -28,7 +28,10 @@ import { tempDir } from "../temp-root.mjs";
 
 export const home = tempDir("mission-workflow-evidence-preflight-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 export const { Registry } = await import("../../src/server/registry.ts");
 export const { WorkflowStore } = await import("../../src/server/workflows/store.ts");
@@ -42,7 +45,7 @@ export const { WorkflowContextSnapshotSchema } = await import("../../src/shared/
 export const { setWorkflowPolicy } = await import("../../src/server/workflows/config.ts");
 export const { normalizePersonaName, normalizeWorkflowName, WORKFLOW_TEXT_EVIDENCE_LIMITS } = await import("../../src/shared/workflow.ts");
 export const { workflowCaptureFailure } = await import("../../src/shared/workflow-lifecycle.ts");
-export const { openDb } = await import("../../src/server/db.ts");
+export const { closeDb, openDb } = await import("../../src/server/db.ts");
 export const { ReviewManager } = await import("../../src/server/reviews.ts");
 
 export const repositoryRoot = process.cwd();

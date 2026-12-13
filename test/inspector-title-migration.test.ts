@@ -79,11 +79,14 @@ function seedPreTitleDb(): void {
 
 seedPreTitleDb();
 
-const { openDb, adoptInspectorPr, getInspectorPr, updateInspectorPr } = await import(
+const { closeDb, openDb, adoptInspectorPr, getInspectorPr, updateInspectorPr } = await import(
   "../src/server/db.ts"
 );
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 openDb();
 

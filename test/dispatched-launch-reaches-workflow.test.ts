@@ -39,9 +39,12 @@ const home = tempDir("mission-dispatched-launch-workflow-");
 process.env.MISSION_HOME = home;
 process.env.MISSION_GOAL_POLL_MS = "10";
 process.env.MISSION_GOAL_REFRESH_MS = "0";
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
-const { openDb, getSessionGoal, insertReview, updateReviewStatus } = await import("../src/server/db.ts");
+const { closeDb, openDb, getSessionGoal, insertReview, updateReviewStatus } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");

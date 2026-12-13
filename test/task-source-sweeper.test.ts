@@ -36,13 +36,16 @@ process.env.PATH = `${bin}:${process.env.PATH ?? ""}`;
 // outranks anything the environment brought with it.
 process.env.MISSION_GH_BIN = join(bin, "gh");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { sweepOnce, taskSourceStatuses } = await import(
   "../src/server/task-sources/sweeper.ts"
 );
 
 openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const tasks = { list: () => [] } as unknown as TaskManager;
 

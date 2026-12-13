@@ -26,10 +26,11 @@ const { allocateCallSign, callSignClaims } = await import("../src/server/voice/c
 const { Registry } = await import("../src/server/registry.ts");
 const { Dispatcher } = await import("../src/server/dispatcher.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
-const { getTask } = await import("../src/server/db.ts");
+const { closeDb, getTask } = await import("../src/server/db.ts");
 
 after(() => {
   delete process.env.MISSION_CLAUDE_BIN;
+  closeDb();
   rmSync(home, { recursive: true, force: true });
 });
 

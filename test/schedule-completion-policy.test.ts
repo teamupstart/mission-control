@@ -133,7 +133,10 @@ const { decideOverlap } = await import("../src/server/schedules/policy.ts");
 const { ForemanClient } = await import("../src/server/foreman/client.ts");
 const { ForemanConfigSchema } = await import("../src/shared/protocol.ts");
 type ReviewManager = import("../src/server/reviews.ts").ReviewManager;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 db.openDb();
 

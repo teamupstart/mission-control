@@ -21,7 +21,7 @@ const home = tempDir("mission-away-watch-");
 process.env.HARNESS_HOME = join(home, "state");
 process.env.MISSION_AWAY_POLL_MS = "5000";
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { setAwayConfig } = await import("../src/server/away/config.ts");
 const { startAwayWatcher } = await import("../src/server/away/watcher.ts");
 const { createUnpushedObserver } = await import("../src/server/away/unpushed-observer.ts");
@@ -29,7 +29,10 @@ const { Registry } = await import("../src/server/registry.ts");
 const { digestLines, rollupLine } = await import("../src/shared/away-buffer.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => {
   openDb().exec("DELETE FROM app_config");
 });

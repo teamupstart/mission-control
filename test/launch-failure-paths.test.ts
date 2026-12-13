@@ -24,7 +24,9 @@ const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { launchFailureOutcome } = await import("../src/shared/launch-failure.ts");
 const { FailedLaunchList, LaunchFailureProvider, fleetFailureGroups } = await import("../src/web/components/LaunchFailures.tsx");
 
+const { closeDb } = await import("../src/server/db.ts");
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   delete process.env.MISSION_CLAUDE_BIN;
 });

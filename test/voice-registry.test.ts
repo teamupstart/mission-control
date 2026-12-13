@@ -26,9 +26,12 @@ const { VoiceStateStore } = await import("../src/server/voice/state.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
 const { VOICE_CONFIG_DEFAULTS } = await import("../src/shared/voice.ts");
-const { loadFinishedTasksWithCallSign, taskNameRetirement, upsertTask, deleteTask, getTask: getStoredTask } = await import("../src/server/db.ts");
+const { closeDb, loadFinishedTasksWithCallSign, taskNameRetirement, upsertTask, deleteTask, getTask: getStoredTask } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const HOUR = 60 * 60 * 1000;
 

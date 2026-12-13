@@ -22,6 +22,7 @@ const home = tempDir("mission-automation-usage-");
 process.env.MISSION_HOME = home;
 
 const {
+  closeDb,
   openDb,
   automationEstimatedCostSince,
   automationSpendSince,
@@ -34,7 +35,10 @@ const {
 } = await import("../src/server/db.ts");
 const { recordSpendReport } = await import("../src/server/spend-ledger.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 openDb();
 

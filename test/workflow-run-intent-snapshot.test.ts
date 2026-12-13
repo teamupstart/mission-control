@@ -38,7 +38,10 @@ import { seedGoal } from "./helpers/goal-seed.ts";
 
 const home = tempDir("mission-workflow-run-intent-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
 const { WorkflowStore } = await import("../src/server/workflows/store.ts");
@@ -56,7 +59,7 @@ const { freezeWorkflowRunIntent, workflowRunIntentFingerprint } =
 const { WorkflowContextSnapshotSchema, WorkflowOperatorAnswersSchema, WorkflowRunIntentSnapshotSchema } =
   await import("../src/shared/protocol.ts");
 const { getWorkflowPolicy, setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
-const { insertReview, loadReview, openDb, updateReviewStatus } = await import("../src/server/db.ts");
+const { closeDb, insertReview, loadReview, openDb, updateReviewStatus } = await import("../src/server/db.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");

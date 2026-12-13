@@ -17,7 +17,11 @@ await managedResumeFixture(home);
 const { Registry } = await import("../src/server/registry.ts");
 const { HibernationManager } = await import("../src/server/hibernation/manager.ts");
 const { mkMuxHandle, mkTask } = await import("./helpers/session-fixture.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 type Discovered = import("../src/server/discovery/correlate.ts").DiscoveredSession;
 type Prepared = import("../src/server/harness/resume.ts").PreparedResume;

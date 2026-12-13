@@ -50,7 +50,9 @@ const { buildApp } = await import("../src/server/routes.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
 const { clampPrompt } = await import("../src/server/util/prompt-text.ts");
 
+const { closeDb } = await import("../src/server/db.ts");
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   rmSync(repos, { recursive: true, force: true });
 });

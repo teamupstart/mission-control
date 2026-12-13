@@ -17,9 +17,12 @@ import { rmSync } from "node:fs";
 
 const home = tempDir("mission-review-supersede-");
 process.env.HARNESS_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
-const { openDb, loadPendingReviews } = await import("../src/server/db.ts");
+const { closeDb, openDb, loadPendingReviews } = await import("../src/server/db.ts");
 import type { ReviewItem } from "../src/shared/types.ts";
 import { tempDir } from "./temp-root.mjs";
 const { Registry } = await import("../src/server/registry.ts");

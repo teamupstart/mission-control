@@ -32,7 +32,11 @@ assert.ok(reservedAddress && typeof reservedAddress !== "string");
 const port = reservedAddress.port;
 await new Promise<void>((resolve, reject) => reservation.close((err) => err ? reject(err) : resolve()));
 process.env.MISSION_PORT = String(port);
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");

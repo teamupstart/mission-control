@@ -49,12 +49,12 @@ const neverWrite = (): never => assert.fail("inventory reads must never mutate o
 const nonPreferenceControls = {
   "voice-roster": "Derived from resident and session call signs.",
   "native-worktree-pools": "Pool status and individual lease operations.",
-  "legacy-worktree-drain": "A workstation operation.",
   "repository-index-rescan": "Rescans the filesystem.",
   "storage-overview": "Measured usage.",
   "storage-cleanup": "Preview and execute filesystem cleanup.",
   "storage-problems": "Storage health and diagnostics.",
   "foreman-episodes": "Decision history.",
+  "foreman-intent-changes": "Intent change history; Revert goes through the session's intent edit route.",
   "workflow-test-evidence": "Derived proof status.",
   "workflow-health": "Derived delivery and retention health.",
   "conductor-overview": "Commissioning, inventory and runs.",
@@ -75,7 +75,7 @@ const dispositions = {
   away: { away: "Live presence", awaySince: "Derived timestamp" },
   inspector: { localReview: "Operator preference in Inspector settings while the preview is enabled" },
   skills: { defaultSkillEnabled: "Inherited catalog seed", generation: "Derived watermark", generationAt: "Derived timestamp" },
-  ui: { announcedTours: "Onboarding state", guidedTour: "Onboarding state", hiddenDisplayItemsSeed: "Migration marker", trustStaged: "Operator staging" },
+  ui: { announcedTours: "Onboarding state", guidedTour: "Onboarding state", hiddenDisplayItemsSeed: "Migration marker", inboxCategoriesSeeded: "Migration marker", trustStaged: "Operator staging" },
   residents: { skillSources: "Controls instructions loaded by future residents", mcpServers: "Controls executable programs and environment" },
 } as const;
 

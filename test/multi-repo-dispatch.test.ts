@@ -401,6 +401,7 @@ test("cancelling a multi-repo task stops it pinning the trees it just handed bac
   const secondary = await provisionWorktree(web, "cancel-multi", "slug", "ccl111", null, 1);
 
   const registry = new Registry();
+  const manager = new TaskManager(registry);
   registry.upsertTask(
     mkTask({
       id: "cancel-multi",
@@ -423,19 +424,6 @@ test("cancelling a multi-repo task stops it pinning the trees it just handed bac
       ],
     }),
   );
-  const manager = Object.create(TaskManager.prototype) as InstanceType<typeof TaskManager>;
-  Object.assign(manager, {
-    registry,
-    autoCompleted: new Set<string>(),
-    reschedulingTasks: new Set<string>(),
-    // Every destructive path takes this reservation, so a hand-built instance needs it too.
-    // See `TaskManager.withCleanupReservation`.
-    cleanupReservations: new Set<string>(),
-    stopEmbeddedAgentBeforeReclaim: async () => {},
-    // Cancel stops any dependency claim the task's dispatch is waiting on; this one has none.
-    worktrees: new WorktreeManager(),
-  });
-
   const outcome = await manager.cancel("cancel-multi");
   assert.equal(outcome.ok, true, outcome.ok === false ? outcome.error : "");
 

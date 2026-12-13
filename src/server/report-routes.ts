@@ -29,7 +29,7 @@ import {
  * marking read are the operator's: an agent (the machine token, a signed agent credential, or an
  * agent-attributed request) and Foreman never mark a report read or record that it was opened.
  */
-function operatorRefusal(c: Context): string | null {
+export function operatorRefusal(c: Context): string | null {
   const actor = c.req.header(OPERATION_ACTOR_HEADER);
   if (c.req.header("x-harness-token") || c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER)
     || actor === "agent" || actor === "foreman") {
@@ -43,7 +43,7 @@ function operatorRefusal(c: Context): string | null {
  * schema issue's message, read from `parseBody`'s structured issues. A body that could not be
  * read at all has no issues, and its own sentence already reads well.
  */
-function bodyRefusal(c: Context, refused: { error: string; issues?: readonly { message: string }[] }) {
+export function bodyRefusal(c: Context, refused: { error: string; issues?: readonly { message: string }[] }) {
   return c.json({ error: refused.issues?.[0]?.message ?? refused.error }, 400);
 }
 

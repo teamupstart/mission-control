@@ -38,8 +38,8 @@ export function heldSessionIds(
   return held;
 }
 
-/** Shared empty set, so the default argument allocates nothing per call. */
-export const NO_HELD_SESSIONS: ReadonlySet<string> = new Set<string>();
+// Declared beside the fleet ordering that defaults to it (`@shared/inbox/columns.ts`).
+export { NO_HELD_SESSIONS } from "@shared/inbox/columns.ts";
 
 /**
  * The one of a session's runs that a one-run surface should speak about.

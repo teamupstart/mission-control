@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { VOICE_INDICATOR_IDS } from "../src/shared/voice.ts";
+import { VOICE_HOLD_BLOCK_TEXT, VOICE_HOLD_BLOCKS, VOICE_INDICATOR_IDS } from "../src/shared/voice.ts";
 import { VoiceIndicatorButton } from "../src/web/components/VoiceIndicators.tsx";
 import { HeardRow } from "../src/web/components/RecentlyHeard.tsx";
 
@@ -25,6 +25,27 @@ for (const id of VOICE_INDICATOR_IDS) {
         }
       }
     }
+  });
+}
+
+// "Listening while held" comes from the desktop's key-down. A hold the daemon captures nothing for
+// must say so instead, with the reason, on every indicator style.
+for (const id of VOICE_INDICATOR_IDS) {
+  test(id + " says Not listening, with the reason, for a hold with no capture", () => {
+    const held = renderToStaticMarkup(createElement(VoiceIndicatorButton, { id, mode: "push-to-talk", showHoldHint: true }));
+    assert.ok(held.includes(">Listening while held<"));
+    assert.ok(!held.includes("vi-hold-blocked"));
+    for (const blocked of VOICE_HOLD_BLOCKS) {
+      const html = renderToStaticMarkup(createElement(VoiceIndicatorButton, { id, mode: "push-to-talk", showHoldHint: true, blocked }));
+      assert.ok(html.includes(">Not listening<"), `${id} ${blocked}`);
+      assert.ok(!html.includes("Listening while held"), `${id} ${blocked}`);
+      assert.ok(html.includes("vi-hold-blocked"));
+      if (id === "status-line" || id === "floating") assert.ok(html.includes(VOICE_HOLD_BLOCK_TEXT[blocked].now));
+      else assert.ok(html.includes(`aria-label="Voice: Not listening. ${VOICE_HOLD_BLOCK_TEXT[blocked].now}"`));
+    }
+    // A block only matters while the key is down.
+    const idle = renderToStaticMarkup(createElement(VoiceIndicatorButton, { id, mode: "waiting-for-key", showHoldHint: true, blocked: "grant" }));
+    assert.ok(!idle.includes("Not listening"));
   });
 }
 

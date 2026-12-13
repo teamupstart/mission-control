@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, test } from "node:test";
+import { afterEach, beforeEach, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
@@ -23,6 +23,7 @@ process.env.HARNESS_HOME = home;
 const { Registry } = await import("../src/server/registry.ts");
 const { RESIDENT_LAUNCH_TASK_CREATE, TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { ResidentManager } = await import("../src/server/residents/manager.ts");
+const { BUILTIN_PERSONAS } = await import("../src/server/workflows/builtin-personas.ts");
 const store = await import("../src/server/residents/store.ts");
 const { upsertSdkSession } = await import("../src/server/sdk/store.ts");
 const { openDb, upsertTask } = await import("../src/server/db.ts");
@@ -134,7 +135,8 @@ function harness(
   const residents = new ResidentManager({
     registry,
     createTask: (input, internal) => tasks.create(input, internal, RESIDENT_LAUNCH_TASK_CREATE),
-    persona: (id) => (id === PERSONA.id ? PERSONA : null),
+    // The built-in Personas resolve by id, as the daemon's catalog resolves them: Sidekick names one.
+    persona: (id) => (id === PERSONA.id ? PERSONA : BUILTIN_PERSONAS.find((persona) => persona.id === id) ?? null),
     resolveRepoRoot: async () => ({ ok: true as const, repoRoot: REPO }),
     launchResponseWaitMs: options.waitMs ?? 5_000,
     authorizeLaunch: async (input) => {
@@ -322,6 +324,48 @@ test("the inspector desktop click grants only inspection, including after restor
   const after = restart(run);
   assert.equal(after.h.registry.sessionControlEnabled(after.sessionId, "read"), true);
   assert.equal(after.h.registry.sessionControlEnabled(after.sessionId), false);
+});
+
+test("Sidekick, like Agent Shepherd: a desktop Launch click grants full session control, and a launch without it starts ungranted", async () => {
+  const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
+  const h = harness();
+  store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, Date.now());
+  for (const id of ["builtin:agent-shepherd", "builtin:sidekick"]) {
+    const profile = store.getResidentProfile(id)!;
+    assert.equal(profile.settings.authority.controlOtherSessions, true, id);
+    const requestId = randomUUID();
+    h.clicks.set(requestId, { requestId, profileId: id, revision: profile.revision });
+    const desktop = await launched(h, id, requestId);
+    assert.deepEqual(h.asked.at(-1), { requestId, profileId: id, revision: profile.revision }, `${id} asks the shell for the click`);
+    assert.equal(h.registry.sessionControlEnabled(desktop.sessionId), true, `${id}: the desktop click grants control`);
+    assert.equal(h.registry.sessionControlEnabled(desktop.sessionId, "read"), true, `${id}: control includes reading`);
+    assert.equal(residentRunControlOutcome(desktop.run), "granted", id);
+    // The dashboard in a browser has no shell to arm a click: the launch starts without the grant.
+    const dashboard = await launched(h, id, randomUUID());
+    assert.equal(h.registry.sessionControlEnabled(dashboard.sessionId), false, `${id}: no click, no grant`);
+    assert.equal(residentRunControlOutcome(dashboard.run), "not-granted", id);
+    assert.equal(control(dashboard.run.id).authorizedAt, null, id);
+  }
+});
+
+test("an upgrade writes Sidekick's next revision while an active Sidekick run keeps the revision it launched with", async () => {
+  const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
+  const h = harness();
+  store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 1);
+  const { run } = await launched(h, "builtin:sidekick", randomUUID());
+  assert.equal(run.profileRevision, 1);
+
+  const shipped = BUILTIN_RESIDENTS.find((builtin) => builtin.id === "builtin:sidekick")!;
+  const upgraded = { ...shipped, settings: { ...shipped.settings, loop: { ...shipped.settings.loop, spendCapUsd: 41 } } };
+  store.reconcileBuiltinResidentProfiles([upgraded], 2);
+
+  const profile = store.getAvailableResidentProfile("builtin:sidekick")!;
+  assert.equal(profile.revision, 2, "the catalog offers the upgrade");
+  assert.equal(profile.settings.loop.spendCapUsd, 41);
+  const active = store.getResidentRun(run.id)!.run;
+  assert.equal(active.endedAt, null, "the run is still active");
+  assert.equal(active.profileRevision, 1, "and still pinned to the revision it launched with");
+  assert.equal(active.settings.loop.spendCapUsd, 40, "reading that revision's settings, not the upgrade's");
 });
 
 test("a Launch click whose grant the Registry refuses answers not granted and records nothing a restart could restore", async () => {
@@ -777,6 +821,54 @@ test("a recorded grant is restored once per daemon run, however often sessions a
   registry.applyDiscovery([]);
   assert.equal(h.registry.sessionControlEnabled(sessionId), true);
   assert.equal(grantEvents(sessionId), before + 1, "later sweeps neither re-apply nor log it again");
+});
+
+/**
+ * The resident's runtime goes away while this daemon runs, and the ordinary eviction takes the live
+ * grant with it. With Managed session completion on, the episode keeps the task, and so the run,
+ * open while the resident is Recoverable. That is what recovery reopens, and what
+ * `residents-crash-recovery.spec.ts` drives end to end. This harness enrols no episode, so the
+ * eviction settles the task and ends the run, and both are put back as the episode would hold them.
+ */
+function loseRuntime(t: TestContext, h: Harness, run: { id: string; taskId: string }, sessionId: string): void {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  h.registry.applyDriverEvent(sessionId, { kind: "exited", reason: "driver ended", resumable: false });
+  t.mock.timers.tick(30_000);
+  t.mock.timers.reset();
+  assert.equal(h.registry.getSession(sessionId), undefined);
+  assert.equal(h.registry.sessionControlEnabled(sessionId), false);
+  openDb().prepare("UPDATE resident_runs SET ended_at = NULL WHERE id = ?").run(run.id);
+  h.registry.upsertTask({ ...h.registry.getTask(run.taskId)!, status: "running", sessionId });
+}
+
+for (const rewatched of [true, false]) {
+  test(`a session reopened in place after an unexpected exit ${rewatched ? "gets its recorded grant again" : "is not granted without the rewatch"}`, async (t) => {
+    const { run } = await grantedRun();
+    const { h, sessionId } = restart(run);
+    assert.equal(h.registry.sessionControlEnabled(sessionId), true);
+    const before = grantEvents(sessionId);
+    loseRuntime(t, h, run, sessionId);
+
+    // The reopen comes back as the same session and conversation; recovery then rewatches.
+    h.registry.registerSdkSession({ id: sessionId, name: "Triage Bot", agent: "claude", cwd: `/worktrees/${run.taskId}`,
+      agentSessionId: `native-${run.taskId}`, initialState: "idle" });
+    h.registry.upsertTask({ ...h.registry.getTask(run.taskId)!, status: "running", sessionId });
+    if (rewatched) h.residents.rewatchGrantForReopen(run.id);
+    assert.equal(h.registry.sessionControlEnabled(sessionId), rewatched,
+      rewatched ? "decided again on the reopened session's identity" : "a grant is restored once per daemon run unless rewatched");
+    assert.equal(grantEvents(sessionId), before + (rewatched ? 1 : 0));
+    assert.equal(h.asked.length, 0, "a reopen never asks for a new click");
+    assert.equal(residentRunControlRecorded(control(run.id)), true, "the record is kept for the next restart");
+  });
+}
+
+test("rewatching a grant before the reopened session is registered would forget it", async (t) => {
+  // Why recovery rewatches only AFTER the reopen: an absent session reads as gone.
+  const { run } = await grantedRun();
+  const { h, sessionId } = restart(run);
+  loseRuntime(t, h, run, sessionId);
+  h.residents.rewatchGrantForReopen(run.id);
+  assert.equal(residentRunControlRecorded(control(run.id)), false);
 });
 
 test("a consumed click a restart left unapplied is cleared, so a launch replay reads not granted rather than pending", async () => {

@@ -309,3 +309,20 @@ test("the daemon refuses a removal at Execute when the budget saved since the pr
   await guarded.execute(fresh.token, []);
   assert.equal(manager.store.slot(idle.lease.slotId), null);
 });
+
+test("the budget age comes from the oldest measured idle slot", async t => {
+  const { StorageUsageMonitor } = await import("../src/server/storage-usage.ts");
+  t.mock.timers.enable({apis: ["Date", "setTimeout"], now: 1000});
+  const slots = ["leased", "available", "available", "available"].map((state, i) => slot(String(i), state, {ordinal: i}));
+  const status = [pool("repo", slots)];
+  const monitor = new StorageUsageMonitor({root: "/state", ledgerEnabled: true, onChange() {},
+    measureUnit: async () => ({kind: "ok", bytes: 1024, durationMs: 0})});
+  for (const [i, entry] of slots.entries()) {
+    entry.slot.path = `/state/worktree-pools/repo/${i}/checkout`;
+    if (i === 3) break;
+    monitor.touched(entry.slot.path, "reset");
+    t.mock.timers.tick(1000);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  assert.equal(monitor.oldestIdleMeasurement(status), 3000);
+});

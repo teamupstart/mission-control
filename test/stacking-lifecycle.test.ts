@@ -18,7 +18,7 @@ process.env.HARNESS_HOME = home;
 const db = await import("../src/server/db.ts");
 const { recordStackObservation } = db;
 const { observeClosedStackChildren, observeStackLifecycle } = await import("../src/server/stacking/state.ts");
-const { recheckStackParent, stackPromptCandidate, stackStandingFor } = await import("../src/server/stacking/delivery.ts");
+const { recheckStackParent, stackPromptCandidate, readStackStanding: stackStandingFor } = await import("../src/server/stacking/delivery.ts");
 const { adoptStackLineage, refreshStackRelease } = await import("../src/server/stacking/lineage.ts");
 const { setShippingConfig } = await import("../src/server/shipping/config.ts");
 after(() => rmSync(home, { recursive: true, force: true }));
@@ -664,7 +664,7 @@ test("a child closed while its parent is still open: Reopen on the parent's bran
   assert.ok(stackPromptCandidate(registryOf([session]), session.id, request, "foreman", row(key), FOREMAN_ON).error, "never Foreman's");
   const candidate = stackPromptCandidate(registryOf([session]), session.id, request, "human", row(key), FOREMAN_ON);
   assert.equal(candidate.error, undefined);
-  assert.match((candidate as { payload: string }).payload, /gh pr create --base feat\/parent/);
+  assert.match((candidate as { payload: string }).payload, /-f base=feat\/parent /);
 
   // The reopened pull request inherits the lineage, and its base is the open parent's branch.
   nextNumber += 1;

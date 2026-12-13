@@ -9,7 +9,8 @@ import { readRecording } from "./recording.ts";
 import { loadVoiceHostClock } from "../server/voice/native-clock.ts";
 import { VOICE_MODELS, VOICE_TEST_MODEL, VoiceModelManifestSchema } from "../shared/voice-models.ts";
 import { ListenerClient } from "./client.ts";
-import { rosterHotwords } from "./words.ts";
+import { listenerHotwords } from "./words.ts";
+import type { VoiceListenerVocabulary } from "../shared/voice-custom-words.ts";
 
 const { values } = parseArgs({ options: { "input-file": { type: "string" }, "test-model": { type: "boolean" } } });
 const file = values["input-file"];
@@ -48,9 +49,9 @@ const createVad = (endOfSpeechMs: number) => new Vad({
 }, 60);
 
 const hostNowUs = loadVoiceHostClock(fileURLToPath(new URL("../native/state-lock.node", import.meta.url)));
-function decode(samples: Float32Array, roster: string[]) {
-  const stream = recognizer.createStream(rosterHotwords(roster, vocabulary));
+function decode(samples: Float32Array, roster: string[], words: VoiceListenerVocabulary = []) {
+  const stream = recognizer.createStream(listenerHotwords(roster, words, vocabulary));
   stream.acceptWaveform({ samples, sampleRate: 16000 });
   return recognizer.decodeAsync(stream);
 }
-await playRecording(client, signal => recordingSegments(mono, createVad, signal, hostNowUs), decode, samples => decode(samples, []));
+await playRecording(client, signal => recordingSegments(mono, createVad, signal, hostNowUs), decode, (samples, words) => decode(samples, [], words));

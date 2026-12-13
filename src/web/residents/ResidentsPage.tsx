@@ -5,6 +5,7 @@ import { ResidentMcpServersPanel } from "./ResidentMcpServers.tsx";
 import { useEffect, useState } from "react";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import {
+  isSystemResident,
   type ResidentProfile,
   type ResidentProfileRevision,
   type ResidentRunSummary,
@@ -14,10 +15,21 @@ import type { PersonaView } from "@shared/workflow.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { LibraryRailGroup, LibraryRailRow } from "../library/LibraryRail.tsx";
 import { ResidentProfileEditor } from "./ResidentProfileEditor.tsx";
+import { SystemResidentEditor } from "./SystemResidentEditor.tsx";
+import { residentMode } from "./ResidentModeChip.tsx";
 import { useTourTargetRef } from "../tour/target-context.tsx";
 
 /** A built-in's rail tag: an application-owned identity, as the Library marks its own. */
 const BUILTIN_TAGS = [{ label: "built-in", tone: "system" }] as const;
+
+/** The Copilot group's tag: Mission Control runs it. */
+const SYSTEM_TAGS = [{ label: "system", tone: "system" }] as const;
+
+/** The rail's tags for a profile: built-in, then its mode (loop or on call). */
+function residentRailTags(profile: ResidentProfile) {
+  const mode = { label: residentMode(profile.settings.loop).chip, tone: "quiet" } as const;
+  return profile.builtin ? [...BUILTIN_TAGS, mode] : [mode];
+}
 
 /** The rail row's distinguishing facts: whose role it is, and on which harness. */
 export function residentProfileFact(profile: ResidentProfile, personas: readonly PersonaView[]): string {
@@ -110,7 +122,9 @@ export function ResidentsPage({
   };
   // Both groups are always listed: a profile of the operator's that predates a built-in of the
   // same name stays under Yours, and the built-in under Built-in, so neither hides the other.
-  const builtins = profiles.filter((profile) => profile.builtin);
+  // Copilot, the system resident, has a group of its own above Built-in.
+  const system = profiles.filter((profile) => isSystemResident(profile));
+  const builtins = profiles.filter((profile) => profile.builtin && !isSystemResident(profile));
   const own = profiles.filter((profile) => !profile.builtin);
   useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
   // A profile saved or archived here may beat its SSE frame back; hold it until the frame lands.
@@ -168,6 +182,22 @@ export function ResidentsPage({
             </Tooltip>
           </div>
           <div className="residents-rail-list">
+            {system.length > 0 && (
+              <LibraryRailGroup label="Copilot" count={system.length}>
+                {system.map((profile) => (
+                  <LibraryRailRow
+                    key={profile.id}
+                    className="resident-list-item"
+                    name={profile.name}
+                    detail={residentProfileFact(profile, personas)}
+                    tags={SYSTEM_TAGS}
+                    selected={!creating && profile.id === selectedId}
+                    tooltip={`Open ${profile.name}, which Mission Control runs for you`}
+                    onSelect={() => onSelect(profile.id)}
+                  />
+                ))}
+              </LibraryRailGroup>
+            )}
             {builtins.length > 0 && (
               <LibraryRailGroup label="Built-in" count={builtins.length}>
                 {builtins.map((profile) => (
@@ -176,7 +206,7 @@ export function ResidentsPage({
                     className="resident-list-item"
                     name={profile.name}
                     detail={residentProfileFact(profile, personas)}
-                    tags={BUILTIN_TAGS}
+                    tags={residentRailTags(profile)}
                     selected={!creating && profile.id === selectedId}
                     tooltip={`Open ${profile.name}, which ships with Mission Control`}
                     onSelect={() => onSelect(profile.id)}
@@ -191,6 +221,7 @@ export function ResidentsPage({
                   className="resident-list-item"
                   name={profile.name}
                   detail={residentProfileFact(profile, personas)}
+                  tags={residentRailTags(profile)}
                   selected={!creating && profile.id === selectedId}
                   tooltip={`Open ${profile.name}`}
                   onSelect={() => onSelect(profile.id)}
@@ -215,7 +246,8 @@ export function ResidentsPage({
             <section className="resident-live-run" aria-label={`Live run of ${selected.name}`} key={run.id}>
               <strong>Revision {run.profileRevision}</strong>
               <ResidentLoopStatusLine loop={run} session={sessions.find(session => session.task?.id === run.taskId)} />
-              <ResidentLoopControls mark={residentSessionMark(run, selected)} />
+              {/* Copilot's run is Mission Control's to restart: its loop controls would offer a Restart that is not the operator's. */}
+              {!isSystemResident(selected) && <ResidentLoopControls mark={residentSessionMark(run, selected)} />}
             </section>
           )}
           {skillSources ? <ResidentSkillSourcesPanel /> : mcpServers ? <ResidentMcpServersPanel /> : creating ? (
@@ -233,6 +265,14 @@ export function ResidentsPage({
               onArchived={() => {}}
               onLaunch={onLaunch}
               onCreatePersona={onCreatePersona}
+            />
+          ) : shown && isSystemResident(shown) ? (
+            <SystemResidentEditor
+              key={shown.id}
+              profile={shown}
+              personas={personas}
+              runs={runs.filter((run) => run.profileId === shown.id)}
+              onDirtyChange={setDirty}
             />
           ) : shown ? (
             <ResidentProfileEditor
@@ -252,6 +292,7 @@ export function ResidentsPage({
               onLaunch={onLaunch}
               onDuplicate={duplicate}
               onCreatePersona={onCreatePersona}
+              liveRuns={runs.filter((run) => run.profileId === shown.id)}
             />
           ) : (
             <section className="workflow-empty resident-empty">

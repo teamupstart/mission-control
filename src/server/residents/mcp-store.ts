@@ -423,6 +423,8 @@ export type ResidentMcpSnapshotTransport =
 
 /** One server of a run's effective set, as the snapshot holds it. */
 export interface ResidentMcpSnapshotServer {
+  /** Stable catalog identity. Older custom snapshots only stored the name. */
+  customId?: string;
   source: "global" | "custom";
   name: string;
   transport: ResidentMcpSnapshotTransport;
@@ -459,25 +461,30 @@ export interface ResidentMcpResolvedServer extends ResidentMcpSnapshotServer {
   secrets: ReadonlyMap<string, string>;
 }
 
-/** Write a run's snapshot once, in one transaction, and mark when it was taken. */
-export function writeRunMcpSnapshot(runId: string, servers: readonly ResidentMcpResolvedServer[], at: number): void {
+// A separate owner outside the run UUID space keeps dormant connectors invisible
+// to launch, resume and ticket redemption, including in older daemon versions.
+const returnOwner = (runId: string) => `return:${runId}`;
+
+/** Write the active or return-only snapshot in the same transaction as its marker. */
+export function writeRunMcpSnapshot(runId: string, servers: readonly ResidentMcpResolvedServer[], at: number, returnOnly = false): void {
   const d = openDb();
   inTransaction(d, () => {
-    d.prepare("DELETE FROM resident_run_mcp_servers WHERE run_id = ?").run(runId);
-    d.prepare("DELETE FROM resident_run_mcp_secrets WHERE run_id = ?").run(runId);
+    removeRunMcpSnapshot(runId);
+    const owner = returnOnly ? returnOwner(runId) : runId;
     for (const [position, server] of servers.entries()) {
       const { secrets, ...definition } = server;
       d.prepare(
         `INSERT INTO resident_run_mcp_servers (run_id, source, name, position, definition_json)
          VALUES (?, ?, ?, ?, ?)`,
-      ).run(runId, server.source, server.name, position, JSON.stringify(definition));
+      ).run(owner, server.source, server.name, position, JSON.stringify(definition));
       for (const [field, value] of secrets) {
         d.prepare(
           `INSERT INTO resident_run_mcp_secrets (run_id, source, server, field, value) VALUES (?, ?, ?, ?, ?)`,
-        ).run(runId, server.source, server.name, field, value);
+        ).run(owner, server.source, server.name, field, value);
       }
     }
-    d.prepare("UPDATE resident_runs SET mcp_snapshot_at = ? WHERE id = ?").run(at, runId);
+    d.prepare("UPDATE resident_runs SET mcp_snapshot_at = ?, mcp_return_count = ? WHERE id = ?")
+      .run(at, returnOnly ? servers.length : null, runId);
   });
 }
 
@@ -491,10 +498,23 @@ export function runMcpSnapshot(runId: string): StoredMcpSnapshotServer[] | null 
     | { mcp_snapshot_at: number | null }
     | undefined;
   if (!run || run.mcp_snapshot_at === null) return null;
-  const rows = d
+  return snapshotRows(runId);
+}
+
+function snapshotRows(runId: string): StoredMcpSnapshotServer[] {
+  const rows = openDb()
     .prepare("SELECT definition_json FROM resident_run_mcp_servers WHERE run_id = ? ORDER BY position")
     .all(runId) as Array<{ definition_json: string }>;
   return rows.map((row) => JSON.parse(row.definition_json) as StoredMcpSnapshotServer);
+}
+
+/** Only a system return may restore this set. A lost snapshot is not an empty selection. */
+export function returnMcpSnapshot(runId: string) {
+  const run = openDb().prepare("SELECT mcp_return_count FROM resident_runs WHERE id = ? AND mcp_snapshot_at IS NOT NULL").get(runId);
+  const owner = returnOwner(runId);
+  const rows = snapshotRows(owner);
+  if (run?.mcp_return_count !== rows.length) return null;
+  return rows.map(server => ({ ...server, secrets: runMcpSecretValues(owner, server.source, server.name) }));
 }
 
 /** One snapshot server's secret values. Daemon-only: read by the launcher's redemption. */
@@ -509,8 +529,8 @@ export function runMcpSecretValues(runId: string, source: string, server: string
 export function removeRunMcpSnapshot(runId: string): void {
   const d = openDb();
   inTransaction(d, () => {
-    d.prepare("DELETE FROM resident_run_mcp_servers WHERE run_id = ?").run(runId);
-    d.prepare("DELETE FROM resident_run_mcp_secrets WHERE run_id = ?").run(runId);
+    d.prepare("DELETE FROM resident_run_mcp_servers WHERE run_id IN (?, ?)").run(runId, returnOwner(runId));
+    d.prepare("DELETE FROM resident_run_mcp_secrets WHERE run_id IN (?, ?)").run(runId, returnOwner(runId));
   });
 }
 
@@ -520,7 +540,8 @@ export function finishedRunsWithMcpState(): string[] {
     .prepare(
       `SELECT id FROM resident_runs
        WHERE (ended_at IS NOT NULL OR launch_state = 'failed')
-         AND id IN (SELECT run_id FROM resident_run_mcp_servers UNION SELECT run_id FROM resident_run_mcp_secrets)`,
+         AND (id IN (SELECT run_id FROM resident_run_mcp_servers UNION SELECT run_id FROM resident_run_mcp_secrets)
+           OR 'return:' || id IN (SELECT run_id FROM resident_run_mcp_servers UNION SELECT run_id FROM resident_run_mcp_secrets))`,
     )
     .all() as Array<{ id: string }>;
   return rows.map((row) => row.id);

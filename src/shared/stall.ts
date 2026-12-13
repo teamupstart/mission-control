@@ -121,6 +121,13 @@ export interface Stall {
   fingerprint?: string;
 }
 
+/**
+ * A stall as the dashboard observed it. `legacy` marks one from a daemon that predates
+ * fingerprints, whose fingerprint the dashboard derived itself (`legacyStallFingerprint`), so a
+ * dismissal recorded against its old reason hash can still be read.
+ */
+export type ObservedStall = Stall & { legacy?: true };
+
 /** The open task a stall names, by id and title. */
 export interface StallTask {
   id: string;

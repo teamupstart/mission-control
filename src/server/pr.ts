@@ -1,7 +1,7 @@
 import { onFeatureFlagsChanged } from "./feature-flags/index.ts";
 import { pollBranchUpdates } from "./github/branch-update.ts";
 import { PR_POLL_MS, ghBin } from "./config.ts";
-import { recordManagedPrObservation } from "./db.ts";
+import { pullRequestKey, recordManagedPrObservation } from "./db.ts";
 import type { PrMatch, Registry } from "./registry.ts";
 import type { PrChecks, PrState } from "@shared/types.ts";
 import { unref } from "./util/timers.ts";
@@ -11,6 +11,8 @@ import { activeStackGitHub } from "./stacking/github.ts";
 import { StackMergeWatch } from "./stacking/merges.ts";
 import { checkDetails } from "./github/check-details.ts";
 import { CHECK_CONTEXTS, rollUpChecks } from "./github/check-rollup.ts";
+import { noteAchievementSignal } from "./achievements/signals.ts";
+import { checkoutGitHubRepository } from "./github/repository.ts";
 
 // Keeps each session's PR chip honest by asking `gh` for the pull request on the
 // session's current branch. It is the source of truth behind the chip: it
@@ -49,7 +51,12 @@ const DEFAULT_BRANCHES = new Set(["main", "master"]);
 type PrCandidate = Omit<PrMatch, "branch" | "agentSessionId" | "episodeId">;
 type PrLookup = "error" | null | PrCandidate | PrCandidate[];
 type EpisodeSearch = { from: number; until: number | null; headSha: string | null };
-type PrStateMatch = { state: PrState; mergedAt: number | null };
+type PrStateMatch = {
+  state: PrState;
+  mergedAt: number | null;
+  /** The merge commit `gh` reported for a merged pull request, else null or absent. */
+  mergeCommitSha?: string | null;
+};
 type PrStateLookup = "error" | PrStateMatch | null;
 
 const PR_URL_CONCURRENCY = 4;
@@ -101,15 +108,43 @@ async function forEachConcurrent<T>(
 }
 
 /**
- * Ask `gh` for the pull request whose head is `branch`, run from `cwd` so `gh`
- * resolves the repo from that checkout's `origin`. Prefers a still-open PR, else
- * falls back to a merged one, then a closed one. Returns `null` when
- * the branch has provably no matching PR, or
- * `"error"` when `gh` is missing/unauthenticated/timed out - which the reconciler
- * treats as "unknown, leave the existing chip alone" rather than a reason to clear.
+ * The `gh pr list` arguments for the pull requests whose head is `branch` on `repo`
+ * (`owner/name`). `--repo` is never left out: `gh`'s own choice outside a terminal is a remote
+ * named `upstream` - on a fork, the parent, which an org enforcing SAML SSO refuses.
  */
-async function queryPr(cwd: string, branch: string, episode?: EpisodeSearch): Promise<PrLookup> {
+export function prListArgs(branch: string, repo: string, search?: string): string[] {
+  return [
+    "pr",
+    "list",
+    "--repo",
+    repo,
+    "--head",
+    branch,
+    "--state",
+    "all",
+    ...(search === undefined ? [] : ["--search", search]),
+    "--json",
+    "url,number,state,statusCheckRollup,createdAt,mergedAt,mergeCommit,headRefOid",
+    "--limit",
+    // An episode search filters at GitHub, so it can afford a wider page than a branch read.
+    search === undefined ? "20" : "100",
+  ];
+}
+
+/**
+ * Ask `gh` for the pull request whose head is `branch`, on the repository
+ * `checkoutGitHubRepository` resolves for `cwd` (`prListArgs`). Prefers a still-open PR, else
+ * falls back to a merged one, then a closed one. Returns `null` when the branch has provably
+ * no matching PR, or `"error"` when `gh` is missing/unauthenticated/timed out, or the checkout
+ * names no GitHub repository - which the reconciler treats as "unknown, leave the existing
+ * chip alone" rather than a reason to clear.
+ *
+ * With `episode`, every pull request on `branch` inside that work episode's window instead.
+ */
+export async function queryPr(cwd: string, branch: string, episode?: EpisodeSearch): Promise<PrLookup> {
   if (episode) {
+    const repo = await checkoutGitHubRepository(cwd);
+    if (!repo.ok) return "error";
     // Filter at GitHub before its result limit: a hundred newer uses of a branch must not
     // hide the PR in this episode's window. SHA search also finds late-opened PRs.
     const iso = (ms: number): string => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -119,9 +154,7 @@ async function queryPr(cwd: string, branch: string, episode?: EpisodeSearch): Pr
     if (episode.headSha) searches.push(`${episode.headSha} created:>=${from}`);
     const candidates: PrCandidate[] = [];
     for (const search of searches) {
-      const result = await run(ghBin(), ["pr", "list", "--head", branch, "--state", "all",
-        "--search", search, "--json", "url,number,state,statusCheckRollup,createdAt,mergedAt,headRefOid",
-        "--limit", "100"], { cwd, timeoutMs: 8000 });
+      const result = await run(ghBin(), prListArgs(branch, repo.repo, search), { cwd, timeoutMs: 8000 });
       if (result.code !== 0) return "error";
       try {
         const observedAt = Date.now();
@@ -137,26 +170,13 @@ async function queryPr(cwd: string, branch: string, episode?: EpisodeSearch): Pr
     return candidates.sort((a, b) => Number(b.state === "merged") - Number(a.state === "merged"));
   }
   const [{ res, observedAt }, head] = await Promise.all([
-    run(
-      ghBin(),
-      [
-        "pr",
-        "list",
-        "--head",
-        branch,
-        "--state",
-        "all",
-        "--json",
-        "url,number,state,statusCheckRollup,createdAt,mergedAt,headRefOid",
-        "--limit",
-        "20",
-      ],
-      { cwd, timeoutMs: 8000 },
+    checkoutGitHubRepository(cwd).then((repo) =>
+      repo.ok ? run(ghBin(), prListArgs(branch, repo.repo), { cwd, timeoutMs: 8000 }) : null,
     ).then(res => ({ res, observedAt: Date.now() })),
     run("git", ["rev-parse", "HEAD"], { cwd, timeoutMs: 8000 }),
   ]);
   const worktreeHeadSha = head.stdout.trim();
-  if (res.code !== 0 || head.code !== 0 || !worktreeHeadSha) return "error";
+  if (!res || res.code !== 0 || head.code !== 0 || !worktreeHeadSha) return "error";
   try {
     const arr = JSON.parse(res.stdout || "[]") as unknown;
     if (!Array.isArray(arr)) return "error"; // malformed output is an anomaly, not "no PR"
@@ -174,7 +194,19 @@ async function queryPr(cwd: string, branch: string, episode?: EpisodeSearch): Pr
   }
 }
 
-function parsePrCandidate(value: unknown, worktreeHeadSha: string | null, observedAt: number): PrCandidate | null {
+/**
+ * A merged pull request's merge commit, from `gh`'s `mergeCommit: { oid }`, or null when `gh`
+ * did not report one (an open or closed pull request, or an older `gh`). The outcome ledger reads
+ * a lesson's file at this sha to publish it, which is what makes squash and rebase merges work.
+ */
+export function mergeCommitShaOf(value: unknown): string | null {
+  const commit = (value as { mergeCommit?: unknown } | null)?.mergeCommit;
+  const oid = commit && typeof commit === "object" ? (commit as { oid?: unknown }).oid : null;
+  return typeof oid === "string" && /^[0-9a-f]{40}$/i.test(oid) ? oid.toLowerCase() : null;
+}
+
+/** One row of `gh pr list --json`, or null when it is not a pull request this poller can use. */
+export function parsePrCandidate(value: unknown, worktreeHeadSha: string | null, observedAt: number): PrCandidate | null {
   if (!value || typeof value !== "object") return null;
   const { url, number, createdAt, mergedAt, headRefOid } = value as Record<string, unknown>;
   const state = prStateOf(value);
@@ -185,6 +217,7 @@ function parsePrCandidate(value: unknown, worktreeHeadSha: string | null, observ
   return { url, number: typeof number === "number" ? number : null, state, checks: checksOf(value),
     checkDetails: checkDetails((value as Record<string, unknown>).statusCheckRollup),
     createdAt: createdAtMs, mergedAt: state === "merged" ? mergedAtMs : null,
+    mergeCommitSha: state === "merged" ? mergeCommitShaOf(value) : null,
     headSha: headRefOid, worktreeHeadSha, observedAt };
 }
 
@@ -209,19 +242,24 @@ async function queryHead(dir: string, branch?: string): Promise<string | null> {
 }
 
 async function queryPrUrl(url: string): Promise<PrStateLookup> {
-  const res = await run(ghBin(), ["pr", "view", url, "--json", "state,mergedAt"], {
+  const res = await run(ghBin(), ["pr", "view", url, "--json", "state,mergedAt,mergeCommit"], {
     timeoutMs: 8000,
   });
   if (res.code !== 0) return "error";
+  return parsePrView(res.stdout);
+}
+
+/** `gh pr view --json state,mergedAt,mergeCommit`, read as the by-URL poller's state. */
+export function parsePrView(stdout: string): PrStateLookup {
   try {
-    const parsed = JSON.parse(res.stdout) as { state?: unknown; mergedAt?: unknown };
+    const parsed = JSON.parse(stdout) as { state?: unknown; mergedAt?: unknown };
     const state = prStateOf(parsed);
     // A confirmed unmerged closure can reopen discovery for completed dependencies.
     if (state === "closed") return { state, mergedAt: null };
     if (state === null) return "error";
     if (state === "open") return { state, mergedAt: null };
     const mergedAt = typeof parsed.mergedAt === "string" ? Date.parse(parsed.mergedAt) : Number.NaN;
-    return Number.isFinite(mergedAt) ? { state, mergedAt } : "error";
+    return Number.isFinite(mergedAt) ? { state, mergedAt, mergeCommitSha: mergeCommitShaOf(parsed) } : "error";
   } catch {
     return "error";
   }
@@ -498,19 +536,40 @@ export async function pollAndReconcilePrs(
   const observed = new Map(
     [...found.values(), ...repoFound.values()].map((match) => [match.url, match]),
   );
+  // The live craft achievements' only view of CI: each session pull request's head and rolled-up
+  // checks as this tick read them. A held stacked merge was already recorded open above.
+  for (const match of observed.values()) {
+    if (match.createdAt === null || match.headSha === null) continue;
+    noteAchievementSignal({
+      type: "pr-observed", url: match.url, createdAt: match.createdAt, headSha: match.headSha,
+      checks: match.checks, merged: match.state === "merged",
+    });
+  }
   const mergedUrls = new Map<string, number>();
+  /** The merge commit of each merged URL `gh` reported one for, stored beside its merge stamp. */
+  const mergeCommits = new Map<string, string>();
   /** Merged, but held by the stacked-merge gate: nothing records them as a merge. */
   const heldUrls = new Set<string>();
   const closedUrls = new Set<string>();
+  const openUrls = new Set<string>();
   function observeLinkedPr(url: string, match: PrStateMatch): void {
     if (match.state === "merged") {
       if (match.mergedAt !== null) mergedUrls.set(url, match.mergedAt);
+      if (match.mergeCommitSha) mergeCommits.set(url, match.mergeCommitSha);
     } else {
       if (operationalUrls.has(url)) recordManagedPrObservation(url, match.state);
       if (match.state === "closed") closedUrls.add(url);
+      else openUrls.add(url);
     }
   }
-  const dueUrls = urlState.due(linkedUrls, now);
+  // Closed stacked siblings skip the backoff: one could be reopened, and that has to be seen
+  // before another sibling's merge is allowed to finish their task.
+  // Compared by pull request key, not spelling: a sibling's row and the URL the poller reads
+  // can spell one pull request differently, and must still be one pull request here.
+  const keys = (urls: Iterable<string>) => new Set([...urls].map(pullRequestKey));
+  const recheckClosed = new Set(registry.closedStackedPrUrls());
+  const linkedKeys = keys(linkedUrls);
+  const dueUrls = [...new Set([...urlState.due(linkedUrls, now), ...[...recheckClosed].filter((url) => linkedKeys.has(pullRequestKey(url)))])];
   for (const url of linkedUrls) {
     const match = observed.get(url);
     if (match) observeLinkedPr(url, match);
@@ -528,6 +587,28 @@ export async function pollAndReconcilePrs(
       if (result && result !== "error") observeLinkedPr(url, result);
     },
   );
+  // A closed stacked sibling's close counts only while this tick confirms it. Read open again,
+  // read merged somewhere other than the default branch, or not answered at all (no result, an
+  // error): it holds its task again, and this runs BEFORE every merge this tick applies - the
+  // session pass's primary merge included - so no merge in this same tick finishes the task
+  // past it.
+  const operationalKeys = keys(operationalUrls);
+  const heldKeys = keys(heldUrls);
+  const closedKeys = keys(closedUrls);
+  const mergedKeys = keys(mergedUrls.keys());
+  const unconfirmedClosed = [...recheckClosed].filter((url) => {
+    const key = pullRequestKey(url);
+    return heldKeys.has(key) || (!closedKeys.has(key) && !mergedKeys.has(key));
+  });
+  // One state per pull request: two spellings of one sibling can be read differently in a
+  // tick, and a close counts only when no spelling of it was read open, held or merged.
+  const openKeys = keys(openUrls);
+  const settledClosed = [...closedUrls].filter((url) => {
+    const key = pullRequestKey(url);
+    return operationalKeys.has(key) && !openKeys.has(key) && !heldKeys.has(key) && !mergedKeys.has(key);
+  });
+  registry.reconcileReopenedSiblingPrs(new Set(
+    [...openUrls, ...unconfirmedClosed].filter(url => operationalKeys.has(pullRequestKey(url)))));
   registry.reconcilePrs(found, skip);
   // After the session pass, and deliberately: `reconcilePrs` can settle a task through the
   // primary's merge, and the per-repo pass then has the task's own row already up to date.
@@ -540,8 +621,12 @@ export async function pollAndReconcilePrs(
   const operationalMerges = new Map(
     [...mergedUrls].filter(([url]) => operationalUrls.has(url) && !heldUrls.has(url)),
   );
-  registry.reconcilePrMerges(operationalMerges);
+  registry.reconcilePrMerges(operationalMerges, mergeCommits);
+  for (const url of mergedUrls.keys()) {
+    if (!heldUrls.has(url)) noteAchievementSignal({ type: "pr-merged", url });
+  }
   registry.reconcileClosedDependencyPrs(new Set([...closedUrls].filter(url => operationalUrls.has(url))));
+  registry.reconcileClosedSiblingPrs(new Set(settledClosed));
   // Filter candidates by each retained ownership window before GitHub applies its limit.
   // Share identical searches and bound concurrency just as for the durable by-URL harvest.
   const completedByBranch = new Map<string, typeof completedTargets>();

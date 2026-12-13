@@ -1,12 +1,12 @@
-import { existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { join, sep } from "node:path";
 import ts from "typescript";
 import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import type { Page } from "@playwright/test";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
-import { argvValue, recordsIn } from "../fixtures/records.ts";
+import { recordsIn } from "../fixtures/records.ts";
 
 // One dispatch, several repositories.
 //
@@ -47,6 +47,13 @@ async function provisionedTask(daemon: DaemonHandle, intent: string): Promise<Pr
  */
 function launchArgvs(daemon: DaemonHandle): string[][] {
   return recordsIn<{ argv?: string[] }>(join(daemon.recordDir, "claude")).map((r) => r.argv ?? []);
+}
+
+function addedDirectories(daemon: DaemonHandle): string[] {
+  return launchArgvs(daemon).flatMap((argv) => argv.flatMap((arg, index) => {
+    if (arg === "--add-dir") return argv.slice(index + 1, index + 2);
+    return arg.startsWith("--add-dir=") ? [arg.slice("--add-dir=".length)] : [];
+  }));
 }
 
 /**
@@ -178,29 +185,23 @@ test("the launched agent is granted write access to the secondary worktree", asy
   // The grant as it reaches the PROCESS, which is the only form of it that matters. A
   // capability record that says `--add-dir` and a launch that never renders it look the
   // same everywhere else.
-  await expect
-    .poll(() => launchArgvs(daemon).some((argv) => argvValue(argv, "--add-dir") !== undefined), {
-      message: "the launched agent was handed the secondary worktree",
-    })
-    .toBe(true);
-
-  const granted = launchArgvs(daemon).find((argv) => argvValue(argv, "--add-dir") !== undefined)!;
-  const dir = argvValue(granted, "--add-dir");
-  expect(dir, "the granted directory is the secondary WORKTREE, never the repo itself").toContain(
-    join(daemon.home, "worktree-pools"),
-  );
-  expect(dir).not.toBe(daemon.secondRepo);
+  await expect.poll(
+    () => addedDirectories(daemon).some((dir) => dir.includes(join(daemon.home, "worktree-pools"))),
+    { message: "the launched agent was handed the secondary worktree" },
+  ).toBe(true);
+  expect(addedDirectories(daemon)).not.toContain(daemon.secondRepo);
 });
 
 test("a single-repo dispatch is granted nothing extra", async ({ dashboard, daemon }) => {
-  // The other half of the promise: a form nobody attached anything to sends no repos, and
-  // the resulting command line is exactly what it was before this feature existed.
+  // Without attached repositories, the only grant is for the session's own skills.
   await dispatchAcross(dashboard, daemon, [], "Write a haiku about flexbox");
   await expect(dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first()).toBeVisible();
 
   await expect.poll(async () => (await provisionedTask(daemon, "Write a haiku about flexbox"))?.provider)
     .toBe("mission");
-  expect(launchArgvs(daemon).some((argv) => argvValue(argv, "--add-dir") !== undefined)).toBe(false);
+  const skillsRoot = join(realpathSync(daemon.home), "session-skills") + sep;
+  await expect.poll(() => addedDirectories(daemon)).toHaveLength(1);
+  expect(addedDirectories(daemon)[0]!.startsWith(skillsRoot)).toBe(true);
 });
 
 test("an attached repo can be read and detached before dispatching", async ({

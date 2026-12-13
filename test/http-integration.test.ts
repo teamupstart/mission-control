@@ -13,6 +13,7 @@ import type {
   ForemanInstructionsConflict,
   ForemanInstructionsView,
 } from "../src/shared/protocol.ts";
+import { seedGoal } from "./helpers/goal-seed.ts";
 
 // Isolate the daemon's state dir (token + sqlite) BEFORE anything reads config.
 // This is what proves the DRY refactor's single-source-of-truth runtime module:
@@ -24,7 +25,11 @@ process.env.MISSION_HOME = tempDir("mission-http-");
 const {
   openDb,
   adoptInspectorPr,
+  completeWorkCycle,
+  consumePromptedGeneration,
+  getQueueRow,
   loadInspectorComments,
+  markWorkCycleActive,
   resolveInspectorFindings,
   updateInspectorPr,
   upsertInspectorComment,
@@ -129,6 +134,7 @@ test("/api/health surfaces the shared runtime identity + package version", async
     "explicit-scout-files-v1",
     "workflow-coverage-mutations-v1",
     "tray-report-counts-v1",
+    "inbox-figures",
   ]);
 });
 
@@ -1110,7 +1116,7 @@ test("the prompted endpoint consumes exact work-cycle generations and raises its
     body: JSON.stringify({ env: { tmuxPane: "%3" }, sessionId: agentSessionId, prompt: goal }),
   });
   assert.equal(prompt.status, 204);
-  registry.upsertGoal("sess-1", {
+  seedGoal(registry, "sess-1", {
     prompt: goal,
     text: goal,
     objective: goal,
@@ -1214,7 +1220,7 @@ test("an undelivered direct handoff is corrected over its own route, and only th
     body: JSON.stringify({ env: { tmuxPane: "%3" }, sessionId: agentSessionId, prompt: goal }),
   });
   assert.equal(prompt.status, 204);
-  registry.upsertGoal("sess-1", {
+  seedGoal(registry, "sess-1", {
     prompt: goal,
     text: goal,
     objective: goal,
@@ -1298,6 +1304,61 @@ test("an undelivered direct handoff is corrected over its own route, and only th
     body: JSON.stringify({ logicalKey, generation: 1 }),
   });
   assert.equal(again.status, 409, "the correction is idempotent, so a best-effort retry is safe");
+});
+
+test("only an answer naming the current direct handoff can record its recovery receipt", async () => {
+  seedSession();
+  const key = "agent-wrapup-answer-replay";
+  const bound = await app.request("/hooks/UserPromptSubmit", {
+    method: "POST",
+    headers: authed,
+    body: JSON.stringify({ env: { tmuxPane: "%3" }, sessionId: key, prompt: "Finish the task" }),
+  });
+  assert.equal(bound.status, 204);
+  const now = Date.now();
+  const answer = (body: object) => app.request("/api/sessions/sess-1/queue/wrapup", {
+    method: "PUT", headers: jsonHeaders, body: JSON.stringify(body),
+  });
+  const handoff = (generation: number) => ({ logicalKey: key, generation });
+  for (const generation of [1, 2]) {
+    markWorkCycleActive(key, now - 5);
+    completeWorkCycle(key, now - 5, now - 5);
+    assert.equal(consumePromptedGeneration({
+      noteKey: key, generation, sessionCwd: "/repo/app", ask: false,
+      directHandoff: { kind: "direct-ship", episodeKey: `episode-${generation}` },
+      decision: { outcome: "direct_handoff", summary: "Done.", gaps: [] },
+      now: now - 1,
+    }), true);
+    if (generation === 1) {
+      assert.equal((await answer({ answer: "First handoff", expectedDirectHandoff: handoff(1) })).status, 200);
+      assert.ok((getQueueRow(key)?.directHandoffDeliveredAt ?? 0) >= now);
+    }
+  }
+  assert.equal(getQueueRow(key)?.directHandoffDeliveredAt, null, "a new decision retires the previous receipt");
+
+  assert.equal((await answer({ answer: "Old card answer" })).status, 200);
+  assert.equal(getQueueRow(key)?.wrapupAnswer, "Old card answer", "existing card clients can still save");
+  assert.equal(getQueueRow(key)?.directHandoffDeliveredAt, null, "a card replay cannot confirm a direct handoff");
+
+  for (const expectedDirectHandoff of [
+    handoff(1),
+    { logicalKey: "other-conversation", generation: 2 },
+  ]) {
+    assert.equal((await answer({ answer: "Stale handoff", expectedDirectHandoff })).status, 409);
+  }
+  assert.equal(getQueueRow(key)?.wrapupAnswer, "Old card answer");
+  assert.equal(getQueueRow(key)?.directHandoffDeliveredAt, null);
+
+  assert.equal((await answer({
+    answer: "Current handoff",
+    expectedDirectHandoff: handoff(2),
+  })).status, 200);
+  assert.equal(getQueueRow(key)?.wrapupAnswer, "Current handoff");
+  assert.ok((getQueueRow(key)?.directHandoffDeliveredAt ?? 0) >= now);
+
+  queues.markWrapupAsked(key, Date.now(), { clearAnswer: true });
+  assert.equal((await answer({ answer: "Current handoff", expectedDirectHandoff: handoff(2) })).status, 409);
+  assert.equal(getQueueRow(key)?.wrapupAnswer, null, "a later ask stays open after a delayed receipt");
 });
 
 test("a second in-flight item is refused with a clean 409, not a raw 500", async () => {
@@ -2398,4 +2459,21 @@ test("/api/inspector/resolve-findings refuses a pull request the ledger never ad
     body: JSON.stringify({ prKey: "" }),
   });
   assert.equal(empty.status, 400, "an empty key is rejected by the schema, not looked up");
+});
+
+test("a Codex hook that reports its rollout through a session's private home is read as the operator's path", async (t) => {
+  const { sessionSkillsRoot } = await import("../src/server/skills/session-bundle.ts");
+  const { operatorCodexHome } = await import("../src/server/harness/codex/resident-home.ts");
+  const applied: Array<{ transcriptPath: string | null }> = [];
+  t.mock.method(registry, "applyHook", (evt: { transcriptPath: string | null }) => { applied.push(evt); });
+  const rollout = join("sessions", "2026", "12", "10", "rollout-2026-12-10T10-00-00-abc.jsonl");
+  for (const transcriptPath of [join(sessionSkillsRoot(), "launch-abc", "codex", rollout), "/elsewhere/rollout.jsonl"]) {
+    const res = await app.request("/hooks/Stop", {
+      method: "POST",
+      headers: authed,
+      body: JSON.stringify({ agent: "codex", env: { tmuxPane: "%9" }, sessionId: "codex-thread", transcriptPath }),
+    });
+    assert.equal(res.status, 204);
+  }
+  assert.deepEqual(applied.map((evt) => evt.transcriptPath), [join(operatorCodexHome(), rollout), "/elsewhere/rollout.jsonl"]);
 });

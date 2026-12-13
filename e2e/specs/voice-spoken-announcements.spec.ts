@@ -101,7 +101,7 @@ test("inbox announcements: switches, session voice and mute, private mode, and s
     await reports.uncheck();
     await expect(otherReports).not.toBeChecked();
     const saved = async () => (await api<{ config: { spokenReplies: unknown } }>(daemon, "/api/voice/config")).config.spokenReplies;
-    await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: false, privateAnnouncements: false });
+    await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: false, privateAnnouncements: false, sayCallSign: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice-and-cued", replyRetentionDays: 7, answerLength: "brief" });
     await otherReports.check();
     await expect(reports).toBeChecked();
     await other.close();
@@ -179,7 +179,7 @@ test("inbox announcements: switches, session voice and mute, private mode, and s
     await expect(page.getByRole("button", { name: "Spoken announcements: On" })).toBeVisible();
     await openVoiceTab(page, "Spoken replies", daemon.baseURL);
     await privately.check();
-    await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: true });
+    await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: true, sayCallSign: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice-and-cued", replyRetentionDays: 7, answerLength: "brief" });
     await postReport(daemon, steve, "Secret launch plan");
     await expect.poll(() => heard(speaker.lastAudio), { timeout: 20_000 })
       .toEqual({ voice: identity.voiceId, text: "I published a report in your inbox." });
@@ -191,7 +191,7 @@ test("the resident editor offers the ten built-in voices, saves a choice into th
   await page.setViewportSize({ width: 1500, height: 1100 });
   await enableVoice(daemon);
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice-spoken-replies", enabled: true }, "PUT");
-  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Release Captain", description: "Cuts the weekly release" },
     persona: { personaId: "builtin:code-risk-reviewer" },
   } });
@@ -226,7 +226,7 @@ test("the resident editor offers the ten built-in voices, saves a choice into th
 
 async function launchResidentWithPinnedVoice(daemon: DaemonHandle) {
   const launchVoice = "supertonic-3/M5";
-  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Release Captain", voice: launchVoice }, persona: { personaId: "builtin:code-risk-reviewer" },
     workspace: { defaultRepoRoot: daemon.repo },
   } });
@@ -319,7 +319,7 @@ test("the transcript retries a typed request marker with Voice addressing off an
   }
 });
 
-test("direct answers follow explicit scope and addressed intent, and signed finals hide the native receipt", async ({ dashboard: page, daemon }) => {
+test("the conversation composer uses typed spoken requests and direct answers follow scope and addressed intent", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
   await enableVoice(daemon);
   await page.goto(daemon.baseURL + "/#/settings/feature-flags");
@@ -353,13 +353,12 @@ test("direct answers follow explicit scope and addressed intent, and signed fina
     await page.goto(daemon.baseURL + "/#/fleet");
     await page.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: /Finch/ }).first().click();
     const box = page.getByPlaceholder(/^Reply to this session/);
-    const choice = page.getByRole("checkbox", { name: "Answer aloud", exact: true });
-    await expect(choice).toBeEnabled({ timeout: 30_000 });
-    await choice.check();
-    await box.fill("What is the fixture build status?");
-    await capture(page.locator(".transcript-compose").filter({ has: choice }), "one-send-choice");
+    const composer = page.locator(".transcript-compose").filter({ has: box });
+    await expect(composer.getByRole("button", { name: "Send", exact: true })).toBeEnabled({ timeout: 30_000 });
+    await expect(composer.getByRole("checkbox", { name: /^Answer aloud/ })).toHaveCount(0);
+    await box.fill("Answer aloud: what is the fixture build status?");
+    await capture(composer, "conversation-composer");
     await box.press("Enter");
-    await expect(choice).not.toBeChecked();
     const writtenAnswer = page.getByRole("article").filter({ has: page.getByText("The build passed.", { exact: true }) });
     await expect(writtenAnswer).toBeVisible();
     await expect(writtenAnswer).not.toContainText("[mission-control:final receipt=");
@@ -418,7 +417,7 @@ test("direct answers follow explicit scope and addressed intent, and signed fina
     } finally { await other.close(); }
     await expect(page.getByText("The second build passed.", { exact: true }).first()).toBeVisible({ timeout: 30_000 });
     await expect.poll(() => heard(speaker.lastAudio)).toEqual({ voice: identity.voiceId, text: "The second build passed." });
-    await capture(page.locator(".transcript").filter({ has: choice }).first(), "direct-answer-conversation");
+    await capture(page.locator(".transcript").filter({ has: box }).first(), "direct-answer-conversation");
     const pasted = "Answer aloud: this line is copied from a transcript.";
     await page.context().grantPermissions(["clipboard-write"], { origin: daemon.baseURL });
     await page.evaluate(value => navigator.clipboard.writeText(value), pasted);
@@ -448,8 +447,7 @@ test("direct answers follow explicit scope and addressed intent, and signed fina
     try {
       await shortcut.set(true);
       await expect.poll(async () => (await state()).mode).toBe("push-to-talk");
-      await choice.check();
-      await box.fill("Report the fixture build status while I hold the talk key.");
+      await box.fill("Answer aloud: report the fixture build status while I hold the talk key.");
       const accepted = page.waitForResponse(response => response.ok() && response.url().endsWith("/inject"));
       await box.press("Enter");
       const { pendingTurn } = await (await accepted).json();
@@ -489,15 +487,6 @@ test("direct answers follow explicit scope and addressed intent, and signed fina
     await box.press("Enter");
     await edit.click();
     await expect(box).toHaveValue(command);
-    await expect(choice).not.toBeChecked();
-    await box.fill("Check the queued build.");
-    await choice.check();
-    await box.press("Enter");
-    await edit.click();
-    await expect(box).toHaveValue("Check the queued build.");
-    await expect(choice).toBeChecked();
-    await capture(page.locator(".transcript-compose").filter({ has: choice }), "recalled-one-send-choice");
-    await choice.uncheck();
     await box.fill("Did CI pass? Answer aloud.");
     const image = await page.evaluateHandle(() => {
       const png = atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
@@ -515,18 +504,37 @@ test("direct answers follow explicit scope and addressed intent, and signed fina
     expect(attachmentSend.answerAloud).toBeUndefined();
     await edit.click();
     await expect(box).toHaveValue(attachmentSend.text);
-    await expect(choice).not.toBeChecked();
-    await box.fill(attachmentSend.text.replace("Did CI pass?", "Did the CI build pass?"));
+    const correctedText = attachmentSend.text.replace("Did CI pass?", "Did the CI build pass?");
+    await box.fill(correctedText);
     const correction = page.waitForResponse(response => response.ok() && response.url().endsWith("/inject"));
     await box.press("Enter");
     expect((await correction).request().postDataJSON().answerCommand).toBe(true);
     await edit.click();
-    await box.fill(attachmentSend.text.replace(" Answer aloud.", ""));
+    await expect(box).toHaveValue(correctedText);
+    await box.fill(correctedText.replace(" Answer aloud.", ""));
     const edited = page.waitForResponse(response => response.ok() && response.url().endsWith("/inject"));
     await box.press("Enter");
     const editedTurn = (await (await edited).json()).pendingTurn;
     expect(editedTurn.answerChoice).toBeUndefined();
     expect(editedTurn.answerCommand).toBeUndefined();
+
+    await test.step("Resending a recalled legacy reply drops its checked spoken-answer choice", async () => {
+      await expect(box).toHaveValue("");
+      const text = "Check the legacy queued build.";
+      const { pendingTurn } = await api<{ pendingTurn: { answerChoice?: boolean } }>(
+        daemon, "/api/sessions/" + encodeURIComponent(agent.id) + "/inject",
+        { text, buffer: true, answerAloud: true },
+      );
+      expect(pendingTurn.answerChoice).toBe(true);
+      const legacyRow = page.locator(".pending-turn").filter({ has: page.getByText(text, { exact: true }) });
+      await legacyRow.getByRole("button", { name: "Edit", exact: true }).click();
+      await expect(box).toHaveValue(text);
+      const resent = page.waitForResponse(response => response.ok() && response.url().endsWith("/inject"));
+      await box.press("Enter");
+      const payload = (await resent).request().postDataJSON();
+      expect(payload.text).toBe(text);
+      expect(payload).not.toHaveProperty("answerAloud");
+    });
 
     // The console hands its Send shortcut to the transcript. Mount the real fallback
     // without that owner, just as the ActionBar voice-indicator spec does.
@@ -707,6 +715,45 @@ test("typed work speaks its start and a private final cue with direct answers of
     await expect.poll(() => heard(speaker.lastAudio)).toEqual({ voice: identity.voiceId, text: "My reply is ready." });
     expect(speaker.audioCount).toBe(2);
     await peer.close();
+  } finally { await speaker.exit(); }
+});
+
+// The dominant reason staged replies never confirmed: Claude's parent chain branches at
+// parallel tool results and continues through scaffolding attachments, so the final the
+// agent staged was never attributed to its request and its line never queued.
+test("a Claude work final reached through parallel tool results and an attachment speaks its completion cue once", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice-spoken-replies", enabled: true }, "PUT");
+  const speaker = await beSpeaker(daemon);
+  try {
+    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    const replies = page.getByRole("region", { name: "Spoken replies" });
+    const completion = replies.getByRole("checkbox", { name: "Completion acknowledgment", exact: true });
+    await completion.check();
+    await expect(completion).toBeChecked();
+    await replies.getByRole("button", { name: /^Download/ }).click();
+    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.");
+    const session = await runningAgent(page, daemon, "Finch");
+    const identity = await api<SpeakerSummary>(daemon, "/api/voice/speakers?session=" + encodeURIComponent(session.id));
+    await api(daemon, "/api/ui/config", { layout: "console", conversationView: "chat" }, "PUT");
+    await page.goto(daemon.baseURL + "/#/fleet");
+    await page.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: /Finch/ }).first().click();
+    const composer = page.getByPlaceholder(/^Reply to this session/);
+    await composer.fill("Fix CI for the spoken adapter probe with parallel checks.");
+    await composer.press("Enter");
+    await expect(page.getByRole("article").getByText("The probe passed.", { exact: true })).toBeVisible({ timeout: 30_000 });
+    const delivery = () => withDaemonDb(daemon, db => db.prepare(`SELECT request_id, receipt, staged_at, final_record_id, final_evidence
+      FROM operator_request_deliveries WHERE session_id = ? AND reply_kind = 'work'`).get(session.id));
+    // Staged with ordinary instructions: native ownership, not a receipt, attributes the final.
+    await expect.poll(() => delivery()?.staged_at).toEqual(expect.any(Number));
+    expect(delivery()?.receipt).toBeNull();
+    await expect.poll(() => delivery()?.final_record_id, { timeout: 15_000 }).toEqual(expect.any(String));
+    expect(delivery()?.final_evidence).toBe("parent-chain");
+    await expect.poll(() => heard(speaker.lastAudio), { timeout: 20_000 }).toEqual({ voice: identity.voiceId, text: "My reply is ready." });
+    const key = announcementKey.final(identity.sourceKey, String(delivery()!.request_id));
+    expect(withDaemonDb(daemon, db => db.prepare("SELECT handed_at FROM voice_announcements WHERE event_key = ?").get(key))?.handed_at).toBeTruthy();
+    expect(speaker.audioCount).toBe(1);
+    await capture(page.getByRole("article").filter({ hasText: "The probe passed." }).last(), "parallel-tools-final");
   } finally { await speaker.exit(); }
 });
 

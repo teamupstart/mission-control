@@ -5,6 +5,8 @@ import { REPORT_GUIDANCE_RULES, type ReportMute } from "@shared/reports.ts";
 import { api } from "../lib/api.ts";
 import { relativeTime } from "../lib/format.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 
 /**
  * Settings > Reports: the two noise controls that are settings rather than inbox
@@ -32,16 +34,18 @@ export function ReportsSettingsPanel({
   /** Injectable so a render test can own the clock. */
   now?: number;
 }): React.JSX.Element {
+  // Under the `inbox-title-bar` preview a mute silences notifications only: Settings > Inbox's
+  // Reports category and each report's Dismiss decide what the inbox lists.
+  const notifyOnly = useFeatureFlag(INBOX_TITLE_BAR_FLAG_ID);
   return (
     <section className="settings-section reports-settings" aria-label="Reports">
       <p className="settings-hint settings-blurb">
-        For when agent reports get chatty. Change when agents are told to post a report, and mute
-        an agent whose reports you do not want to hear about. A muted agent can still post: its
-        reports raise no notification and are not listed in the inbox or the to read figure, and
-        they stay in its conversation.
+        {notifyOnly
+          ? "For when agent reports get chatty. Change when agents are told to post a report, and mute an agent whose reports you do not want to be notified about. A muted agent can still post: its reports raise no notification, and they stay listed in the inbox and in its conversation."
+          : "For when agent reports get chatty. Change when agents are told to post a report, and mute an agent whose reports you do not want to hear about. A muted agent can still post: its reports raise no notification and are not listed in the inbox or the to read figure, and they stay in its conversation."}
       </p>
       <GuidanceEditor initial={initialGuidance} />
-      <MutedAgents mutes={mutes} now={now} />
+      <MutedAgents mutes={mutes} now={now} notifyOnly={notifyOnly} />
     </section>
   );
 }
@@ -163,7 +167,7 @@ function mutedAuthorLabel(mute: ReportMute): string {
   return mute.isReferenceName ? quotedReferenceName(mute.authorName) : mute.authorName;
 }
 
-function MutedAgents({ mutes, now }: { mutes: readonly ReportMute[]; now?: number }): React.JSX.Element {
+function MutedAgents({ mutes, now, notifyOnly }: { mutes: readonly ReportMute[]; now?: number; notifyOnly: boolean }): React.JSX.Element {
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const unmute = (mute: ReportMute) => {
@@ -185,9 +189,9 @@ function MutedAgents({ mutes, now }: { mutes: readonly ReportMute[]; now?: numbe
         <div>
           <h4>Muted agents</h4>
           <p className="settings-hint">
-            Their reports raise no notification and are not listed in the inbox. Nothing is marked
-            read, so unmuting lists every report still waiting. A notification that arrived before
-            the mute still opens its report.
+            {notifyOnly
+              ? "Their reports raise no notification. They stay listed in the inbox, and nothing is marked read. A notification that arrived before the mute still opens its report."
+              : "Their reports raise no notification and are not listed in the inbox. Nothing is marked read, so unmuting lists every report still waiting. A notification that arrived before the mute still opens its report."}
           </p>
         </div>
       </div>

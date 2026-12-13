@@ -477,6 +477,8 @@ export async function createRuntime(
         ...(options.appendSystemPrompt.length > 0
           ? { appendSystemPromptOverride: (base) => [...base, ...options.appendSystemPrompt] }
           : {}),
+        // Merged after Pi's own skill folders on every load, so a clear keeps them too.
+        ...(options.additionalSkillPaths?.length ? { additionalSkillPaths: [...options.additionalSkillPaths] } : {}),
       },
     });
     options.signal?.throwIfAborted();
@@ -630,7 +632,7 @@ async function loadOverride(): Promise<PiSdk | null> {
 /** What the shipped driver uses. Tests replace the whole object. */
 export const defaultPiSdkDeps: PiSdkDeps = {
   async repositories(cwd) {
-    const { configuredGitHubRepositories } = await import("../../inspector/github.ts");
+    const { configuredGitHubRepositories } = await import("../../github/repository.ts");
     return (await configuredGitHubRepositories(cwd)).map(({ owner, repo }) => `${owner}/${repo}`.toLowerCase());
   },
   async load(): Promise<PiSdk> {

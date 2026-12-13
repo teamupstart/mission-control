@@ -1,4 +1,4 @@
-import type { ResidentLaunchAuthorization, SessionControlAuthorization, SessionSettingsAuthorization } from "@shared/session-control-authorization.ts";
+import type { ResidentLaunchAuthorization, SessionControlAuthorization, SessionSettingsAuthorization, WorkflowDecisionAuthorization } from "@shared/session-control-authorization.ts";
 
 // Kept outside React's refresh boundary, like the public-report click capability.
 const capability = typeof window === "undefined"
@@ -25,4 +25,12 @@ export function authorizeSessionSettings(input: SessionSettingsAuthorization): b
  */
 export function authorizeResidentLaunch(input: ResidentLaunchAuthorization): boolean {
   return capability !== null && window.missionDesktop?.authorizeResidentLaunch?.(capability, input) === true;
+}
+
+export function canAuthorizeWorkflowDecision(): boolean {
+  return capability !== null && typeof window.missionDesktop?.authorizeWorkflowDecision === "function";
+}
+
+export function authorizeWorkflowDecision(input: WorkflowDecisionAuthorization): boolean {
+  return capability !== null && window.missionDesktop?.authorizeWorkflowDecision?.(capability, input) === true;
 }

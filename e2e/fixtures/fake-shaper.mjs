@@ -6,6 +6,7 @@
 //   degraded  one fallback entry, and says it is degraded
 //   slow      waits `ms` (default 20 s) before answering, so its call times out
 //   garbage   prints something that is not JSON
+//   file      two entries whose bodies end in a newline, as a file read does
 //   brief     one entry named for the task it was asked about, so two tasks' sections differ
 //   route     a router: `route <name>:<point>[,<name>:<point>...]` answers those skills, each
 //             with a fixed reason id, as FR-04's `route_skills` would
@@ -34,6 +35,16 @@ switch (mode) {
       guidance: [
         { id: "payments/idempotency", title: "Idempotent charges", body: `Charge each key once in ${request.repo.name}.` },
         { id: "payments/retries", title: "Retry budget", body: "Back off exponentially and stop after five attempts." },
+      ],
+    });
+    break;
+  case "file":
+    // Bodies shaped like file reads: each ends in a newline, and one has a blank-line run of its own.
+    reply({
+      version: "e2e-file-1",
+      guidance: [
+        { id: "AGENTS.md", title: "AGENTS.md", body: "# Agents\n\nRun the tests before you push.\n" },
+        { id: "docs/style.md", title: "docs/style.md", body: "Prefer small functions.\n\n\nName things plainly.\n" },
       ],
     });
     break;

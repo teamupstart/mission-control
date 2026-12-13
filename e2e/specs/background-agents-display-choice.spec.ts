@@ -236,8 +236,8 @@ test("one radio switches the board card and the conversation between sub-cards a
   await expect(popover).toHaveCount(0);
   await expect(chip).toBeFocused();
   await expect(chip).toHaveAttribute("aria-expanded", "false");
-  // And a press outside closes it too.
-  await chip.click();
+  // Reopen from the focus Escape restored, then dismiss with an outside click.
+  await dashboard.keyboard.press("Enter");
   await expect(popover).toBeVisible();
   await dashboard.locator("main.board").click({ position: { x: 4, y: 4 } });
   await expect(popover).toHaveCount(0);
@@ -339,7 +339,7 @@ test("a resident visitor card carries the chip under Chip and popover, and its s
     persona: { personaId: personas.find((p) => p.name === "Code Risk Reviewer")!.id },
     workspace: { defaultRepoRoot: daemon.repo },
     execution: { model: "claude-fable-5" },
-    loop: { delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
+    loop: { enabled: true, delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
   } });
   await request(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: "launch-ledger-keeper" });
   let sessionId = "";

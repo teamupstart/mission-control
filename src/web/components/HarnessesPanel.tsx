@@ -1,7 +1,6 @@
 import { AgentEnvironmentSettings } from "./AgentEnvironmentSettings.tsx";
 import { useEffect, useState } from "react";
 import {
-  AGENT_TYPES,
   type AdvisorChoice,
   type AgentType,
   type SessionRuntime,
@@ -29,7 +28,10 @@ import {
   capabilitiesFor,
   resolveSessionRuntime,
   sdkRuntimeUnsupportedWhy,
+  visibleAgentTypes,
 } from "@shared/harness-capabilities.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { piManagedRuntimeReady } from "@shared/pi-managed-runtime.ts";
 import { resolveTerminalBackend, type TerminalBackendId } from "@shared/terminal.ts";
 import type { SetupChecksView } from "@shared/setup-catalog.ts";
@@ -61,49 +63,33 @@ import {
 // changes what happens to every future dispatch.
 
 /**
- * One card per harness, derived from the union rather than listed here.
- *
- * A hand-kept list is how a harness ends up dispatchable but missing its settings card,
- * with nothing failing to compile to say so. Order is `AGENT_TYPES`' order, which is
- * the order this section has always shown.
+ * Compute visible harness cards and auto-mode summaries from the live flag state
+ * rather than freezing `AGENT_TYPES` at module load, so live feature-flag toggles
+ * update open Settings windows immediately without reload.
  */
-const HARNESS_CARDS: { agent: AgentType; label: string }[] = AGENT_TYPES.map((agent) => ({
-  agent,
-  label: AGENT_IDENTITY[agent].label,
-}));
-
-/**
- * Who the auto-mode switch reaches, and who it does not - read off the declared
- * `permissionModes.onDispatch` posture plus either an argv renderer or an SDK runtime,
- * rather than off a harness name.
- *
- * Every sentence on that row named an agent, and each was its own literal ("claude
- * only", "Every Claude session…", "Codex support comes later"). Pi would have left all
- * three describing a grid that no longer matched, with nothing failing to compile to say
- * so - and "Codex support comes later" is a promise this panel is in no position to make
- * on the harness's behalf.
- */
-const AUTO_AGENTS = autoModeAgents();
-const AUTO_LABEL = agentList(AUTO_AGENTS, "and");
-const AUTO_EXCLUDED = AGENT_TYPES.filter((a) => !AUTO_AGENTS.includes(a));
-const AUTO_SDK_ONLY = AUTO_AGENTS.filter((agent) => {
-  const capabilities = capabilitiesFor(agent);
-  return !capabilities.permissionModes?.launchArgs && capabilities.runtimes.includes("sdk");
-});
-
-/**
- * What "auto mode" is called, when every harness it reaches calls it the same thing.
- *
- * Null when they disagree, and the sentence then falls back to the declared posture
- * rather than naming one harness's spelling over another's - the alternative being a
- * settings row that promises a mode half the grid does not have.
- */
-const AUTO_MODE_LABEL = ((): string | null => {
+function harnessPanelMeta(geminiEnabled: boolean): {
+  cards: { agent: AgentType; label: string }[];
+  autoAgents: AgentType[];
+  autoLabel: string;
+  autoExcluded: AgentType[];
+  autoSdkOnly: AgentType[];
+  autoModeLabel: string | null;
+} {
+  const visible = visibleAgentTypes(geminiEnabled);
+  const cards = visible.map((agent) => ({ agent, label: AGENT_IDENTITY[agent].label }));
+  const autoAgents = autoModeAgents().filter((agent) => visible.includes(agent));
+  const autoLabel = agentList(autoAgents, "and");
+  const autoExcluded = visible.filter((agent) => !autoAgents.includes(agent));
+  const autoSdkOnly = autoAgents.filter((agent) => {
+    const capabilities = capabilitiesFor(agent);
+    return !capabilities.permissionModes?.launchArgs && capabilities.runtimes.includes("sdk");
+  });
   const labels = new Set(
-    AUTO_AGENTS.map((a) => permissionModeDisplay(capabilitiesFor(a).permissionModes!.onDispatch)?.label),
+    autoAgents.map((agent) => permissionModeDisplay(capabilitiesFor(agent).permissionModes!.onDispatch)?.label),
   );
-  return labels.size === 1 ? ([...labels][0] ?? null) : null;
-})();
+  const autoModeLabel = labels.size === 1 ? ([...labels][0] ?? null) : null;
+  return { cards, autoAgents, autoLabel, autoExcluded, autoSdkOnly, autoModeLabel };
+}
 
 /**
  * The badge on a harness's card, capability-derived and never a literal harness name.
@@ -116,6 +102,13 @@ const AUTO_MODE_LABEL = ((): string | null => {
  *    `autoModeUnsupportedWhy` as its title - the sentence saying which of the two
  *    absences this is - so the reason is on the card, not just in the master row.
  */
+/** The clause about terminal dispatches, for a harness that has a terminal runtime at all. */
+function terminalTreatment(agent: AgentType): string {
+  return capabilitiesFor(agent).runtimes.includes("terminal")
+    ? "; terminal dispatches use the harness's own launch treatment instead"
+    : "";
+}
+
 function CardBadge({
   agent,
   label,
@@ -140,7 +133,7 @@ function CardBadge({
   if (!autoMode) return null;
   const tooltip = capabilities.permissionModes?.launchArgs
     ? `Dispatched ${label} sessions launch in ${modeLabel} permission mode via a launch flag, even while a folder-trust dialog hides the mode footer.`
-    : `Embedded ${label} dispatches start in ${modeLabel} through their driver; terminal dispatches use the harness's own launch treatment instead.`;
+    : `Embedded ${label} dispatches start in ${modeLabel} through their driver${terminalTreatment(agent)}.`;
   return (
     <Tooltip label={tooltip}>
       <span className="skill-badge skill-badge-always-on">auto mode on</span>
@@ -399,13 +392,16 @@ function HarnessCard({
   const sdkWhy = sdkRuntimeUnsupportedWhy(agent);
   // oxlint-disable-next-line repository/agent-comparison -- The panel reports readiness for the Pi SDK installation.
   const piSdkBlocked = agent === "pi" && !piSdkReady;
-  const hasAdvisor = capabilitiesFor(agent).advisor !== null;
+  const capabilities = capabilitiesFor(agent);
+  const hasEffort = capabilities.effort !== null;
+  const hasAdvisor = capabilities.advisor !== null;
+  const terminalHandoff = capabilities.resumes ? " Choose Continue in terminal when you want to take over." : "";
   const runtimeNote =
     runtime === null
       ? `Loading saved runtime default for ${label}.`
       : (sdkWhy ??
         (resolved?.runtime === "sdk"
-          ? "They run inside Mission Control on the Agent SDK - no terminal pane, questions answered from the card, and Continue in terminal when you want to take over."
+          ? `They run inside Mission Control on the Agent SDK with no terminal pane and questions answered from the card.${terminalHandoff}`
           : resolvedTerminal.backend
             ? "They run in a terminal pane using the terminal selected above."
             : "They run in a terminal pane, selecting an available multiplexer or terminal app automatically."));
@@ -440,26 +436,30 @@ function HarnessCard({
             <ModelCatalogOptions catalog={models} includeHints={false} />
           </select>
         </Tooltip>
-        <label className="harness-card-field-label" htmlFor={effortId}>
-          Effort
-        </label>
-        <Tooltip label={`How much reasoning effort every dispatched ${label} session starts with`}>
-          <select
-            id={effortId}
-            className="harnesses-select"
-            value={effort ?? ""}
-            disabled={disabled}
-            onChange={(e) => onEffort((e.target.value || null) as ThinkingLevel | null)}
-            aria-label={`Default effort for dispatched ${label} sessions`}
-          >
-            <option value="">Harness default</option>
-            {capabilitiesFor(agent).effort?.levels.map((level) => (
-              <option key={level} value={level}>
-                {level}
-              </option>
-            ))}
-          </select>
-        </Tooltip>
+        {hasEffort && (
+          <>
+            <label className="harness-card-field-label" htmlFor={effortId}>
+              Effort
+            </label>
+            <Tooltip label={`How much reasoning effort every dispatched ${label} session starts with`}>
+              <select
+                id={effortId}
+                className="harnesses-select"
+                value={effort ?? ""}
+                disabled={disabled}
+                onChange={(e) => onEffort((e.target.value || null) as ThinkingLevel | null)}
+                aria-label={`Default effort for dispatched ${label} sessions`}
+              >
+                <option value="">Harness default</option>
+                {capabilitiesFor(agent).effort?.levels.map((level) => (
+                  <option key={level} value={level}>
+                    {level}
+                  </option>
+                ))}
+              </select>
+            </Tooltip>
+          </>
+        )}
         {/* Read off the capability, so a harness gains this row by declaring an advisor. */}
         {hasAdvisor && (
           <AdvisorDefaultField
@@ -475,7 +475,8 @@ function HarnessCard({
         {/* Rendered only for a harness that DECLARES the runtime, never for one we hope
             will get a driver later: the row would be a toggle that changes nothing. The
             absence is stated in the card's note below, composed from the capability. */}
-        {!sdkWhy && resolved && (
+        {/* A harness with one runtime (Gemini runs on agy acp only) has nothing to choose. */}
+        {!sdkWhy && resolved && capabilitiesFor(agent).runtimes.length > 1 && (
           <>
             <label className="harness-card-field-label" htmlFor={runtimeId}>
               Runtime
@@ -527,9 +528,13 @@ function HarnessCard({
         {model
           ? `Dispatched ${label} sessions are launched with --model ${model}.`
           : `Dispatched ${label} sessions are launched with no --model flag, so ${label} uses its own configured model.`}{" "}
-        {effort
-          ? `They start with ${effort} reasoning effort.`
-          : `Effort stays whatever ${label} has configured.`}{" "}
+        {hasEffort && (
+          <>
+            {effort
+              ? `They start with ${effort} reasoning effort.`
+              : `Effort stays whatever ${label} has configured.`}{" "}
+          </>
+        )}
         {runtimeNote}
         {resolved?.unknown && (
           <>
@@ -606,6 +611,15 @@ export function HarnessesPanel({
   setup?: SetupChecksView | null;
 }): React.JSX.Element {
   const { config, update, error } = state;
+  const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
+  const {
+    cards: harnessCards,
+    autoAgents,
+    autoLabel,
+    autoExcluded,
+    autoSdkOnly,
+    autoModeLabel,
+  } = harnessPanelMeta(geminiEnabled);
   const piSdkReady = piManagedRuntimeReady({
     piCliInstalled: setup?.piCliReady === true,
     piExtensionInstalled: setup?.piExtensionReady === true,
@@ -628,33 +642,33 @@ export function HarnessesPanel({
         <div className="kb-row-text">
           <span className="kb-row-label">
             Auto mode on dispatch
-            {AUTO_EXCLUDED.length > 0 && (
-              <Tooltip label={AUTO_EXCLUDED.map((a) => autoModeUnsupportedWhy(a)).join(" ")}>
+            {autoExcluded.length > 0 && (
+              <Tooltip label={autoExcluded.map((a) => autoModeUnsupportedWhy(a)).join(" ")}>
                 <span className="skill-badge skill-badge-agent">
-                  {AUTO_AGENTS.join(" / ")} only
+                  {autoAgents.join(" / ")} only
                 </span>
               </Tooltip>
             )}
           </span>
           <span className="kb-row-desc">
-            When enabled, every {AUTO_LABEL} session dispatched from Mission Control starts in{" "}
+            When enabled, every {autoLabel} session dispatched from Mission Control starts in{" "}
             <strong>
-              {AUTO_MODE_LABEL
-                ? `${AUTO_MODE_LABEL} permission mode`
+              {autoModeLabel
+                ? `${autoModeLabel} permission mode`
                 : "its harness's declared auto-mode posture"}
             </strong>
             .{" "}
-            {AUTO_SDK_ONLY.map((agent) => (
+            {autoSdkOnly.map((agent) => (
               <span key={agent}>
                 For {AGENT_IDENTITY[agent].label}, embedded dispatches apply that posture through
-                the driver; terminal dispatches use the harness's own launch treatment instead.{" "}
+                the driver{terminalTreatment(agent)}.{" "}
               </span>
             ))}
           </span>
         </div>
         <div className="kb-row-controls">
           <Tooltip
-            label={`Start every dispatched ${AUTO_LABEL} session with its harness's declared auto-mode posture`}
+            label={`Start every dispatched ${autoLabel} session with its harness's declared auto-mode posture`}
           >
             <label className="skill-switch">
               <input
@@ -662,7 +676,7 @@ export function HarnessesPanel({
                 checked={autoMode}
                 disabled={!config}
                 onChange={(e) => void update({ autoModeOnDispatch: e.target.checked })}
-                aria-label={`Start every dispatched ${AUTO_LABEL} session with its harness's declared auto-mode posture`}
+                aria-label={`Start every dispatched ${autoLabel} session with its harness's declared auto-mode posture`}
               />
             </label>
           </Tooltip>
@@ -673,7 +687,7 @@ export function HarnessesPanel({
         <h4>Per harness</h4>
       </div>
       <div className="harness-cards">
-        {HARNESS_CARDS.map((card) => (
+        {harnessCards.map((card) => (
           <HarnessCard
             key={card.agent}
             agent={card.agent}

@@ -21,7 +21,7 @@ Walking back from the design, which the request names as the final experience. W
 1. **Glance.** While Claude keeps working, a toast says a worker asks a question. The band above the prompt reads a worst-state glyph, `Mission Control  2 running · 4 waiting · 4/20 slots`, and a `1 Open` button. There is no status line entry since version 22. When nothing needs the person the band becomes one dim idle row with the same global counts and no button (D64, proposed against spec version 23).
 2. **One pane.** `1` at an empty prompt, `/mission-dispatch inbox`, or the launcher's Check in opens the Mission Control pane. Claude Code draws it docked on the right when its fullscreen layout has room, and inline above the prompt otherwise. It is the same in iTerm2, Terminal.app, tmux and herdr.
 3. **Four tabs.** Needs you (`i`), Tasks (`t`), Workflows (`w`) and Residents (`r`). Since version 22 the last two, and chat, are a preview (section 11).
-   - Needs you lists every decision, oldest first: task questions, plans and reviews to approve, and resident requests, then blocked workflow runs.
+   - Needs you lists every decision in any repository, oldest first: task questions, plans and reviews to approve, and resident requests, then blocked workflow runs. Every tab is global and groups its rows as `THIS REPO  {repoName} · n` then `OTHER REPOS · n` (a proposed spec revision, pending a human's acceptance).
    - Tasks groups work as running (with slots) and ready (with the PR and its checks), then one line of queued and shelved counts. Needs you items are not repeated there (version 22).
    - Workflows shows each run's stage strip `start › work › review › pr › merge` with its checks and any blocked reason.
    - Residents shows each loop's state (working, waiting on you, waiting for wake, paused) with Run now and Pause or Resume.
@@ -152,7 +152,7 @@ Merge waves: (1) WP1; (2) WP2a, WP2b, WP3, WP8, WP18; (3) WP13, WP16, WP6a; (4) 
 These were asked as selectable decisions in the dashboard on revision 1. You picked the recommended option for all four, chose **Stop after this plan** for the phased follow-up, and approved the bundle.
 
 1. **Terminal runtime (D50).** Recommended: withdraw WP10 from v1. The design says nothing depends on tmux or herdr, and chat no longer needs a pane. The alternative keeps WP10 and F8's jump as an optional v1 extra.
-2. **Residents with no repository (D51).** Recommended: show them in every home session, since built-in residents such as Agent Shepherd may have no repository. The alternative shows only residents attached to this repository.
+2. **Residents with no repository (D51).** Recommended: show them in every home session, since built-in residents such as Agent Shepherd may have no repository. The alternative shows only residents attached to this repository. Superseded for the pane: the Residents tab is global and groups residents as this repository's, then other repositories'.
 3. **When the pane opens (D52).** Recommended: only when asked, because an unasked open is placed only from 144 columns and would surprise people. The alternative also opens it at a fresh start when something already needs the person.
 4. **How version 8 lands in Commonroom.** Recommended: publish it as version 8 directly, as versions 1 to 7 were. The alternative files it as a proposal for a person to accept on the website.
 

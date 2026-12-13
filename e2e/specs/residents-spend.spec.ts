@@ -16,7 +16,7 @@ for (const [agent, model] of [
     // Seed a saved model, including ids newer than the discovered catalog, without a cap.
     const created = await page.request.post(`${daemon.baseURL}/api/residents/profiles`, { data: { settings: {
       identity: { name: "Agent Wrangler" }, instructions: { markdown: "Watch the fleet." },
-      execution: { agent, model }, loop: { spendCapUsd: null },
+      execution: { agent, model }, loop: { enabled: true, spendCapUsd: null },
     } } });
     expect(created.ok(), await created.text()).toBe(true);
     const profile = await created.json() as ResidentProfile;
@@ -104,6 +104,12 @@ test("an inherited unpriced model names the resolved default and preserves the c
   await editor.getByLabel("Profile instructions").fill("Watch the fleet.");
   await editor.getByRole("combobox", { name: "Harness" }).selectOption("codex");
   const model = editor.getByRole("combobox", { name: "Model", exact: true });
+  // A new profile starts on call, which runs no guardrails: the unpriced default blocks nothing.
+  await expect(editor.getByRole("radio", { name: /^Wakes only when I talk to it/ })).toBeChecked();
+  await expect(editor.getByLabel("Spend per 24 hours (USD)", { exact: true })).toHaveCount(0);
+  await expect(model).not.toHaveAccessibleDescription(/Spend cap/);
+  await expect(editor.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+  await editor.getByRole("radio", { name: /^Keeps working on a loop/ }).check();
   await expect(model).toHaveValue("");
   await expect(model).toHaveAccessibleDescription(/Spend cap unavailable for unpriced-inherited-model/);
   await expect(editor.getByLabel("Spend per 24 hours (USD)", { exact: true })).toHaveValue("20");
@@ -119,6 +125,7 @@ test.describe("unpriced live catalog choices", () => {
   test("marks an unpriced live option before selection and shows adjacent guidance after selection", async ({ dashboard: page, daemon }) => {
     await page.goto(`${daemon.baseURL}/#/residents/new`);
     const editor = page.getByRole("region", { name: "New resident profile" });
+    await editor.getByRole("radio", { name: /^Keeps working on a loop/ }).check();
     await editor.getByLabel("Name", { exact: true }).fill("Live catalog watcher");
     await editor.getByLabel("Profile instructions").fill("Watch the fleet.");
     await editor.getByRole("combobox", { name: "Harness" }).selectOption("codex");
@@ -175,6 +182,7 @@ for (const inherited of ["gpt-6-sol", "unpriced-delayed-default"]) {
     try {
       await page.goto(`${daemon.baseURL}/#/residents/new`);
       const editor = page.getByRole("region", { name: "New resident profile" });
+      await editor.getByRole("radio", { name: /^Keeps working on a loop/ }).check();
       await editor.getByLabel("Name", { exact: true }).fill("Pending defaults");
       await editor.getByLabel("Profile instructions").fill("Watch the fleet.");
       await editor.getByRole("combobox", { name: "Harness" }).selectOption("codex");
@@ -224,6 +232,7 @@ for (const failure of ["http", "network"] as const) {
       : route.abort("failed"));
     await page.goto(`${daemon.baseURL}/#/residents/new`);
     const editor = page.getByRole("region", { name: "New resident profile" });
+    await editor.getByRole("radio", { name: /^Keeps working on a loop/ }).check();
     await editor.getByLabel("Name", { exact: true }).fill("Failed defaults");
     await editor.getByLabel("Profile instructions").fill("Watch the fleet.");
     await editor.getByRole("combobox", { name: "Harness" }).selectOption("codex");

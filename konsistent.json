@@ -11,10 +11,7 @@
           "bin.ts",
           "control.ts",
           "detect.ts",
-          "hooks.ts",
           "model-catalog.ts",
-          "sdk.ts",
-          "sdk-deps.ts",
           "transcript.ts"
         ],
         "haveType": "directory"
@@ -25,17 +22,32 @@
       "paths": "src/server/harness/{harness}",
       "must": [
         {
+          "name": "harness-sdk-modules",
+          "description": "Require sdk.ts and sdk-deps.ts: every adapter ships an embedded SDK driver.",
+          "must": {
+            "haveFiles": ["sdk.ts", "sdk-deps.ts"]
+          }
+        },
+        {
+          "name": "harness-hooks-module",
+          "description": "Require hooks.ts for adapters that ingest lifecycle hooks. Gemini runs on agy acp, whose driver reports its own events, and declares hooks as null in the harness registry.",
+          "excludeFiles": ["src/server/harness/gemini"],
+          "must": {
+            "haveFiles": ["hooks.ts"]
+          }
+        },
+        {
           "name": "harness-usage-module",
-          "description": "Require usage.ts for adapters that track usage. Claude declares usage as null in the harness registry.",
-          "excludeFiles": ["src/server/harness/claude"],
+          "description": "Require usage.ts for adapters that track usage from their own files. Claude declares usage as null in the harness registry, and Gemini's agy driver records per-turn tokens itself.",
+          "excludeFiles": ["src/server/harness/claude", "src/server/harness/gemini"],
           "must": {
             "haveFiles": ["usage.ts"]
           }
         },
         {
           "name": "harness-launch-module",
-          "description": "Require launch.ts for adapter launch preparation. Claude uses the dispatcher and shared harness launch-argument renderers.",
-          "excludeFiles": ["src/server/harness/claude"],
+          "description": "Require launch.ts for adapter launch preparation. Claude uses the dispatcher and shared harness launch-argument renderers, and Gemini has no terminal launch: its agy acp arguments live in acp-launch.ts.",
+          "excludeFiles": ["src/server/harness/claude", "src/server/harness/gemini"],
           "must": {
             "haveFiles": ["launch.ts"]
           }

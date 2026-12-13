@@ -357,8 +357,27 @@ test("file actions own Shift+F, Shift+O, and l and every default round-trips fro
     chordFromEvent(key("g", { ctrl: true })),
     // `[`, fold the session rail. Uncased, so it is spelled as typed with no shift token.
     chordFromEvent(key("[")),
+    // `i`, open or close the Inbox (the `inbox-title-bar` preview).
+    chordFromEvent(key("i")),
+    // Shift+I, the session's Intent tab (the `editable-intent` preview). The same "i" as the
+    // Inbox's, so shift has to survive the round trip for the two to be different keys.
+    chordFromEvent(key("I", { shift: true })),
+    // Shift+C, the Copilot console (the `copilot` preview). The same "c" as the bare `complete`
+    // chord and ⌃C, so shift has to survive the round trip for all three to differ.
+    chordFromEvent(key("C", { shift: true })),
   ]);
   for (const a of ACTIONS) assert.ok(producible.has(a.defaultBinding), `${a.id} unreachable`);
+});
+
+test("the session Intent tab is Shift+I on the selection, gated by the editable-intent flag", () => {
+  const intent = ACTIONS.find((a) => a.id === "sessionIntent");
+  assert.ok(intent, "sessionIntent missing from the customizable registry");
+  assert.equal(intent.defaultBinding, "shift+i");
+  assert.equal(intent.group, "selection");
+  assert.equal(intent.featureFlag, "editable-intent");
+  assert.equal(chordFromEvent(key("I", { shift: true })), "shift+i");
+  // No other action defaults to it.
+  assert.equal(ACTIONS.filter((a) => a.defaultBinding === "shift+i").length, 1);
 });
 
 test("context menu is one global action with Shift+F10 as its customizable chord", () => {
@@ -550,6 +569,27 @@ test("settings search is a global action defaulting to ⌘K, and it rebinds and 
   resetBinding("settingsSearch");
   assert.equal(stored().settingsSearch, undefined);
   assert.equal(sent().settingsSearch, undefined);
+});
+
+test("inbox is a global toggle defaulting to i, gated by the inbox-title-bar flag, and it rebinds and resets", () => {
+  const inbox = ACTIONS.find((a) => a.id === "inbox");
+  assert.ok(inbox, "inbox missing from the customizable registry");
+  assert.equal(inbox.group, "global");
+  assert.equal(inbox.label, "Open Inbox");
+  assert.equal(inbox.defaultBinding, "i");
+  assert.equal(inbox.featureFlag, "inbox-title-bar");
+  assert.equal(chordFromEvent(key("i")), "i");
+  // `e` keeps its contextual behaviour beside it.
+  assert.equal(ACTIONS.find((a) => a.id === "review")?.defaultBinding, "e");
+  // The gated actions: no other shortcut changes with a flag.
+  assert.deepEqual(ACTIONS.filter((a) => a.featureFlag).map((a) => a.id), ["inbox", "copilotConsole", "sessionIntent"]);
+
+  setBinding("inbox", "shift+u");
+  assert.equal(stored().inbox, "shift+u");
+  assert.equal(sent().inbox, "shift+u");
+  resetBinding("inbox");
+  assert.equal(stored().inbox, undefined);
+  assert.equal(sent().inbox, undefined);
 });
 
 // ---- the override store ----

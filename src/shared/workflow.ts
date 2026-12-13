@@ -18,6 +18,7 @@ import type {
 import { providerModelDefault } from "./model.ts";
 import { launchEffortLevels } from "./harness-capabilities.ts";
 import type { ThinkingLevel } from "./types.ts";
+import type { IntentActor, IntentSurface } from "./intent.ts";
 import { repoAllowlisted } from "./allowlist.ts";
 import { parseBuiltinWorkflowVersionId } from "./builtin-workflow.ts";
 
@@ -916,12 +917,17 @@ export interface WorkflowSubmissionEvidenceCoverage {
 }
 
 export const WORKFLOW_PERSONA_MODEL_ENV = "WORKFLOW_PERSONA_MODEL";
-export const WORKFLOW_PERSONA_MODEL_SPEC: ModelChoiceSpec = {
-  label: "Workflow Persona",
-  envVar: `MISSION_${WORKFLOW_PERSONA_MODEL_ENV}`,
-  fallback: providerModelDefault("claude", "balanced"),
-  blurb: "Reviews workflow evidence with this Persona. An individual Persona override wins.",
-};
+
+/** Workflow Personas have their own Claude default. Other jobs use their existing tiers. */
+export function workflowPersonaModelSpec(runner: LlmRunnerId, codexModels?: readonly string[]): ModelChoiceSpec {
+  return {
+    label: "Workflow Persona",
+    envVar: `MISSION_${WORKFLOW_PERSONA_MODEL_ENV}`,
+    // oxlint-disable-next-line repository/agent-comparison -- Personas have their own Claude fallback.
+    fallback: runner === "claude" ? "claude-sonnet-5-5" : providerModelDefault(runner, "balanced", codexModels),
+    blurb: "Reviews workflow evidence with this Persona. An individual Persona override wins.",
+  };
+}
 
 /**
  * Where an imported Persona's guidance came from, so drift against it can be SEEN.
@@ -1068,7 +1074,12 @@ export function personaEffortLevels(
   model: string | null,
 ): readonly ThinkingLevel[] {
   if (runner !== null) return launchEffortLevels(runner, model);
-  const [first, ...rest] = LLM_RUNNER_IDS;
+  // A provider with no effort control at all (Gemini) cannot be asked for any level: it runs
+  // at its own default and the routing line says the level was unsupported. Counting it here
+  // would empty the intersection and take effort away from every inheriting Persona, so only
+  // providers that offer levels decide which ones survive whatever Inherit resolves to.
+  const [first, ...rest] = LLM_RUNNER_IDS.filter((id) => launchEffortLevels(id, null).length > 0);
+  if (!first) return [];
   return launchEffortLevels(first, model).filter((level) =>
     rest.every((id) => launchEffortLevels(id, model).includes(level)));
 }
@@ -3567,6 +3578,18 @@ export interface WorkflowPolicy {
    * grants, and nobody on it would have been asked anything.
    */
   checksEnabled: boolean;
+  /**
+   * Whether a Claude Code home session adds the repository it starts in to `repoAllowlist`.
+   *
+   * On for a fresh install, whose first start records it. An install that existed before, with or
+   * without a saved policy, keeps it off until the operator turns it on, so the allowlist they curated stays the trust
+   * boundary (`keepPreFieldCommandConsent`). Where it is on, opening Claude in a repository is
+   * consent for Mission Control's workflows there, Live delivery and Command nodes alike. Only the allowlist moves:
+   * a `liveEnabled` someone switched off stays off. The daemon applies it when a home session
+   * registers (`src/server/home-dispatch/trust.ts`); a worker never registers, so an agent
+   * cannot trust a repository by starting in it. Operator-only, like the allowlist itself.
+   */
+  autoTrustRepos: boolean;
 }
 
 /**
@@ -3628,6 +3651,8 @@ export const DEFAULT_WORKFLOW_POLICY: WorkflowPolicy = {
   },
   // Authorised, and gated on `repoAllowlist` exactly as `liveEnabled` is - see the field.
   checksEnabled: true,
+  // See the field: on for a fresh install; a stored policy from before it existed reads it as off.
+  autoTrustRepos: true,
 };
 
 /** The default policy under the legacy wire shape: no commands, because none are stored. */
@@ -3916,8 +3941,21 @@ export const WORKFLOW_CHECK_STATUSES = [
 ] as const;
 export type WorkflowCheckStatus = (typeof WORKFLOW_CHECK_STATUSES)[number];
 
+/**
+ * A proved check run whose pooled worktree could not be handed back (Lease-owned slot state).
+ * The run's result stands and nothing waits on the worktree. It records what happened when the
+ * check finished, not the slot's current state: reclamation or the pool's rebuild takes the
+ * slot from there. `reason` is the hand-back failure, for the record.
+ */
+export interface WorkflowCheckHandBack {
+  ok: false;
+  reason: string;
+}
+
 export interface WorkflowCheckOutcome {
   localInspector?: LocalInspectorReview;
+  /** See `WorkflowCheckHandBack`. Absent whenever the worktree was handed back. */
+  handBack?: WorkflowCheckHandBack;
   status: WorkflowCheckStatus;
   review?: CodeRabbitReviewSummary;
   warning?: string;
@@ -4119,6 +4157,8 @@ export interface WorkflowCompletionClaim {
   evidenceFingerprint: string;
   expectedIntent: SessionIntentGuard | null;
   expectedContinuationPacket?: string;
+  /** Digest of operator answers shown to the prompted completion verifier. */
+  expectedOperatorAnswersDigest?: string;
   /** Comparison guard for verified plan ownership; never selects or creates a binding. */
   expectedPlanPublication?: PlanPublicationContext;
 }
@@ -4476,6 +4516,8 @@ export type WorkflowRunIntentSnapshot = WorkflowSteeringContext & {
    */
   fingerprint: string;
   frozenAt: number;
+  /** Last recorded decision ordinal at freeze. Older snapshots use the timestamp alone. */
+  decisionOrderAtFreeze?: number;
 };
 
 /**
@@ -4562,6 +4604,40 @@ export interface WorkflowRunCriteria {
   compactedAt: number;
 }
 
+/**
+ * One later intent the operator applied to a run in progress (docs/plans/editable-intent, phase 3).
+ *
+ * A run still freezes its intent at creation, and that copy stays write-once. An adoption is the
+ * one exception, and only the operator makes one: their edit or card answer while the run is live,
+ * or **Apply to this run**. The run then reviews the newest adoption, its next round compacts
+ * criteria from it once, and no judge pass from `afterRound` or earlier is reused.
+ */
+export interface WorkflowRunIntentAdoption {
+  /** 1 for the run's first adoption, then 2, 3 and so on. */
+  sequence: number;
+  /** The conversation's intent version this adoption carries. */
+  objectiveVersion: number;
+  /** The change-log row that caused it, or null when none was found. */
+  changeId: number | null;
+  actor: IntentActor;
+  surface: IntentSurface | null;
+  /** The run's newest round when the adoption was written. */
+  afterRound: number;
+  createdAt: number;
+}
+
+/** How a run's intent compares with its conversation's, for the Runs page's Intent tab. */
+export interface WorkflowRunIntentCurrency {
+  /** The intent version the run reviews, or null when its frozen intent carried no version. */
+  reviewingVersion: number | null;
+  /** The conversation's intent version now, or null when it cannot be read. */
+  liveVersion: number | null;
+  /** The conversation's intent moved on and this run has not adopted it. */
+  behind: boolean;
+  /** **Apply to this run** is offered: behind, live, frozen, and the `editable-intent` preview is on. */
+  canApply: boolean;
+}
+
 /** Recovery operations offered by the daemon. Phase strings are display data for clients. */
 export type WorkflowRecoveryOperation =
   | "resubmit" | "resubmit-unchanged" | "retry" | "grant-rounds"
@@ -4577,8 +4653,14 @@ export interface WorkflowRunRecovery {
     refusal: string | null;
     unchanged: "repository" | "snapshot" | null;
     requestId: string | null;
+    /** Explicit retry of this submission's reserved repository capture. */
+    captureSubmissionId?: WorkflowSubmissionId;
+    /** A fresh round with new evidence is also available beside this reserved capture. */
+    freshRoundAvailable?: boolean;
   } | null;
   grantRounds: number;
+  /** `retry` re-sends a session action packet that was refused, so nothing was typed. */
+  redeliversSessionAction?: boolean;
 }
 
 export interface WorkflowRun {
@@ -4649,6 +4731,12 @@ export interface WorkflowRun {
    * the meantime rather than freezing an empty criteria set.
    */
   criteria?: WorkflowRunCriteria | null;
+  /**
+   * The newest intent the operator applied to this run, when there is one. `intent` and
+   * `criteria` above are then that adoption's, and the intent the run was created with is kept
+   * unchanged in storage. Absent on a run with no adoption.
+   */
+  intentAdoption?: Pick<WorkflowRunIntentAdoption, "sequence" | "objectiveVersion" | "afterRound" | "createdAt">;
   /**
    * The repair round this run's Command execution budgets start counting from, or null to
    * count every execution the run has made.
@@ -4774,6 +4862,7 @@ export function manualWorkflowTriggerRequestId(
 
 /** Daemon-owned structural facts frozen with a Persona attempt, without authored prose. */
 export interface WorkflowPersonaReviewInput {
+  fallbackRunner?: "codex";
   version: 1;
   /** Ordered submission row IDs. Older review inputs resolve from their captured context. */
   citationManifest?: { images: string[]; artifacts: string[] };
@@ -4900,6 +4989,8 @@ export interface WorkflowDelivery {
   payloadPrunedAt?: number | null;
 }
 
+export const PERSONA_TURN_LIMIT = "persona_turn_limit";
+
 export interface WorkflowLlmCall {
   id: WorkflowLlmCallId;
   runId: WorkflowRunId;
@@ -4939,6 +5030,21 @@ export interface WorkflowHumanDecision {
     id: string;
   };
 }
+
+/** Complete decisions must fit in one review prompt section. */
+export const WORKFLOW_OPERATOR_ANSWERS_BYTES = 200_000;
+export const WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE =
+  "The complete operator decision history exceeds the review prompt budget. Start a new run with the current requirements stated together.";
+
+/** An operator's recorded answer to a session question after the run froze its intent. */
+export type WorkflowOperatorAnswer = {
+  answeredAt: number;
+  answer: string;
+} & ({ reviewId: string; question: string } | {
+  decisionId: string;
+  /** Optional for submissions captured before direct decisions carried scope. */
+  scope?: { runId: string; repositoryRoot: string | null };
+});
 
 export interface PersonaFeedbackSummary {
   omittedBefore?: number;
@@ -5005,6 +5111,7 @@ export type WorkflowContextSnapshot = WorkflowSteeringContext & {
     sourceNoteKey: string;
   };
   humanDecisions: WorkflowHumanDecision[];
+  operatorAnswers?: WorkflowOperatorAnswer[];
   /**
    * Digest of only intent-bearing inputs: raw/refined goal and genuine human decision text.
    * Optional so snapshots captured before stable criterion reuse remain readable.
@@ -5055,6 +5162,8 @@ export type WorkflowContextSnapshot = WorkflowSteeringContext & {
     workingTreeStatusTruncated: boolean;
     transcript: WorkflowTranscriptMessage[];
     transcriptAnchor: number | null;
+    /** Opaque file identity and prefix proof for resuming this submission's frozen window. */
+    transcriptSeal?: { file: string; prefix: string } | null;
     transcriptTruncated: boolean;
     /** Bytes from older retained turns dropped to keep newest transcript evidence in budget. */
     transcriptOmittedHeadBytes?: number;
@@ -5230,6 +5339,12 @@ export interface WorkflowRunSummary {
    * single-repo session's markup is unchanged.
    */
   repoRoot?: string | null;
+  /**
+   * The newest intent the operator applied to the run (editable intent, phase 3), by its sequence.
+   * Absent when none was, so a run with no adoption costs nothing; a surface that reads the run's
+   * intent rereads when it moves.
+   */
+  intentAdoptionSequence?: number;
   status: WorkflowRunStatus;
   phase: string;
   /** Computed alongside every summary, including pages and SSE updates. Never persisted. */
@@ -5406,6 +5521,10 @@ export interface WorkflowRunDetail {
    * the "the grant did nothing" report all over again.
    */
   repairGrant?: WorkflowRunRepairGrant | null;
+  /** Each later intent the operator applied to this run, oldest first. Absent from older daemons. */
+  intentAdoptions?: WorkflowRunIntentAdoption[];
+  /** Whether the run reviews its conversation's current intent. Null without a readable conversation. */
+  intentCurrency?: WorkflowRunIntentCurrency | null;
   /**
    * Why the resumption observer last declined to open the next round on this run, if it did.
    *

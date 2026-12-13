@@ -24,7 +24,7 @@ import {
   type TelemetrySourceIdentity,
 } from "@shared/telemetry.ts";
 import { openDb } from "../db.ts";
-import { prObservationBytesSql, UNDELIVERED_STATES, UNDELIVERED_STATES_SQL } from "./schema.ts";
+import { prObservationBytesSql, TERMINAL_STATES_SQL, UNDELIVERED_STATES, UNDELIVERED_STATES_SQL } from "./schema.ts";
 export { journalBacklog } from "./journal-backlog.ts";
 import { digest, stableJson } from "./identity.ts";
 
@@ -1366,6 +1366,9 @@ export function resetUsedBytesCache(): void {
 
 // ---- retention ----
 
+const prunePayloadSql = `UPDATE telemetry_journal
+  SET payload_pruned_at = ?, facts_json = '{}', refs_json = '{}', bytes = 0`;
+
 /** Drop the payload of journal rows that are past the window AND already projected. */
 export function pruneJournalPayloads(
   d: DatabaseSync,
@@ -1374,17 +1377,23 @@ export function pruneJournalPayloads(
   now: number,
   limit: number,
 ): number {
-  const result = d
-    .prepare(
-      `UPDATE telemetry_journal SET payload_pruned_at = ?, facts_json = '{}', refs_json = '{}', bytes = 0
-        WHERE seq IN (
-          SELECT seq FROM telemetry_journal
-           WHERE payload_pruned_at IS NULL AND observed_at < ? AND seq <= ?
-           ORDER BY seq ASC LIMIT ?
-        )`,
-    )
-    .run(now, olderThan, consumedThrough, limit);
-  return Number(result.changes);
+  return Number(d.prepare(`${prunePayloadSql} WHERE seq IN (
+    SELECT seq FROM telemetry_journal WHERE payload_pruned_at IS NULL AND observed_at < ? AND seq <= ?
+    ORDER BY observed_at, seq LIMIT ?
+  )`).run(now, olderThan, consumedThrough, limit).changes);
+}
+
+/** Select a bounded batch once so later chunks do not revisit future-dated rows. */
+export function pressurePayloadSequences(d: DatabaseSync, now: number, consumedThrough: number, limit: number): number[] {
+  return d.prepare(`SELECT seq FROM telemetry_journal INDEXED BY telemetry_journal_payload_seq
+    WHERE payload_pruned_at IS NULL AND observed_at < ? AND seq <= ? ORDER BY seq LIMIT ?`)
+    .all(now, consumedThrough, limit).map(row => Number(row.seq));
+}
+
+/** The pressure pass owns the writer transaction from selection through the last chunk. */
+export function pruneSelectedPayloads(d: DatabaseSync, now: number, sequences: number[]): number {
+  return Number(d.prepare(`${prunePayloadSql} WHERE seq IN (SELECT value FROM json_each(?))`)
+    .run(now, JSON.stringify(sequences)).changes);
 }
 
 /** Drop pruned journal rows whose dedupe identity has also aged past the reducer window. */
@@ -1394,7 +1403,7 @@ export function pruneJournalRows(d: DatabaseSync, olderThan: number, limit: numb
       `DELETE FROM telemetry_journal WHERE seq IN (
          SELECT seq FROM telemetry_journal
           WHERE payload_pruned_at IS NOT NULL AND observed_at < ?
-          ORDER BY seq ASC LIMIT ?
+          ORDER BY observed_at, seq LIMIT ?
        )`,
     )
     .run(olderThan, limit);
@@ -1431,7 +1440,7 @@ export function releaseTerminalBatchPayloads(
     .prepare(
       `DELETE FROM telemetry_batches WHERE id IN (
          SELECT dl.batch_id FROM telemetry_delivery dl
-          WHERE dl.state IN ('accepted','rejected','expired') AND dl.updated_at < ?
+          WHERE dl.state IN ${TERMINAL_STATES_SQL} AND dl.batch_created_at IS NOT NULL AND dl.updated_at < ?
           LIMIT ?
        )`,
     )
@@ -1460,9 +1469,9 @@ export function pruneTerminalDeliveries(
     .prepare(
       `DELETE FROM telemetry_delivery WHERE batch_id IN (
          SELECT dl.batch_id FROM telemetry_delivery dl
-          WHERE dl.state IN ('accepted','rejected','expired')
+          WHERE dl.state IN ${TERMINAL_STATES_SQL}
             AND dl.updated_at < ?
-            AND dl.batch_id NOT IN (SELECT id FROM telemetry_batches)
+            AND dl.batch_created_at IS NULL
           LIMIT ?
        )`,
     )
@@ -1475,7 +1484,7 @@ export function pruneOrphanedContexts(d: DatabaseSync): number {
   const result = d
     .prepare(
       `DELETE FROM telemetry_contexts
-        WHERE id NOT IN (SELECT DISTINCT context_id FROM telemetry_journal)`,
+        WHERE NOT EXISTS (SELECT 1 FROM telemetry_journal WHERE context_id = telemetry_contexts.id)`,
     )
     .run();
   return Number(result.changes);
@@ -1499,8 +1508,8 @@ export function pruneOrphanedResources(d: DatabaseSync): number {
   const result = d
     .prepare(
       `DELETE FROM telemetry_resources
-        WHERE id NOT IN (SELECT DISTINCT resource_id FROM telemetry_journal)
-          AND id NOT IN (SELECT DISTINCT resource_id FROM telemetry_series)`,
+        WHERE NOT EXISTS (SELECT 1 FROM telemetry_journal WHERE resource_id = telemetry_resources.id)
+          AND NOT EXISTS (SELECT 1 FROM telemetry_series WHERE resource_id = telemetry_resources.id)`,
     )
     .run();
   return Number(result.changes);

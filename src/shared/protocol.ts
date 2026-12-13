@@ -4,17 +4,18 @@ export { shapingConfigView, ShapingIntentSchema, ShapingTestRequestSchema } from
 export type { ShapingConfigView, UnsupportedShaperView } from "./shaping.ts";
 import type { TaskSkillPrompt } from "./shaping.ts";
 import { INBOX_MESSAGE_KINDS, type InboxMessageKind } from "./inbox.ts";
-import { TASK_RETENTION_DEFAULT_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MAX_DAYS } from "./worktree-retention.ts";
+import { TASK_RETENTION_DEFAULT_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MAX_DAYS, RECOVERY_DIFF_RETENTION_DEFAULT_DAYS, RECOVERY_DIFF_RETENTION_MIN_DAYS, RECOVERY_DIFF_RETENTION_MAX_DAYS } from "./worktree-retention.ts";
 import { PLAN_APPROVAL_DECISION, PlanIdentitySchema, PlanReviewInputSchema, TaskPlanInputChangeSchema, TaskPlanInputsSchema } from "./managed-plans.ts";
 import { workflowFindingReason } from "./workflow-reasons.ts";
 import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "./builtin-workflow.ts";
+import { INTENT_PROPOSAL_DECISION } from "./intent.ts";
 import { z } from "zod";
 import { ModelIdSchema } from "./model-id.ts";
 import { boundedRecord, partialPatch } from "./zod-shapes.ts";
 import { SESSION_PAUSE_MODES, SESSION_PAUSE_REASONS } from "./pause.ts";
 import { PlanPublicationContextSchema } from "./plan-publication.ts";
 import { WRAPUP_MODES, WRAPUP_TRIGGERS } from "./queue.ts";
-import { WORKTREE_INVENTORY_LIMITS } from "./worktrees.ts";
+import { WORKTREE_INVENTORY_LIMITS, parseLeftoverCheckoutId } from "./worktrees.ts";
 import { STACK_DEPTH_LIMITS } from "./stacking.ts";
 import { HOOK_BACKGROUND_TASKS_MAX, HOOK_SUBAGENT_TEXT_MAX } from "./hook-subagents.mjs";
 import {
@@ -34,6 +35,7 @@ import {
   taskKindPersonaRefusal,
 } from "./task.ts";
 import { LaunchResidentSchema, NewResidentProfileSettingsSchema, ResidentProfileRevisionRequestSchema } from "./residents.ts";
+import { ResidentProfileOverridesSchema } from "./resident-overrides.ts";
 import type { GrillFirstTaskKind, HarnessLaunchedTaskKind } from "./task.ts";
 import {
   PipelineActionRequestSchema,
@@ -50,11 +52,15 @@ import { dependencyKey as dependencyInputKey } from "./task-dependency.ts";
 import { CHEAP_ACTIONS, DIVERGENCE_KINDS, SKIP_REASONS } from "./foreman.ts";
 import { FOREMAN_MODEL_ROLES } from "./foreman-models.ts";
 import { LLM_JOB_IDS } from "./llm-jobs.ts";
-import { CLAUDE_TRANSPORTS, CODEX_TRANSPORTS, LLM_RUNNER_IDS } from "./llm.ts";
+import { INTENT_MISMATCH_GAP_MAX, INTENT_MISMATCH_GAPS_MAX, INTENT_MISMATCH_REASON_MAX, INTENT_MISMATCH_TRIGGERS } from "./intent.ts";
+import { CLAUDE_TRANSPORTS, CODEX_TRANSPORTS, GEMINI_TRANSPORTS, LLM_RUNNER_IDS } from "./llm.ts";
 import { RASTER_IMAGE_MIME_TYPES } from "./images.ts";
 import { REVIEW_SNOOZE_DELAY_IDS } from "./review-snooze.ts";
+import type { StallKind } from "./stall.ts";
+import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { MEANWHILE_MAX_CHARS, oneLine } from "./async-input.ts";
 import { VOICE_UI_DEFAULTS, VoiceRevisionSchema, VoiceUiConfigPatchSchema, VoiceUiConfigSchema } from "./voice.ts";
+import { COPILOT_CONSOLE_DEFAULTS, CopilotConsoleConfigPatchSchema, CopilotConsoleConfigSchema } from "./copilot-console.ts";
 import { SpokenNameSchema } from "./voice-names.ts";
 import { REPORT_GUIDANCE_LIMIT, REPORT_ID_PATTERN, REPORT_LIMITS, REPORT_READ_ALL_BATCH } from "./reports.ts";
 import {
@@ -176,6 +182,8 @@ import {
   WORKFLOW_EVIDENCE_READINESS_WARNING_CODES,
   WORKFLOW_MISSING_PR_ACTIONS,
   WORKFLOW_EXECUTION_LIMITS,
+  WORKFLOW_OPERATOR_ANSWERS_BYTES,
+  WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE,
   WORKFLOW_STEERING_LIMITS,
   WORKFLOW_GATE_WAIT_REASONS,
   WORKFLOW_GOAL_PROVENANCE_SIGNALS,
@@ -280,7 +288,7 @@ const harnessEffortSchema = (agent: (typeof AGENT_TYPES)[number]) =>
 export const HOOK_PR_URLS_MAX = 100;
 
 /** Terminal env the hook / MCP client captures, used to bind an event to a session. */
-const EnvSchema = z
+export const EnvSchema = z
   .object({
     tmuxPane: z.string().optional(),
     weztermPane: z.string().optional(),
@@ -498,6 +506,8 @@ export const SendTextSchema = z.object({
   answerAloud: z.boolean().optional(),
   /** Command classification before attachments, trimming, or clipboard edits changed the delivered text. */
   answerCommand: z.boolean().optional(),
+  /** The queued row this draft was recalled from. A recalled spoken message stays a voice request. */
+  recalledTurnId: z.string().min(1).max(256).optional(),
   text: z.string().min(1),
   /** Whether to submit (press Enter) after typing. Default true. */
   submit: z.boolean().optional().default(true),
@@ -720,6 +730,8 @@ export const CreateReviewSchema = z
      * its agent is the one told how to carry on without an answer (`ReviewItem.snoozable`).
      */
     snoozable: z.boolean().optional(),
+    /** Whether this input question may supply a recorded workflow decision. */
+    workflowDecisionEligible: z.boolean().optional(),
     /**
      * The MCP child can return a receipt instead of long-polling, for a question and for a plan
      * form. The daemon decides how the ask waits and answers
@@ -750,6 +762,10 @@ export const CreateReviewSchema = z
     message: "only kind 'input' can offer Remind me later",
     path: ["snoozable"],
   })
+  .refine((r) => r.kind === "input" || r.workflowDecisionEligible !== true, {
+    message: "only kind 'input' can supply workflow decisions",
+    path: ["workflowDecisionEligible"],
+  })
   .refine((r) => r.kind === "input" || r.meanwhile === undefined, {
     message: "only kind 'input' can carry a meanwhile line",
     path: ["meanwhile"],
@@ -760,6 +776,12 @@ export const CreateReviewSchema = z
   })
   .refine((r) => r.kind !== "input" || (r.decisions?.length ?? 0) <= 1, {
     message: "kind 'input' carries at most one decision",
+    path: ["decisions"],
+  })
+  // Reserved for intent cards, which Mission Control files itself (`fileIntentProposal`): a review
+  // carrying it is read as a card, so no caller may file one.
+  .refine((r) => !r.decisions?.some((d) => d.id === INTENT_PROPOSAL_DECISION), {
+    message: `decision id '${INTENT_PROPOSAL_DECISION}' is reserved for Mission Control's intent cards`,
     path: ["decisions"],
   })
   .superRefine((r, ctx) => {
@@ -1108,7 +1130,9 @@ export type PlanDecisionAnswerInput = z.infer<typeof PlanDecisionAnswerSchema>;
  * answers stay out of the conversation the human is credited with.
  */
 export const ResolveReviewSchema = z.object({
+  goalAmendmentClick: z.uuid().optional(),
   voiceSubmitId: z.uuid().optional(),
+  workflowDecisionRequestId: z.uuid().optional(),
   action: z.enum(["approve", "reject", "answer", "dismiss"]),
   response: z.string().nullable().optional().default(null),
   selections: z.array(PlanDecisionAnswerSchema).max(MAX_PLAN_DECISIONS_WITH_APPROVAL)
@@ -1122,6 +1146,15 @@ export const ResolveReviewSchema = z.object({
    * only beside `action: "answer"`.
    */
   approveFutureBundles: z.boolean().optional(),
+  /**
+   * An intent card's answer (docs/plans/editable-intent, plan section 4): the text in the card's
+   * box, which **Accept** applies. Checked against `INTENT_MAX` when parsed (declared further down).
+   */
+  intentText: z.string().refine((text) => text.length <= INTENT_MAX, "The intent is too long.").optional(),
+  /** "Stop asking about intent changes for this task", ticked on an intent card. Honoured with either answer. */
+  stopAskingIntent: z.boolean().optional(),
+  /** The request id of a desktop click armed for the card's session (contract C7). Labels the surface only. */
+  intentClick: z.uuid().optional(),
 }).transform((resolution) => ({
   ...resolution,
   response: resolution.action === "dismiss" ? null : resolution.response,
@@ -1631,6 +1664,12 @@ export const DispatchSchema = z
   });
 export type Dispatch = z.infer<typeof DispatchSchema>;
 
+/**
+ * The label every task a tour creates carries. A tour's own work never counts toward anything the
+ * operator earns: the achievements tracker excludes tasks and sessions with this label.
+ */
+export const TOUR_DEMO_LABEL = "tour-demo";
+
 /** The exact brief rendered in Dispatch and enforced by the temporary tour endpoint. */
 export const SEE_WORK_TOUR_DEMO_INTENT = [
   "[Mission Control See the work tour demo]",
@@ -1655,12 +1694,12 @@ export const WORKFLOWS_TOUR_PREVIEW_INTENT = [
 /**
  * A tour's one deliberately narrow dispatch input.
  *
- * The browser chooses an existing repository, while the daemon owns every other launch
- * property. Keeping model, prompt, tools, and outcome off this body prevents a temporary
- * product-tour route from becoming a second general-purpose dispatcher.
+ * The browser chooses an existing repository. The optional expected model checks that the
+ * preview is current; the daemon still owns the actual model and other launch properties.
  */
 export const TourDispatchSchema = z.object({
   repoRoot: z.string().min(1),
+  expectedModel: ModelIdSchema.optional(),
 });
 export type TourDispatch = z.infer<typeof TourDispatchSchema>;
 
@@ -1851,6 +1890,49 @@ export const DismissAttentionItemsSchema = z
     items: z.array(AttentionDismissalWriteSchema).min(1).max(ATTENTION_DISMISSAL_LIMITS.keysPerRequest),
   })
   .strict();
+
+/**
+ * The Stuck rules a "Remind me later" can name: every `StallKind`. A snooze hides only the rule
+ * it names, so a session that stalls under another rule shows its Stuck row at once.
+ */
+export const ATTENTION_SNOOZE_RULES = [
+  "escalated",
+  "silent-working",
+  "unfinished-work",
+  "workflow-parked",
+] as const satisfies readonly StallKind[];
+/** A stall rule a Stuck snooze can name. */
+export type AttentionSnoozeRule = (typeof ATTENTION_SNOOZE_RULES)[number];
+// Every rule a stall can fire under can be snoozed: a kind missing here fails to compile.
+const _everyStallKindSnoozable: Exclude<StallKind, AttentionSnoozeRule> extends never ? true : never = true;
+void _everyStallKindSnoozable;
+
+/**
+ * A Stuck row the operator asked to be reminded about later (`attention_snoozes`), as
+ * `GET /api/attention/snoozes` returns it. `itemId` is the row's own id, `stuck:<sessionId>`, so a
+ * session holds at most one. It hides the row while the stall's rule is `rule` and the daemon's
+ * clock is before `until`; the daemon's snooze sweep deletes it once `until` has passed.
+ */
+export interface AttentionSnooze {
+  itemId: string;
+  rule: AttentionSnoozeRule;
+  until: number;
+  snoozedAt: number;
+}
+
+/**
+ * Remind me later on a Stuck row (`POST /api/attention/snoozes`). The daemon computes `until` from
+ * its own clock and the chosen preset, so no browser clock is ever stored. A newer snooze of the
+ * same row replaces the older one.
+ */
+export const SnoozeAttentionItemSchema = z
+  .object({
+    itemId: z.string().regex(/^stuck:./).max(ATTENTION_DISMISSAL_LIMITS.itemIdLength),
+    rule: z.enum(ATTENTION_SNOOZE_RULES),
+    delay: z.enum(REVIEW_SNOOZE_DELAY_IDS),
+  })
+  .strict();
+export type SnoozeAttentionItem = z.infer<typeof SnoozeAttentionItemSchema>;
 
 /**
  * Start a report session for one launch failure (`POST /api/launch-failures/report`).
@@ -2049,10 +2131,48 @@ export const McpUpdateTaskSchema = UpdateTaskFieldsSchema.omit({
   additionalRepositories: z.array(z.string().trim().min(1)).max(MAX_TASK_EXTRA_REPOS).optional(),
 }).strict();
 
+/**
+ * A further pull request the task's own session opened in its primary repository beside
+ * `prUrl`, such as one layer of a stack it split its change into. `holdsCompletion` is true
+ * while it is still open on an episode the task owns: the task does not complete, close its
+ * session or release its dependents on a merge until every such pull request has merged,
+ * closed, or been resolved by an operator's Mark done.
+ */
+export interface McpTaskStackedPr {
+  prUrl: string;
+  state: "open" | "merged" | "closed" | "resolved";
+  holdsCompletion: boolean;
+  /**
+   * Opened from a branch not built on the task's own branch and still holding: whether it
+   * belongs to the task is the operator's decision. It holds until it merges or closes, or
+   * until Mark done resolves it.
+   */
+  awaitingDecision: boolean;
+}
+
+export interface McpTaskStackOwnershipConflict {
+  prUrl: string;
+  otherTaskIds: string[];
+}
+
 /** Durable task facts plus pull request references, without session-private state. */
 export type McpTaskSnapshot = Task & {
   prUrl: string | null;
   repoPrs: TaskRepoPrSummary[];
+  /** Present only when the task's session opened more than one pull request in a repository. */
+  stackedPrs?: McpTaskStackedPr[];
+  /**
+   * Present only when the base of such a stack is also another task's own pull request. The
+   * task's merges do not complete it, and its dependents wait, until an operator decides with
+   * Mark done.
+   */
+  stackOwnershipConflicts?: McpTaskStackOwnershipConflict[];
+  /**
+   * Present only while such a stack holds the task and includes a pull request opened from a
+   * branch not built on the task's own: whether it belongs to the task is the operator's call,
+   * whichever pull request the poller adopted as the primary. Mark done resolves it.
+   */
+  stackDecisionPrs?: string[];
   /** The after-work prompt of the launch `shaping` describes, when one was written. */
   shapingAfterWork?: TaskSkillPrompt;
 };
@@ -2586,10 +2706,12 @@ export const ForemanConfigSchema = z.object({
    * Whether mockups and other explicit review-only artifacts are retired at completion
    * instead of reaching any automatic wrap-up action.
    *
-   * The classifier reads the resolved objective and, when available, the completed diff's
-   * paths. It stays independent from `skipScoutWrapup`: a ship-kind task can still request
-   * only mockups, while a scout task can also match both safeguards. On by default to keep
-   * No-Mistakes Review and Straight-to-PR for work that actually asks for implementation.
+   * The task kind decides which evidence the classifier reads. A ship or bugfix task, or a
+   * chat with a Workflow, is judged only by the completed diff's paths: its kind and Workflow
+   * already say its output ships for review, so its wording never retires it. A scout or a
+   * session with no task is also judged by the resolved objective. It stays independent from
+   * `skipScoutWrapup`: a scout task can match both safeguards. On by default to keep
+   * No-Mistakes Review and Straight-to-PR for work that actually produced an implementation.
    */
   skipReviewArtifactWrapup: z.boolean().default(true),
   /**
@@ -2710,8 +2832,9 @@ export const ForemanConfigSchema = z.object({
       claude: ModelIdSchema.nullable().default(null),
       codex: ModelIdSchema.nullable().default(null),
       pi: ModelIdSchema.nullable().default(null),
+      gemini: ModelIdSchema.nullable().default(null),
     })
-    .prefault({ claude: null, codex: null, pi: null }),
+    .prefault({ claude: null, codex: null, pi: null, gemini: null }),
   /**
    * The ceiling on how many agents may be running at once before the backlog autopilot
    * stops launching new ones.
@@ -2770,6 +2893,7 @@ export const ForemanConfigPatchSchema = partialPatch(ForemanConfigSchema)
         claude: ModelIdSchema.nullable().optional(),
         codex: ModelIdSchema.nullable().optional(),
         pi: ModelIdSchema.nullable().optional(),
+        gemini: ModelIdSchema.nullable().optional(),
       })
       .optional(),
   })
@@ -3022,6 +3146,13 @@ export const SkillsConfigSchema = z.object({
   enabled: z.boolean().default(false),
   /** Missing row overrides use this policy. Legacy stored rows default to off. */
   defaultSkillEnabled: z.boolean().default(false),
+  /**
+   * "Also install for sessions Mission Control didn't start". Under the `session-scoped-skills`
+   * preview, each session Mission Control launches gets its own skill folder, and the global
+   * skills folders get our links only while this is on. Ignored while that preview is off, when
+   * the links are written as they always were. One switch for every harness; off by default.
+   */
+  globalInstall: z.boolean().default(false),
   /** Catalog id -> enabled. Ids absent from the catalog are ignored, not an error. */
   skills: boundedRecord(z.string(), z.boolean(), SKILLS_CONFIG_MAX_ENTRIES).default({}),
   /**
@@ -3052,9 +3183,23 @@ export const SkillsConfigSchema = z.object({
 });
 export type SkillsConfig = z.infer<typeof SkillsConfigSchema>;
 
+/**
+ * The one-time notice for the first removal of Mission Control's global skill links
+ * (`session-scoped-skills`). Stored once, at that first removal, and never rewritten: its
+ * presence is what keeps the notice to one. `deliveredAt` records when the inbox was given it,
+ * so a removal made before the inbox owner was ready (daemon startup) is still raised once.
+ */
+export const GlobalSkillCleanupNoticeSchema = z.object({
+  removedAt: z.number().int(),
+  /** Each folder links were removed from, with the skill ids whose links went. */
+  removals: z.array(z.object({ folder: z.string(), skills: z.array(z.string()) }).strict()).max(64),
+  deliveredAt: z.number().int().nullable(),
+}).strict();
+export type GlobalSkillCleanupNotice = z.infer<typeof GlobalSkillCleanupNoticeSchema>;
+
 /** Partial update of the skills config from the dashboard. */
 export const SkillsConfigPatchSchema = partialPatch(
-  SkillsConfigSchema.pick({ enabled: true, skills: true, commitPlanHtml: true, planStorage: true, grillFirstKinds: true, alwaysDraftPr: true }),
+  SkillsConfigSchema.pick({ enabled: true, skills: true, commitPlanHtml: true, planStorage: true, grillFirstKinds: true, alwaysDraftPr: true, globalInstall: true }),
 )
   .refine((o) => Object.keys(o).length > 0, { message: "empty config update" });
 export type SkillsConfigPatch = z.infer<typeof SkillsConfigPatchSchema>;
@@ -3421,7 +3566,10 @@ const TerminalBackendSchema = z.enum(TERMINAL_BACKEND_IDS);
  * driver, and flipping the default would move every existing Pi dispatch onto a runtime
  * whose provider credentials, project-trust posture and in-process shell isolation the
  * operator has not looked at yet. It is offered in the Harnesses panel and taken on
- * purpose. Claude and Codex keep the Agent SDK they shipped on.
+ * purpose. Claude and Codex keep the Agent SDK they shipped on. Gemini, a preview harness
+ * that only a switched-on `gemini-integration` flag offers, starts on its embedded ACP
+ * driver; a configuration saved before runtimes were selectable keeps every harness,
+ * Gemini included, on the terminal through `LEGACY_SESSION_RUNTIMES`.
  *
  * Kept beside the schema so the server's first read and the browser's pre-load state
  * cannot disagree.
@@ -3430,6 +3578,7 @@ export const DEFAULT_HARNESSES_SESSION_RUNTIMES = {
   claude: "sdk",
   codex: "sdk",
   pi: "terminal",
+  gemini: "sdk",
 } as const satisfies Record<AgentType, SessionRuntime>;
 
 /** An untouched installation keeps the existing automatic backend selection. */
@@ -3437,6 +3586,7 @@ export const DEFAULT_HARNESSES_TERMINAL_BACKENDS = {
   claude: null,
   codex: null,
   pi: null,
+  gemini: null,
 } as const satisfies Record<AgentType, null>;
 
 /**
@@ -3573,16 +3723,18 @@ export const HarnessesConfigSchema = z.object({
       claude: ModelIdSchema.nullable().default(null),
       codex: ModelIdSchema.nullable().default(null),
       pi: ModelIdSchema.nullable().default(null),
+      gemini: ModelIdSchema.nullable().default(null),
     })
-    .prefault({ claude: null, codex: null, pi: null }),
+    .prefault({ claude: null, codex: null, pi: null, gemini: null }),
   /** Launch-time reasoning effort per harness; null leaves the harness in control. */
   defaultEffort: z
     .object({
       claude: harnessEffortSchema("claude").nullable().default(null),
       codex: harnessEffortSchema("codex").nullable().default(null),
       pi: harnessEffortSchema("pi").nullable().default(null),
+      gemini: harnessEffortSchema("gemini").nullable().default(null),
     })
-    .prefault({ claude: null, codex: null, pi: null }),
+    .prefault({ claude: null, codex: null, pi: null, gemini: null }),
   /**
    * How a dispatched session of each harness is DRIVEN: through a terminal pane, or
    * embedded through the harness's own programmatic interface.
@@ -3602,6 +3754,7 @@ export const HarnessesConfigSchema = z.object({
       claude: StoredSessionRuntimeSchema.default(DEFAULT_HARNESSES_SESSION_RUNTIMES.claude),
       codex: StoredSessionRuntimeSchema.default(DEFAULT_HARNESSES_SESSION_RUNTIMES.codex),
       pi: StoredSessionRuntimeSchema.default(DEFAULT_HARNESSES_SESSION_RUNTIMES.pi),
+      gemini: StoredSessionRuntimeSchema.default(DEFAULT_HARNESSES_SESSION_RUNTIMES.gemini),
     })
     .prefault(DEFAULT_HARNESSES_SESSION_RUNTIMES),
   /**
@@ -3615,6 +3768,7 @@ export const HarnessesConfigSchema = z.object({
       claude: StoredTerminalBackendSchema.default(null),
       codex: StoredTerminalBackendSchema.default(null),
       pi: StoredTerminalBackendSchema.default(null),
+      gemini: StoredTerminalBackendSchema.default(null),
     })
     .prefault(DEFAULT_HARNESSES_TERMINAL_BACKENDS),
   /**
@@ -3644,6 +3798,7 @@ export const HarnessesConfigSchema = z.object({
       claude: HarnessAdvisorDefaultsSchema,
       codex: HarnessAdvisorDefaultsSchema,
       pi: HarnessAdvisorDefaultsSchema,
+      gemini: HarnessAdvisorDefaultsSchema,
     })
     .prefault({}),
 });
@@ -3717,6 +3872,9 @@ const reservedAgentVariables = new Set([
   ...Object.getOwnPropertyNames(Object.prototype), "WORK_UNIT_ID", "TMUX_PANE", "WEZTERM_PANE",
   "ITERM_SESSION_ID", "TERM_PROGRAM", "TRACEPARENT", "TRACESTATE", "RESIDENT_STATE_DIR",
   "GOCACHE", "CODEX_HOME", "CLAUDE_CODE_DISABLE_ADVISOR_TOOL", "ELECTRON_RUN_AS_NODE",
+  // A Gemini launch's private home carries Mission's server and its standing instructions; an
+  // agent environment that named it would replace that home with the operator's.
+  "GEMINI_CLI_HOME",
 ]);
 
 export const AgentEnvironmentConfigSchema = z.object({
@@ -3797,10 +3955,12 @@ export const WorktreeClaimSchema = z.preprocess(dropRetiredClaimSeed, z
   .strict());
 export type WorktreeClaim = z.infer<typeof WorktreeClaimSchema>;
 
-export const WorktreePreservePathsSchema = z.array(WorktreeClaimFingerprintPathSchema.refine(
+const WorktreePreservePathSchema = WorktreeClaimFingerprintPathSchema.refine(
   (glob) => !glob.includes("**") && !glob.includes("\0") && !glob.toLowerCase().split("/").includes(".git"),
   "Use one-level glob segments outside .git",
-)).max(64);
+);
+const MAX_WORKTREE_PRESERVE_PATHS = 64;
+export const WorktreePreservePathsSchema = z.array(WorktreePreservePathSchema).max(MAX_WORKTREE_PRESERVE_PATHS);
 
 const WorktreeRepositoryConfigSchema = z
   .object({
@@ -3813,7 +3973,10 @@ const WorktreeRepositoryConfigSchema = z
       .optional(),
     /** Operator-authored argv. It is never read from a repository-controlled file. */
     setupArgv: WorktreeSetupArgvSchema.optional(),
-    preservePaths: WorktreePreservePathsSchema.optional(),
+    // A retired setup review could store a merged list of up to twice the editable limit.
+    preservePaths: z.array(WorktreePreservePathSchema).max(MAX_WORKTREE_PRESERVE_PATHS * 2).optional(),
+    /** Retired setup review marker. Accepted from stored settings and backups, never read. */
+    setupPreservationPending: z.literal(true).optional(),
     /** Operator-authored dependency claim. Also never read from the repository. */
     claim: WorktreeClaimSchema.optional(),
   })
@@ -3829,10 +3992,13 @@ const WorktreeRepositoryKeySchema = z
  * do not repeat any of these values.
  */
 const TaskRetentionDaysSchema = z.number().int().min(TASK_RETENTION_MIN_DAYS).max(TASK_RETENTION_MAX_DAYS);
+/** Stamped on each verified recovery diff when it is published; edits apply to future diffs. */
+const RecoveryDiffRetentionDaysSchema = z.number().int().min(RECOVERY_DIFF_RETENTION_MIN_DAYS).max(RECOVERY_DIFF_RETENTION_MAX_DAYS);
 
 export const WorktreesConfigSchema = z
   .object({
     taskRetentionDays: TaskRetentionDaysSchema.default(TASK_RETENTION_DEFAULT_DAYS),
+    recoveryDiffRetentionDays: RecoveryDiffRetentionDaysSchema.default(RECOVERY_DIFF_RETENTION_DEFAULT_DAYS),
     enabled: z.boolean().default(true),
     maxSlots: z
       .number()
@@ -3876,6 +4042,7 @@ const WorktreeRepositoryConfigPatchSchema = z
 export const WorktreesConfigPatchSchema = z
   .object({
     taskRetentionDays: TaskRetentionDaysSchema.optional(),
+    recoveryDiffRetentionDays: RecoveryDiffRetentionDaysSchema.optional(),
     enabled: z.boolean().optional(),
     maxSlots: z
       .number()
@@ -3925,6 +4092,7 @@ const WorktreeOwnerTargetSchema = z
 export const WorktreeActionRequestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("recover"), slotId: WorktreeStableIdSchema }).strict(),
   z.object({ action: z.literal("return"), slotId: WorktreeStableIdSchema }).strict(),
+  z.object({ action: z.literal("rebuildLayer"), slotId: WorktreeStableIdSchema }).strict(),
   z
     .object({
       action: z.literal("prune"),
@@ -3958,6 +4126,24 @@ export const WorktreeActionRequestSchema = z.discriminatedUnion("action", [
       slotIds: z.array(WorktreeStableIdSchema).min(1).max(WORKTREE_INVENTORY_LIMITS.bulkSlots),
     })
     .strict(),
+  // Settings > Worktrees > Leftover checkouts: directories, registrations and pool folders no
+  // owner holds. Each is named by its stable id, never by a path the browser supplies.
+  z
+    .object({
+      action: z.literal("removeLeftovers"),
+      entries: z
+        .array(z.string().refine((id) => parseLeftoverCheckoutId(id) !== null, "not a leftover checkout id"))
+        .min(1)
+        .max(WORKTREE_INVENTORY_LIMITS.bulkSlots),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("pruneRegistrations"),
+      registrationIds: z.array(WorktreeStableIdSchema).min(1).max(WORKTREE_INVENTORY_LIMITS.bulkSlots),
+    })
+    .strict(),
+  z.object({ action: z.literal("removeEmptyOrdinals"), poolId: WorktreeStableIdSchema }).strict(),
 ]);
 
 export const WorktreeActionExecuteSchema = z
@@ -3977,6 +4163,7 @@ export const WorktreeActionExecuteSchema = z
           "legacy-unverifiable",
           "foreign",
           "unverifiable",
+          "local-files",
         ]),
       )
       .max(16),
@@ -4013,6 +4200,7 @@ export const HarnessesConfigPatchSchema = z
         claude: ModelIdSchema.nullable().optional(),
         codex: ModelIdSchema.nullable().optional(),
         pi: ModelIdSchema.nullable().optional(),
+        gemini: ModelIdSchema.nullable().optional(),
       })
       .optional(),
     defaultEffort: z
@@ -4020,6 +4208,7 @@ export const HarnessesConfigPatchSchema = z
         claude: harnessEffortSchema("claude").nullable().optional(),
         codex: harnessEffortSchema("codex").nullable().optional(),
         pi: harnessEffortSchema("pi").nullable().optional(),
+        gemini: harnessEffortSchema("gemini").nullable().optional(),
       })
       .optional(),
     sessionRuntime: z
@@ -4027,6 +4216,7 @@ export const HarnessesConfigPatchSchema = z
         claude: SessionRuntimeSchema.optional(),
         codex: SessionRuntimeSchema.optional(),
         pi: SessionRuntimeSchema.optional(),
+        gemini: SessionRuntimeSchema.optional(),
       })
       .optional(),
     terminalBackend: z
@@ -4034,6 +4224,7 @@ export const HarnessesConfigPatchSchema = z
         claude: TerminalBackendSchema.nullable().optional(),
         codex: TerminalBackendSchema.nullable().optional(),
         pi: TerminalBackendSchema.nullable().optional(),
+        gemini: TerminalBackendSchema.nullable().optional(),
       })
       .optional(),
     /**
@@ -4049,6 +4240,7 @@ export const HarnessesConfigPatchSchema = z
         claude: HarnessAdvisorPatchSchema.optional(),
         codex: HarnessAdvisorPatchSchema.optional(),
         pi: HarnessAdvisorPatchSchema.optional(),
+        gemini: HarnessAdvisorPatchSchema.optional(),
       })
       .strict()
       .optional(),
@@ -4085,6 +4277,7 @@ export const HarnessAdvisorEnvironmentsSchema = z.object({
   claude: AdvisorEnvironmentSchema.nullable(),
   codex: AdvisorEnvironmentSchema.nullable(),
   pi: AdvisorEnvironmentSchema.nullable(),
+  gemini: AdvisorEnvironmentSchema.nullable(),
 });
 export type HarnessAdvisorEnvironments = z.infer<typeof HarnessAdvisorEnvironmentsSchema>;
 
@@ -4623,7 +4816,7 @@ export function seedHiddenDisplayItems(raw: unknown): unknown {
  * this whole list, while the daemon gives a record stored before that key existed an empty one.
  * That absence is the "upgraded" signal, exactly as it is for `hiddenDisplayItemsSeed`.
  */
-export const ANNOUNCED_TOURS = ["residents"] as const;
+export const ANNOUNCED_TOURS = ["residents", "voice-practice"] as const;
 
 export const UI_CONFIG_DEFAULTS = {
   /**
@@ -4686,6 +4879,20 @@ export const UI_CONFIG_DEFAULTS = {
     notify: { blockingQuestions: true, filedQuestions: true, reports: true, stuck: true },
     reportsInInbox: true,
   },
+  /**
+   * Which kinds of row the Inbox lists and counts (Settings > Inbox, behind the
+   * `inbox-title-bar` preview). Every category defaults on: turning one off is the operator's
+   * choice, never the shipped state.
+   */
+  inbox: {
+    categories: Object.fromEntries(INBOX_CATEGORIES.map((id) => [id, true])) as Record<InboxCategory, boolean>,
+  },
+  /**
+   * Whether the Reports category has been given `alerts.reportsInInbox`'s value. Set once, by the
+   * daemon, the first time it sees the `inbox-title-bar` flag on, so an operator who had turned
+   * reports out of the inbox keeps them out.
+   */
+  inboxCategoriesSeeded: false,
   richText: true,
   keybindingHints: true,
   guidedDispatch: true,
@@ -4780,10 +4987,22 @@ export const UI_CONFIG_DEFAULTS = {
    */
   pauseConsoleControls: ["toolbar", "badge"] as readonly string[],
   /**
+   * Achievements are shown, and celebrated, out of the box once the `achievements` flag is on.
+   * Off, tracking carries on quietly (`src/server/achievements/tracker.ts`).
+   */
+  achievementsEnabled: true,
+  /** An unlock plays its chime out of the box. */
+  achievementsChime: true,
+  /**
    * Voice's half of the UI config (contract A): the floating pill for confirmations and the
    * status line as the one in-window indicator. Read only while the `voice` flag is on.
    */
   voice: VOICE_UI_DEFAULTS,
+  /**
+   * The Copilot console (`src/shared/copilot-console.ts`): docked at the bottom, at half height,
+   * closed, and 380px wide when docked left. Read only while the `copilot` flag is on.
+   */
+  copilot: COPILOT_CONSOLE_DEFAULTS,
 } as const;
 
 /**
@@ -4895,6 +5114,23 @@ export const UiConfigSchema = z.object({
       reportsInInbox: z.boolean().default(UI_CONFIG_DEFAULTS.alerts.reportsInInbox),
     })
     .prefault(UI_CONFIG_DEFAULTS.alerts),
+  /**
+   * The Inbox categories (`UI_CONFIG_DEFAULTS.inbox`). Each key defaults on, so a record stored
+   * before a category existed, or before this object existed at all, reads every category on.
+   * Published as `inbox.categories.<category>`, which is never renamed.
+   */
+  inbox: z
+    .object({
+      categories: z
+        .object(Object.fromEntries(INBOX_CATEGORIES.map((id) => [id, z.boolean().default(true)])) as Record<
+          InboxCategory,
+          z.ZodDefault<z.ZodBoolean>
+        >)
+        .prefault({}),
+    })
+    .prefault({}),
+  /** See `UI_CONFIG_DEFAULTS.inboxCategoriesSeeded`. A migration marker, never an operator choice. */
+  inboxCategoriesSeeded: z.boolean().default(UI_CONFIG_DEFAULTS.inboxCategoriesSeeded),
   /** Render agent/human turns as markdown. On by default: agents write markdown. */
   richText: z.boolean().default(UI_CONFIG_DEFAULTS.richText),
   /* `usageBarCollapsed` lived here and is gone: the topbar's second row it folded was
@@ -5064,10 +5300,23 @@ export const UiConfigSchema = z.object({
   pauseCardControls: z.array(z.string().min(1)).max(UI_CONFIG_LIST_MAX).default([...UI_CONFIG_DEFAULTS.pauseCardControls]),
   pauseConsoleControls: z.array(z.string().min(1)).max(UI_CONFIG_LIST_MAX).default([...UI_CONFIG_DEFAULTS.pauseConsoleControls]),
   /**
+   * The Achievements off switch, read only while the `achievements` flag is on. Off hides every
+   * achievement and celebration, while the daemon's tracker keeps counting quietly: what unlocks
+   * meanwhile is held, and turning the switch back on shows it as one summary.
+   */
+  achievementsEnabled: z.boolean().default(UI_CONFIG_DEFAULTS.achievementsEnabled),
+  /** Whether a celebration plays its unlock chime, distinct from the voice routing chime. */
+  achievementsChime: z.boolean().default(UI_CONFIG_DEFAULTS.achievementsChime),
+  /**
    * Where voice confirmations appear and which in-window voice indicators are drawn. Owned whole
    * by Settings > Voice. See `src/shared/voice.ts`.
    */
   voice: VoiceUiConfigSchema,
+  /**
+   * The Copilot console's dock side, size, open state and left-dock width, per machine. Owned
+   * whole by the console. Every field reads leniently (`CopilotConsoleConfigSchema`).
+   */
+  copilot: CopilotConsoleConfigSchema,
 });
 export type UiConfig = z.infer<typeof UiConfigSchema>;
 
@@ -5123,6 +5372,8 @@ export const UiConfigPatchSchema = z.preprocess(
       .optional(),
     // Strict for the same reason: an unknown confirmation placement is a 400.
     voice: VoiceUiConfigPatchSchema.optional(),
+    // Strict for the same reason: an unknown size or side is a 400, never a stored default.
+    copilot: CopilotConsoleConfigPatchSchema.optional(),
   }).refine(
     (o) => Object.keys(o).length > 0,
     { message: "empty config update" },
@@ -5250,6 +5501,15 @@ export const LlmConfigSchema = z.object({
     .catch("")
     .default(""),
   /**
+   * Gemini's headless transport: the operator's Antigravity CLI (`agy`) or the in-process Gen AI SDK.
+   * Same ladder and read tolerance. Kept while the `gemini-integration` flag is off, so
+   * turning the flag back on restores the stored choice.
+   */
+  geminiTransport: z
+    .union([z.enum(GEMINI_TRANSPORTS), z.literal("")])
+    .catch("")
+    .default(""),
+  /**
    * Per-job model overrides, keyed by `LlmJobId`. Empty or absent means the ladder decides.
    *
    * Keys are NOT validated on read for the reason above - a blob from a newer build must
@@ -5298,6 +5558,7 @@ export const LlmConfigPatchSchema = z
     runner: z.union([z.enum(LLM_RUNNER_IDS), z.literal("")]),
     claudeTransport: z.union([z.enum(CLAUDE_TRANSPORTS), z.literal("")]),
     codexTransport: z.union([z.enum(CODEX_TRANSPORTS), z.literal("")]),
+    geminiTransport: z.union([z.enum(GEMINI_TRANSPORTS), z.literal("")]),
     models: boundedRecord(z.string(), ModelOverrideSchema, LLM_JOB_IDS.length)
       .refine((m) => Object.keys(m).every((k) => (LLM_JOB_IDS as readonly string[]).includes(k)), {
         message: "unknown job id",
@@ -5841,7 +6102,74 @@ export interface ForemanLeaseResult {
 }
 
 /** Cap on an item's intent: it gets typed into a pane, so it can't be unbounded. */
-const INTENT_MAX = 8000;
+export const INTENT_MAX = 8000;
+
+/**
+ * `PUT /api/sessions/:id/intent` (docs/plans/editable-intent, plan section 2): replace a session's
+ * intent with `objective`, or revert the change `revertChangeId` names. Either is refused unless
+ * `expectedObjectiveVersion` is still the Goal's. `intentClick` is the request id of a desktop click
+ * armed for this session (contract C7); it labels the change `desktop` and authorizes nothing.
+ * `mctl` sends the same body, without `intentClick`, to `POST /dispatch/tasks/:taskId/intent`.
+ */
+const IntentEditBase = {
+  expectedObjectiveVersion: z.number().int().nonnegative(),
+  /**
+   * The id of the newest History row when the draft was opened, or null for none. Optional; when
+   * given, an edit is refused as stale unless it still names the newest row, which also catches a
+   * text change that kept the version and a rebound conversation that restarted at version 1.
+   */
+  expectedChangeId: z.number().int().positive().nullable().optional(),
+  intentClick: z.uuid().optional(),
+};
+export const IntentEditSchema = z.union([
+  z.strictObject({ objective: z.string().max(INTENT_MAX), ...IntentEditBase }),
+  z.strictObject({ revertChangeId: z.number().int().positive(), ...IntentEditBase }),
+]);
+export type IntentEdit = z.infer<typeof IntentEditSchema>;
+
+/**
+ * `PUT /api/tasks/:id/intent-stop-asking` (plan section 5): turn the task's stop-asking grant on or
+ * off. `sessionId` names the conversation whose History records the change; `intentClick` labels a
+ * desktop click (contract C7). `mctl` sends `{ enabled }` to `POST /dispatch/tasks/:taskId/intent-stop-asking`.
+ */
+export const IntentStopAskingSchema = z.strictObject({
+  enabled: z.boolean(),
+  sessionId: z.string().min(1).max(200),
+  intentClick: z.uuid().optional(),
+});
+export type IntentStopAskingRequest = z.infer<typeof IntentStopAskingSchema>;
+export const DispatchIntentStopAskingSchema = z.strictObject({ enabled: z.boolean() });
+
+/**
+ * `POST /api/workflow-runs/:id/adopt-intent` (plan section 6): apply the conversation's current
+ * intent to a run in progress that is behind. `expectedObjectiveVersion` must still be the Goal's;
+ * `intentClick` labels a desktop click armed for the run's session (contract C7). `mctl` sends
+ * `{ expectedObjectiveVersion }` to `POST /dispatch/tasks/:taskId/adopt-intent`.
+ */
+export const IntentAdoptSchema = z.strictObject({
+  expectedObjectiveVersion: z.number().int().nonnegative(),
+  intentClick: z.uuid().optional(),
+});
+export type IntentAdoptRequest = z.infer<typeof IntentAdoptSchema>;
+export const DispatchIntentAdoptSchema = z.strictObject({
+  expectedObjectiveVersion: z.number().int().nonnegative(),
+});
+
+/** The most a session's reason for proposing an intent change may hold. */
+export const INTENT_PROPOSAL_REASON_MAX = 2000;
+
+/** `POST /mcp/intent/read`: the calling session's own intent (`get_intent`). */
+export const McpIntentReadSchema = z.object({
+  env: EnvSchema,
+  sessionId: z.string().nullable().optional().default(null),
+  cwd: z.string().nullable().optional().default(null),
+});
+
+/** `POST /mcp/intent/propose`: the calling session proposes a new intent (`propose_intent_change`). */
+export const McpIntentProposeSchema = McpIntentReadSchema.extend({
+  proposedIntent: z.string().trim().min(1).max(INTENT_MAX),
+  reason: z.string().trim().min(1).max(INTENT_PROPOSAL_REASON_MAX),
+});
 
 /**
  * Cap on one repo-relative path in a request. The OS won't hand out a longer one -
@@ -6008,7 +6336,12 @@ export const ReattachQueueSchema = z.object({
 });
 export type ReattachQueue = z.infer<typeof ReattachQueueSchema>;
 
-/** Record the human's answer to the drain-time wrap-up ask. */
+const PromptedHandoffIdentitySchema = z.object({
+  logicalKey: z.string().min(1).max(NOTE_KEY_MAX),
+  generation: z.number().int().min(1),
+});
+
+/** Record a wrap-up answer or Foreman's receipt for a prompted direct handoff. */
 export const WrapupSchema = z.object({
   // INTENT_MAX like every sibling that carries human text, and for the same reason:
   // the answer is delivered into a pane. The panel injects it (already capped) before
@@ -6016,6 +6349,7 @@ export const WrapupSchema = z.object({
   // enforced at the boundary - and the boundary is where it belongs, since this value
   // is persisted and re-served on every queue read the worker polls.
   answer: z.string().max(INTENT_MAX).nullable(),
+  expectedDirectHandoff: PromptedHandoffIdentitySchema.optional(),
 });
 export type Wrapup = z.infer<typeof WrapupSchema>;
 
@@ -6028,6 +6362,36 @@ const SessionIntentGuardSchema = z.object({
   (intent) => intent.episodeKey === `intent:${intent.objectiveVersion}:${intent.promptRevision}`,
   { message: "Intent episode key does not match its revisions" },
 );
+
+/**
+ * The intent Foreman's mismatch card judged, exactly as `resolvedSessionIntent` gave it: the daemon
+ * compares it whole with the Goal's, so it is neither trimmed nor held to the editor's `INTENT_MAX`
+ * (a resolved objective is not). The ceiling only bounds the request.
+ */
+const MISMATCH_INTENT_OBJECTIVE_MAX = 1_000_000;
+const MismatchIntentGuardSchema = z.object({
+  objective: z.string().min(1).max(MISMATCH_INTENT_OBJECTIVE_MAX),
+  objectiveVersion: z.number().int().min(1),
+  promptRevision: z.number().int().min(1),
+  episodeKey: z.string().min(1).max(200),
+}).refine(
+  (intent) => intent.episodeKey === `intent:${intent.objectiveVersion}:${intent.promptRevision}`,
+  { message: "Intent episode key does not match its revisions" },
+);
+
+/**
+ * `POST /api/sessions/:id/intent/mismatch` (docs/plans/editable-intent, phase 4): Foreman files its
+ * mismatch card. `expectedIntent` is the intent it judged; the daemon refuses the filing once that is
+ * no longer the Goal's. Only Foreman's own client may send it.
+ */
+export const FileIntentMismatchSchema = z.strictObject({
+  expectedIntent: MismatchIntentGuardSchema,
+  trigger: z.enum(INTENT_MISMATCH_TRIGGERS),
+  reason: z.string().trim().min(1).max(INTENT_MISMATCH_REASON_MAX),
+  gaps: z.array(z.string().trim().min(1).max(INTENT_MISMATCH_GAP_MAX)).max(INTENT_MISMATCH_GAPS_MAX),
+  proposedIntent: z.string().trim().min(1).max(INTENT_MAX),
+});
+export type FileIntentMismatch = z.infer<typeof FileIntentMismatchSchema>;
 
 /**
  * Stamp the wrap-up ask.
@@ -6121,10 +6485,7 @@ export type PromptedCompletionDisposition = z.infer<typeof PromptedCompletionDis
  * used to write a decision, to spend a generation, or to relabel one that stopped for some
  * other reason.
  */
-export const PromptedHandoffUndeliveredSchema = z.object({
-  logicalKey: z.string().min(1).max(NOTE_KEY_MAX),
-  generation: z.number().int().min(1),
-});
+export const PromptedHandoffUndeliveredSchema = PromptedHandoffIdentitySchema;
 export type PromptedHandoffUndelivered = z.infer<typeof PromptedHandoffUndeliveredSchema>;
 
 /** Bounds for the recovery projection and its loopback mutation requests. */
@@ -6244,11 +6605,18 @@ export const CONVERSATION_TEXT_MAX_LENGTH = 100_000;
  * types literally, where every embedded newline submits - so it cannot deliver a
  * multi-line intent or a bulleted gap list at all.
  */
+const GoalAmendmentEditSchema = z.object({
+  replaces: z.string().min(1).max(INTENT_MAX),
+  replacement: z.string().min(1).max(4000),
+}).strict();
 export const InjectPromptSchema = z.object({
+  proposeGoalAmendment: GoalAmendmentEditSchema.optional(),
   /** A one-send choice. Omit to check the command in the delivered words, false to suppress it. */
   answerAloud: z.boolean().optional(),
   /** Command classification before attachments, trimming, or clipboard edits changed the delivered text. */
   answerCommand: z.boolean().optional(),
+  /** The queued row this draft was recalled from. A recalled spoken message stays a voice request. */
+  recalledTurnId: z.string().min(1).max(256).optional(),
   codeRabbit: z.object({ prKey: z.string().min(1).max(512), observationId: z.string().guid() }).optional(),
   /**
    * A Stacked pull requests prompt or broken-stack action, by identity only (see
@@ -6386,6 +6754,11 @@ export const EndManagedEpisodeSchema = z.object({
 });
 
 export type EndManagedEpisode = z.infer<typeof EndManagedEpisodeSchema>;
+
+/** Restore a recovery diff to a separate checkout at an absolute path the daemon validates. */
+export const RestoreRecoveryItemSchema = z.object({
+  destination: z.string().min(1).max(4096),
+}).strict();
 
 export const LaunchSessionTerminalSchema = z.object({
   backend: z.enum(TERMINAL_BACKEND_IDS),
@@ -7347,6 +7720,7 @@ export const SubmitWorkflowEvidenceSchema = z.object({
 export type SubmitWorkflowEvidence = z.infer<typeof SubmitWorkflowEvidenceSchema>;
 
 export const WorkflowPersonaReviewInputSchema: z.ZodType<WorkflowPersonaReviewInput, WorkflowPersonaReviewInput> = z.object({
+  fallbackRunner: z.literal("codex").optional(),
   version: z.literal(1),
   citationManifest: z.object({
     images: z.array(WorkflowEvidenceImageSchema.shape.id).max(WORKFLOW_IMAGE_LIMITS.maxCount),
@@ -7423,6 +7797,30 @@ export const WorkflowHumanDecisionSchema = z.object({
   }),
 });
 
+const WorkflowOperatorAnswerFields = z.object({
+  answeredAt: z.number().int().nonnegative(),
+  answer: z.string().min(1),
+});
+const WorkflowRunDecisionFields = WorkflowOperatorAnswerFields.extend({
+  decisionId: z.uuid(),
+  scope: z.object({
+    runId: z.string().min(1),
+    repositoryRoot: z.string().nullable(),
+  }).optional(),
+});
+export const WorkflowRunDecisionSchema = WorkflowRunDecisionFields.refine(
+  value => jsonAtMost(value, WORKFLOW_LIMITS.eventPayloadBytes),
+  { message: "The complete decision exceeds the run event size limit" },
+);
+export const WorkflowOperatorAnswersSchema = z.array(z.union([
+  WorkflowOperatorAnswerFields.extend({ reviewId: z.string().min(1).max(500), question: z.string() }),
+  WorkflowRunDecisionFields,
+])).refine(value => jsonAtMost(value, WORKFLOW_OPERATOR_ANSWERS_BYTES), {
+  message: WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE,
+});
+
+export { RecordWorkflowDecisionSchema, type RecordWorkflowDecision } from "./session-control-authorization.ts";
+
 export const WorkflowCheckEvidenceSchema = z.object({
   nodeId: z.string().min(1).max(200),
   attemptId: z.string().min(1).max(200),
@@ -7489,6 +7887,7 @@ const WorkflowContextSnapshotFields = z.object({
     sourceNoteKey: z.string().min(1).max(1_000),
   }),
   humanDecisions: z.array(WorkflowHumanDecisionSchema).max(200),
+  operatorAnswers: WorkflowOperatorAnswersSchema.optional(),
   intentFingerprint: z.string().length(64).optional(),
   constraints: z.array(z.string().max(4_000)).max(100),
   acceptanceCriteria: z.array(z.string().max(4_000)).max(100),
@@ -7561,6 +7960,7 @@ const WorkflowContextSnapshotFields = z.object({
       omittedMiddleBytes: z.number().int().positive().optional(),
     })).max(100),
     transcriptAnchor: z.number().int().nonnegative().nullable(),
+    transcriptSeal: z.object({ file: z.hash("sha256"), prefix: z.hash("sha256") }).nullable().optional(),
     transcriptTruncated: z.boolean(),
     transcriptOmittedHeadBytes: z.number().int().nonnegative().default(0),
     transcriptMiddleOmitted: z.boolean().default(false),
@@ -7674,6 +8074,7 @@ export const WorkflowRunIntentSnapshotSchema = z.object({
   decisions: z.array(WorkflowHumanDecisionSchema).max(200),
   fingerprint: z.string().length(64),
   frozenAt: z.number().int().nonnegative(),
+  decisionOrderAtFreeze: z.number().int().nonnegative().optional(),
 }).and(WorkflowSteeringContextSchema);
 
 /**
@@ -7879,6 +8280,7 @@ export const ManualWorkflowSubmitSchema = SubmitWorkflowSchema;
 
 export const ResubmitWorkflowSchema = z.object({
   requestId: z.string().min(1).max(200),
+  captureSubmissionId: WorkflowIdSchema.optional(),
   resubmitUnchanged: z.boolean().optional().default(false),
   evidence: WorkflowUploadEvidenceLocatorsSchema
     .optional()
@@ -8146,6 +8548,7 @@ export const WorkflowPolicySchema = z.object({
       .default(DEFAULT_WORKFLOW_POLICY.retention.maxCompletedRuns),
   }).prefault(DEFAULT_WORKFLOW_POLICY.retention),
   checksEnabled: z.boolean().default(DEFAULT_WORKFLOW_POLICY.checksEnabled),
+  autoTrustRepos: z.boolean().default(DEFAULT_WORKFLOW_POLICY.autoTrustRepos),
 });
 export type WorkflowPolicyInput = z.input<typeof WorkflowPolicySchema>;
 
@@ -8365,6 +8768,7 @@ export const WorkflowCheckOutcomeSchema = z.object({
   timeoutMs: z.number().int().min(WORKFLOW_COMMAND_TIMEOUT_MIN_MS)
     .max(WORKFLOW_COMMAND_TIMEOUT_MAX_MS).nullable().optional().default(null),
   note: z.string().min(1).max(WORKFLOW_EXECUTION_LIMITS.verdictSummary),
+  handBack: z.object({ ok: z.literal(false), reason: z.string().max(2_000) }).optional(),
 });
 
 export const ReadWorkflowCommandOutputSchema = z.object({
@@ -8396,6 +8800,7 @@ export const WorkflowCompletionClaimSchema = z.object({
   evidenceFingerprint: z.string().min(1).max(200),
   expectedIntent: SessionIntentGuardSchema.nullable().optional().default(null),
   expectedContinuationPacket: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  expectedOperatorAnswersDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   expectedPlanPublication: PlanPublicationContextSchema.optional(),
 }).superRefine((claim, ctx) => {
   if (claim.completionKind === "prompted" && !claim.expectedWorkCycle) {
@@ -9502,7 +9907,17 @@ const McpScheduleFields = {
   overlapPolicy: ScheduleDefinitionSchema.shape.overlapPolicy.default("skip-active"),
   missedPolicy: ScheduleDefinitionSchema.shape.missedPolicy.default("coalesce-latest"),
 };
+const McpScheduleIdField = z.string().trim().min(1).describe("The schedule id list_schedules returns");
+/** Pause or resume one live mission. */
+export const McpSetScheduleEnabledSchema = z.object({
+  scheduleId: McpScheduleIdField,
+  enabled: z.boolean().describe("false pauses the mission; true resumes it from now, owing nothing for the pause"),
+}).strict();
+/** Archive one live mission: its clock stops and its history is kept. */
+export const McpArchiveScheduleSchema = z.object({ scheduleId: McpScheduleIdField }).strict();
 export const McpCreateScheduleSchema = CreateScheduleSchema.extend(McpScheduleFields);
+/** Replace one live mission's definition, as the Missions page's edit does: a new revision. */
+export const McpUpdateScheduleSchema = UpdateScheduleSchema.extend({ scheduleId: McpScheduleIdField, ...McpScheduleFields });
 export const McpSchedulePreviewSchema = z.object({ ...SchedulePreviewSchema.shape, ...McpScheduleFields });
 
 /** Pause or resume. The service recomputes the cursor from the correct anchor. */
@@ -9516,6 +9931,15 @@ export type SetScheduleEnabledBody = z.infer<typeof SetScheduleEnabledSchema>;
  */
 export const RunScheduleNowSchema = z.object({}).strict();
 export const ArchiveScheduleSchema = z.object({}).strict();
+/** Unarchive carries no body either; it always returns the mission paused. */
+export const UnarchiveScheduleSchema = z.object({}).strict();
+/**
+ * Delete is permanent, so the caller must say so: `confirm: true` is required, and a bare
+ * POST (or one from a client that thinks it is archiving) is refused before anything is
+ * removed.
+ */
+export const DeleteScheduleSchema = z.object({ confirm: z.literal(true) }).strict();
+export type DeleteScheduleBody = z.infer<typeof DeleteScheduleSchema>;
 
 /**
  * The occurrence-history query. `before` is the opaque cursor a prior page returned - a
@@ -10079,6 +10503,7 @@ export const SessionControlReadSchema = z.object({
 
 /** Fixed operations, never arbitrary URLs or caller-supplied actor attribution. */
 export const SessionControlActionSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("propose_goal_amendment"), edit: GoalAmendmentEditSchema, text: z.string().trim().min(1).max(4000) }).strict(),
   z.object({ action: z.literal("message"), text: z.string().min(1).max(CONVERSATION_TEXT_MAX_LENGTH) }).strict(),
   z.object({ action: z.literal("interrupt") }).strict(),
   z.object({ action: z.literal("select_option"), requestId: z.string().min(1), number: z.number().int().min(1).max(99), label: z.string().min(1) }).strict(),
@@ -10139,6 +10564,26 @@ export const UpdateResidentProfileSchema = z
   .strict();
 export type UpdateResidentProfile = z.infer<typeof UpdateResidentProfileSchema>;
 
+/**
+ * `PUT /api/residents/profiles/:id/overrides`: replace a system resident's overrides on its
+ * shipped defaults (C5), compare-and-set on the profile revision the editor read.
+ */
+export const PutResidentProfileOverridesSchema = z
+  .object({
+    expectedRevision: z.number().int().positive(),
+    /** The overrides revision the editor read; omitted, only the profile revision is compared. */
+    expectedOverridesRevision: z.number().int().nonnegative().optional(),
+    overrides: ResidentProfileOverridesSchema,
+  })
+  .strict();
+export type PutResidentProfileOverrides = z.infer<typeof PutResidentProfileOverridesSchema>;
+
+/** `DELETE /api/residents/profiles/:id/overrides`: Reset to defaults. */
+export const ResetResidentProfileOverridesSchema = z
+  .object({ expectedRevision: z.number().int().positive(), expectedOverridesRevision: z.number().int().nonnegative().optional() })
+  .strict();
+export type ResetResidentProfileOverrides = z.infer<typeof ResetResidentProfileOverridesSchema>;
+
 /** `DELETE /api/residents/profiles/:id`: archive, compare-and-set on the revision the editor read. */
 export const ResetResidentStateSchema = z.object({ confirm: z.literal(true) }).strict();
 
@@ -10151,6 +10596,9 @@ export type ArchiveResidentProfile = z.infer<typeof ArchiveResidentProfileSchema
 export const LaunchResidentRequestSchema = LaunchResidentSchema.refine(
   (input) => !input.requestId.startsWith("resident-restart:"),
   { message: "This request ID is reserved for profile restarts.", path: ["requestId"] },
+).refine(
+  (input) => !input.requestId.startsWith("copilot:"),
+  { message: "This request ID is reserved for Mission Control's own Copilot launches.", path: ["requestId"] },
 );
 
 export { ScheduleNextIterationSchema as ScheduleNextIterationRequestSchema } from "./residents.ts";

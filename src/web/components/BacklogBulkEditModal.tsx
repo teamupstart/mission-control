@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
-import { capabilitiesFor } from "@shared/harness-capabilities.ts";
+import { capabilitiesFor, pickableAgentTypes } from "@shared/harness-capabilities.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import type { TaskDependencyInput } from "@shared/protocol.ts";
 import { dependencyInputKey } from "@shared/task-bulk.ts";
 import {
@@ -10,7 +12,6 @@ import {
   TASK_PRIORITIES,
 } from "@shared/task.ts";
 import {
-  AGENT_TYPES,
   type AgentType,
   type Session,
   type Task,
@@ -84,6 +85,7 @@ export function BacklogBulkEditModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { resolve: resolveModels } = useHarnessModelCatalogs();
+  const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
 
   const update = (patch: Partial<BulkEditDraft>): void => {
     setDraft((prev) => ({ ...prev, ...patch }));
@@ -405,7 +407,7 @@ export function BacklogBulkEditModal({
                 }}
               >
                 <option value={LEAVE}>Leave as is</option>
-                {AGENT_TYPES.map((a) => (
+                {pickableAgentTypes(geminiEnabled, draft.agent).map((a) => (
                   <option key={a} value={a}>
                     {AGENT_IDENTITY[a].label}
                   </option>

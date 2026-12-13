@@ -12,8 +12,6 @@ import { tempDir } from "./temp-root.mjs";
 // A physical home: macOS's temp directory sits behind the `/var` -> `/private/var` link.
 const home = realpathSync(tempDir("mission-native-lease-return-"));
 process.env.MISSION_HOME = home;
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-const { POOLED_SWEEP_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { NativeWorktreeGit } = await import("../src/server/worktrees/git.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
@@ -292,8 +290,6 @@ test("after the window, a slot with local work is archived first and only then r
 
 test("retention returns an ordinary untracked Node install while archiving the task's edits", async t => {
   enable(t);
-  applyFeatureFlagIntent({ kind: "flag", id: POOLED_SWEEP_FLAG_ID, enabled: true });
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: POOLED_SWEEP_FLAG_ID, enabled: false }); });
   const w = world(t, {
     prepare(path) {
       warm(path);

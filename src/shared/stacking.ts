@@ -1,6 +1,7 @@
 import type { ShippingConfig } from "./protocol.ts";
 import type { Task, TaskDependency } from "./types.ts";
 import { isWorkDependency } from "./task-dependency.ts";
+import { openPullRequestCommand } from "./pr-command.mjs";
 
 // Stacked pull requests: the shared rules that decide when a dependent task may start on
 // its prerequisite's open pull request instead of waiting for it to merge, which branch its
@@ -382,6 +383,8 @@ export type StackBrokenReason =
  * so an observation written by an older build parses and reads as unknown where it is silent.
  */
 export interface StackObservation {
+  /** Whether the parent's head at its default-branch merge contained the child merge. */
+  childMergeInLandedParent?: boolean;
   observedAt: number;
   /** The child's own state and head when this was observed. */
   childState: "OPEN" | "CLOSED" | "MERGED" | null;
@@ -466,6 +469,7 @@ export function parseStackObservation(raw: string | null | undefined): StackObse
       retargetError: str("retargetError"),
       parentUnreadSince: typeof value.parentUnreadSince === "number" ? value.parentUnreadSince : null,
       // Written only once known, so an observation of an unmerged stack keeps its old shape.
+      ...(typeof value.childMergeInLandedParent === "boolean" ? { childMergeInLandedParent: value.childMergeInLandedParent } : {}),
       ...(str("childMergeCommitSha") ? { childMergeCommitSha: str("childMergeCommitSha") } : {}),
       ...(typeof value.childMergedAt === "number" ? { childMergedAt: value.childMergedAt } : {}),
       ...(typeof value.parentMergedAt === "number" ? { parentMergedAt: value.parentMergedAt } : {}),
@@ -500,6 +504,8 @@ export function deriveStackState(facts: StackStateFacts): StackState {
     // branches are read the merge is unresolved - the poller holds it the same way - so the
     // stack keeps saying so rather than reading as finished.
     const landed = mergeLandedOnDefault(o.baseRefName, o.defaultBranch);
+    if (o.childMergeInLandedParent === true) return "released";
+    if (awaitingParentLanding(o)) return "merge-unconfirmed";
     return landed === null ? "merge-unconfirmed" : landed ? "released" : "broken";
   }
   // A parent whose own merge missed the default branch outranks a release recorded earlier: the
@@ -518,6 +524,7 @@ export function deriveStackState(facts: StackStateFacts): StackState {
 
 /** Why the stack is broken, or null when it is not. Precedence: the child, then the parent. */
 export function stackBrokenReason(o: StackObservation): StackBrokenReason | null {
+  if (o.childMergeInLandedParent === true) return null;
   if (mergedIntoParentBranch(o)) return "merged-into-parent";
   if (mergedOffDefault(o)) return "merged-off-default";
   if (o.parentState === "MERGED" && o.parentMergedInto) return "parent-merged-off-default";
@@ -554,15 +561,21 @@ function mergedIntoParentBranch(o: StackObservation): boolean {
  * The child merged into its parent's branch AFTER the parent had already merged, so the merge
  * went into a branch that was finished with and its changes reached nothing. Exactly the case
  * the recovery prompt answers. A child merged into a parent that was still open is not offered
- * one: the parent's later merge may have carried its changes, which nothing here verifies, so the
- * operator decides. Judged by merge times only; unknown instants decide nothing.
+ * one: the Inspector checks whether the parent's merged head contained its merge commit. Judged by merge times only; unknown instants decide nothing.
  */
 export function strayMergeAfterParent(o: StackObservation): boolean {
   return mergedIntoParentBranch(o) && o.parentState === "MERGED"
     && typeof o.parentMergedAt === "number" && typeof o.childMergedAt === "number"
     // Strictly later: equal reported times do not establish which merged first, and the
-    // prompt asserts the parent had already merged. A tie is left to the operator.
+    // prompt asserts the parent had already merged. A tie requires the ancestry check.
     && o.parentMergedAt < o.childMergedAt;
+}
+
+export function awaitingParentLanding(o: StackObservation): boolean {
+  return mergedIntoParentBranch(o) && o.childMergeInLandedParent === undefined
+    && (o.parentState === "OPEN" || (o.parentState === "MERGED" && !o.parentMergedInto
+      && typeof o.childMergedAt === "number" && typeof o.parentMergedAt === "number"
+      && o.childMergedAt <= o.parentMergedAt));
 }
 
 /**
@@ -748,12 +761,18 @@ function promptStatusPhrase(prompt: NonNullable<StackStanding["prompt"]>): strin
  */
 export function stackLifecycleLabel(
   s: Pick<StackStanding, "state" | "parentNumber" | "brokenReason" | "retargetError" | "prompt">,
-  o: Pick<StackObservation, "parentState" | "parentTaskStopped"> & Partial<Pick<StackObservation, "defaultBranch" | "baseRefName" | "parentMergedInto">> | null,
+  o: Pick<StackObservation, "parentState" | "parentTaskStopped"> & Partial<Pick<StackObservation, "defaultBranch" | "baseRefName" | "parentMergedInto" | "parentHeadRefName" | "childMergeInLandedParent">> | null,
 ): { label: string | null; inProgress: boolean } {
   const parent = s.parentNumber === null ? "its parent" : `#${s.parentNumber}`;
   const onto = `Restacking onto ${o?.defaultBranch || "main"}`;
   if (s.state === "released") return { label: null, inProgress: false };
   if (s.state === "merge-unconfirmed") {
+    if (o?.baseRefName && o.defaultBranch && o.baseRefName === o.parentHeadRefName && o.baseRefName !== o.defaultBranch) {
+      const label = o.parentState === "OPEN"
+        ? `Waiting for ${parent} to carry this merge into ${o.defaultBranch}`
+        : `Checking whether ${parent} carried this merge into ${o.defaultBranch}`;
+      return { label, inProgress: true };
+    }
     return { label: `Merged - checking on GitHub whether it reached ${o?.defaultBranch || "the default branch"}`, inProgress: true };
   }
   if (s.state === "broken") {
@@ -767,6 +786,9 @@ export function stackLifecycleLabel(
       return { label: `Stack broken: merged into ${o?.baseRefName ? `\`${o.baseRefName}\`` : "another branch"}, not ${o?.defaultBranch || "the default branch"}`, inProgress: false };
     }
     if (s.brokenReason === "merged-into-parent") {
+      if (o?.childMergeInLandedParent === false) {
+        return { label: `Waiting for a follow-up pull request: ${parent} merged without this child merge commit`, inProgress: false };
+      }
       const broken = `Stack broken: merged into ${parent}'s branch, not ${o?.defaultBranch || "the default branch"}`;
       if (!s.prompt) return { label: broken, inProgress: false };
       const phrase = promptStatusPhrase(s.prompt);
@@ -863,6 +885,9 @@ export interface StackPromptFacts {
 export function buildStackPrompt(kind: StackPromptKind | StackPromptActionKind, f: StackPromptFacts): string {
   const parent = f.parentNumber === null ? f.parentUrl : `#${f.parentNumber} (${f.parentUrl})`;
   const base = f.defaultBranch || "the default branch";
+  // Opened with the REST create, which names origin's repository; `gh pr create` reads the
+  // parent's, which an SSO-protected parent refuses (see `openPullRequestCommand`).
+  const open = (onto: string | null): string => `\`${openPullRequestCommand(onto || "<default-branch>")}\``;
   const branch = f.headRefName ? `\`${f.headRefName}\`` : "its branch";
   const noForce = "Do NOT force-push and do NOT rebase: merge, so the branch only moves forward.";
   const steps = (lines: string[]): string => lines.map((line, i) => `${i + 1}. ${line}`).join("\n");
@@ -886,12 +911,12 @@ export function buildStackPrompt(kind: StackPromptKind | StackPromptActionKind, 
         `Fetch, then create a new branch from \`origin/${base}\`.`,
         `Cherry-pick only this task's own commits from ${branch} onto it - none of ${parent}'s.`,
         "Resolve conflicts and run focused checks.",
-        `Push the new branch and open a replacement pull request with \`gh pr create --base ${base}\`.`,
-        `Then close PR #${f.prNumber} with \`gh pr close ${f.prNumber}\`, saying it was replaced. ${noForce}`,
+        `Push the new branch and, from it, open a replacement pull request against ${base} with ${open(f.defaultBranch)}.`,
+        `Then close PR #${f.prNumber} with \`gh pr close ${f.prUrl}\`, saying it was replaced. ${noForce}`,
       ]);
     case "reopen-on-parent":
       return `PR #${f.prNumber} (${f.prUrl}) was closed, but ${parent} is still open, so this work is still stacked on it. Open it again against ${f.parentNumber === null ? "the parent" : `#${f.parentNumber}`}'s branch.\n\n` + steps([
-        `Open a new pull request from the same branch, ${branch}, with \`gh pr create --base ${f.parentHeadRefName ?? "<parent branch>"}\`, and start its description with "Stacked on ${f.parentNumber === null ? "its parent" : `#${f.parentNumber}`}".`,
+        `Open a new pull request from the same branch, ${branch}, with ${open(f.parentHeadRefName ?? "<parent-branch>")}, and start its description with "Stacked on ${f.parentNumber === null ? "its parent" : `#${f.parentNumber}`}".`,
         "Do not reopen it against the default branch: it merges after its parent does.",
         noForce,
       ]);
@@ -903,13 +928,13 @@ export function buildStackPrompt(kind: StackPromptKind | StackPromptActionKind, 
         `Fetch, then create a new branch from \`origin/${base}\`.`,
         `Bring over every change PR #${f.prNumber} introduced with \`gh pr diff ${f.prUrl} | git apply --3way\`, then commit. That is the pull request's whole diff, whatever merge method GitHub used: for a merge or squash commit it is the diff between merge commit ${merge} and its first parent, and for a rebase merge it spans every rebased commit, where the first-parent diff of ${merge} would hold only the last one. If the diff names binary files git cannot apply, apply the rest with \`--exclude=<path>\` and copy those files from ${branch} with \`git checkout ${f.headRefName ?? "<child branch>"} -- <path>\`.`,
         `Resolve any conflicts with ${base} and run focused checks for what you touched.`,
-        `Push the new branch and open a new pull request with \`gh pr create --base ${base}\`, saying it recovers PR #${f.prNumber}. This task completes when that pull request merges into ${base}.`,
+        `Push the new branch and open a new pull request with ${open(f.defaultBranch)}, saying it recovers PR #${f.prNumber}. This task completes when that pull request merges into ${base}.`,
         `Do NOT force-push, rebase, reset or otherwise rewrite ${merged}: they have already merged.`,
       ]);
     }
     case "reopen-against-main":
       return `GitHub closed PR #${f.prNumber} (${f.prUrl}) when ${parent} merged and its branch was deleted. Open it again against ${base}.\n\n` + steps([
-        `Open a new pull request from the same branch, ${branch}, with \`gh pr create --base ${base}\`.`,
+        `Open a new pull request from the same branch, ${branch}, with ${open(f.defaultBranch)}.`,
         `Then fetch and merge \`origin/${base}\` into ${branch}, resolve any conflicts, run focused checks and push.`,
         noForce,
       ]);

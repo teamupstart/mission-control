@@ -5,6 +5,8 @@ import type { AlertSettings } from "../lib/alertSettings.ts";
 import { playChime, unlockAudio } from "../lib/chime.ts";
 import { elapsed, reachability } from "../lib/reachability.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 
 const notifyApi = typeof Notification !== "undefined";
 
@@ -128,6 +130,7 @@ export function AlertPanel({
   now,
   preview,
   notifySettings = null,
+  inboxCategories = false,
   onEnable,
   onFlipDesktop,
   onFlipSound,
@@ -147,6 +150,11 @@ export function AlertPanel({
   preview: boolean;
   /** The "What notifies you" switches; null hides the group. */
   notifySettings?: NotifySettings | null;
+  /**
+   * The `inbox-title-bar` preview: Settings → Inbox's Reports category replaces the "Agent
+   * reports are listed in the inbox" switch, so the switch gives way to a link there.
+   */
+  inboxCategories?: boolean;
   onEnable: () => void;
   onFlipDesktop: (next: boolean) => void;
   onFlipSound: (next: boolean) => void;
@@ -204,7 +212,7 @@ export function AlertPanel({
       {notifySettings && (
         <>
           <span className="alert-sec">What notifies you</span>
-          {NOTIFY_SWITCHES.map(({ key, glyph, label, tip }) => {
+          {NOTIFY_SWITCHES.filter(({ key }) => !(inboxCategories && key === "reportsInInbox")).map(({ key, glyph, label, tip }) => {
             const on = key === "reportsInInbox" ? notifySettings.reportsInInbox : notifySettings.notify[key];
             return (
               <ChannelRow
@@ -220,6 +228,13 @@ export function AlertPanel({
               />
             );
           })}
+          {inboxCategories && (
+            <p className="alert-inbox-link">
+              <Tooltip label="Choose which kinds of row reach the inbox, reports included">
+                <a href="#/settings/inbox">Which rows reach the inbox: Settings &gt; Inbox</a>
+              </Tooltip>
+            </p>
+          )}
         </>
       )}
 
@@ -331,6 +346,7 @@ export function AlertBar({
   const [now, setNow] = useState(() => Date.now());
   /** Whether the buffered preview is unfolded. Collapses with the popover. */
   const [preview, setPreview] = useState(false);
+  const inboxCategories = useFeatureFlag(INBOX_TITLE_BAR_FLAG_ID);
 
   useEffect(() => {
     function onDoc(e: MouseEvent): void {
@@ -400,6 +416,7 @@ export function AlertBar({
           now={now}
           preview={preview}
           notifySettings={{ notify: settings.notify, reportsInInbox: settings.reportsInInbox }}
+          inboxCategories={inboxCategories}
           onFlipNotify={update}
           onEnable={() => void enable()}
           onFlipDesktop={(next) => update({ notifications: next })}

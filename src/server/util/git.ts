@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { readFileSync, realpathSync, statSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { WORKTREE_POOLS_DIR } from "../config.ts";
 import { locateExecutableSync } from "../executables/locator.ts";
+import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
+import { run } from "./exec.ts";
 
 const bareConfigCache = new Map<string, { source: string; bare: boolean }>();
 
@@ -38,6 +41,16 @@ function literalBareConfig(source: string): boolean | null {
   return bare ?? false;
 }
 
+/**
+ * The one synchronous Git boundary in this module: the located Git, its environment, a short
+ * timeout and a bounded output. Null when Git cannot be located.
+ */
+function runGitSync(args: string[], maxBuffer = 64 * 1024): SpawnSyncReturns<string> | null {
+  const executable = locateExecutableSync("git");
+  if (!executable) return null;
+  return spawnSync(executable.path, args, { encoding: "utf8", env: executable.env, timeout: 4_000, maxBuffer });
+}
+
 /** Keep ordinary checkouts cheap; Git parses quoted, included, or unsupported configs. */
 function bareGitDirectory(dir: string): boolean | null {
   let source: string;
@@ -53,13 +66,11 @@ function bareGitDirectory(dir: string): boolean | null {
   const cacheable = !/^\s*\[\s*include/im.test(source);
   const cached = bareConfigCache.get(dir);
   if (cacheable && cached?.source === source) return cached.bare;
-  const executable = locateExecutableSync("git");
-  if (!executable) return null;
-  const result = spawnSync(executable.path, [
+  const result = runGitSync([
     `--git-dir=${dir}`, "config", "--file", join(dir, "config"), "--includes",
     "--type=bool", "--get", "core.bare",
-  ], { encoding: "utf8", env: executable.env, timeout: 4_000, maxBuffer: 64 * 1024 });
-  if (result.error || result.signal || (result.status !== 0 && result.status !== 1)) return null;
+  ]);
+  if (!result || result.error || result.signal || (result.status !== 0 && result.status !== 1)) return null;
   const value = result.stdout.trim();
   if (result.status === 0 && value !== "true" && value !== "false") return null;
   if (result.status === 1 && (value || result.stderr.trim())) return null;
@@ -232,6 +243,38 @@ export function worktreeRepositoryIdentity(
 }
 
 /**
+ * Does the checkout's HEAD contain the tip of local branch `branch`? True when that branch's
+ * commit is an ancestor of (or equal to) HEAD, false when it is not, and null when Git cannot
+ * say: no Git, no such branch, not a repository, or a timeout. Callers treat null as "no".
+ */
+export function headContainsBranch(cwd: string | null, branch: string | null): boolean | null {
+  if (!cwd || !branch) return null;
+  const result = runGitSync(["-C", cwd, "merge-base", "--is-ancestor", `refs/heads/${branch}`, "HEAD"]);
+  if (!result || result.error || result.signal) return null;
+  if (result.status === 0) return true;
+  return result.status === 1 ? false : null;
+}
+
+/**
+ * The URLs of every remote configured for the repository `cwd` is a checkout of, as Git
+ * itself reads them: quoting, escapes, comments and includes are Git's to decode, not ours.
+ * Null when `cwd` is not in a git checkout or Git cannot answer, so a caller can tell
+ * "no remotes" from "could not look".
+ */
+export function gitRemoteUrls(cwd: string | null): string[] | null {
+  if (!cwd || !resolveGitDir(cwd)) return null;
+  const result = runGitSync(["-C", cwd, "config", "-z", "--get-regexp", "^remote\\..*\\.url$"], 256 * 1024);
+  if (!result || result.error || result.signal) return null;
+  // Exit 1 is Git's "no such key": a checkout with no remotes.
+  if (result.status === 1) return [];
+  if (result.status !== 0) return null;
+  return result.stdout.split("\0").flatMap((entry) => {
+    const newline = entry.indexOf("\n");
+    return newline < 0 ? [] : [entry.slice(newline + 1)];
+  });
+}
+
+/**
  * Resolve the git directory (where HEAD lives) and the worktree root that holds
  * it, by walking up from a working dir. A normal checkout has a `.git`
  * DIRECTORY; a linked worktree or submodule has a `.git` FILE whose `gitdir:`
@@ -256,11 +299,8 @@ function resolveGitDir(cwd: string): { gitDir: string; root: string } | null {
     }
     if (isDir) return { gitDir: dotGit, root: dir };
     try {
-      const m = readFileSync(dotGit, "utf8").match(/^gitdir:\s*(.+)$/m);
-      if (m) {
-        const p = m[1]!.trim();
-        return { gitDir: isAbsolute(p) ? p : resolve(dir, p), root: dir };
-      }
+      const gitDir = gitfileDirectory(dir, readFileSync(dotGit, "utf8"));
+      if (gitDir) return { gitDir, root: dir };
     } catch {
       /* unreadable .git file - fall through */
     }
@@ -289,6 +329,38 @@ function commonDir(gitDir: string): string {
   } catch {
     return gitDir;
   }
+}
+
+function gitfileDirectory(cwd: string, contents: string): string | null {
+  const pointer = /^gitdir:\s*(.+)$/m.exec(contents);
+  if (!pointer) return null;
+  const path = pointer[1]!.trim();
+  return isAbsolute(path) ? path : resolve(cwd, path);
+}
+
+/** Only HEAD changes during a driver session. Avoid resolving either root or parsing config. */
+export async function readCheckoutBranch(cwd: string): Promise<{ branch: string | null }> {
+  const dotGit = join(cwd, ".git");
+  try {
+    return { branch: branchFromHead((await readFile(join(dotGit, "HEAD"), "utf8")).trim()) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOTDIR") {
+      try {
+        const gitDir = gitfileDirectory(cwd, await readFile(dotGit, "utf8"));
+        if (!gitDir) return { branch: null };
+        const head = await readFile(join(gitDir, "HEAD"), "utf8");
+        return { branch: branchFromHead(head.trim()) };
+      } catch {
+        return { branch: null };
+      }
+    }
+  }
+  // Git discovers the owner for nested directories and bare repositories.
+  const result = await run("git", ["-C", cwd, "symbolic-ref", "--quiet", "--no-recurse", "HEAD"], {
+    env: isolatedGitEnvironment(), timeoutMs: 4_000, maxBuffer: 64 * 1024,
+  });
+  if (result.timedOut) throw new Error("Git symbolic-ref timed out");
+  return { branch: result.code === 0 ? branchFromHead(`ref: ${result.stdout.trim()}`) : null };
 }
 
 function branchFromHead(head: string): string | null {

@@ -94,3 +94,48 @@ test("an empty buffer never reaches the model at all", async () => {
   assert.equal(d.narrative, null);
   assert.ok(Date.now() - started < 2000, "should not have spawned a model call");
 });
+
+// ---- achievements (Phase 5) ----
+
+const ACHIEVEMENT_LINES = {
+  lines: [
+    { title: "Level 1 reached: Solo.", text: "You earned First ship.", level: true },
+    { title: "First ship.", text: "A pull request from a ship task merged.", key: "first-ship", level: false },
+  ],
+  rollup: "1 achievement · 1 level",
+  batchIds: ["b1"],
+};
+
+test("achievement lines ride beside the event lines, and the rollup gains their count", async () => {
+  const buf = foldAlerts(emptyBuffer(0), [mkAlert()], 100);
+  const d = await buildDigest(buf, 1000, { ...NO_MODEL, achievements: ACHIEVEMENT_LINES });
+  assert.equal(d.rollup, "1 finished · 1 achievement · 1 level");
+  assert.deepEqual(d.lines, ["auth went idle - idle"]);
+  assert.deepEqual(d.achievements, ACHIEVEMENT_LINES.lines);
+  assert.equal(d.achievements![0]!.level, true, "a level leads");
+  assert.deepEqual(d.achievementBatchIds, ["b1"]);
+});
+
+test("a digest of achievement lines alone is not empty, and never asks the model", async () => {
+  const d = await buildDigest(emptyBuffer(1000), 1000, { achievements: ACHIEVEMENT_LINES });
+  assert.equal(d.empty, false);
+  assert.equal(d.rollup, "1 achievement · 1 level");
+  assert.deepEqual(d.lines, []);
+  assert.equal(d.narrative, null);
+  assert.equal(d.awayMs, 0, "no window to measure");
+});
+
+test("the buffer's own achievement events never become string lines; the store's lines are the record", async () => {
+  const buf = foldAlerts(emptyBuffer(0), [
+    mkAlert(),
+    { id: "achievement:first-ship", kind: "achievement", title: "Achievement unlocked: First ship", body: "", sessionId: null, severity: "info" },
+  ], 100);
+  const d = await buildDigest(buf, 1000, NO_MODEL);
+  assert.deepEqual(d.lines, ["auth went idle - idle"]);
+  assert.equal(d.rollup, "1 finished");
+  assert.equal(d.achievements, undefined);
+  const onlyAchievements = foldAlerts(emptyBuffer(0), [
+    { id: "achievement:first-ship", kind: "achievement", title: "Achievement unlocked: First ship", body: "", sessionId: null, severity: "info" },
+  ], 100);
+  assert.equal((await buildDigest(onlyAchievements, 1000, NO_MODEL)).empty, true, "without store lines there is nothing to say");
+});

@@ -784,3 +784,29 @@ test("assign refuses an agent started for another work unit", async () => {
   registry.upsertTask(mkTask({ id: "any-unit", workUnitId: WU_B }));
   assert.notEqual((await tasks.assign("any-unit", unrecorded.id)).error, shared.WORK_UNIT_REUSE_REFUSAL);
 });
+
+test("a restore pre-approves the intent tools from the task that owns the session now, even one the registry dropped", async (t) => {
+  const flags = await import("../src/server/feature-flags/index.ts");
+  assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "editable-intent", enabled: true }).ok, true);
+  const calls: SdkLaunchOptions[] = [];
+  const real = HARNESSES.claude.sdk;
+  HARNESSES.claude.sdk = { answersRequests: true, launch: async (opts) => { calls.push(opts); return idleHandle(); } };
+  t.after(() => {
+    HARNESSES.claude.sdk = real;
+    flags.applyFeatureFlagIntent({ kind: "flag", id: "editable-intent", enabled: false });
+  });
+  // Launched for a resident (never judged), since assigned a ship task only SQLite still holds.
+  upsertTask(mkTask({ id: "intent-launched-for", kind: "resident", status: "done", sessionId: null }));
+  upsertTask(mkTask({ id: "intent-owns-it-now", kind: "ship", status: "running", sessionId: "sdk:intent-owner" }));
+  upsertSdkSession({
+    id: "sdk:intent-owner", agent: "claude", agentSessionId: "intent-owner-conversation", cwd: "/wt/intent-owner",
+    taskId: "intent-launched-for", model: null, effort: null, permissionMode: null, status: "suspended", turnInProgress: false,
+  });
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  await supervisor.restore();
+  await supervisor.stop("sdk:intent-owner").catch(() => {});
+  const restored = calls.find((call) => call.resume === "intent-owner-conversation");
+  assert.ok(restored, "the suspended row was relaunched");
+  assert.deepEqual([...(restored.preapprovedMissionTools ?? [])], ["get_intent", "propose_intent_change"]);
+});

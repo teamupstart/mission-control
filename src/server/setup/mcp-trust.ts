@@ -55,7 +55,7 @@ export const CODEX_MCP_UNUSABLE = "Codex has a [mcp_servers.mission-control] tab
 /** Trust edits an existing server table; it never invents the registration it would trust. */
 class MissingRegistrationError extends Error {
   readonly prerequisite: SetupServicePrerequisite = "mission-integrations";
-  constructor() { super(CODEX_MCP_NOT_REGISTERED); }
+  constructor(message = CODEX_MCP_NOT_REGISTERED) { super(message); }
 }
 
 type CodexConfig = z.infer<typeof CodexSettings>;

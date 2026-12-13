@@ -57,7 +57,7 @@ function summary(over: Partial<ResidentRunSummary> & { taskId: string }): Reside
     launchState: "launched",
     personaName: "Fleet Triage",
     compaction: { betweenIterations: true, nativeBackstop: false },
-    loopState: "waiting" as const, iteration: 1, lastSeq: 1, nextWakeAt: null, consumedGeneration: null, pauseReason: null, wakeReason: null, runRequestedAt: null,
+    loopState: "waiting" as const, iteration: 1, lastSeq: 1, nextWakeAt: null, consumedGeneration: null, pauseReason: null, wakeReason: null, runRequestedAt: null, executionSlot: "primary" as const, fallback: null,
     settings: revision(),
     createdAt: 1,
     ...over,
@@ -150,7 +150,7 @@ test("only a live run has a wire summary", () => {
     launchRequestId: "req",
     launchState: "launched" as const,
     launchError: null,
-    loopState: "waiting" as const, iteration: 1, lastSeq: 1, nextWakeAt: null, consumedGeneration: null, pauseReason: null, wakeReason: null, runRequestedAt: null,
+    loopState: "waiting" as const, iteration: 1, lastSeq: 1, nextWakeAt: null, consumedGeneration: null, pauseReason: null, wakeReason: null, runRequestedAt: null, executionSlot: "primary" as const, fallbackReason: null, usageExhaustedAt: null,
     workspaceDir: null,
     persona: { personaId: "x", name: "Fleet Triage", guidanceMarkdown: "long text" },
     runInstructions: "today",
@@ -167,7 +167,7 @@ test("only a live run has a wire summary", () => {
     launchState: "launched",
     personaName: "Fleet Triage",
     compaction: { betweenIterations: true, nativeBackstop: false },
-    loopState: "waiting" as const, iteration: 1, lastSeq: 1, nextWakeAt: null, consumedGeneration: null, pauseReason: null, wakeReason: null, runRequestedAt: null,
+    loopState: "waiting" as const, iteration: 1, lastSeq: 1, nextWakeAt: null, consumedGeneration: null, pauseReason: null, wakeReason: null, runRequestedAt: null, executionSlot: "primary" as const, fallback: null,
     settings: {
       identity: run.settings.identity, board: run.settings.board, authority: run.settings.authority, loop: run.settings.loop,
       // A null zone is named on the daemon, where summaries are built, so a browser elsewhere evaluates on its clock.

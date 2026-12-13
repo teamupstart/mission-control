@@ -98,7 +98,7 @@ for (const workflow of BUILTIN_WORKFLOWS) {
     for (const node of personaNodes(inherited().graph.nodes)) {
       const underClaude = resolveWorkflowNodeExecution(node, resolveUnder(CLAUDE));
       assert.equal(underClaude.runner.id, "claude");
-      assert.equal(underClaude.model.id, "claude-sonnet-5");
+      assert.equal(underClaude.model.id, "claude-sonnet-5-5");
       assert.equal(underClaude.model.source, "default");
       assert.equal(resolveWorkflowNodeExecution(node, resolveUnder(CODEX)).runner.id, "codex");
     }

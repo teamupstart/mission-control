@@ -31,6 +31,22 @@ function apply(config: FeatureFlagsConfig, intent: FeatureFlagIntent) {
   return result.config;
 }
 
+test("Enable all includes workflow Persona fallback and respects an explicit off choice", () => {
+  const flag = "workflow-persona-model-fallback";
+  assert.equal(resolveFeatureFlag(flag, FEATURE_FLAGS_DEFAULTS), false);
+  assert.equal(resolveFeatureFlag(flag, { enableAll: true, overrides: {} }), true);
+  assert.equal(resolveFeatureFlag(flag, { enableAll: true, overrides: { [flag]: false } }), false);
+});
+
+test("session-scoped skills default on and preserve an explicit opt-out", () => {
+  const id = registry.SESSION_SCOPED_SKILLS_FLAG_ID;
+  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === id)?.stage, "default-on");
+  assert.equal(resolveFeatureFlag(id, FEATURE_FLAGS_DEFAULTS), true);
+  for (const enableAll of [false, true]) {
+    assert.equal(resolveFeatureFlag(id, { enableAll, overrides: { [id]: false } }), false);
+  }
+});
+
 test("resolution: explicit choice, stage, then master; unknown ids stay off", () => {
   for (const flag of definitions) for (const enableAll of [false, true]) {
     for (const override of [undefined, false, true]) {
@@ -72,6 +88,34 @@ test("an opt-in preview stays off under Enable all until its own choice turns it
   assert.equal(resolveFeatureFlag("opt-in-one", { enableAll: false, overrides: {} }, optIn), false);
   assert.equal(resolveFeatureFlag("opt-in-one", { enableAll: true, overrides: { "opt-in-one": true } }, optIn), true);
   assert.equal(resolveFeatureFlag("opt-in-one", { enableAll: true, overrides: { "opt-in-one": false } }, optIn), false);
+});
+test("the shipped Factory Droid preview requires explicit opt-in even under Enable all", () => {
+  const id = registry.FACTORY_DROID_PREVIEW_FLAG_ID;
+  assert.equal(resolveFeatureFlag(id, FEATURE_FLAGS_DEFAULTS), false);
+  assert.equal(resolveFeatureFlag(id, { enableAll: true, overrides: {} }), false);
+  assert.equal(resolveFeatureFlag(id, { enableAll: true, overrides: { [id]: true } }), true);
+});
+test("the title-bar Inbox is an ordinary preview: Enable all, and so Alpha updates, turns it on", () => {
+  const id = registry.INBOX_TITLE_BAR_FLAG_ID;
+  const flag = registry.FEATURE_FLAGS.find((entry) => entry.id === id) as FeatureFlagDefinition | undefined;
+  assert.equal(flag?.stage, "preview", "not default-on: an install that is not on alpha starts with it off");
+  assert.equal(flag?.optIn, undefined, "no opt-in: Enable all reaches it like any other preview");
+  const resolve = (enableAll: boolean, stored?: boolean) =>
+    resolveFeatureFlag(id, { enableAll, overrides: stored === undefined ? {} : { [id]: stored } });
+  // Master off, master on, stored off, stored on.
+  assert.equal(resolve(false), false);
+  assert.equal(resolve(true), true, "the alpha path: Enable all on and no choice stored");
+  assert.equal(resolve(true, false), false, "an explicit off wins over Enable all");
+  assert.equal(resolve(false, false), false);
+  assert.equal(resolve(false, true), true);
+  assert.equal(resolve(true, true), true);
+  // Enable all with "Keep them off" keeps the explicit off; "Turn them on too" clears it.
+  const kept = applyFeatureFlagIntent({ enableAll: false, overrides: { [id]: false } }, { kind: "master", enabled: true });
+  assert.ok(kept.ok);
+  assert.equal(resolveFeatureFlag(id, kept.config), false);
+  const cleared = applyFeatureFlagIntent({ enableAll: false, overrides: { [id]: false } }, { kind: "master", enabled: true, enableDisabled: true });
+  assert.ok(cleared.ok);
+  assert.equal(resolveFeatureFlag(id, cleared.config), true);
 });
 test("headless-pane-extras is retired: headless-mode is the only headless flag, and a stored choice is ignored without error", () => {
   assert.ok((registry.RETIRED_FEATURE_FLAG_IDS as readonly string[]).includes("headless-pane-extras"));
@@ -150,7 +194,7 @@ test("schemas bound keys and entries while accepting future ids", () => {
 });
 test("shipped registry is data-only, well formed, and disjoint from append-only tombstones", () => {
   assert.deepEqual(Object.keys(registry).sort(), [
-    "BUG_FIX_INSPECTOR_FLAG_ID", "FEATURE_FLAGS", "HEADLESS_MODE_FLAG_ID", "INSPECTOR_REVIEW_RECOVERY_FLAG_ID", "LOCAL_INSPECTOR_FLAG_ID", "PERSONA_REPOSITORY_ACCESS_FLAG_ID", "POOLED_SWEEP_FLAG_ID", "RESIDENT_CARD_NAMES_FLAG_ID", "RETIRED_FEATURE_FLAG_IDS", "SHAPER_SIGN_IN_FLAG_ID", "WORKFLOW_HISTORY_RETENTION_FLAG", "WORKFLOW_HOLD_DETAILS_FLAG_ID",
+    "ACHIEVEMENTS_FLAG_ID", "BUG_FIX_INSPECTOR_FLAG_ID", "COPILOT_FLAG_ID", "EDITABLE_INTENT_FLAG_ID", "FACTORY_DROID_PREVIEW_FLAG_ID", "FEATURE_FLAGS", "GEMINI_INTEGRATION_FLAG_ID", "HEADLESS_MODE_FLAG_ID", "INBOX_LAUNCH_FAILURES_FLAG_ID", "INBOX_TITLE_BAR_FLAG_ID", "INSPECTOR_REVIEW_RECOVERY_FLAG_ID", "LEASE_OWNED_SLOT_STATE_FLAG_ID", "LEFTOVER_CHECKOUTS_FLAG_ID", "LOCAL_INSPECTOR_FLAG_ID", "MODV2_KEYS_FLAG_ID", "MODV2_LAUNCHER_FLAG_ID", "OUTCOME_LEDGER_FLAG_ID", "PERSONA_REPOSITORY_ACCESS_FLAG_ID", "POOLED_SWEEP_FLAG_ID", "RELAYED_GOAL_FLAG", "RESIDENT_CARD_NAMES_FLAG_ID", "RESIDENT_MODEL_FALLBACK_FLAG_ID", "RETIRED_FEATURE_FLAG_IDS", "SESSION_SCOPED_SKILLS_FLAG_ID", "SHAPER_SIGN_IN_FLAG_ID", "WORKFLOW_DECISION_RECORDING_FLAG", "WORKFLOW_HISTORY_RETENTION_FLAG", "WORKFLOW_HOLD_DETAILS_FLAG_ID",
   ]);
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.BUG_FIX_INSPECTOR_FLAG_ID)?.stage, "preview");
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.LOCAL_INSPECTOR_FLAG_ID)?.stage, "preview");

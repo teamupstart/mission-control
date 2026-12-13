@@ -29,8 +29,9 @@ const { StackMergeWatch } = await import("../src/server/stacking/merges.ts");
 const { replaceStackGitHub } = await import("../src/server/stacking/github.ts");
 const { setShippingConfig } = await import("../src/server/shipping/config.ts");
 const { observeStackLifecycle } = await import("../src/server/stacking/state.ts");
-const { stackStandingFor } = await import("../src/server/stacking/delivery.ts");
+const { readStackStanding: stackStandingFor } = await import("../src/server/stacking/delivery.ts");
 const { activeStackGitHub } = await import("../src/server/stacking/github.ts");
+const { onAchievementSignal } = await import("../src/server/achievements/signals.ts");
 
 const FOREMAN_OFF = { enabled: false, mode: "live", repoAllowlist: ["/repo"] } as unknown as Parameters<typeof stackStandingFor>[2];
 
@@ -218,9 +219,66 @@ test("by URL, a departed agent's stacked pull request merged into its parent's b
   assert.equal(gh.reads.filter((url) => url === child).length, 1);
 });
 
+// ---- what the live craft achievements hear from this poller ----
+
+/** Every achievement signal the poller sends while `body` runs. */
+async function signalsDuring(body: () => Promise<void>): Promise<unknown[]> {
+  const heard: unknown[] = [];
+  const stop = onAchievementSignal((signal) => heard.push(signal));
+  try { await body(); } finally { stop(); }
+  return heard;
+}
+
+test("the poller reports each session pull request's head and checks, and a held stacked merge as still open", async () => {
+  const f = fleet("achievements-live", STACKED);
+  const child = "https://github.com/example/repo/pull/1430";
+  github({ [child]: { baseRefName: "feat/phase-1" } });
+  const watch = new StackMergeWatch();
+  const createdAt = f.episode().startedAt;
+  const open = await signalsDuring(() => poll(f, onBranch(f, child, "open", "head-1"), watch));
+  assert.deepEqual(open, [{ type: "pr-observed", url: child, createdAt, headSha: "head-1", checks: "passing", merged: false }]);
+  const held = await signalsDuring(() => poll(f, onBranch(f, child, "merged", "head-1"), watch));
+  assert.deepEqual(held, [{ type: "pr-observed", url: child, createdAt, headSha: "head-1", checks: "passing", merged: false }],
+    "a merge into the parent's branch is reported open, and no merge is sent");
+
+  const landed = fleet("achievements-landed", STACKED);
+  const main = "https://github.com/example/repo/pull/1431";
+  restoreGitHub?.();
+  github({ [main]: { baseRefName: "main" } });
+  const merged = await signalsDuring(() => poll(landed, onBranch(landed, main, "merged", "head-2"), new StackMergeWatch()));
+  assert.deepEqual(merged, [{ type: "pr-observed", url: main, createdAt: landed.episode().startedAt, headSha: "head-2", checks: "passing", merged: true }]);
+
+  // A read with no creation time or no head cannot be judged, so nothing is sent for it.
+  const undated = await signalsDuring(() => poll(f, async () => ({ ...(await onBranch(f, child, "open")()), createdAt: null }), new StackMergeWatch()));
+  assert.deepEqual(undated, []);
+});
+
+test("by URL, a merge is reported to the craft achievements unless the stacked-merge gate holds it", async () => {
+  const ordinary = fleet("achievements-by-url");
+  const pr = "https://github.com/example/repo/pull/1432";
+  const watch = new StackMergeWatch();
+  github({});
+  await poll(ordinary, onBranch(ordinary, pr, "open"), watch);
+  ordinary.registry.applyDiscovery([]);
+  ordinary.registry.emit("event", { type: "session_remove", id: ordinary.id });
+  const merged = await signalsDuring(() => poll(ordinary, async () => null, watch, async (url) => (url === pr ? { state: "merged" as const, mergedAt: NOW } : null)));
+  assert.deepEqual(merged, [{ type: "pr-merged", url: pr }]);
+
+  const stray = fleet("achievements-by-url-held", STACKED);
+  const child = "https://github.com/example/repo/pull/1433";
+  restoreGitHub?.();
+  github({ [child]: { baseRefName: "feat/phase-1" } });
+  const strayWatch = new StackMergeWatch();
+  await poll(stray, onBranch(stray, child, "open"), strayWatch);
+  stray.registry.applyDiscovery([]);
+  stray.registry.emit("event", { type: "session_remove", id: stray.id });
+  const held = await signalsDuring(() => poll(stray, async () => null, strayWatch, async (url) => (url === child ? { state: "merged" as const, mergedAt: NOW } : null)));
+  assert.deepEqual(held, [], "a stray stacked merge is not a merge");
+});
+
 // ---- retarget on the poller's merge observation ----
 
-function adoptStackedChild(url: string, parentUrl: string, taskId: string): string {
+function adoptStackedChild(url: string, parentUrl: string, taskId: string, episode = "ep"): string {
   const number = Number(url.split("/").at(-1));
   const key = `example/repo#${number}`;
   db.adoptInspectorPr({
@@ -230,7 +288,7 @@ function adoptStackedChild(url: string, parentUrl: string, taskId: string): stri
     observedHeadSha: null, observedState: null, observedAt: null, headRefName: "feat/phase-2", title: null,
     adoptedAt: 1, updatedAt: 1,
   });
-  assert.equal(db.recordInspectorPrLineage(key, { taskId, episode: "ep", adoptedAt: 1, parentPrUrl: parentUrl, baseSha: null, history: [] }), true);
+  assert.equal(db.recordInspectorPrLineage(key, { taskId, episode, adoptedAt: 1, parentPrUrl: parentUrl, baseSha: null, history: [] }), true);
   return key;
 }
 
@@ -310,6 +368,37 @@ function strayObservation() {
     childMergeCommitSha: "7".repeat(40), childMergedAt: 2, parentMergedAt: 1,
   };
 }
+
+test("a confirmed landing through the parent supersedes a cached stray verdict", async () => {
+  const f = fleet("parent-carried-child", STACKED);
+  const child = "https://github.com/example/repo/pull/1512";
+  github({ [child]: { baseRefName: "feat/phase-1" } });
+  const watch = new StackMergeWatch();
+  await poll(f, onBranch(f, child, "open"), watch);
+  const key = adoptStackedChild(child, PARENT, f.taskId, f.episode().episodeId);
+  await poll(f, onBranch(f, child, "merged"), watch);
+  assert.equal(f.registry.getTask(f.taskId)?.status, "running");
+  db.recordStackObservation(key, { ...strayObservation(), parentMergedAt: 3, childMergeInLandedParent: true }, 4);
+  const noteKey = f.episode().agentSessionId!;
+  const decidedAt = Date.now();
+  db.upsertQueue({ noteKey, cwd: f.cwd, branch: null, wrapupAskedAt: null, wrapupAnswer: null, promptedGoal: null,
+    promptedEvidence: null, promptedActivityAt: null, promptedLegacyCutoverGeneration: null, promptedConsumedGeneration: 1,
+    promptedDirectHandoff: null, promptedRecovery: null, updatedAt: Date.now(),
+    promptedDecision: { logicalKey: noteKey, generation: 1, outcome: "held", summary: "Missing route",
+      gaps: [{ id: "route", path: "", detail: "Wire the Board route" }], decidedAt } });
+  assert.equal(f.registry.bindTaskToWorkEpisode(f.taskId, f.id, f.episode(), decidedAt + 1), true);
+  await poll(f, onBranch(f, child, "merged"), watch);
+  assert.equal(f.registry.getTask(f.taskId)?.status, "running");
+  const row = db.getInspectorPr(key)!;
+  const hold = f.registry.carriedStackLanding(child)?.completionHold;
+  assert.equal(hold, "Wire the Board route");
+  assert.match(stackStandingFor(row, [], FOREMAN_OFF)!.label ?? "", /Wire the Board route/);
+  db.upsertQueue({ ...db.getQueueRow(noteKey)!, promptedDecision: null });
+  await poll(f, onBranch(f, child, "merged"), watch);
+  assert.equal(f.registry.getTask(f.taskId)?.status, "done");
+  assert.equal(f.registry.getTask(f.taskId)?.outcomeUrl, child);
+  assert.equal(edgeSatisfied(f), true);
+});
 
 test("a session that leaves a stray-merged branch for its recovery keeps its task, and the recovery's merge completes it", async () => {
   const f = fleet("recover", STACKED);

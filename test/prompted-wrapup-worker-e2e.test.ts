@@ -7,9 +7,11 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getRequestListener } from "@hono/node-server";
+import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
 import { VERIFY_FAILURE_CAP } from "../src/server/foreman/queue-machine.ts";
 import { isWrapupPayload } from "../src/shared/queue.ts";
-import type { Session, SessionQueue } from "../src/shared/types.ts";
+import type { Session, SessionDiff, SessionQueue } from "../src/shared/types.ts";
 import type { WorkflowStagedEvidenceList } from "../src/shared/workflow.ts";
 import { mkMuxHandle, mkTaskSummary } from "./helpers/session-fixture.ts";
 import { waitForWorkerObservation } from "./helpers/worker-observation.ts";
@@ -71,7 +73,7 @@ const IDLE_SETTLE_MS = 5_500;
  * there and ends it - a child that exits without reading leaves the parent writing to
  * a closed pipe.
  */
-function mkFakeClaude(opts: { fail: boolean; completions?: boolean[] }): { bin: string; log: string } {
+function mkFakeClaude(opts: { fail: boolean; completions?: boolean[]; requiredCompletionText?: string }): { bin: string; log: string } {
   const dir = tmp("fake-claude-");
   const log = join(dir, "calls.log");
   const bin = join(dir, "claude");
@@ -81,7 +83,8 @@ function mkFakeClaude(opts: { fail: boolean; completions?: boolean[] }): { bin: 
       ? `
   const call = fs.readFileSync(process.env.FAKE_CLAUDE_LOG, "utf8").split("\\n").filter(Boolean).length;
   const completions = ${JSON.stringify(opts.completions)};
-  const complete = completions[Math.min(call - 1, completions.length - 1)];
+  const requiredText = ${JSON.stringify(opts.requiredCompletionText ?? "")};
+  const complete = completions[Math.min(call - 1, completions.length - 1)] && Buffer.concat(chunks).toString("utf8").includes(requiredText);
   process.stdout.write(JSON.stringify({ result: JSON.stringify({ complete, summary: complete ? "the ask was satisfied" : "background work is still pending", gaps: [] }) }));`
       : `process.stdout.write(JSON.stringify({ result: JSON.stringify({ complete: true, summary: "the ask was satisfied", gaps: [] }) }));`;
   writeFileSync(
@@ -132,7 +135,8 @@ interface Stub {
  * failure it is about (a 500 on the queue read) without having to model the rest.
  */
 async function startStub(
-  route: (req: IncomingMessage, url: URL, body: string) => { status: number; json: unknown } | null,
+  route: (req: IncomingMessage, url: URL, body: string) =>
+    { status: number; json: unknown } | ((req: IncomingMessage, res: ServerResponse) => void) | null,
 ): Promise<Stub> {
   const calls: Recorded[] = [];
   const handler = (req: IncomingMessage, res: ServerResponse): void => {
@@ -147,7 +151,12 @@ async function startStub(
         parsed = raw;
       }
       calls.push({ method: req.method ?? "GET", path: url.pathname, body: parsed });
-      const answer = route(req, url, raw);
+      const routed = route(req, url, raw);
+      if (typeof routed === "function") return routed(req, res);
+      // Existing fixture routes use a generic 200/null for unmodelled reads.
+      const answer = url.pathname.endsWith("/workflow-input-decisions") && (!routed || (routed.status === 200 && routed.json === null))
+        ? { status: 200, json: [] }
+        : routed;
       const status = answer?.status ?? 200;
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(answer ? answer.json : null));
@@ -947,12 +956,14 @@ for (const mode of ["personal", "repository plan", "unbound local plan"] as cons
   assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
 });
 
-test("direct wrap-up consumes the expected generation before injecting", async () => {
+for (const [receiptStatus, attempts] of [[200, 1], [503, 2], [409, 1]] as const) test(
+  `direct wrap-up consumes before injecting with initial receipt status ${receiptStatus}`, async (t) => {
   const repo = tmp("pw-repo-");
   const fake = mkFakeClaude({ fail: false });
   const session = mkSession(repo);
   let queue = mkQueue(repo);
   let injectedAt = 0;
+  let receiptAttempts = 0;
 
   const stub = await startStub((req, url, raw) => {
     const p = url.pathname;
@@ -993,9 +1004,13 @@ test("direct wrap-up consumes the expected generation before injecting", async (
       injectedAt = Date.now();
       return { status: 200, json: { ok: true } };
     }
-    if (p === "/api/sessions/s1/queue/wrapup") return { status: 200, json: queue };
+    if (p === "/api/sessions/s1/queue/wrapup") {
+      receiptAttempts += 1;
+      return { status: receiptAttempts === 1 ? receiptStatus : 200, json: queue };
+    }
     return { status: 200, json: null };
   });
+  t.after(stub.close);
 
   const out = await runWorker({
     port: stub.port,
@@ -1004,13 +1019,20 @@ test("direct wrap-up consumes the expected generation before injecting", async (
     ms: 20_000,
     until: () => injectedAt !== 0 && Date.now() - injectedAt >= IDLE_SETTLE_MS,
   });
-  await stub.close();
-
   const consume = stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted");
   const inject = stub.to("POST", "/api/sessions/s1/inject");
+  const receipts = stub.to("PUT", "/api/sessions/s1/queue/wrapup");
   assert.equal(consume.length, 1, out);
   assert.equal(inject.length, 1, out);
+  assert.equal(receipts.length, attempts, out);
   assert.ok(stub.calls.indexOf(consume[0]!) < stub.calls.indexOf(inject[0]!), "injected before consume");
+  assert.ok(stub.calls.indexOf(inject[0]!) < stub.calls.indexOf(receipts[0]!), "recorded receipt before inject");
+  assert.deepEqual((receipts[0]!.body as { expectedDirectHandoff: unknown }).expectedDirectHandoff, {
+    logicalKey: session.workCycle?.logicalKey,
+    generation: 1,
+  });
+  for (const receipt of receipts) assert.deepEqual(receipt.body, receipts[0]!.body);
+  if (receiptStatus !== 200) assert.match(out, /could not record the prompted wrap-up receipt/);
   assert.equal(queue.promptedConsumedGeneration, 1);
   assert.equal(claudeCalls(fake.log).length, 1, out);
 });
@@ -1129,7 +1151,7 @@ test("a direct handoff whose instruction never lands stops claiming it did", asy
   assert.equal(queue.promptedConsumedGeneration, 1, out);
 });
 
-test("a direct shipping handoff fires once per human episode, and re-arms on the next", async () => {
+test("an oversized staged draft merge reaches verification and one direct shipping handoff per human episode through the daemon diff endpoint", async (t) => {
   // THE REPORTED LOOP, end to end and across every real boundary it crossed.
   //
   // Human episode `intent:1:1` completes generation 1. Foreman verifies, consumes that
@@ -1145,8 +1167,40 @@ test("a direct shipping handoff fires once per human episode, and re-arms on the
   // last phase here proves it stops only THIS episode: a later accepted human prompt
   // resolving to `intent:2:2` must ship again.
   const repo = tmp("pw-repo-");
-  const fake = mkFakeClaude({ fail: false });
+  // Recreate a draft whose checkout includes incoming mainline changes during a merge.
+  const base = seedGitRepo(repo, { branch: "main", files: { "up.ts": "upload();\n" } });
+  gitIn(repo, "checkout", "-qb", "feature");
+  writeFileSync(join(repo, "up.ts"), "retry();\n");
+  gitIn(repo, "commit", "-qam", "retry upload");
+  gitIn(repo, "checkout", "-q", "main");
+  writeFileSync(join(repo, "vendor.txt"), "x".repeat(9 * 1024 * 1024) + "\n");
+  gitIn(repo, "add", "vendor.txt");
+  gitIn(repo, "commit", "-qm", "main advanced");
+  gitIn(repo, "checkout", "-q", "feature");
+  gitIn(repo, "merge", "--no-commit", "main");
+  const comparison = spawnSync("git", ["-C", repo, "diff", base], { maxBuffer: 12 * 1024 * 1024 });
+  assert.equal(comparison.status, 0, comparison.stderr?.toString());
+  assert.ok(comparison.stdout.length > 8 * 1024 * 1024);
+  const fake = mkFixedVerdictClaude({ complete: true, summary: "retry verified", gaps: [] });
   const session = mkSession(repo);
+  const { Registry } = await import("../src/server/registry.ts");
+  const { buildApp } = await import("../src/server/routes.ts");
+  const registry = new Registry();
+  registry.applyDiscovery([{
+    ...session,
+    syntheticId: session.id,
+    startedAt: session.startedAt ?? 0,
+    permissionMode: session.permissionMode ?? undefined,
+  }]);
+  const app = buildApp({ registry, reviews: {} as never, tasks: {} as never, queues: {} as never });
+  // Observe the response to the worker's own GET and deliver it unchanged over loopback.
+  const diffPath = `/api/sessions/${session.id}/diff`;
+  const served: { status: number; diff: SessionDiff }[] = [];
+  const serveDiff = getRequestListener(async (request) => {
+    const response = await app.fetch(request);
+    served.push({ status: response.status, diff: await response.clone().json() });
+    return response;
+  }, { overrideGlobalObjects: false });
   let queue = mkQueue(repo);
   // `intent:1:1` until the human types again, at which point `intent:2:2`.
   let episode: 1 | 2 = 1;
@@ -1204,17 +1258,7 @@ test("a direct shipping handoff fires once per human episode, and re-arms on the
             },
       };
     }
-    if (p === "/api/sessions/s1/diff") {
-      return {
-        status: 200,
-        json: {
-          ok: true,
-          patch: "diff --git a/up.ts b/up.ts\n+retry();\n",
-          truncated: false,
-          headSha: `sha-${generation}`,
-        },
-      };
-    }
+    if (req.method === "GET" && p === diffPath) return serveDiff;
     if (p === "/api/sessions/s1/transcript/size") return { status: 200, json: { size: generation * 100 } };
     if (p === "/api/sessions/s1/transcript") {
       return {
@@ -1263,6 +1307,7 @@ test("a direct shipping handoff fires once per human episode, and re-arms on the
   // Phase one: ship once, then hold the worker open for a full idle cadence with the
   // shipping response's completed generation sitting there, armed as far as every other
   // guard is concerned. A second inject in this window is the bug.
+  t.after(stub.close);
   const first = await runWorker({
     port: stub.port,
     claudeBin: fake.bin,
@@ -1271,6 +1316,17 @@ test("a direct shipping handoff fires once per human episode, and re-arms on the
     until: () => firstInjectAt !== 0 && Date.now() - firstInjectAt >= IDLE_SETTLE_MS,
   });
 
+  assert.equal(served.length, 1, first);
+  const { status, diff } = served[0]!;
+  assert.equal(status, 200);
+  assert.equal(diff.ok, true, diff.error ?? "");
+  assert.equal(diff.truncated, true);
+  assert.deepEqual([diff.filesChanged, diff.insertions, diff.deletions], [2, 2, 1]);
+  assert.ok(Buffer.from(diff.patch).equals(comparison.stdout.subarray(0, 1_200_000)), "endpoint must return the exact Git prefix");
+  const prompt = readFileSync(fake.prompt, "utf8");
+  assert.match(prompt, /The diff for this item \(TRUNCATED for length\)/);
+  assert.match(prompt, /\+retry\(\);/);
+  assert.ok(Buffer.byteLength(prompt) < 200_000, "the verifier receives bounded evidence");
   assert.equal(injectedPayloads.length, 1, `the direct instruction was typed twice\n${first}`);
   assert.equal(isWrapupPayload(injectedPayloads[0]!.trim()), true, first);
   assert.equal(generation, 2, "the injected instruction must complete a later generation");
@@ -1296,7 +1352,12 @@ test("a direct shipping handoff fires once per human episode, and re-arms on the
   // second tick must not re-verify either. The latch is read in the pure decision,
   // above every evidence read and the model call.
   assert.equal(claudeCalls(fake.log).length, 1, `the shipping turn re-entered the verifier\n${first}`);
-  assert.equal(stub.to("GET", "/api/sessions/s1/diff").length, 1, first);
+  assert.equal(stub.to("GET", diffPath).length, 1, first);
+  t.diagnostic([
+    `Git produced ${comparison.stdout.length} bytes. GET ${diffPath} returned HTTP ${status},`,
+    `${Buffer.byteLength(diff.patch)} patch bytes, truncated=${diff.truncated}, ${diff.filesChanged} files, +${diff.insertions}/-${diff.deletions}.`,
+    `The verifier received ${Buffer.byteLength(prompt)} bytes and the isolated sink recorded ${injectedPayloads.length} handoff for the first human episode.`,
+  ].join(" "));
 
   // Phase two: the human types again. That advances promptRevision, so the resolved
   // episode becomes `intent:2:2` - and completion re-arms with nothing clearing the
@@ -1312,8 +1373,6 @@ test("a direct shipping handoff fires once per human episode, and re-arms on the
     ms: 25_000,
     until: () => secondInjectAt !== 0 && Date.now() - secondInjectAt >= IDLE_SETTLE_MS,
   });
-  await stub.close();
-
   assert.equal(
     injectedPayloads.length,
     2,
@@ -1326,9 +1385,10 @@ test("a direct shipping handoff fires once per human episode, and re-arms on the
   );
 });
 
-test("an incomplete prompted hold re-arms on a task-notification turn and claims one workflow", async () => {
+test("an incomplete prompted hold re-arms on a later turn and Foreman verifies the operator's hand-back decision", async () => {
   const repo = tmp("pw-repo-");
-  const fake = mkFakeClaude({ fail: false, completions: [false, true] });
+  const answer = "Accept manual recovery only for pre-upgrade non-empty remnants.";
+  const fake = mkFakeClaude({ fail: false, completions: [false, true], requiredCompletionText: answer });
   const session = mkSession(repo);
   let queue = mkQueue(repo);
   let phase: "first-stop" | "task-notification" | "later-stop" = "first-stop";
@@ -1394,6 +1454,12 @@ test("an incomplete prompted hold re-arms on a task-notification turn and claims
       // The intent never advances. That is the production behavior under test: the
       // task-notification is automation, not a replacement objective from the human.
       return { status: 200, json: goalRecord };
+    }
+    if (p === "/api/sessions/s1/workflow-input-decisions") {
+      return { status: 200, json: phase === "first-stop" ? [] : [{
+        reviewId: "hand-back", answeredAt: laterStopAt, answer,
+        question: "How should hand-back handle existing remnants while new leases still recover automatically?",
+      }] };
     }
     if (p === "/api/sessions/s1/diff") {
       return {
@@ -1933,6 +1999,7 @@ async function runShipEvidenceScenario(input: {
   priorDecision?: NonNullable<SessionQueue["promptedDecision"]>;
   registrationEligible?: boolean | null;
   eligibilityAfterVerification?: boolean;
+  decisionReadFailure?: "initial unavailable" | "changed after verification" | "final unavailable";
   workflowId?: string | null;
   respectEvidencePolicy?: boolean;
 }): Promise<{ stub: Stub; out: string; prompt: string; log: string }> {
@@ -1982,6 +2049,21 @@ async function runShipEvidenceScenario(input: {
       };
     }
     if (p === "/api/sessions/s1/transcript/size") return { status: 200, json: { size: 100 } };
+    if (p === "/api/sessions/s1/workflow-input-decisions" && input.decisionReadFailure) {
+      const verified = claudeCalls(fake.log).length > 0;
+      if (input.decisionReadFailure === "initial unavailable"
+        || (verified && input.decisionReadFailure === "final unavailable")) {
+        return { status: 503, json: { error: "decision history unavailable" } };
+      }
+      const answers = [{
+        reviewId: "existing-decision", answeredAt: 1, answer: "Allow manual recovery for old remnants.",
+        question: "How should old remnants be handled?",
+      }];
+      if (verified) answers.push({
+        reviewId: "changed-after-verification", answeredAt: 2, answer: "Require another check.", question: "Is this complete?",
+      });
+      return { status: 200, json: answers };
+    }
     if (p === "/api/sessions/s1/workflow-evidence") {
       if (input.evidenceStatus && input.evidenceStatus !== 200) evidenceFailureAt = Date.now();
       const verificationFinished = claudeCalls(fake.log).length > 0;
@@ -2066,7 +2148,11 @@ async function runShipEvidenceScenario(input: {
       ? () => stub.to("POST", "/api/sessions/s1/workflow-completion").length > 0
       : input.stopOn === "consume"
         ? () => stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted").length > 0
-        : (output) => input.evidenceAfterVerification !== undefined
+        : (output) => input.decisionReadFailure
+          ? output.includes("could not read workflow input decisions")
+            || output.includes("workflow input decisions changed or are unavailable")
+            || stub.to("POST", "/api/sessions/s1/workflow-completion").length > 0
+          : input.evidenceAfterVerification !== undefined
           ? output.includes("workflow evidence changed during verification")
           : input.eligibilityAfterVerification !== undefined
           // Receiving the request is not proof that the worker processed its response.
@@ -2173,6 +2259,30 @@ test("missing eligibility or a disappeared evidence session cannot waive complet
     assert.equal(result.stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted").length, 0);
   }
 });
+
+for (const failure of ["initial unavailable", "changed after verification", "final unavailable"] as const) {
+  test(`Foreman holds completion when workflow decisions are ${failure}`, async () => {
+    const initial = failure === "initial unavailable";
+    const result = await runShipEvidenceScenario({
+      verdict: { complete: true, summary: "would have completed", gaps: [] },
+      decisionReadFailure: failure,
+      stopOn: "none",
+    });
+    assert.match(result.out, initial
+      ? /could not read workflow input decisions/
+      : /workflow input decisions changed or are unavailable/);
+    assert.equal(claudeCalls(result.log).length, initial ? 0 : 1, result.out);
+    assert.equal(result.stub.to("GET", "/api/sessions/s1/workflow-input-decisions").length, initial ? 1 : 2);
+    assert.equal(result.stub.to("POST", "/api/sessions/s1/workflow-completion").length, 0);
+    assert.equal(result.stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted").length, 0);
+    assert.equal(result.stub.to("POST", "/api/sessions/s1/inject").length, 0);
+    if (failure === "changed after verification") {
+      const prompt = readFileSync(result.prompt, "utf8");
+      assert.match(prompt, /Allow manual recovery for old remnants\./);
+      assert.doesNotMatch(prompt, /Require another check\./);
+    }
+  });
+}
 
 test("same-episode registered evidence is fenced into the prompt and a clean verdict claims", async () => {
   const result = await runShipEvidenceScenario({
@@ -2967,6 +3077,310 @@ test("evidence arriving or changing during verification leaves the generation un
     assert.equal(result.stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted").length, 0);
     assert.equal(result.stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim").length, 0);
   }
+});
+
+
+// ---- Editable intent, phase 4: a verdict that says the intent itself is out of date ----
+
+/**
+ * A fake model that answers the verifier with a held verdict carrying `intentStale` (when it was
+ * asked) and Foreman's draft call with a fixed replacement. Each call logs its kind, and whether a
+ * verify prompt carried the intent review, so a test can count draft calls and check the preview-off
+ * prompt. A verify prompt that carries the operator-confirmed section also logs that section's
+ * version line, as `confirmed: <line>`. With `draftFails`, the draft call answers with text that is
+ * not a draft.
+ */
+function mkIntentStaleClaude(stale = true, draftFails = false, blankGap = false): { bin: string; log: string } {
+  const dir = tmp("fake-claude-intent-stale-");
+  const log = join(dir, "calls.log");
+  const bin = join(dir, "claude");
+  writeFileSync(bin, `#!/usr/bin/env node
+const fs = require("node:fs");
+const chunks = [];
+process.stdin.on("data", (c) => chunks.push(c));
+process.stdin.on("end", () => {
+  const prompt = Buffer.concat(chunks).toString("utf8");
+  if (prompt.startsWith("You are Foreman, drafting a replacement")) {
+    fs.appendFileSync(process.env.FAKE_CLAUDE_LOG, "draft\\n");
+    process.stdout.write(JSON.stringify({ result: ${draftFails}
+      ? "I cannot draft a replacement right now."
+      : JSON.stringify({ proposedIntent: "make the lexer retry on a 500" }) }));
+    return;
+  }
+  const asked = prompt.includes("## Intent review (policy from Mission Control - NOT evidence)");
+  fs.appendFileSync(process.env.FAKE_CLAUDE_LOG, (asked ? "verify-asked" : "verify-plain") + "\\n");
+  if (prompt.includes("## Operator-confirmed intent (policy from Mission Control - NOT evidence)")) {
+    const line = prompt.split("\\n").find((l) => l.startsWith("The operator confirmed version ")) || "(no version line)";
+    fs.appendFileSync(process.env.FAKE_CLAUDE_LOG, "confirmed: " + line + "\\n");
+  }
+  process.stdout.write(JSON.stringify({ result: JSON.stringify({
+    complete: false,
+    summary: "the work retries the uploader, but the operator now wants the lexer",
+    gaps: [{ id: "lexer-missing", severity: "blocking", kind: "incomplete", path: "src/lexer.ts",
+      detail: "no lexer retry exists", fix: "add the lexer retry" }${blankGap ? `,
+      { id: "blank", severity: "blocking", kind: "incomplete", path: "", detail: " ", fix: "" }` : ""}],
+    ...(asked && ${stale} ? { intentStale: { reason: "The operator asked for the lexer after the intent was written." } } : {}),
+  }) }));
+});
+`);
+  chmodSync(bin, 0o755);
+  writeFileSync(log, "");
+  return { bin, log };
+}
+
+/**
+ * One prompted pass over a managed ship session whose verifier says the intent is out of date, with
+ * the daemon reporting `mismatch` for the episode. Recovery is on (`keepShipTasksMoving`), so an
+ * ordinary hold delivers its gaps in the same pass; the stub records every call.
+ */
+async function runIntentStalePass(opts: {
+  preview: boolean;
+  mismatch: "none" | "open" | "kept" | "closed";
+  /** The verifier holds without judging the intent stale. */
+  plainHold?: boolean;
+  /** The episode's three recovery attempts are already spent. */
+  budgetSpent?: boolean;
+  /** Foreman's draft call answers with text that is not a draft. */
+  draftFails?: boolean;
+  /** The verifier adds a blocking gap whose path is empty and whose detail is only a space. */
+  blankGap?: boolean;
+  /** The daemon refuses the card with an error that names no open card. */
+  filingRefused?: boolean;
+  /** The card's POST gets no answer: the connection drops, so the card may or may not be stored. */
+  filingUnanswered?: boolean;
+  /** Fields laid over the session's goal record, such as the operator's confirmation. */
+  goal?: Partial<typeof shipGoalRecord> & { operatorConfirmedAt?: number; operatorConfirmedVersion?: number };
+}) {
+  const repo = tmp("pw-repo-");
+  const fake = mkIntentStaleClaude(!opts.plainHold, opts.draftFails, opts.blankGap);
+  const goal = { ...shipGoalRecord, ...opts.goal };
+  const episodeKey = `intent:${goal.objectiveVersion}:${goal.promptRevision}`;
+  const session = mkSession(repo, { task: mkTaskSummary({ kind: "ship", workflowId: null }) });
+  const stopAt = Date.now() - 120_000;
+  let queue = mkQueue(repo, opts.budgetSpent ? {
+    promptedRecovery: {
+      taskId: "task-1", logicalKey: "agent-1", generation: 1, episodeKey: "intent:1:1", decisionGeneration: 0,
+      decisionOutcome: "held", reason: "held_gaps", attempt: 3, marker: "ship-recovery:spent", claimedAt: Date.now() - 3_600_000,
+      nextEligibleAt: Date.now() - 1_000, lastDelivery: "delivered", payloadSummary: "Address the held gaps.",
+    },
+  } : {});
+  let settledAt = 0;
+  const answeredAt = opts.mismatch === "kept" || opts.mismatch === "closed" ? Date.now() - 600_000 : null;
+  const stub = await startStub((_req, url, raw) => {
+    const p = url.pathname;
+    if (p === "/api/foreman/config") return { status: 200, json: cfg({ mode: "live", repoAllowlist: [repo], wrapup: "pr" }) };
+    if (p === "/api/foreman/heartbeat") return { status: 200, json: { leader: true } };
+    if (p === "/api/feature-flags") {
+      return { status: 200, json: { config: { enableAll: false, overrides: { "editable-intent": opts.preview } } } };
+    }
+    if (p === "/api/sessions") return { status: 200, json: [{ ...session, lastSeen: Date.now(), lastActivity: stopAt }] };
+    if (p === "/api/reviews" || p === "/api/queues") return { status: 200, json: [] };
+    if (p === "/api/workflow-runs") return { status: 200, json: { items: [] } };
+    if (p === "/api/sessions/s1/queue") return { status: 200, json: queue };
+    if (p === "/api/sessions/s1/goal") return { status: 200, json: goal };
+    if (p === "/api/sessions/s1/diff") {
+      return { status: 200, json: { ok: true, patch: "diff --git a/up.ts b/up.ts\n+retry();\n", truncated: false, headSha: "abc123" } };
+    }
+    if (p === "/api/sessions/s1/workflow-evidence") {
+      return { status: 200, json: { generation: 0, images: [], artifacts: [], registrationEligible: false } };
+    }
+    if (p === "/api/sessions/s1/transcript/size") return { status: 200, json: { size: 100 } };
+    if (p === "/api/sessions/s1/transcript") {
+      return { status: 200, json: { messages: [
+        { role: "user", text: SHIP_GOAL, tools: [] },
+        { role: "user", text: "Actually, make the lexer retry instead.", tools: [] },
+      ], truncated: false } };
+    }
+    if (p === "/api/sessions/s1/standards") return { status: 200, json: { docs: [], truncated: false } };
+    if (p === "/api/sessions/s1/intent/mismatch") {
+      if (!opts.preview) return { status: 404, json: { error: "This feature is disabled.", feature: "editable-intent" } };
+      if (_req.method === "POST") {
+        if (opts.filingUnanswered) {
+          settledAt = Date.now();
+          return (_r: IncomingMessage, res: ServerResponse) => { res.socket?.destroy(); };
+        }
+        if (opts.filingRefused) {
+          settledAt = Date.now();
+          return { status: 500, json: { error: "the card could not be stored" } };
+        }
+        settledAt = Date.now();
+        return { status: 201, json: { reviewId: "review-mismatch" } };
+      }
+      if (opts.mismatch === "open") settledAt ||= Date.now();
+      return { status: 200, json: { episodeKey, state: opts.mismatch, answeredAt } };
+    }
+    if (p === "/api/sessions/s1/queue/wrapup/prompted") {
+      const body = JSON.parse(raw) as { generation: number; decision?: { outcome: string; summary: string; gaps: { id: string; path: string; detail: string }[] } };
+      queue = {
+        ...queue,
+        promptedConsumedGeneration: body.generation,
+        promptedDecision: body.decision ? {
+          logicalKey: "agent-1", generation: body.generation, episodeKey: "intent:1:1", outcome: body.decision.outcome as "held",
+          summary: body.decision.summary, gaps: body.decision.gaps, decidedAt: Date.now(),
+        } : null,
+        updatedAt: Date.now(),
+      };
+      return { status: 200, json: { ok: true } };
+    }
+    if (p === "/api/sessions/s1/queue/ship-recovery/claim") {
+      const body = JSON.parse(raw) as Record<string, never>;
+      queue = { ...queue, promptedRecovery: { ...(body as object), claimedAt: Date.now(), nextEligibleAt: Date.now() + 40 * 60_000,
+        lastDelivery: "unknown" } as unknown as SessionQueue["promptedRecovery"], updatedAt: Date.now() };
+      return { status: 200, json: queue };
+    }
+    if (p === "/api/sessions/s1/queue/ship-recovery/delivery") {
+      queue = { ...queue, promptedRecovery: { ...queue.promptedRecovery!, lastDelivery: "delivered" }, updatedAt: Date.now() };
+      settledAt = Date.now();
+      return { status: 200, json: queue };
+    }
+    if (p === "/api/sessions/s1/inject" || p === "/api/sessions/s1/queue/wrapup") return { status: 200, json: { ok: true } };
+    return { status: 200, json: null };
+  });
+  const out = await runWorker({
+    port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 25_000,
+    until: () => settledAt !== 0 && Date.now() - settledAt >= IDLE_SETTLE_MS,
+  });
+  await stub.close();
+  const calls = readFileSync(fake.log, "utf8").split("\n").filter(Boolean);
+  return { stub, out, calls };
+}
+
+for (const mismatch of ["none", "open", "kept", "closed"] as const) {
+  test(`a stale-intent verdict with the episode's mismatch state ${mismatch}`, async () => {
+    const { stub, out, calls } = await runIntentStalePass({ preview: true, mismatch });
+    assert.deepEqual(calls.filter((c) => c.startsWith("verify")), ["verify-asked"], `one verification that asked about the intent\n${out}`);
+    const consumes = stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted");
+    assert.equal(consumes.length, 1, out);
+    assert.equal((consumes[0]!.body as { decision?: { outcome: string } }).decision?.outcome, "held", "the cycle is consumed as held, as today");
+    const filings = stub.to("POST", "/api/sessions/s1/intent/mismatch");
+    const injects = stub.to("POST", "/api/sessions/s1/inject");
+    const drafts = calls.filter((c) => c === "draft").length;
+    if (mismatch === "none") {
+      assert.equal(drafts, 1, `one draft call for the card\n${out}`);
+      assert.equal(filings.length, 1, out);
+      const body = filings[0]!.body as { trigger: string; reason: string; gaps: string[]; proposedIntent: string; expectedIntent: { episodeKey: string } };
+      assert.equal(body.trigger, "stale");
+      assert.equal(body.reason, "The operator asked for the lexer after the intent was written.");
+      assert.deepEqual(body.gaps, ["src/lexer.ts: no lexer retry exists"]);
+      assert.equal(body.proposedIntent, "make the lexer retry on a 500");
+      assert.equal(body.expectedIntent.episodeKey, "intent:1:1");
+      assert.equal(injects.length, 0, `the gaps are not handed to recovery in this pass\n${out}`);
+      assert.equal(stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim").length, 0, out);
+    } else if (mismatch === "open") {
+      assert.equal(drafts, 0, `no draft while a card is open\n${out}`);
+      assert.equal(filings.length, 0, out);
+      assert.equal(injects.length, 0, out);
+    } else {
+      // The operator already answered this episode: an ordinary held verdict, delivered as today.
+      assert.equal(drafts, 0, `no draft for an answered episode\n${out}`);
+      assert.equal(filings.length, 0, out);
+      assert.equal(stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim").length, 1, out);
+      assert.equal(injects.length, 1, out);
+      assert.match((injects[0]!.body as { text?: string }).text ?? "", /src\/lexer\.ts: no lexer retry exists/);
+    }
+  });
+}
+
+test("a gap that reads blank is left off the card rather than costing the filing", async () => {
+  const { stub, out } = await runIntentStalePass({ preview: true, mismatch: "none", blankGap: true });
+  const filings = stub.to("POST", "/api/sessions/s1/intent/mismatch");
+  assert.equal(filings.length, 1, out);
+  assert.deepEqual((filings[0]!.body as { gaps: string[] }).gaps, ["src/lexer.ts: no lexer retry exists"]);
+});
+
+test("a stale-intent card the daemon will not take falls back to today's hold: the gaps are delivered", async () => {
+  const { stub, out } = await runIntentStalePass({ preview: true, mismatch: "none", filingRefused: true });
+  assert.equal(stub.to("POST", "/api/sessions/s1/intent/mismatch").length, 1, out);
+  assert.equal(stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim").length, 1, `the hold goes on as the preview off would\n${out}`);
+  const injects = stub.to("POST", "/api/sessions/s1/inject");
+  assert.equal(injects.length, 1, out);
+  assert.match((injects[0]!.body as { text?: string }).text ?? "", /src\/lexer\.ts: no lexer retry exists/);
+});
+
+test("with the preview off a held verdict is today's: no intent review, no mismatch route, gaps delivered", async () => {
+  const { stub, out, calls } = await runIntentStalePass({ preview: false, mismatch: "none" });
+  assert.deepEqual(calls, ["verify-plain"], `the verify prompt carried no intent review, and nothing was drafted\n${out}`);
+  assert.equal(stub.calls.filter((c) => c.path === "/api/sessions/s1/intent/mismatch").length, 0, "the worker never calls the mismatch routes");
+  assert.equal(stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim").length, 1, out);
+  assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 1, out);
+});
+
+
+test("a spent held-gap budget files one budget_spent card in place of the escalation", async () => {
+  const { stub, out, calls } = await runIntentStalePass({ preview: true, mismatch: "none", plainHold: true, budgetSpent: true });
+  assert.deepEqual(calls, ["verify-asked", "draft"], out);
+  const filings = stub.to("POST", "/api/sessions/s1/intent/mismatch");
+  assert.equal(filings.length, 1, out);
+  const body = filings[0]!.body as { trigger: string; gaps: string[]; proposedIntent: string };
+  assert.equal(body.trigger, "budget_spent");
+  assert.deepEqual(body.gaps, ["src/lexer.ts: no lexer retry exists"]);
+  assert.equal(body.proposedIntent, "make the lexer retry on a 500");
+  assert.equal(stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim").length, 0, `nothing escalated or spent\n${out}`);
+  assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
+});
+
+test("a spent budget whose card the daemon will not take escalates, as the preview off would", async () => {
+  const { stub, out } = await runIntentStalePass({ preview: true, mismatch: "none", plainHold: true, budgetSpent: true, filingRefused: true });
+  assert.equal(stub.to("POST", "/api/sessions/s1/intent/mismatch").length, 1, out);
+  const claims = stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim");
+  assert.equal(claims.length, 1, `the escalation is not held on the refusal\n${out}`);
+  assert.equal((claims[0]!.body as { attempt: number }).attempt, 4);
+  assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
+});
+
+for (const budgetSpent of [true, false]) {
+  test(`a card filing the daemon never answered holds the ${budgetSpent ? "escalation" : "stale-intent hold"}: the card may be open`, async () => {
+    const { stub, out } = await runIntentStalePass({
+      preview: true, mismatch: "none", plainHold: budgetSpent, budgetSpent, filingUnanswered: true,
+    });
+    assert.ok(stub.to("POST", "/api/sessions/s1/intent/mismatch").length >= 1, out);
+    assert.equal(stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim").length, 0, `nothing escalated or delivered\n${out}`);
+    assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
+    assert.match(out, /intent mismatch card outcome unknown/);
+  });
+}
+
+test("a draft that fails still files the one card, offering the current intent in the box", async () => {
+  const { stub, out, calls } = await runIntentStalePass({ preview: true, mismatch: "none", draftFails: true });
+  // `runStructured` re-prompts once after a reply it cannot parse, then gives up.
+  assert.deepEqual(calls, ["verify-asked", "draft", "draft"], out);
+  const filings = stub.to("POST", "/api/sessions/s1/intent/mismatch");
+  assert.equal(filings.length, 1, `the card is filed even though the draft failed\n${out}`);
+  const body = filings[0]!.body as { trigger: string; reason: string; gaps: string[]; proposedIntent: string };
+  assert.equal(body.trigger, "stale");
+  assert.equal(body.reason, "The operator asked for the lexer after the intent was written.");
+  assert.deepEqual(body.gaps, ["src/lexer.ts: no lexer retry exists"]);
+  assert.equal(body.proposedIntent, SHIP_GOAL, "the box holds the current intent");
+  assert.match(out, /could not draft a replacement intent .*; the card offers the current intent/);
+  assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
+});
+
+test("a goal the operator confirmed at the current version tells the verifier so", async () => {
+  const confirmedAt = Date.now() - 600_000;
+  const { out, calls } = await runIntentStalePass({
+    preview: true, mismatch: "kept", goal: { operatorConfirmedAt: confirmedAt, operatorConfirmedVersion: 1 },
+  });
+  assert.deepEqual(calls.filter((c) => c.startsWith("verify") || c.startsWith("confirmed")), [
+    "verify-asked",
+    `confirmed: The operator confirmed version 1 of the intent above at ${new Date(confirmedAt).toISOString()}.`,
+  ], out);
+});
+
+test("a confirmation of an older version, or with the preview off, is not given to the verifier", async () => {
+  const confirmedAt = Date.now() - 600_000;
+  const older = await runIntentStalePass({
+    preview: true, mismatch: "none", goal: { objectiveVersion: 2, operatorConfirmedAt: confirmedAt, operatorConfirmedVersion: 1 },
+  });
+  assert.deepEqual(older.calls.filter((c) => c.startsWith("verify") || c.startsWith("confirmed")), ["verify-asked"],
+    `version 2 is current, so the version 1 confirmation stays out of the prompt\n${older.out}`);
+  const filings = older.stub.to("POST", "/api/sessions/s1/intent/mismatch");
+  assert.equal(filings.length, 1, older.out);
+  assert.equal((filings[0]!.body as { expectedIntent: { episodeKey: string } }).expectedIntent.episodeKey, "intent:2:1");
+
+  const off = await runIntentStalePass({
+    preview: false, mismatch: "none", goal: { operatorConfirmedAt: confirmedAt, operatorConfirmedVersion: 1 },
+  });
+  assert.deepEqual(off.calls, ["verify-plain"], `with the preview off the prompt is today's\n${off.out}`);
 });
 
 });

@@ -15,6 +15,7 @@ import { setVoiceConfig } from "../src/server/voice/config.ts";
 import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "../src/server/voice/routes.ts";
 import { VOICE_CAPTURE_START_HEADER, VoiceShellReportSchema } from "../src/shared/voice.ts";
 import { VOICE_TEST_MODEL } from "../src/shared/voice-models.ts";
+import { VOICE_CUSTOM_WORDS_FLAG } from "../src/shared/voice-custom-words.ts";
 import { VoiceUtteranceSchema, type VoiceUtterance } from "../src/shared/voice-routing.ts";
 import { stateDir, tokenPath } from "../src/shared/harness-runtime.mjs";
 import { voiceTestModel } from "./helpers/voice-test-model.ts";
@@ -68,13 +69,23 @@ test("the published sherpa addon transcribes a recording through the listener an
   let hellos = 0;
   let acceptedAfterRelease = false;
   let onDirectivePoll: (() => void) | undefined;
-  app.use("/voice/listener/directive", async (_c, next) => {
+  const vocabularies: unknown[] = [];
+  app.use("/voice/listener/directive", async (c, next) => {
     onDirectivePoll?.();
     await next();
+    if (c.res.ok) {
+      const { vocabulary } = await c.res.clone().json();
+      if (vocabulary) vocabularies.push(vocabulary);
+    }
   });
   let onAcceptedCapture: (() => void) | undefined;
   let onCaptureResult: ((revision: string | undefined, accepted: boolean, response: Response) => void) | undefined;
-  app.use("/voice/listener/hello", async (_c, next) => { hellos++; await next(); });
+  let lastHello: { boostsVocabulary?: boolean } | undefined;
+  app.use("/voice/listener/hello", async (c, next) => {
+    hellos++;
+    lastHello = await c.req.raw.clone().json();
+    await next();
+  });
   app.use("/voice/utterances", async (c, next) => {
     posts++;
     const payload = await c.req.raw.clone().json();
@@ -397,5 +408,29 @@ test("the published sherpa addon transcribes a recording through the listener an
     assert.equal(deliveries.length, previousDeliveries);
     assert.deepEqual(router.heard.list(), []);
     t.diagnostic(JSON.stringify({ refusals, accepted: messages.length, frames: frames.map(({ text, interim }) => ({ text, interim })) }));
+  });
+  await t.test("custom words reach the decoder as scored hotwords and leave what was said alone", async () => {
+    // Near-miss spellings of the spoken words, at the strongest boost: a hotword that outscored the
+    // audio would rewrite the command. The daemon's exact replacements have no heard-as form to match.
+    const customWords = [
+      { word: "Stevia", heardAs: [], boost: "strong" as const },
+      { word: "Bilder", heardAs: [], boost: "strong" as const },
+      { word: "kubectl", heardAs: ["cube control"], boost: "normal" as const },
+    ];
+    voiceStateStore.reset();
+    setVoiceConfig({ endOfSpeechMs: 2000 });
+    applyFeatureFlagIntent({ kind: "flag", id: VOICE_CUSTOM_WORDS_FLAG, enabled: true });
+    setVoiceConfig({ customWords });
+    t.after(() => {
+      setVoiceConfig({ customWords: [] });
+      applyFeatureFlagIntent({ kind: "flag", id: VOICE_CUSTOM_WORDS_FLAG, enabled: false });
+    });
+    const messages = await playPhrases("custom-words.wav", phrase);
+    assert.equal(lastHello?.boostsVocabulary, true);
+    assert.deepEqual(vocabularies.at(-1), customWords);
+    assert.equal(messages.length, 1);
+    const boosted = messages[0]!;
+    assert.equal(normalize(boosted.text), "steve check the build");
+    t.diagnostic(JSON.stringify({ boosted: boosted.text }));
   });
 });

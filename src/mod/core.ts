@@ -77,6 +77,8 @@ export interface ModCoreOptions {
    * Fire and forget: the core never waits for the person's answer.
    */
   onLauncher?: (registration: HomeSessionRegistrationAnswer) => void;
+  /** Called before closing the pane on loss of an active connection. */
+  onGlanceCleared?: () => void;
   /** Called after each successful poll, for the pane's own reads (the Residents tab). */
   onTick?: () => void | Promise<void>;
 }
@@ -139,6 +141,7 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
     void host.paneState.set("inbox", null).catch(() => {});
     void host.paneState.set("registration", null).catch(() => {});
     registration = null;
+    options.onGlanceCleared?.();
     if (paneOpened) {
       closingSelf = true;
       host.paneClose();

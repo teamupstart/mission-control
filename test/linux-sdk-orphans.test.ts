@@ -34,7 +34,13 @@ async function orphan(t: TestContext, detached: boolean, childLeadsSession = fal
   const pid = receipt.pid;
   assert.ok(pid > 1);
   const birth = processBirth(pid);
-  const stop = () => { if (!processGone(pid, birth)) process.kill(pid, "SIGTERM"); };
+  // Init can reap the orphan between the check and the signal, or while `processGone` reads its
+  // /proc entry; a pid that no longer exists has already stopped.
+  const stop = () => {
+    if (processGone(pid, birth)) return;
+    try { process.kill(pid, "SIGTERM"); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+  };
   t.after(stop);
   const stat = readFileSync("/proc/" + pid + "/stat", "utf8");
   const ppid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);

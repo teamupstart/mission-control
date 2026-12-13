@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   keysSoundAlike,
+  normalizeSpokenName,
   namesSoundAlike,
   phoneticKey,
   SPOKEN_NAME_MAX,
@@ -162,4 +163,13 @@ test("a resident's reference name is optional, and clearing it saves it blank so
   const omitted = preserveUnknownResidentSettings(named, before) as typeof before;
   assert.equal(omitted.identity.referenceName, "Sage", "an omitted key is carried forward, which is why clearing writes it");
   assert.equal(ResidentProfileRevisionSchema.safeParse({ ...base, identity: { name: "R", referenceName: "x".repeat(41) } }).success, false);
+});
+
+test("the shipped built-in reference names are distinct and draw no warning against each other", () => {
+  const shipped = ["Sidekick", "Bugfix", "Shepherd"];
+  assert.equal(new Set(shipped.map((name) => normalizeSpokenName(name))).size, shipped.length);
+  for (const name of shipped) {
+    const others = shipped.filter((other) => other !== name).map((other) => ({ name: other }));
+    assert.deepEqual(kinds(name, others), [], name);
+  }
 });

@@ -1,5 +1,7 @@
+import { latestLaunchFailure } from "@shared/launch-failure.ts";
 import type { ReportItem } from "@shared/reports.ts";
-import type { AttentionFold, AttentionItem } from "./attention.ts";
+import { replyTitle } from "@shared/voice-replies.ts";
+import type { AttentionFold, AttentionItem, SnoozedStuckRow } from "./attention.ts";
 import type { SnoozedQuestion } from "./review-snooze.ts";
 import { STUCK_RULE_LABELS } from "./stall-actions.ts";
 
@@ -28,9 +30,10 @@ export const INBOX_SPLIT_TAB_LABELS: Record<InboxSplitTab, string> = {
 /**
  * Where an entry sits in the list. `answer` is settled from the pane; `elsewhere` is a row whose
  * answer lives on another page (a dossier, a run, the session itself), so the pane summarises it
- * and links there; `pinned` is a report a notification opened that the inbox does not list.
+ * and links there; `notice` is a dispatch that did not start, owed no answer and listed under All
+ * only; `pinned` is a report a notification opened that the inbox does not list.
  */
-export type InboxSplitGroup = "pinned" | "answer" | "elsewhere" | "read" | "snoozed";
+export type InboxSplitGroup = "pinned" | "answer" | "elsewhere" | "notice" | "read" | "snoozed";
 
 /** Rows the pane can only summarise: each is settled on the page its button opens. */
 export const ELSEWHERE_KINDS: ReadonlySet<AttentionItem["kind"]> = new Set([
@@ -40,7 +43,7 @@ export const ELSEWHERE_KINDS: ReadonlySet<AttentionItem["kind"]> = new Set([
   "parked_finalization",
 ]);
 
-export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" | "pinned", string> = {
+export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" | "snoozedStuck" | "pinned", string> = {
   ensemble_decision: "Decision",
   session_reviews: "Question",
   session_control_request: "Permission",
@@ -50,8 +53,11 @@ export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" |
   session_blocked: "Waiting on you",
   session_stuck: "Stuck",
   parked_finalization: "Stuck finalization",
+  launch_failure: "Did not start",
+  voice_replies: "Reply",
   agent_reports: "Report",
   snoozed: "Snoozed",
+  snoozedStuck: "Snoozed",
   pinned: "Report",
 };
 
@@ -67,7 +73,7 @@ interface EntryBase {
 export type InboxSplitEntry =
   | (EntryBase & {
       type: "item";
-      group: "answer" | "elsewhere" | "read";
+      group: "answer" | "elsewhere" | "notice" | "read";
       /** The fold's row narrowed to this one question or report. */
       item: AttentionItem;
       /** "1 of 2" for a session's questions, null otherwise. */
@@ -80,7 +86,44 @@ export type InboxSplitEntry =
       aliases: readonly string[];
     })
   | (EntryBase & { type: "snoozed"; group: "snoozed"; snoozed: SnoozedQuestion })
+  // A Stuck row set aside with Remind me later, under the `inbox-title-bar` preview. The fold lists
+  // it (`snoozedStuck`) only while its stall persists and the Stuck category is on.
+  | (EntryBase & { type: "snoozedStuck"; group: "snoozed"; stuck: SnoozedStuckRow })
   | (EntryBase & { type: "pinned"; group: "pinned"; report: ReportItem });
+
+/**
+ * The session a row is about, for the list's follow-on rule: a row from the same session as the
+ * row above it in its group draws the session name muted. Null for a row about no session.
+ */
+export function entrySubjectKey(entry: InboxSplitEntry): string | null {
+  switch (entry.type) {
+    case "pinned":
+      return entry.report.sessionId;
+    case "snoozed":
+      return entry.snoozed.session.id;
+    case "snoozedStuck":
+      return entry.stuck.session.id;
+    case "item": {
+      const { item } = entry;
+      if ("session" in item) return item.session.id;
+      if (item.kind === "agent_reports") return item.reports[0]?.sessionId ?? null;
+      if (item.kind === "voice_replies") return item.replies[0]?.sessionId ?? null;
+      return null;
+    }
+  }
+}
+
+/** Whether each entry repeats the session of the entry above it, as the list groups them. */
+export function followOnEntries(entries: readonly InboxSplitEntry[], headingFor: (entry: InboxSplitEntry) => string): ReadonlySet<string> {
+  const keys = new Set<string>();
+  entries.forEach((entry, index) => {
+    const above = entries[index - 1];
+    if (!above || headingFor(above) !== headingFor(entry)) return;
+    const subject = entrySubjectKey(entry);
+    if (subject !== null && subject === entrySubjectKey(above)) keys.add(entry.key);
+  });
+  return keys;
+}
 
 function itemTitle(item: AttentionItem): string {
   switch (item.kind) {
@@ -102,9 +145,19 @@ function itemTitle(item: AttentionItem): string {
       return STUCK_RULE_LABELS[item.stall.kind];
     case "parked_finalization":
       return item.error;
+    case "launch_failure":
+      return latestLaunchFailure(item.group).error ?? "The dispatch failed without a reason.";
+    case "voice_replies":
+      return item.replies[0] ? replyTitle(item.replies[0].text) : "Reply";
     case "agent_reports":
       return item.reports[0]?.title ?? "Report";
   }
+}
+
+function itemAt(item: AttentionItem): number | null {
+  if (item.kind === "session_stuck") return item.stall.since ?? null;
+  if (item.kind === "launch_failure") return latestLaunchFailure(item.group).launchFailure?.at ?? null;
+  return null;
 }
 
 /**
@@ -118,6 +171,7 @@ export function inboxSplitEntries(
 ): InboxSplitEntry[] {
   const answer: InboxSplitEntry[] = [];
   const elsewhere: InboxSplitEntry[] = [];
+  const notices: InboxSplitEntry[] = [];
   const read: InboxSplitEntry[] = [];
   for (const item of fold.items) {
     if (item.kind === "session_reviews") {
@@ -137,6 +191,23 @@ export function inboxSplitEntries(
       });
       continue;
     }
+    if (item.kind === "voice_replies") {
+      // One entry per Reply, under the Replies heading, ahead of Reports as the fold orders them.
+      for (const reply of item.replies) {
+        read.push({
+          type: "item",
+          key: "voice-reply:" + reply.id,
+          group: "read",
+          item: { ...item, replies: [reply] },
+          title: replyTitle(reply.text),
+          at: reply.filedAt,
+          position: null,
+          unread: true,
+          aliases: [],
+        });
+      }
+      continue;
+    }
     if (item.kind === "agent_reports") {
       for (const report of item.reports) {
         // Keyed by chain, so a report replaced under the operator keeps its place and selection.
@@ -154,14 +225,14 @@ export function inboxSplitEntries(
       }
       continue;
     }
-    const group = ELSEWHERE_KINDS.has(item.kind) ? "elsewhere" : "answer";
-    (group === "elsewhere" ? elsewhere : answer).push({
+    const group = item.kind === "launch_failure" ? "notice" : ELSEWHERE_KINDS.has(item.kind) ? "elsewhere" : "answer";
+    (group === "notice" ? notices : group === "elsewhere" ? elsewhere : answer).push({
       type: "item",
       key: item.id,
       group,
       item,
       title: itemTitle(item),
-      at: item.kind === "session_stuck" ? item.stall.since ?? null : null,
+      at: itemAt(item),
       position: null,
       unread: false,
       aliases: [],
@@ -175,6 +246,16 @@ export function inboxSplitEntries(
     title: entry.review.title,
     at: entry.review.createdAt,
   }));
+  for (const stuck of fold.snoozedStuck ?? []) {
+    later.push({
+      type: "snoozedStuck",
+      key: `snoozed:${stuck.id}`,
+      group: "snoozed",
+      stuck,
+      title: STUCK_RULE_LABELS[stuck.stall.kind],
+      at: stuck.stall.since ?? null,
+    });
+  }
   // One row per report: a notification's report the Reports rows already hold (its chain is
   // listed) is that row, never a second one above it. The row answers to the notification's
   // report id too, so opening an earlier version selects the row holding the latest.
@@ -188,7 +269,7 @@ export function inboxSplitEntries(
   const top: InboxSplitEntry[] = pinned && chainRow < 0
     ? [{ type: "pinned", key: `pinned:${pinned.id}`, group: "pinned", report: pinned, title: pinned.title, at: pinned.createdAt }]
     : [];
-  return [...top, ...answer, ...elsewhere, ...read, ...later];
+  return [...top, ...answer, ...elsewhere, ...notices, ...read, ...later];
 }
 
 /** The entries a tab lists. A notification's report is listed on every tab but Snoozed. */
@@ -217,17 +298,16 @@ export function inboxSplitTabCounts(entries: readonly InboxSplitEntry[]): Record
 }
 
 /**
- * The entry to select once `gone` has left the list: the one that followed it, or failing that
- * the one before it, or null when nothing is left. `previous` is the list as it was before `gone`
- * left, and `present` the list now. Followers are tried in their old order, so answering several
- * things that leave together still lands on the first one still there.
+ * The entry to select once `gone` has left the list: the one that followed it, or, when it was
+ * the last, the top of the list, or null when nothing is left. `previous` is the list as it was
+ * before `gone` left, and `present` the list now, both in the order the operator sees. Followers
+ * are tried in their old order, so answering several things that leave together still lands on
+ * the first one still there.
  */
 export function successorKey(previous: readonly string[], gone: string, present: readonly string[]): string | null {
   const still = new Set(present);
   const at = previous.indexOf(gone);
-  if (at < 0) return present[0] ?? null;
-  for (let i = at + 1; i < previous.length; i += 1) if (still.has(previous[i]!)) return previous[i]!;
-  for (let i = at - 1; i >= 0; i -= 1) if (still.has(previous[i]!)) return previous[i]!;
+  if (at >= 0) for (let i = at + 1; i < previous.length; i += 1) if (still.has(previous[i]!)) return previous[i]!;
   return present[0] ?? null;
 }
 
@@ -239,15 +319,123 @@ export function stepKey(order: readonly string[], current: string | null, delta:
   return order[Math.min(order.length - 1, Math.max(0, at + delta))]!;
 }
 
+/** The slice of a `KeyboardEvent` that decides whether it steps the inbox list. */
+export interface InboxStepKeyEvent {
+  key: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  defaultPrevented: boolean;
+  target: { closest(selector: string): unknown } | null;
+}
+
+/** Fields that take typed text, so no navigation key may be read as a command there. */
+const TEXT_ENTRY = "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
+/** Composite widgets that own the arrow keys themselves (a nested listbox, a menu, a radio group). */
+const ARROW_WIDGETS = [
+  "[role='listbox']", "[role='menu']", "[role='menubar']", "[role='radiogroup']", "[role='combobox']",
+  "[role='slider']", "[role='spinbutton']", "[role='tree']", "[role='treegrid']", "[role='grid']",
+  "[role='textbox']", "[role='searchbox']",
+].join(", ");
+
 /**
- * The entry to open first: a notification's report, then the focused session's first question,
- * then the report already open on screen, then the top of the list.
+ * Which way a key steps the inbox list: `1` down, `-1` up, `0` when it is not a step.
+ *
+ * J and K step from anywhere in the split view but a text field. ArrowDown and ArrowUp step the
+ * same way, so the list answers to the arrows wherever focus is (a tab, a row, the pane), with
+ * four exceptions that keep a control's own keys working: a modifier held (Shift too, which
+ * extends a selection), a key a control already handled (`defaultPrevented`), a widget that uses
+ * the arrows itself (`ownList` is the one inbox listbox, which does not count), and a keyboard
+ * focused scroll region such as a code block (`inScrollRegion`), which the arrows scroll. Left and
+ * Right are never read, so the tablist keeps them.
+ */
+export function inboxStepDelta(
+  event: InboxStepKeyEvent,
+  scope: { ownList: unknown; inScrollRegion: (target: InboxStepKeyEvent["target"]) => boolean },
+): -1 | 0 | 1 {
+  if (event.metaKey || event.ctrlKey || event.altKey) return 0;
+  const target = event.target;
+  if (target?.closest(TEXT_ENTRY)) return 0;
+  if (event.key === "j" || event.key === "J") return 1;
+  if (event.key === "k" || event.key === "K") return -1;
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return 0;
+  if (event.shiftKey || event.defaultPrevented) return 0;
+  const widget = target?.closest(ARROW_WIDGETS) ?? null;
+  if (widget !== null && widget !== scope.ownList) return 0;
+  if (scope.inScrollRegion(target)) return 0;
+  return event.key === "ArrowDown" ? 1 : -1;
+}
+
+/**
+ * How the Inbox was asked to open: App's inbox state.
+ *
+ * `sessionTargeted` marks an open that stands for one session (under the `inbox-title-bar`
+ * preview: `i` in a conversation, the conversation's question badge and Answer, the Residents
+ * drawer's ask row). `focusItemId` is the review id an Answer stands for. Every other open - a
+ * notification, the title-bar mark, `i` with no conversation, `e`, and every open with the
+ * preview off - leaves both unset.
+ */
+export interface InboxOpen {
+  focusSessionId: string | null;
+  focusItemId?: string;
+  sessionTargeted?: boolean;
+  /** The entry to select when it is listed: the `did not start` figure opens on its newest row. */
+  focusEntryKey?: string;
+}
+
+/** Which order `initialSplitKey` picks by, and the review an Answer asked for. */
+export interface InitialSplitOptions {
+  /** The review id a session-targeted open asked for: the row keyed `review:<id>`. */
+  focusReviewId?: string | null;
+  /** A session-targeted open: the asked-for review, the session's first pending item, the top. */
+  sessionTargeted?: boolean;
+  /** An entry asked for by key (`InboxOpen.focusEntryKey`), selected first when it is listed. */
+  focusEntryKey?: string | null;
+}
+
+/** The kinds of row that hold an action for one session (`item.session`). */
+const SESSION_ACTION_KINDS: ReadonlySet<AttentionItem["kind"]> = new Set([
+  "session_reviews",
+  "session_control_request",
+  "session_dialog",
+  "session_blocked",
+  "session_stuck",
+]);
+
+/** Whether an entry is a listed row holding an action for `sessionId`. A report or a snoozed row never is. */
+function holdsActionFor(entry: InboxSplitEntry, sessionId: string): boolean {
+  if (entry.type !== "item" || entry.group === "read" || !SESSION_ACTION_KINDS.has(entry.item.kind)) return false;
+  return "session" in entry.item && entry.item.session.id === sessionId;
+}
+
+/**
+ * The entry to open first. An entry asked for by key (`focusEntryKey`) wins when it is listed;
+ * otherwise every open uses exactly one of two orders.
+ *
+ * Session-targeted (`options.sessionTargeted`): the row keyed `review:<focusReviewId>` when one
+ * is asked for and listed; then the focused session's first pending item, its first listed row
+ * holding an action of any kind; then the top row. An open report gets no rung of its own, so it
+ * is selected only when it is the top row.
+ *
+ * Report-driven or untargeted (today's order, unchanged): a notification's report, then the
+ * focused session's first question, then the report already open on screen, then the top of the
+ * list.
  */
 export function initialSplitKey(
   entries: readonly InboxSplitEntry[],
   focusSessionId: string | null,
   openReportId: string | null,
+  options: InitialSplitOptions = {},
 ): string | null {
+  if (options.focusEntryKey && entries.some((entry) => entry.key === options.focusEntryKey)) return options.focusEntryKey;
+  if (options.sessionTargeted) {
+    const asked = options.focusReviewId ? `review:${options.focusReviewId}` : null;
+    if (asked && entries.some((entry) => entry.key === asked)) return asked;
+    const pending = focusSessionId ? entries.find((entry) => holdsActionFor(entry, focusSessionId)) : undefined;
+    if (pending) return pending.key;
+    return entries[0]?.key ?? null;
+  }
   const pinned = entries.find((entry) => entry.type === "pinned");
   if (pinned) return pinned.key;
   if (focusSessionId) {
@@ -260,6 +448,23 @@ export function initialSplitKey(
     if (report) return report.key;
   }
   return entries[0]?.key ?? null;
+}
+
+/**
+ * The question whose heading takes focus when the Inbox opens: the focused session's first
+ * question, as the Inbox has always done, only with the `inbox-title-bar` preview off. Under the
+ * preview no heading takes focus; `InboxSplitView` focuses the selected row or the pane instead.
+ */
+export function initialQuestionFocusId(
+  fold: AttentionFold,
+  focusSessionId: string | null,
+  titleBar: boolean,
+): string | undefined {
+  if (titleBar || !focusSessionId) return undefined;
+  for (const item of fold.items) {
+    if (item.kind === "session_reviews" && item.session.id === focusSessionId) return item.reviews[0]?.id;
+  }
+  return undefined;
 }
 
 /** Whether an entry shows the report `id`: the one it holds, or an earlier version it stands for. */
@@ -289,6 +494,8 @@ export interface SplitSelectionChange {
   movedOn: boolean;
   /** The row now selected is not on the current tab, so the view should show All. */
   showAll: boolean;
+  /** The selected row left and nothing at all is left in the inbox, on any tab. */
+  emptied: boolean;
 }
 
 /**
@@ -297,7 +504,9 @@ export interface SplitSelectionChange {
  * The dashboard opening a report the list holds, by a notification click or because a
  * notification's report has just loaded, selects that report's row, so the pane shows what was
  * asked for. Then a selected row that has left (settled) hands over to its successor in `drawn`,
- * the list as last drawn; and an empty selection takes the first row.
+ * the list as last drawn (`successorKey`); when it was the last row its tab listed and other rows
+ * remain, the top row of All, so the inbox moves on rather than showing an empty tab; and an empty
+ * selection takes the first row.
  */
 export function nextSplitSelection(
   current: SplitSelection,
@@ -328,15 +537,21 @@ export function nextSplitSelection(
     }
   }
   const keys = listed.map((entry) => entry.key);
+  let emptied = false;
   if (selected !== null && !keys.includes(selected)) {
     selected = successorKey(drawn, selected, keys);
+    if (selected === null && all.length > 0) {
+      selected = all[0]!.key;
+      showAll = true;
+    }
     movedOn = selected !== null;
+    emptied = all.length === 0;
     changed = true;
   } else if (selected === null && keys.length > 0) {
     selected = keys[0]!;
     changed = true;
   }
-  return changed ? { selection: { selected, seenOpenReportId: openReportId }, movedOn, showAll } : null;
+  return changed ? { selection: { selected, seenOpenReportId: openReportId }, movedOn, showAll, emptied } : null;
 }
 
 /**

@@ -149,6 +149,8 @@ process.argv.splice(2, 0, ${JSON.stringify(daemon.home)}, ${JSON.stringify(resol
 await import(${JSON.stringify(pathToFileURL(resolve("e2e/fixtures/fake-pi-plan.mjs")).href)});
 `, { mode: 0o755 });
   renameSync(`${binary}.next`, binary);
+  // The plan proof's provider asks only once this daemon lists its Pi process.
+  writeFileSync(join(daemon.home, "pi-plan-daemon.json"), JSON.stringify({ baseURL: daemon.baseURL }));
   const agentDir = join(daemon.home, "pi-agent"); mkdirSync(agentDir, { recursive: true });
   writeFileSync(join(agentDir, "APPEND_SYSTEM.md"), "PI-NATIVE-APPEND-SURVIVES-DISPATCH");
   // The fixture agent directory cannot discover Setup's MISSION_HOME extension link.

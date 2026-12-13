@@ -94,7 +94,7 @@ function mkTask(overrides: Partial<Task> = {}): Task {
 /** Both planning skills on, one generation old, catalog healthy. */
 const config: SkillsConfig = {
   enabled: true,
-  alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false,
+  alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, globalInstall: false,
   skills: Object.fromEntries(PLAN_SKILL_IDS.map((id) => [id, true])),
   generation: 3,
   generationAt: 100,
@@ -233,34 +233,38 @@ test("the contract points at the skills instead of restating their procedure", (
 test("the appendix carries THIS harness's invocation syntax, not a hardcoded slash command", () => {
   // The regression a literal `/html-plans` would cause, and the reason it is invisible: it is
   // exactly right on Claude and reaches nothing on the other two.
-  const expected: Record<AgentType, { html: string; phased: string }> = {
+  const expected: Partial<Record<AgentType, { html: string; phased: string }>> = {
     claude: { html: "/html-plans", phased: "/phased-plan" },
     codex: {
       html: "$html-plans - run this skill now.",
       phased: "$phased-plan - run this skill now.",
     },
     pi: { html: "/skill:html-plans", phased: "/skill:phased-plan" },
+    gemini: {
+      html: "Activate the html-plans skill and follow it now.",
+      phased: "Activate the phased-plan skill and follow it now.",
+    },
   };
 
-  for (const agent of Object.keys(expected) as AgentType[]) {
+  for (const agent of Object.keys(expected) as Array<keyof typeof expected>) {
     const resolved = planSkillsForAgent(agent, forAgent());
     assert.equal(resolved.ok, true, `${agent} can invoke both planning skills`);
     if (!resolved.ok) continue;
 
     const appendix = planContractAppendix(resolved.commands);
     assert.ok(
-      appendix.includes(expected[agent].html),
-      `${agent}'s appendix must carry ${expected[agent].html} verbatim`,
+      appendix.includes(expected[agent]!.html),
+      `${agent}'s appendix must carry ${expected[agent]!.html} verbatim`,
     );
     assert.ok(
-      appendix.includes(expected[agent].phased),
-      `${agent}'s appendix must carry ${expected[agent].phased} verbatim`,
+      appendix.includes(expected[agent]!.phased),
+      `${agent}'s appendix must carry ${expected[agent]!.phased} verbatim`,
     );
     // And no other harness's spelling rides along, which is what a hardcoded literal does.
-    for (const other of Object.keys(expected) as AgentType[]) {
-      if (other === agent || expected[other].html.includes(expected[agent].html)) continue;
+    for (const other of Object.keys(expected) as Array<keyof typeof expected>) {
+      if (other === agent || expected[other]!.html.includes(expected[agent]!.html)) continue;
       assert.ok(
-        !appendix.includes(expected[other].html),
+        !appendix.includes(expected[other]!.html),
         `${other}'s spelling must not reach a ${agent} plan`,
       );
     }

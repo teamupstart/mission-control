@@ -98,8 +98,9 @@ export function backlogModel(
    * and hands the answer down.
    */
   runner: LlmRunnerId = DEFAULT_LLM_RUNNER_ID,
+  codexModels?: readonly string[],
 ): string {
-  return resolveForemanModel("backlog", cfg, process.env, runner).id;
+  return resolveForemanModel("backlog", cfg, process.env, runner, codexModels).id;
 }
 
 /** What the model returns, before any of it is believed. See `sanitizePlan`. */

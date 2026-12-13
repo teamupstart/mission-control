@@ -1,8 +1,11 @@
 import { test } from "node:test";
+import { residentModelSpendAvailable } from "../src/shared/resident-spend.ts";
+import { launchEffortLevels } from "../src/shared/harness-capabilities.ts";
 import assert from "node:assert/strict";
 import {
   defaultWindowForModel,
   effectiveContextWindow,
+  guardProviderModel,
   isLongContext,
   MODEL_CATALOG,
   modelLabel,
@@ -24,6 +27,15 @@ test("Claude catalog leads with current Fable and Opus while preserving older ch
   assert.equal(MODEL_CATALOG.claude[opus48]?.hint, "previous-generation Opus");
 });
 
+test("Sonnet 5.5 is selectable with Claude effort levels, long context and reported spend", () => {
+  const id = "claude-sonnet-5-5";
+  assert.equal(MODEL_CATALOG.claude.find(choice => choice.id === id)?.label, "Sonnet 5.5");
+  assert.equal(modelLabel(id), "Sonnet 5.5");
+  assert.deepEqual(parseContextWindowSize(id), { size: 1_000_000, longContext: true });
+  assert.deepEqual(launchEffortLevels("claude", id), ["low", "medium", "high", "xhigh", "max"]);
+  assert.equal(residentModelSpendAvailable("claude", id), true);
+});
+
 test("Claude deep calls default to Opus 5.5 while cheaper tiers stay unchanged", () => {
   assert.equal(providerModelDefault("claude", "deep"), "claude-opus-5-5");
   assert.equal(providerModelDefault("claude", "balanced"), "claude-sonnet-5");
@@ -42,6 +54,26 @@ test("Codex defaults use the current model family at each workload tier", () => 
   assert.equal(providerModelDefault("codex", "deep"), "gpt-6.2-sol");
   assert.equal(providerModelDefault("codex", "balanced"), "gpt-6.2-sol");
   assert.equal(providerModelDefault("codex", "cheap"), "gpt-6-luna");
+});
+
+test("Codex deep and balanced defaults order visible Sol versions numerically", () => {
+  const live = ["gpt-6.10-sol", "gpt-6.2-sol", "gpt-6-sol", "gpt-6.1-sol", "gpt-7-astra", "gpt-8-sol-preview"];
+  for (const tier of ["deep", "balanced"] as const) {
+    assert.equal(providerModelDefault("codex", tier, live), "gpt-6.10-sol");
+    assert.equal(providerModelDefault("codex", tier, ["gpt-6.10-sol", "gpt-7-sol"]), "gpt-7-sol");
+    assert.equal(providerModelDefault("codex", tier, ["gpt-6-sol", "gpt-6.1-sol"]), "gpt-6.1-sol");
+    assert.equal(providerModelDefault("codex", tier, ["gpt-6.2-sol", "gpt-6.2.1-sol"]), "gpt-6.2.1-sol");
+    for (const unavailable of [undefined, [], ["gpt-7-astra"]]) {
+      assert.equal(providerModelDefault("codex", tier, unavailable), "gpt-6.2-sol");
+    }
+  }
+  assert.equal(providerModelDefault("codex", "cheap", live), "gpt-6-luna");
+  assert.deepEqual(guardProviderModel("codex", "gpt-5.6-sol", "deep", live), {
+    id: "gpt-5.6-sol", unsupported: null,
+  });
+  assert.deepEqual(guardProviderModel("codex", "claude-sonnet-5", "deep", live), {
+    id: "gpt-6.10-sol", unsupported: "claude-sonnet-5",
+  });
 });
 
 test("modelLabel maps Claude ids to friendly names", () => {
@@ -123,4 +155,15 @@ test("effectiveContextWindow floors the window up to the tier the observed token
   assert.equal(effectiveContextWindow(200_000, undefined), 200_000);
   // Beyond every known tier: fall back to the raw count so % pegs at 100, not more.
   assert.equal(effectiveContextWindow(200_000, 1_200_000), 1_200_000);
+});
+
+test("a Gemini Resident can hold a spend cap on a priced agy model and not on an unpriced one", () => {
+  // agy's per-turn ledger rows are valued at Google's published rate when the model has one.
+  for (const model of ["gemini-4-neon-high", "gemini-4-carbon-medium", "gemini-4-hydrogen-low", "gemini-2.5-pro"]) {
+    assert.equal(residentModelSpendAvailable("gemini", model), true, model);
+  }
+  // Claude through agy and unknown ids have no Google rate, so a cap could never be measured.
+  for (const model of [null, "claude-opus-5-5-high", "claude-sonnet-5-5-medium", "gemini-9-unknown"]) {
+    assert.equal(residentModelSpendAvailable("gemini", model), false, String(model));
+  }
 });

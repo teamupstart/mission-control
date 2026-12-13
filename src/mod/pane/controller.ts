@@ -6,6 +6,7 @@ import type {
   HomeDispatchTranscript,
 } from "@shared/home-dispatch.ts";
 import { needsYouItems } from "../attention.ts";
+import { groupedOrder } from "./groups.ts";
 import { fetchResidents, fetchTranscript, postAnswer, postResidentAction, postSend, type DaemonResult } from "../client.ts";
 import type { CoreHost, ModPaneTab } from "../host.ts";
 import { plain } from "./text.ts";
@@ -108,6 +109,8 @@ export interface PaneController {
   readonly host: PaneControllerDeps["host"];
   view: () => Readonly<PaneUiState>;
   inbox: () => HomeDispatchInbox | null;
+  /** The short name of the repository this session registered under (its last path segment), or null. */
+  sessionRepoName: () => string | null;
   /** What needs the person, minus what they have just answered and the daemon has yet to drop. */
   needsYou: () => HomeDispatchInboxItem[];
   /** The Needs you item that is open: the focused one, else the first. */
@@ -128,7 +131,7 @@ export interface PaneController {
   requestChanges: (shown: ShownApproval, text: string) => Promise<void>;
   /** Chat (extras): opens the worker's conversation; `leaveChat` returns to the list and keeps the draft. */
   openChat: (taskId: string) => void;
-  leaveChat: () => void;
+  leaveChat: (options?: { paneClosing?: boolean }) => void;
   /** Whether an Esc-close should be refused and turned into a return to the list. */
   chatOpen: () => boolean;
   sendChat: (text: string) => Promise<void>;
@@ -146,6 +149,25 @@ const short = (hash: string): string => plain(hash).slice(0, 8);
 /** A message the daemon wrote about a task, without the task's id: the person is told "this worker", never an id. */
 function withoutIds(text: string, ids: readonly string[]): string {
   return ids.reduce((out, id) => (id ? out.split(id).join("this worker") : out), plain(text));
+}
+
+/**
+ * What a refused write tells the person, in words they can act on. A daemon message has every
+ * known task id taken out. Shared with the v2 mod's inbox, so both panes word a refusal alike.
+ */
+export function refusalText(result: Exclude<DaemonResult<unknown>, { kind: "ok" }>, ids: readonly string[]): string {
+  switch (result.kind) {
+    case "error": {
+      const reason = result.message ? withoutIds(result.message, ids) : `Mission Control refused it (status ${result.status}).`;
+      return `${reason} Nothing was sent.`;
+    }
+    case "down":
+      return "Mission Control is not running, so nothing was sent.";
+    case "unauthorized":
+      return "Mission Control refused this session's token. Run `mctl doctor`. Nothing was sent.";
+    case "off":
+      return "Mission Control's headless mode is off, so nothing was sent.";
+  }
 }
 
 export function createPaneController(deps: PaneControllerDeps): PaneController {
@@ -176,7 +198,9 @@ export function createPaneController(deps: PaneControllerDeps): PaneController {
   const needsYou = (): HomeDispatchInboxItem[] => {
     const inbox = deps.getInbox();
     if (!inbox) return [];
-    return needsYouItems(inbox).filter((item) => !(item.pending && answered.has(askKey(item.pending.reviewId, item.pending.revisionHash))));
+    // This repository's items first, then the rest, each keeping the daemon's order: the order the pane draws,
+    // so the default focus, the arrow keys and "the next item after an answer" all walk one list.
+    return groupedOrder(needsYouItems(inbox).filter((item) => !(item.pending && answered.has(askKey(item.pending.reviewId, item.pending.revisionHash)))));
   };
 
   const clearEntry = (): void => {
@@ -228,21 +252,9 @@ export function createPaneController(deps: PaneControllerDeps): PaneController {
   const knownIds = (): string[] => [...(deps.getInbox()?.items.map((i) => i.taskId) ?? []), ...(ui.chat ? [ui.chat.taskId] : [])];
 
   const refusal = async (result: Exclude<DaemonResult<unknown>, { kind: "ok" }>): Promise<void> => {
-    switch (result.kind) {
-      case "error": {
-        const reason = result.message ? withoutIds(result.message, knownIds()) : `Mission Control refused it (status ${result.status}).`;
-        notify("error", `${reason} Nothing was sent.`);
-        // A plan or question that moved on is read again, so the new one is what shows.
-        if (result.status === 409 || result.status === 404) await deps.refresh().catch(() => {});
-        return;
-      }
-      case "down":
-        return notify("error", "Mission Control is not running, so nothing was sent.");
-      case "unauthorized":
-        return notify("error", "Mission Control refused this session's token. Run `mctl doctor`. Nothing was sent.");
-      case "off":
-        return notify("error", "Mission Control's headless mode is off, so nothing was sent.");
-    }
+    notify("error", refusalText(result, knownIds()));
+    // A plan or question that moved on is read again, so the new one is what shows.
+    if (result.kind === "error" && (result.status === 409 || result.status === 404)) await deps.refresh().catch(() => {});
   };
 
   /** The revision is the one the person acted on, taken before the call, so a poll mid-flight cannot change what is hidden. */
@@ -317,7 +329,7 @@ export function createPaneController(deps: PaneControllerDeps): PaneController {
     }
   };
 
-  const leaveChat = (): void => {
+  const leaveChat = (options?: { paneClosing?: boolean }): void => {
     const chat = ui.chat;
     if (!chat) return;
     // The draft is kept per worker, so an Esc that fails, or a Back pressed by mistake, loses nothing.
@@ -325,6 +337,7 @@ export function createPaneController(deps: PaneControllerDeps): PaneController {
     stopChat();
     ui.chat = null;
     ui.draft = "";
+    if (options?.paneClosing) return;
     deps.escapeCloses?.(false);
     deps.redraw();
     deps.moveFocus?.(rowKey(chat.taskId));
@@ -338,6 +351,12 @@ export function createPaneController(deps: PaneControllerDeps): PaneController {
     host: deps.host,
     view: () => ui,
     inbox: deps.getInbox,
+    sessionRepoName: () => {
+      const root = deps.repoRoot?.();
+      if (!root) return null;
+      const name = root.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+      return name || root;
+    },
     needsYou,
     focused,
     sync: () => {

@@ -1,3 +1,4 @@
+import type { TranscriptSource } from "../util/file-tail.ts";
 import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
 import type { HookIngest } from "@shared/protocol.ts";
 import type { HookSubagentSignal } from "./hook-subagents.ts";
@@ -331,9 +332,9 @@ export interface TranscriptMessages {
   /**
    * The opening `headTurns` (so the goal the user set is always present) plus the most
    * recent `tailTurns`. A small file comes back whole; a large one comes back head+tail
-   * with the middle elided (`truncated`).
+   * with the middle elided (`truncated`). An optional byte offset fixes the end of both reads.
    */
-  window(path: string, headTurns?: number, tailTurns?: number): TranscriptWindow;
+  window(path: TranscriptSource, headTurns?: number, tailTurns?: number, through?: number): TranscriptWindow;
   /** Turns appended after a byte offset - how the work queue scopes a window to one item. */
   since(path: string, offset: number, maxBytes?: number): TranscriptSince;
   /**
@@ -361,7 +362,7 @@ export interface TranscriptMessages {
    *
    * Returns an empty page with `atStart` when `before` is already the top of the file.
    */
-  before(path: string, before: number, wantTurns?: number): TranscriptPage;
+  before(path: TranscriptSource, before: number, wantTurns?: number): TranscriptPage;
   /**
    * The turns immediately AFTER a byte offset - `before` run the other way, and the only
    * bounded read that can reach EVERY turn past an anchor.
@@ -380,7 +381,7 @@ export interface TranscriptMessages {
    * an I/O failure then throws, including on an empty file. The cooperative mode also
    * returns a continuation when locating the end of one record would exceed the page budget.
    */
-  after(path: string, after: number, wantTurns?: number, requireReadable?: boolean | "cooperative"): TranscriptForwardPage;
+  after(path: TranscriptSource, after: number, wantTurns?: number, requireReadable?: boolean | "cooperative"): TranscriptForwardPage;
   /** Ordered evidence after the delivery boundary. oversizedThrough resumes an unfinished
    * oversized line from a verified partial EOF in the same file. */
   replyEvidenceAfter?(path: string, after: number, wantRecords: number, oversizedThrough?: number): ReplyEvidencePage;
@@ -541,6 +542,15 @@ export interface HookSpec {
    * name it does not own.
    */
   submittedPromptText(evt: HookIngest): string | null;
+  /**
+   * Whether this event submits a non-empty prompt that is entirely the harness's own
+   * scaffolding, such as a lone Claude `<task-notification>`, so no person typed any of it.
+   *
+   * Not `promptText` returning null: that also drops text a person typed but that states no
+   * goal, and only a prompt nobody typed may skip the new-work rules after a merge. A harness
+   * with no such scaffolding answers false everywhere.
+   */
+  isScaffoldingOnlyPrompt(evt: HookIngest): boolean;
   /**
    * What this event says about a TERMINAL session's background sub-agents, in the neutral
    * signals `hook-subagents.ts` reduces - or `[]` for the many events that say nothing.
@@ -748,6 +758,14 @@ export type ControlSpec =
  * pane-backed whatever this slot says. See `docs/plans/agent-sdk-sessions/plan.md`.
  */
 export interface SdkSpec {
+  /** A fresh, turn-free native policy check for a primary that cannot accept work. */
+  verifyResidentWorkspace?(input: {
+    cwd: string;
+    extraDirs: readonly string[];
+    residentStateDir: string;
+    model: string | null;
+    namedEnvironment?: NamedAgentEnvironment;
+  }): Promise<boolean>;
   /** The session runtime lives entirely in its owning daemon and cannot survive that process. */
   runsInDaemon?: true;
   /** The SDK accepts a caller-supplied identifier on the native user message. */
@@ -783,6 +801,13 @@ export interface SdkSpec {
    * type. It has to be declared.
    */
   answersRequests: boolean;
+  /**
+   * Why this harness's account cannot start a session now, for a reason Setup's presence check
+   * does not see: for Claude Code, `claude auth status` saying it is signed out. Null when it can,
+   * or when the answer cannot be read. Absent: presence is the whole answer. Asked by a resident's
+   * model fallback (`src/server/residents/fallback.ts`) before a launch and before a return.
+   */
+  accountProblem?(): Promise<string | null>;
 }
 
 /**
@@ -909,12 +934,50 @@ export interface SdkChildOwner {
   record(pid: number): () => void;
 }
 
+/**
+ * A scripted player started in place of the harness binary: the voice practice agent. The
+ * driver hands `script` to the SDK as the CLI path and starts it on `runtime`, the binary this
+ * daemon runs on, rather than a `node` found on PATH.
+ */
+export interface ScriptedAgentLaunch {
+  script: string;
+  runtime: { command: string; env: Record<string, string | undefined> };
+}
+
 export interface SdkLaunchOptions {
   childOwner?: SdkChildOwner;
+  /** Run this scripted player instead of the harness binary. Only a voice practice task sets it. */
+  scriptedAgent?: ScriptedAgentLaunch;
   /** Launch-only. Never persist or project the resolved values. */
   namedEnvironment?: NamedAgentEnvironment;
   /** Profile-owned state, shared across runs and recreated on SDK restore. */
   residentStateDir?: string;
+  /**
+   * The only built-in tools this launch keeps; absent keeps the harness's own set. A system
+   * resident launches with Copilot's list (`COPILOT_BUILTIN_TOOLS`, none today), on launch and on
+   * every resume. Set only for a harness that declares `builtinToolAllowlist`: the supervisor
+   * refuses the launch on any other (`residentSystemBoundaryForTask`).
+   */
+  builtinTools?: readonly string[];
+  /**
+   * Run this launch, and every turn and resume of it, inside a read-only sandbox with no network
+   * and no approvals to leave it, and refuse a session that reports any other sandbox. A system
+   * resident on its fallback launches this way on a harness that declares `systemResidentSandbox`,
+   * which cannot remove its built-in tools (`residentSystemBoundaryForTask`).
+   */
+  systemSandbox?: true;
+  /** Observe a native primary without overriding it. Require the verified boundary on replacements. */
+  residentWorkspace?: true | "observe";
+  /** Bind and verify the driver without sending work. The handoff owns the final rendered prompt. */
+  deferResidentOpening?: (prompt: string) => void;
+  /**
+   * Asked before every tool call this session makes, at call time; a reason refuses the call and
+   * is what the model reads. A system resident's launch sets it so a wake turn cannot call a
+   * connector, which the daemon's Mission MCP gate never sees (`systemResidentWakeToolRefusal`).
+   * A harness with no per-call hook ignores it, so such a launch withholds connectors instead
+   * (`residentFallbackSettings`).
+   */
+  refuseToolCall?: (toolName: string) => string | null;
   residentCompaction?: { threshold: number; /** Previously measured native limit, replayed on resume. */ tokenLimit?: number };
   cwd: string;
   /** Disposable Mission Control state home shared by this session's agent and MCP children. */
@@ -932,6 +995,12 @@ export interface SdkLaunchOptions {
   permissionMode: PermissionMode | null;
   /** Rendered from `mission-mcp.ts`'s single descriptor, or null to register nothing. */
   mcp: MissionMcpDescriptor | null;
+  /**
+   * Mission tools this launch allows without a permission prompt, beyond the operator input
+   * tools every SDK launch allows: the intent tools while `editable-intent` is on
+   * (`intentMissionMcpTools`). Omitted: none.
+   */
+  preapprovedMissionTools?: readonly string[];
   /** Task-backed extension harnesses must retain healthy Mission tools through replacement. */
   missionToolsRequired?: boolean;
   /** Private MCP caller binding for an installed extension running inside the daemon. */
@@ -952,6 +1021,19 @@ export interface SdkLaunchOptions {
    * which is why `MultiRepoDispatchSpec.sdk` is a measured flag rather than an assumption.
    */
   extraDirs: readonly string[];
+  /**
+   * This session's private skill folder (`skills/session-bundle.ts`), for a driver whose harness
+   * delivers it through its embedded runtime (`SessionSkillsSpec.delivery.sdk`): the bundle root
+   * for an `sdk-option` runtime, its skills folder for an `app-server-roots` one. Absent or null
+   * delivers none, which is every launch while `session-scoped-skills` is off.
+   */
+  sessionSkillsDir?: string | null;
+  /**
+   * Called by a driver whose runtime refused `sessionSkillsDir`, before any thread opens, with
+   * why. The caller discards the folder so its skills no longer count as delivered, and throws
+   * when the launch requires one of them: the driver lets that end the launch.
+   */
+  sessionSkillsRefused?: (reason: string) => void;
   /**
    * The operator's REPOSITORY STANDING INSTRUCTIONS, for the harnesses whose embedded
    * driver has a channel for text that is not a conversation turn - Claude's
@@ -1036,6 +1118,10 @@ export interface SdkLaunchReceipt {
  * a stream-json subprocess, a JSON-RPC server or a JSONL pipe.
  */
 export interface SdkSessionHandle {
+  /** Only the current driver can attest to its checked sandbox and approval policy. */
+  readonly residentWorkspaceApplied?: boolean;
+  /** Refresh mutable permission rules before relying on the driver's attestation. */
+  refreshResidentWorkspace?(): Promise<void>;
   /** Native resident backstop actually configured at launch; persisted for the next resume. */
   readonly residentCompactionTokenLimit?: number;
   /**
@@ -1189,13 +1275,22 @@ export interface SdkUsage {
 }
 
 /**
- * Why a provider ended a turn early, when the supervisor can do something about it.
+ * Why a provider ended a turn early, when something in the daemon can act on it.
  *
- * `capacity`: the selected model was overloaded and the harness's own retries are spent.
- * The work is unfinished, so the supervisor retries with backoff instead of reporting the
- * turn as complete. `message` is the provider's own sentence, for the card.
+ * - `capacity`: the selected model was overloaded and the harness's own retries are spent.
+ *   The work is unfinished, so the supervisor retries with backoff instead of reporting the
+ *   turn as complete.
+ * - `exhausted`: the account is out of usage - a plan's usage window, credits or quota - so
+ *   waiting minutes will not help. The supervisor treats the turn as ended, exactly as it does
+ *   one with no failure; only a consumer that opts in acts on it (a resident's model fallback,
+ *   `src/server/residents/fallback.ts`).
+ *
+ * `message` is the provider's own sentence, for the card. Append-only: a consumer that switches
+ * over `kind` keeps today's behaviour for a kind it does not name.
  */
-export type SdkTurnFailure = { kind: "capacity"; message: string };
+export type SdkTurnFailure =
+  | { kind: "capacity"; message: string }
+  | { kind: "exhausted"; message: string };
 
 /**
  * What a driver tells the daemon about its session.
@@ -1438,6 +1533,15 @@ export type Harness = HarnessCapabilities & HarnessDaemonSlots;
 interface HarnessDaemonSlots {
   /** Launch-scoped registration for a managed resume, separate from native resume grammar. */
   resumeTools: (context: import("./resume-tools.ts").ResumeToolsContext) => Promise<import("./resume-tools.ts").ResumeToolsRender>;
+  /**
+   * A resume that carries no Mission tools but has a stored out-of-band standing-instructions
+   * snapshot to put back, or a session skill folder to carry (`sessionSkillsDir`), for a harness
+   * whose channel for them is launch-scoped (Gemini CLI's private home). Absent: such a resume
+   * carries nothing, as before.
+   */
+  resumeStandingInstructions?: (
+    context: Pick<import("./resume-tools.ts").ResumeToolsContext, "stateHome" | "cwd" | "standingInstructions" | "sessionSkillsDir">,
+  ) => Promise<import("./resume-tools.ts").ResumeToolsRender>;
   /** Matches this harness's key in `HARNESSES`. */
   id: AgentType;
   /** How this harness records a session on disk, or null when it records nothing. */

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Stand in for the executable across the version probe, Codex MCP list and Claude SDK stream.
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const fixture = JSON.parse(readFileSync("capabilities.json", "utf8"));
@@ -14,6 +14,7 @@ if (args[0] === "--version") {
   console.log(JSON.stringify(fixture.servers));
 } else {
   record("session");
+  writeFileSync("session-argv.json", JSON.stringify(args));
   for await (const line of createInterface({ input: process.stdin })) {
     const frame = JSON.parse(line);
     if (frame.type === "control_request") {

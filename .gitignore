@@ -19,3 +19,6 @@ e2e/.artifacts/
 /docs/reports/resident-skill-isolation-wider/
 .pipeline/
 native/voice-listener/.build/
+# `npm run dev:headless-mode` scratch state
+/.dev-state/
+/.dev-state.lock/

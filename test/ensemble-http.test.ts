@@ -531,3 +531,50 @@ test("Phase 5: a real ensemble decision and repeat publication count each outcom
   assert.equal(runs.filter((e) => e.facts.outcome === "cancelled").length, 1);
   assert.ok(!JSON.stringify([...actions, ...runs]).includes("PRIVATE_SENTINEL"));
 });
+
+test("a Gemini member previews as launchable: it carries the submit tool on its own launch", async () => {
+  // The submit tool rides Mission's MCP server, which every Gemini launch registers for itself
+  // (per ACP session embedded, in the launch's private home in a terminal), so preflight needs
+  // no machine state to admit it.
+  const { path } = gitRepo();
+  const registry = new Registry();
+  const manager = new EnsembleManager(registry, new EnsembleStore(db), {
+    tasks: new FakeGateway(),
+    adapters: stubAdapters(),
+    agentBinPresent: async () => true,
+    missionMcpAvailable: async () => true,
+  });
+  const app = buildApp({
+    registry,
+    reviews: new ReviewManager(registry),
+    tasks: new TaskManager(registry),
+    queues: new QueueManager(registry),
+    ensembles: manager,
+  });
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { GEMINI_INTEGRATION_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const preview = async (n: number) => {
+    const res = await req(app, "/api/ensembles/preview", {
+      sourceKey: `gemini-member-${n}`,
+      title: "Mixed",
+      intent: "implement the feature",
+      repoRoot: path,
+      strategyId: "best_of_n",
+      strategyConfig: { members: [{ agent: "claude" }, { agent: "gemini" }] },
+    });
+    assert.equal(res.status, 200);
+    return (await res.json()) as { ok: boolean; issues: Array<{ message: string }> };
+  };
+  try {
+    // The preview gate `TaskManager.create` applies to each member refuses the run up front.
+    applyFeatureFlagIntent({ kind: "flag", id: GEMINI_INTEGRATION_FLAG_ID, enabled: false });
+    const gated = await preview(1);
+    assert.equal(gated.ok, false);
+    assert.match(gated.issues[0]?.message ?? "", /preview/i, JSON.stringify(gated));
+    applyFeatureFlagIntent({ kind: "flag", id: GEMINI_INTEGRATION_FLAG_ID, enabled: true });
+    const admitted = await preview(2);
+    assert.equal(admitted.ok, true, JSON.stringify(admitted));
+  } finally {
+    applyFeatureFlagIntent({ kind: "flag", id: GEMINI_INTEGRATION_FLAG_ID, enabled: false });
+  }
+});

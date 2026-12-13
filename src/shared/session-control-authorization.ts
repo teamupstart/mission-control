@@ -1,10 +1,19 @@
 import { z } from "zod";
+import { WORKFLOW_LIMITS } from "./workflow.ts";
 
 /** The exact setting the operator clicked, never a transferable grant token. */
 export const SessionControlAuthorizationSchema = z.object({
   requestId: z.string().guid(),
   sessionId: z.string().min(1).max(256),
   enabled: z.boolean(),
+  /** Present only on a click confirming this specific Goal amendment. */
+  goalAmendmentReviewId: z.uuid().optional(),
+  /**
+   * Present only on a click that saves, reverts or answers this session's intent
+   * (docs/plans/editable-intent, contract C7). It labels the change's surface `desktop`, and
+   * authorizes nothing: the same operation from a browser is logged as `browser`.
+   */
+  intentClick: z.literal(true).optional(),
 }).strict();
 export type SessionControlAuthorization = z.infer<typeof SessionControlAuthorizationSchema>;
 
@@ -19,7 +28,7 @@ export interface SessionControlAuthorizationReply {
 }
 
 /** One operator click for one exact session-settings access choice. */
-export const SessionSettingsAuthorizationSchema = SessionControlAuthorizationSchema.omit({ sessionId: true });
+export const SessionSettingsAuthorizationSchema = SessionControlAuthorizationSchema.omit({ sessionId: true, goalAmendmentReviewId: true, intentClick: true });
 export type SessionSettingsAuthorization = z.infer<typeof SessionSettingsAuthorizationSchema>;
 
 export interface SessionSettingsAuthorizationMessage extends SessionSettingsAuthorization {
@@ -33,6 +42,35 @@ export interface SessionSettingsAuthorizationReply {
 }
 
 export const SESSION_SETTINGS_DESKTOP_REQUIRED = "Use Settings → Trust in the Mission Control desktop app to change session settings access.";
+
+export const RecordWorkflowDecisionSchema = z.object({
+  requestId: z.uuid(),
+  decision: z.string().trim().min(1).max(WORKFLOW_LIMITS.eventPayloadBytes),
+});
+export type RecordWorkflowDecision = z.infer<typeof RecordWorkflowDecisionSchema>;
+
+export const WorkflowDecisionAuthorizationSchema = z.union([
+  RecordWorkflowDecisionSchema.extend({ runId: z.string().min(1).max(256) }).strict(),
+  z.strictObject({
+    requestId: z.uuid(),
+    reviewId: z.string().min(1).max(256),
+    decision: z.string().min(1),
+  }),
+]);
+export type WorkflowDecisionAuthorization = z.infer<typeof WorkflowDecisionAuthorizationSchema>;
+
+export type WorkflowDecisionAuthorizationMessage = WorkflowDecisionAuthorization & {
+  type: "mission:workflow-decision-authorization";
+  id: string;
+};
+export interface WorkflowDecisionAuthorizationReply {
+  type: "mission:workflow-decision-authorization-reply";
+  id: string;
+  granted: boolean;
+}
+
+export const WORKFLOW_DECISION_DESKTOP_REQUIRED =
+  "Record this decision from the run’s Intent tab in the Mission Control desktop app using its own daemon.";
 
 /**
  * The exact resident Launch the operator clicked: one launch request of one profile revision.
@@ -65,3 +103,6 @@ export interface ResidentLaunchAuthorizationReply {
 export const SESSION_CONTROL_DESKTOP_REQUIRED =
   "Changing session control requires the Mission Control desktop app and its own daemon. " +
   "Stop any standalone daemon, then reopen the desktop app.";
+
+/** How long the shell keeps a trusted click armed before the daemon must consume it. */
+export const CLICK_AUTHORIZATION_TTL_MS = 15_000;

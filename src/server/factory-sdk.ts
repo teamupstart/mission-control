@@ -1,0 +1,305 @@
+import { randomUUID } from "node:crypto";
+import { realpath } from "node:fs/promises";
+import { z } from "zod";
+import { spawnSdkChild } from "./sdk/spawn-child.ts";
+import { resolveBinPath } from "./util/exec.ts";
+
+interface FactoryConnectionOptions {
+  executable?: string;
+  apiKey: string | undefined;
+  /** Private Droid home. Reuse it when resuming a session. */
+  home: string;
+  cwd: string;
+}
+
+type Request = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+
+interface FactorySessionOptions extends FactoryConnectionOptions {
+  resumeId?: string;
+}
+
+interface FactorySession {
+  id: string;
+  cwd: string;
+  sendText(text: string, options?: FactoryTextTurnOptions): Promise<FactoryTurnOutcome>;
+}
+
+interface FactoryTextTurnOptions {
+  onText?: (delta: { messageId: string; blockIndex: number; text: string }) => void;
+  signal?: AbortSignal;
+}
+
+type FactoryTurnOutcome = "completed" | "interrupted" | "failed";
+
+interface FactoryTransport {
+  request: Request;
+  signal: AbortSignal;
+  invalidate(): void;
+  subscribe(listener: (params: unknown) => void): () => void;
+}
+
+const MAX_FRAME_CHARS = 1024 * 1024;
+const REQUEST_TIMEOUT_MS = 10_000;
+const TURN_TIMEOUT_MS = 5 * 60_000;
+const CLOSE_GRACE_MS = 1_000;
+const UNCONFIRMED_TURN = "The Factory turn ended without a confirmed result.";
+
+const frameSchema = z.object({
+  jsonrpc: z.literal("2.0"),
+  id: z.unknown().optional(),
+  method: z.string().optional(),
+  params: z.unknown().optional(),
+  result: z.unknown().optional(),
+  error: z.unknown().optional(),
+});
+const modelsSchema = z.object({
+  models: z.array(z.object({ id: z.string().min(1), displayName: z.string() })).max(1000),
+});
+const initializedSchema = z.object({
+  sessionId: z.string().min(1),
+  worktree: z.object({ path: z.string().min(1) }).optional(),
+});
+const resumedSchema = z.object({ cwd: z.string().min(1) });
+const sessionOptions = { autoRejectPermissionRequests: true, disableBuiltinSkills: true };
+const notificationSchema = z.object({
+  sessionId: z.string().optional(),
+  notification: z.object({ type: z.string() }).loose(),
+});
+const textDeltaSchema = z.object({
+  messageId: z.string(),
+  blockIndex: z.int().nonnegative(),
+  textDelta: z.string(),
+});
+const turnAcknowledgmentSchema = z.object({});
+
+/** One Droid process, with serial JSON-RPC calls and an optional session observer. */
+async function withFactoryTransport<T>(
+  options: FactoryConnectionOptions,
+  failure: string,
+  operation: (transport: FactoryTransport) => Promise<T>,
+): Promise<T> {
+  const apiKey = options.apiKey?.trim();
+  if (!apiKey) throw new Error("Set FACTORY_API_KEY before running the Factory SDK probe.");
+  const execPath = await resolveBinPath(options.executable ?? "droid");
+  if (!execPath) throw new Error("Droid CLI is unavailable. Install droid or supply its executable path.");
+
+  const child = spawnSdkChild(execPath, ["exec", "--input-format", "stream-jsonrpc", "--output-format", "stream-jsonrpc"], {
+    cwd: options.cwd,
+    env: {
+      HOME: options.home,
+      TMPDIR: options.home,
+      PATH: process.env.PATH,
+      LANG: process.env.LANG,
+      FACTORY_API_KEY: apiKey,
+    },
+  });
+  const lifetime = new AbortController();
+  let listener: ((params: unknown) => void) | undefined;
+  let pending: { id: string; resolve(result: unknown): void; reject(reason: Error): void } | undefined;
+  let closing = false;
+  let killTimer: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => {
+    if (closing) return;
+    closing = true;
+    killTimer = setTimeout(() => {
+      child.kill("SIGKILL");
+      child.stdout.destroy();
+      child.stderr.destroy();
+    }, CLOSE_GRACE_MS);
+    child.stdin.end();
+  };
+  const fail = () => {
+    lifetime.abort();
+    pending?.reject(new Error(failure));
+    stop();
+  };
+  const closed = new Promise<void>((resolve) => child.once("close", () => {
+    closing = true;
+    clearTimeout(killTimer);
+    fail();
+    resolve();
+  }));
+  child.once("error", fail);
+  child.stdin.on("error", fail);
+  child.stdout.on("error", fail);
+  child.stderr.on("error", fail);
+  child.stderr.resume();
+
+  let buffer = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    if (lifetime.signal.aborted) return;
+    buffer += chunk;
+    let newline: number;
+    while ((newline = buffer.indexOf("\n")) !== -1) {
+      if (newline > MAX_FRAME_CHARS) return fail();
+      const line = buffer.slice(0, newline).trim();
+      buffer = buffer.slice(newline + 1);
+      if (!line) continue;
+      try {
+        const frame = frameSchema.parse(JSON.parse(line));
+        // This client has no operator approval channel.
+        if (frame.method && frame.id != null) return fail();
+        if (frame.method === "droid.session_notification") {
+          listener?.(frame.params);
+          if (lifetime.signal.aborted) return;
+          continue;
+        }
+        const request = pending;
+        if (!request || frame.id !== request.id) continue;
+        if (frame.error !== undefined || frame.result === undefined) return fail();
+        pending = undefined;
+        request.resolve(frame.result);
+      } catch {
+        return fail();
+      }
+    }
+    if (buffer.length > MAX_FRAME_CHARS) fail();
+  });
+
+  const request: Request = async (method, params = {}) => {
+    if (lifetime.signal.aborted || pending) throw new Error(failure);
+    const id = randomUUID();
+    const timer = setTimeout(fail, REQUEST_TIMEOUT_MS);
+    try {
+      return await new Promise<unknown>((resolve, reject) => {
+        pending = { id, resolve, reject };
+        child.stdin.write(JSON.stringify({ jsonrpc: "2.0", factoryApiVersion: "1.0.0", type: "request", id, method, params }) + "\n");
+      });
+    } finally {
+      clearTimeout(timer);
+      pending = undefined;
+    }
+  };
+
+  try {
+    return await operation({
+      request,
+      signal: lifetime.signal,
+      invalidate: fail,
+      subscribe(next) {
+        listener = next;
+        return () => { listener = undefined; };
+      },
+    });
+  } catch {
+    // Protocol frames, launch failures and stderr can carry vendor or credential data.
+    throw new Error(failure);
+  } finally {
+    stop();
+    await closed;
+  }
+}
+
+export async function listFactoryModels(options: FactoryConnectionOptions) {
+  return withFactoryTransport(
+    options,
+    "Factory model discovery failed. Check the Droid CLI version, API key, and network.",
+    async ({ request }) => modelsSchema.parse(await request("droid.list_models")).models,
+  );
+}
+
+/** Bind one local Droid process to a verified checkout for the lifetime of the callback. */
+export async function withFactorySession<T>(
+  options: FactorySessionOptions,
+  operation: (session: FactorySession) => Promise<T>,
+): Promise<T> {
+  const cwd = await realpath(options.cwd);
+  const resumeId = options.resumeId;
+  const failure = resumeId
+    ? "Factory session resume failed or restored a different directory."
+    : "Factory session creation or operation failed.";
+  return withFactoryTransport({ ...options, cwd }, failure, async (transport) => {
+    const { request } = transport;
+    let id: string;
+    let reportedCwd: string | undefined;
+    if (resumeId) {
+      const result = await request("droid.load_session", { sessionId: resumeId, ...sessionOptions });
+      id = resumeId;
+      reportedCwd = resumedSchema.parse(result).cwd;
+    } else {
+      const result = await request("droid.initialize_session", { machineId: "default", cwd, ...sessionOptions });
+      const session = initializedSchema.parse(result);
+      id = session.sessionId;
+      reportedCwd = session.worktree?.path;
+    }
+    try {
+      if (reportedCwd === undefined) {
+        // Initialization can omit the directory. Reload the fresh session in
+        // the same child to read its cwd without changing checkout trust.
+        const result = await request("droid.load_session", { sessionId: id, ...sessionOptions });
+        reportedCwd = resumedSchema.parse(result).cwd;
+      }
+      if (await realpath(reportedCwd) !== cwd) {
+        throw new Error("Factory session opened in an unexpected directory.");
+      }
+      return await operation({ id, cwd, sendText: factoryTextSender(transport, id) });
+    } finally {
+      await request("droid.close_session");
+    }
+  });
+}
+
+function factoryTextSender(transport: FactoryTransport, sessionId: string): FactorySession["sendText"] {
+  let busy = false;
+  return async (text, options = {}) => {
+    if (busy) throw new Error("A Factory turn is already running.");
+    if (transport.signal.aborted || options.signal?.aborted) throw new Error("The Factory turn cannot start.");
+
+    busy = true;
+    const turnId = randomUUID();
+    let resolveOutcome!: (result: FactoryTurnOutcome) => void;
+    let rejectOutcome!: (error: Error) => void;
+    const outcome = new Promise<FactoryTurnOutcome>((resolve, reject) => {
+      resolveOutcome = resolve;
+      rejectOutcome = reject;
+    });
+    let completed = false;
+    const abort = () => rejectOutcome(new Error(UNCONFIRMED_TURN));
+    transport.signal.addEventListener("abort", abort, { once: true });
+    options.signal?.addEventListener("abort", transport.invalidate, { once: true });
+    const timer = setTimeout(transport.invalidate, TURN_TIMEOUT_MS);
+    const unsubscribe = transport.subscribe((params) => {
+      if (completed) return;
+      const parsed = notificationSchema.safeParse(params);
+      if (!parsed.success || (parsed.data.sessionId !== undefined && parsed.data.sessionId !== sessionId)) return;
+      const { notification } = parsed.data;
+      if (notification.type === "assistant_text_delta") {
+        const delta = textDeltaSchema.parse(notification);
+        options.onText?.({ messageId: delta.messageId, blockIndex: delta.blockIndex, text: delta.textDelta });
+      } else if (notification.type === "agent_turn_completed") {
+        if (typeof notification.turnId !== "string") {
+          transport.invalidate();
+          return;
+        }
+        if (notification.turnId !== turnId) return;
+        completed = true;
+        const reason = notification.reason;
+        resolveOutcome(reason === "completed" ? "completed" : reason === "cancelled" ? "interrupted" : "failed");
+      }
+    });
+    try {
+      // A response can arrive after the completion notification on a fast turn.
+      const [, result] = await Promise.all([
+        transport.request("droid.add_user_message", {
+          messageId: turnId, text, queuePlacement: "end_of_turn",
+        }).then((ack) => turnAcknowledgmentSchema.parse(ack)),
+        outcome,
+      ]);
+      return result;
+    } catch {
+      transport.invalidate();
+      throw new Error(UNCONFIRMED_TURN);
+    } finally {
+      clearTimeout(timer);
+      unsubscribe();
+      transport.signal.removeEventListener("abort", abort);
+      options.signal?.removeEventListener("abort", transport.invalidate);
+      busy = false;
+    }
+  };
+}
+
+export async function probeFactorySession(options: FactoryConnectionOptions): Promise<void> {
+  const resumeId = await withFactorySession(options, async ({ id }) => id);
+  await withFactorySession({ ...options, resumeId }, async () => {});
+}

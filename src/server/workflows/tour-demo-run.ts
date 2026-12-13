@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "@shared/builtin-workflow.ts";
+import type { LlmRunnerId } from "@shared/llm.ts";
 import { providerModelDefault } from "@shared/model.ts";
+import { codexProviderModelIds } from "../harness/model-catalog-service.ts";
 import type {
   PersonaVerdict,
   PublishedWorkflowNode,
@@ -253,7 +255,7 @@ export function seedWorkflowsTourDemoRun(store: WorkflowStore, now = Date.now())
         output: WorkflowJson;
         port: string;
         receipt: (edgeTarget: string) => WorkflowJson;
-        runner?: "claude" | "codex" | null;
+        runner?: LlmRunnerId | null;
         model?: string | null;
       },
     ): void => {
@@ -322,7 +324,7 @@ export function seedWorkflowsTourDemoRun(store: WorkflowStore, now = Date.now())
           port: "pass",
           receipt: () => workflowJson({ outcome: "pass", persona: node.persona.name, verdict }),
           runner: node.persona.runner ?? "codex",
-          model: node.persona.model ?? providerModelDefault("codex", "balanced"),
+          model: node.persona.model ?? providerModelDefault("codex", "balanced", codexProviderModelIds()),
         });
       } else if (node.kind === "all_pass") {
         attempt(SUB_1, node, {

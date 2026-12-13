@@ -34,13 +34,31 @@ export function builtinPersonaId(slug: string): string {
   return `${BUILTIN_PERSONA_ID_PREFIX}${slug}`;
 }
 
-function builtinPersona(source: { slug: string; guidanceMarkdown: string }): Persona {
-  const name = personaNameFromMarkdown(source.guidanceMarkdown, source.slug);
+/**
+ * The name and description of a shipped document whose guidance must be exactly text the
+ * operator supplied, with no heading of its own to derive them from. Every other built-in
+ * takes both from its document; a document listed here is its guidance alone.
+ */
+export type BuiltinPersonaIdentity = { name: string; description: string };
+
+const BUILTIN_PERSONA_IDENTITIES: Record<string, BuiltinPersonaIdentity> = {
+  // The default role of the built-in Sidekick resident (`src/server/residents/builtin-residents.ts`).
+  sidekick: {
+    name: "Sidekick",
+    description: "The project manager on call. Knows what work is in progress and what is in the backlog, and helps the operator plan and schedule new work.",
+  },
+};
+
+function builtinPersona(
+  source: { slug: string; guidanceMarkdown: string },
+  stated: BuiltinPersonaIdentity | undefined,
+): Persona {
+  const name = stated?.name ?? personaNameFromMarkdown(source.guidanceMarkdown, source.slug);
   return {
     id: builtinPersonaId(source.slug),
     name,
     normalizedName: normalizePersonaName(name),
-    description: personaDescriptionFromMarkdown(source.guidanceMarkdown),
+    description: stated?.description ?? personaDescriptionFromMarkdown(source.guidanceMarkdown),
     guidanceMarkdown: source.guidanceMarkdown,
     // No provider or model override: a built-in resolves through the app-wide ladder, which
     // is the same answer a freshly imported copy of the same document would get.
@@ -65,4 +83,15 @@ function builtinPersona(source: { slug: string; guidanceMarkdown: string }): Per
   };
 }
 
-export const BUILTIN_PERSONAS: readonly Persona[] = BUILTIN_PERSONA_SOURCES.map(builtinPersona);
+export function builtinPersonasFrom(
+  sources: readonly { slug: string; guidanceMarkdown: string }[],
+  identities: Readonly<Record<string, BuiltinPersonaIdentity>>,
+): Persona[] {
+  const slugs = new Set(sources.map((source) => source.slug));
+  for (const slug of Object.keys(identities)) {
+    if (!slugs.has(slug)) throw new Error(`built-in Persona identity names ${slug}, which has no personas/${slug}.md`);
+  }
+  return sources.map((source) => builtinPersona(source, identities[source.slug]));
+}
+
+export const BUILTIN_PERSONAS: readonly Persona[] = builtinPersonasFrom(BUILTIN_PERSONA_SOURCES, BUILTIN_PERSONA_IDENTITIES);

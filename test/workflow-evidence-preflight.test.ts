@@ -1,267 +1,42 @@
-import { after, test, type TestContext } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join, relative } from "node:path";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
-import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { LlmRunner } from "../src/shared/llm.ts";
-import type { Session } from "../src/shared/types.ts";
-import type { InjectDeps, PromptWriteGuard } from "../src/server/actions.ts";
 import type { WorkflowEvidenceCoverageClaim, WorkflowHumanDecision } from "../src/shared/workflow.ts";
 import { tempDir } from "./temp-root.mjs";
-
-const home = tempDir("mission-workflow-evidence-preflight-");
-process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
-
-const { Registry } = await import("../src/server/registry.ts");
-const { WorkflowStore } = await import("../src/server/workflows/store.ts");
-const { WorkflowImageEvidenceError } = await import("../src/server/workflows/images.ts");
-const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
-const { LLM_RUNNERS } = await import("../src/server/llm/index.ts");
-const { fallbackWorkflowContext, compactWorkflowContext, readWorkflowContextRaw } =
-  await import("../src/server/workflows/context.ts");
-const { WorkflowContextSnapshotSchema } = await import("../src/shared/protocol.ts");
-const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
-const { normalizePersonaName, normalizeWorkflowName, WORKFLOW_TEXT_EVIDENCE_LIMITS } = await import("../src/shared/workflow.ts");
-const { workflowCaptureFailure } = await import("../src/shared/workflow-lifecycle.ts");
-const { openDb } = await import("../src/server/db.ts");
-const { ReviewManager } = await import("../src/server/reviews.ts");
-
-const repositoryRoot = process.cwd();
-setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [repositoryRoot] });
-
-const passingRunner: LlmRunner = {
-  id: "claude",
-  label: "fake",
-  runInThread: null,
-  structuredOutput: null,
-  sandbox: null,
-  price: () => null,
-  litter: null,
-  killLiveRuns() {},
-  async run() {
-    return JSON.stringify({
-      verdict: "pass",
-      summary: "Ready",
-      approvalDetails: { reason: "The requested behavior is present.", evidence: [] },
-      confidence: 1,
-    });
-  },
-};
-
-function discovered(id: string): DiscoveredSession {
-  return {
-    syntheticId: id,
-    agent: "claude",
-    name: id,
-    nameSource: "process",
-    cwd: repositoryRoot,
-    gitBranch: "feature",
-    gitRoot: repositoryRoot,
-    repoRoot: repositoryRoot,
-    pid: 9000 + id.length,
-    tty: `tty-${id}`,
-    terminals: [],
-    startedAt: 1,
-  } as DiscoveredSession;
-}
-
-async function waitFor(check: () => boolean, message: string): Promise<void> {
-  const started = Date.now();
-  while (!check()) {
-    if (Date.now() - started > 5_000) assert.fail(message);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-}
-
-async function harness(
-  t: TestContext,
-  id: string,
-  beforeReadContext?: () => Promise<void>,
-  options: {
-    humanDecisions?: () => WorkflowHumanDecision[];
-    recordCompactionLedger?: boolean;
-    compactContext?: typeof compactWorkflowContext;
-    reconcileContext?: NonNullable<Parameters<typeof compactWorkflowContext>[1]>["reconcile"];
-    /** The Persona verdict this run's single reviewer returns. Defaults to a pass. */
-    runner?: LlmRunner;
-    evidenceReadinessPolicy?: "off" | "criterion_mapped_v1";
-    head?: { sha: string };
-    cwd?: string;
-    repositoryAccess?: "read";
-    readContextRaw?: typeof readWorkflowContextRaw;
-    resumptionPolicy?: "auto" | "manual";
-    deliveryMode?: "live" | "preview";
-    uncertainDelivery?: boolean;
-    publicationAction?: boolean;
-    classifyCriterionFulfillment?: NonNullable<ConstructorParameters<typeof WorkflowManager>[2]>["classifyCriterionFulfillment"];
-  } = {},
-) {
-  const registry = new Registry();
-  registry.applyDiscovery([{
-    ...discovered(id),
-    ...(options.cwd ? { cwd: options.cwd, gitRoot: options.cwd, repoRoot: options.cwd } : {}),
-  }]);
-  const store = new WorkflowStore(openDb());
-  const personaId = `preflight-persona-${id}`;
-  const workflowId = `preflight-workflow-${id}`;
-  store.insertPersona({
-    id: personaId,
-    name: `Preflight ${id}`,
-    normalizedName: normalizePersonaName(`Preflight ${id}`),
-    description: "",
-    guidanceMarkdown: "Review.",
-    repositoryAccess: options.repositoryAccess,
-    runner: "claude",
-    model: "fake",
-    createdAt: 1,
-    updatedAt: 1,
-  });
-  if (options.publicationAction) store.insertSessionAction({
-    id: `publication-${id}`, name: `Publication ${id}`, normalizedName: `publication ${id}`,
-    description: "", promptMarkdown: "Open the reviewed PR", requiredSkillId: null,
-    completion: { kind: "pull_request" }, createdAt: 1, updatedAt: 1,
-  });
-  const created = store.insertWorkflow({
-    id: workflowId,
-    name: `Preflight workflow ${id}`,
-    normalizedName: normalizeWorkflowName(`Preflight workflow ${id}`),
-    description: "",
-    draft: {
-      nodes: [
-        { id: "session", kind: "session", position: { x: 0, y: 0 } },
-        { id: "persona", kind: "persona", personaId, position: { x: 200, y: 0 } },
-        { id: "end", kind: "end", outcome: "Complete", position: { x: 400, y: 0 } },
-        ...(options.publicationAction ? [{ id: "publication", kind: "session_action" as const,
-          sessionActionId: `publication-${id}`, position: { x: 300, y: 0 } }] : []),
-      ],
-      edges: [
-        { id: "start", source: "session", sourcePort: "submitted", target: "persona", targetPort: "activate" },
-        { id: "pass", source: "persona", sourcePort: "pass", target: options.publicationAction ? "publication" : "end", targetPort: options.publicationAction ? "activate" : "terminal" },
-        ...(options.publicationAction ? [{ id: "published", source: "publication", sourcePort: "complete" as const,
-          target: "end", targetPort: "terminal" as const }] : []),
-        { id: "repair", source: "persona", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
-      ],
-    },
-    completionPolicy: { kind: "none" },
-    resumptionPolicy: options.resumptionPolicy ?? "auto",
-    evidenceReadinessPolicy: options.evidenceReadinessPolicy ?? "criterion_mapped_v1",
-    bindingDefaults: { triggerMode: "manual", deliveryMode: options.deliveryMode ?? "live", maxRepairRounds: 5 },
-    createdAt: 1,
-    updatedAt: 1,
-  });
-  assert.equal(created.ok, true);
-  const published = store.publishWorkflow(workflowId, 1, `preflight-version-${id}`, 2);
-  assert.equal(published.ok, true);
-  if (!published.ok) throw new Error("workflow did not publish");
-  const compactionValue = {
-    constraints: [],
-    acceptanceCriteria: ["Rendered workflow state is inspectable"],
-    canonicalCriteria: [{
-      text: "Rendered workflow state is inspectable",
-      material: true,
-      suggestedProofClass: "visual" as const,
-    }],
-    criterionMappings: [{
-      canonicalCriterionOrdinal: 1,
-      matchedClientCriterionIds: ["claim-0"],
-    }],
-  };
-  if (options.recordCompactionLedger) {
-    const run = LLM_RUNNERS.claude.run;
-    LLM_RUNNERS.claude.run = async () => JSON.stringify(compactionValue);
-    t.after(() => { LLM_RUNNERS.claude.run = run; });
-  }
-  const injected: string[] = [];
-  const manager = new WorkflowManager(registry, store, {
-    inject: (async (
-      _session: Session,
-      payload: string,
-      _deps?: InjectDeps,
-      beforeWrite?: PromptWriteGuard,
-    ) => {
-      const blocked = beforeWrite?.();
-      if (blocked) return { ok: false, error: blocked, pasted: false, submitVerified: false };
-      injected.push(payload);
-      if (options.uncertainDelivery) throw new Error("Delivery outcome unknown");
-      return { ok: true, pasted: true, submitVerified: true };
-    }) as never,
-    recordInjection: (() => {}) as never,
-    readContextRaw: options.readContextRaw ?? (async (_registry, binding) => {
-      await beforeReadContext?.();
-      const raw = {
-        primaryGoal: { rawPrompt: "Render the final workflow state", refined: null, sourceNoteKey: binding.noteKey },
-        humanDecisions: options.humanDecisions?.() ?? [],
-        priorPersonaFeedback: [],
-        session: { agent: "claude" as const, name: id, cwd: repositoryRoot, branch: "feature" },
-        evidence: {
-          headSha: options.head?.sha ?? "abc",
-          diffFingerprint: "diff",
-          diff: "patch",
-          diffTruncated: false,
-          workingTreeDirty: true,
-          workingTreeStatus: [" M src/file.ts"],
-          workingTreeStatusTruncated: false,
-          transcript: [],
-          transcriptAnchor: 1,
-          transcriptTruncated: false,
-          standards: [],
-          standardsTruncated: false,
-        },
-      };
-      return {
-        raw,
-        context: fallbackWorkflowContext(raw, null),
-        boundary: {
-          noteKey: binding.noteKey,
-          sessionId: binding.sessionId!,
-          headSha: "abc",
-          transcriptPath: null,
-          transcriptSize: 0,
-          repositoryFingerprint: "repo",
-        },
-      };
-    }),
-    boundaryChanged: async () => false,
-    readEvidenceProbe: async () => ({
-      headSha: options.head?.sha ?? "abc",
-      workingTreeStatus: [" M src/file.ts"], diffFingerprint: "diff",
-    }),
-    reconcileContext: options.reconcileContext,
-    classifyCriterionFulfillment: options.classifyCriterionFulfillment,
-    ...(options.compactContext ? {
-      compactContext: options.compactContext,
-    } : !options.recordCompactionLedger ? {
-      compactContext: async (raw: Parameters<typeof compactWorkflowContext>[0]) =>
-        compactWorkflowContext(raw, {
-          runner: "claude",
-          model: "fake",
-          execute: async () => ({ kind: "ok", value: compactionValue }),
-          reconcile: async () => ({
-            kind: "ok",
-            value: { criterionMappings: compactionValue.criterionMappings },
-          }),
-        }),
-    } : {}),
-    engine: {
-      runnerFor: () => options.runner ?? passingRunner,
-      resolveExecution: () => ({
-        runner: { id: "claude", source: "config", unknown: null },
-        model: { id: "fake", source: "config" },
-      }),
-    },
-  });
-  manager.start();
-  t.after(() => manager.stop());
-  const binding = manager.createBinding({ workflowVersionId: published.version.id, sessionId: id });
-  assert.equal(binding.ok, true);
-  if (!binding.ok) throw new Error("binding was refused");
-  return { registry, store, manager, binding: binding.value, injected };
-}
+import {
+  home,
+  WorkflowStore,
+  WorkflowImageEvidenceError,
+  compactWorkflowContext,
+  readWorkflowContextRaw,
+  captureBoundaryChanged,
+  WorkflowContextSnapshotSchema,
+  setWorkflowPolicy,
+  WORKFLOW_TEXT_EVIDENCE_LIMITS,
+  workflowCaptureFailure,
+  openDb,
+  ReviewManager,
+  repositoryRoot,
+  passingRunner,
+  waitFor,
+  harness,
+  appendAtHandoffs,
+} from "./helpers/evidence-preflight-harness.ts";
 
 test("a cancelled submission keeps its capture result when candidate cleanup fails", async t => {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
@@ -290,6 +65,63 @@ test("a cancelled submission keeps its capture result when candidate cleanup fai
   assert.equal(cleanup.mock.callCount(), 1);
   assert.ok(!result.ok && result.reason === "conflict", JSON.stringify(result));
   assert.equal(h.store.submissionByTrigger(`manual:${h.binding.id}:cancel-during-seal`)?.status, "cancelled");
+});
+
+test("evidence refinement with no checkout confirms the frozen prefix during sustained appends", async t => {
+  const id = "no-checkout-appends";
+  const root = tempDir("checkout-for-registration-");
+  seedGitRepo(root);
+  const path = join(home, id + ".jsonl");
+  const record = (text: string) => JSON.stringify({ type: "assistant", uuid: text, message: { role: "assistant", content: text } }) + "\n";
+  const original = record("Original result");
+  writeFileSync(path, original);
+  let comparisons = 0;
+  let refining = false;
+  let prompt = "";
+  const handoffs = appendAtHandoffs(path, n => record(`Late progress at handoff ${n}`), () => refining);
+  const h = await harness(t, id, undefined, {
+    cwd: root, transcriptPath: path, deliveryMode: "preview", readContextRaw: readWorkflowContextRaw,
+    runner: { ...passingRunner, async run(request) { prompt = request; return passingRunner.run(request); } },
+    captureCheckoutRevision: handoffs.revision,
+    boundaryChanged: async (...args) => {
+      const changed = await captureBoundaryChanged(...args);
+      if (refining) {
+        assert.equal(args[2].checkout, null);
+        appendFileSync(path, record(`Late progress ${++comparisons}`));
+      }
+      return changed;
+    },
+  });
+  // The issued slot authorizes the inline registration. The session itself has no
+  // local checkout throughout both the original capture and the refinement.
+  h.registry.upsertTask(mkTask({ id: id + "-task", sessionId: id, status: "running", repoRoot: root, worktreePath: root }));
+  h.registry.getSession(id)!.cwd = null;
+  const parent = await h.manager.submit(h.binding.id, { requestId: id });
+  assert.ok(parent.ok, JSON.stringify(parent));
+  const { run, submission } = parent.value;
+  assert.equal(WorkflowContextSnapshotSchema.parse(h.store.getSubmission(submission.id)!.context).evidence.contentTreeOid, null);
+  await h.manager.stageAgentEvidence(id, {
+    images: [], commandOutputs: [{ kind: "command", command: "verify", output: "verified",
+      exitCode: 0, caption: "Registered proof", repositoryScope: "all", clientItemId: "check" }],
+    coverage: [{ clientCriterionId: "claim-0", criterion: "Rendered workflow state is inspectable",
+      proofClass: "focused_execution", repositoryScope: "all", links: [{ clientItemId: "check", role: "execution" }] }],
+  });
+  refining = true;
+  const refined = await h.manager.retryEvidenceReadiness(run.id, submission.id, id + "-retry");
+  assert.ok(refined.ok, JSON.stringify(refined));
+  // The first attempt is accepted: two boundary comparisons, then appends at both worker handoffs.
+  assert.equal(comparisons, 2);
+  assert.equal(handoffs.appends(), 2);
+  const child = h.store.latestSubmission(run.id)!;
+  const { evidence } = WorkflowContextSnapshotSchema.parse(child.context);
+  assert.equal(evidence.transcriptAnchor, Buffer.byteLength(original));
+  assert.deepEqual(evidence.transcript.map(turn => turn.content), ["Original result"]);
+  assert.equal(evidence.contentTreeOid, null);
+  assert.equal(evidence.publication, undefined);
+  assert.equal(h.manager.repositoryArtifacts.activeSnapshot(child.id), null);
+  await waitFor(() => h.store.getRun(run.id)?.status === "completed", "checkout-free review did not complete");
+  assert.match(prompt, /Original result/);
+  assert.doesNotMatch(prompt, /Late progress/);
 });
 
 for (const limit of ["count", "bytes"] as const) {
@@ -1668,8 +1500,11 @@ async function interruptReportRepair(t: TestContext, id: string) {
   let release!: () => void;
   const interrupted = new Promise<void>(resolve => { release = resolve; });
   t.after(() => release());
+  const transcriptPath = join(home, id + ".jsonl");
+  const turn = (text: string) => JSON.stringify({ type: "user", uuid: text, message: { role: "user", content: text } }) + "\n";
+  writeFileSync(transcriptPath, turn("Original checkpoint turn"));
   const h = await harness(t, id, undefined, {
-    cwd: repo, readContextRaw: readWorkflowContextRaw,
+    cwd: repo, transcriptPath, boundaryChanged: captureBoundaryChanged, readContextRaw: readWorkflowContextRaw,
     compactContext: async raw => compactWorkflowContext(raw, {
       deferReconciliation: true, execute: async () => ({ kind: "ok", value: { constraints: [],
         acceptanceCriteria: ["Rendered workflow state is inspectable"],
@@ -1697,6 +1532,7 @@ async function interruptReportRepair(t: TestContext, id: string) {
   assert.ok(report);
   assert.ok(frozen.publication);
   await h.manager.stop();
+  appendFileSync(transcriptPath, turn("Progress after checkpoint"));
   async function resume() {
     h.manager.start();
     assert.equal(h.store.getRun(runId)?.currentPhase, "capture_interrupted");
@@ -1705,21 +1541,60 @@ async function interruptReportRepair(t: TestContext, id: string) {
     await h.manager.sweepResumptions(Date.now() + 120_000);
     return calls;
   }
-  return { store: h.store, manager: h.manager, repo, path, runId, checkpoint, frozen, report, resume };
+  return { store: h.store, manager: h.manager, repo, path, runId, checkpoint, frozen, report, resume, transcriptPath, sourceId: source.value.submission.id };
 }
 
-test("an interrupted repair resumes the same submission and report citation when publication is unchanged", async (t) => {
-  const { store, runId, checkpoint, frozen, report, resume } = await interruptReportRepair(t, "unchanged-report");
+function removeCheckpointSeal(store: InstanceType<typeof WorkflowStore>, submissionId: string) {
+  openDb().prepare(`UPDATE workflow_submissions SET context_json = json_remove(context_json, '$.evidence.transcriptSeal'),
+    evidence_json = json_remove(evidence_json, '$.transcriptSeal') WHERE id = ?`).run(submissionId);
+  const legacy = store.getSubmission(submissionId)!;
+  assert.equal(WorkflowContextSnapshotSchema.parse(legacy.context).evidence.transcriptSeal, undefined);
+  assert.ok(legacy.evidence && typeof legacy.evidence === "object" && !Object.hasOwn(legacy.evidence, "transcriptSeal"));
+}
+
+for (const format of ["sealed", "legacy"] as const) test(`an interrupted repair resumes the same submission and report citation from a ${format} checkpoint`, async t => {
+  const { store, runId, checkpoint, frozen, report, resume, sourceId } = await interruptReportRepair(t, `unchanged-report-${format}`);
+  if (format === "legacy") {
+    removeCheckpointSeal(store, checkpoint.id);
+  }
+  const parent = store.getSubmission(sourceId)!;
   assert.equal(await resume(), 4, "reconciliation ran its remaining attempt");
   await waitFor(() => store.getRun(runId)?.status === "completed", "resumed reconciliation did not reach review completion");
   const resumed = store.latestSubmission(runId)!;
   assert.equal(resumed.id, checkpoint.id);
+  assert.deepEqual(store.getSubmission(parent.id)!.context, parent.context);
   const context = WorkflowContextSnapshotSchema.parse(resumed.context);
   assert.equal(context.reconciliation?.status, "complete");
+  assert.deepEqual(context.evidence.transcript, frozen.transcript);
+  assert.equal(context.evidence.transcriptAnchor, frozen.transcriptAnchor);
+  assert.deepEqual(context.evidence, frozen, "the upgraded proof covers the original checkpoint bytes and evidence");
   assert.deepEqual(context.evidence.publication, frozen.publication);
   assert.deepEqual(context.evidence.artifacts?.find(item => item.id === report.id), report);
   const { frozenPersonaCitations } = await import("../src/server/workflows/persona-citations.ts");
   assert.equal(frozenPersonaCitations(context.evidence).artifact.paths.get(report.id), report.id);
+});
+
+test("a legacy checkpoint rejects changed retained turns before reconciliation", async t => {
+  const { store, runId, checkpoint, resume, transcriptPath } = await interruptReportRepair(t, "legacy-checkpoint-edit");
+  removeCheckpointSeal(store, checkpoint.id);
+  const historical = store.getSubmission(checkpoint.id)!.context;
+  const bytes = readFileSync(transcriptPath, "utf8").replaceAll("Original checkpoint turn", "Revised! checkpoint turn");
+  writeFileSync(transcriptPath, bytes);
+  assert.equal(await resume(), 3);
+  assert.equal(store.getRun(runId)?.currentPhase, "stale_capture");
+  assert.match(JSON.stringify(store.getRun(runId)?.gateState), /checkpoint transcript contents/);
+  assert.deepEqual(store.getSubmission(checkpoint.id)!.context, historical);
+});
+
+test("an interrupted repair rejects replacement of the checkpoint transcript before spending a retry", async t => {
+  const { store, runId, checkpoint, frozen, resume, transcriptPath } = await interruptReportRepair(t, "replaced-checkpoint-transcript");
+  const replacement = transcriptPath + ".new";
+  writeFileSync(replacement, "replacement");
+  renameSync(replacement, transcriptPath);
+  assert.equal(await resume(), 3);
+  assert.equal(store.getRun(runId)?.currentPhase, "stale_capture");
+  assert.match(JSON.stringify(store.getRun(runId)?.gateState), /transcript file identity/);
+  assert.deepEqual(WorkflowContextSnapshotSchema.parse(store.getSubmission(checkpoint.id)!.context).evidence, frozen);
 });
 
 test("an interrupted repair stops before reconciliation when a tracked edit changes the tree at the same HEAD", async (t) => {

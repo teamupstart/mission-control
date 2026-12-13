@@ -254,7 +254,7 @@ test("the Idle rail distinguishes pinned sections from the ordinary status headi
     instructions: { markdown: "Wait for your next scheduled observation." },
     workspace: { defaultRepoRoot: daemon.repo },
     execution: { model: "claude-fable-5" },
-    loop: { prompt: "Observe again.", delaySeconds: 3600, minDelaySeconds: 1 },
+    loop: { enabled: true, prompt: "Observe again.", delaySeconds: 3600, minDelaySeconds: 1 },
   } });
   await api(daemon, `/api/residents/profiles/${profile.id}/launch`, {
     repoRoot: daemon.repo, requestId: "idle-rail-pinned-observer",

@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { ClaudeCli } from "../claude-cli.ts";
-import { MOD_PLUGIN_ID, readInstalledMod } from "./checks.ts";
+import { readInstalledMod } from "./checks.ts";
+import { SHIPPED_MOD, modPluginId } from "@shared/mod-plugins.ts";
 import type { SetupDeps } from "./context.ts";
 import type { DoctorCheck } from "./types.ts";
 
@@ -171,10 +172,11 @@ export async function checkModsCanLoad(claude: ClaudeCli | null, deps: SetupDeps
         const listed = (await listing) ?? deps.runCache?.installed ?? (await readInstalledMod(claude, deps));
         if ("error" in listed) return warn("mods-can-load", "cannot tell whether the mod loads: " + oneLine(listed.error), "Check that claude runs, then run `mctl doctor` again.");
         const mod = listed.mod;
-        if (!mod) return warn("mods-can-load", `${MOD_PLUGIN_ID} is not installed, so its hooks cannot load`, reinstall);
-        if (!mod.enabled) return warn("mods-can-load", `${MOD_PLUGIN_ID} is disabled at ${mod.scope} scope, so its hooks do not load`, reinstall);
-        if (mod.errors.length > 0) return warn("mods-can-load", `${MOD_PLUGIN_ID} failed to load: ${oneLine(mod.errors.join("; "))}`, reinstall);
-        if (!mod.installPath) return warn("mods-can-load", `\`claude plugin list\` does not say where ${MOD_PLUGIN_ID} is installed, so its hooks module cannot be found`, "Update Claude Code, then run `mctl doctor` again.");
+        const pluginId = modPluginId(SHIPPED_MOD);
+        if (!mod) return warn("mods-can-load", `${pluginId} is not installed, so its hooks cannot load`, reinstall);
+        if (!mod.enabled) return warn("mods-can-load", `${pluginId} is disabled at ${mod.scope} scope, so its hooks do not load`, reinstall);
+        if (mod.errors.length > 0) return warn("mods-can-load", `${pluginId} failed to load: ${oneLine(mod.errors.join("; "))}`, reinstall);
+        if (!mod.installPath) return warn("mods-can-load", `\`claude plugin list\` does not say where ${pluginId} is installed, so its hooks module cannot be found`, "Update Claude Code, then run `mctl doctor` again.");
         const hooksFile = join(mod.installPath, "hooks", "hooks.json");
         let modules: unknown;
         try {
@@ -189,7 +191,7 @@ export async function checkModsCanLoad(claude: ClaudeCli | null, deps: SetupDeps
         const names = modules as string[];
         const absent = names.filter((name) => !existsSync(resolve(dirname(hooksFile), name)));
         if (absent.length > 0) return warn("mods-can-load", `${hooksFile} names ${absent.join(", ")}, which ${absent.length === 1 ? "does" : "do"} not exist`, reinstall);
-        return ok("mods-can-load", `${MOD_PLUGIN_ID} is enabled and its hooks module ${names.join(", ")} exists`);
+        return ok("mods-can-load", `${pluginId} is enabled and its hooks module ${names.join(", ")} exists`);
       } catch (error) {
         return warn("mods-can-load", "cannot tell whether the mod loads: " + oneLine(error instanceof Error ? error.message : String(error)), "Check that claude runs, then run `mctl doctor` again.");
       }

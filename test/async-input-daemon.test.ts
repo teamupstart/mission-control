@@ -5,6 +5,7 @@ import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { PlanDecision, ReviewItem } from "../src/shared/types.ts";
 import { mkMuxHandle, mkTaskSummary } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
+import { seedGoal } from "./helpers/goal-seed.ts";
 
 // The asynchronous input inbox, Phase 1, at the daemon: how `/mcp/reviews` negotiates the wait,
 // what a born-detached question counts toward, who its answer is delivered from, and every
@@ -231,7 +232,7 @@ function eligible(registry: InstanceType<typeof Registry>, over: Partial<Discove
   const noteKey = `agent-async-${++seq}`;
   const d = mkDiscovered({ agentSessionId: noteKey, ...over } as Partial<DiscoveredSession>);
   registry.applyDiscovery([d]);
-  registry.upsertGoal(d.syntheticId, {
+  seedGoal(registry, d.syntheticId, {
     prompt: "Implement the fix", text: "Implement the fix", objective: "Implement the fix",
     focus: "Implement the fix", relationship: "initial", rationale: "Initial task objective",
     objectiveVersion: 1, promptRevision: 1, resolvedPromptRevision: 1, pendingPrompts: [], source: "heuristic",

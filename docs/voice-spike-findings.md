@@ -169,6 +169,15 @@ Downstream behavior for phases 3 and 9:
   depend on timestamps existing and would reject overlapping boundaries. No measured
   pause default is supplied. Keep the existing preview and cancellation requirements.
 
+**Addendum, 2026-12-04 (operator decision, review fefb544e).** Behind the
+`voice-prefix-recovery` preview, the first-word rule is deliberately widened to the first five
+words. Background noise transcribed as a word (“Mm.”, “Yeah.”) had pushed real call signs to
+the second word, and those messages were dropped. The earliest exact roster name in the first
+five words now routes, unless a relay word in its phrase or a possessive guards it. That exact
+name also outranks a first word that only sounds like a call sign. Such a first word otherwise
+asks on an unsure card instead of routing, and a possessive first word no longer routes by sound. A mention there can therefore be sent, a tradeoff the operator accepted. This spike measured only the
+first word. The widened rule is documented in [Prefix recovery](voice.md#prefix-recovery-preview).
+
 Command: `node scripts/voice-spike/first-word.mjs`. This throwaway replay selects a target
 from the actual saved transcripts without reading their timings. Expected names come from
 the synthesis recipe, not from the recognized text. Each main backend and priming variant

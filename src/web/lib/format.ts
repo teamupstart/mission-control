@@ -1,6 +1,4 @@
-import { activePaneDialog } from "@shared/session.ts";
-import { WAITING_ON_ANSWER_REASON, waitingOnOpenQuestion } from "@shared/async-input.ts";
-import type { AgentType, PermissionMode, Session, SessionState } from "@shared/types.ts";
+import type { AgentType, PermissionMode, Session } from "@shared/types.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { canRename, type PaneHandles } from "@shared/pane.ts";
 
@@ -281,76 +279,9 @@ export function promptPath(cwd: string | null): string {
   return leaf ? `~/${leaf}` : "~";
 }
 
-export type Tone = "working" | "idle" | "attention" | "exited" | "neutral";
-
-export interface StateDisplay {
-  label: string;
-  tone: Tone;
-}
-
-/**
- * Map a session to a badge label + tone. Sessions without a fresh lifecycle reading
- * render as a neutral "running" rather than pretending to know whether the agent is
- * busy or idle. A reading may come from hooks or from an explicit lifecycle marker in
- * the harness transcript (Codex rollout files provide the latter).
- *
- * Mirrors reportBucket's precedence (see src/shared/session.ts).
- */
-export function stateDisplay(session: Session, interrupting = false): StateDisplay {
-  const base = unpausedStateDisplay(session, interrupting);
-  // A pause is the operator's, and the word says so; the TONE stays the reading underneath, so
-  // a paused card keeps its column and its place in the counts. The paused look itself (the
-  // hatched spine, the flag) is the card's, keyed on `session.pause`.
-  if (!session.pause || session.state === "exited" || session.state === "stopping") return base;
-  return { ...base, label: session.pause.phase === "pending" ? "pausing" : "paused" };
-}
-
-function unpausedStateDisplay(session: Session, interrupting: boolean): StateDisplay {
-  if (session.state === "exited") return { label: "exited", tone: "exited" };
-  if (session.state === "stopping") return { label: "stopping", tone: "working" };
-  // A pending review always needs you, regardless of the agent's own state.
-  if (session.pendingReviews > 0) {
-    return { label: session.pendingReviews > 1 ? `${session.pendingReviews} to review` : "to review", tone: "attention" };
-  }
-  // Above the state-confidence split on purpose. A menu on the screen is something we can
-  // SEE, not something a hook has to tell us, and it means the session has stopped dead -
-  // so an uninstrumented session parked on a permission prompt belongs in "needs you"
-  // rather than in "unconfirmed", where it read as merely unknown while being the most
-  // definitively blocked session on the board. Mirrors `reportBucket`.
-  if (activePaneDialog(session)) {
-    return { label: "needs an answer", tone: "attention" };
-  }
-  // `reportBucket`'s idle clause, mirrored: a stopped agent with a message-mode question still
-  // pending is waiting on your answer, however its state reads. A confirmed `awaiting_*` reading
-  // keeps its own, more specific label below; both are the same `needs-you` bucket.
-  if (waitingOnOpenQuestion(session) && !(session.stateConfirmed && (session.state === "awaiting_input" || session.state === "awaiting_review"))) {
-    return { label: WAITING_ON_ANSWER_REASON, tone: "attention" };
-  }
-  // The one label here that is not a reading: the operator's own stop, in flight. Held
-  // client-side (`lib/interrupting.ts`) and retired by the next real reading or by its own
-  // timeout, which is why it can sit here without a `SessionState` member behind it.
-  //
-  // Below everything above it on purpose - those all outrank it, and each for its own
-  // reason. A session already exiting is past being interrupted; a review or a menu on the
-  // screen is a thing needing a HUMAN, which is more urgent than the progress of a request
-  // that human just made. Above the state map, because that is what it is a transient
-  // stand-in for. And it keeps the `working` tone: the agent has not stopped yet, and
-  // colouring it otherwise would claim a result that has not arrived.
-  if (interrupting) return { label: "interrupting", tone: "working" };
-  if (!session.stateConfirmed) {
-    return { label: "running", tone: "neutral" };
-  }
-  const map: Record<SessionState, StateDisplay> = {
-    starting: { label: "starting", tone: "working" },
-    working: { label: "working", tone: "working" },
-    idle: { label: "idle", tone: "idle" },
-    awaiting_input: { label: "needs input", tone: "attention" },
-    awaiting_review: { label: "needs review", tone: "attention" },
-    stopping: { label: "stopping", tone: "working" },
-    exited: { label: "exited", tone: "exited" },
-  };
-  return map[session.state];
-}
+// The state badge's label and tone live in `@shared/inbox/tone.ts`: the inbox fold and the Board's
+// columns read the tone there, and the daemon can compute the same figures from the same code.
+export { stateDisplay, type StateDisplay, type Tone } from "@shared/inbox/tone.ts";
 
 /** Card presentation for a permission mode: chip label, tone, tooltip. */
 export interface PermissionModeDisplay {

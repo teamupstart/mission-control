@@ -24,7 +24,11 @@ import {
   type StorageLimitsConfig,
 } from "@shared/storage-limits.ts";
 import type { SettingsNavigate } from "../lib/settings-registry.ts";
-import { formatBytes, relativeTime } from "../lib/format.ts";
+import { LEFTOVER_CHECKOUTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { leftoverRootsComplete, type WorktreeLeftoversView } from "@shared/worktrees.ts";
+import { fetchWorktreeLeftovers } from "../lib/api.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { formatBytes, relativeTime, untilTime } from "../lib/format.ts";
 import {
   backupDraftEffect,
   gibField,
@@ -335,27 +339,64 @@ function UsageMeter({ health }: { health: StorageHealth }): React.JSX.Element | 
 
 function MeasureLine({
   health,
+  requestingMeasurement,
   onMeasure,
   now,
 }: {
   health: StorageHealth;
+  requestingMeasurement: boolean;
   onMeasure: () => void;
   now: number;
 }): React.JSX.Element {
   const { usage } = health;
+  let buttonLabel = usage.measuredAt === null ? "Measure now" : "Measure again";
   let text: string;
-  if (usage.measuring) text = "Measuring the state directory. This can take a few minutes on large pools.";
-  else if (usage.measuredAt === null) text = "Not measured yet. The first measurement runs a few minutes after the daemon starts.";
+  if (usage.measuring) {
+    buttonLabel = "Measuring…";
+    text = "Measuring the state directory. This can take a few minutes on large pools.";
+  } else if (requestingMeasurement) {
+    buttonLabel = "Starting…";
+    text = "Requesting a storage measurement.";
+  } else if (usage.tracking?.mode === "ledger" && usage.measuredAt === null && usage.totalBytes !== null) {
+    text = usage.tracking.restored ? "Restored running estimate." : "Running estimate.";
+    if (usage.updatedAt != null) text += ` Updated ${relativeTime(usage.updatedAt, now)}.`;
+    text += " Measure now for a full check.";
+  }
+  else if (usage.tracking?.mode === "ledger" && usage.measuredAt !== null && usage.updatedAt != null) {
+    const age = relativeTime(usage.updatedAt, now);
+    const check = usage.reconcile;
+    if (usage.tracking.restored) {
+      text = `As of ${age}, from before the daemon restarted.`;
+      const due = usage.nextDueAt ?? check?.nextDueAt;
+      if (due != null) text += ` Next full check ${untilTime(due, now)}.`;
+    } else {
+      text = `Updated ${age}.`;
+      const checkedAt = check?.outcome === "failed" ? usage.measuredAt : check?.finishedAt;
+      if (checkedAt != null) {
+        text += ` Last checked against a full walk ${relativeTime(checkedAt, now)}`;
+        if (check?.outcome !== "failed" && check?.absDriftBytes != null && usage.totalBytes) {
+          text += `: matched within ${(100 * check.absDriftBytes / usage.totalBytes).toFixed(2)}%`;
+        }
+        text += ".";
+      }
+    }
+  }
+  else if (usage.measuredAt === null) text = usage.tracking?.mode === "ledger"
+    ? "Not measured yet. Measure now or wait for the next full check."
+    : "Not measured yet. The first measurement runs a few minutes after the daemon starts.";
   else text = `Measured ${relativeTime(usage.measuredAt, now)}${usage.durationMs === null ? "" : `, in ${Math.max(1, Math.round(usage.durationMs / 1000))}s`}.`;
+  if (usage.tracking?.watcher === "unavailable") text += " File-change tracking is unavailable on this system, so sizes inside running checkouts refresh on a timer.";
+  const pending = usage.tracking?.pendingUnits ?? 0;
+  if (pending) text += ` Re-measuring ${pending} checkout${pending === 1 ? "" : "s"}.`;
   return (
     <div className="storage-measure" role="status">
-      <span>{text}</span>
-      {usage.error && <span className="storage-red">{usage.error}</span>}
-      <Tooltip label="Walk the state directory again and refresh every size">
-        <button type="button" className="btn btn-ghost" disabled={usage.measuring} onClick={onMeasure}>
-          {usage.measuring ? "Measuring…" : usage.measuredAt === null ? "Measure now" : "Measure again"}
+      <Tooltip label={usage.tracking?.mode === "ledger" ? "Walk the whole state directory now. Checkout and backup sizes update between full checks." : "Walk the state directory again and refresh every size"}>
+        <button type="button" className="btn btn-ghost" disabled={usage.measuring || requestingMeasurement} onClick={onMeasure}>
+          {buttonLabel}
         </button>
       </Tooltip>
+      <span>{text}</span>
+      {usage.error && <span className="storage-red">{usage.error}</span>}
     </div>
   );
 }
@@ -408,18 +449,59 @@ function SlotStrip({ pool, label }: { pool: IdleCachePoolView; label: string }):
 
 // ---------------------------------------------------------------- tabs
 
+/**
+ * What Settings > Worktrees > Leftover checkouts would reclaim, for the worktrees row. Read only
+ * while that preview is on; null until the first read lands or when it fails.
+ */
+function useLeftoverSummary(enabled: boolean, revision: number | string): WorktreeLeftoversView | null {
+  const [view, setView] = useState<WorktreeLeftoversView | null>(null);
+  useEffect(() => {
+    if (!enabled) {
+      setView(null);
+      return;
+    }
+    const controller = new AbortController();
+    void fetchWorktreeLeftovers(controller.signal).then((next) => {
+      if (!controller.signal.aborted) setView(next);
+    });
+    return () => controller.abort();
+  }, [enabled, revision]);
+  return view;
+}
+
+/** The worktrees row's reclaimable cell: what the leftovers that may be removed take up. */
+export function leftoverReclaimable(leftovers: WorktreeLeftoversView): string {
+  const removable = leftovers.entries.filter((entry) => entry.removable).length;
+  // A listed leftover nothing may remove (an unknown repository, a recent change) still exists.
+  if (removable === 0) {
+    // A truncated or unreadable root may hide leftovers, so none listed is not none at all.
+    if (!leftoverRootsComplete(leftovers)) return "Not fully listed";
+    return leftovers.entries.length > 0 ? "No removable leftovers" : "No leftovers";
+  }
+  const count = `${removable} ${removable === 1 ? "leftover" : "leftovers"}`;
+  if (leftovers.unmeasured === removable) return `${count}, not measured yet`;
+  return `${leftovers.unmeasured > 0 ? "at least " : ""}${formatBytes(leftovers.bytes)} in ${count}`;
+}
+
 function OverviewTab({
   health,
+  requestingMeasurement,
   idle,
   backupConfig,
+  leftovers,
   onOpen,
+  onNavigate,
   onMeasure,
   now,
 }: {
   health: StorageHealth;
+  requestingMeasurement: boolean;
   idle: IdleCacheState;
   backupConfig: DatabaseBackupsConfig | null;
+  /** Null while the Leftover checkouts preview is off or not read yet. */
+  leftovers: WorktreeLeftoversView | null;
   onOpen: (tab: StorageTabId) => void;
+  onNavigate: SettingsNavigate;
   onMeasure: () => void;
   now: number;
 }): React.JSX.Element {
@@ -442,6 +524,7 @@ function OverviewTab({
       if (going > 0) return `${formatBytes(backupEffect.removedDiskBytes)} in ${going} ${going === 1 ? "copy" : "copies"}`;
       return backupEffect.plan.overBudget ? "None: the always-kept copies exceed the size budget" : "Within limits";
     }
+    if (id === "worktrees" && leftovers) return leftoverReclaimable(leftovers);
     return "None";
   };
   return (
@@ -449,6 +532,7 @@ function OverviewTab({
       <Problems problems={health.problems} onOpen={onOpen} />
       <section className="storage-band" aria-label="Disk use">
         <h3>Disk use</h3>
+        <MeasureLine health={health} requestingMeasurement={requestingMeasurement} onMeasure={onMeasure} now={now} />
         <VolumeMeter health={health} />
         <UsageMeter health={health} />
         {usage.totalBytes !== null && (
@@ -481,6 +565,20 @@ function OverviewTab({
                     <td className="storage-muted">{category.policy}</td>
                     <td className="storage-num">{reclaimable(category.id)}</td>
                     <td>
+                      {category.id === "worktrees" && leftovers && (
+                        // Storage removes nothing here: the leftovers are reviewed, previewed and
+                        // removed in Settings > Worktrees, the way pool-cache Cleanup hands off.
+                        <Tooltip label="Open Settings > Worktrees, where leftover checkouts are previewed and removed">
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            aria-label="Open Leftover checkouts"
+                            onClick={() => onNavigate("worktrees", "worktrees/leftovers")}
+                          >
+                            Open
+                          </button>
+                        </Tooltip>
+                      )}
                       {category.cleanup && (
                         <Tooltip label={`Show the ${STORAGE_TABS.find((tab) => tab.id === category.cleanup)!.label} tab`}>
                           <button
@@ -509,7 +607,6 @@ function OverviewTab({
             </tbody>
           </table>
         )}
-        <MeasureLine health={health} onMeasure={onMeasure} now={now} />
       </section>
     </>
   );
@@ -808,6 +905,9 @@ function PoolsTab({
         its dependencies and build output already in place. The idle-cache budget caps how much
         those warm slots may hold across every pool.
       </p>
+      {state.health?.usage.tracking?.mode === "ledger" && plan?.sizesMeasuredAt != null && (
+        <p className="settings-hint">Oldest idle checkout measurement {relativeTime(plan.sizesMeasuredAt, Date.now())}.</p>
+      )}
       {plan && plan.budgetBytes !== null && (
         <Meter
           label={<><strong>Idle caches</strong> across {plan.pools.length} {plan.pools.length === 1 ? "pool" : "pools"}</>}
@@ -1192,6 +1292,7 @@ export function StorageSettingsPanelView({
   idle,
   idleActions,
   onNavigate,
+  leftovers = null,
   jumpAnchor = null,
   jumpRequestId = null,
   now = Date.now(),
@@ -1201,6 +1302,8 @@ export function StorageSettingsPanelView({
   idle: IdleCacheState;
   idleActions: IdleCacheActions;
   onNavigate: SettingsNavigate;
+  /** Settings > Worktrees > Leftover checkouts, while that preview is on. */
+  leftovers?: WorktreeLeftoversView | null;
   jumpAnchor?: string | null;
   jumpRequestId?: number | null;
   now?: number;
@@ -1285,7 +1388,17 @@ export function StorageSettingsPanelView({
         {!health ? (
           <p className="settings-hint" role="status">Checking storage…</p>
         ) : tab === "overview" ? (
-          <OverviewTab health={health} idle={idle} backupConfig={state.view?.config ?? null} onOpen={choose} onMeasure={() => void actions.measure()} now={now} />
+          <OverviewTab
+            health={health}
+            requestingMeasurement={state.requestingMeasurement}
+            idle={idle}
+            backupConfig={state.view?.config ?? null}
+            leftovers={leftovers}
+            onOpen={choose}
+            onNavigate={onNavigate}
+            onMeasure={() => void actions.measure()}
+            now={now}
+          />
         ) : tab === "backups" ? (
           <BackupsTab state={state} actions={actions} now={now} />
         ) : tab === "pools" ? (
@@ -1323,11 +1436,13 @@ export function StorageSettingsPanel({
     worktreesRevision,
     shown?.limits.poolIdleBudgetBytes ?? "none",
     shown?.limits.poolKeepWarm ?? "none",
-    shown?.usage.measuredAt ?? "unmeasured",
+    shown?.usage.updatedAt ?? shown?.usage.measuredAt ?? "unmeasured",
   ].join(":");
   const { reload, requestRemoval, executeRemoval, closeRemoval, ...idle } = useIdleCache(true, planRevision);
+  const leftovers = useLeftoverSummary(useFeatureFlag(LEFTOVER_CHECKOUTS_FLAG_ID), worktreesRevision);
   return (
     <StorageSettingsPanelView
+      leftovers={leftovers}
       state={state}
       actions={{ save, saveLimits, backUpNow, measure }}
       idle={idle}

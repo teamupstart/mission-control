@@ -212,7 +212,8 @@ test("an Agent Shepherd profile that predates the built-in keeps its data, and b
   const ownRow = rows.filter({ hasNotText: "built-in" });
   await expect(builtinRow).toHaveCount(1);
   await expect(ownRow).toHaveCount(1);
-  await expect(rail).toContainText("2 live");
+  // The operator's profile, Agent Shepherd and Sidekick, which every install ships.
+  await expect(rail).toContainText("3 live");
 
   // The operator's profile keeps its data and stays editable.
   await ownRow.click();

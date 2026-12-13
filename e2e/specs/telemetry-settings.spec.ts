@@ -97,7 +97,10 @@ test("product analytics is an independently operable export, to a collector you 
   daemon,
 }) => {
   await dashboard.goto(`${daemon.baseURL}/#/settings/telemetry`);
-  await dashboard.getByLabel("Collect Mission Control telemetry on this machine").check();
+  const collect = dashboard.getByLabel("Collect Mission Control telemetry on this machine");
+  await expect(collect).not.toBeChecked();
+  await collect.click();
+  await expect(collect).toBeChecked();
 
   // Unavailable while there is nowhere to send it - not unavailable as a property of the build.
   const share = dashboard.getByLabel("Share anonymous product analytics");

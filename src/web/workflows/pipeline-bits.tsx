@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { WorkflowCompletionPolicy } from "@shared/workflow.ts";
+import type { PipelineStatus } from "@shared/workflow-stage-status.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { duration } from "../lib/format.ts";
 
@@ -13,42 +14,10 @@ import { duration } from "../lib/format.ts";
  * fetch, no draft, no run detail. `ReviewerRow`'s `status` slot is here from the start for
  * that reason - the editor never passes one, and the monitor should not have to fork the
  * leaf to get a chip onto it.
- *
- * Status tones are the vocabulary `workflow-chip` already carries across the fleet layouts
- * (`.workflow-running` / `-waiting` / `-passed` / `-failed`), so a chip drawn here and a chip
- * drawn on a session card cannot drift into two colour languages.
- *
- * `stopped` is the fifth and the newest, and it is a genuinely different claim rather than a
- * shade of the other four: NOTHING HAPPENED HERE. A stage that was CANCELLED where it stood is
- * one way to arrive at it - `orphanBinding` marks a lost session's queued reviewer attempts
- * `cancelled`, and until this tone existed the chip for them read amber `Reviewers`, which says
- * "these are about to run" about attempts that are dead. A stage CARRIED FORWARD from an
- * earlier round is the other: it did not run here either, and the same amber lie was being told
- * about it. Grey, because absence is what actually happened in both - failed would blame the
- * reviewers for a session that disappeared underneath them, and passed would credit a carried
- * stage with an execution this round never gave it.
  */
 
-export const PIPELINE_STATUS_TONES = ["running", "waiting", "passed", "failed", "stopped"] as const;
-export type PipelineStatusTone = (typeof PIPELINE_STATUS_TONES)[number];
-
-export interface PipelineStatus {
-  tone: PipelineStatusTone;
-  label: string;
-  /** Why this status was skipped or otherwise needs more context. */
-  tooltip?: string;
-  /** Machine-readable reason for a deliberate skip; labels remain presentation only. */
-  skipKind?: "carried_pass" | "unconfigured_check" | "unavailable_check" | "budget_check";
-  /**
-   * This advanced the pipeline without being earned - a check that was skipped or could not
-   * run, rather than one that ran and succeeded.
-   *
-   * A flag rather than a fifth tone because the colour vocabulary is shared with the fleet's
-   * `workflow-chip`, and because the thing a reader needs is the SENTENCE. It exists so the
-   * stage fold can say "Passed, 2 not run" without pattern-matching on label text.
-   */
-  degraded?: boolean;
-}
+export { PIPELINE_STATUS_TONES } from "@shared/workflow-stage-status.ts";
+export type { PipelineStatus, PipelineStatusTone } from "@shared/workflow-stage-status.ts";
 
 /**
  * How long one stage member has been running, or ran. `finishedAt` is null while it is live.

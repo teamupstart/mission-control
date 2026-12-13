@@ -44,6 +44,11 @@
  * because that placeholder appearing and then leaving the composer is the only evidence
  * `injectPrompt` accepts that its Enter submitted the paste (`submitVerified`). Without it every
  * handover would read as unconfirmed, and its shaping record as degraded with no text kept.
+ *
+ * `PANE_AGENT_TRANSCRIPT=1`, with whole turns, also writes each submission other than the clear
+ * to the transcript the last clear announced, as a Claude `user` record, so the conversation
+ * shows the turn exactly as the agent took it. Off by default: no other spec reads a pane
+ * agent's conversation, and none is asked to account for turns it never drew before.
  */
 import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
@@ -51,6 +56,7 @@ import { appendFileSync } from "node:fs";
 const [baseURL, token, cwd, transcriptDir] = process.argv.slice(2);
 const paneId = process.env.TMUX_PANE;
 const TURNS = process.env.PANE_AGENT_TURNS || null;
+const TRANSCRIPT = TURNS !== null && process.env.PANE_AGENT_TRANSCRIPT === "1";
 
 /** Claude's own clear command, as `harness/claude` declares it. */
 const CLEAR = "/clear";
@@ -119,6 +125,10 @@ async function submit(text) {
   if (TURNS) appendFileSync(TURNS, `${JSON.stringify({ text: body })}\n`);
   if (body !== CLEAR) {
     if (!TURNS) return;
+    if (TRANSCRIPT && agentTranscript) {
+      const record = { type: "user", uuid: randomUUID(), timestamp: new Date().toISOString(), sessionId: agentSession, cwd, message: { role: "user", content: body } };
+      appendFileSync(agentTranscript, `${JSON.stringify(record)}\n`);
+    }
     await hook("UserPromptSubmit", { sessionId: agentSession, transcriptPath: agentTranscript, prompt: body });
     await new Promise((done) => setTimeout(done, 300));
     await hook("Stop", { sessionId: agentSession, transcriptPath: agentTranscript });

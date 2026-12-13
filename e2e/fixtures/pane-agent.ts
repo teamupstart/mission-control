@@ -57,12 +57,14 @@ export interface PaneAgent {
  * `turns: true` runs it in whole-turn mode (`PANE_AGENT_TURNS`): bracketed paste is honoured,
  * each submission's text is logged for `turns()`, and each turn is reported through
  * `UserPromptSubmit` and `Stop` as Claude reports one. Without it the agent records only each
- * submission's length on screen.
+ * submission's length on screen. `transcript: true`, with `turns`, also writes each turn to the
+ * agent's transcript as a Claude `user` record (`PANE_AGENT_TRANSCRIPT`), so the session's
+ * conversation draws it.
  *
  * tmux sets TMUX_PANE for the agent and reports the same pane and PID to the test.
  * Matching both keeps a stale card for a reused pane out of handover.
  */
-export function startPaneAgent(daemon: DaemonHandle, opts: { prefix?: string; turns?: boolean; cwd?: string } = {}): PaneAgent {
+export function startPaneAgent(daemon: DaemonHandle, opts: { prefix?: string; turns?: boolean; transcript?: boolean; cwd?: string } = {}): PaneAgent {
   const prefix = opts.prefix ?? "mc-e2e-pane";
   const cwd = opts.cwd ?? daemon.repo;
   const dir = tempDir(`${prefix}-`);
@@ -79,7 +81,7 @@ export function startPaneAgent(daemon: DaemonHandle, opts: { prefix?: string; tu
   let pid: number;
   try {
     const pane = tmux(["new-session", "-d", "-P", "-F", "#{pane_id} #{pane_pid}", "-s", name,
-      "-x", "120", "-y", "40", "-c", cwd, "env", ...(log ? [`PANE_AGENT_TURNS=${log}`] : []),
+      "-x", "120", "-y", "40", "-c", cwd, "env", ...(log ? [`PANE_AGENT_TURNS=${log}`] : []), ...(log && opts.transcript ? ["PANE_AGENT_TRANSCRIPT=1"] : []),
       join(bin, "claude"), agent, daemon.baseURL, token, cwd, dir]).trim().split(" ");
     id = pane[0]!;
     pid = Number(pane[1]);

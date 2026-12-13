@@ -15,6 +15,7 @@ const OUTSIDE_TABS = new Set([
   "foreman/live-repos",
   "foreman/health",
   "foreman/episodes",
+  "foreman/intent-changes",
 ]);
 
 function renderPanel(): string {

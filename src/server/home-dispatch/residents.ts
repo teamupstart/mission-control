@@ -5,6 +5,7 @@ import {
   type HomeDispatchResident,
   type HomeDispatchResidents,
 } from "@shared/home-dispatch.ts";
+import { sessionModelLabel } from "@shared/model.ts";
 import { parseBody } from "../http-body.ts";
 import { resolveCaller } from "./caller.ts";
 import { buildInbox, visibleResidents } from "./inbox.ts";
@@ -31,6 +32,7 @@ export const listResidentsHandler: AppHandler = (deps) => async (c) => {
   const residents: HomeDispatchResident[] = [...visible.values()].map(({ run, name, builtIn, repos, identity }) => {
     const sessionId = deps.registry.getTask(run.taskId)?.sessionId;
     const live = sessionId ? deps.registry.getSession(sessionId) : undefined;
+    const model = live ? sessionModelLabel(live) : null;
     return {
       runId: run.id,
       taskId: run.taskId,
@@ -47,6 +49,7 @@ export const listResidentsHandler: AppHandler = (deps) => async (c) => {
       runRequestedAt: run.runRequestedAt,
       contextPercent: live?.meta?.contextPct ?? null,
       costUsd: live?.cost?.costUsd ?? null,
+      ...(model ? { model } : {}),
     };
   });
   const body: HomeDispatchResidents = { residents };

@@ -195,18 +195,50 @@ export const StoragePoolUsageSchema = z.object({
  * on a large pool, so it runs in the background on a schedule and on request, and the page
  * shows when it last finished. `measuredAt` is null until the first one does.
  */
+const reconcileTiming = z.object({
+  /** SQLite's increasing walk id, available as soon as the start is recorded. */
+  sequence: z.number().int().positive().optional(),
+  startedAt: epochMs, finishedAt: epochMs.nullable(),
+  trigger: z.enum(["manual", "scheduled", "first"]),
+  outcome: z.enum(["complete", "partial", "failed"]),
+  driftBytes: z.number().int().nullable(), absDriftBytes: byteCount.nullable(),
+});
+
+export const STORAGE_RECONCILE_HOURS = [6, 12, 24] as const;
+export type StorageReconcileHours = typeof STORAGE_RECONCILE_HOURS[number];
+export const StorageReconcileHoursSchema = z.literal(STORAGE_RECONCILE_HOURS);
+export const STORAGE_BASE_RECONCILE_MS = STORAGE_RECONCILE_HOURS[0] * 3600_000;
+
+export const StorageReconcileSchema = reconcileTiming.extend({
+  durationMs: byteCount.nullable().default(null),
+  walkedBytes: byteCount.nullable(), ledgerBytes: byteCount.nullable(),
+  detail: z.object({
+    adopted: z.boolean(), adoptionError: z.string().optional(), adoptedUnits: byteCount, keptUnits: byteCount, keptDeltaBytes: z.number().int(),
+    byCategory: z.record(z.string(), z.number()), topUnits: z.array(z.object({key: z.string(), bytes: z.number()})),
+    unitWalks: byteCount, unitWalkMs: byteCount, partialUnitWalks: byteCount, failedUnitWalks: byteCount,
+    watcher: z.enum(["off", "live", "unavailable"]), nextIntervalMs: byteCount,
+    // Older history has only the scheduled delay. New rows also record the selected back-off step.
+    nextIntervalHours: StorageReconcileHoursSchema.optional(),
+  }),
+});
+export type StorageReconcile = z.output<typeof StorageReconcileSchema>;
+export const StorageReconcilesSchema = z.object({ reconciles: z.array(StorageReconcileSchema) });
+
 export const StorageUsageSchema = z.object({
+  updatedAt: epochMs.nullable().optional(),
+  nextDueAt: epochMs.nullable().optional(),
+  tracking: z.object({
+    mode: z.enum(["ledger", "walk-only"]), watcher: z.enum(["off", "live", "unavailable"]),
+    pendingUnits: byteCount, unconfirmedUnits: byteCount, restored: z.boolean(),
+  }).optional(),
+  reconcile: reconcileTiming.extend({durationMs: byteCount.nullable(), nextDueAt: epochMs.nullable()}).nullable().optional(),
   /** The state directory measured, as an absolute path. */
   root: z.string(),
   measuredAt: epochMs.nullable(),
   durationMs: z.number().int().nonnegative().nullable(),
   /** A measurement is running now. */
   measuring: z.boolean(),
-  /**
-   * When the most recent walk started, or null/absent before the first. What orders two answers
-   * about the measurement: `measuredAt` does not move when a walk starts, or when one fails, so
-   * it cannot tell a stale idle answer from the newer "measuring" one (`mergeStorageHealth`).
-   */
+  /** Wall-clock start of the most recent walk, or null/absent before the first. */
   startedAt: epochMs.nullable().optional(),
   /** Why the last measurement failed or came back partial, or null. */
   error: z.string().nullable(),
@@ -234,6 +266,7 @@ export type StorageVolume = z.output<typeof StorageVolumeSchema>;
  * id built from when that occurrence began.
  */
 export function storageAlertProblems(input: {
+  unconfirmedUnits?: number;
   limits: StorageLimitsConfig;
   totalBytes: number | null;
   volume: StorageVolume | null;
@@ -251,11 +284,20 @@ export function storageAlertProblems(input: {
       { target: "cleanup" },
     ));
   }
+  const uncertain = input.unconfirmedUnits ?? 0;
+  if (uncertain && limits.limitBytes !== null && alerts.storageLimitSince !== null) {
+    problems.push(storageProblem("storage-limit", "state", alerts.storageLimitSince,
+      `Mission Control may be over your ${formatBytes(limits.limitBytes)} limit: ${uncertain} folder${uncertain === 1 ? "" : "s"} that changed could not be measured yet.`,
+      {target: "cleanup"}));
+    return problems;
+  }
   const warnAt = storageWarnAtBytes(limits);
   if (warnAt !== null && limits.limitBytes !== null && totalBytes !== null &&
-    alerts.storageLimitSince !== null && totalBytes >= warnAt) {
+    alerts.storageLimitSince !== null) {
     const share = Math.round((totalBytes / limits.limitBytes) * 100);
-    const message = totalBytes >= limits.limitBytes
+    const message = totalBytes < warnAt
+      ? `Mission Control uses ${formatBytes(totalBytes)}, below your ${formatBytes(warnAt)} warning threshold. The warning clears after five continuous minutes below it.`
+      : totalBytes >= limits.limitBytes
       ? `Mission Control uses ${formatBytes(totalBytes)}, over your ${formatBytes(limits.limitBytes)} limit.`
       : `Mission Control uses ${formatBytes(totalBytes)}, ${share}% of your ${formatBytes(limits.limitBytes)} limit.`;
     problems.push(storageProblem("storage-limit", "state", alerts.storageLimitSince, message, { target: "cleanup" }));
@@ -270,6 +312,7 @@ export function storageAlertProblems(input: {
  * one already standing under the same id. A limit that is switched off is `false`: it ends one.
  */
 export function storageAlertConditions(input: {
+  unconfirmedUnits?: number;
   limits: StorageLimitsConfig;
   totalBytes: number | null;
   volume: StorageVolume | null;
@@ -280,7 +323,7 @@ export function storageAlertConditions(input: {
     lowFreeSpace: limits.freeFloorBytes === null
       ? false
       : volume === null ? null : volume.freeBytes < limits.freeFloorBytes,
-    storageLimit: warnAt === null ? false : totalBytes === null ? null : totalBytes >= warnAt,
+    storageLimit: warnAt === null ? false : input.unconfirmedUnits ? true : totalBytes === null ? null : totalBytes >= warnAt,
   };
 }
 

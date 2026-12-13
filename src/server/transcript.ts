@@ -14,7 +14,7 @@ import type {
 import { prepareHandoffBoundaries, transcriptBoundary, transcriptSnapshot } from "./transcript-boundary.ts";
 import { statSync } from "node:fs";
 import { setImmediate as yieldToDaemon } from "node:timers/promises";
-import { completeLines, readRange, readTailLines } from "./util/file-tail.ts";
+import { completeLines, readRange, sourceSize, type TranscriptSource } from "./util/file-tail.ts";
 
 // Reading a line-per-record (JSONL) transcript, with NO knowledge of what a record
 // looks like.
@@ -65,7 +65,7 @@ const SINCE_MAX_TURNS = 48;
 const MAX_SCAN_BYTES = 16 * 1024 * 1024;
 const BOUNDARY_SCAN_BYTES = 64 * 1024;
 
-function previousRecordStart(path: string, end: number): number | null {
+function previousRecordStart(path: TranscriptSource, end: number): number | null {
   try {
     let cursor = Math.max(0, end - 1);
     while (cursor > 0) {
@@ -93,7 +93,7 @@ function previousRecordStart(path: string, end: number): number | null {
  * Null means "no complete record here", not "unreadable". Both answers end a forward walk,
  * and a trailing line a writer has not finished is the ordinary cause of the first.
  */
-function* scanRecordEnd(path: string, from: number, size: number, requireReadable = false): Generator<void, number | null> {
+function* scanRecordEnd(path: TranscriptSource, from: number, size: number, requireReadable = false): Generator<void, number | null> {
   try {
     let cursor = Math.max(0, from);
     while (cursor < size) {
@@ -114,7 +114,7 @@ function* scanRecordEnd(path: string, from: number, size: number, requireReadabl
 
 /** Continue beyond the parse ceiling, yielding between boundary reads. A verified
  * partial EOF can resume here when the writer appends to the same oversized record. */
-function oversizedPage<T>(path: string, start: number, from: number, size: number): TranscriptForwardPage<T> {
+function oversizedPage<T>(path: TranscriptSource, start: number, from: number, size: number): TranscriptForwardPage<T> {
   return { messages: [], start, end: start, atEnd: false, async finishOversizedRecord(signal) {
     const scan = scanRecordEnd(path, from, size, true);
     for (;;) {
@@ -132,7 +132,7 @@ function boundaryPage<T>(start: number, boundary: number | null, size: number, s
     : { messages: [], start, end: boundary, atEnd: false, ...(strict && { skippedRecord: true }) };
 }
 
-function nextRecordEnd(path: string, from: number, size: number, requireReadable = false): number | null {
+function nextRecordEnd(path: TranscriptSource, from: number, size: number, requireReadable = false): number | null {
   const scan = scanRecordEnd(path, from, size, requireReadable);
   let step = scan.next();
   while (!step.done) step = scan.next();
@@ -265,7 +265,7 @@ export function jsonlMessages(spec: JsonlMessagesSpec): TranscriptMessages {
     return limit && out.length > limit ? out.slice(-limit) : out;
   };
   const repairLeadingBatch = (
-    path: string,
+    path: TranscriptSource,
     start: number,
     messages: TranscriptMessage[],
   ): { start: number; messages: TranscriptMessage[] } => {
@@ -312,7 +312,7 @@ export function jsonlMessages(spec: JsonlMessagesSpec): TranscriptMessages {
    * at, exactly as the leading repair steps over one, because it can hold no turn to lose.
    */
   const repairTrailingBatch = (
-    path: string,
+    path: TranscriptSource,
     size: number,
     end: number,
     messages: TranscriptMessage[],
@@ -355,16 +355,16 @@ export function jsonlMessages(spec: JsonlMessagesSpec): TranscriptMessages {
    * synthesizes one per BATCH (see `parseSeq` in the Codex parser), so two overlapping
    * reads de-dupe against nothing and the same turn arrives twice.
    */
-  const window = (path: string, headTurns = 12, tailTurns = 48): TranscriptWindow => {
+  const window = (path: TranscriptSource, headTurns = 12, tailTurns = 48, through?: number): TranscriptWindow => {
     let size: number;
     try {
-      size = statSync(path).size;
+      size = through ?? sourceSize(path);
     } catch {
       return { messages: [], truncated: false, headCount: 0 };
     }
     // Small enough to read whole: no head/tail split, no truncation.
     if (size <= WINDOW_HEAD_BYTES + WINDOW_TAIL_BYTES) {
-      const all = parseMany(readTailLines(path, size));
+      const all = parseMany(completeLines(readRange(path, 0, size), false, false));
       return { messages: all, truncated: false, headCount: 0 };
     }
     // Tail begins mid-file (drop the partial first line) but ends at EOF (keep the last
@@ -516,10 +516,10 @@ export function jsonlMessages(spec: JsonlMessagesSpec): TranscriptMessages {
    * against nothing - the same reason `window` reads head and tail as ranges that cannot
    * overlap.
    */
-  const before = (path: string, offset: number, wantTurns = PAGE_LIMIT): TranscriptPage => {
+  const before = (path: TranscriptSource, offset: number, wantTurns = PAGE_LIMIT): TranscriptPage => {
     let size: number;
     try {
-      size = statSync(path).size;
+      size = sourceSize(path);
     } catch {
       return { messages: [], start: 0, end: 0, atStart: true };
     }
@@ -595,7 +595,7 @@ function jsonlRecords(lines: string[]): unknown[] {
 /** The same bounded byte walk serves conversation pages and native evidence. Only
  * dashboard batches may need to join a tool group across a page boundary. */
 function forwardReader<T>(parseMany: (lines: string[]) => T[],
-  repairTrailingBatch?: (path: string, size: number, end: number, messages: T[]) => { end: number; messages: T[] }) {
+  repairTrailingBatch?: (path: TranscriptSource, size: number, end: number, messages: T[]) => { end: number; messages: T[] }) {
   /**
    * Read the page of turns immediately AFTER a byte offset.
    *
@@ -612,10 +612,10 @@ function forwardReader<T>(parseMany: (lines: string[]) => T[],
    * is the same choice `before` makes and the opposite of `initial`/`appended`, which a
    * live stream needs to hear about.
    */
-  return (path: string, offset: number, wantTurns = PAGE_LIMIT, requireReadable: boolean | "cooperative" = false): TranscriptForwardPage<T> => {
+  return (path: TranscriptSource, offset: number, wantTurns = PAGE_LIMIT, requireReadable: boolean | "cooperative" = false): TranscriptForwardPage<T> => {
     let size: number;
     try {
-      size = statSync(path).size;
+      size = sourceSize(path);
     } catch (error) {
       if (requireReadable) throw error;
       const at = Math.max(0, offset);

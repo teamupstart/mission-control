@@ -68,6 +68,25 @@ test("the disallow never ships without the replacement, the pre-approval and the
   );
 });
 
+test("the launch prompt tells a session to declare every wait on background work", async () => {
+  // Sessions that ran tests in the background, waited on CI or slept went idle without saying
+  // so, because the prompt only covered how to poll. The redirect is the one text every
+  // Mission Control launch carries, so it is where the instruction has to live.
+  const { SESSION_AWAITING_LIMITS, SESSION_AWAITING_WAKE_SOURCES } = await import("../src/shared/types.ts");
+  const redirect = String(flag(await askChannelArgs("claude"), "--append-system-prompt"));
+  assert.match(redirect, /## Declaring waits on background work/);
+  assert.match(redirect, /Always call `mcp__mission-control__report_awaiting` before you wait on background work/);
+  for (const occasion of [/started in the background/, /CI checks on a pull request/, /monitor or watcher/, /sleep, timer or scheduled wakeup/]) {
+    assert.match(redirect, occasion, "names each kind of wait it covers");
+  }
+  for (const source of SESSION_AWAITING_WAKE_SOURCES) assert.ok(redirect.includes(`\`${source}\``), `names wake source ${source}`);
+  assert.ok(redirect.includes(`at most ${SESSION_AWAITING_LIMITS.maxMinutes} minutes ahead`), "states the tool's deadline bound");
+  assert.match(redirect, /call it again with a new estimate/, "re-declares on a wake that finds the work still running");
+  assert.match(redirect, /call `mcp__mission-control__clear_awaiting`/, "and clears a wait that ended without a new turn");
+  // The blocker line no longer sends a background process to report_blocker.
+  assert.doesNotMatch(redirect, /waiting on someone or something other than the operator/);
+});
+
 test("a missing MCP bundle disarms the whole channel, not half of it, and says why", async () => {
   const prior = process.env.HARNESS_MCP_SERVER;
   process.env.HARNESS_MCP_SERVER = join(home, "does-not-exist.mjs");

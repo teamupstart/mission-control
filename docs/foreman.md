@@ -184,6 +184,8 @@ For a draft or escalation that has no canonical review form, the session detail 
 the applicable **Approve & send / Dismiss** controls. An answered session carries a
 `✓ Foreman answered: …` audit line.
 
+Foreman sends completion transcripts of up to 60,000 rendered characters in full. For longer transcripts it marks the omissions, keeps the opening request and final reply, and reserves room for recent CI and Inspector outcomes, including failures and pending results. In a long assistant reply it keeps passages around the latest recognizable outcomes as well as the beginning and end. It then fits operator clarifications, earlier reports and recent activity into the remaining space. Excerpts appear in transcript order inside the untrusted evidence block. A tool argument is either included in full or omitted. These priorities affect what the verifier sees. The verifier still determines whether a result belongs to this task and head.
+
 Foreman's completion checks use the session detail's [durable Goal](sessions.md#goal), while its latest tactical
 focus remains separate.
 
@@ -197,6 +199,26 @@ implementation is, because that clause was deferred - and nothing else about the
 The Ship/Bugfix contract comes from the task's durable `Kind`, never from transcript prose.
 Personal sessions retain their ordinary completion boundary. See
 [work queues](work-queues.md) for the whole prompted path.
+
+<a id="workflow-decision-history"></a>
+
+Prompted completion reads the active workflow run for the session checkout Foreman is verifying.
+It uses that run's freeze boundary to select eligible `request_input` answers and includes
+decisions recorded directly on the run. Sibling repositories have their own workflow submissions.
+See [One review per repository](workflows.md#one-review-per-repository).
+
+Foreman applies the decisions to the requirements they address and holds completion if the full
+history cannot be read or changes during verification. The daemon also checks the verified decision
+digest when accepting the completion claim. The completion boundary, evidence requirements, and
+workflow gates still apply.
+
+For checkout verification, the daemon retains the first 1,200,000 bytes of patch text and marks
+the diff as truncated when it omits content. File and line totals cover the tracked comparison
+and up to 100 untracked files. During a staged merge, the comparison still starts at the
+branch's merge base. A failed or timed-out Git patch read holds verification even if Git
+already produced a usable-looking prefix. For a failed checkout read, look for
+`[checkout diff]` in `daemon.log`. It records the Git exit code, signal, timeout or read
+error with up to 4 KiB of diagnostic text.
 
 **A workflow-bound `plan` task has a planning handoff.** Its approved Markdown/HTML, requested
 phase files and scheduling, verification, and applicable plan evidence must be ready. Its PR,
@@ -383,16 +405,28 @@ finished work never reaches an automatic completion action:
 - **Skip automatic completion for Scout tasks** uses the task's durable `Kind`. A Scout is
   retired once its findings are ready, without showing Ship it, running No-Mistakes Review,
   or typing the Straight-to-PR instruction.
-- **Skip automatic completion for mockups and review artifacts** recognizes explicit output
-  contracts such as `Output: mockups`, natural-language requests for reports, plans, research,
-  wireframes or prototypes, and completed diffs containing only conventional artifact paths.
-  Mixed contracts that also request source code, tests, components or another implementation
-  action still follow the configured completion path.
+- **Skip automatic completion for mockups and review artifacts** retires completed diffs
+  containing only conventional artifact paths (mockups, wireframes, prototypes, plans and
+  research). For a Scout, or a session with no task, it also reads the resolved objective:
+  explicit output contracts such as `Output: mockups`, and natural-language requests for
+  reports, plans, research, wireframes or prototypes. Mixed contracts that also request source
+  code, tests, components or another implementation action still follow the configured
+  completion path. A **ship** or **bugfix** task, and a **chat** with an explicit Workflow, is
+  judged by its diff alone. Its kind and Workflow already state that its output ships for
+  review, so a sentence in its description that begins "Review", "Compare" or "Study" never
+  retires its code change.
 
 The safeguards are independent. A task matching either one is retired while that switch is
 on; turn a switch off to let that class of work use the ordinary **Trigger on → Then** action.
 A retirement takes no handoff action, so it also applies when the Goal records an
 [operator-only handoff](sessions.md#goal). The hold keeps an otherwise eligible completion pending.
+
+A ship or bugfix task's wording is never read as a review artifact, so a recurring mission on
+the default **ship** kind whose run writes a report under a no-PR instruction is held rather
+than retired. The run stays open, and a `skip-active` mission skips its next occurrences until
+the operator acts. Foreman writes `prompted automatic wrap-up pending - ...; send Resume
+automatic handoff to release it` to `foreman.log` once per completed turn. Give report missions
+the **Scout** kind so their runs conclude on their own.
 
 When you authorize implementing a selected mockup, the reconciled [Goal](sessions.md#goal)
 describes the product change. Foreman applies the same artifact-only diff safeguard and then
@@ -421,7 +455,8 @@ confirmed misclassification and honor any outstanding stop or no-PR instruction.
 its completion boundary, but it retires that automatic pass without offering or sending a
 shipping action. The agent remains available for another conversational turn until you choose
 **Complete**. Explicitly selecting a Workflow in Dispatch opts that chat into the ordinary
-completion path, including the review-artifact safeguard above.
+completion path. Like a ship task, it is then judged by the review-artifact safeguard's
+diff check alone, never by its wording.
 
 **A `plan` task is exempt from the second safeguard**, and only from that one. Its objective
 says "write a plan" and its diff lands entirely under `docs/plans/`, so it would match both
@@ -429,8 +464,8 @@ halves of the review-artifact test and be retired - which is the wrong answer fo
 mockup is produced *for* a review and then discarded; a plan is a durable document whose
 landing on the default branch is what releases the phase tasks depending on its paths. So a
 completed plan task reaches the ordinary **Ship it / Straight to PR** handling a ship task
-gets. The exemption is keyed on the durable `Kind`, so a **ship** task that produces only
-mockups - or only plans - is judged exactly as it was before.
+gets. The exemption is keyed on the durable `Kind`, so a **ship** task whose diff holds only
+mockups - or only plans - is still retired by the diff check.
 
 In the [Console and Board](ui.md#layout-console-or-board-in-settings) detail, a standalone Foreman
 decision is arranged differently because a permanent conversation gives it somewhere better
@@ -482,6 +517,65 @@ against an unresolved instruction. The section then offers **Accept objective as
 ends the pause; what it records and what it leaves alone are described under
 [Goal](sessions.md#goal). Foreman's next tick after that verifies the work against the
 objective and can claim the session's bound Workflow.
+
+With the `editable-intent` preview on, an open [intent card](sessions.md#intent-cards-preview)
+waits for you too. A classifier card leaves its instruction unresolved, so the Goal reads as
+reconciling and Foreman skips the session as above; **Accept objective as is** is refused while
+the card is open, because the card is where that decision is made. Whatever its source, an open
+card holds prompted completion like an open question, and the daemon refuses Foreman's
+completion claim (`POST /api/sessions/:id/workflow-completion`) with 409 and the code
+`intent_proposal_open`, naming the card's `reviewId`. Foreman never answers an intent card; it is
+not a question the session is stopped on, so Foreman's pending-question handling skips it.
+
+#### Editable intent mismatch (preview)
+
+With the `editable-intent` preview on, Foreman asks you before it loops on a mismatch between
+the work and the intent. The worker reads the flag from `GET /api/feature-flags` once per pass;
+an unread flag counts as off.
+
+On prompted completion its verifier is asked one more question, above the evidence fence:
+whether the transcript shows you changed the outcome after the stored intent was written. A
+verdict that says so (`intentStale`, with a reason) is never complete. When your confirmed
+version (`SessionGoal.operatorConfirmedVersion`) is the current one, the verifier is also told,
+above the fence, that you confirmed it at that time and that no earlier message may be treated as
+changing it. Each user turn sent at or before your confirmation is marked as such in the
+transcript, and a stale judgment is dropped unless a message of yours (not an automation's, and
+not one whose sender is unknown) came after it. Queued work items are verified as before and never asked. With the preview off,
+the verify prompt and its response schema are exactly what they were.
+
+Foreman learns the episode's mismatch state from `GET /api/sessions/:id/intent/mismatch` and
+files its card through `POST /api/sessions/:id/intent/mismatch`. Both accept only Foreman's own
+client, only for a session Foreman is invited into, and answer the disabled-feature 404 with the
+preview off. The state is `open` while any intent card is open for the conversation, `kept` once
+the episode's Foreman card was answered Keep or dismissed, `closed` when it ended another way, and
+`none` when the episode has no Foreman card. The filing carries the intent Foreman judged; the
+daemon refuses it with 409 once that is no longer the Goal's, or when the state is not `none`. At
+most one Foreman card exists per episode, enforced by a unique index, and the state lives in
+SQLite, so a restart of either process changes nothing.
+
+- **Stale intent.** The cycle is consumed as held, as for any hold. With the state `none`, Foreman
+  drafts a replacement intent with one model call (the review model role, billed as **Foreman
+  intent draft**) and files the card with trigger `stale`; the gaps are not sent to recovery in
+  that pass. With `open` it waits. With `kept` or `closed` the verdict is an ordinary hold, and so
+  is a card the daemon refused; the next verification that finds the intent stale asks again. A
+  filing the daemon never answered holds, since the card may be open.
+- **Budget spent.** Where a pre-PR held-gap recovery would escalate after its three attempts,
+  Foreman reads the state first. With `none` it drafts and files the card with trigger
+  `budget_spent` instead of escalating; a card the daemon refuses escalates as before, and one it
+  never answered (the card may be open) holds for a later pass. With
+  `open` it waits. With `kept` or `closed` it escalates as before. The three-attempt budget itself
+  is unchanged.
+- **Held-gap recovery.** A recovery that would send held gaps waits while the episode's intent
+  card is open.
+- **After your answer.** A held verdict your answer already covered waits out one recovery quiet
+  window from the answer, for both recovery and escalation. A Keep notice that reaches the session
+  starts a new work cycle in that window, which retires the covered verdict, so a Keep is followed
+  by a new verification rather than a repeat of its gaps. A notice that failed starts nothing, and
+  after the window the covered verdict recovers or escalates as before.
+
+A failed draft does not lose the question: the card is filed with the current intent in the box.
+What the operator's answers do is described under
+[Intent cards](sessions.md#intent-cards-preview).
 
 Only one worker drives the sessions at a time. A manually started worker beside the packaged
 app is safe: the second process acquires no **lease** and idles as a standby, taking over automatically if the
@@ -720,6 +814,28 @@ table - never ride the 4-second poll.
 
 The rows scroll **inside** the table rather than running down the page, so the count strip
 stays reachable while you read the list it filters.
+
+### Intent changes nobody clicked (preview)
+
+With the **Editable intent** preview flag on, **Settings → Foreman** also carries an **Intent
+changes** list below the decisions ledger: the newest 100 changes to a session's intent that were
+applied without your click, across every session, newest first. It is how you find a change you
+did not make without opening every session's [Intent tab](sessions.md#the-intent-tab-preview)
+one at a time. Opening requests are not listed, and neither is anything you clicked: an edit, a
+revert, or an answer to a card.
+
+The count strip filters it by where a change came from: **classifier** (an amendment, a
+replacement or a handoff line the classifier applied from a message), **auto-approved** (a
+proposal applied without a card because stop asking was on for the task), **carried over** (a
+new conversation that started from its task's earlier intent) and **other**. Each row shows the
+session, the change and its version, who made it, the instruction behind it and when. **Diff**
+shows the lines it removed and added. **Open** lands on that session's Intent tab while a live
+session still holds the conversation. **Revert** is offered on a conversation's newest change
+while its session is live, by the same rule as the Intent tab's History: the change was made
+with no click and had earlier text, so a carried-over row, which starts its conversation, is
+never revertable. A revert is your click, so it notifies the session and is not listed itself.
+The list is a dashboard read and polls on its own; with the flag off it is not shown and
+`GET /api/intent-changes` answers 404.
 
 The panel also states, in words, **whether Foreman is running at all**. A worker holds a
 lease and renews it; when nothing does, Foreman is enabled, set to whatever mode you chose,

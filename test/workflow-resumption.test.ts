@@ -32,8 +32,10 @@ import type {
   WorkflowCompletionPolicy,
   WorkflowContextSnapshot,
   WorkflowResumptionPolicy,
+  WorkflowUploadEvidenceLocator,
 } from "../src/shared/workflow.ts";
 import {
+  manualWorkflowTriggerKey,
   workflowRunResumesItself,
   workflowRunWaitsOnOperator,
 } from "../src/shared/workflow.ts";
@@ -64,12 +66,13 @@ const { PersonaManager } = await import("../src/server/workflows/personas.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
 const { WorkflowStore, workflowJson } = await import("../src/server/workflows/store.ts");
 const { fallbackWorkflowContext } = await import("../src/server/workflows/context.ts");
-const { stageAgentWorkflowEvidence } = await import("../src/server/workflows/images.ts");
+const { stageAgentWorkflowEvidence, stageUploadedWorkflowEvidenceSync } = await import("../src/server/workflows/images.ts");
 const { saveImageUpload } = await import("../src/server/uploads.ts");
 const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 const { setForemanConfig } = await import("../src/server/foreman/config.ts");
 const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
 const { buildApp } = await import("../src/server/routes.ts");
+const { WorkflowContextSnapshotSchema } = await import("../src/shared/protocol.ts");
 // Browser-safe and imported here on purpose: the notice is only correct if the field the
 // DAEMON puts on the detail is the field the browser reads, and asserting the two halves in
 // different files is how they drift.
@@ -116,6 +119,9 @@ const PASS_THROUGH_GRAPH = {
 };
 
 /** A persona that always fails, so round 1 really parks in `waiting_for_session`. */
+/** Every prompt a judge received, in order, so a test can say what a round was judged against. */
+const judgePrompts: string[] = [];
+
 const failingRunner: LlmRunner = {
   id: "claude",
   label: "fake",
@@ -125,7 +131,8 @@ const failingRunner: LlmRunner = {
   price: () => null,
   litter: null,
   killLiveRuns() {},
-  async run() {
+  async run(prompt: string) {
+    judgePrompts.push(prompt);
     return JSON.stringify({
       verdict: "fail",
       summary: "One issue",
@@ -283,9 +290,11 @@ function harness(
         localArtifactHashes: probe.retainedArtifacts,
       };
     },
-    readContextRaw: async (_registry, binding) => {
+    readContextRaw: async (_registry, binding, _feedback, _anchors, frozenIntent) => {
       const raw = {
-        primaryGoal: { rawPrompt: "Ship the feature", refined: null, sourceNoteKey: binding.noteKey },
+        // The run's frozen intent when it has one, as the real read does, so a round is judged
+        // against the intent its run holds (an applied one included).
+        primaryGoal: { rawPrompt: frozenIntent?.rawGoal ?? "Ship the feature", refined: null, sourceNoteKey: binding.noteKey },
         humanDecisions: [],
         priorPersonaFeedback: [],
         session: { agent: "claude" as const, name: sessionId, cwd, branch: "feature" },
@@ -339,6 +348,8 @@ function harness(
     },
   });
   const app = buildApp({
+    authorizeWorkflowDecision: async input => "reviewId" in input
+      && input.requestId === "a2345678-1234-4234-8234-123456789abc",
     registry,
     reviews: new ReviewManager(registry),
     tasks: new TaskManager(registry),
@@ -436,6 +447,176 @@ async function personaFeedbackRun(
   return { ...h, runId, bindingId, agentSessionId, paneId };
 }
 
+test("replaying a superseded failed capture leaves the latest low-space submission blocked and preserves staged and reserved evidence", async t => {
+  const checkout = realpathSync(tempDir("superseded-capture-"));
+  setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo", checkout] });
+  t.after(() => setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] }));
+  const h = await personaFeedbackRun("superseded-capture", "v-superseded-capture", "manual", undefined, undefined, checkout);
+  t.after(() => h.manager.stop());
+  const upload = (clientItemId: string): WorkflowUploadEvidenceLocator => ({
+    kind: "upload", uploadId: saveImageUpload(PNG_IMAGE, `${clientItemId}.png`).uploadId,
+    clientItemId, caption: clientItemId, repositoryScope: "repo-01",
+  });
+  const stageImage = (clientItemId: string) => stageUploadedWorkflowEvidenceSync({
+    store: h.store, noteKey: h.agentSessionId,
+    task: { repoRoot: checkout, worktreePath: checkout, baseSha: null, extraRepos: [] },
+    fallbackRoot: checkout, images: [upload(clientItemId)],
+  });
+  const gate = { code: "ENOSPC", error: "Free space on the Mission Control data volume, then retry capture." };
+  for (const round of [2, 3]) {
+    stageImage(`round-${round}-proof`);
+    const now = Date.now();
+    const { submission } = h.store.createRepairSubmission({
+      id: `superseded-capture-${round}`, runId: h.runId, round, triggerSource: "manual",
+      triggerKey: manualWorkflowTriggerKey(h.bindingId, `capture-${round}`),
+      context: {}, evidence: {}, now,
+    });
+    h.store.setSubmissionState(submission.id, "failed", now);
+    h.store.setRunState(h.runId, "blocked", "capture_error", gate, now);
+  }
+  const before = h.store.listSubmissions(h.runId);
+  const current = h.store.latestSubmission(h.runId)!;
+  assert.equal(current.round, 3);
+  assert.equal(current.status, "failed");
+  const replay = await h.manager.resubmit(h.runId, { requestId: "capture-2" });
+  assert.ok(replay.ok && replay.idempotent);
+  assert.equal(replay.value.submission.round, 2);
+  const tray = stageImage("next-round-draft");
+  assert.deepEqual(tray.images.map(image => image.clientItemId), ["next-round-draft"]);
+  const reservations = () => before.map(submission => h.store.listReservedWorkflowEvidence(submission.id));
+  const reserved = reservations();
+  assert.deepEqual(reserved.map(items => items.map(item => item.clientItemId)), [[], ["round-2-proof"], ["round-3-proof"]]);
+
+  const stale = await h.manager.resubmit(h.runId, {
+    requestId: "retry-stale", captureSubmissionId: replay.value.submission.id, evidence: [upload("stale-retry-upload")],
+  });
+  assert.ok(!stale.ok && stale.reason === "conflict");
+  assert.deepEqual(h.manager.stagedEvidence(h.bindingId), tray);
+  assert.deepEqual(reservations(), reserved);
+  assert.deepEqual(h.store.latestSubmission(h.runId), current);
+  assert.deepEqual(h.store.listSubmissions(h.runId), before);
+  const run = h.store.getRun(h.runId)!;
+  assert.equal(run.status, "blocked");
+  assert.equal(run.currentPhase, "capture_error");
+  assert.deepEqual(run.gateState, gate);
+  assert.deepEqual(h.store.listEvents(h.runId).filter(e => e.kind === "capture_resumed"), []);
+});
+
+test("explicit capture retry rejects the latest cancelled submission on an active binding", async t => {
+  const h = await personaFeedbackRun("cancelled-capture", "v-cancelled-capture", "manual");
+  t.after(() => h.manager.stop());
+  const cancelled = h.manager.cancel(h.runId, "operator");
+  assert.ok(cancelled.ok);
+  assert.equal(cancelled.value.status, "cancelled");
+  assert.equal(h.store.getBinding(h.bindingId)?.state, "active");
+  const submissions = h.store.listSubmissions(h.runId);
+  const latest = submissions.at(-1)!;
+  assert.partialDeepStrictEqual(latest, {
+    status: "cancelled", mode: "full_workflow", triggerSource: "manual",
+    triggerKey: manualWorkflowTriggerKey(h.bindingId, "round-1"),
+  });
+
+  const retry = await h.app.request(`/api/workflow-runs/${h.runId}/resubmit`, {
+    method: "POST",
+    headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    body: JSON.stringify({ requestId: "retry-cancelled", captureSubmissionId: latest.id }),
+  });
+  assert.equal(retry.status, 409);
+  assert.equal((await retry.json()).code, "workflow_conflict");
+  assert.deepEqual(h.store.getRun(h.runId), cancelled.value);
+  assert.deepEqual(h.store.listSubmissions(h.runId), submissions);
+  assert.deepEqual(h.store.listEvents(h.runId).filter(event => event.kind === "capture_resumed"), []);
+});
+
+test("explicit capture retry rejects the latest ENOSPC failure on a paused binding", async t => {
+  const h = await personaFeedbackRun("paused-capture", "v-paused-capture", "manual");
+  t.after(() => h.manager.stop());
+  const { submission } = h.store.createRepairSubmission({
+    id: "paused-capture-2", runId: h.runId, round: 2, triggerSource: "manual",
+    triggerKey: manualWorkflowTriggerKey(h.bindingId, "capture-2"), context: {}, evidence: {}, now: Date.now(),
+  });
+  h.store.setSubmissionState(submission.id, "failed");
+  const blocked = h.store.setRunState(h.runId, "blocked", "capture_error", { code: "ENOSPC", error: "Disk full" });
+  assert.equal(h.store.runSummary(h.runId)?.recovery?.resubmit?.captureSubmissionId, submission.id);
+
+  // Change only the binding so the same submission still meets the low-space retry conditions.
+  const paused = h.store.updateBinding(h.bindingId, { state: "paused" });
+  assert.equal(paused?.state, "paused");
+  const submissions = h.store.listSubmissions(h.runId);
+  assert.partialDeepStrictEqual(submissions.at(-1), { id: submission.id, mode: "full_workflow", status: "failed" });
+
+  const retry = await h.app.request(`/api/workflow-runs/${h.runId}/resubmit`, {
+    method: "POST",
+    headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    body: JSON.stringify({ requestId: "retry-paused", captureSubmissionId: submission.id }),
+  });
+  assert.equal(retry.status, 409);
+  assert.equal((await retry.json()).code, "workflow_conflict");
+  assert.deepEqual(h.store.getRun(h.runId), blocked);
+  assert.deepEqual(h.store.listSubmissions(h.runId), submissions);
+  assert.deepEqual(h.store.listEvents(h.runId).filter(event => event.kind === "capture_resumed"), []);
+});
+
+test("explicit capture retry rejects the latest inspector_only ENOSPC failure on an active binding", async t => {
+  const h = await personaFeedbackRun("inspector-only-capture", "v-inspector-only-capture", "manual");
+  t.after(() => h.manager.stop());
+  const triggerKey = manualWorkflowTriggerKey(h.bindingId, "capture-2");
+  const { submission } = h.store.createRepairSubmission({
+    id: "inspector-only-capture-2", runId: h.runId, round: 2, mode: "inspector_only",
+    triggerSource: "manual", triggerKey, context: {}, evidence: {}, now: Date.now(),
+  });
+  h.store.setSubmissionState(submission.id, "failed");
+  // Keep only the disk error in the gate state so the separate Inspector gate cannot reject this request.
+  const blocked = h.store.setRunState(h.runId, "blocked", "capture_error", { code: "ENOSPC", error: "Disk full" });
+  assert.equal(blocked.triggerSource, "manual");
+  assert.equal(h.store.getBinding(h.bindingId)?.state, "active");
+  const submissions = h.store.listSubmissions(h.runId);
+  assert.partialDeepStrictEqual(submissions.at(-1), {
+    id: submission.id, status: "failed", mode: "inspector_only", triggerSource: "manual", triggerKey,
+  });
+
+  const retry = await h.app.request(`/api/workflow-runs/${h.runId}/resubmit`, {
+    method: "POST",
+    headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    body: JSON.stringify({ requestId: "retry-inspector-only", captureSubmissionId: submission.id }),
+  });
+  assert.equal(retry.status, 409);
+  assert.equal((await retry.json()).code, "workflow_conflict");
+  assert.deepEqual(h.store.getRun(h.runId), blocked);
+  assert.deepEqual(h.store.listSubmissions(h.runId), submissions);
+  assert.deepEqual(h.store.listEvents(h.runId).filter(event => event.kind === "capture_resumed"), []);
+});
+
+test("a retained request ID replayed on another run conflicts and preserves both submissions", async t => {
+  const checkout = realpathSync(tempDir("cross-run-replay-"));
+  setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo", checkout] });
+  t.after(() => setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] }));
+  const h = await personaFeedbackRun("cross-run-replay", "v-cross-run-replay", "manual", undefined, undefined, checkout);
+  t.after(() => h.manager.stop());
+  assert.ok(h.manager.cancel(h.runId, "operator").ok);
+  const next = await h.manager.submit(h.bindingId, { requestId: "later-review" });
+  assert.ok(next.ok);
+  const nextRun = next.value.run.id;
+  assert.notEqual(nextRun, h.runId);
+  await waitFor(() => h.store.getRun(nextRun)?.currentPhase === "persona_feedback", "later run did not reach repair");
+  const submissions = () => [h.runId, nextRun].map(id => h.store.listSubmissions(id).map(row => row.id));
+  const before = submissions();
+  assert.deepEqual(before.map(ids => ids.length), [1, 1]);
+  const tray = h.manager.stagedEvidence(h.bindingId);
+  const { uploadId } = saveImageUpload(PNG_IMAGE, "foreign-request.png");
+  const replay = await h.manager.resubmit(nextRun, {
+    requestId: "round-1",
+    evidence: [{ kind: "upload", uploadId, clientItemId: "foreign", caption: "Rejected upload", repositoryScope: "repo-01" }],
+  });
+  assert.ok(!replay.ok);
+  assert.equal(replay.reason, "conflict");
+  assert.equal(replay.message, "This request belongs to another workflow run");
+  assert.deepEqual(h.manager.stagedEvidence(h.bindingId), tray);
+  const foreign = await h.manager.resubmit(nextRun, { requestId: "retry-foreign", captureSubmissionId: h.store.latestSubmission(h.runId)!.id });
+  assert.ok(!foreign.ok && foreign.reason === "conflict");
+  assert.deepEqual(submissions(), before);
+});
+
 test("an expired manual request ID cannot stage evidence or open a round on a later run", async t => {
   const checkout = realpathSync(tempDir("manual-round-replay-"));
   setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo", checkout] });
@@ -445,9 +626,11 @@ test("an expired manual request ID cannot stage evidence or open a round on a la
 
   const now = Date.now();
   assert.ok(h.manager.cancel(h.runId, "operator", now).ok);
-  assert.deepEqual(h.store.runRetention({
+  const retention = h.store.runRetention({
     mode: "age-only", completedRunsBefore: now, rawEvidenceBefore: 0, maxCompletedRuns: 1000, now,
-  }).deletedRunIds, [h.runId]);
+  });
+  // Retention sweeps every eligible run in this worker's database.
+  assert.ok(retention.deletedRunIds.includes(h.runId));
   const next = await h.manager.submit(h.bindingId, { requestId: "later-review" });
   assert.ok(next.ok);
   const runId = next.value.run.id;
@@ -501,6 +684,49 @@ test("auto: a parked persona_feedback round resumes itself once the agent settle
     true,
   );
   await h.manager.stop();
+});
+
+test("auto: an answer after delivered Persona feedback resumes the unchanged checkout", async t => {
+  const sessionId = "auto-after-operator-answer";
+  const h = await personaFeedbackRun(sessionId, "v-auto-after-operator-answer", "auto");
+  t.after(() => h.manager.stop());
+  reportIdle(h, sessionId, h.agentSessionId, h.paneId);
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(h.store.getRun(h.runId)?.currentPhase, "persona_feedback");
+  const [initial] = h.store.listSubmissions(h.runId);
+  assert.ok(initial);
+  assert.equal(h.store.listSubmissions(h.runId).length, 1, "the unchanged checkout alone cannot resume");
+
+  const question = "Does hand-back allow a pre-upgrade exception?";
+  const response = "Accept manual recovery for pre-upgrade non-empty remnants. Keep automatic recovery for new leases.";
+  const review = new ReviewManager(h.registry).create(sessionId, "input", question, "", null,
+    { workflowDecisionEligible: true });
+  const resolved = await h.app.request(`/api/reviews/${review.id}/resolve`, {
+    method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    body: JSON.stringify({ action: "answer", by: "human", response,
+      workflowDecisionRequestId: "a2345678-1234-4234-8234-123456789abc" }),
+  });
+  assert.equal(resolved.status, 200);
+  const { resolvedAt } = await resolved.json() as { resolvedAt: number };
+  assert.ok(resolvedAt > h.store.getRun(h.runId)!.intent!.frozenAt);
+  reportIdle(h, sessionId, h.agentSessionId, h.paneId);
+  await h.manager.sweepResumptions(SETTLED());
+  const [, resumed] = h.store.listSubmissions(h.runId);
+  assert.ok(resumed, "the answer should open the next round without a repository change");
+  assert.equal(resumed.triggerSource, "session");
+  assert.equal(resumed.round, initial.round + 1);
+  const before = WorkflowContextSnapshotSchema.parse(initial.context);
+  const after = WorkflowContextSnapshotSchema.parse(resumed.context);
+  assert.deepEqual(after.operatorAnswers, [{ reviewId: review.id, answeredAt: resolvedAt, answer: response, question }]);
+  assert.equal(after.evidence.headSha, before.evidence.headSha);
+  assert.equal(after.evidence.diffFingerprint, before.evidence.diffFingerprint);
+  assert.equal(after.evidence.transcriptAnchor, before.evidence.transcriptAnchor);
+
+  await waitFor(() => h.store.listDeliveries(h.runId).some(delivery =>
+    delivery.submissionId === resumed.id && delivery.state === "delivered"), "second round feedback was not delivered");
+  reportIdle(h, sessionId, h.agentSessionId, h.paneId);
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(h.store.listSubmissions(h.runId).length, 2, "the same decision history cannot open another round");
 });
 
 test("a parked run pinned to a shipped auto version resumes after its session settles", async t => {
@@ -1715,6 +1941,65 @@ test("a grant on a run that does not resume itself leaves it blocked for a human
   await h.manager.stop();
 });
 
+test("a round grant after capture_error is refused with one repair round left", async t => {
+  const h = await personaFeedbackRun("grant-capture-unspent", "v-grant-capture-unspent", "auto",
+    undefined, undefined, "/repo", { maxRepairRounds: 2 });
+  t.after(() => h.manager.stop());
+
+  // Round 2 uses one of the two permitted repairs.
+  const now = Date.now();
+  const { submission } = h.store.createRepairSubmission({
+    id: "unspent-capture-2", runId: h.runId, round: 2, triggerSource: "session",
+    triggerKey: `resume:${h.runId}:${h.store.latestSubmission(h.runId)!.evidenceFingerprint}`,
+    context: {}, evidence: {}, now,
+  });
+  h.store.setSubmissionState(submission.id, "failed", now);
+  h.store.setRunState(h.runId, "blocked", "capture_error", { code: "ENOSPC", error: "Disk full" }, now);
+
+  const summary = h.store.runSummary(h.runId)!;
+  assert.equal(summary.round, 2);
+  assert.equal(summary.maxRepairRounds, 2);
+  assert.ok(summary.recovery);
+  assert.equal(summary.recovery.operations.includes("grant-rounds"), false);
+  assert.equal(summary.recovery.resubmit?.captureSubmissionId, submission.id);
+
+  const grant = h.manager.grantRepairRounds(h.runId, { requestId: "grant-before-limit", rounds: 1 });
+  assert.equal(grant.ok, false);
+  assert.equal(grant.reason, "run_not_waiting");
+  assert.equal(h.store.getRun(h.runId)!.maxRepairRounds, summary.maxRepairRounds);
+});
+
+for (const overLimit of [true, false]) {
+  test(`a round grant after capture_error permits one explicit resubmission (${overLimit ? "round_limit" : "direct grant"})`, async () => {
+    const name = overLimit ? "grant-capture-limit" : "grant-capture-direct";
+    const h = await spentPersonaRun(name, `v-${name}`, "auto");
+    h.store.setRunState(h.runId, "blocked", "capture_error", { code: "ENOSPC", error: "Disk full" });
+    if (overLimit) h.store.blockForRoundLimit(h.store.getRun(h.runId)!);
+    assert.equal(h.store.runSummary(h.runId)?.recovery?.primary, "grant-rounds");
+    const granted = h.manager.grantRepairRounds(h.runId, { requestId: "grant-capture", rounds: 1 });
+    assert.ok(granted.ok);
+    assert.equal(granted.value.status, "blocked");
+    assert.equal(granted.value.maxRepairRounds, 2);
+    const retry = { requestId: "after-freeing-space", evidence: [] };
+    const captureEvents = () => h.store.listEvents(h.runId).filter(event => event.kind === "submission_captured");
+    const before = captureEvents();
+    const fresh = await h.manager.resubmit(h.runId, retry);
+    assert.ok(fresh.ok);
+    assert.equal(fresh.value.submission.round, 3);
+    const captured = captureEvents();
+    assert.equal(captured.length, before.length + 1);
+    assert.partialDeepStrictEqual(captured.at(-1)?.payload, { submissionId: fresh.value.submission.id });
+    const ids = h.store.listSubmissions(h.runId).map(submission => submission.id);
+    assert.equal(ids.length, 3);
+    const replay = await h.manager.resubmit(h.runId, retry);
+    assert.ok(replay.ok && replay.idempotent);
+    assert.equal(replay.value.submission.id, fresh.value.submission.id);
+    assert.deepEqual(h.store.listSubmissions(h.runId).map(submission => submission.id), ids);
+    assert.deepEqual(captureEvents(), captured);
+    await h.manager.stop();
+  });
+}
+
 /**
  * A run blocked by a build that never recorded its parked phase must not be guessed at.
  *
@@ -1731,6 +2016,89 @@ test("a grant leaves a run blocked when the parked phase was never recorded", as
   assert.equal(granted.ok, true);
   assert.equal(h.store.getRun(h.runId)?.status, "blocked");
   assert.equal(h.store.getRun(h.runId)?.maxRepairRounds, 3, "the budget still moved");
+  await h.manager.stop();
+});
+
+/**
+ * A run parked after `unchanged_evidence_exhausted` records that phase as its parked phase.
+ * The lifecycle table only persists it as `blocked`, so restoring it to `waiting_for_session`
+ * threw inside the grant transaction and the route answered 500.
+ */
+test("a grant on a run parked after unchanged_evidence_exhausted succeeds and stays blocked", async () => {
+  const h = await spentPersonaRun("grant-unchanged", "v-grant-unchanged", "auto");
+  const spent = h.store.getRun(h.runId)!;
+  h.store.setRunState(h.runId, "blocked", "unchanged_evidence_exhausted", {
+    evidenceFingerprint: "fp", unchangedRefusals: 3,
+  });
+  h.store.blockForRoundLimit(h.store.getRun(h.runId)!);
+  assert.equal(h.store.getRun(h.runId)?.currentPhase, "round_limit");
+
+  const granted = h.manager.grantRepairRounds(h.runId, { requestId: "grant-unchanged-1", rounds: 2 });
+  assert.equal(granted.ok, true, "the grant was refused or threw");
+  const run = h.store.getRun(h.runId)!;
+  assert.equal(run.maxRepairRounds, spent.maxRepairRounds + 2);
+  assert.equal(run.status, "blocked", "an unrecoverable restore must leave the run blocked");
+  await h.manager.stop();
+});
+
+/**
+ * The original 500, reproduced through the real store.
+ *
+ * The defective restore is injected at the store's `grantRunRepairRounds` boundary exactly as
+ * the old build issued it: `waiting_for_session` with the parked phase
+ * `unchanged_evidence_exhausted`. The call delegates to the real method, so the real
+ * `assertRunLifecycle` throws inside the real transaction. The manager must turn that typed
+ * rejection into a conflict with a public message, with the whole transaction rolled back
+ * (the budget raise included), instead of letting the route answer 500.
+ */
+async function parkedAfterUnchangedEvidence(sessionId: string, versionId: string) {
+  const h = await spentPersonaRun(sessionId, versionId, "auto");
+  h.store.setRunState(h.runId, "blocked", "unchanged_evidence_exhausted", {
+    evidenceFingerprint: "fp", unchangedRefusals: 3,
+  });
+  h.store.blockForRoundLimit(h.store.getRun(h.runId)!);
+  return h;
+}
+
+test("a grant whose restore the lifecycle table rejects is refused with a conflict and rolled back", async () => {
+  const h = await parkedAfterUnchangedEvidence("grant-throws", "v-grant-throws");
+  const before = h.store.getRun(h.runId)!;
+  const eventsBefore = h.store.listEvents(h.runId).length;
+
+  const real = h.store.grantRunRepairRounds.bind(h.store);
+  h.store.grantRunRepairRounds = (id, max, _restore, epoch, event, now) => real(id, max, {
+    status: "waiting_for_session", phase: "unchanged_evidence_exhausted", gateState: null,
+  }, epoch, event, now);
+  let refused;
+  try {
+    refused = h.manager.grantRepairRounds(h.runId, { requestId: "grant-throws-1", rounds: 2 });
+  } finally {
+    h.store.grantRunRepairRounds = real;
+  }
+  assert.equal(refused.ok, false, "the lifecycle rejection escaped as a success");
+  assert.equal(refused.ok === false ? refused.reason : "", "conflict");
+  const message = refused.ok === false ? refused.message : "";
+  assert.doesNotMatch(message, /persisted as|waiting_for_session|Workflow run /, "internal text leaked");
+  const after = h.store.getRun(h.runId)!;
+  assert.equal(after.status, before.status);
+  assert.equal(after.currentPhase, before.currentPhase);
+  assert.equal(after.maxRepairRounds, before.maxRepairRounds, "the rolled-back budget raise leaked");
+  assert.equal(h.store.listEvents(h.runId).length, eventsBefore, "a grant event leaked");
+  await h.manager.stop();
+});
+
+test("a store failure during a grant is not reported as a lifecycle conflict", async () => {
+  const h = await parkedAfterUnchangedEvidence("grant-store-fault", "v-grant-store-fault");
+  const real = h.store.grantRunRepairRounds.bind(h.store);
+  h.store.grantRunRepairRounds = () => { throw new Error("database or disk is full"); };
+  try {
+    assert.throws(
+      () => h.manager.grantRepairRounds(h.runId, { requestId: "grant-fault-1", rounds: 2 }),
+      /database or disk is full/,
+    );
+  } finally {
+    h.store.grantRunRepairRounds = real;
+  }
   await h.manager.stop();
 });
 
@@ -1757,6 +2125,36 @@ function withheldReasons(h: Harness, runId: string): string[] {
  * it took a human to give up and click - and clicking spent a round to discover the tree was
  * untouched. Runs sat like that for most of a working day.
  */
+test("an intent applied after the parked round lifts the unchanged-checkout hold, and nothing else", async () => {
+  // Editable intent, phase 3: a parked run whose checkout did not move still resumes once the
+  // operator applied a newer intent to it, the way a newly recorded decision lets it.
+  const h = await personaFeedbackRun("adopted-parked", "v-adopted-parked", "auto");
+  reportIdle(h, "adopted-parked", h.agentSessionId, h.paneId);
+  await h.manager.sweepResumptions(SETTLED());
+  assert.deepEqual(withheldReasons(h, h.runId), ["repository_unchanged"]);
+  assert.equal(h.store.listSubmissions(h.runId).length, 1);
+
+  const run = h.store.getRun(h.runId)!;
+  assert.equal(run.intentState, "frozen");
+  const judgedBefore = judgePrompts.length;
+  const adopted = h.store.adoptRunIntent(h.runId, {
+    intent: { ...run.intent!, rawGoal: "The intent the operator applied", frozenAt: Date.now() },
+    changeId: null, actor: "human", surface: "desktop",
+  });
+  assert.equal(adopted.ok, true);
+  assert.equal(adopted.ok && adopted.adoption.afterRound, 1);
+  // The checkout stays where it was: only the adoption can let round 2 through.
+  await h.manager.sweepResumptions(SETTLED());
+  await waitFor(() => h.store.listSubmissions(h.runId).length === 2, "the parked run never resumed after the adoption");
+  await waitFor(() => judgePrompts.length > judgedBefore, "round 2 never reached a judge");
+  const round2 = h.store.listSubmissions(h.runId).find((submission) => submission.round === 2)!;
+  assert.notEqual(round2.status, "failed", "round 2 was refused instead of judged");
+  assert.match(judgePrompts.at(-1)!, /The intent the operator applied/, "round 2's judge did not receive the adopted intent");
+  assert.ok(judgePrompts.slice(0, judgedBefore).every((prompt) => !prompt.includes("The intent the operator applied")),
+    "round 1 was judged against the adopted intent");
+  await h.manager.stop();
+});
+
 test("the observer records why it withheld, as a transition rather than a tick", async () => {
   const h = await personaFeedbackRun("withheld", "v-withheld", "auto");
   reportIdle(h, "withheld", h.agentSessionId, h.paneId);

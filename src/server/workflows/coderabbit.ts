@@ -240,6 +240,7 @@ export async function runCodeRabbit(input: RunCheckInput, deps: CheckRunDeps): P
     return { kind: "outcome", outcome: { slot: "coderabbit", status: skipped ? "skipped" : execution.exitCode === 2 ? "failed" : "passed", command,
       exitCode: execution.exitCode, output: execution.output, truncatedBytes: execution.truncatedBytes, artifacts: execution.artifacts ?? [], timeoutMs: comparison.timeoutMs,
       note, review: { ...review, remainingRuns: remainingRuns() }, ...(skipped ? { warning: review.diagnostic } : {}),
+      ...(execution.handBack ? { handBack: execution.handBack } : {}),
     } };
   } catch (error) {
     // Raw exception messages and names can contain credentials, paths or vendor output.

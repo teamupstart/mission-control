@@ -79,7 +79,7 @@ test("a human copying a resident wake keeps human attribution after reload", asy
     identity: { name: "Wake attribution" }, persona: { personaId: personas.find(p => p.name === "Code Risk Reviewer")!.id },
     workspace: { defaultRepoRoot: daemon.repo },
     execution: { model: "claude-fable-5" }, // The fake records measured context for this catalog model.
-    loop: { prompt: "Check the fixture status.", delaySeconds: 1, minDelaySeconds: 1, iterationCap: 2 },
+    loop: { enabled: true, prompt: "Check the fixture status.", delaySeconds: 1, minDelaySeconds: 1, iterationCap: 2 },
   } });
   await request(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: "attribution-launch" });
   await expect.poll(() => live(daemon)?.loop_state, { timeout: 60_000 }).toBe("paused");
@@ -109,7 +109,7 @@ async function launchBoardSearchResident(page: Page, daemon: DaemonHandle): Prom
   const profile = await request<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
     identity: { name }, persona: { personaId: personas.find((p) => p.name === "Code Risk Reviewer")!.id },
     board: { label: "ZXQ" }, workspace: { defaultRepoRoot: daemon.repo },
-    execution: { model: "claude-fable-5" }, loop: { delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
+    execution: { model: "claude-fable-5" }, loop: { enabled: true, delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
   } });
   await request(daemon, "/api/ui/config", { layout: "board" }, "PUT");
   await page.reload();
@@ -203,7 +203,7 @@ for (const kind of ["card", "band", "dock", "page"] as const) test(`${kind}: loo
   const profile = await request<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
     identity: { name: `Loop ${kind}` }, persona: { personaId: persona.id }, workspace: { defaultRepoRoot: daemon.repo },
     execution: { model: "claude-fable-5" },
-    loop: { delaySeconds: 2, minDelaySeconds: 1, maxDelaySeconds: 3600, iterationCap: 3 },
+    loop: { enabled: true, delaySeconds: 2, minDelaySeconds: 1, maxDelaySeconds: 3600, iterationCap: 3 },
   } });
   await request(daemon, "/api/ui/config", { layout: "board" }, "PUT");
   await page.reload();
@@ -301,7 +301,7 @@ test("a daemon crash rearms one overdue wake and a second restart preserves the 
   const profile = await request<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
     identity: { name: "Restart watcher" }, persona: { personaId: personas.find(p => p.name === "Code Risk Reviewer")!.id },
     execution: { model: "claude-fable-5" },
-    loop: { delaySeconds: 3, minDelaySeconds: 1, iterationCap: 2 },
+    loop: { enabled: true, delaySeconds: 3, minDelaySeconds: 1, iterationCap: 2 },
   } });
   await request(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: "restart-probe" });
   await expect.poll(() => live(daemon)?.loop_state).toBe("waiting");
@@ -325,7 +325,7 @@ test("unknown context pauses before a wake and explains how to resume", async ({
   const profile = await request<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
     identity: { name: "Unknown context" }, persona: { personaId: personas.find(p => p.name === "Code Risk Reviewer")!.id },
     // The default fake model writes no context measurement.
-    loop: { delaySeconds: 1, minDelaySeconds: 1 },
+    loop: { enabled: true, delaySeconds: 1, minDelaySeconds: 1 },
   } });
   await request(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: "unknown-context" });
   await expect.poll(() => live(daemon)?.pause_reason).toBe("Context cannot be measured. Resume after the context reading is available.");
@@ -339,7 +339,7 @@ test("unknown context pauses before a wake and explains how to resume", async ({
 
 test("Restart on new profile preserves a resident's no-repository workspace mode", async ({ daemon, dashboard: page }) => {
   const personas = await request<Array<{ id: string; name: string }>>(daemon, "/api/personas", undefined, "GET");
-  const profile = await request<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+  const profile = await request<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Workspace watcher" }, persona: { personaId: personas.find(p => p.name === "Code Risk Reviewer")!.id },
   } });
   await request(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: null, requestId: "workspace-restart" });
@@ -408,7 +408,7 @@ test("Restart on new profile preserves a resident's no-repository workspace mode
 test("a replaced session keeps its Complete offer after its replacement has ended", async ({ daemon, dashboard: page }) => {
   const personas = await request<Array<{ id: string; name: string }>>(daemon, "/api/personas", undefined, "GET");
   const settings = {
-    identity: { name: "Short-lived watcher" }, persona: { personaId: personas.find(p => p.name === "Code Risk Reviewer")!.id },
+    loop: { enabled: true }, identity: { name: "Short-lived watcher" }, persona: { personaId: personas.find(p => p.name === "Code Risk Reviewer")!.id },
   };
   const profile = await request<ResidentProfile>(daemon, "/api/residents/profiles", { settings });
   await request(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: null, requestId: "short-lived" });
@@ -447,7 +447,7 @@ test("a replaced session keeps its Complete offer after its replacement has ende
 test("Open new session reaches the replacement even when the fleet filter hides it", async ({ daemon, dashboard: page }) => {
   const personas = await request<Array<{ id: string; name: string }>>(daemon, "/api/personas", undefined, "GET");
   const settings = {
-    identity: { name: "Filtered watcher" }, persona: { personaId: personas.find(p => p.name === "Code Risk Reviewer")!.id },
+    loop: { enabled: true }, identity: { name: "Filtered watcher" }, persona: { personaId: personas.find(p => p.name === "Code Risk Reviewer")!.id },
   };
   const profile = await request<ResidentProfile>(daemon, "/api/residents/profiles", { settings });
   await request(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: null, requestId: "filtered" });
@@ -482,7 +482,7 @@ test("Open new session reaches the replacement even when the fleet filter hides 
 test("Restart's prompt completes the replaced session in one step", async ({ daemon, dashboard: page }) => {
   const personas = await request<Array<{ id: string; name: string }>>(daemon, "/api/personas", undefined, "GET");
   const settings = {
-    identity: { name: "Prompted watcher" }, persona: { personaId: personas.find(p => p.name === "Code Risk Reviewer")!.id },
+    loop: { enabled: true }, identity: { name: "Prompted watcher" }, persona: { personaId: personas.find(p => p.name === "Code Risk Reviewer")!.id },
   };
   const profile = await request<ResidentProfile>(daemon, "/api/residents/profiles", { settings });
   await request(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: null, requestId: "prompted" });
@@ -507,7 +507,7 @@ test("Restart's prompt completes the replaced session in one step", async ({ dae
 
 test("a finished task's outcome reads from the left of its pill, whole", async ({ daemon, dashboard: page }) => {
   const personas = await request<Array<{ id: string; name: string }>>(daemon, "/api/personas", undefined, "GET");
-  const profile = await request<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+  const profile = await request<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Outcome watcher" }, persona: { personaId: personas.find(p => p.name === "Code Risk Reviewer")!.id },
   } });
   await request(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: null, requestId: "outcome-pill" });
@@ -597,7 +597,7 @@ async function askInCall(daemon: DaemonHandle, session: { id: string; cwd: strin
 for (const detached of [false, true]) for (const resolution of ["answer", "dismiss"] as const) test(`resident review ${resolution} ${detached ? "after restart" : "attached"} releases its hold and wakes again`, async ({ dashboard: page, daemon }) => {
   const profile = await request<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
     identity: { name: "Review watcher" }, instructions: { markdown: "Triage the fixture inbox." }, execution: { model: "claude-fable-5" },
-    loop: { delaySeconds: 30, minDelaySeconds: 1, iterationCap: 2 },
+    loop: { enabled: true, delaySeconds: 30, minDelaySeconds: 1, iterationCap: 2 },
   } });
   await request(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: null,
     requestId: `review-${resolution}` });
@@ -652,7 +652,7 @@ test("card: clicking the live loop status or the empty middle opens the session,
   const profile = await request<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
     identity: { name: "Card click" }, persona: { personaId: personas.find(p => p.name === "Code Risk Reviewer")!.id },
     workspace: { defaultRepoRoot: daemon.repo }, execution: { model: "claude-fable-5" },
-    loop: { delaySeconds: 1, minDelaySeconds: 1, iterationCap: 1 },
+    loop: { enabled: true, delaySeconds: 1, minDelaySeconds: 1, iterationCap: 1 },
   } });
   await request(daemon, "/api/ui/config", { layout: "board" }, "PUT");
   await page.reload();

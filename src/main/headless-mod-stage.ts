@@ -1,12 +1,14 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { MOD_PLUGIN_NAMES } from "@shared/mod-plugins.ts";
 import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { FeatureFlagsConfigSchema, resolveFeatureFlag } from "@shared/feature-flags.ts";
-import { publishedIsCurrent, stageMod } from "../server/mod-stage.ts";
+import { FeatureFlagsConfigSchema, resolveFeatureFlag, type FeatureFlagId } from "@shared/feature-flags.ts";
+import { publishedIsCurrent, refuseCheckoutDestination, stageMod, withModLock } from "../server/mod-stage.ts";
 
 /**
  * Phase 16 (spec 7.10a): at app start, with the `headless-mode` flag on, publish the bundled mod
  * to `{stateDir}/mod/` through the same `stageMod` that `mctl setup` uses (a rename, never a copy
- * onto the published path). Staging never installs. When the installed version differs from the
+ * onto the published path). Staging never installs, and never replaces a published v1 marketplace (setup does that, as part of the migration). When the installed version differs from the
  * staged one, doctor's `mod-current` reports it and `mctl setup` brings it current.
  *
  * The flag lives in the daemon's database, which the shell never opens, so it is read from the daemon's own
@@ -41,15 +43,27 @@ async function readFlagWithRetry(ports: StageAtStartPorts): Promise<boolean> {
   }
 }
 
-export type StageAtStartOutcome = "flag-off" | "current" | "staged" | "failed";
+export type StageAtStartOutcome = "flag-off" | "current" | "staged" | "deferred" | "failed";
 
 export async function stageModAtStart(ports: StageAtStartPorts): Promise<StageAtStartOutcome> {
   try {
     if (!(await readFlagWithRetry(ports))) return "flag-off";
-    if (await (ports.isCurrent ?? publishedIsCurrent)(ports.source, ports.dest)) return "current";
-    const staged = await (ports.stage ?? stageMod)({ source: ports.source, dest: ports.dest });
-    ports.log(`staged the headless-mode mod ${staged.version} at ${staged.dest}`);
-    return "staged";
+    await refuseCheckoutDestination(ports.dest);
+    // The check and the publish are one step under the mod lock `mctl setup` holds while it swaps, so the
+    // check sees either the v1 setup restored or the v2 it published, never the gap between them.
+    return await withModLock(ports.dest, async (): Promise<StageAtStartOutcome> => {
+      // A marketplace that still carries the retired v1 plugin is what an installed v1 loads from, in place.
+      // Replacing it here would take v1 away before `mctl setup` has installed v2 (and from any project or
+      // local scope install), so the swap waits for setup, which migrates in one run.
+      if (existsSync(join(ports.dest, MOD_PLUGIN_NAMES.v1))) {
+        ports.log("left the staged v1 mod in place; run `mctl setup` to move to the v2 mod");
+        return "deferred";
+      }
+      if (await (ports.isCurrent ?? publishedIsCurrent)(ports.source, ports.dest)) return "current";
+      const staged = await (ports.stage ?? stageMod)({ source: ports.source, dest: ports.dest, locked: true });
+      ports.log(`staged the headless-mode mod ${staged.version} at ${staged.dest}`);
+      return "staged";
+    });
   } catch (error) {
     // Nothing here is worth stopping the app for: the mod is staged again at the next start or by `mctl setup`.
     ports.log(`could not stage the headless-mode mod: ${error instanceof Error ? error.message : String(error)}`);
@@ -66,6 +80,37 @@ export async function headlessFlagOnAt(baseUrl: string, fetchImpl: typeof fetch 
   const config = FeatureFlagsConfigSchema.safeParse(body.config);
   if (!config.success) throw new Error("the flag route did not return a flag configuration");
   return resolveFeatureFlag(HEADLESS_MODE_FLAG_ID, config.data);
+}
+
+/**
+ * A feature flag as the running daemon resolves it: `true` or `false`, or `null` when the daemon
+ * could not be asked. Callers treat `null` as not on, so a preview feature never acts on a guess,
+ * and can still say that the flag was unknown rather than off.
+ */
+export type FeatureFlagAnswer = (flag: FeatureFlagId) => boolean | null;
+
+/**
+ * Every feature flag as the running daemon resolves it. A daemon that cannot be reached, does
+ * not answer in time, or answers with something other than a flag configuration answers every
+ * flag `null`.
+ */
+export async function featureFlagsAt(
+  baseUrl: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<FeatureFlagAnswer> {
+  try {
+    const reply = await fetchImpl(`${baseUrl}/api/feature-flags`, { signal: AbortSignal.timeout(3000) });
+    if (!reply.ok) return () => null;
+    const body: unknown = await reply.json();
+    // A reply with no `config` at all is not an answer, even though the schema would default it
+    // to every flag off; `{ config: {} }` is one, and resolves every flag to its default.
+    if (typeof body !== "object" || body === null || !("config" in body)) return () => null;
+    const config = FeatureFlagsConfigSchema.safeParse(body.config);
+    if (!config.success) return () => null;
+    return (flag) => resolveFeatureFlag(flag, config.data);
+  } catch {
+    return () => null;
+  }
 }
 
 export function bundledModSource(appRoot: string): string {

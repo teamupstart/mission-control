@@ -51,9 +51,6 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/cli/claude-cli.ts": [
     { operation: "execFile", command: "executable", contract: "resolved-path-parameter", reason: "mctl runs the claude CLI that findClaude resolved (MISSION_CLAUDE_BIN, PATH or a known install place) for its version, plugin list, install and validate calls; the CLI has no locator snapshot and uses no shell" },
   ],
-  "src/pi/generation-lease.ts": [
-    { operation: "execFileSync", command: "executable.path", contract: "locator-result", reason: "bounded process-start query protects active Pi generations during collection" },
-  ],
   "src/pi/mcp-client.ts": [
     { operation: "spawn", command: "runtime.command", contract: "current-runtime", reason: "Pi runs Mission's bridge with the daemon-owned runtime descriptor; explicit custom bridge overrides retain Pi's runtime" },
   ],
@@ -104,8 +101,14 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/server/executables/locator.ts": [
     { operation: "spawn", command: "shell", contract: "bootstrap-login-shell", reason: "bounded shell probe that constructs the locator snapshot" },
   ],
+  "src/server/git/patch-prefix.ts": [
+    { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "checkout verification streams a bounded patch from the locator-selected Git executable" },
+  ],
   "src/server/git/worktree-activity.ts": [
     { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "resolved Git stream reader" },
+  ],
+  "src/server/recovery/return.ts": [
+    { operation: "spawn", command: "command", contract: "fixed-os-utility", reason: "fixed shell gate holds a managed checkout removal until its process group is durably recorded, then execs the locator-selected Git" },
   ],
   "src/server/sdk/spawn-child.ts": [
     { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "untracked SDK launch of the harness-resolved executable" },
@@ -120,8 +123,14 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/server/llm/codex.ts": [
     { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "resolved Codex CLI" },
   ],
+  "src/server/llm/gemini-agy.ts": [
+    { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "resolved Antigravity CLI for one-shot agy acp offline calls" },
+  ],
   "src/server/mission-mcp.ts": [
     { operation: "spawn", command: "descriptor.command", contract: "current-runtime", reason: "absolute Node or Electron runtime recorded in the MCP descriptor" },
+  ],
+  "src/server/process-inspection/posix.ts": [
+    { operation: "execFileSync", command: "executable.path", contract: "locator-result", reason: "bounded synchronous process-status read for check start identity and Pi generation leases" },
   ],
   "src/server/residents/mcp-catalog.ts": [
     { operation: "execFile", command: "executable", contract: "resolved-path-parameter", reason: "Codex path resolved by the locator, listing MCP auth status read-only in a neutral directory" },
@@ -151,6 +160,9 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/server/util/exec.ts": [
     { operation: "execFile", command: "resolved", contract: "locator-result", reason: "shared locator-backed execution primitive" },
   ],
+  "src/server/voice-practice/agent.ts": [
+    { operation: "spawn", command: "descriptor.command", contract: "current-runtime", reason: "the scripted practice agent starts Mission Control's MCP server from the absolute Node or Electron runtime the daemon recorded in its MCP descriptor" },
+  ],
   "src/server/voice/macos-supervisor.ts": [
     { operation: "execFileSync", command: "command", contract: "fixed-os-utility", reason: "Only the macOS process table can establish that no listener executable remains during recovery." },
   ],
@@ -161,16 +173,13 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
     { operation: "spawn", command: "command", contract: "fixed-os-utility", reason: "the voice supervisor starts its child through the pinned platform filesystem sandbox before granting playback authority" },
   ],
   "src/server/util/git.ts": [
-    { operation: "spawnSync", command: "executable.path", contract: "locator-result", reason: "bounded Git config parser for synchronous repository identity, cached for configs without includes" },
+    { operation: "spawnSync", command: "executable.path", contract: "locator-result", reason: "the module's one bounded synchronous Git call: the bare-config parser for repository identity (cached for configs without includes), branch ancestry, and remote URLs as Git decodes them" },
   ],
   "src/server/util/remove-tree.ts": [
     { operation: "spawn", command: "executable", contract: "fixed-os-utility", reason: "recursive deletes of operator trees through the pinned /bin/rm, which has no Electron asar layer; never a PATH search" },
   ],
-  "src/server/workflows/check-identity.ts": [
-    { operation: "execFileSync", command: "executable.path", contract: "locator-result", reason: "resolved process-status utility" },
-  ],
-  "src/server/workflows/publication-revision.ts": [
-    { operation: "execFileSync", command: "executable.path", contract: "locator-result", reason: "bounded checkout revision read using resolved Git at the publication claim" },
+  "src/server/workflows/checkout-revision.ts": [
+    { operation: "execFileSync", command: "gitPath", contract: "resolved-path-parameter", reason: "bounded capture and publication revision reads using Git resolved by the caller" },
   ],
   "src/server/workflows/repository-artifact/git.ts": [
     { operation: "execFile", command: "executable", contract: "resolved-path-parameter", reason: "locator-resolved Git reads checkout metadata with closed arguments" },
@@ -179,6 +188,9 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   ],
   "src/server/workflows/persona-workload/git.ts": [
     { operation: "execFile", command: "executable", contract: "resolved-path-parameter", reason: "injected locator-resolved Git reads closed argv against a verified sparse view through a private bare wrapper" },
+  ],
+  "src/server/workflows/persona-workload/node-runtime.ts": [
+    { operation: "execFile", command: "runtime.command", contract: "current-runtime", reason: "the repository reviewer starts Mission Control's own runtime once, with only the confined PATH and its run-as-Node variable, before leasing a checkout" },
   ],
   "src/server/workflows/persona-workload/providers.ts": [
     { operation: "execFile", command: "executable", contract: "resolved-path-parameter", reason: "injected locator-resolved provider CLI verifies its build and isolated MCP inventory before one SDK workload" },
@@ -339,7 +351,7 @@ function validBoundaryCommand(boundary: ChildProcessBoundary): boolean {
     case "operator-command":
       return boundary.command === "runtime.command";
     case "resolved-path-parameter":
-      return ["executable", "options.command"].includes(boundary.command);
+      return ["executable", "options.command", "gitPath"].includes(boundary.command);
     case "test-provider":
       return boundary.command === "bin";
   }
@@ -349,6 +361,11 @@ test("every executable id has exactly one complete catalog declaration", () => {
   assert.deepEqual(Object.keys(EXECUTABLE_SPECS).sort(), [...EXECUTABLE_IDS].sort());
   for (const id of EXECUTABLE_IDS) {
     const spec = EXECUTABLE_SPECS[id];
+    if (id === "gemini") {
+      assert.equal(spec, null);
+      continue;
+    }
+    assert.ok(spec, `${id} declaration`);
     assert.equal(spec.id, id);
     assert.ok(spec.label.trim(), `${id} label`);
     assert.match(spec.command, /^[^/\\\s]+$/, `${id} command`);
@@ -357,7 +374,7 @@ test("every executable id has exactly one complete catalog declaration", () => {
 });
 
 test("literal external commands are declared or fixed absolute OS utilities", () => {
-  const declared = new Set(Object.values(EXECUTABLE_SPECS).map((spec) => spec.command));
+  const declared = new Set(Object.values(EXECUTABLE_SPECS).flatMap((spec) => spec ? [spec.command] : []));
   const fixed = new Set<string>(Object.values(FIXED_OS_EXECUTABLES));
   const problems: string[] = [];
   for (const file of sourceFiles(join(ROOT, "src"))) {

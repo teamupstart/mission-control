@@ -183,6 +183,7 @@ const { openDb, getInspectorPr, loadInspectorComments, updateInspectorPr, upsert
 const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
 const { setShippingConfig } = await import("../src/server/shipping/config.ts");
 const { adoptPr, startInspector } = await import("../src/server/inspector/worker.ts");
+const { onAchievementSignal } = await import("../src/server/achievements/signals.ts");
 const { resetAuthenticatedLogin } = await import("../src/server/inspector/github.ts");
 const { fingerprint } = await import("../src/server/inspector/marker.ts");
 const { REVIEW_PROMPT_CAPS } = await import("../src/server/inspector/prompt.ts");
@@ -329,6 +330,75 @@ test("reproduction: findings drafted in dry run are posted by the forced re-revi
   const prompt = readFileSync(`${reviewCountPath}.2.prompt`, "utf8");
   assert.match(prompt, /## Found earlier but never posted/);
   assert.doesNotMatch(prompt, /## Issues you raised earlier that are still open/);
+});
+
+// ---- What the live craft achievements hear from a completed round ----
+
+test("each completed round tells Clean bill and Not a nit what it raised and what the pull request now carries", async () => {
+  const heard: unknown[] = [];
+  const stop = onAchievementSignal((signal) => heard.push(signal));
+  try {
+    // A first round that raises two findings, drafted in dry run: both are on the ledger.
+    process.env.FAKE_FIRST_FINDINGS = JSON.stringify([
+      { path: "src/example.ts", line: 1, title: "First achievement finding", body: "Needs attention.", severity: "major" },
+      { path: "src/example.ts", line: 1, title: "Second achievement finding", body: "Also this.", severity: "minor" },
+    ]);
+    writeGithubState();
+    setInspectorConfig({ enabled: true, mode: "dry-run", repoAllowlist: [project], maxCommentsPerRound: 8 });
+    const url = "https://github.com/mission/control/pull/801";
+    const key = adopt(801);
+    await runOneSweep();
+    assert.deepEqual(heard, [{ type: "inspector-review", url, round: 1, findings: 2, ledgerComments: 2 }]);
+    // The re-review after going live raises nothing new but posts the two drafts it carries, so it
+    // puts both forward again (a later round's count is never read), and the ledger holds two.
+    goLive();
+    await runOneSweep();
+    assert.equal(getInspectorPr(key)?.reviewPosture, "live");
+    assert.deepEqual(heard.slice(1), [{ type: "inspector-review", url, round: 2, findings: 2, ledgerComments: 2 }]);
+  } finally {
+    stop();
+  }
+});
+
+test("a first round that raises nothing reports a clean review and an empty ledger", async () => {
+  const heard: unknown[] = [];
+  const stop = onAchievementSignal((signal) => heard.push(signal));
+  try {
+    writeGithubState();
+    goLive();
+    adopt(802);
+    await runOneSweep();
+    assert.deepEqual(heard, [{ type: "inspector-review", url: "https://github.com/mission/control/pull/802", round: 1, findings: 0, ledgerComments: 0 }]);
+  } finally {
+    stop();
+  }
+});
+
+test("a later round that raises nothing still reports every comment the pull request carries", async () => {
+  const heard: Array<{ round: number; findings: number; ledgerComments: number }> = [];
+  const stop = onAchievementSignal((signal) => {
+    if (signal.type === "inspector-review") heard.push({ round: signal.round, findings: signal.findings, ledgerComments: signal.ledgerComments });
+  });
+  try {
+    process.env.FAKE_FIRST_FINDINGS = JSON.stringify([
+      { path: "src/example.ts", line: 1, title: "Posted achievement finding", body: "Needs attention.", severity: "major" },
+      { path: "src/example.ts", line: 1, title: "Another posted finding", body: "Also this.", severity: "minor" },
+    ]);
+    writeGithubState();
+    goLive();
+    adopt(803);
+    await runOneSweep();
+    assert.equal(readGithubState().posts.length, 1, "round 1 posted its two findings");
+    // The author pushes; the next round reviews the new head and raises nothing new.
+    writeGithubState({ ...readGithubState(), headSha: "head-2" });
+    await runOneSweep();
+    assert.deepEqual(heard, [
+      { round: 1, findings: 2, ledgerComments: 2 },
+      { round: 2, findings: 0, ledgerComments: 2 },
+    ]);
+  } finally {
+    stop();
+  }
 });
 
 // ---- Refusals ----

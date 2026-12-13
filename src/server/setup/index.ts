@@ -3,7 +3,11 @@ import { mcpTrustStatus } from "./mcp-trust.ts";
 import { codeRabbitAuthReading, codeRabbitVersionReading, CODERABBIT_MANAGED_ENV, type CodeRabbitVersionReading } from "../workflows/coderabbit.ts";
 import { shellCommand } from "../terminal/shell.ts";
 import { scrubCheckEnv } from "../workflows/check-env.ts";
-import { readToken } from "../../shared/harness-runtime.mjs";
+import { join } from "node:path";
+import { ENTERPRISE_PACKAGES_FLAG } from "@shared/enterprise-packages.ts";
+import { readEnterprisePackages } from "./enterprise-packages.ts";
+import { expandPiAgentDir } from "./pi-package.ts";
+import { stateDir, readToken } from "../../shared/harness-runtime.mjs";
 import { cleanupAgentSubprocessEnv } from "../agent-subprocess-env.ts";
 import { canInstallPiExtension } from "../environment/pi-extension.ts";
 import type { AgentType } from "@shared/types.ts";
@@ -22,7 +26,7 @@ import {
   SETUP_DEPENDENCY_DISPLAY_ORDER,
   SETUP_DEPENDENCY_INFO,
   SETUP_FAMILY_IDS,
-  setupFamilyFlagOn,
+  setupDependencyFlagOn,
   SETUP_FLAG_INPUTS,
   setupReadingFlags,
   TERMINAL_PAIR_INFO,
@@ -34,7 +38,8 @@ import {
 } from "@shared/setup-catalog.ts";
 import type { TerminalBackendId } from "@shared/terminal.ts";
 
-import { acliBin, ghBin } from "../config.ts";
+import { readFactoryApiKey } from "../factory-droid/credentials.ts";
+import { STATE_DIR, acliBin, ghBin } from "../config.ts";
 import { JiraConfigSchema } from "@shared/task-source.ts";
 import { getTaskSourcesConfig } from "../task-sources/config.ts";
 import { firstLine, siteHost } from "../task-sources/jira.ts";
@@ -46,8 +51,8 @@ import { PIPELINE_PROVIDERS } from "../pipelines/providers.ts";
 import { conductorIntegrationEnabled } from "../pipelines/availability.ts";
 import { availableSetupDependencyIds } from "@shared/conductor-integration.ts";
 import { readCatalog } from "../skills/catalog.ts";
-import { getSkillsConfig } from "../skills/config.ts";
-import { desiredSkillIds, skillDrift, skillsDirs } from "../skills/reconcile.ts";
+import { getSkillsConfig, installedSkillsDirs } from "../skills/config.ts";
+import { desiredSkillIds, skillDrift } from "../skills/reconcile.ts";
 import { binUnsupportedReason, resolveBin } from "../terminal/bin.ts";
 import { cmuxControlProbe } from "../terminal/cmux.ts";
 import { herdrServerProbe } from "../terminal/herdr.ts";
@@ -64,6 +69,9 @@ import { locateExecutable, loginShellVariables } from "../executables/locator.ts
 import { MIN_NODE_MAJOR, nodePrerequisiteMessage } from "../../../scripts/init-prerequisites.mjs";
 import { servingRuntime } from "../owned-runtime.ts";
 import type { FeatureFlagId } from "@shared/feature-flags.ts";
+import { AGY_SIGN_IN_COMMAND } from "@shared/gemini-sign-in.ts";
+import { AGY_MINIMUM_VERSION, AGY_UPDATE_COMMAND, agyVersionAtLeast } from "../agy/version.ts";
+import { AGY_PROBE_TIMEOUT_MS, readAgySignIn, readAgyVersion } from "./agy.ts";
 import { voiceMicrophoneSetupStatus, voiceModelSetupStatus } from "@shared/voice-models.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { voiceModelManager } from "../voice/models.ts";
@@ -93,6 +101,7 @@ const AGENT_EXECUTABLE: Record<AgentType, ExecutableId> = {
   claude: "claude",
   codex: "codex",
   pi: "pi",
+  gemini: "agy",
 };
 
 async function present(bin: string, deps: SetupDeps, id?: ExecutableId): Promise<SetupStatus> {
@@ -156,6 +165,62 @@ async function ghCliStatus(deps: SetupDeps): Promise<SetupStatus> {
     };
   }
   return status;
+}
+
+/** The Antigravity CLI: where it is and which version, from `agy --version` alone. */
+async function agyCliStatus(deps: SetupDeps): Promise<SetupStatus> {
+  const status = await present("agy", deps, "agy");
+  if (status.state !== "satisfied") return status;
+  const version = readAgyVersion(await deps.runCommand(status.evidence, ["--version"], undefined, AGY_PROBE_TIMEOUT_MS));
+  if (!version) {
+    return {
+      ...status,
+      state: "unknown",
+      why: "Mission Control found the Antigravity CLI but could not read its version. Run `agy --version` in a terminal to check it.",
+      evidence: status.evidence,
+    };
+  }
+  const evidence = `${status.evidence} (Antigravity CLI ${version})`;
+  // Gemini sessions refuse an agy older than the one the driver was measured against (D16).
+  if (!agyVersionAtLeast(version)) {
+    return {
+      ...status,
+      state: "needs-setup",
+      why: `The installed Antigravity CLI ${version} is older than ${AGY_MINIMUM_VERSION}, which Gemini sessions need. Run \`${AGY_UPDATE_COMMAND}\` in a terminal, then press Re-check.`,
+      evidence,
+    };
+  }
+  return { ...status, evidence };
+}
+
+/**
+ * Whether the Antigravity CLI is signed in, from `agy usage --json`: read-only, bounded, and
+ * no prompt sent. Only the verdict is shown; the quota it printed stays here (`readAgySignIn`).
+ */
+async function agyAuthStatus(deps: SetupDeps): Promise<SetupStatus> {
+  const installed = await present("agy", deps, "agy");
+  if (installed.state !== "satisfied") {
+    return { state: "needs-setup", why: "Install the Antigravity CLI first, press Re-check, then sign in.", evidence: null };
+  }
+  const result = await deps.runCommand(installed.evidence, ["usage", "--json"], undefined, AGY_PROBE_TIMEOUT_MS);
+  switch (readAgySignIn(result)) {
+    case "signed-in":
+      return { state: "satisfied", evidence: "Signed in to Antigravity" };
+    case "signed-out":
+      return {
+        state: "needs-setup",
+        why: `The Antigravity CLI is installed but not signed in. Run \`${AGY_SIGN_IN_COMMAND}\` in a terminal, then press Re-check.`,
+        evidence: null,
+      };
+    case "unknown":
+      return {
+        state: "unknown",
+        why: result.outcomeUnknown
+          ? "agy did not answer `agy usage --json` in time. Press Re-check."
+          : "agy answered, but Mission Control could not tell whether it is signed in. Run `agy usage` in a terminal to check.",
+        evidence: null,
+      };
+  }
 }
 
 async function nodeRuntimeStatus(deps: SetupDeps): Promise<SetupStatus> {
@@ -263,6 +328,10 @@ async function skillStatus(deps: SetupDeps): Promise<SetupStatus> {
   }
   if (reading.problems.length > 0) {
     return { state: "needs-setup", why: reading.problems.join(" "), evidence };
+  }
+  // No folder is filled when every harness gets its skills per session and the global switch is off.
+  if (reading.directories.length === 0) {
+    return { state: "satisfied", evidence: `${reading.configured} enabled, loaded in each session Mission Control starts` };
   }
   return { state: "satisfied", evidence: `${reading.configured} enabled across ${reading.directories.join(", ")}` };
 }
@@ -551,6 +620,12 @@ export const SETUP_PROBES: Record<ActiveSetupDependencyId, SetupProbe> = {
   "acli-cli": (deps) => present(acliBin(), deps, "acli"),
   "acli-auth": acliAuthStatus,
   "coderabbit-auth": codeRabbitAuthStatus,
+  "factory-droid-cli": (deps) => present("droid", deps, "droid"),
+  "agy-cli": agyCliStatus,
+  "agy-auth": agyAuthStatus,
+  "factory-droid-key": async (deps) => (await deps.factoryKeyPresent?.())
+    ? { state: "satisfied", evidence: "Key file present (not validated)" }
+    : { state: "missing" },
   "voice-model": async (deps) => voiceModelSetupStatus((deps.voiceModel ?? (() => voiceModelManager.state()))()),
   "voice-microphone": async (deps) => {
     const reading = (deps.voiceMicrophone ?? (() => voiceStateStore.microphoneReading()))();
@@ -654,6 +729,7 @@ export function defaultSetupDeps(): SetupDeps {
   const environment = defaultEnvironmentDeps();
   return {
     environment,
+    piAgentDir: expandPiAgentDir(process.env.PI_CODING_AGENT_DIR, environment.homeDir),
     mcpTrust: mcpTrustStatus,
     runtime: servingRuntime,
     canInstallPiExtension,
@@ -672,6 +748,7 @@ export function defaultSetupDeps(): SetupDeps {
     backendUnsupported: (id) => binUnsupportedReason(terminalBackendBin(id)),
     herdrServer: () => herdrServerProbe(),
     cmuxControl: () => cmuxControlProbe(),
+    factoryKeyPresent: async () => Boolean(await readFactoryApiKey(STATE_DIR)),
     ghBin,
     processEnv: () => process.env,
     loginShellVariableNames: async (names) => Object.keys(await loginShellVariables(names)),
@@ -687,7 +764,9 @@ export function defaultSetupDeps(): SetupDeps {
     skills: (): SetupSkillsRead => {
       const config = getSkillsConfig();
       const catalog = readCatalog();
-      const directories = skillsDirs();
+      // The folders the config fills. One the session-scoped-skills cleanup retired holds none
+      // of our links on purpose, so it is neither listed nor checked for drift.
+      const directories = installedSkillsDirs(config);
       return {
         enabled: config.enabled,
         readable: catalog.readable,
@@ -742,13 +821,16 @@ export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Pro
   const targets = deps.terminalTargets();
   const showMacosTerminal = targets.some(({ id }) => id === MACOS_TERMINAL_ID);
   const dependencyIds = availableSetupDependencyIds(deps.conductorIntegration?.() ?? conductorIntegrationEnabled())
-    .filter((id) => setupFamilyFlagOn(SETUP_DEPENDENCY_INFO[id].family, flagEnabled))
+    .filter((id) => setupDependencyFlagOn(id, flagEnabled))
     .filter((id) => id !== MACOS_TERMINAL_ID || showMacosTerminal);
-  const [probed, environment, repositories] = await Promise.all([
+  const [probed, environment, repositories, catalog] = await Promise.all([
     // A fresh object per check: per-check readings shared between rows key on it.
     Promise.all(dependencyIds.map((id) => runProbe(id, scoped))),
     deps.environmentChecks(deps.environment),
     indexedRepositoriesRow(deps),
+    flagEnabled(ENTERPRISE_PACKAGES_FLAG)
+      ? readEnterprisePackages(deps.environment, join(stateDir(), "enterprise-packages.json"), deps.piAgentDir)
+      : undefined,
   ]);
   const probeById = new Map(dependencyIds.map((id, i) => [id, probed[i]!]));
   const usable = targets.find((target) => target.unavailable === null);
@@ -767,7 +849,10 @@ export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Pro
       const info = SETUP_DEPENDENCY_INFO[id];
       const probe = probeById.get(id);
       if (probe && info.family === family) {
+        const agent = DEPENDENCY_AGENT[id];
+        const recommendations = agent && catalog?.byHarness[agent];
         rows.push({
+          ...(recommendations && { recommendations }),
           rowId: { source: "dependency", id },
           label: info.label,
           family: info.family,
@@ -788,6 +873,7 @@ export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Pro
   if (pruned.changed) deps.writeBannerDismissal(pruned.dismissal);
   return {
     rows,
+    ...(catalog?.error && { packageCatalogError: catalog.error }),
     ...(deps.runtime ? { runtime: deps.runtime() } : {}),
     piCliReady: probeById.get("pi-cli")?.status.state === "satisfied",
     piExtensionInstallAvailable: (deps.canInstallPiExtension?.() ?? false) && environment.find((check) => check.id === "pi-extension")?.ready !== true,

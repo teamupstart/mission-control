@@ -13,6 +13,7 @@ import type {
 } from "../src/shared/workflow.ts";
 import { emptyWorkflowCommandView } from "../src/shared/workflow.ts";
 import type { LlmRunner, LlmRunnerId } from "../src/shared/llm.ts";
+import { LEASE_OWNED_SLOT_STATE_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { openDb } from "../src/server/db.ts";
 import { CHECK_WORKTREES_DIR } from "../src/server/config.ts";
 import { verifyPinnedBase } from "../src/server/dispatcher.ts";
@@ -51,6 +52,7 @@ import { isolatedGit } from "../src/server/worktrees/orphaned-task-checkout.ts";
 import { inspectPooledCheckInputs } from "../src/server/worktrees/check-inputs.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
 import { deferred } from "./helpers/deferred.ts";
+import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { stallCheckWalk, stalledCheckWalkUrl } from "./helpers/stalled-check-walk.ts";
@@ -155,8 +157,14 @@ const LOCK_CLAIM = claimOf({ steps: [{ argv: ["yarn", "install"] }], fingerprint
 
 test("a check lease runs the pool's claim in its slot, and a matching fingerprint skips it", async () => {
   const { clone, sha } = repository("mission-check-claim-runs-");
-  const fake = steps(() => ok);
-  const leases = checkLeases(worktrees(LOCK_CLAIM, fake.runClaimStep));
+  const fake = steps(({ cwd }) => {
+    mkdirSync(join(cwd, "deps"));
+    writeFileSync(join(cwd, "deps/cache"), "warm");
+    return ok;
+  });
+  const leases = checkLeases(worktrees(LOCK_CLAIM, fake.runClaimStep, true, {
+    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths: ["deps"] }),
+  }));
   let starts = 0;
 
   const first = attempt();
@@ -172,8 +180,6 @@ test("a check lease runs the pool's claim in its slot, and a matching fingerprin
   assert.equal(leaseRows.get(first.attemptId)?.provider, "mission");
   assert.deepEqual(await leases.releaseForAttempt(first.attemptId), { outcome: "returned" });
 
-  mkdirSync(join(path, "deps"), { recursive: true });
-  writeFileSync(join(path, "deps/cache"), "warm");
   const second = attempt();
   assert.equal(
     await leases.acquireForAttempt({
@@ -865,6 +871,7 @@ const policy = () => ({
   retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
   checksEnabled: true,
   skipPassedJudges: true,
+  autoTrustRepos: false,
 });
 
 const catalog = (slot: WorkflowCheckSlot): WorkflowCommandView => ({
@@ -1087,7 +1094,8 @@ for (const observation of ["occupied", "unknown"] as const) {
   });
 }
 
-test("a failed contamination scan blocks the check lease and preserves the slot", async () => {
+test("a failed contamination scan blocks the check lease and preserves the slot", async (t) => {
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, false);
   const { clone, sha } = repository("mission-check-scan-failure-");
   const fake = steps(() => ok);
   let failScanFor: string | null = null;
@@ -1151,7 +1159,8 @@ test("a failed contamination scan blocks the check lease and preserves the slot"
   }
 });
 
-test("reused check slots keep Go that installed Node packages ship, and quarantine Go edited or added beside it", async () => {
+test("reused check slots keep Go that installed Node packages ship, and quarantine Go edited or added beside it", async (t) => {
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, false);
   ensureNativeStateLockAddon();
   const { clone, origin } = repository("mission-check-node-go-");
   writeFileSync(join(origin, ".gitignore"), "node_modules/\n");
@@ -1229,7 +1238,8 @@ test("reused check slots keep Go that installed Node packages ship, and quaranti
   }
 });
 
-test("reused check slots reject ignored Go source before claims or commands and preserve it", async () => {
+test("reused check slots reject ignored Go source before claims or commands and preserve it", async (t) => {
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, false);
   const { clone, origin } = repository("mission-check-contamination-");
   writeFileSync(join(origin, ".gitignore"), "deps/\n.local/\n.pipeline/\n");
   writeFileSync(join(origin, "main.go"), "package main\nfunc main() {}\n");
@@ -1289,7 +1299,8 @@ test("reused check slots reject ignored Go source before claims or commands and 
   for (const relative of residue) assert.equal(readFileSync(join(path, relative), "utf8"), bytes);
 });
 
-test("duplicate check contamination quarantines only the first slot within the breaker window", async () => {
+test("duplicate check contamination quarantines only the first slot within the breaker window", async (t) => {
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, false);
   const { clone, sha } = repository("mission-check-contamination-duplicate-");
   const fake = steps(() => ok);
   let now = Date.now();
@@ -1392,7 +1403,8 @@ async function releaseGoFixtures(
   return leases;
 }
 
-test("simultaneous matching findings quarantine only one slot in a pool", { timeout: 10_000 }, async () => {
+test("simultaneous matching findings quarantine only one slot in a pool", { timeout: 10_000 }, async (t) => {
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, false);
   const repo = repository("mission-check-contamination-concurrent-");
   const fake = steps(() => ok);
   const bothInspected = deferred();
@@ -1448,7 +1460,8 @@ test("simultaneous matching findings quarantine only one slot in a pool", { time
   assert.equal(leaseRows.listLive().length, 0);
 });
 
-test("the contamination breaker matches the full path set within one pool", async () => {
+test("the contamination breaker matches the full path set within one pool", async (t) => {
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, false);
   const firstRepo = repository("mission-check-path-set-first-");
   const secondRepo = repository("mission-check-path-set-second-");
   const fake = steps(() => ok);
@@ -1490,6 +1503,7 @@ test("the contamination breaker matches the full path set within one pool", asyn
 });
 
 test("a failed duplicate cancellation reports the unconfirmed reservation without quarantining it", async (t) => {
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, false);
   const repo = repository("mission-check-contamination-cancel-");
   const fake = steps(() => ok);
   const manager = worktrees(LOCK_CLAIM, fake.runClaimStep, true, {
@@ -1521,7 +1535,8 @@ test("a failed duplicate cancellation reports the unconfirmed reservation withou
   assert.ok(manager.store.cancelReservation(pending.id, pending.version, pending.activeLeaseId, Date.now()));
 });
 
-test("a check waiting behind a stalled nested walk returns its untouched slot to available", { timeout: 15_000 }, async () => {
+test("a check waiting behind a stalled nested walk returns its untouched slot to available", { timeout: 15_000 }, async (t) => {
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, false);
   ensureNativeStateLockAddon();
   const { clone, sha } = repository("mission-check-contamination-capacity-");
   const fake = steps(() => ok);
@@ -1579,6 +1594,7 @@ test("a check waiting behind a stalled nested walk returns its untouched slot to
 });
 
 test("an unconfirmed contamination quarantine reports the failed transition and returns the reservation", async (t) => {
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, false);
   const { clone, sha } = repository("mission-check-contamination-quarantine-write-");
   const fake = steps(() => ok);
   const manager = worktrees(LOCK_CLAIM, fake.runClaimStep);
@@ -1609,6 +1625,7 @@ test("an unconfirmed contamination quarantine reports the failed transition and 
 });
 
 test("a refused observation quarantine returns the unused reservation and preserves checkout files", async (t) => {
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, false);
   const repo = repository("mission-check-observation-quarantine-write-");
   const fake = steps(() => ok);
   const reason = "Pool contamination inspection could not complete: nested repository walk exceeded its entry limit";
@@ -1635,11 +1652,76 @@ test("a refused observation quarantine returns the unused reservation and preser
   assert.equal(leaseRows.listLive().length, 0);
 });
 
+// ---- #2088: a check command that reinstalls its dependencies -------------------------------
+
+/**
+ * The sweep's real budget is 250,000 visits or 30 seconds per pass, which a 141,000-file
+ * `yarn install --immutable` plus its `.yarn` cache exhausts. The same shape is reproduced at a
+ * test's scale by giving the sweep a 2,000-visit budget.
+ */
+function reinstallBudget() {
+  let visited = 0;
+  return (visits = 1) => {
+    visited += visits;
+    if (visited > 2_000) throw new Error("Ignored entry inventory exceeded its observation budget");
+  };
+}
+
+/** The check's own Command: installs a node_modules tree and a .yarn cache, then exits 0. */
+const REINSTALLING_CHECK = [process.execPath, "-e", `
+  const fs = require("node:fs");
+  for (let d = 0; d < 20; d++) {
+    fs.mkdirSync("node_modules/pkg-" + d, { recursive: true });
+    for (let f = 0; f < 100; f++) fs.writeFileSync("node_modules/pkg-" + d + "/f" + f + ".js", "");
+  }
+  fs.mkdirSync(".yarn/cache", { recursive: true });
+  for (let f = 0; f < 3000; f++) fs.writeFileSync(".yarn/cache/pkg-" + f + ".zip", "zip");
+  console.log("installed");
+`];
+
+function reinstallingCheck(t: TestContext, leaseOwned: boolean) {
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, true);
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, leaseOwned);
+  const { origin, clone } = repository(`mission-check-reinstall-${leaseOwned ? "on" : "off"}-`);
+  writeFileSync(join(origin, ".gitignore"), "deps/\nnode_modules/\n.yarn/\n");
+  writeFileSync(join(origin, "package.json"), "{}");
+  gitIn(origin, "add", ".gitignore", "package.json");
+  gitIn(origin, "commit", "-qm", "a yarn workspace");
+  gitIn(clone, "fetch", "-q", "origin");
+  const sha = gitIn(clone, "rev-parse", "origin/main");
+  const manager = worktrees(null, steps(() => ok).runClaimStep, true, { sweepObservation: { createBudget: reinstallBudget } });
+  const runtime = new CheckRuntime(checkLeases(manager), { leaseStore: leaseRows, timeoutMs: 60_000 });
+  const run = () => runtime.executorFor(attempt())({ slot: "test", repoRoot: clone, headSha: sha, workingSubpath: "", command: REINSTALLING_CHECK });
+  return { manager, run };
+}
+
+test("#2088 reproduction: with the flag off, a passing check that reinstalls its dependencies is withheld and its slot quarantined", async (t) => {
+  const { manager, run } = reinstallingCheck(t, false);
+  const checked = await run();
+  assert.equal(checked.kind, "infrastructure", JSON.stringify(checked));
+  assert.match("reason" in checked ? String(checked.reason) : "",
+    /ran and exited 0, but its result is withheld because its pooled worktree could not be accounted for: .*exceeded its observation budget/);
+  const [slot] = manager.store.slots();
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot?.quarantineCategory, "observation");
+});
+
+test("#2088 fixed: with Lease-owned slot state on, the same check passes and returns its slot on every retry", async (t) => {
+  const { manager, run } = reinstallingCheck(t, true);
+  for (const retry of [1, 2, 3]) {
+    const checked = await run();
+    assert.equal(checked.kind, "exited", `retry ${retry}: ${JSON.stringify(checked)}`);
+    assert.equal(checked.kind === "exited" && checked.exitCode, 0);
+    const [slot] = manager.store.slots();
+    assert.equal(slot?.state, "available", `retry ${retry}`);
+    assert.equal(slot?.quarantineReason, null);
+    assert.equal(existsSync(join(slot!.path, "node_modules")), false);
+    assert.equal(existsSync(join(slot!.path, ".yarn")), false);
+  }
+});
+
 async function targetCommitCheck(t: TestContext, scenario: "enforce" | "report-only" | "report-only-before-reset" | "incomplete" | "selective-clean") {
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
-  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, true);
   const { origin, clone } = repository("mission-check-sweep-");
   const ignore = "deps/\nnode_modules/\n.build/\n.pipeline/\n.local/\n";
   writeFileSync(join(origin, ".gitignore"), ignore);
@@ -1787,7 +1869,7 @@ test("report-only check acquisition reports outgoing debris and releases the res
   });
   assert.equal(checked.kind, "infrastructure", JSON.stringify(checked));
   assert.equal(checked.started, false);
-  assert.match(checked.reason, /Report-only sweep found ignored residue\. Check deferred/);
+  assert.match(checked.reason, /Report-only sweep found ignored residue\. Slot not used/);
   const prefix = "[worktrees] ";
   const manifests = log.mock.calls.map(call => call.arguments[0])
     .filter(line => typeof line === "string" && line.startsWith(prefix))
@@ -1838,10 +1920,7 @@ for (const scenario of ["report-only", "incomplete"] as const) {
 }
 
 test("idle dependency inventory failure quarantines the reused slot before the check claim or command starts", async (t) => {
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
-  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, true);
   const { origin, clone, sha } = repository("mission-check-idle-dependency-");
   const claim = steps(() => ok);
   const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
@@ -1886,10 +1965,7 @@ test("idle dependency inventory failure quarantines the reused slot before the c
 });
 
 test("a transient idle dependency inventory failure reuses the same check slot after a successful retry", async (t) => {
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
-  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, true);
   const { clone, sha } = repository("mission-check-idle-retry-");
   const retry = t.mock.fn(async (): Promise<void> => {
     assert.equal(manager.store.slot(slotId)?.state, "available");
@@ -1938,10 +2014,7 @@ test("a transient idle dependency inventory failure reuses the same check slot a
 });
 
 test("a preview check refuses to start when its claim edits a tracked file inside a kept root", async (t) => {
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
-  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, true);
   const { origin, clone } = repository("mission-check-tracked-dependency-");
   const tracked = "node_modules/tracked.js";
   writeFileSync(join(origin, "package.json"), "{}");
@@ -1984,10 +2057,7 @@ test("a preview check refuses to start when its claim edits a tracked file insid
 });
 
 test("a stale dependency claim installs the incoming workspace after the sweep clears ignored debris", async (t) => {
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
-  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, true);
   const { origin, clone, sha } = repository("mission-check-uninstalled-workspace-");
   const claim = steps(({ cwd }) => {
     if (readFileSync(join(cwd, "lock.txt"), "utf8") === "v2\n") {
@@ -2045,10 +2115,7 @@ for (const ignored of [true, false]) {
   const name = ignored ? "a cached claim reinstalls when cleanup retires its dependency root"
     : "selective clean invalidates the cached claim before cleaning an ordinary dependency root";
   test(name, async t => {
-    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-    const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
-    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
-    t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+    overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, true);
     const { origin, clone } = repository("mission-check-retired-install-");
     if (!ignored) {
       writeFileSync(join(origin, ".gitignore"), "");
@@ -2090,10 +2157,7 @@ for (const ignored of [true, false]) {
 for (const idleChange of ["none", "added", "edited"] as const) {
   for (const transition of ["change preservePaths", "disable preview"] as const) {
     test(`retiring an ordinary install after release protects idle work: ${idleChange}, ${transition}`, async t => {
-      const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-      const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
-      applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
-      t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+      const setSweep = overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, true);
       const { origin, clone } = repository("mission-idle-install-policy-");
       writeFileSync(join(origin, ".gitignore"), transition === "disable preview" ? "new-install/\n" : "");
       gitIn(origin, "commit", "-qam", "leave install paths unignored");
@@ -2118,7 +2182,7 @@ for (const idleChange of ["none", "added", "edited"] as const) {
       const extra = join(path, "deps/local-work");
       assert.ok(manager.store.slot(slotId)?.returnedInstallProof);
       installRoot = "new-install";
-      if (transition === "disable preview") applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+      if (transition === "disable preview") setSweep(false);
       else preservePaths = [installRoot];
       if (idleChange === "added") writeFileSync(extra, "local edits");
       if (idleChange === "edited") writeFileSync(installed, "local edits");
@@ -2144,10 +2208,7 @@ for (const idleChange of ["none", "added", "edited"] as const) {
 
 for (const extraOutput of [false, true]) {
   test(`disabling the sweep reuses the legacy fingerprint with preview-only output: ${extraOutput}`, async t => {
-    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-    const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
-    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
-    t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+    const setSweep = overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, true);
     const { origin, clone } = repository("mission-preview-off-cache-");
     writeFileSync(join(origin, ".gitignore"), "deps/\nbuild.log\n");
     gitIn(origin, "commit", "-qam", "ignore the optional build log");
@@ -2166,9 +2227,9 @@ for (const extraOutput of [false, true]) {
     const first = await acquire();
     assert.equal(first.outcome, "acquired", JSON.stringify(first));
     assert.equal(Boolean(manager.store.slot(first.lease.slotId)?.depsInstalledRoots), !extraOutput);
-    if (extraOutput) applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+    if (extraOutput) setSweep(false);
     assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
-    if (!extraOutput) applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+    if (!extraOutput) setSweep(false);
     assert.equal(existsSync(join(first.lease.path, "build.log")), extraOutput);
     const next = await acquire();
     assert.equal(next.outcome, "acquired", JSON.stringify(next));
@@ -2184,10 +2245,7 @@ for (const { keepIgnored, extraOutput } of [
   { keepIgnored: false, extraOutput: true }, { keepIgnored: true, extraOutput: true },
 ]) {
   test(`legacy reset after disabling preview checks the warm install (ignored: ${keepIgnored}, extra output: ${extraOutput})`, async t => {
-    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-    const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
-    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
-    t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+    const setSweep = overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, true);
     const { origin, clone } = repository("mission-preview-off-rules-");
     writeFileSync(join(origin, ".gitignore"), "deps/\nbuild.log\n");
     gitIn(origin, "commit", "-qam", "ignore optional install log");
@@ -2206,14 +2264,14 @@ for (const { keepIgnored, extraOutput } of [
     const acquire = (baseSha: string) => manager.acquire({ repositoryPath: clone, baseSha, runClaim: true, owner: { kind: "check", key: "build" } });
     const first = await acquire(sha);
     assert.equal(first.outcome, "acquired", JSON.stringify(first));
-    if (extraOutput) applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+    if (extraOutput) setSweep(false);
     assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
     const { path, slotId } = first.lease;
     const returned = manager.store.slot(slotId)!;
     assert.equal(Boolean(returned.depsInstalledRoots), !extraOutput);
     assert.equal(returned.depsRequireSelectiveReset, false);
     assert.equal(returned.returnedInstallProof, null);
-    if (!extraOutput) applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+    if (!extraOutput) setSweep(false);
     writeFileSync(join(origin, ".gitignore"), (keepIgnored ? "deps/\n" : "") + "replacement/\nbuild.log\n");
     gitIn(origin, "commit", "-qam", "update install ignore rules without changing the lockfile");
     gitIn(clone, "fetch", "origin");
@@ -2229,10 +2287,7 @@ for (const { keepIgnored, extraOutput } of [
 }
 
 test("disabling the sweep invalidates a claim before legacy return cleans its ordinary install", async t => {
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
-  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  const setSweep = overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, true);
   const { origin, clone, sha: ignoredSha } = repository("mission-preview-off-ordinary-");
   writeFileSync(join(origin, ".gitignore"), "");
   gitIn(origin, "commit", "-qam", "keep the install as ordinary untracked output");
@@ -2253,7 +2308,7 @@ test("disabling the sweep invalidates a claim before legacy return cleans its or
   assert.equal(gitIn(path, "ls-files", "--others", "--exclude-standard"), "deps/installed");
   assert.ok(manager.store.slot(slotId)?.depsFingerprint);
 
-  applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+  setSweep(false);
   assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
   assert.equal(existsSync(join(path, "deps/installed")), false);
   assert.equal(manager.store.slot(slotId)?.depsFingerprint, null);
@@ -2268,10 +2323,7 @@ test("disabling the sweep invalidates a claim before legacy return cleans its or
 
 for (const ignored of [true, false]) {
   test(`a reset collision inside a warm install invalidates the cached claim (ignored=${ignored})`, async t => {
-    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-    const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
-    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
-    t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+    overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, true);
     const { origin, clone } = repository("mission-displaced-install-");
     if (!ignored) {
       writeFileSync(join(origin, ".gitignore"), "");
@@ -2318,10 +2370,7 @@ for (const ignored of [true, false]) {
 }
 
 test("a .bin alias to a renamed tracked executable is archived and reinstalled", async t => {
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
-  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, true);
   const { origin, clone } = repository("mission-renamed-executable-");
   writeFileSync(join(origin, "package.json"), "{}");
   writeFileSync(join(origin, ".gitignore"), "node_modules/\n");
@@ -2359,10 +2408,7 @@ test("a .bin alias to a renamed tracked executable is archived and reinstalled",
 });
 
 test("return archives an install-created link when only its tracked intermediate hop disappears", async t => {
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
-  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, true);
   const { origin, clone } = repository("mission-retired-hop-");
   writeFileSync(join(origin, "package.json"), "{}");
   writeFileSync(join(origin, ".gitignore"), "node_modules/\n");
@@ -2402,10 +2448,7 @@ test("return archives an install-created link when only its tracked intermediate
 });
 
 test("return archives the installed link to a retired workspace and the next check rebuilds it", async (t) => {
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
-  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, true);
   const { origin, clone } = repository("mission-check-retired-workspace-");
   writeFileSync(join(origin, "package.json"), "{}");
   writeFileSync(join(origin, ".gitignore"), "node_modules/\ncache/\n");

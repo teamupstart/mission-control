@@ -1,3 +1,4 @@
+import { FEATURE_FLAGS } from "../src/shared/feature-flag-registry.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
@@ -36,7 +37,14 @@ import type { ShapingSettings } from "../src/web/useShapingSettings.ts";
  * each control's panel renders its anchor, and a panel withheld by its flag would pass for the
  * wrong reason. Availability under each flag is pinned below and in the sidebar render test.
  */
-const FLAGS_ON = { enableAll: true, overrides: {} };
+// `enableAll` leaves opt-in previews off, so each is named here too: a category behind one is
+// swept like any other.
+const FLAGS_ON = {
+  enableAll: true,
+  overrides: Object.fromEntries(
+    (FEATURE_FLAGS as readonly { id: string; optIn?: boolean }[]).filter((flag) => flag.optIn).map((flag) => [flag.id, true]),
+  ),
+};
 const FLAGS_OFF = { enableAll: false, overrides: {} };
 const SETTINGS_CONTROLS = settingsControls(FLAGS_ON);
 const VISIBLE_SETTINGS_CATEGORIES = visibleSettingsCategories(FLAGS_ON);
@@ -184,15 +192,16 @@ function renderedAnchors(): Set<string> {
     }));
     for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
   }
-  // Voice shows one tab at a time too, selected during render by a deep link.
+  // Voice shows one tab at a time too, selected during render by a deep link. Its previews are
+  // on, as the page's are, so a preview's group (Custom words) is rendered with its tab.
   for (const tab of VOICE_SETTINGS_TABS) {
-    const html = renderToStaticMarkup(createElement(VoiceSettingsPanel, {
+    const html = renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: FLAGS_ON }, createElement(VoiceSettingsPanel, {
       state: VOICE_STATE,
       voice: null,
       onNavigate: () => {},
       jumpAnchor: tab.anchors[0],
       jumpRequestId: 1,
-    }));
+    })));
     for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
   }
   return anchors;
@@ -434,6 +443,7 @@ test("controls that need operator context stay on their settings panels", () => 
     "inspector-enabled",
     "inspector-mode",
     "session-settings-access",
+    "skills-global-install",
     "telemetry-collect",
     "telemetry-product",
     "workflow-checks",

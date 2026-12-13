@@ -18,6 +18,7 @@ import {
   type RepositoryResult,
   type RepositoryQueryAuditMetadata,
   type RepositoryEvidenceHandle,
+  REPOSITORY_MAX_BLOB_BYTES,
 } from "@shared/repository-access.ts";
 import {
   approvedPath,
@@ -28,6 +29,8 @@ import { repositoryGit } from "./git.ts";
 import type { z } from "zod";
 
 type Code = NonNullable<RepositoryResult["code"]>;
+/** Output ceiling for Git commands other than blob reads (trees, commits, blame). */
+const COMMAND_OUTPUT_BYTES = 1048576;
 class Refusal extends Error {
   constructor(readonly code: Code) {
     super(code);
@@ -81,7 +84,16 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
   let bytesServed = 0;
   let auditBroken = false;
   let tail: Promise<unknown> = Promise.resolve();
-  const git = async (args: string[], signal: AbortSignal): Promise<Buffer> => {
+  // Git's output buffer bounds daemon memory, not the response: every call result is
+  // paged separately by `callBytes`. Command output stays at 1 MiB; a blob may be as large
+  // as any object a snapshot can hold, because a window is cut only after the whole text
+  // is scrubbed.
+  const git = async (
+    args: string[],
+    signal: AbortSignal,
+    maxBuffer = COMMAND_OUTPUT_BYTES,
+    overflow: Code = "budget_exhausted",
+  ): Promise<Buffer> => {
     try {
       return await repositoryGit(
         options.gitBinary,
@@ -89,21 +101,15 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
         args,
         signal,
         budgets.callMs,
-        Math.max(budgets.callBytes, 1048576),
+        maxBuffer,
       );
     } catch (error) {
       if (
         (error as NodeJS.ErrnoException).code ===
         "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
       )
-        throw new Refusal("budget_exhausted");
-      if (signal.aborted)
-        throw new Refusal(
-          signal.reason instanceof DOMException &&
-          signal.reason.name === "TimeoutError"
-            ? "timeout"
-            : "cancelled",
-        );
+        throw new Refusal(overflow);
+      signal.throwIfAborted();
       throw new Refusal("unavailable");
     }
   };
@@ -119,7 +125,7 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
     return record;
   };
   const blob = async (id: string, signal: AbortSignal): Promise<Buffer> =>
-    git(["cat-file", "blob", id], signal);
+    git(["cat-file", "blob", id], signal, REPOSITORY_MAX_BLOB_BYTES, "oversized");
   const treeEntry = async (tree: string, path: string, signal: AbortSignal) => {
     allow(path);
     const output = await git(["ls-tree", "-z", tree, "--", path], signal);
@@ -144,7 +150,7 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
       data = await blob(id, signal);
     } catch (error) {
       signal.throwIfAborted();
-      if (error instanceof Refusal && error.code === "budget_exhausted")
+      if (error instanceof Refusal && error.code === "oversized")
         return { kind: "oversized" };
       throw error;
     }
@@ -619,10 +625,11 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
     calls++;
     let inputHash = hash(null);
     let readLayer: "worktree" | "index" | undefined;
+    let cancellationScope: RepositoryQueryAuditMetadata["cancellationScope"];
     const handles: RepositoryEvidenceHandle[] = [];
     try {
-      if (options.signal.aborted || callSignal?.aborted)
-        throw new Refusal("cancelled");
+      options.signal.throwIfAborted();
+      callSignal?.throwIfAborted();
       if (
         Date.now() - started >= budgets.attemptMs ||
         bytesServed + 2048 > budgets.attemptBytes
@@ -718,11 +725,13 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
             Date.now() - started >= budgets.attemptMs ||
             (scan.index === scanIndex && scan.position === offset))
           throw error;
-        // Only a call timeout is resumable. Repository errors and cancellations fail closed.
-        if (error !== timeout.reason && !(error instanceof Refusal && error.code === "timeout"))
-          throw error;
+        // Only a scan stopped by its query timer can return a partial page.
+        if (error !== timeout.reason) throw error;
         result.limit = "time";
       }
+      // The iterator can finish without yielding another item after an abort.
+      options.signal.throwIfAborted();
+      callSignal?.throwIfAborted();
       if (result.limit) {
         if (result.limit !== "time" && !result.items.length) throw new Refusal("budget_exhausted");
         result.truncated = true;
@@ -753,11 +762,15 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
       }
       bytesServed += result.bytes;
     } catch (error) {
+      // Workload shutdown takes precedence. A call's abort reason can itself be
+      // a TimeoutError, so classify by signal before interpreting the error.
+      if (options.signal.aborted) cancellationScope = "workload";
+      else if (callSignal?.aborted && error === callSignal.reason) cancellationScope = "call";
       const code =
-        error instanceof Refusal
-          ? error.code
-          : options.signal.aborted || callSignal?.aborted
-            ? "cancelled"
+        cancellationScope
+          ? "cancelled"
+          : error instanceof Refusal
+            ? error.code
             : error instanceof DOMException && error.name === "TimeoutError"
               ? "timeout"
               : "unavailable";
@@ -795,6 +808,7 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
       inputHash,
       status: result.status,
       code: result.code,
+      ...(cancellationScope === undefined ? {} : { cancellationScope }),
       bytes: result.bytes,
       items: result.itemCount,
       durationMs: Date.now() - begin,

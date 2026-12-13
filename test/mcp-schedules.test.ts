@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { rmSync, realpathSync } from "node:fs";
+import { readFileSync, rmSync, realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
@@ -21,6 +21,13 @@ const { ScheduleManager } = await import("../src/server/schedules/manager.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const { listTasks } = await import("../src/server/db.ts");
+const { mkTask } = await import("./helpers/session-fixture.ts");
+const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
+const { maintainScoutSessionCredentials } = await import("../src/server/scouts/session-credentials.ts");
+const { sessionScoutCredentialLocator } = await import("../src/server/scouts/submission-auth.ts");
+const { sessionScoutCredentialPath } = await import("../src/shared/harness-runtime.mjs");
+const { humanResidentTurn } = await import("../src/server/residents/loop-store.ts");
+const { MISSION_MCP_TOOL_HEADER } = await import("../src/shared/mission-mcp-calls.ts");
 type ReviewManager = import("../src/server/reviews.ts").ReviewManager;
 type QueueManager = import("../src/server/queue.ts").QueueManager;
 
@@ -123,6 +130,60 @@ test("MCP recurring missions use the existing durable scheduler", async (t) => {
     assert.equal(filed[0].status, "backlog");
     assert.equal(filed[0].intent, definition.template.intent);
     assert.equal(filed[0].scheduleId, saved.id);
+  });
+  await t.test("residents can pause and archive a mission, but never delete one", async () => {
+    const names = (await client.listTools()).tools.map(tool => tool.name);
+    for (const name of ["set_schedule_enabled", "archive_schedule"]) assert.ok(names.includes(name));
+    // Permanent deletion is an operator action in the dashboard; no MCP tool or alias reaches it.
+    assert.ok(!names.includes("delete_schedule"));
+    for (const action of ["set-enabled", "archive"]) {
+      assert.equal((await app.request(`/mcp/schedules/${saved.id}/${action}`, { method: "POST" })).status, 401);
+    }
+    // Copilot's `update_schedule` (a restricted-only tool, so not offered here) edits through the
+    // Missions page's own update route, behind the same token, and only for Copilot's own live
+    // session: the route checks the caller, so a session whose server does not list the tool cannot
+    // reach it either.
+    const authed = { host: "127.0.0.1", "content-type": "application/json", "x-harness-token": ensureToken() };
+    const edit = { ...definition, name: "Weekly audit", expression: "0 9 * * 1", overlapPolicy: "skip-active", missedPolicy: "coalesce-latest",
+      template: { ...definition.template, repoRoot: repo } };
+    assert.equal((await app.request(`/mcp/schedules/${saved.id}/update`, { method: "POST", body: JSON.stringify(edit) })).status, 401);
+    const stopCredentials = maintainScoutSessionCredentials(registry);
+    t.after(() => stopCredentials());
+    const credentialFor = (name: string, resident: boolean): { credential: string; runId: string | null } => {
+      const session = registry.registerSdkSession({ id: `sdk:${name}`, agent: "claude", name, cwd: `/wt/${name}`, agentSessionId: `agent:${name}` });
+      registry.upsertTask(mkTask({ id: `task-${name}`, sessionId: session.id, status: "running", worktreePath: session.cwd, ...(resident ? { kind: "resident" as const } : {}) }));
+      const runId = resident ? seedResidentRun(`task-${name}`) : null;
+      return { credential: readFileSync(sessionScoutCredentialPath(`session:${sessionScoutCredentialLocator(session.id)}`), "utf8").trim(), runId };
+    };
+    const other = credentialFor("ordinary", false);
+    const refused = await app.request(`/mcp/schedules/${saved.id}/update`, { method: "POST", body: JSON.stringify(edit),
+      headers: { ...authed, "x-mission-scout-credential": other.credential } });
+    assert.equal(refused.status, 403);
+    assert.match(((await refused.json()) as { error: string }).error, /Only Copilot's own live session/);
+    assert.equal((await app.request(`/mcp/schedules/${saved.id}/update`, { method: "POST", body: JSON.stringify(edit), headers: authed })).status, 403);
+    const copilot = credentialFor("copilot", true);
+    humanResidentTurn(copilot.runId!);
+    const asCopilot = { ...authed, "x-mission-scout-credential": copilot.credential, [MISSION_MCP_TOOL_HEADER]: "update_schedule" };
+    const edited = await app.request(`/mcp/schedules/${saved.id}/update`, { method: "POST", body: JSON.stringify(edit), headers: asCopilot });
+    assert.equal(edited.status, 200);
+    assert.equal(((await edited.json()) as MissionSchedule).name, "Weekly audit");
+    assert.equal((await call<MissionSchedule[]>("list_schedules")).find(s => s.id === saved.id)?.name, "Weekly audit");
+    const paused = await call<MissionSchedule>("set_schedule_enabled", { scheduleId: saved.id, enabled: false });
+    assert.equal(paused.enabled, false);
+    assert.equal(paused.nextRunAt, null);
+    const archived = await call<MissionSchedule>("archive_schedule", { scheduleId: saved.id });
+    assert.notEqual(archived.archivedAt, null);
+    // An archived mission cannot be edited.
+    assert.equal((await app.request(`/mcp/schedules/${saved.id}/update`, { method: "POST", body: JSON.stringify(edit), headers: asCopilot })).status, 404);
+    assert.ok(!(await call<MissionSchedule[]>("list_schedules")).some(s => s.id === saved.id));
+    assert.equal((await app.request(`/mcp/schedules/${saved.id}/delete`, {
+      method: "POST", body: JSON.stringify({ confirm: true }),
+      headers: { host: "127.0.0.1", "content-type": "application/json", "x-harness-token": ensureToken() },
+    })).status, 404);
+    // The task it filed is untouched and keeps its provenance.
+    const filed = listTasks().filter(task => task.scheduleId === saved.id);
+    assert.equal(filed.length, 1);
+    assert.equal(filed[0]?.status, "backlog");
   });
   await t.test("an older daemon gets upgrade guidance without a fallback mutation", async () => {
     oldDaemon = true;

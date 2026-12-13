@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SkillsPanel } from "../src/web/components/SkillsPanel.tsx";
+import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { FEATURE_FLAGS_DEFAULTS } from "../src/shared/feature-flags.ts";
 import type { SkillsState } from "../src/web/useSkills.ts";
 import type { SkillRow, SkillsView } from "../src/shared/types.ts";
 import { AGENT_IDENTITY, agentList } from "../src/shared/agent.ts";
@@ -22,6 +25,7 @@ const SKILLED = AGENT_TYPES.filter((a) => capabilitiesFor(a).skills);
 const UNSKILLED = AGENT_TYPES.filter((a) => !capabilitiesFor(a).skills);
 /** Who a change has to be TYPED at - a strict subset of SKILLED. See `skillsAgents`. */
 const RELOADED = skillsAgents();
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // The skills panel, rendered. Static markup rather than a driven browser: this
 // dashboard's pages don't take script injection from the automation extension, and
@@ -46,17 +50,22 @@ function mkRow(over: Partial<SkillRow> = {}): SkillRow {
 }
 
 function mkView(over: Partial<SkillsView> = {}): SkillsView {
-  return { alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], enabled: true, skills: [mkRow()], pending: 0, problems: [], ...over };
+  return { alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], enabled: true, globalInstall: false, delivery: null, skills: [mkRow()], pending: 0, problems: [], ...over };
 }
 
-function render(over: Partial<SkillsState> = {}): string {
+function render(over: Partial<SkillsState> = {}, geminiEnabled = false): string {
   const state: SkillsState = {
     view: mkView(),
     update: async () => {},
     error: null,
     ...over,
   };
-  return renderToStaticMarkup(createElement(SkillsPanel, { state }));
+  const flags = geminiEnabled
+    ? { ...FEATURE_FLAGS_DEFAULTS, overrides: { [GEMINI_INTEGRATION_FLAG_ID]: true } }
+    : FEATURE_FLAGS_DEFAULTS;
+  return renderToStaticMarkup(
+    createElement(FeatureFlagsContext.Provider, { value: flags }, createElement(SkillsPanel, { state })),
+  );
 }
 
 test("a row shows the skill's user-facing name, not its prefixed directory", () => {
@@ -84,24 +93,25 @@ test("a row names who a skill LEAVES OUT, and says nothing when nobody is left o
   // Every shipped harness declares `skills` now, so the badge renders for nobody. Left
   // unconditional it printed "claude only" - false - over a title that composed to
   // " sessions are unaffected", a caveat with a blank where the subject should be.
-  const html = render();
-  if (UNSKILLED.length === 0) {
-    assert.doesNotMatch(html, /skill-badge-agent/, "no caveat when there is nobody to caveat about");
-    assert.doesNotMatch(html, / only</, "and no 'X only' claim that is not true");
-  }
+  const htmlOff = render();
+  assert.doesNotMatch(htmlOff, /skill-badge-agent/, "no caveat when preview-gated harnesses are hidden");
+  assert.doesNotMatch(htmlOff, / only</, "and no 'X only' claim that is not true");
+  assert.doesNotMatch(htmlOff, /Gemini/, "Gemini is hidden while gemini-integration is off");
+
+  const htmlOn = render({}, true);
   for (const a of UNSKILLED) {
-    assert.match(html, new RegExp(`${AGENT_IDENTITY[a].label} sessions are unaffected`));
+    assert.match(htmlOn, new RegExp(`${AGENT_IDENTITY[a].label} sessions are unaffected`));
   }
 });
 
 test("the panel says the change is global before you click anything", () => {
-  const html = render();
+  const html = render({}, true);
   // Every declaring harness's directory, read off its own `homeDir` - not `~/.claude`
   // spelled out here, which is how the panel comes to name one install while the
   // reconciler writes into two.
   for (const a of SKILLED) {
     assert.match(html, new RegExp(`~/${capabilitiesFor(a).skills!.homeDir.join("/")}`));
-    assert.match(html, new RegExp(AGENT_IDENTITY[a].label));
+    assert.match(html, new RegExp(escapeRegExp(AGENT_IDENTITY[a].label)));
   }
   assert.match(html, /every<\/strong>/);
 });
@@ -112,6 +122,14 @@ test("the panel distinguishes launch-scoped pi reloads from watched skills", () 
   assert.match(html, /Dispatched, identity-bound Pi sessions also reload at idle/);
   assert.match(html, /operator-started Pi sessions load changes on their next launch or restart/);
   assert.match(html, /Changes are picked up automatically by Codex/);
+  // With the preview on, Gemini's directory is named. agy acp takes no reload command, so it is
+  // not among the idle reloads: its sessions load a change when they next launch or resume.
+  const on = render({}, true);
+  assert.match(on, /Dispatched, identity-bound Pi sessions also reload at idle/);
+  assert.match(on, /Gemini \(Antigravity\) sessions load changes when they next launch or resume/);
+  assert.doesNotMatch(on, /picked up automatically by[^.]*Gemini/);
+  assert.match(on, /~\/\.gemini\/skills/);
+  assert.doesNotMatch(html, /~\/\.gemini\/skills/, "the preview harness's directory is not named while its flag is off");
 });
 
 test("the rows are disabled while the master switch is off", () => {
@@ -138,7 +156,8 @@ test("a catalog problem renders, rather than a row silently vanishing", () => {
 });
 
 test("the pending count is a promise about WHEN, and names who it is about", () => {
-  const html = render({ view: mkView({ pending: 3 }) });
+  // With every harness visible, so the count names the full reloaded set.
+  const html = render({ view: mkView({ pending: 3 }) }, true);
   assert.match(html, new RegExp(`3 ${agentList(RELOADED)} sessions will pick this up when they next go idle`));
   // The count is `pendingReloads`, which counts only sessions something has to be TYPED
   // at. Naming a harness that loads skills by watching its own directory (Codex) would
@@ -151,7 +170,7 @@ test("the pending count is a promise about WHEN, and names who it is about", () 
 
 test("one pending session is not '1 sessions'", () => {
   assert.match(
-    render({ view: mkView({ pending: 1 }) }),
+    render({ view: mkView({ pending: 1 }) }, true),
     new RegExp(`1 ${agentList(RELOADED)} session will pick this up`),
   );
 });

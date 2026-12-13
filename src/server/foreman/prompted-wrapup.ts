@@ -10,6 +10,7 @@ import { VERIFY_FAILURE_CAP, hasPane } from "./queue-machine.ts";
 import { hasBlocker, isAwaiting, settledIdle } from "@shared/session.ts";
 import type { QueueVerdict } from "./queue-machine.ts";
 import { automaticWrapupBlock } from "./wrapup-eligibility.ts";
+import type { AutomaticWrapupBlock } from "./wrapup-eligibility.ts";
 
 // The `prompted` wrap-up trigger's decision core: the human typed straight into the
 // pane, the agent worked, and it has parked - is this session finished, and should
@@ -52,6 +53,30 @@ export interface PromptedConfig {
   skipScoutWrapup: boolean;
   /** Whether review-only artifacts stop before every automatic wrap-up action. */
   skipReviewArtifactWrapup: boolean;
+}
+
+/**
+ * The prompted trigger's eligibility question, asked once by `decidePromptedWrapup` before any
+ * evidence exists and again by the worker once it has read the completed diff.
+ *
+ * One builder for both asks, so the second check can only ever ADD the diff: the task kind,
+ * Workflow, objective and safeguard switches it answers to are the first check's, and the two
+ * cannot disagree about a completion for any reason but what the session actually changed.
+ */
+export function promptedWrapupBlock(
+  session: Pick<Session, "task">,
+  objective: string | null,
+  cfg: Pick<PromptedConfig, "skipScoutWrapup" | "skipReviewArtifactWrapup">,
+  changedPaths: readonly string[] | null = null,
+): AutomaticWrapupBlock | null {
+  return automaticWrapupBlock({
+    taskKind: session.task?.kind ?? null,
+    workflowId: session.task?.workflowId ?? null,
+    objective,
+    changedPaths,
+    skipScoutWrapup: cfg.skipScoutWrapup,
+    skipReviewArtifactWrapup: cfg.skipReviewArtifactWrapup,
+  });
 }
 
 export interface PromptedInput {
@@ -317,13 +342,7 @@ export function decidePromptedWrapup(input: PromptedInput): PromptedCandidate {
   // output is ready, not when it has become a PR. Retire the episode without spending a
   // verifier call: no verdict can make an ineligible completion safe to hand to a Workflow
   // or the direct shipping prompt.
-  const block = automaticWrapupBlock({
-    taskKind: session.task?.kind ?? null,
-    workflowId: session.task?.workflowId ?? null,
-    objective,
-    skipScoutWrapup: cfg.skipScoutWrapup,
-    skipReviewArtifactWrapup: cfg.skipReviewArtifactWrapup,
-  });
+  const block = promptedWrapupBlock(session, objective, cfg);
   if (block?.kind === "operator_hold") return { kind: "skip", why: block.reason, operatorHold: true };
   if (block) {
     return {

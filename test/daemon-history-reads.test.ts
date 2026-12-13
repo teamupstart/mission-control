@@ -489,7 +489,9 @@ test("lagging journal checkpoints count live payloads across bucket boundaries, 
     assert.equal(journalBacklog(db, checkpoint), expected);
   }
   trace.mock.restore();
-  assert.ok(plans.some(plan => /SEARCH telemetry_journal USING INTEGER PRIMARY KEY.*rowid>.*rowid</.test(plan)), plans.join("\n"));
+  // SQLite can bound this bucket by rowid or by the partial index of live sequences.
+  const boundedJournal = /SEARCH telemetry_journal USING (?:INTEGER PRIMARY KEY \(rowid>\? AND rowid<\?\)|(?:COVERING )?INDEX telemetry_journal_payload_seq \(seq>\? AND seq<\?\))/;
+  assert.ok(plans.some(plan => boundedJournal.test(plan)), plans.join("\n"));
   assert.ok(plans.some(plan => /SEARCH telemetry_journal_counts USING PRIMARY KEY/.test(plan)));
   assert.ok(!plans.some(plan => /SCAN telemetry_journal/.test(plan)));
 

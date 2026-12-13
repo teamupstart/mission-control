@@ -37,6 +37,17 @@ export function coreModelId(id: string): string {
     .trim();
 }
 
+/**
+ * The model a live session runs, by the name its card shows: the model the session last reported,
+ * else the one it was launched with. Null until either is known.
+ */
+export function sessionModelLabel(session: {
+  meta: { model: string | null } | null;
+  configuredModel?: string | null;
+}): string | null {
+  return session.meta?.model ?? modelLabel(session.configuredModel);
+}
+
 /** Title-case a lowercase family token: "opus" -> "Opus". */
 function cap(s: string): string {
   return s ? s[0]!.toUpperCase() + s.slice(1) : s;
@@ -71,6 +82,20 @@ export function modelLabel(id: string | null | undefined): string | null {
 
   // o3 / o4-mini and other OpenAI reasoning ids read fine as-is.
   if (/^o\d/i.test(core)) return core;
+
+  // gemini-2.5-pro -> "Gemini 2.5 Pro"; gemini-2.5-flash-lite -> "Gemini 2.5 Flash Lite";
+  // gemini-3.1-pro-preview -> "Gemini 3.1 Pro Preview".
+  const gemini = /^gemini-(\d+(?:\.\d+)?)(?:-(.+))?$/i.exec(core);
+  if (gemini) {
+    const [, ver, rest] = gemini;
+    if (!rest) return `Gemini ${ver}`;
+    const tail = rest
+      .split(/[-_]/)
+      .filter(Boolean)
+      .map((w) => (/\d/.test(w) ? w : cap(w.toLowerCase())))
+      .join(" ");
+    return `Gemini ${ver} ${tail}`;
+  }
 
   // Unknown: turn "some-new-model" into "Some New Model".
   return core
@@ -141,7 +166,8 @@ export const MODEL_CATALOG: Record<AgentType, readonly ShippedHarnessModelChoice
     { id: "claude-fable-5", label: "Fable 5", hint: "previous-generation Fable", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     { id: "claude-opus-5", label: "Opus 5", hint: "previous-generation Opus", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     { id: "claude-opus-4-8", label: "Opus 4.8", hint: "previous-generation Opus", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
-    { id: "claude-sonnet-5", label: "Sonnet 5", hint: "near-Opus, cheaper", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
+    { id: "claude-sonnet-5-5", label: "Sonnet 5.5", hint: "near-Opus, cheaper", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
+    { id: "claude-sonnet-5", label: "Sonnet 5", hint: "previous-generation Sonnet", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     { id: "claude-haiku-4-5", label: "Haiku 4.5", hint: "fastest, simple tasks", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
   ],
   codex: [
@@ -165,6 +191,47 @@ export const MODEL_CATALOG: Record<AgentType, readonly ShippedHarnessModelChoice
     { id: "openai/gpt-6-sol", label: "GPT-6 Sol", hint: "strong everyday workhorse", provider: "openai", contextWindow: null, reasoning: null, inputModes: [] },
     { id: "openai/gpt-6-luna", label: "GPT-6 Luna", hint: "fastest", provider: "openai", contextWindow: null, reasoning: null, inputModes: [] },
   ],
+  gemini: [
+    { id: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro Preview", hint: "most capable preview", provider: null, contextWindow: 1_048_576, reasoning: true, inputModes: ["text", "image"] },
+    { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", hint: "strong all-rounder", provider: null, contextWindow: 1_048_576, reasoning: true, inputModes: ["text", "image"] },
+    { id: "gemini-3-flash-preview", label: "Gemini 3 Flash Preview", hint: "fast next-generation preview", provider: null, contextWindow: 1_048_576, reasoning: true, inputModes: ["text", "image"] },
+    { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash", hint: "fast, balanced everyday work", provider: null, contextWindow: 1_048_576, reasoning: true, inputModes: ["text", "image"] },
+    { id: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash Lite", hint: "fastest, lightweight tasks", provider: null, contextWindow: 1_048_576, reasoning: true, inputModes: ["text", "image"] },
+  ],
+};
+
+/** One agy model as a shipped choice: Gemini 4 models take 1,048,576 tokens, Claude 1,000,000. */
+function agyModel(id: string, label: string, hint: string): ShippedHarnessModelChoice {
+  return { id, label, hint, provider: null, contextWindow: id.startsWith("claude-") ? 1_000_000 : 1_048_576, reasoning: true, inputModes: ["text", "image"] };
+}
+
+/**
+ * The Gemini harness's shipped models: the Antigravity CLI's own effort-suffixed ids, as agy
+ * 1.5.28 listed them for a Google AI Pro account (`spike-findings.md` answer 7). A Gemini
+ * session runs on `agy acp`, whose `session/set_model` takes only these, so the session pickers
+ * offer them until `agy models` answers. `MODEL_CATALOG.gemini` above stays the Gemini CLI's
+ * list for the offline runner, which still runs `gemini -p` until it moves to agy.
+ */
+export const AGY_MODEL_CATALOG: readonly ShippedHarnessModelChoice[] = [
+  agyModel("gemini-4-neon-high", "Gemini 4 Neon (High)", "most capable"),
+  agyModel("gemini-4-neon-medium", "Gemini 4 Neon (Medium)", "strong all-rounder"),
+  agyModel("gemini-4-neon-low", "Gemini 4 Neon (Low)", "faster Neon"),
+  agyModel("gemini-4-carbon-high", "Gemini 4 Carbon (High)", "balanced, deeper thinking"),
+  agyModel("gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)", "balanced everyday work"),
+  agyModel("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)", "fast"),
+  agyModel("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)", "fastest"),
+  agyModel("claude-opus-5-5-high", "Claude Opus 5.5 (High)", "Claude through Antigravity"),
+  agyModel("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)", "Claude through Antigravity"),
+];
+
+/**
+ * Each harness's shipped session models: what a session of that harness can be started on.
+ * Equal to `MODEL_CATALOG` except Gemini, whose sessions run on agy (`AGY_MODEL_CATALOG`).
+ * Session pickers and the harness registry read this; the offline runners read `MODEL_CATALOG`.
+ */
+export const HARNESS_MODEL_CATALOG: Record<AgentType, readonly ShippedHarnessModelChoice[]> = {
+  ...MODEL_CATALOG,
+  gemini: AGY_MODEL_CATALOG,
 };
 
 /**
@@ -180,7 +247,7 @@ export function modelChoicesFor(
   agent: AgentType,
   extra?: string | null,
 ): readonly ModelChoice[] {
-  const known = MODEL_CATALOG[agent];
+  const known = HARNESS_MODEL_CATALOG[agent];
   if (!extra || known.some((c) => c.id === extra)) return known;
   return [...known, { id: extra, label: modelLabel(extra) ?? extra, hint: "not in this build" }];
 }
@@ -197,19 +264,44 @@ export function modelChoicesFor(
  * `--model` flag naming a model it has never heard of.
  */
 export function modelBelongsToAnotherHarness(agent: AgentType, modelId: string): boolean {
-  if (MODEL_CATALOG[agent].some((choice) => choice.id === modelId)) return false;
-  return Object.entries(MODEL_CATALOG).some(
+  if (HARNESS_MODEL_CATALOG[agent].some((choice) => choice.id === modelId)) return false;
+  return Object.entries(HARNESS_MODEL_CATALOG).some(
     ([other, choices]) => other !== agent && choices.some((choice) => choice.id === modelId),
   );
 }
 
-/** Provider-compatible shipped defaults for Mission Control's own model calls. */
+/** Codex versions use dotted numeric components, with omitted components equal to zero. */
+function newestSolModel(ids: readonly string[]): string | undefined {
+  let newest: { id: string; version: bigint[] } | undefined;
+  for (const id of ids) {
+    const match = /^gpt-(\d+(?:\.\d+)*)-sol$/.exec(id);
+    if (!match) continue;
+    const version = match[1]!.split(".").map(BigInt);
+    if (newest) {
+      const length = Math.max(version.length, newest.version.length);
+      let index = 0;
+      while (index < length && (version[index] ?? 0n) === (newest.version[index] ?? 0n)) index++;
+      if ((version[index] ?? 0n) <= (newest.version[index] ?? 0n)) continue;
+    }
+    newest = { id, version };
+  }
+  return newest?.id;
+}
+
+const SHIPPED_CODEX_SOL = newestSolModel(MODEL_CATALOG.codex.map(({ id }) => id))!;
+
+/** Provider-compatible defaults for Mission Control's own model calls. */
 export function providerModelDefault(
   provider: LlmRunnerId,
   tier: "deep" | "balanced" | "cheap",
+  /** Visible ids from the Codex account catalog, when available. */
+  codexModels?: readonly string[],
 ): string {
   if (provider === "codex") {
-    return tier === "cheap" ? "gpt-6-luna" : "gpt-6.2-sol";
+    return tier === "cheap" ? "gpt-6-luna" : newestSolModel(codexModels ?? []) ?? SHIPPED_CODEX_SOL;
+  }
+  if (provider === "gemini") {
+    return tier === "deep" ? "gemini-2.5-pro" : tier === "balanced" ? "gemini-2.5-flash" : "gemini-2.5-flash-lite";
   }
   return tier === "deep" ? "claude-opus-5-5" : tier === "balanced" ? "claude-sonnet-5" : "claude-haiku-4-5";
 }
@@ -245,7 +337,7 @@ export interface GuardedProviderModel {
  * recognise rather than discarding it, so an id in no catalog is a new or custom model and
  * passes through untouched. Rejecting those would be a worse failure than the one prevented.
  *
- * Only the two RUNNER catalogs are consulted, never `pi`'s: `pi` is a harness, not a
+ * Only the RUNNER catalogs (`LLM_RUNNER_IDS`) are consulted, never `pi`'s: `pi` is a harness, not a
  * provider the app's own calls can spawn through, and its provider-qualified ids belong to
  * nobody here.
  */
@@ -284,9 +376,10 @@ export function guardProviderModel(
    * substitute lands in the same class as the choice it is replacing.
    */
   tier: "deep" | "balanced" | "cheap" = "cheap",
+  codexModels?: readonly string[],
 ): GuardedProviderModel {
   const asked = modelId.trim();
-  if (!asked) return { id: providerModelDefault(provider, tier), unsupported: null };
+  if (!asked) return { id: providerModelDefault(provider, tier, codexModels), unsupported: null };
   if (MODEL_CATALOG[provider].some((choice) => choice.id === asked)) {
     return { id: asked, unsupported: null };
   }
@@ -294,7 +387,7 @@ export function guardProviderModel(
     (other) => other !== provider && MODEL_CATALOG[other].some((choice) => choice.id === asked),
   );
   if (!belongsElsewhere) return { id: asked, unsupported: null };
-  return { id: providerModelDefault(provider, tier), unsupported: asked };
+  return { id: providerModelDefault(provider, tier, codexModels), unsupported: asked };
 }
 
 /**
@@ -323,9 +416,11 @@ export function parseContextWindowSize(id: string | null | undefined): {
  */
 export function defaultWindowForModel(id: string | null | undefined): number {
   if (!id) return DEFAULT_CONTEXT_WINDOW;
-  const m = /^claude-(fable|opus|sonnet)-(\d+)(?:-(\d+))?/i.exec(
-    coreModelId(id).toLowerCase(),
-  );
+  const lower = coreModelId(id).toLowerCase();
+  if (/^gemini-(?:2\.5|3(?:\.\d+)?|4(?:\.\d+)?)\b/.test(lower)) {
+    return 1_048_576;
+  }
+  const m = /^claude-(fable|opus|sonnet)-(\d+)(?:-(\d+))?/i.exec(lower);
   if (!m) return DEFAULT_CONTEXT_WINDOW;
   const family = m[1]!.toLowerCase();
   const major = Number(m[2]);

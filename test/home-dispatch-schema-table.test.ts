@@ -36,17 +36,29 @@ const draftSummary = {
 };
 
 /** [schema name, a payload it accepts, a payload it refuses]. */
+const launchSection = {
+  id: "task-skill", label: "Task skill", token: "bugfix skill", state: "absent", detail: "none", bytes: null, text: null, format: "markdown", note: null,
+};
+const intentGoal = { noteKey: "agent:s1", objective: "Ship the parser", objectiveVersion: 2 };
+const intentRun = {
+  runId: "run-1", workflowName: "Review", status: "waiting_for_session", repoRoot: "/repo", frozen: true, intentState: "frozen",
+  reviewingVersion: 1, liveVersion: 2, behind: true, canApply: true, adoptions: 0,
+};
+const intentChange = { id: 1, objectiveVersion: 2, objective: "Ship the parser", origin: "operator_edit", actor: "mctl", clicked: true, createdAt: 1 };
 const TABLE: Array<[string, unknown, unknown]> = [
   ["HomeDispatchCallerSchema", { sessionId: "s1" }, {}],
   ["HomeSessionRegistrationSchema", registration, { ...registration, harness: "codex" }],
   ["HomeSessionRegistrationAnswerSchema",
     { sessionId: "s1", repoRoot: null, created: true, offerLauncher: false, counts: { running: 0, waiting: 0 }, daemonVersion: "1", minModApi: 1, dashboardUrl: "" },
     { sessionId: "s1" }],
+  ["HomeSessionTrustSchema", { repoTrusted: true, autoTrusted: false, liveEnabled: true }, { repoTrusted: true }],
   ["InboxStateSchema", "waiting", "asleep"],
   ["ReviewerFailureClassSchema", "signed-out", "broken"],
   ["HomeDispatchReviewerSchema", reviewer, { ...reviewer, state: "done" }],
   ["HomeDispatchSubagentCountsSchema", { running: 0, finished: 0 }, { running: 1 }],
+  ["HomeDispatchStageSchema", { name: "Review", tone: "running" }, { name: "Review", tone: "blocked" }],
   ["HomeDispatchInboxItemSchema", item, { ...item, state: "asleep" }],
+  ["HomeDispatchForemanSchema", { enabled: true, running: false }, { enabled: true }],
   ["HomeDispatchInboxSchema", { items: [item], needsYou: [], counts, slots: { used: 0, ceiling: 2 }, dashboardOnly: 0 }, { items: [] }],
   ["HomeDispatchGlobalSchema", { running: 3, waiting: 1, blocked: 0, queued: 0, ready: 0, slots: { used: 4, ceiling: 20 } }, { running: 3 }],
   ["HomeDispatchInboxQuerySchema", { repo: "*", session: "s1" }, { repo: 1 }],
@@ -71,11 +83,22 @@ const TABLE: Array<[string, unknown, unknown]> = [
   ["HomeDispatchTranscriptSchema",
     { sessionId: "s1", messages: [message], next: 1, canMessage: true, state: "running", elapsedMs: 1, costUsd: null, subagents: [subagentLine] },
     { sessionId: "s1", messages: [{}], next: 1, canMessage: true, state: "running", elapsedMs: 1, costUsd: null, subagents: [] }],
+  ["HomeDispatchLaunchContextSectionSchema", launchSection, { ...launchSection, state: "lost" }],
+  ["HomeDispatchLaunchContextSchema", { sessionId: "s1", bytes: 0, sections: [launchSection] }, { sessionId: "s1", bytes: 0 }],
   ["HomeDispatchSendRequestSchema", { sessionId: "s1", text: "hello" }, { sessionId: "s1", text: "" }],
   ["HomeDispatchSendResultSchema", { ok: true, at: 1 }, { ok: true }],
   ["CodexReadinessSchema", readiness, { ...readiness, accountVerified: undefined }],
   ["HomeDispatchReadinessQuerySchema", { live: "1" }, { live: "0" }],
   ["HomeDispatchConfigSchema", { launcher: { prompt: true } }, { launcher: {} }],
+  ["HomeDispatchIntentRunSchema", intentRun, { ...intentRun, behind: "yes" }],
+  ["HomeDispatchIntentReadSchema", { goal: intentGoal, history: [intentChange], opening: null, steering: [], runs: [intentRun] }, { goal: intentGoal, history: [{ ...intentChange, origin: "guessed" }], opening: null, steering: [], runs: [] }],
+  ["HomeDispatchIntentEditResultSchema", { goal: intentGoal, change: intentChange, notice: "sent" }, { goal: intentGoal, change: intentChange }],
+  ["HomeDispatchIntentStopAskingResultSchema",
+    { stopAsking: { taskId: "t1", enabled: true, grantedAt: 1 }, change: { ...intentChange, origin: "stop_asking_granted" } },
+    { stopAsking: { taskId: "t1", enabled: "yes", grantedAt: 1 }, change: null }],
+  ["HomeDispatchIntentAdoptResultSchema",
+    { adoptions: [{ runId: "run-1", adoption: { sequence: 1, objectiveVersion: 2, afterRound: 1 } }] },
+    { adoptions: [{ runId: "run-1", adoption: { sequence: 0, objectiveVersion: 2, afterRound: 1 } }] }],
 ];
 
 type Parser = { safeParse: (value: unknown) => { success: boolean } };

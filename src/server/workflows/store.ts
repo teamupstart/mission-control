@@ -16,15 +16,16 @@ import { packetDigest } from "./continuation-evidence.ts";
 import { workflowGraphFingerprint } from "./graph-fingerprint.ts";
 import type { InspectorBranchActivity } from "../inspector/github.ts";
 import { CodeRabbitCommandSchema, CodeRabbitTuningSchema, CodeRabbitComparisonSchema } from "@shared/protocol.ts";
-import { defaultWorkflowCommandMaxRuns, type CodeRabbitComparison } from "@shared/workflow.ts";
+import { PERSONA_TURN_LIMIT, defaultWorkflowCommandMaxRuns, type CodeRabbitComparison } from "@shared/workflow.ts";
 import { runtimeTransferConnects, runtimeTransferPredecessors, transferBinding, transferForNote, type TransferBinding } from "../session-transfers/store.ts";
 import { publishWorkflowMutation, type WorkflowMutation } from "./mutations.ts";
 import { type RecoverStaleInspectorGrant, WorkflowPersonaReviewInputSchema } from "@shared/protocol.ts";
 import type { WorkflowPersonaReviewInput } from "@shared/workflow.ts";
 import type { PlanPublicationContext } from "@shared/plan-publication.ts";
+import { INTENT_SURFACES, isIntentActor, type IntentActor, type IntentSurface } from "@shared/intent.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { projectWorkflowRecovery } from "./recovery.ts";
+import { repositoryCaptureNeedsSpace, projectWorkflowRecovery } from "./recovery.ts";
 import { noteDiscardedWorkflowReceipt, WORKFLOW_TRANSCRIPT_ANCHOR_LIMIT } from "../delivery-ledgers.ts";
 import type { DeliveredWorkflowTranscriptAnchor } from "./context.ts";
 import { PUBLICATION_REVISION_BUDGET_MS } from "./publication-revision.ts";
@@ -144,6 +145,7 @@ import {
 import { SESSION_ACTION_COMPLETION_CAPABILITIES } from "@shared/workflow.ts";
 import {
   WORKFLOW_PREFLIGHT_REFINEMENT_EXHAUSTED_PHASE,
+  WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
   workflowPreparationRecovery,
   preparationRecoveryDue,
   WORKFLOW_CAPTURE_REPAIR_LIMIT,
@@ -155,6 +157,8 @@ import {
   workflowInspectorGateNeedsFreshReview,
   workflowInspectorOnlyRepair,
   workflowRoundLimitParkedPhase,
+  workflowCaptureFailure,
+  isRepositoryCaptureSpaceCode,
   decodeWorkflowRunLifecycle,
   workflowRunLifecycleViolation,
   WORKFLOW_RUN_PHASES,
@@ -184,6 +188,8 @@ import type {
   WorkflowRun,
   WorkflowRunCriteria,
   WorkflowRunDetail,
+  WorkflowRunIntentAdoption,
+  WorkflowRunIntentSnapshot,
   WorkflowRunPage,
   WorkflowRunSummary,
   WorkflowSubmissionEvidenceImages,
@@ -221,7 +227,10 @@ import type { LlmRunnerId } from "@shared/llm.ts";
 import { THINKING_LEVELS } from "@shared/types.ts";
 import type { SessionIntentGuard, ThinkingLevel } from "@shared/types.ts";
 import { LLM_RUNNER_IDS } from "@shared/llm.ts";
-import { consumePromptedGeneration, getInspectorPr, openDb, readCodeRabbit } from "../db.ts";
+import {
+  consumePromptedGeneration, getInspectorPr, openDb, readCodeRabbit, retainWorkflowOperatorAnswers,
+  workflowDecisionRecordingOrder,
+} from "../db.ts";
 import { BUILTIN_PERSONAS } from "./builtin-personas.ts";
 import { BUILTIN_SESSION_ACTIONS } from "./builtin-session-actions.ts";
 import { BUILTIN_WORKFLOWS, type BuiltinWorkflow } from "./builtin-workflows.ts";
@@ -444,6 +453,7 @@ const WORKFLOW_RUN_SUMMARY_SELECT = `
          v.completion_policy_json AS recovery_completion_policy,
          ls.mode AS latest_submission_mode, ls.status AS latest_submission_status,
          ls.trigger_source AS latest_trigger_source, ls.trigger_key AS latest_trigger_key,
+         ls.continuation_node_attempt_id AS latest_continuation_node_attempt_id,
          EXISTS (SELECT 1 FROM workflow_runs other WHERE other.binding_id = r.binding_id
            AND other.id != r.id AND other.status NOT IN ('completed', 'cancelled', 'failed'))
            AS binding_has_other_run,
@@ -452,6 +462,8 @@ const WORKFLOW_RUN_SUMMARY_SELECT = `
          -- reader has to know that '' means "ask the session", and so a run whose session
          -- has gone still names the repository it reviewed.
          COALESCE(NULLIF(b.repo_root, ''), b.session_repo_root) AS run_repo_root,
+         (SELECT MAX(a.sequence) FROM workflow_run_intent_adoptions a WHERE a.run_id = r.id)
+           AS intent_adoption_sequence,
          d.id AS workflow_id, d.name AS workflow_name, v.version AS workflow_version,
          COALESCE((
            SELECT MAX(s.round) FROM workflow_submissions s WHERE s.run_id = r.id
@@ -565,6 +577,18 @@ function runLifecycleRecord(run: WorkflowRunMetadata): {
  * produced. Silently rewriting it would persist a run its author did not mean, in a phase
  * nobody would think to look for.
  */
+/**
+ * The lifecycle table refused a state a writer tried to persist. Typed so a caller can turn
+ * exactly this rejection into a refusal and let every other store failure (disk, constraint,
+ * corruption) reach the server error handler as the server fault it is.
+ */
+export class WorkflowRunLifecycleError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WorkflowRunLifecycleError";
+  }
+}
+
 function assertRunLifecycle(
   id: string,
   status: WorkflowRun["status"],
@@ -573,7 +597,7 @@ function assertRunLifecycle(
 ): void {
   const violation = workflowRunLifecycleViolation({ status, phase, gateState });
   if (violation) {
-    throw new Error(`Workflow run ${id} cannot be persisted as ${status}/${phase}: ${violation}`);
+    throw new WorkflowRunLifecycleError(`Workflow run ${id} cannot be persisted as ${status}/${phase}: ${violation}`);
   }
 }
 
@@ -927,6 +951,21 @@ function intentProvenanceJson(
     ),
     provenance,
   };
+}
+
+/**
+ * Whether a snapshot could be stored and read back as a run's intent: the check an intent
+ * adoption makes before the intent change's transaction opens, so a snapshot over the read path's
+ * budget leaves that run behind instead of refusing the operator's change.
+ */
+export function storableRunIntent(id: string, intent: WorkflowRunIntentInput): boolean {
+  try {
+    frozenIntentJson(id, intent);
+    return true;
+  } catch (error) {
+    diagnose(error);
+    return false;
+  }
 }
 
 function frozenIntentJson(id: string, intent: WorkflowRunIntentInput): string {
@@ -1520,6 +1559,13 @@ const WorkflowRunRowSchema = WorkflowRunMetadataRowSchema.extend({
   intent_json: nullableText.optional().default(null),
   run_criteria_json: nullableText.optional().default(null),
   intent_provenance_json: nullableText.optional().default(null),
+  // The newest row of `workflow_run_intent_adoptions`, joined by `WorkflowStore.withIntentAdoption`.
+  adopted_intent_json: nullableText.optional().default(null),
+  adopted_criteria_json: nullableText.optional().default(null),
+  adoption_sequence: nullableInteger.optional().default(null),
+  adoption_objective_version: nullableInteger.optional().default(null),
+  adoption_after_round: nullableInteger.optional().default(null),
+  adoption_created_at: nullableInteger.optional().default(null),
 });
 
 /** Node ids an operator disabled for one run. Bounded by the graph's own node ceiling. */
@@ -1580,7 +1626,23 @@ export function parseWorkflowRunRow(value: unknown): WorkflowRun {
       PERSONA_DIRECTIVES_JSON_BYTES,
     ) ?? [],
     checkBudgetEpochRound: row.check_budget_epoch_round ?? null,
-    ...readRunIntent(row.id, row.intent_json ?? null, row.run_criteria_json ?? null),
+    /*
+     * The newest intent the operator applied to the run, when there is one (editable intent,
+     * phase 3); the intent it was created with otherwise. The creation columns stay write-once, so
+     * an adoption is read in their place rather than written over them, through the same tolerant
+     * reader: an adopted pair that does not agree is `unreadable`, exactly as a created one is.
+     */
+    ...(row.adoption_sequence !== null
+      ? {
+          ...readRunIntent(row.id, row.adopted_intent_json ?? null, row.adopted_criteria_json ?? null),
+          intentAdoption: {
+            sequence: row.adoption_sequence,
+            objectiveVersion: row.adoption_objective_version ?? 0,
+            afterRound: row.adoption_after_round ?? 0,
+            createdAt: row.adoption_created_at ?? 0,
+          },
+        }
+      : readRunIntent(row.id, row.intent_json ?? null, row.run_criteria_json ?? null)),
     intentProvenance: readRunIntentProvenance(row.id, row.intent_provenance_json ?? null),
     completedAt: row.completed_at,
     evidencePrunedAt: row.evidence_pruned_at ?? null,
@@ -5483,6 +5545,7 @@ export class WorkflowStore {
     for (const binding of expected) {
       if (binding.sessionId !== sourceId) throw new Error("Conflicting workflow owner");
       this.mutate(() => {
+        this.moveReviewAnswerAttachment(binding.id, sourceId, now);
         this.db.prepare("UPDATE workflow_bindings SET session_id = ?, updated_at = ? WHERE id = ?")
           .run(successorId, now, binding.id);
         // Payload and historical attribution stay immutable. Only an unsent destination moves.
@@ -5570,6 +5633,11 @@ export class WorkflowStore {
     now = Date.now(),
   ): WorkflowBinding | null {
     return this.mutate(() => {
+      const prior = this.getBinding(id);
+      if (prior && prior.state !== "archived"
+          && (prior.state !== "active" || prior.sessionId !== input.sessionId || prior.noteKey !== input.noteKey)) {
+        this.moveReviewAnswerAttachment(id, prior.state === "active" ? prior.sessionId : null, now);
+      }
       this.db.prepare(
         `UPDATE workflow_bindings
             SET note_key = ?, session_id = ?, session_agent = ?, session_name = ?,
@@ -5587,6 +5655,22 @@ export class WorkflowStore {
       );
       return this.getBinding(id);
     }, (result) => result ? { kind: "binding", id, now } : null);
+  }
+
+  private moveReviewAnswerAttachment(bindingId: string, departingSessionId: string | null, now: number): void {
+    const run = this.activeRunForBinding(bindingId);
+    if (!run?.intent) return;
+    this.retainAttachedReviewAnswers(run, departingSessionId);
+    this.db.prepare(`
+      INSERT INTO workflow_run_review_attachment_boundaries (run_id, attached_at, recording_order)
+      VALUES (?, ?, ?)
+      ON CONFLICT (run_id) DO UPDATE SET attached_at = excluded.attached_at, recording_order = excluded.recording_order
+    `).run(run.id, now, workflowDecisionRecordingOrder(this.db));
+  }
+
+  private retainAttachedReviewAnswers(run: WorkflowRun | null, sessionId: string | null): void {
+    if (!run?.intent || !sessionId) return;
+    retainWorkflowOperatorAnswers(this.db, run.id, sessionId, run.intent.frozenAt, run.intent.decisionOrderAtFreeze);
   }
 
   claimBySourceKey(sourceKey: string): WorkflowBindingClaim | null {
@@ -5648,10 +5732,135 @@ export class WorkflowStore {
     try { return parseRunMetadata(row); } catch (error) { diagnose(error); return null; }
   }
 
+  /**
+   * Join a run row with its newest intent adoption, so `parseWorkflowRunRow` reads the adopted
+   * intent and criteria in place of the creation columns (editable intent, phase 3). A row with no
+   * adoption comes back untouched, so such a run parses exactly as it did before adoptions existed.
+   */
+  private withIntentAdoption(row: unknown, round?: number): unknown {
+    const id = row && typeof row === "object" ? (row as { id?: unknown }).id : undefined;
+    if (typeof id !== "string") return row;
+    const adoption = this.db.prepare(
+      `SELECT intent_json AS adopted_intent_json, criteria_json AS adopted_criteria_json,
+              sequence AS adoption_sequence, objective_version AS adoption_objective_version,
+              after_round AS adoption_after_round, created_at AS adoption_created_at
+         FROM workflow_run_intent_adoptions WHERE run_id = ? AND after_round < ?
+        ORDER BY sequence DESC LIMIT 1`,
+    ).get(id, round ?? Number.MAX_SAFE_INTEGER);
+    return adoption ? { ...(row as object), ...adoption } : row;
+  }
+
+  /**
+   * A run as one round reviews it (editable intent, phase 3): its intent is the newest adoption
+   * written before that round was reserved, or the one it was created with. Every capture of a
+   * round reads this, so a continuation segment captured after an adoption still judges the intent
+   * its round began with, and the adoption applies from the next round on.
+   */
+  /**
+   * A run as one intent basis reads it: `sequence` 0 is the intent it was created with, a later
+   * sequence that adoption. What a round's criteria are frozen onto and checked against.
+   */
+  private getRunAtBasis(id: string, sequence: number): WorkflowRun | null {
+    const row = this.db.prepare(`SELECT * FROM workflow_runs WHERE id = ?`).get(id);
+    if (!row) return null;
+    const adoption = sequence > 0 ? this.db.prepare(
+      `SELECT intent_json AS adopted_intent_json, criteria_json AS adopted_criteria_json,
+              sequence AS adoption_sequence, objective_version AS adoption_objective_version,
+              after_round AS adoption_after_round, created_at AS adoption_created_at
+         FROM workflow_run_intent_adoptions WHERE run_id = ? AND sequence = ?`,
+    ).get(id, sequence) : undefined;
+    if (sequence > 0 && !adoption) return null;
+    return parseWorkflowRunRow(adoption ? { ...(row as object), ...adoption } : row);
+  }
+
+  getRunForRound(id: string, round: number): WorkflowRun | null {
+    const row = this.db.prepare(`SELECT * FROM workflow_runs WHERE id = ?`).get(id);
+    if (!row) return null;
+    try { return parseWorkflowRunRow(this.withIntentAdoption(row, round)); } catch (error) { diagnose(error); return null; }
+  }
+
+  /** Every later intent the operator applied to a run, oldest first. */
+  listRunIntentAdoptions(runId: string): WorkflowRunIntentAdoption[] {
+    const rows = this.db.prepare(
+      `SELECT sequence, objective_version, change_id, actor, surface, after_round, created_at
+         FROM workflow_run_intent_adoptions WHERE run_id = ? ORDER BY sequence ASC`,
+    ).all(runId) as Array<{
+      sequence: number; objective_version: number; change_id: number | null; actor: string;
+      surface: string | null; after_round: number; created_at: number;
+    }>;
+    return rows.map((row) => ({
+      sequence: Number(row.sequence),
+      objectiveVersion: Number(row.objective_version),
+      changeId: row.change_id === null ? null : Number(row.change_id),
+      actor: isIntentActor(row.actor) ? row.actor : "daemon",
+      surface: (INTENT_SURFACES as readonly string[]).includes(row.surface ?? "") ? row.surface as IntentSurface : null,
+      afterRound: Number(row.after_round),
+      createdAt: Number(row.created_at),
+    }));
+  }
+
+  /**
+   * Append one intent adoption to a run in progress (editable intent, phase 3).
+   *
+   * Refuses a run that has finished and one whose intent state is not `frozen`: a run created
+   * before freezing keeps reading the live intent, and one whose basis cannot be read has nothing an
+   * adoption could replace honestly. The sequence is the next in the run, `after_round` is the run's
+   * newest round, and the snapshot is validated through the same serializer the creation column
+   * uses, so an adoption that could not be read back is refused here rather than blocking the run
+   * later. Joins a transaction that is already open, so the intent change that caused it commits or
+   * rolls back with it.
+   */
+  adoptRunIntent(runId: string, input: {
+    intent: WorkflowRunIntentSnapshot;
+    changeId: number | null;
+    actor: IntentActor;
+    surface: IntentSurface | null;
+  }, now = Date.now()):
+    | { ok: true; adoption: WorkflowRunIntentAdoption }
+    | { ok: false; reason: "missing" | "finished" | "not_frozen" } {
+    const intentJson = frozenIntentJson(runId, input.intent);
+    return transaction(this.db, () => {
+      const run = this.getRun(runId);
+      if (!run) return { ok: false as const, reason: "missing" as const };
+      if (!workflowRunIsOpen(run.status)) return { ok: false as const, reason: "finished" as const };
+      if (run.intentState !== "frozen" || !run.intent) return { ok: false as const, reason: "not_frozen" as const };
+      const last = this.db.prepare(
+        `SELECT COALESCE(MAX(sequence), 0) AS sequence FROM workflow_run_intent_adoptions WHERE run_id = ?`,
+      ).get(runId) as { sequence: number };
+      const round = this.db.prepare(
+        `SELECT COALESCE(MAX(round), 0) AS round FROM workflow_submissions WHERE run_id = ?`,
+      ).get(runId) as { round: number };
+      const adoption: WorkflowRunIntentAdoption = {
+        sequence: Number(last.sequence) + 1,
+        objectiveVersion: input.intent.intentSource?.objectiveVersion ?? 0,
+        changeId: input.changeId,
+        actor: input.actor,
+        surface: input.surface,
+        afterRound: Number(round.round),
+        createdAt: now,
+      };
+      this.db.prepare(
+        `INSERT INTO workflow_run_intent_adoptions
+           (run_id, sequence, intent_json, criteria_json, objective_version, change_id, actor, surface, after_round, created_at)
+         VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
+      ).run(runId, adoption.sequence, intentJson, adoption.objectiveVersion, adoption.changeId,
+        adoption.actor, adoption.surface, adoption.afterRound, now);
+      this.appendEvent(runId, "intent_adopted", {
+        sequence: adoption.sequence,
+        objectiveVersion: adoption.objectiveVersion,
+        changeId: adoption.changeId,
+        actor: adoption.actor,
+        surface: adoption.surface,
+        afterRound: adoption.afterRound,
+      }, now);
+      return { ok: true as const, adoption };
+    });
+  }
+
   getRun(id: string): WorkflowRun | null {
     const row = this.db.prepare(`SELECT * FROM workflow_runs WHERE id = ?`).get(id);
     if (!row) return null;
-    try { return parseWorkflowRunRow(row); } catch (error) { diagnose(error); return null; }
+    try { return parseWorkflowRunRow(this.withIntentAdoption(row)); } catch (error) { diagnose(error); return null; }
   }
 
   activeRunForBinding(bindingId: string): WorkflowRun | null {
@@ -5660,7 +5869,7 @@ export class WorkflowStore {
         WHERE binding_id = ? AND status NOT IN ('completed', 'cancelled', 'failed')
         ORDER BY started_at DESC LIMIT 1`,
     ).get(bindingId);
-    return row ? parseWorkflowRunRow(row) : null;
+    return row ? parseWorkflowRunRow(this.withIntentAdoption(row)) : null;
   }
 
   /** The action and its accepted continuation are durable even when the author finishes later. */
@@ -5747,11 +5956,18 @@ export class WorkflowStore {
     return this.db.prepare("SELECT has_run FROM workflow_bindings WHERE id = ?").get(bindingId)?.has_run === 1;
   }
 
+  goalAmendmentBlockedByWorkflow(noteKey: string, capturedBindingIds: readonly string[] = []): boolean {
+    return !!this.db.prepare(`
+      SELECT 1 FROM workflow_bindings WHERE note_key = ? AND has_run = 1
+        AND (state = 'active' OR id IN (SELECT value FROM json_each(?))) LIMIT 1
+    `).get(noteKey, JSON.stringify(capturedBindingIds));
+  }
+
   latestRunForBinding(bindingId: string): WorkflowRun | null {
     const row = this.db.prepare(
       `SELECT * FROM workflow_runs WHERE binding_id = ? ORDER BY started_at DESC, id DESC LIMIT 1`,
     ).get(bindingId);
-    return row ? parseWorkflowRunRow(row) : null;
+    return row ? parseWorkflowRunRow(this.withIntentAdoption(row)) : null;
   }
 
   /**
@@ -5768,7 +5984,7 @@ export class WorkflowStore {
         ORDER BY started_at DESC, id DESC`,
     ).all(prKey, JSON.stringify(prKey)) as unknown[];
     return rows.flatMap((row) => {
-      try { return [parseWorkflowRunRow(row)]; } catch (error) { diagnose(error); return []; }
+      try { return [parseWorkflowRunRow(this.withIntentAdoption(row))]; } catch (error) { diagnose(error); return []; }
     });
   }
 
@@ -5787,7 +6003,7 @@ export class WorkflowStore {
         ORDER BY r.started_at DESC, r.id DESC`,
     ).all(prKey) as unknown[];
     return rows.flatMap((row) => {
-      try { return [parseWorkflowRunRow(row)]; } catch (error) { diagnose(error); return []; }
+      try { return [parseWorkflowRunRow(this.withIntentAdoption(row))]; } catch (error) { diagnose(error); return []; }
     });
   }
 
@@ -5900,7 +6116,7 @@ export class WorkflowStore {
   listRuns(): WorkflowRun[] {
     const rows = this.db.prepare("SELECT * FROM workflow_runs ORDER BY updated_at DESC").all();
     return rows.flatMap(row => {
-      try { return [parseWorkflowRunRow(row)]; } catch (error) { diagnose(error); return []; }
+      try { return [parseWorkflowRunRow(this.withIntentAdoption(row))]; } catch (error) { diagnose(error); return []; }
     });
   }
 
@@ -5982,15 +6198,15 @@ export class WorkflowStore {
     };
   }
 
-  runSummary(id: string): WorkflowRunSummary | null {
+  runSummary(id: string, externalDecisionRefresh = false): WorkflowRunSummary | null {
     const row = this.db.prepare(
       `${WORKFLOW_RUN_SUMMARY_SELECT}
        WHERE r.id = ?`,
     ).get(id) as Record<string, unknown> | undefined;
-    return row ? this.runSummariesFromRows([row])[0] ?? null : null;
+    return row ? this.runSummariesFromRows([row], externalDecisionRefresh)[0] ?? null : null;
   }
 
-  private runSummariesFromRows(rows: Array<Record<string, unknown>>): WorkflowRunSummary[] {
+  private runSummariesFromRows(rows: Array<Record<string, unknown>>, externalDecisionRefresh = false): WorkflowRunSummary[] {
     const submissionIds = rows.flatMap((row) =>
       typeof row.latest_submission_id === "string" ? [row.latest_submission_id] : []);
     const { attemptsBySubmission, corruptSubmissionIds } =
@@ -6008,6 +6224,7 @@ export class WorkflowStore {
         typeof row.prepared_note_key === "string"
           ? owners.get(row.prepared_note_key)?.find(owner => owner.runId !== row.id) ?? null
           : null,
+        externalDecisionRefresh,
       );
       return summary ? [summary] : [];
     });
@@ -6060,6 +6277,7 @@ export class WorkflowStore {
     row: Record<string, unknown>,
     submissionAttempts: WorkflowNodeAttempt[],
     deliveryHold: WorkflowRunDetail["deliveryHold"],
+    externalDecisionRefresh: boolean,
   ): WorkflowRunSummary | null {
     try {
       const run = parseRunMetadata(row);
@@ -6135,22 +6353,30 @@ export class WorkflowStore {
           resumptionPolicy: shipped?.resumptionPolicy ?? readResumptionPolicy(
             typeof row.version_resumption_policy === "string" ? row.version_resumption_policy : null),
         }),
+        // Spread too: absent is a run no intent was applied to, which is nearly every run.
+        ...(row.intent_adoption_sequence != null
+          ? { intentAdoptionSequence: Number(row.intent_adoption_sequence) }
+          : {}),
         status: run.status,
         phase: run.currentPhase,
         recovery: bindingState.success ? projectWorkflowRecovery({
+          captureNeedsSpace: repositoryCaptureNeedsSpace(run),
           status: run.status,
           phase: run.currentPhase,
           bindingId: run.bindingId,
           bindingState: bindingState.data,
           sessionId: typeof row.session_id === "string" ? row.session_id : null,
           external: (WORKFLOW_EXTERNAL_SOURCE_KINDS as readonly string[]).includes(run.triggerSource),
+          externalDecisionRefresh,
           round: Number(row.current_round),
           maxRepairRounds: run.maxRepairRounds,
           latest: typeof row.latest_submission_id === "string" ? {
+            id: row.latest_submission_id,
             mode: WorkflowSubmissionModeSchema.parse(row.latest_submission_mode),
             status: WorkflowSubmissionStatusSchema.parse(row.latest_submission_status),
             triggerSource: WorkflowTriggerSourceSchema.parse(row.latest_trigger_source),
             triggerKey: String(row.latest_trigger_key),
+            continuationNodeAttemptId: typeof row.latest_continuation_node_attempt_id === "string" ? row.latest_continuation_node_attempt_id : null,
           } : null,
           credentialRepairRequired: this.blockedOnProviderAuthentication(run, latestAttempts),
           attempts,
@@ -6159,6 +6385,7 @@ export class WorkflowStore {
           bindingHasOtherRun: Boolean(row.binding_has_other_run),
           recoverableInspectorFeedback: this.recoverableInspectorFeedback(run) !== null,
           recoverableSessionAction: this.recoverableLostSessionAction(run) !== null,
+          redeliverableSessionAction: this.recoverableRefusedSessionAction(run) !== null,
         }) : undefined,
         // `MAX(s.round)` and never a count of submissions: a repair round may now hold
         // several evidence segments, so counting rows would inflate the number the repair
@@ -8005,7 +8232,7 @@ export class WorkflowStore {
   }
 
   createRepairSubmission(
-    input: WorkflowRootSubmissionInsert,
+    input: WorkflowRootSubmissionInsert & { allowUnchanged?: boolean },
   ): { run: WorkflowRun; submission: WorkflowSubmission; idempotent: boolean } {
     return transaction(this.db, () => {
       const existing = this.submissionByTrigger(input.triggerKey);
@@ -8029,6 +8256,7 @@ export class WorkflowStore {
         triggerKey: input.triggerKey,
         round: input.round,
         ...(freshPublishedReview ? { freshPublishedReview: true } : {}),
+        ...(input.allowUnchanged ? { allowUnchanged: true } : {}),
       }, input.now);
       return {
         run: this.mustRun(input.runId),
@@ -8038,9 +8266,14 @@ export class WorkflowStore {
     });
   }
 
-  /** Validate every probed publication under the same write lock that spends the shared cycle. */
-  claimForemanCompletions(inputs: ForemanCompletionStoreInput[], remainingMs = PUBLICATION_REVISION_BUDGET_MS): ForemanCompletionStoreResult[] {
+  /** Validate publication and operator answers under the same write lock that spends the shared cycle. */
+  claimForemanCompletions(
+    inputs: ForemanCompletionStoreInput[],
+    remainingMs = PUBLICATION_REVISION_BUDGET_MS,
+    verifyOperatorAnswers?: () => void,
+  ): ForemanCompletionStoreResult[] {
     return transaction(this.db, () => {
+      let verifyNewClaim = verifyOperatorAnswers;
       const reservations: ForemanCompletionStoreResult[] = [];
       const deadline = performance.now() + remainingMs;
       const matches = (input: ForemanCompletionStoreInput) => performance.now() < deadline
@@ -8068,7 +8301,10 @@ export class WorkflowStore {
       }
       for (const input of inputs) {
         const reuse = eligible ? () => eligible.has(input) && (input !== inputs[0] || stillEligible(input)) : undefined;
-        const stored = this.claimForemanCompletion(input, reuse, deadline);
+        const stored = this.claimForemanCompletion(input, reuse, deadline, () => {
+          verifyNewClaim?.();
+          verifyNewClaim = undefined;
+        });
         if (!stored.result.claimed) {
           if (reservations.length) throw new Error("A sibling repository refused the shared Foreman completion");
           return [stored];
@@ -8088,6 +8324,7 @@ export class WorkflowStore {
     input: ForemanCompletionStoreInput,
     reusePublication?: () => boolean,
     deadline = performance.now() + PUBLICATION_REVISION_BUDGET_MS,
+    verifyOperatorAnswers?: () => void,
   ): ForemanCompletionStoreResult {
     return transaction(this.db, () => {
       const binding = input.binding;
@@ -8145,6 +8382,7 @@ export class WorkflowStore {
         };
       }
 
+      verifyOperatorAnswers?.();
       if (input.continuationStillMatches && !input.continuationStillMatches(deadline)) {
         throw new Error("Continuation evidence changed before handoff");
       }
@@ -8424,7 +8662,12 @@ export class WorkflowStore {
    * Validated on write for the reason `frozenIntentJson` is: criteria that store fine and
    * fail to parse would silently return every later submission to per-submission compaction.
    */
-  freezeRunCriteria(id: string, criteria: WorkflowRunCriteria): WorkflowRunCriteria | null {
+  freezeRunCriteria(
+    id: string,
+    criteria: WorkflowRunCriteria,
+    /** The intent basis the criteria were compacted from (`getRunForRound`); its newest when absent. */
+    adoptionSequence?: number,
+  ): WorkflowRunCriteria | null {
     const payload = durableRunJson(
       id,
       "run_criteria_json",
@@ -8443,7 +8686,7 @@ export class WorkflowStore {
        * no ask to distil them from and would become the mixed row `readRunIntent` refuses; a
        * run whose ask cannot be read has no basis to check them against.
        */
-      const run = this.getRun(id);
+      const run = adoptionSequence === undefined ? this.getRun(id) : this.getRunAtBasis(id, adoptionSequence);
       if (!run || run.intentState !== "frozen" || !run.intent) {
         throw new WorkflowRowError(
           "workflow_runs",
@@ -8458,11 +8701,21 @@ export class WorkflowStore {
           "run_criteria_json: criteria were distilled from different intent than this run froze",
         );
       }
-      this.db.prepare(
-        `UPDATE workflow_runs SET run_criteria_json = ?
-          WHERE id = ? AND run_criteria_json IS NULL`,
-      ).run(payload, id);
-      return this.getRun(id)?.criteria ?? null;
+      // Criteria belong to the intent basis they were compacted from, under the same
+      // compare-and-set: an adoption's own row, or the creation column for a round that began
+      // before any adoption. A round keeps them even when a newer intent was applied meanwhile.
+      if (run.intentAdoption) {
+        this.db.prepare(
+          `UPDATE workflow_run_intent_adoptions SET criteria_json = ?
+            WHERE run_id = ? AND sequence = ? AND criteria_json IS NULL`,
+        ).run(payload, id, run.intentAdoption.sequence);
+      } else {
+        this.db.prepare(
+          `UPDATE workflow_runs SET run_criteria_json = ?
+            WHERE id = ? AND run_criteria_json IS NULL`,
+        ).run(payload, id);
+      }
+      return (adoptionSequence === undefined ? this.getRun(id) : this.getRunAtBasis(id, adoptionSequence))?.criteria ?? null;
     });
   }
 
@@ -8473,9 +8726,12 @@ export class WorkflowStore {
     classifications: Array<{ criterionId: string; fulfilledByAction: "pull_request" | null }>;
     submissionId: string;
     now: number;
+    /** The intent basis the criteria belong to; the run's newest when absent. */
+    adoptionSequence?: number;
   }): WorkflowRunCriteria | null {
     return transaction(this.db, () => {
-      const run = this.getRun(input.runId);
+      const run = input.adoptionSequence === undefined
+        ? this.getRun(input.runId) : this.getRunAtBasis(input.runId, input.adoptionSequence);
       if (!run?.criteria || run.intentState !== "frozen") return null;
       const stable = (criteria: WorkflowRunCriteria) => ({ ...criteria,
         canonicalCriteria: criteria.canonicalCriteria.map(({ fulfilledByAction: _timing, ...criterion }) => criterion),
@@ -8495,8 +8751,13 @@ export class WorkflowStore {
         canonicalCriteria: run.criteria.canonicalCriteria.map((criterion) => criterion.fulfilledByAction !== undefined
           ? criterion : { ...criterion, fulfilledByAction: assignments.get(criterion.id) }),
       });
-      this.db.prepare("UPDATE workflow_runs SET run_criteria_json = ? WHERE id = ?")
-        .run(durableRunJson(run.id, "run_criteria_json", criteria), run.id);
+      const payload = durableRunJson(run.id, "run_criteria_json", criteria);
+      if (run.intentAdoption) {
+        this.db.prepare("UPDATE workflow_run_intent_adoptions SET criteria_json = ? WHERE run_id = ? AND sequence = ?")
+          .run(payload, run.id, run.intentAdoption.sequence);
+      } else {
+        this.db.prepare("UPDATE workflow_runs SET run_criteria_json = ? WHERE id = ?").run(payload, run.id);
+      }
       this.appendEvent(run.id, "criterion_fulfillment_classified", {
         submissionId: input.submissionId,
         classifications: input.classifications,
@@ -8610,13 +8871,16 @@ export class WorkflowStore {
    * leave.
    */
   blockForRoundLimit(run: WorkflowRunMetadata, now = Date.now()): WorkflowRun {
-    const parkedPhase = workflowRoundLimitParkedPhase(runLifecycleRecord(run))
+    const lifecycle = runLifecycleRecord(run);
+    const parkedPhase = workflowRoundLimitParkedPhase(lifecycle)
       ?? ((WORKFLOW_RUN_SPENT_PHASES as readonly string[]).includes(run.currentPhase)
         ? null
         : run.currentPhase);
+    const failure = parkedPhase === "capture_error" ? workflowCaptureFailure(lifecycle) : null;
     return this.setRunState(run.id, "blocked", "round_limit", withInspectorGate({
       maxRepairRounds: run.maxRepairRounds,
       ...(parkedPhase ? { parkedPhase } : {}),
+      ...(failure && isRepositoryCaptureSpaceCode(failure.code) ? { captureFailure: { code: failure.code, error: failure.error } } : {}),
     }, inspectorGateState(run)), now);
   }
 
@@ -9746,6 +10010,101 @@ export class WorkflowStore {
     return this.mustSubmission(id);
   }
 
+  /** Retire queued work on stale decisions, and park only after running work has settled. */
+  holdSubmissionForOperatorDecisions(runId: string, submissionId: string, error: string, now: number,
+    unsentAction?: { attemptId: string; refusedDeliveryId?: string }):
+    "draining" | "parked" | null {
+    return this.transact((db) => {
+      const run = this.getRunMetadata(runId);
+      const latest = this.latestSubmissionMetadata(runId);
+      if (!run || latest?.id !== submissionId || latest.status !== "running") return null;
+      const waitingToDeliver = run.status === "waiting_for_action" || (run.status === "blocked"
+        && (run.currentPhase === "delivery_blocked" || run.currentPhase === "delivery_refused"));
+      if (run.status !== "running" && !(unsentAction && waitingToDeliver)) return null;
+      const hold = this.operatorDecisionRefreshReason(runId, submissionId);
+      const detail = { submissionId, error: hold ?? error };
+      if (unsentAction) {
+        const action = this.getAttempt(unsentAction.attemptId);
+        if (action?.state !== "waiting" || action.submissionId !== submissionId || !action.sessionAction) return null;
+        const deliveries = this.listDeliveriesForAttempt(action.id);
+        // Once a write might have reached the session, keep the existing confirmation and
+        // recovery path. Only the writer can prove that its sending packet was never pasted.
+        if (deliveries.some(delivery => delivery.deliveredAt !== null || delivery.state === "delivered"
+            || delivery.state === "uncertain"
+            || (delivery.state === "sending" && delivery.id !== unsentAction.refusedDeliveryId))) return null;
+        for (const delivery of deliveries) {
+          if (delivery.state !== "cancelled") this.setDeliveryState(delivery.id, "cancelled", detail.error, now);
+        }
+        this.finishAttempt(action.id, { state: "cancelled", error: detail.error, output: action.output }, now);
+      }
+      if (hold === null) this.appendEvent(runId, "submission_operator_decisions_stale", detail, now);
+      const cancelled = db.prepare(`UPDATE workflow_node_attempts
+        SET state = 'cancelled', error = ?, retry_at = NULL, updated_at = ?, finished_at = ?
+        WHERE submission_id = ? AND state IN ('queued', 'retry_wait')`).run(detail.error, now, now, submissionId);
+      // A check may still own a pooled worktree. Its normal completion and cleanup paths
+      // must settle before the run can offer another submission.
+      if (db.prepare("SELECT 1 FROM workflow_node_attempts WHERE submission_id = ? AND state = 'running' LIMIT 1")
+        .get(submissionId)) {
+        if (unsentAction && waitingToDeliver && !db.prepare(
+          "SELECT 1 FROM workflow_node_attempts WHERE submission_id = ? AND state = 'waiting' LIMIT 1",
+        ).get(submissionId)) {
+          // The action no longer owns the wait. The Check must settle through the running path.
+          this.setRunState(runId, "running", "persona_review", inspectorGateState(run) as unknown as WorkflowJson, now);
+        }
+        return unsentAction || hold === null || Number(cancelled.changes) > 0 ? "draining" : null;
+      }
+      this.setSubmissionState(submissionId, "waiting_for_session", now);
+      this.setRunState(runId, "waiting_for_session", WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
+        withInspectorGate(detail, inspectorGateState(run)), now);
+      return "parked";
+    });
+  }
+
+  submissionRequiresOperatorDecisionRefresh(runId: string, submissionId: string): boolean {
+    return this.operatorDecisionRefreshReason(runId, submissionId) !== null;
+  }
+
+  /** Retire a stale feedback packet only while the writer can prove it was never sent. */
+  retireUnsentDecisionFeedback(deliveryId: string, error: string, neverPasted: boolean, now = Date.now()): boolean {
+    return this.transact(() => {
+      const delivery = this.getDelivery(deliveryId);
+      if (delivery?.kind !== "persona_feedback" || delivery.deliveredAt !== null
+          || !(delivery.state === "prepared" || delivery.state === "refused"
+            || (neverPasted && delivery.state === "sending"))) return false;
+      this.setDeliveryState(deliveryId, "cancelled", error, now);
+      const run = this.getRunMetadata(delivery.runId);
+      const latest = this.latestSubmissionMetadata(delivery.runId);
+      if (!run || latest?.id !== delivery.submissionId || latest.status !== "waiting_for_session"
+          || (run.status !== "waiting_for_session" && !(run.status === "blocked"
+            && (run.currentPhase === "delivery_blocked" || run.currentPhase === "delivery_refused")))) return true;
+      const detail = { submissionId: latest.id, error };
+      if (!this.submissionRequiresOperatorDecisionRefresh(run.id, latest.id)) {
+        this.appendEvent(run.id, "submission_operator_decisions_stale", detail, now);
+      }
+      this.setRunState(run.id, "waiting_for_session", WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
+        withInspectorGate(detail, inspectorGateState(run)), now);
+      return true;
+    });
+  }
+
+  operatorDecisionRefreshReason(runId: string, submissionId: string): string | null {
+    const row = this.db.prepare(`SELECT json_extract(payload_json, '$.error') AS error FROM workflow_events
+      WHERE run_id = ? AND event_kind = 'submission_operator_decisions_stale'
+        AND json_extract(payload_json, '$.submissionId') = ? LIMIT 1`).get(runId, submissionId) as { error: string } | undefined;
+    return row?.error ?? null;
+  }
+
+  /** Compact decision identity for resumption without reopening the frozen context. */
+  submissionOperatorAnswerSummary(runId: string, submissionId: string): { count: number; digest: string | null } {
+    const row = this.db.prepare(`SELECT
+        COALESCE(json_extract(payload_json, '$.operatorAnswerCount'), 0) AS count,
+        json_extract(payload_json, '$.operatorAnswersDigest') AS digest
+      FROM workflow_events WHERE run_id = ? AND event_kind = 'submission_captured'
+        AND json_extract(payload_json, '$.submissionId') = ? ORDER BY id DESC LIMIT 1`)
+      .get(runId, submissionId) as { count: number; digest: string | null } | undefined;
+    return row ?? { count: 0, digest: null };
+  }
+
   /**
    * The exact artifact an externally sourced run is entitled to review, or null.
    *
@@ -10289,6 +10648,87 @@ export class WorkflowStore {
     });
   }
 
+  /** The refused session-action packet a blocked run may send again on operator authority, or null.
+   * A refusal proves nothing was typed, so one more send of the same row cannot deliver it twice. */
+  recoverableRefusedSessionAction(
+    run: WorkflowRunMetadata,
+  ): { attempt: WorkflowNodeAttempt; delivery: WorkflowDelivery } | null {
+    if (run.status !== "blocked") return null;
+    if (!["session_action_blocked", "delivery_refused", "delivery_blocked"].includes(run.currentPhase)) return null;
+    const detail = run.gateState && !Array.isArray(run.gateState) && typeof run.gateState === "object"
+      ? run.gateState : null;
+    const submission = this.latestSubmissionIdentity(run.id);
+    const binding = this.getBinding(run.bindingId);
+    // Only Live sends a re-armed packet; Preview offers no send to answer with.
+    if (!submission || binding?.state !== "active" || !binding.sessionId || binding.deliveryMode !== "live") return null;
+    for (const attempt of this.listAttempts(submission.id)) {
+      if (!attempt.sessionAction || this.latestAttemptForNode(submission.id, attempt.nodeId)?.id !== attempt.id) continue;
+      const parsed = SessionActionAttemptStateSchema.safeParse(attempt.output);
+      if (!parsed.success || !parsed.data.deliveryId) continue;
+      const blockedByRefusal = attempt.state === "error" && parsed.data.blocked?.code === "delivery_refused";
+      if (attempt.state !== "waiting" && !blockedByRefusal) continue;
+      if (run.currentPhase === "session_action_blocked"
+        ? detail?.attemptId !== attempt.id || detail.code !== "delivery_refused"
+        : typeof detail?.deliveryId === "string" && detail.deliveryId !== parsed.data.deliveryId) continue;
+      const delivery = this.getDelivery(parsed.data.deliveryId);
+      if (delivery?.state !== "refused" || delivery.nodeAttemptId !== attempt.id) continue;
+      // The prepared packet's skill prefix no longer matches its library: these bytes can never send.
+      if (delivery.error === "required_skill_invocation_stale") continue;
+      if (delivery.sessionId !== binding.sessionId || delivery.noteKey !== binding.noteKey) continue;
+      if (this.listDeliveriesForAttempt(attempt.id).some((other) => other.id !== delivery.id
+        && ["prepared", "sending", "delivered", "uncertain"].includes(other.state))) continue;
+      return { attempt, delivery };
+    }
+    return null;
+  }
+
+  /** Return a refused action to `awaiting_send` and its same packet row to `prepared`, in one
+   * transaction, so a stop right after it leaves a packet startup recovery offers exactly once. */
+  rearmRefusedSessionAction(input: {
+    runId: string;
+    deliveryId: string;
+    requestId: string | null;
+    now: number;
+  }): { attempt: WorkflowNodeAttempt; delivery: WorkflowDelivery } | null {
+    return this.mutate(() => {
+      const run = this.getRun(input.runId);
+      const found = run ? this.recoverableRefusedSessionAction(run) : null;
+      if (!run || !found || found.delivery.id !== input.deliveryId) return null;
+      const state = SessionActionAttemptStateSchema.parse(found.attempt.output);
+      const reopened = this.db.prepare(
+        `UPDATE workflow_node_attempts
+            SET state = 'waiting', error = NULL, finished_at = NULL, output_json = ?, updated_at = ?
+          WHERE id = ? AND state IN ('waiting', 'error')`,
+      ).run(JSON.stringify({
+        ...state, wait: "awaiting_send", anchor: null, blocked: null, sessionMissingSince: null,
+      } satisfies SessionActionAttemptState), input.now, found.attempt.id);
+      const prepared = this.db.prepare(
+        `UPDATE workflow_deliveries SET state = 'prepared', error = NULL, updated_at = ?
+          WHERE id = ? AND state = 'refused'`,
+      ).run(input.now, found.delivery.id);
+      if (Number(reopened.changes) !== 1 || Number(prepared.changes) !== 1) {
+        throw new Error("A refused session action changed while it was being re-armed");
+      }
+      this.setRunState(run.id, "waiting_for_action", "session_action", {
+        nodeId: found.attempt.nodeId,
+        attemptId: found.attempt.id,
+        deliveryId: found.delivery.id,
+        ...(found.attempt.sessionAction ? { action: found.attempt.sessionAction.name } : {}),
+      }, input.now);
+      this.appendEvent(run.id, "session_action_redelivery_armed", {
+        attemptId: found.attempt.id,
+        nodeId: found.attempt.nodeId,
+        deliveryId: found.delivery.id,
+        priorError: found.delivery.error,
+        ...(input.requestId ? { requestId: input.requestId } : {}),
+      }, input.now);
+      return { attempt: this.mustAttempt(found.attempt.id), delivery: this.mustDelivery(found.delivery.id) };
+    }, (result) => result ? [
+      { kind: "attempt", id: result.attempt.id, now: input.now },
+      { kind: "delivery", id: result.delivery.id, now: input.now },
+    ] : null);
+  }
+
   private mustAttempt(id: string): WorkflowNodeAttempt {
     const attempt = this.getAttempt(id);
     if (!attempt) throw new Error(`Workflow attempt ${id} is missing`);
@@ -10493,13 +10933,14 @@ export class WorkflowStore {
     return Number(row.n);
   }
 
-  /** Capture retries read the boundary frozen when the root left the reviewed-tree hold. */
-  submissionRequiresFreshPublishedReview(submissionId: string): boolean {
+  /** A capture replay uses the review decision recorded when this submission was reserved. */
+  submissionAllowsUnchangedReview(submissionId: string): boolean {
     return !!this.db.prepare(`SELECT 1 FROM workflow_events
       WHERE run_id = (SELECT run_id FROM workflow_submissions WHERE id = ?)
         AND event_kind = 'submission_created'
         AND json_extract(payload_json, '$.submissionId') = ?
-        AND json_extract(payload_json, '$.freshPublishedReview') = 1 LIMIT 1`)
+        AND (json_extract(payload_json, '$.freshPublishedReview') = 1
+          OR json_extract(payload_json, '$.allowUnchanged') = 1) LIMIT 1`)
       .get(submissionId, submissionId);
   }
 
@@ -10515,6 +10956,11 @@ export class WorkflowStore {
               SELECT MAX(json_extract(payload_json, '$.round')) FROM workflow_events
               WHERE run_id = s.run_id AND event_kind = 'submission_created'
                 AND json_extract(payload_json, '$.freshPublishedReview') = 1
+            ), 0)
+            -- An intent the operator applied to the run (editable intent, phase 3) earns every
+            -- judge a fresh run: no pass from the round in progress then, or earlier, stands.
+            AND s.round > COALESCE((
+              SELECT MAX(after_round) FROM workflow_run_intent_adoptions WHERE run_id = s.run_id
             ), 0)
             AND a.state = 'completed' AND a.persona_snapshot_json IS NOT NULL
             AND a.runner_id IS NOT NULL
@@ -10532,14 +10978,15 @@ export class WorkflowStore {
   }
 
   /** Newest first. For Local Inspector, exclude uncharged attempts interrupted before review. */
-  listCheckAttemptsWithExecutionClaim(runId: string, nodeId: string, slot: WorkflowCheckSlot): WorkflowNodeAttempt[] {
+  listCheckAttemptsWithExecutionClaim(runId: string, nodeId: string, slot: WorkflowCheckSlot, minimumRound = 0): WorkflowNodeAttempt[] {
     return (this.db.prepare(
       `SELECT a.* FROM workflow_node_attempts a
          JOIN workflow_submissions s ON s.id = a.submission_id
         WHERE s.run_id = ? AND a.node_id = ? AND a.check_run_slot = ?
+          AND s.round >= ?
           AND (a.check_run_slot <> 'inspector' OR ${countedCheckRun})
         ORDER BY s.round DESC, s.segment DESC, a.created_at DESC, a.attempt DESC`,
-    ).all(runId, nodeId, slot) as unknown[]).map(parseWorkflowNodeAttemptRow);
+    ).all(runId, nodeId, slot, minimumRound) as unknown[]).map(parseWorkflowNodeAttemptRow);
   }
 
   /** Every attempt for a run in the same evidence and attempt order as per-submission reads. */
@@ -10688,6 +11135,7 @@ export class WorkflowStore {
     input: {
       verdict: WorkflowJson;
       output: WorkflowJson;
+      error?: string;
       receipts: Array<{ edgeId: string; payload: WorkflowJson }>;
     },
     now = Date.now(),
@@ -10697,7 +11145,7 @@ export class WorkflowStore {
         state: "completed",
         verdict: input.verdict,
         output: input.output,
-        error: null,
+        error: input.error ?? null,
       }, now);
       for (const receipt of input.receipts) {
         this.addReceipt(
@@ -10709,6 +11157,29 @@ export class WorkflowStore {
         );
       }
       return attempt;
+    });
+  }
+
+  /** Preserve the failed call and queue a fresh provider conversation with the frozen evidence. */
+  queuePersonaFallback(runId: string, attempts: WorkflowNodeAttempt[], phase: WorkflowRunPhase | null, now: number): void {
+    transaction(this.db, () => {
+      const submissionId = attempts[0]!.submissionId;
+      if (phase) {
+        if (!this.reviveFailedSubmission(submissionId, runId, phase, now)) return;
+        this.setRunState(runId, "running", "persona_review", null, now);
+      }
+      for (const failed of attempts) {
+        if (!failed.reviewInput) throw new Error("Missing frozen Persona review input");
+        this.insertAttempt({
+          id: randomUUID(), submissionId, nodeId: failed.nodeId, attempt: failed.attempt + 1,
+          state: "queued", persona: failed.persona, checkEvidence: failed.checkEvidence,
+          reviewInput: { ...failed.reviewInput, operationId: randomUUID(), fallbackRunner: "codex" },
+          inputFingerprint: failed.inputFingerprint, now,
+        });
+        this.appendEvent(runId, "persona_model_fallback", {
+          nodeId: failed.nodeId, attemptId: failed.id, from: failed.runner, to: "codex",
+        }, now);
+      }
     });
   }
 
@@ -11615,6 +12086,16 @@ export class WorkflowStore {
       ? null : { firstFailureAt: row.first_failure_at, failures: row.failures };
   }
 
+  /** Older turn-limit calls recorded only their code. */
+  lastPersonaTurnLimit(operationId: string): { diagnostic: string | null } | null {
+    const row = this.db.prepare(`SELECT a.error AS diagnostic FROM workflow_llm_calls c
+      JOIN workflow_node_attempts a ON a.id = c.node_attempt_id
+      WHERE c.purpose = 'persona_review' AND json_extract(a.review_input_json, '$.operationId') = ?
+        AND c.error_code = ? ORDER BY c.started_at DESC, c.rowid DESC LIMIT 1`)
+      .get(operationId, PERSONA_TURN_LIMIT) as { diagnostic: string | null } | undefined;
+    return row ?? null;
+  }
+
   lastPersonaCallErrorCode(attemptId: string): string | null {
     const row = this.db.prepare(`SELECT error_code FROM workflow_llm_calls
       WHERE node_attempt_id = ? AND purpose = 'persona_review'
@@ -12142,6 +12623,21 @@ export class WorkflowStore {
     ).all(runId) as unknown[]).map(parseWorkflowEventRow);
   }
 
+  *runEventsOfKind(runId: string, kind: string): Iterable<WorkflowEvent> {
+    const rows = this.db.prepare(
+      "SELECT * FROM workflow_events WHERE run_id = ? AND event_kind = ? ORDER BY id ASC",
+    ).iterate(runId, kind);
+    for (const row of rows) yield parseWorkflowEventRow(row);
+  }
+
+  *recordedOperatorDecisionEvents(runId: string): Iterable<{ event: WorkflowEvent; recordingOrder: number | null }> {
+    const rows = this.db.prepare(`SELECT e.*, recorded.ordinal AS recordingOrder
+      FROM workflow_events AS e LEFT JOIN workflow_decision_recording_order AS recorded ON recorded.workflow_event_id = e.id
+      WHERE e.run_id = ? AND e.event_kind = 'operator_decision_recorded' ORDER BY e.id ASC`).iterate(runId) as
+      Iterable<{ recordingOrder: number | null }>;
+    for (const row of rows) yield { event: parseWorkflowEventRow(row), recordingOrder: row.recordingOrder };
+  }
+
   /**
    * The newest events of one kind across EVERY run, for a fleet-wide aggregate.
    *
@@ -12324,6 +12820,7 @@ export class WorkflowStore {
     outputBytes: number,
     errorCode: string | null,
     now = Date.now(),
+    providerDiagnostic?: string,
   ): void {
     return this.mutate(() => {
       const updated = this.db.prepare(
@@ -12331,10 +12828,11 @@ export class WorkflowStore {
             SET state = ?, finished_at = ?, duration_ms = ? - started_at,
                 output_bytes = ?, error_code = ?
           WHERE id = ? AND state = 'running'
-          RETURNING run_id, submission_id, runner_id, model_id, duration_ms`,
+          RETURNING run_id, submission_id, node_attempt_id, runner_id, model_id, duration_ms`,
       ).get(state, now, now, outputBytes, errorCode, id) as {
         run_id: string;
         submission_id: string;
+        node_attempt_id: string | null;
         runner_id: string;
         model_id: string;
         duration_ms: number;
@@ -12343,6 +12841,11 @@ export class WorkflowStore {
       // still unwinding. Do not log the later callback as if it replaced that durable
       // outcome.
       if (!updated) return;
+      if ((errorCode === PERSONA_TURN_LIMIT || errorCode === "persona_token_exhausted") && providerDiagnostic) {
+        // Settle the call and save its cause together, before a restart can split them.
+        this.db.prepare("UPDATE workflow_node_attempts SET error = ? WHERE id = ? AND state = 'running'")
+          .run(providerDiagnostic.slice(0, 500), updated.node_attempt_id);
+      }
       workflowLog(state === "succeeded" ? "info" : "warn", {
         run: updated.run_id,
         submission: updated.submission_id,
@@ -12826,7 +13329,7 @@ export class WorkflowStore {
           )`,
     ).all() as unknown[]).reduce<number>((count, row) => {
       try {
-        return inspectorGateState(parseWorkflowRunRow(row)) ? count + 1 : count;
+        return inspectorGateState(parseWorkflowRunRow(this.withIntentAdoption(row))) ? count + 1 : count;
       } catch (error) {
         diagnose(error);
         return count;
@@ -13259,10 +13762,11 @@ export class WorkflowStore {
     return transaction(this.db, () => {
       const binding = this.getBinding(id);
       if (!binding || binding.state === "archived") return binding;
+      const active = this.activeRunForBinding(id);
+      if (binding.state === "active") this.retainAttachedReviewAnswers(active, binding.sessionId);
       this.db.prepare(
         `UPDATE workflow_bindings SET state = 'orphaned', session_id = NULL, updated_at = ? WHERE id = ?`,
       ).run(now, id);
-      const active = this.activeRunForBinding(id);
       if (active) {
         this.db.prepare(
           `UPDATE workflow_node_attempts SET state = 'cancelled', error = ?, updated_at = ?,
@@ -13298,10 +13802,11 @@ export class WorkflowStore {
     return transaction(this.db, () => {
       const binding = this.getBinding(id);
       if (!binding || binding.state === "archived") return binding;
+      const active = this.activeRunForBinding(id);
+      if (binding.state === "active") this.retainAttachedReviewAnswers(active, binding.sessionId);
       this.db.prepare(
         `UPDATE workflow_bindings SET state = 'paused', updated_at = ? WHERE id = ?`,
       ).run(now, id);
-      const active = this.activeRunForBinding(id);
       if (active) {
         this.db.prepare(
           `UPDATE workflow_node_attempts SET state = 'cancelled', error = ?, updated_at = ?,

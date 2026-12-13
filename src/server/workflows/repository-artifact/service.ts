@@ -18,6 +18,7 @@ import { renameNoReplaceAsync } from "../../symlink-publication.ts";
 import { cleanupBinding, type AllocationIdentity } from "./cleanup-native.ts";
 import { basename, dirname, join, resolve } from "node:path";
 import { z } from "zod";
+import { isRepositoryCaptureSpaceCode } from "@shared/workflow-lifecycle.ts";
 import { nativePlanFiles, type RemovalFile } from "../../plans/native.ts";
 import { STATE_DIR } from "../../config.ts";
 import { workflowErrorCode, workflowLog } from "../log.ts";
@@ -44,6 +45,16 @@ import { locatorFor, RepositoryOwnership, type DigestRemoval } from "./ownership
 import { seal, sampleCheckoutBoundary, type RepositoryCaptureInput } from "./seal.ts";
 import { RepositoryArtifactStorage } from "./storage.ts";
 import { DetachedDigestDirectory } from "./detached-directory.ts";
+
+/** Only these capture failures have a known operator remedy. Keep OS paths out of run state. */
+export class RepositoryCaptureSpaceError extends Error {
+  constructor(readonly code: "artifact_storage_space" | "ENOSPC", cause: unknown) {
+    const reason = code === "artifact_storage_space"
+      ? "The repository snapshot would leave too little free disk space."
+      : "The filesystem ran out of space while writing the repository snapshot.";
+    super(reason + " Free space on the Mission Control data volume, then retry capture.", { cause });
+  }
+}
 
 export interface WorkflowRepositoryArtifactCandidate {
   readonly boundary: string;
@@ -319,10 +330,11 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
   private readonly readerDigests = new Map<string, string>();
   private readonly removals = new Map<string, Promise<boolean>>();
   private readonly scheduledCleanup = new Set<string>();
+  private readonly cleanupWork = new Set<Promise<void>>();
   private cleanupGate: Promise<void> = Promise.resolve();
   private finalizing: Promise<void> = Promise.resolve();
   private started = false;
-  private failures = 0;
+  private readonly failuresByCode = { artifact_unavailable: 0, ENOSPC: 0, artifact_storage_space: 0 };
   private activeRequest?: ActiveRequestLookup;
 
   private constructor(store: WorkflowStore, private readonly root: string, private readonly storage = new RepositoryArtifactStorage()) {
@@ -348,8 +360,14 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       return await fn();
     } catch (error) {
       if (error instanceof RepositoryCaptureChanged) throw error;
-      this.failures++;
-      workflowLog("warn", { event, error: workflowErrorCode(error) });
+      const code = workflowErrorCode(error);
+      workflowLog("warn", { event, error: code });
+      if ((event === "repository_seal" || event === "repository_promote")
+        && error instanceof Error && "code" in error && isRepositoryCaptureSpaceCode(error.code)) {
+        this.failuresByCode[error.code]++;
+        throw new RepositoryCaptureSpaceError(error.code, error);
+      }
+      this.failuresByCode.artifact_unavailable++;
       throw new RepositoryArtifactUnavailable(event === "repository_seal" ? { cause: error } : undefined);
     } finally {
       workflowLog("info", { event, duration_ms: Date.now() - start });
@@ -646,7 +664,9 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     const stat = () => lstatIfPresent(dest);
     const entry = await stat();
     if (!retirement) return entry;
-    const reserved = (dir: typeof entry) => dir && String(dir.dev) === retirement.device && String(dir.ino) === retirement.inode;
+    // Once the reserved directory is removed, the filesystem can reuse its inode number for a new entry.
+    const reserved = (dir: typeof entry) => !retirement.directory_removed && dir
+      && String(dir.dev) === retirement.device && String(dir.ino) === retirement.inode;
     // A journaled move can still need to restore an entry at the published name.
     // Otherwise only the reserved inode must leave before verification or installation.
     if (retirement.transit_guard === null && !reserved(entry)) return entry;
@@ -1106,12 +1126,21 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
   scheduleDigestCleanup(digest: string) {
     if (this.scheduledCleanup.has(digest)) return;
     this.scheduledCleanup.add(digest);
-    setImmediate(() => {
-      void this.cleanupScheduledDigest(digest).catch(error => {
+    const work: Promise<void> = new Promise(resolve => setImmediate(resolve))
+      .then(() => this.cleanupScheduledDigest(digest))
+      .catch(error => {
         this.scheduledCleanup.delete(digest);
         workflowLog("warn", { event: "repository_digest_cleanup", error: workflowErrorCode(error) });
-      });
-    });
+      })
+      .finally(() => this.cleanupWork.delete(work));
+    this.cleanupWork.add(work);
+  }
+
+  /** Resolve once no cleanup this service started in the background is still running. */
+  async settled() {
+    while (this.cleanupWork.size || this.removals.size || this.releasingLeases.size) {
+      await Promise.allSettled([...this.cleanupWork, ...this.removals.values(), ...Array.from(this.releasingLeases.values(), lease => lease.work)]);
+    }
   }
 
   private async cleanupScheduledDigest(digest: string) {
@@ -1162,6 +1191,12 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
           const dir = await this.namespace("digests", false);
           const current = dir ? lstatSync(join(dir, digest), { bigint: true, throwIfNoEntry: false }) : undefined;
           if (current?.dev !== stat?.dev || current?.ino !== stat?.ino || (current && !files)) unavailable();
+          // No dir means the namespace itself is confirmed absent. Lookup errors and foreign entries threw above.
+          const missing = current ? null : this.ownership.recordMissingPublication(digest);
+          if (missing !== null) {
+            if (missing) workflowLog("warn", { event: "repository_digest_missing" });
+            return "missing" as const;
+          }
           if (dir && current && files) {
             const parent = await fs.open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
             try {
@@ -1180,6 +1215,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         if (!existing && !stat) unavailable();
         return ticket;
       });
+      if (detached === "missing") return false;
       return detached ? await this.drainRemoval(detached) : false;
     } catch (error) {
       this.ownership.recordDeletionFailure(digest, error, ticket ?? undefined);
@@ -1471,7 +1507,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     return this.ownership.artifacts();
   }
   status() {
-    return { ...this.ownership.status(), failuresByCode: { artifact_unavailable: this.failures } };
+    return { ...this.ownership.status(), failuresByCode: { ...this.failuresByCode } };
   }
 
   private async start() {

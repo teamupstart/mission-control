@@ -32,6 +32,26 @@ after(() => rmSync(home, { recursive: true, force: true }));
 
 const HOUR = 60 * 60 * 1000;
 
+test("legacy Inbox names stay out of the roster and a resident falls back to its profile name", () => {
+  const { names } = harness({ seed(sources) {
+    sources.profiles.set("reference", profile("reference", { name: "Release Captain", referenceName: "INBOX" }));
+    sources.profiles.set("profile", profile("profile", { name: "Inbox" }));
+    sources.tasks.set("call-sign", callSignTask("call-sign", "iNbOx"));
+  } });
+  assert.deepEqual(names.roster().map(entry => [entry.name, entry.isReferenceName]), [["Release Captain", undefined]]);
+  names.stop();
+});
+
+test("a resident with the profile name Inbox appears under its valid reference name", () => {
+  const { names } = harness({ seed(sources) {
+    sources.profiles.set("profile", profile("profile", { name: "Inbox", referenceName: "Scout" }));
+  } });
+  assert.deepEqual(names.roster().map(({ key, name, isReferenceName }) => ({ key, name, isReferenceName })), [
+    { key: "resident:profile", name: "Scout", isReferenceName: true },
+  ]);
+  names.stop();
+});
+
 function profile(id: string, identity: { name: string; description?: string; referenceName?: string }, colorId = "teal"): ResidentProfile {
   const settings = ResidentProfileRevisionSchema.parse({
     identity,
@@ -47,7 +67,7 @@ function run(profileId: string, taskId: string, createdAt = 1): ResidentRunSumma
     id: `run-${taskId}`, profileId, profileRevision: 1, taskId, launchState: "launched", personaName: null,
     compaction: { betweenIterations: true, nativeBackstop: false },
     loopState: "waiting", iteration: 1, lastSeq: 1, nextWakeAt: null, consumedGeneration: null,
-    pauseReason: null, wakeReason: null, runRequestedAt: null,
+    pauseReason: null, wakeReason: null, runRequestedAt: null, executionSlot: "primary" as const, fallback: null,
     settings: profile(profileId, { name: "pinned" }).settings, createdAt,
   };
 }
@@ -111,6 +131,50 @@ function harness(opts: {
 }
 
 const brief = (roster: readonly SpokenName[]) => roster.map((entry) => `${entry.key} ${entry.name} ${entry.state}`);
+
+test("a Sidekick duplicate shares the built-in reference name and routing follows their open runs", async (t) => {
+  const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
+  const { VoiceRouter } = await import("../src/server/voice/router.ts");
+  const { VoiceUtteranceSchema } = await import("../src/shared/voice-routing.ts");
+  const builtin = BUILTIN_RESIDENTS.find(profile => profile.id === "builtin:sidekick")!;
+  const identity = builtin.settings.identity;
+  const copy = profile("copy", { ...identity, name: "Sidekick copy" });
+  const profiles: ResidentProfile[] = [{ ...profile(builtin.id, identity), builtin: true }, copy];
+
+  for (const running of [[copy.id], [builtin.id], [builtin.id, copy.id], []]) {
+    const { roster } = computeVoiceRoster({ profiles, runs: running.map(id => run(id, id)), tasks: [],
+      liveSessions: running.map(id => liveSession("session-" + id, id)), now: 3, stoppedAt: () => 0 });
+    const delivered: string[] = [];
+    const ask = t.mock.fn(async () => assert.fail("A shared spoken name must not reach a model"));
+    const router = new VoiceRouter(() => ({ mode: "listening", roster, backend: "fluidaudio" }),
+      () => ({ enabled: true, seconds: 4 }), { deliver: async target => { delivered.push(target.key); return "sent"; } },
+      () => {}, { ask });
+    t.after(() => router.reset());
+    const id = "sidekick";
+    await router.accept(VoiceUtteranceSchema.parse({ id, text: "Sidekick, if you get this, do nothing.", capturedAt: Date.now(), backend: "fluidaudio" }));
+    await router.resolution(id);
+    const card = router.activeCards()[0]!;
+    assert.deepEqual(delivered, []);
+    if (running.length === 1) {
+      const key = "resident:" + running[0];
+      assert.equal(card.state, "pending");
+      assert.equal(card.parts[0]?.target?.key, key);
+      assert.ok(await router.sendNow(id));
+      assert.deepEqual(delivered, [key]);
+    } else {
+      assert.equal(card.state, "unsure");
+      assert.equal(card.reason, "ambiguous-name");
+      assert.deepEqual(card.candidates.map(row => row.id).sort(), profiles.map(p => "resident:" + p.id).sort());
+      if (!running.length) {
+        assert.ok(await router.pick(id, "resident:" + copy.id));
+        assert.ok(await router.sendNow(id));
+        assert.equal(router.heard.list()[0]?.outcome, "not-running");
+        assert.match(router.heard.list()[0]!.detail, /isn't running\. Nothing was sent\. Relaunch the resident\./);
+      }
+    }
+    assert.equal(ask.mock.callCount(), 0);
+  }
+});
 
 test("a resident is listed by its reference name, else its profile name, and reads running while it has an open run", () => {
   const { sources, names, changes } = harness();
@@ -431,6 +495,35 @@ test("a session frame that changes neither its liveness nor its task does not re
   assert.equal(reads, 0);
   assert.equal(changes.length, before);
   assert.equal(names.roster().length, 1);
+});
+
+test("only a practice agent is listed under a practice call sign: never ordinary work or a resident, in any state", async () => {
+  const { TOUR_DEMO_LABEL } = await import("../src/shared/protocol.ts");
+  const { VOICE_PRACTICE_LABEL, VOICE_PRACTICE_TITLES, voicePracticeIntent } = await import("../src/shared/voice-practice.ts");
+  const roster = (tasks: Task[], live: Session[] = [], profiles: ResidentProfile[] = []) => computeVoiceRoster({
+    profiles, runs: [], tasks, liveSessions: live, stoppedAt: (task) => task.completedAt ?? 0, now: HOUR,
+  }).roster.map((entry) => `${entry.name} ${entry.state}`);
+  // Ordinary work holding one from before the names were reserved, whatever its state.
+  assert.deepEqual(roster([
+    callSignTask("t-running", "Echo"),
+    callSignTask("t-hibernated", "nova", { status: "hibernated", sessionId: null }),
+    callSignTask("t-stopped", "Echo", { sessionId: "s-gone" }),
+    callSignTask("t-done", "Nova", { status: "done", completedAt: HOUR - 1, sessionId: null }),
+    callSignTask("t-otto", "Otto", { status: "done", completedAt: HOUR - 1, sessionId: null }),
+  ], [liveSession("s-running", "t-running")]), ["Otto not-running"], "an unreserved name keeps its usual rules");
+  // The practice agent is listed under its name, running or stopped for the resend step.
+  const practice = (id: string, role: "agent" | "absent", name: string, over: Partial<Task> = {}) => callSignTask(id, name, {
+    title: VOICE_PRACTICE_TITLES[role], intent: voicePracticeIntent(role, name), labels: [TOUR_DEMO_LABEL, VOICE_PRACTICE_LABEL], kind: "chat", ...over,
+  });
+  assert.deepEqual(roster([practice("p-echo", "agent", "Echo"), practice("p-nova", "absent", "Nova", { status: "failed", sessionId: "s-old" }),
+    callSignTask("t-stopped", "Echo", { sessionId: "s-gone" })], [liveSession("s-echo", "p-echo")]), ["Echo running", "Nova not-running"]);
+  // A resident's reserved reference name gives way to its profile name; one named only by a
+  // reserved name is not listed.
+  assert.deepEqual(roster([], [], [
+    profile("p-ref", { name: "Release Captain", referenceName: "Echo" }),
+    profile("p-name", { name: "Nova" }),
+    profile("p-ok", { name: "Watcher", referenceName: "Scout" }),
+  ]), ["Release Captain not-running", "Scout not-running"]);
 });
 
 test("residents come first, then sessions, each by name", () => {

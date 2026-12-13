@@ -1,5 +1,6 @@
 import type { Session, SessionAwaiting, SessionAwaitingWakeSource } from "@shared/types.ts";
 import { isAwaiting } from "@shared/session.ts";
+import { NO_AWAITING_SESSIONS } from "@shared/inbox/columns.ts";
 
 /**
  * The dashboard's one reading of a declared wait (`Session.awaiting`): which sessions are
@@ -8,8 +9,8 @@ import { isAwaiting } from "@shared/session.ts";
  * disagree about whether a wait is overdue or how long is left.
  */
 
-/** No awaiting sessions: the default, which reproduces the fleet order before waits existed. */
-export const NO_AWAITING_SESSIONS: ReadonlySet<string> = new Set();
+// The fleet ordering's defaults and Awaiting order are declared with it (`@shared/inbox/columns.ts`).
+export { byAwaitingDue, NO_AWAITING_SESSIONS } from "@shared/inbox/columns.ts";
 
 /** Each wake source as a short noun, for hover copy. */
 export const AWAITING_WAKE_LABELS: Record<SessionAwaitingWakeSource, string> = {
@@ -63,12 +64,6 @@ export function keepAwaitingIds(previous: ReadonlySet<string>, next: ReadonlySet
 /** Whether any session declared a wait, so a view knows to keep a clock running. */
 export function anyAwaiting(sessions: readonly Session[]): boolean {
   return sessions.some((s) => s.awaiting != null);
-}
-
-/** Soonest due first, then the oldest wait: the order the Awaiting section reads in. */
-export function byAwaitingDue(a: Session, b: Session): number {
-  return (a.awaiting?.expectedBy ?? Infinity) - (b.awaiting?.expectedBy ?? Infinity)
-    || (a.awaiting?.startedAt ?? 0) - (b.awaiting?.startedAt ?? 0);
 }
 
 /**

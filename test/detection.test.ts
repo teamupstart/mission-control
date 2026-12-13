@@ -60,6 +60,15 @@ const SAMPLES: Record<AgentType, DetectionSamples> = {
     ],
     wrapped: ["sh -c pi", "make pi"],
   },
+  // Gemini sessions run on Google's Antigravity CLI, a native `agy` binary.
+  gemini: {
+    native: [
+      "agy",
+      "agy --model gemini-4-neon-high",
+      "/Users/me/.local/bin/agy",
+    ],
+    wrapped: ["sh -c agy", "make agy"],
+  },
 };
 
 /** Every harness paired with its samples, which is what every table below walks. */

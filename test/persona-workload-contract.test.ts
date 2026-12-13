@@ -29,6 +29,7 @@ import {
   type RepositoryProvider,
   type RepositoryProviderLaunch,
 } from "../src/server/workflows/persona-workload/providers.ts";
+import { WORKFLOW_COMMAND_TIMEOUT_MAX_MS } from "../src/shared/workflow.ts";
 import { tempDirAsync } from "./temp-root.mjs";
 
 function request(
@@ -66,6 +67,26 @@ function request(
     requiredCapability: "repository_evidence_v1",
   });
 }
+test("Persona repository attempts retain their 15-minute ceiling", () => {
+  const persona = request();
+  assert.equal(persona.budgets.attemptMs, 900_000);
+  assert.equal(PersonaWorkloadRequestSchema.safeParse({
+    ...persona, budgets: { ...persona.budgets, attemptMs: 900_001 },
+  }).success, false);
+});
+
+test("Inspector attempt budget accepts the Command maximum and rejects one millisecond above it", () => {
+  const base = request();
+  const inspector = { ...base, persona: undefined, accounting: { ...base.accounting, purpose: "inspector_review" } };
+  const validate = (attemptMs: number) => PersonaWorkloadRequestSchema.safeParse({
+    ...inspector, budgets: { ...base.budgets, attemptMs },
+  });
+  assert.ok(validate(WORKFLOW_COMMAND_TIMEOUT_MAX_MS).success);
+  const above = validate(WORKFLOW_COMMAND_TIMEOUT_MAX_MS + 1);
+  assert.ok(!above.success);
+  assert.deepEqual(above.error.issues.map(issue => [issue.path, issue.code]), [[["budgets", "attemptMs"], "too_big"]]);
+});
+
 test("only the second repository Persona call can append 12,000 UTF-8 bytes of citation guidance", () => {
   const first = request();
   const base = "x".repeat(PERSONA_WORKLOAD_PROMPT_CHARS);
@@ -200,7 +221,7 @@ test("both resolved providers get one isolated launch, safe audit replay and one
         }),
       );
       return { verdict: pass, usage: { input_tokens: 1, output_tokens: 1 } };
-    }, { providerEnvironment: (runner, dir) => repositoryProviderEnvironment(runner, dir, {
+    }, { providerEnvironment: (runner, dir) => repositoryProviderEnvironment(runner, dir, undefined, {
       env: {}, readClaudeLogin: async () => '{"claudeAiOauth":{"accessToken":"access"}}',
       readCodexLogin: async () => '{"tokens":{"access_token":"access","id_token":"id","account_id":"account","refresh_token":"private"}}',
     }) });
@@ -497,6 +518,19 @@ test("a newer Claude build with the exact repository inventory runs the review",
   const output = await fixture.run();
   assert.deepEqual(output.verdict, pass);
   assert.deepEqual(await fixture.launches(), ["version", "session", "init"]);
+});
+
+// SDK 0.3.333 made stdin delivery the default, which only Claude Code 2.1.326 and newer read.
+test("Claude hands the repository server over --mcp-config, which every accepted build reads", async (t) => {
+  const fixture = await capabilityFixture(t, "claude", {
+    version: "2.1.319 (Claude Code)",
+    tools: [...REPOSITORY_TOOL_NAMES, "StructuredOutput"],
+  });
+  await fixture.run();
+  const argv = JSON.parse(await readFile(join(fixture.launch.cwd, "session-argv.json"), "utf8")) as string[];
+  const config = JSON.parse(argv[argv.indexOf("--mcp-config") + 1]!);
+  assert.deepEqual(Object.keys(config.mcpServers), ["repository"]);
+  assert.equal(config.mcpServers.repository.command, fixture.launch.mcp.command);
 });
 
 test("Codex refuses an extra enabled MCP server before starting a review session", async (t) => {
@@ -800,7 +834,7 @@ for (const provider of ["claude", "codex"] as const) {
   test(`an absent ${provider} login blocks credential preflight before repository materialization`, async () => {
     const lookups: string[] = [];
     const f = executor(async () => assert.fail("provider launched"), {
-      providerEnvironment: (runner, dir) => repositoryProviderEnvironment(runner, dir, {
+      providerEnvironment: (runner, dir) => repositoryProviderEnvironment(runner, dir, undefined, {
         env: {},
         readClaudeLogin: async () => { lookups.push("claude"); return null; },
         readCodexLogin: async () => { lookups.push("codex"); throw new Error("No login file"); },

@@ -116,11 +116,11 @@ const summary = (patch: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary =>
 test("all tours are registered once, and discovery derives one row each in a stable order", () => {
   assert.deepEqual(
     Object.keys(TOUR_DEFINITIONS),
-    ["see-work", "library", "workflows", "setup", "residents"],
+    ["see-work", "library", "workflows", "setup", "residents", "voice-practice"],
   );
   assert.deepEqual(
     TOUR_ENTRIES.map((entry) => entry.id),
-    ["see-work", "library", "workflows", "setup", "residents"],
+    ["see-work", "library", "workflows", "setup", "residents", "voice-practice"],
   );
   assert.deepEqual(
     TOUR_ENTRIES.map((entry) => entry.title),
@@ -130,6 +130,7 @@ test("all tours are registered once, and discovery derives one row each in a sta
       "Follow the review",
       "Set up this machine",
       "Meet your residents",
+      "Practice voice",
     ],
   );
   assert.equal(new Set(TOUR_ENTRIES.map((entry) => entry.palette.rowId)).size, TOUR_ENTRIES.length);

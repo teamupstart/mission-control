@@ -183,7 +183,14 @@ a backlink to its `.git` file. Other separate Git directories need a local
 `core.worktree` setting naming the submitted checkout. Capture holds the validated
 directories open while reading and opens the object store relative to the common
 directory handle. Replacing a directory invalidates capture even when all Git
-contents match. Directory identities travel only in the local stability fingerprint.
+contents match. During a linked checkout read, capture watches the common Git
+directory itself for moves and attribute changes. A group or permission change
+invalidates the sample even if it is reversed before capture finishes. Packing
+shared refs can proceed during the read on supported local filesystems. On Linux
+network and unrecognized filesystems, capture retains the common directory's
+ctime check because inotify can miss changes from another client. Ref maintenance
+on these mounts can invalidate a sample. Directory identities travel only in the
+local stability fingerprint.
 
 New captures seal the pinned base and HEAD commits and their trees, along with the
 submitted index and worktree. History queries retain only HEAD (zero commits for an
@@ -279,7 +286,12 @@ and history boundary. Its snapshot state reads `released`.
 Publication records the directory's device and inode. Replacing a missing generation
 keeps its original charge even while other runs use the new copy. If the directory is missing when
 the final claim and reader lease are released, cleanup records a failure and keeps its
-byte charge through restart. A fresh capture of the same digest takes a separate charge.
+byte charge through restart. A publication that predates recorded directory identities
+has no evidence that tells deletion from displacement once its name, or the whole digest
+directory, is absent. When it has
+no removal journal, cleanup logs `repository_digest_missing` once, records
+`publication_missing` and keeps its charge. Later sweeps leave it quiet until a directory
+returns to the published name, which cleanup then removes normally. A fresh capture of the same digest takes a separate charge.
 Before the first rename, cleanup syncs the private staging
 directory and its parent so the slot remains reachable after a storage crash. It
 records the identity of the directory containing the vacant slot for this ticket. It holds the source open and verifies the
@@ -529,11 +541,17 @@ drivers and permits pagination without making a larger unrestricted patch. Each 
 its literal path and modes; binaries and gitlinks carry metadata only. Log path filtering
 compares retained parent entries and includes deletions; a boundary remains explicit.
 
-Per-attempt defaults are 128 calls, 32 MiB of serialized successful results and 15 minutes;
-per-call defaults are 1 MiB, 100 items and 10 seconds. Blob/command buffering is also bounded
-at 1 MiB. A direct read of a larger blob returns `budget_exhausted`, even for a small
-requested window. Search skips oversized, binary and invalid UTF-8 blobs. Diffs report
-those paths as metadata. A missing allowed blob still fails the query. A result that
+Each attempt allows 128 calls and 32 MiB of serialized successful results. Persona repository
+attempts have a 15-minute ceiling. Local Inspector repository access shares the Inspector
+Command deadline (20 minutes by default). Per-call defaults are 1 MiB, 100 items and 10 seconds.
+The per-call byte limit applies to what a call returns, not to the size of the file it reads.
+The reader loads a blob up to 64 MiB, the largest object capture admits, then scrubs the
+whole text and cuts the requested line or byte window from it. A small window into a large
+file is served with the same coordinates, handles and paging as any other read. Other Git
+command output stays bounded at 1 MiB. A blob over 64 MiB returns `oversized`, which fails
+only that call: the review continues and still needs a usable query.
+Search skips oversized, binary and invalid UTF-8 blobs. Diffs report those paths as
+metadata. A missing allowed blob still fails the query. A result that
 cannot fit one item fails explicitly. Partial pages carry a
 limit and HMAC cursor bound to the snapshot, operation, normalized request and policy. Cursors
 cannot cross attempts. When a call times out after making progress, search resumes at the
@@ -541,6 +559,14 @@ interrupted file and line, and log resumes at the interrupted revision. A time-l
 page can have zero matches and a continuation cursor. Failed, denied, cancelled and omitted items never mint handles.
 Each admitted call uses one audit slot, including a call cancelled before it reads anything.
 Once the call budget is full, queued requests return `budget_exhausted` before admission.
+
+Cancelled query audits record `cancellationScope` as `call` or `workload`. For a call
+cancellation, Local Inspector can issue a replacement query under the same repository grant,
+deadline, and query budgets. The cancelled call contributes no evidence. The review still
+needs a successful query with usable results, and resolving an off-diff finding still needs
+a verified read or absence proof for its path. Workload cancellation ends the review.
+Older cancellation audits without a scope remain readable. An unscoped cancellation
+received during review ends the review.
 
 The reader assigns an unpredictable `evidenceHandleId` to each returned item that has both
 an approved repository path and a line, raw-byte, or diff range. For example, a verdict can
@@ -573,6 +599,30 @@ The isolated provider environment accepts `OPENAI_API_KEY` for Codex or
 `ANTHROPIC_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` for Claude. The repository MCP receives
 a separate environment with its descriptor and the configured Node executable.
 
+The provider worker and the repository MCP run on Mission Control's own runtime, never on a
+Node.js the operator installed. In the application that is the bundled Electron helper,
+which runs as Node.js only with `ELECTRON_RUN_AS_NODE=1`; under `npm run dev` it is the
+daemon's own Node.js. The bundles are built for that runtime, so no local install, version,
+version-manager shim or PATH order changes which Node.js reviews a change, and the executable
+locator is never asked for `node` on this path. The runtime's variables join the worker's
+environment, so env-node launchers that resolve the private `bin/node` link inherit them,
+and they are passed explicitly to the repository MCP, which starts from `env -i`. Without
+its variable the helper starts as an application and waits instead of exiting, so before
+leasing a checkout the daemon starts the runtime once with only `PATH=/usr/bin:/bin` and
+those variables. A runtime that cannot start there fails the attempt with a message that
+names it and the first error line it printed.
+
+When the worker itself fails, the attempt names the cause: it could not start, it was
+killed or timed out, it exited with a nonzero code, its reply exceeded the limit, it
+returned nothing, or it returned an unreadable result. Exit failures carry the worker's
+first error line from stderr, chosen by the same rule as the runtime check. An unreadable
+result says whether the reply was JSON and, if it was, lists the failing field paths and
+issue codes of the result contract without their values. Every launch value other than
+PATH, HOME, CODEX_HOME, CLAUDE_CONFIG_DIR, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC and
+ELECTRON_RUN_AS_NODE is redacted from that line, so a provider credential cannot reach the
+run record or the daemon log.
+
+
 Claude has no built-in tools or settings sources, uses strict launch-only MCP configuration,
 and permits only the eight repository names. Its initialization inventory is checked.
 Codex disables native action features and agents, uses read-only/never-approval settings, and
@@ -586,8 +636,11 @@ Native inventories are not a stable SDK API. These adapters therefore fail close
 `codex-cli 0.166.0` for Codex and `2.1.319 (Claude Code)` for Claude Code. The version is
 parsed from that provider's own banner and compared numerically by major, minor and patch
 component, so `2.1.1000` is newer than `2.1.319`. An older build, a prerelease suffix, or output
-in any other shape fails with `unverified_build`. Newer builds are trusted to keep the read-only
-repository tool setup, but the minimum does not replace the other isolation checks: every build
+in any other shape fails with `unverified_build`. The Claude adapter passes the repository server
+on `--mcp-config` (`mcpServersDelivery: "argv"`), which every accepted build reads; the SDK's
+default stdin delivery would refuse builds older than 2.1.326 at startup. Newer builds are
+trusted to keep the read-only repository tool setup, but the minimum does not replace the other
+isolation checks: every build
 still faces the Claude initialization inventory check, the Codex MCP server preflight and the
 effort checks, so a build that exposes an extra tool is refused with its own reason. To raise a
 floor, run `node --import tsx scripts/probe-repository-providers.mjs` against the new build, then
@@ -607,6 +660,15 @@ reader tests run without provider binaries. `npm run smoke` verifies both built 
 
 ## Provider sign-in
 
-Local Inspector and personas with read access resolve the selected provider's credentials before materializing the repository. Explicit daemon credentials take precedence. Claude accepts `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` and can reuse the current macOS user's standard Claude Code Keychain login. Codex accepts `OPENAI_API_KEY` and can reuse a ChatGPT file login from the daemon's Codex home. Each attempt gets a private Codex home with access and identity tokens. Refresh and rotation stay with the original CLI. The repository MCP receives a scrubbed environment.
+Local Inspector and personas with read access resolve the selected provider's credentials before materializing the repository. Explicit daemon credentials take precedence. Claude accepts `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` and can reuse the current macOS user's standard Claude Code Keychain login. Codex accepts `OPENAI_API_KEY` and can reuse a ChatGPT file login from the daemon's Codex home. Each workload reads the login again and copies only its access token, with identity tokens for Codex, into a private home. Refresh and rotation stay with the original CLI, and the refresh token is never copied. A copy cannot be refreshed, so a login that expires before the review's deadline is not copied and the review does not start. The message says the login has expired or expires too soon, and asks you to open Claude Code (or Codex) so it refreshes the login, or to sign in again. The repository MCP receives a scrubbed environment.
+
+A copied access token can be revoked while a review runs, because another Claude Code or Codex process refreshed the login after the copy. The login itself is still healthy. When the provider refuses a copy after it started, the Local Inspector reads the login again and runs the review once more, in the same attempt and before the same deadline. Both workloads share the attempt's one execution, which is spent only if a provider returns. A retry that succeeds adds a **Local inspector login refreshed** line to the run timeline and raises no operator card. The review keeps a digest of each refused copy, never the token, and does not send a refused copy again:
+
+- If the fresh read returns the same rejected login, the stage blocks without a second launch. The message says the login this review copied was rejected and a fresh read returned the same credential, and asks you to open Claude Code and sign in again with `/login`, or run `codex login`.
+- If a daemon credential such as `ANTHROPIC_API_KEY` was refused, the message names that variable. Configure a valid one.
+- If the fresh read finds a login that has expired or expires before the deadline, the stage says so and asks you to open the provider's CLI so it refreshes the login.
+- If the fresh read finds no login, or the provider also refuses the fresh copy, the stage asks you to sign in or configure a daemon credential.
+
+Personas with read access do not retry yet. Their refusal asks you to sign in.
 
 If a login is missing or expired, sign in again with the named provider or configure its credential in the daemon launcher. Restart the daemon after changing its launcher environment, then retry the review. A GUI launch may have different environment variables from an interactive shell.

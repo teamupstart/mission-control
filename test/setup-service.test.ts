@@ -65,6 +65,7 @@ test("a repair that starts no process never reports one running", async () => {
   const response = await startSetupService("cmux-socket-control", {
     "claude-mcp-trust": unused,
     "codex-mcp-trust": unused,
+
     "herdr-server": unused,
     "cmux-app": unused,
     "cmux-socket-control": async () => ({ ok: true, outcomeUnknown: false }),
@@ -84,6 +85,7 @@ test("a failure with nothing to say falls back to the service's own refusal", as
   const response = await startSetupService("cmux-app", {
     "claude-mcp-trust": unused,
     "codex-mcp-trust": unused,
+
     "herdr-server": unused,
     "cmux-app": async () => ({ ok: false, outcomeUnknown: false }),
     "cmux-socket-control": unused,
@@ -96,6 +98,7 @@ test("a refusal carries any prerequisite its starter named", async () => {
   const response = await startSetupService("codex-mcp-trust", {
     "claude-mcp-trust": unused,
     "codex-mcp-trust": async () => ({ ok: false, outcomeUnknown: false, error: "not registered", prerequisite: "mission-integrations" }),
+
     "herdr-server": unused,
     "cmux-app": unused,
     "cmux-socket-control": unused,
@@ -105,6 +108,7 @@ test("a refusal carries any prerequisite its starter named", async () => {
   const herdr = await startSetupService("herdr-server", {
     "claude-mcp-trust": unused,
     "codex-mcp-trust": unused,
+
     "herdr-server": async () => ({ ok: false, outcomeUnknown: false }),
     "cmux-app": unused,
     "cmux-socket-control": unused,

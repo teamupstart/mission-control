@@ -340,6 +340,20 @@ export class RepositoryOwnership {
       return ticket;
     });
   }
+  /** An unclaimed publication without a recorded identity or removal journal has no
+   * evidence that tells deletion from displacement once its name is absent. Keep the row
+   * and its byte charge, and record the observation once so later sweeps stay quiet.
+   * Returns null when another owner or record can still settle the digest. */
+  recordMissingPublication(digest: string) {
+    return this.store.transact(db => {
+      if (!this.canRemove(digest)) return null;
+      if (db.prepare("SELECT 1 FROM workflow_repository_digest_removals WHERE digest=?").get(digest)) return null;
+      if (db.prepare("SELECT 1 FROM workflow_repository_manifest_objects WHERE digest=? AND (published_device IS NOT NULL OR published_inode IS NOT NULL)")
+        .get(digest)) return null;
+      return db.prepare(`UPDATE workflow_repository_artifacts SET cleanup_error='publication_missing', cleanup_attempted_at=?
+        WHERE digest=? AND state='cleanup_pending' AND cleanup_error IS NOT 'publication_missing'`).run(Date.now(), digest).changes > 0;
+    });
+  }
   quarantineBytes() {
     return this.store.transact(db => Number(db.prepare(`SELECT coalesce(sum(byte_count),0) AS bytes
       FROM workflow_repository_digest_removals WHERE quarantined=1`).get()!.bytes));

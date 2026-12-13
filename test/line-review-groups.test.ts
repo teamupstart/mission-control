@@ -26,7 +26,7 @@ const run = (over: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary => {
     status: summary.status, phase: summary.phase, bindingId: summary.bindingId,
     bindingState: summary.sessionId ? "active" : "orphaned", sessionId: summary.sessionId,
     external: Boolean(summary.externalSource), round: summary.round, maxRepairRounds: summary.maxRepairRounds,
-    latest: { mode: "full_workflow", status: "failed", triggerSource: "manual", triggerKey: "request" },
+    latest: { id: "submission", continuationNodeAttemptId: null, mode: "full_workflow", status: "failed", triggerSource: "manual", triggerKey: "request" },
     attempts: [{ state: "error" }], completionPolicy: { kind: "none" }, bindingHasOtherRun: false,
     gate: null,
   });

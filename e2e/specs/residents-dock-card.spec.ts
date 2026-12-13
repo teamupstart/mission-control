@@ -86,13 +86,13 @@ test("a live resident is a card in its color with one footer of actions, and the
       execution: { model: "claude-fable-5" },
       board: { colorId: "violet", label: "FS" },
       authority: { controlOtherSessions: true },
-      loop: { delaySeconds: 2, minDelaySeconds: 1, maxDelaySeconds: 3600, iterationCap: 1 },
+      loop: { enabled: true, delaySeconds: 2, minDelaySeconds: 1, maxDelaySeconds: 3600, iterationCap: 1 },
     },
   });
   // Two more profiles: the widest label a marker allows, and one with no default repository,
   // whose button reads "Launch…".
   await api(daemon, "/api/residents/profiles", {
-    settings: {
+    settings: { loop: { enabled: true },
       identity: { name: "Inbox Triage" },
       persona: { personaId: PERSONA_ID },
       workspace: { defaultRepoRoot: daemon.repo },
@@ -100,7 +100,7 @@ test("a live resident is a card in its color with one footer of actions, and the
     },
   });
   await api(daemon, "/api/residents/profiles", {
-    settings: { identity: { name: "Contract Owner" }, persona: { personaId: PERSONA_ID } },
+    settings: { loop: { enabled: true }, identity: { name: "Contract Owner" }, persona: { personaId: PERSONA_ID } },
   });
   await api(daemon, `/api/residents/profiles/${live.id}/launch`, { repoRoot: daemon.repo, requestId: "dock-card" });
   await expect.poll(() => liveRun(daemon)?.loop_state, { timeout: 60_000 }).toBe("paused");
@@ -167,12 +167,13 @@ test("a live resident is a card in its color with one footer of actions, and the
   await capture(dock, "01-dock-card-control-not-granted");
 
   // The profiles share one chip column: every name, and every Launch button, starts on one line.
-  // Four rows: the three authored here and the built-in Agent Shepherd every install ships, whose
-  // "built-in" tag sits beside its name without moving the column.
+  // Five rows: the three authored here and the built-ins Agent Shepherd and Sidekick every install
+  // ships, whose "built-in" tags sit beside their names without moving the column.
   const rows = dock.locator(".residents-pop-profiles > .residents-pop-row");
-  await expect(rows).toHaveCount(4);
+  await expect(rows).toHaveCount(5);
   await expect(rows.filter({ hasText: "Agent Shepherd" }).locator(".resident-builtin-tag")).toHaveText("built-in");
-  const indexes = [0, 1, 2, 3];
+  await expect(rows.filter({ hasText: "Sidekick" }).locator(".resident-builtin-tag")).toHaveText("built-in");
+  const indexes = [0, 1, 2, 3, 4];
   const names = await Promise.all(indexes.map((i) => box(rows.nth(i).locator(".residents-pop-name"))));
   const launches = await Promise.all(indexes.map((i) => box(rows.nth(i).getByRole("button", { name: /^Launch / }))));
   await expect(dock.getByRole("button", { name: "Launch Inbox Triage" })).toHaveText("Launch");
@@ -203,7 +204,7 @@ test("a waiting resident's card shows its next wake as a tag beside its state an
       persona: { personaId: PERSONA_ID },
       workspace: { defaultRepoRoot: daemon.repo },
       execution: { model: "claude-fable-5" },
-      loop: { delaySeconds: 600, minDelaySeconds: 1, maxDelaySeconds: 3600 },
+      loop: { enabled: true, delaySeconds: 600, minDelaySeconds: 1, maxDelaySeconds: 3600 },
     },
   });
   await api(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: "dock-card-next-wake" });

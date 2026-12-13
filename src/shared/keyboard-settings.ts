@@ -1,5 +1,7 @@
 import { formatChord, parseChord } from "./keyboard-chords.ts";
 import { CARD_SHORTCUT_CHORDS } from "./card-shortcut-chords.ts";
+import { COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "./feature-flag-registry.ts";
+import type { FeatureFlagId } from "./feature-flags.ts";
 
 export type ActionId =
   | "fleet"
@@ -42,7 +44,10 @@ export type ActionId =
   | "requeue"
   | "residents"
   | "residentsDock"
-  | "sessionRail";
+  | "sessionRail"
+  | "inbox"
+  | "sessionIntent"
+  | "copilotConsole";
 
 export interface ActionDef {
   id: ActionId;
@@ -61,6 +66,11 @@ export interface ActionDef {
    * unsafe chord in the editor and on every read of the stored overrides.
    */
   firesWhileTyping?: boolean;
+  /**
+   * The feature flag that gates this action: while it is off, the key does nothing and the
+   * Keyboard panel and settings search leave the action out. Absent for every ungated action.
+   */
+  featureFlag?: FeatureFlagId;
 }
 
 // Order here is the order shown in the settings panel.
@@ -185,6 +195,29 @@ export const ACTIONS: readonly ActionDef[] = [
     group: "global",
   },
   {
+    // Bare `i` for Inbox, free everywhere: the web app has no xterm, and Electron's DevTools is
+    // Alt+Cmd+I. A toggle, like the Sitrep's chord, and gated by the `inbox-title-bar` preview,
+    // whose title-bar Inbox mark it opens. `e` keeps its contextual behaviour beside it.
+    id: "inbox",
+    label: "Open Inbox",
+    description:
+      "Open or close the Inbox. In a conversation it opens on that session's first pending item.",
+    defaultBinding: "i",
+    group: "global",
+    featureFlag: INBOX_TITLE_BAR_FLAG_ID,
+  },
+  {
+    // `shift+c`: the bare `c` is Complete on a selected card. A toggle, like the Inbox's `i`,
+    // from every page, gated by the `copilot` preview. It stands down while typing, so a
+    // capital C still types in the console's own composer; Esc closes the console from there.
+    id: "copilotConsole",
+    label: "Open Copilot",
+    description: "Open or close the Copilot console, Mission Control's guide.",
+    defaultBinding: "shift+c",
+    group: "global",
+    featureFlag: COPILOT_FLAG_ID,
+  },
+  {
     id: "review",
     label: "Open attention inbox",
     description:
@@ -269,6 +302,14 @@ export const ACTIONS: readonly ActionDef[] = [
     description: "Show scout reports published by the selected session.",
     defaultBinding: "shift+y",
     group: "selection",
+  },
+  {
+    id: "sessionIntent",
+    label: "Open session intent",
+    description: "Show and edit the intent the selected session is judged against.",
+    defaultBinding: "shift+i",
+    group: "selection",
+    featureFlag: EDITABLE_INTENT_FLAG_ID,
   },
   {
     id: "filePicker",

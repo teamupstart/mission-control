@@ -120,6 +120,7 @@ export function storageStateFixture(health: StorageHealth = storageHealthFixture
     saving: false,
     savingLimits: false,
     backingUp: false,
+    requestingMeasurement: false,
     error: null,
     notice: null,
   };

@@ -11,6 +11,7 @@ import { createMigrationConfigPort } from '../src/main/migration-integration-con
 import { createRotatingUpdateLogger } from '../src/main/update-log.ts';
 import type { MigrationPlan, MigrationJournal } from '../scripts/install-migration.mjs';
 import { tempDir } from "./temp-root.mjs";
+import { capabilitiesFor } from '../src/shared/harness-capabilities.ts';
 
 function fixture(t: test.TestContext) {
   const home = tempDir('mission-integrations-');
@@ -238,6 +239,19 @@ test('a custom CLI configuration home cannot inventory one file and write a diff
   f.ports.environment = {CODEX_HOME: join(f.home, 'custom-codex')};
   assert.throws(() => f.journal(), /custom configuration home/);
   assert.deepEqual(f.calls, []);
+});
+
+test('an app move never inventories or rewrites ~/.gemini: Gemini has no machine-wide MCP registration', (t) => {
+  // Gemini runs on agy, which takes Mission's server per session (D4). A `mission-control` entry an
+  // older build wrote into ~/.gemini/settings.json is the operator's to remove, and is left as is.
+  const f = fixture(t);
+  assert.equal(capabilitiesFor('gemini').mcp, null);
+  mkdirSync(join(f.home, '.gemini'), {recursive: true});
+  const legacy = JSON.stringify({mcpServers: {'mission-control': {command: 'node', args: [f.oldMcp]}}});
+  writeFileSync(join(f.home, '.gemini/settings.json'), legacy);
+  const inventory = inspectMigrationIntegrations(f.plan, f.ports);
+  assert.equal(inventory.mcp.some((item) => item.id === 'mcp:gemini'), false);
+  assert.equal(readFileSync(join(f.home, '.gemini/settings.json'), 'utf8'), legacy);
 });
 
 test('inventory failures block before the move; skill conflicts and unverifiable login become named repair items', async (t) => {

@@ -23,7 +23,11 @@ import { ConversationTimestamp } from "./ConversationTimestamp.tsx";
 import { ReviewDeliveryNote, type ReviewCardDelivery } from "./ReviewAnswer.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { useAgentName } from "../lib/agent-names.ts";
-import { AgentName } from "./AgentName.tsx";
+import { InboxActionButton } from "./AgentName.tsx";
+import { InboxHead } from "./InboxHead.tsx";
+import { useSessionSubject } from "../lib/inbox-subject.ts";
+import type { SnoozedStuckRow } from "@shared/inbox/index.ts";
+import { STUCK_RULE_LABELS } from "../lib/stall-actions.ts";
 
 /** An alarm clock: the mark every "Remind me later" surface wears. */
 export function ClockGlyph(): React.JSX.Element {
@@ -296,20 +300,69 @@ function AnswerNowButton({ busy, onClick }: { busy: boolean; onClick: () => void
 /** One snoozed question in the attention inbox's Snoozed section. */
 export function SnoozedInboxRow({ review, session }: { review: ReviewItem; session: Session }): React.JSX.Element {
   const { busy, err, wake } = useWake(review.id);
-  const name = useAgentName(session);
+  const subject = useSessionSubject(session);
   return (
     <section className="inbox-item inbox-snoozed" aria-label={`Snoozed: ${review.title}`}>
-      <div className="inbox-head">
-        <AgentDot agent={session.agent} />
-        <AgentName view={name} />
-        <span className="inbox-spacer" />
-        {review.snooze && <SnoozeWhen until={review.snooze.until} />}
-        <AnswerNowButton busy={busy} onClick={wake} />
-      </div>
+      <InboxHead
+        subject={subject}
+        lead={<AgentDot agent={session.agent} />}
+        facts={["Snoozed question", review.snooze && <SnoozeWhen key="when" until={review.snooze.until} />]}
+        actions={<AnswerNowButton busy={busy} onClick={wake} />}
+      />
       <p className="inbox-line inbox-snoozed-question">{review.title}</p>
       {review.snooze && (
         <p className="inbox-line">Meanwhile: {lowerFirst(snoozeMeanwhileLabel(review, review.snooze))}</p>
       )}
+      {err && <p className="inbox-line inbox-error" role="alert">{err}</p>}
+    </section>
+  );
+}
+
+/**
+ * A Stuck row set aside with Remind me later, on the inbox's Snoozed tab, under the
+ * `inbox-title-bar` preview: who, under which rule, when it comes back, and **Show now**. Show now
+ * clears the snooze through the daemon's sweep path, so the row returns the way an expired one
+ * does: the change event, then the refetch.
+ */
+export function SnoozedStuckInboxRow({
+  row,
+  onShowNow,
+}: {
+  row: SnoozedStuckRow;
+  /** Absent draws no Show now. Resolves to why the daemon refused, or null. */
+  onShowNow?: (itemId: string) => Promise<string | null>;
+}): React.JSX.Element {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const name = useAgentName(row.session);
+  const subject = useSessionSubject(row.session);
+  const rule = STUCK_RULE_LABELS[row.stall.kind];
+  const showNow = onShowNow && (() => {
+    setBusy(true);
+    setErr(null);
+    void onShowNow(row.id).then((error) => {
+      setBusy(false);
+      setErr(error);
+    });
+  });
+  return (
+    <section className="inbox-item inbox-snoozed" aria-label={`Snoozed: ${row.session.name || "(unnamed)"} is stuck`}>
+      <InboxHead
+        subject={subject}
+        lead={<AgentDot agent={row.session.agent} />}
+        facts={["Snoozed", rule, <SnoozeWhen key="when" until={row.until} />]}
+        actions={showNow && (
+          <InboxActionButton
+            action="show-now"
+            name={name.name}
+            className="btn"
+            tooltip="Bring this stuck row back now, ahead of its reminder"
+            disabled={busy}
+            onClick={showNow}
+          />
+        )}
+      />
+      <p className="inbox-line">{row.stall.reason}</p>
       {err && <p className="inbox-line inbox-error" role="alert">{err}</p>}
     </section>
   );

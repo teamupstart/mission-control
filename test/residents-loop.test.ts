@@ -2,7 +2,7 @@ import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ServerEvent, Session, Task, TranscriptMessage } from "../src/shared/types.ts";
-import { RESIDENT_COMPACTION_FOCUS, residentRunSummary, ResidentProfileRevisionSchema, type ResidentLoopSettings } from "../src/shared/residents.ts";
+import { RESIDENT_COMPACTION_FOCUS, residentRunSummary, ResidentProfileRevisionSchema, type ResidentLoopSettings, type ResidentRun } from "../src/shared/residents.ts";
 import type { ResidentScheduleSection } from "../src/shared/resident-schedule.ts";
 import { foldAttention } from "../src/web/lib/attention.ts";
 import { residentWakeMarker } from "../src/shared/resident-turn.ts";
@@ -23,6 +23,15 @@ const loops: ResidentLoop[] = [];
 beforeEach(() => openDb().exec("DELETE FROM resident_runs; DELETE FROM resident_profile_revisions; DELETE FROM resident_profiles; DELETE FROM sdk_sessions; DELETE FROM usage_ledger;"));
 afterEach(async () => { for (const loop of loops.splice(0)) await loop.stop(); });
 const flush = () => delay(15);
+/**
+ * Wait until `done` holds, for at most `ms`. For a restore that awaits several steps before its
+ * first observable effect: a fixed `flush` can elapse before the first step runs when the machine
+ * is loaded (several test files at once), which reads as the wake never happening.
+ */
+async function settled(done: () => boolean, ms = 5_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!done() && Date.now() < deadline) await delay(5);
+}
 
 test("an observation exception is contained and the next event can schedule normally", t => {
   const pending: Array<() => void> = [];
@@ -66,10 +75,10 @@ test("the inbox draws no row for a stale needs-you hold, while a guardrail pause
   assert.equal(row?.kind === "session_blocked" ? row.activity : null, "Spend guardrail reached");
 });
 
-function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, launched = true, schedule?: Partial<ResidentScheduleSection>, start = 1_800_000_000_000) {
+function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, launched = true, schedule?: Partial<ResidentScheduleSection>, start = 1_800_000_000_000, extra: { execution?: object; returnToPrimary?: (run: ResidentRun) => Promise<boolean>; wakeAt?: (run: ResidentRun, dueAt: number, now: number) => number | undefined } = {}) {
   let now = start;
   const profileId = "settings" in options ? options.id : "profile";
-  const settings = "settings" in options ? options.settings : ResidentProfileRevisionSchema.parse({ identity: { name: "Watcher" }, persona: { personaId: "p" }, loop: options, ...(schedule ? { schedule } : {}) });
+  const settings = "settings" in options ? options.settings : ResidentProfileRevisionSchema.parse({ identity: { name: "Watcher" }, persona: { personaId: "p" }, loop: options, ...(schedule ? { schedule } : {}), ...(extra.execution ? { execution: extra.execution } : {}) });
   if ("settings" in options) store.reconcileBuiltinResidentProfiles([options], now);
   else store.createResidentProfile({ id: profileId, settings, at: now });
   store.reserveResidentRun({ id: "run", profileId, profileRevision: 1, taskId: "task", launchRequestId: "request",
@@ -129,7 +138,7 @@ function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, 
       transcript += turn.text;
       return "started" as const;
     },
-  } };
+  }, ...(extra.returnToPrimary ? { returnToPrimary: extra.returnToPrimary } : {}), ...(extra.wakeAt ? { wakeAt: extra.wakeAt } : {}) };
   function loop() { const value = new ResidentLoop(deps); loops.push(value); value.start(); return value; }
   const emit = () => { for (const fn of listeners) fn({ type: "session_upsert", session }); };
   return { loop, calls, focuses, published, settings, get session() { return session; }, get now() { return now; }, advance: (ms: number) => { now += ms; },
@@ -280,12 +289,37 @@ for (const threshold of [70, 45]) test(`context threshold ${threshold}%: compact
   assert.equal(f.rows().length, 3);
 });
 
+test("a scheduled wake on a capped fallback run pauses at the cap instead of returning to the primary", async () => {
+  for (const iterationCap of [1, 200]) {
+    openDb().exec("DELETE FROM resident_iterations; DELETE FROM resident_runs; DELETE FROM resident_profile_revisions; DELETE FROM resident_profiles;");
+    const returns: string[] = [];
+    const f = fixture({ iterationCap }, true, undefined, undefined, {
+      execution: { agent: "claude", fallback: { agent: "codex", model: "gpt-5.6-terra", effort: "medium" } },
+      returnToPrimary: async (run) => { returns.push(run.id); return true; },
+    });
+    openDb().prepare("UPDATE resident_runs SET execution_slot = 'fallback', fallback_reason = 'Claude Code usage limit' WHERE id = 'run'").run();
+    assert.equal(f.run().executionSlot, "fallback");
+    const first = f.loop(); await flush(); await first.stop();
+    f.advance(301_000);
+    f.loop();
+    if (iterationCap === 1) {
+      await settled(() => f.run().loopState === "paused");
+      assert.match(f.run().pauseReason ?? "", /Iteration guardrail/);
+      assert.deepEqual(returns, [], "a capped chain never launches the return's opening turn");
+    } else {
+      await settled(() => returns.length > 0);
+      assert.ok(returns.length > 0, "under its cap, the wake asks to return the run to its primary");
+      assert.ok(returns.every((id) => id === "run"));
+    }
+  }
+});
+
 test("an overdue wake refreshes context after restore before deciding whether to compact", async () => {
   const f = fixture(); const first = f.loop(); await flush(); await first.stop();
   f.patch({ meta: null });
   f.refreshContext(80);
   f.advance(301_000);
-  f.loop(); await flush();
+  f.loop(); await settled(() => f.calls.length >= 2);
   assert.equal(f.calls[0], "compact");
   assert.match(f.calls[1]!, /mission-resident:run:2/);
   assert.equal(f.run().iteration, 2);
@@ -409,6 +443,23 @@ test("Bug Fix Inspector lets the current turn finish and blocks subsequent wakes
   f.advance(1);
   await restored.runNow("run");
   assert.equal(f.calls.length, 2, "the first charge has expired and another turn can start");
+});
+
+test("the spend guardrail follows a session across the conversation ids a compaction gives it", () => {
+  const inspector = BUILTIN_RESIDENTS.find(profile => profile.id === "builtin:bug-fix-inspector")!;
+  const f = fixture(inspector);
+  const model = "claude-sonnet-5-5";
+  // A Gemini Resident's compaction moves it to a new conversation; the row keeps the latest id.
+  upsertSdkSession({ id: f.session.id, agent: "claude", agentSessionId: "after-compaction", cwd: "/repo",
+    taskId: f.run().taskId, model, effort: "xhigh", permissionMode: null, status: "running", turnInProgress: false });
+  for (const [noteKey, reportedCostUsd] of [["before-compaction", 19.5], ["after-compaction", 1]] as const) {
+    recordDriverSessionUsage({ noteKey, sessionId: f.session.id, agent: "claude", turnId: noteKey, ts: f.now,
+      models: [{ modelId: model, input: 10, output: 20, cacheRead: 0, cacheWrite: 0, reasoningOutput: 0, reportedCostUsd }] });
+  }
+  assert.equal(sessionSpendSince(["after-compaction"], f.now - state.RESIDENT_DAY_MS).costUsd, 1, "by note key alone, the earlier conversation is missed");
+  assert.equal(sessionSpendSince(["after-compaction"], f.now - state.RESIDENT_DAY_MS, [f.session.id]).costUsd, 20.5);
+  f.advance(1);
+  assert.match(state.residentGuardrail(f.run(), f.now) ?? "", /Spend guardrail reached/);
 });
 
 test("200 counted turns fill the default cap and a pinned profile remains unchanged after editing and restart", async () => {
@@ -727,6 +778,20 @@ test("each scheduled compaction retry fires on its own at its backoff, with no o
   await elapse(3_600_000);
   assert.equal(f.calls.length, 4, "a paused resident schedules nothing more");
   assert.equal(f.run().iteration, 1);
+});
+
+test("a compaction retry keeps its backoff when a chosen wake time would move an ordinary wake", async (t) => {
+  // Copilot's daily wake moves an ordinary wake to its chosen time, a day away here.
+  const f = fixture({}, true, undefined, undefined, { wakeAt: (_run, dueAt) => dueAt + 86_400_000 });
+  const loop = f.loop(); await flush(); f.patch({ meta: meta({ contextPct: 80 }) }); await flush();
+  f.setCompact(async () => { f.calls.push("compact"); throw new CompactionError(STALLED); });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)); };
+  const elapse = async (ms: number) => { f.advance(ms); t.mock.timers.tick(ms); await settle(); };
+  await loop.runNow("run"); await settle();
+  assert.deepEqual(f.calls, ["compact"]);
+  await elapse(60_000);
+  assert.equal(f.calls.length, 2, "the retry fires after its 60-second backoff, not at the chosen time");
 });
 
 test("a compaction that could not be interrupted pauses at once", async () => {
@@ -1077,4 +1142,148 @@ test("a window that closes while a compaction runs sends no wake after it; the w
   assert.equal(f.calls.filter((call) => call.includes("mission-resident:")).length, 0, "nothing over the weekend");
   await elapse(1);
   assert.match(f.calls.at(-1)!, /mission-resident:run:2/, "the held wake goes out when Monday's window opens");
+});
+
+// ---- on call: the loop turned off ----
+
+test("on call: the opening turn stands by, no cadence ever wakes it, and Run now and pacing are refused", async () => {
+  const f = fixture({ enabled: false, delaySeconds: 1, minDelaySeconds: 1 }); const loop = f.loop(); await flush();
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().nextWakeAt, null, "nothing is scheduled after the opening turn");
+  f.advance(3_600_000); f.patch({}); await flush();
+  assert.deepEqual(f.calls, [], "no loop prompt is ever sent");
+  await assert.rejects(loop.runNow("run"), /loop is off/);
+  assert.throws(() => loop.schedule(f.session, { delaySeconds: 60, reason: "check CI", callId: "c1" }), /Your loop is off/);
+  assert.throws(() => state.paceResident("run", { delaySeconds: 60, reason: "", callId: "c2" }, 1, f.now), /Your loop is off/);
+  assert.equal(f.run().iteration, 1, "only the launch counted");
+});
+
+test("on call: a human turn is answered and the resident stands by again, without a wake or an iteration", async () => {
+  const f = fixture({ enabled: false }); f.loop(); await flush();
+  f.human(); await flush();
+  assert.equal(f.run().loopState, "working");
+  f.complete(); await flush();
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().nextWakeAt, null);
+  assert.equal(f.run().iteration, 1);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.rows().length, 1, "only the launch row");
+});
+
+test("on call: a turn ending above the threshold compacts once while idle, and the next human message carries the restatement", async () => {
+  const f = fixture({ enabled: false }); const loop = f.loop(); await flush();
+  f.human("first"); f.patch({ meta: meta({ contextPct: 85 }) }); f.complete(); await flush(); await flush();
+  assert.deepEqual(f.calls, ["compact"], "compacted, and no loop prompt followed");
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().nextWakeAt, null);
+  assert.equal(f.run().iteration, 1, "compaction is not an iteration");
+  assert.match(f.focuses[0]!, new RegExp(RESIDENT_COMPACTION_FOCUS.slice(0, 40)));
+  f.patch({ meta: meta({ contextPct: 5 }) }); await flush();
+  assert.deepEqual(f.calls, ["compact"], "no second compaction for the same turn");
+  // The restatement prefaces the operator's next message, and its delivery settles it.
+  const preface = loop.prefaceHumanTurn(f.session, "second");
+  assert.ok(preface?.startsWith(RESIDENT_RESTATEMENT_HEADING));
+  assert.match(preface!, /The operator's message follows\.$/);
+  f.human("second"); await flush();
+  assert.equal(state.residentRestatementOwed("run"), false);
+  assert.equal(loop.prefaceHumanTurn(f.session, "third"), null, "settled: the next message carries none");
+});
+
+test("on call: a compaction that leaves context high stands by with a reason, never pauses, and waits for the next message", async () => {
+  const f = fixture({ enabled: false }); f.loop(); await flush();
+  f.setCompact(async () => { f.calls.push("compact"); return 90; });
+  f.human(); f.patch({ meta: meta({ contextPct: 85 }) }); f.complete(); await flush(); await flush();
+  assert.equal(f.run().loopState, "waiting");
+  assert.match(f.run().wakeReason ?? "", /tried again after your next message/);
+  f.patch({}); await flush(); await flush();
+  assert.deepEqual(f.calls, ["compact"], "no chain of compactions on its own");
+  f.human(); f.complete(); await flush(); await flush();
+  assert.deepEqual(f.calls, ["compact", "compact"], "the next human turn earns another try");
+  f.setCompact(async () => { throw new Error("harness refused"); });
+  f.human(); f.complete(); await flush(); await flush();
+  assert.equal(f.run().loopState, "waiting");
+  assert.match(f.run().wakeReason ?? "", /Compaction failed: harness refused/);
+});
+
+test("on call: a looping resident's restatement still rides on its wake, never on a human message", async () => {
+  const f = fixture(); const loop = f.loop(); await flush();
+  f.compacted();
+  assert.equal(loop.prefaceHumanTurn(f.session, "human"), null);
+});
+
+test("on call: restart recovery stands a compaction it interrupted by, without pausing or sending anything", async () => {
+  const f = fixture({ enabled: false }); const first = f.loop(); await flush(); await first.stop();
+  state.beginResidentCompaction("run");
+  f.advance(3_600_000);
+  f.loop(); await flush();
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().wakeReason, "Compaction interrupted by daemon restart.");
+  assert.equal(f.run().nextWakeAt, null);
+  assert.deepEqual(f.calls.filter(call => call !== "compact"), []);
+});
+
+test("on call: a daemon restart restores a standing-by resident idle, arms no wake and sends nothing", async () => {
+  const f = fixture({ enabled: false, delaySeconds: 60, minDelaySeconds: 60 }); const first = f.loop(); await flush();
+  f.human(); f.complete(); await flush();
+  assert.equal(f.run().loopState, "waiting");
+  await first.stop();
+  f.advance(3_600_000);
+  f.loop(); await flush();
+  assert.equal(f.run().loopState, "waiting", "restored standing by, not paused");
+  assert.equal(f.run().nextWakeAt, null, "no wake is armed on restore");
+  f.advance(3_600_000); f.patch({}); await flush();
+  assert.deepEqual(f.calls, [], "nothing is sent after the restore, however long it waits");
+  assert.equal(f.run().iteration, 1, "only the launch counted");
+  assert.equal(f.rows().length, 1, "no new iteration row");
+});
+
+test("on call: a daemon restart never compacts a standing-by resident above the threshold; the next human turn may", async () => {
+  // A turn ended above the threshold and its one compaction left context high; then the daemon restarted.
+  const f = fixture({ enabled: false }); const first = f.loop(); await flush();
+  f.setCompact(async () => { f.calls.push("compact"); return 90; });
+  f.human(); f.patch({ meta: meta({ contextPct: 85 }) }); f.complete(); await flush(); await flush();
+  assert.deepEqual(f.calls, ["compact"]);
+  await first.stop();
+  f.advance(3_600_000);
+  f.loop(); await flush(); await flush();
+  f.patch({}); await flush(); await flush();
+  assert.deepEqual(f.calls, ["compact"], "the restart sends nothing, a compaction included");
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().nextWakeAt, null);
+  f.human(); f.complete(); await flush(); await flush();
+  assert.deepEqual(f.calls, ["compact", "compact"], "the operator's next turn earns another try");
+});
+
+test("on call: idle compaction starts at the threshold, not below it", async () => {
+  // The default threshold is 70%: a turn ending at 69% stands by uncompacted; one ending at 70% compacts.
+  const f = fixture({ enabled: false }); f.loop(); await flush();
+  assert.equal(f.run().settings.loop.contextThreshold, 70);
+  f.human("below"); f.patch({ meta: meta({ contextPct: 69 }) }); f.complete(); await flush(); await flush();
+  assert.deepEqual(f.calls, [], "69% is below the threshold");
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(state.residentRestatementOwed("run"), false, "no compaction, so no restatement is owed");
+  f.human("at"); f.patch({ meta: meta({ contextPct: 70 }) }); f.complete(); await flush(); await flush();
+  assert.deepEqual(f.calls, ["compact"], "70% meets the threshold");
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().nextWakeAt, null);
+});
+
+test("on call: a capped resident over its caps still resumes, because no guardrail applies while the loop is off", async () => {
+  // Over its iteration cap of 1: a looping run's Resume refuses this (see the rolling-window test above).
+  const f = fixture({ enabled: false, iterationCap: 1, spendCapUsd: 0.01 }); const loop = f.loop(); await flush();
+  const claim = state.claimResidentWake("run", "loop", 0, f.now)!; state.settleResidentClaim(claim, "sent", f.now);
+  assert.equal(state.residentGuardrail(f.run(), f.now), null, "no guardrail for an on-call run");
+  loop.pause("run");
+  assert.doesNotThrow(() => loop.resume("run"));
+  await flush();
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().nextWakeAt, null);
+});
+
+test("on call: Resume after a pause stands by rather than arming a wake", async () => {
+  const f = fixture({ enabled: false }); const loop = f.loop(); await flush();
+  loop.pause("run"); loop.resume("run"); await flush();
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().nextWakeAt, null);
+  assert.deepEqual(f.calls, []);
 });

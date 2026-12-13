@@ -5,6 +5,7 @@ import {
   EXECUTABLE_IDS,
   type ExecutableId,
 } from "@shared/executables.ts";
+import { executableEnvironmentFor } from "../platform/executable-environment.ts";
 
 export interface ExecutableCandidateContext {
   env: NodeJS.ProcessEnv;
@@ -32,10 +33,9 @@ export interface ExecutableSpec {
 
 const none = (): readonly string[] => [];
 const appCandidates = (appPath: string, executablePath: string) =>
-  ({ home }: ExecutableCandidateContext): readonly string[] => [
-    join("/Applications", appPath, executablePath),
-    join(home, "Applications", appPath, executablePath),
-  ];
+  ({ home, platform }: ExecutableCandidateContext): readonly string[] =>
+    executableEnvironmentFor(platform).applicationDirectories(home)
+      .map((directory) => join(directory, appPath, executablePath));
 
 function spec(
   id: ExecutableId,
@@ -67,7 +67,7 @@ function spec(
  * Fixed OS utilities are intentionally absent and declared below. Operator-authored
  * Workflow commands are resolved inside the same environment but are not built-in ids.
  */
-export const EXECUTABLE_SPECS: Record<ExecutableId, ExecutableSpec> = {
+export const EXECUTABLE_SPECS = {
   acli: spec("acli", "Atlassian CLI", "acli", "ACLI_BIN"),
   coderabbit: spec("coderabbit", "CodeRabbit", "coderabbit", "CODERABBIT_BIN", {
     candidates: ({ home }) => [join(home, ".local/bin/coderabbit"), join(home, ".coderabbit/bin/coderabbit")],
@@ -77,6 +77,15 @@ export const EXECUTABLE_SPECS: Record<ExecutableId, ExecutableSpec> = {
   }),
   codex: spec("codex", "Codex", "codex", "CODEX_BIN"),
   pi: spec("pi", "Pi", "pi", "PI_BIN"),
+  gemini: null, // Retired after sessions and offline jobs both moved to agy.
+  // Google's Antigravity CLI. Its installer puts the binary in ~/.local/bin, which a desktop
+  // launch's PATH often lacks.
+  agy: spec("agy", "Antigravity CLI", "agy", "AGY_BIN", {
+    candidates: ({ home }) => [join(home, ".local/bin/agy")],
+  }),
+  droid: spec("droid", "Factory Droid", "droid", "DROID_BIN", {
+    candidates: ({ home }) => [join(home, ".local/bin/droid")],
+  }),
   gh: spec("gh", "GitHub CLI", "gh", "GH_BIN"),
   git: spec("git", "Git", "git", "GIT_BIN"),
   node: spec("node", "Node.js", "node", "NODE_BIN"),
@@ -145,7 +154,7 @@ export const EXECUTABLE_SPECS: Record<ExecutableId, ExecutableSpec> = {
   profiles: spec("profiles", "macOS configuration profiles", "profiles", "PROFILES_BIN", {
     candidates: () => ["/usr/bin/profiles"],
   }),
-};
+} satisfies Record<ExecutableId, ExecutableSpec | null>;
 
 /** Truly fixed OS utilities. They are never searched and must be invoked by this path. */
 export const FIXED_OS_EXECUTABLES = {
@@ -180,13 +189,13 @@ export const FIXED_OS_EXECUTABLES = {
 
 export type FixedOsExecutableId = keyof typeof FIXED_OS_EXECUTABLES;
 
-export function executableSpec(id: ExecutableId): ExecutableSpec {
+export function executableSpec<Id extends ExecutableId>(id: Id): (typeof EXECUTABLE_SPECS)[Id] {
   return EXECUTABLE_SPECS[id];
 }
 
 export function executableSpecForCommand(command: string): ExecutableSpec | null {
   return EXECUTABLE_IDS.map((id) => EXECUTABLE_SPECS[id])
-    .find((candidate) => candidate.command === command) ?? null;
+    .find((candidate) => candidate?.command === command) ?? null;
 }
 
 export function executableCandidateContext(

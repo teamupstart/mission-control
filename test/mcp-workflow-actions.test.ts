@@ -10,6 +10,7 @@ import { createServer } from "node:net";
 import { serve } from "@hono/node-server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { STDIO_DEFAULT_MAX_BUFFER_SIZE, serializeMessage } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import { decisionLead, formatResponse } from "../src/shared/review-item.ts";
 import { WorkflowActionRequestSchema, workflowActionPath } from "../src/shared/workflow-mcp.ts";
@@ -984,6 +985,45 @@ test("MCP run listing preserves filter encoding and pagination and reads existin
   const before = f.requests.length;
   await f.call("list_workflow_runs", { limit: 201 }, /validation/i);
   assert.equal(f.requests.length, before);
+});
+
+test("MCP returns a readable error for oversized workflow run detail and keeps the same connection usable", async (t) => {
+  const f = await fixture(t);
+  const { run } = f.seed();
+  const evidence = { patch: '"\\'.repeat(300_000) };
+  for (let round = 3; round <= 7; round++) {
+    const id = randomUUID();
+    f.store.createRepairSubmission({ id, runId: run.id, round, triggerSource: "manual", triggerKey: id,
+      context: {}, evidence, now: Date.now() });
+  }
+
+  const dashboard = await f.app.request(`http://localhost/api/workflow-runs/${run.id}`, { headers: { host: "localhost" } });
+  assert.equal(dashboard.status, 200);
+  const detail = await dashboard.text();
+  const detailBytes = Buffer.byteLength(detail);
+  const frameBytes = Buffer.byteLength(serializeMessage({ jsonrpc: "2.0", id: 1,
+    result: { content: [{ type: "text", text: detail }], isError: false } }));
+  t.diagnostic(`HTTP detail: ${detailBytes} bytes. Unbounded MCP frame: ${frameBytes} bytes.`);
+  assert.ok(JSON.parse(detail).submissions.at(-1).evidence.patch === evidence.patch);
+  assert.ok(detailBytes < STDIO_DEFAULT_MAX_BUFFER_SIZE && frameBytes > STDIO_DEFAULT_MAX_BUFFER_SIZE);
+
+  const transportErrors: string[] = [];
+  f.client.onerror = (error) => {
+    transportErrors.push(error.message);
+    t.diagnostic(error.message);
+  };
+  const tooLarge = await f.client.callTool({ name: "get_workflow_run", arguments: { runId: run.id } });
+  assert.equal(tooLarge.isError, true);
+  const error = (tooLarge.content as Array<{ type: string; text: string }>)[0]!;
+  assert.equal(error.type, "text");
+  assert.ok(Buffer.byteLength(error.text) < 1024);
+  assert.equal(JSON.parse(error.text).code, "workflow_run_detail_too_large");
+  assert.match(error.text, /dashboard/i);
+
+  const normal = f.seed();
+  assert.equal((await f.call("get_workflow_run", { runId: normal.run.id })).run.id, normal.run.id);
+  await f.call("get_workflow_run", { runId: "missing-large-run-test" }, /workflow_run_not_found/);
+  assert.deepEqual(transportErrors, []);
 });
 
 test("MCP mutation paths cannot be redirected with IDs or arbitrary endpoint input", async (t) => {

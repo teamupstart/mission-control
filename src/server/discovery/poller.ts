@@ -1,7 +1,7 @@
 import { pollIntervalMs } from "../config.ts";
 import type { Registry } from "../registry.ts";
 import { unref } from "../util/timers.ts";
-import { gitInfo } from "../util/git.ts";
+import { readCheckoutBranch } from "../util/git.ts";
 import { configuredTerminalDeps } from "../terminals-config.ts";
 import { defaultDiscoverDeps, discover, gatherDiscoveryInput } from "./correlate.ts";
 
@@ -10,34 +10,56 @@ const configuredDiscoverDeps = {
   gather: () => gatherDiscoveryInput(configuredTerminalDeps.emulators),
 };
 
-/**
- * Re-read the live Git facts for every driver-run session's checkout, and adopt them.
- *
- * Runs on the discovery cadence rather than a timer of its own because it answers the same
- * question the sweep already answers for pane-backed sessions - "what branch is this cwd
- * on now?" - through the same `gitInfo`, which
- * is pure filesystem and explicitly cheap enough to run for every session every poll. One
- * cadence and one reader is what keeps the two runtimes from disagreeing about Git state.
- *
- * Kept out of `applyDiscovery`: that takes what terminal discovery found, and widening it to
- * carry sessions the process sweep deliberately excludes is exactly the scope creep its own
- * comments warn off. The registry does the reconciling, this does the reading - the same split
- * `discover()` / `applyDiscovery()` already makes. `read` is injected so a test can drive
- * the real reconciliation with no repository on disk.
- */
-export function refreshDriverGit(
+// A deadline can release the sweep before the OS releases its read. Keep the path
+// occupied until that original operation settles, including across later sweeps.
+const pendingReads = new Set<string>();
+type BranchSnapshot = Awaited<ReturnType<typeof readCheckoutBranch>>;
+
+async function readDriverCheckout(
+  cwd: string,
+  read: typeof readCheckoutBranch,
+  timeoutMs: number,
+): Promise<BranchSnapshot | null> {
+  if (pendingReads.has(cwd)) return null;
+  pendingReads.add(cwd);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const operation = Promise.resolve().then(() => read(cwd)).finally(() => pendingReads.delete(cwd));
+    const deadline = new Promise<null>(resolve => {
+      timer = setTimeout(() => {
+        console.warn(`[poller] Git branch read timed out after ${timeoutMs}ms for ${cwd}`);
+        resolve(null);
+      }, timeoutMs);
+    });
+    return await Promise.race([operation, deadline]);
+  } catch (error) {
+    console.warn(`[poller] Git branch read failed for ${cwd}`, error);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Try each distinct checkout once per tick. A missing snapshot preserves its branch. */
+export async function refreshDriverGit(
   registry: Registry,
-  read: (cwd: string) => { branch: string | null } = gitInfo,
-): void {
-  const targets = registry.driverGitTargets();
-  if (targets.length === 0) return;
-  registry.applyDriverGit(new Map(targets.map((t) => [t.id, read(t.cwd)])));
+  read = readCheckoutBranch,
+  timeoutMs = 10_000,
+): Promise<void> {
+  const snapshots = new Map<string, { cwd: string; branch: string | null }>();
+  const checkouts = new Map<string, BranchSnapshot | null>();
+  for (const { id, cwd } of registry.driverGitTargets()) {
+    if (!checkouts.has(cwd)) checkouts.set(cwd, await readDriverCheckout(cwd, read, timeoutMs));
+    const snapshot = checkouts.get(cwd);
+    if (snapshot) snapshots.set(id, { cwd, ...snapshot });
+  }
+  registry.applyDriverGit(snapshots);
 }
 
 export async function pollOnce(
   registry: Registry,
   find: typeof discover = discover,
-  refresh: (registry: Registry) => void = refreshDriverGit,
+  refresh: (registry: Registry) => Promise<void> | void = refreshDriverGit,
 ): Promise<void> {
   try {
     // The admission policy is read once per tick, before the sweep, so every candidate in it
@@ -55,7 +77,7 @@ export async function pollOnce(
   // they own are excluded with the rest of the daemon's subtree. Their filesystem refresh
   // therefore must not depend on terminal discovery succeeding.
   try {
-    refresh(registry);
+    await refresh(registry);
   } catch (err) {
     console.error("[poller] driver Git refresh failed:", err);
   }

@@ -11,6 +11,8 @@
 #include <poll.h>
 #if defined(__linux__)
 #include <sys/syscall.h>
+#include <sys/inotify.h>
+#include <sys/ioctl.h>
 #elif defined(__APPLE__)
 #include <sys/event.h>
 #endif
@@ -22,11 +24,14 @@
 #if defined(__APPLE__)
 #include <signal.h>
 #include <libproc.h>
+#include <sys/clonefile.h>
 #include <sys/sysctl.h>
 #endif
 
 #include <chrono>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <map>
 #include <set>
 #include <new>
@@ -189,6 +194,71 @@ napi_value CaptureProcessExited(napi_env env, napi_callback_info info) {
   return result;
 }
 
+// Watch the held directory itself. Writes to its children (e.g. packed-refs)
+// must stay quiet. A temporary move or ownership change invalidates the sample.
+napi_value WatchDirectoryIdentity(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value arg, result;
+  int32_t fd;
+  if (napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) != napi_ok || argc != 1 ||
+      napi_get_value_int32(env, arg, &fd) != napi_ok || fd < 0)
+    return ThrowTypeError(env, "Expected directory descriptor");
+#if defined(__APPLE__)
+  const int watch = kqueue();
+  struct kevent change;
+  EV_SET(&change, fd, EVFILT_VNODE, EV_ADD | EV_ONESHOT, NOTE_RENAME | NOTE_DELETE | NOTE_REVOKE | NOTE_ATTRIB, 0, nullptr);
+  const bool armed = watch >= 0 && fcntl(watch, F_SETFD, FD_CLOEXEC) == 0 &&
+      kevent(watch, &change, 1, nullptr, 0, nullptr) == 0;
+#else
+  const int watch = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+  const auto path = "/proc/self/fd/" + std::to_string(fd);
+  const bool armed = watch >= 0 && inotify_add_watch(watch, path.c_str(), IN_ONLYDIR | IN_MOVE_SELF | IN_DELETE_SELF | IN_ATTRIB) >= 0;
+#endif
+  if (!armed || napi_create_int32(env, watch, &result) != napi_ok) {
+    const std::string message = std::strerror(errno);
+    if (watch >= 0) close(watch);
+    return ThrowSystemError(env, "EDIRECTORYWATCH", "Cannot watch directory identity: " + message);
+  }
+  return result;
+}
+
+napi_value DirectoryWatchChanged(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value arg, result;
+  int32_t fd;
+  if (napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) != napi_ok || argc != 1 ||
+      napi_get_value_int32(env, arg, &fd) != napi_ok || fd < 0)
+    return ThrowTypeError(env, "Expected directory watch descriptor");
+#if defined(__linux__)
+  // IN_ATTRIB also reports named children, including a ref lockfile Git chmods.
+  // Inspect the queue at this boundary. A stream of later child events must not
+  // keep the sampler draining forever. Self events and queue overflow have no name.
+  int pending;
+  if (ioctl(fd, FIONREAD, &pending) < 0) return ThrowSystemError(env, "EDIRECTORYWATCH", std::strerror(errno));
+  bool changed = false;
+  alignas(struct inotify_event) char buffer[4096];
+  while (pending > 0 && !changed) {
+    const ssize_t count = read(fd, buffer, sizeof(buffer));
+    if (count < 0 && errno == EINTR) continue;
+    if (count <= 0) return ThrowSystemError(env, "EDIRECTORYWATCH", "Cannot read queued directory events");
+    for (ssize_t offset = 0; offset < count;) {
+      const auto* event = reinterpret_cast<const struct inotify_event*>(buffer + offset);
+      if (!event->len) { changed = true; break; }
+      offset += sizeof(*event) + event->len;
+    }
+    pending -= count;
+  }
+#else
+  struct pollfd pfd = {fd, POLLIN, 0};
+  int ready;
+  do { ready = poll(&pfd, 1, 0); } while (ready < 0 && errno == EINTR);
+  if (ready < 0) return ThrowSystemError(env, "EDIRECTORYWATCH", std::strerror(errno));
+  const bool changed = ready != 0;
+#endif
+  napi_get_boolean(env, changed, &result);
+  return result;
+}
+
 bool ReadString(napi_env env, napi_value value, std::string* output) {
   napi_valuetype type;
   if (napi_typeof(env, value, &type) != napi_ok || type != napi_string) return false;
@@ -310,10 +380,12 @@ napi_value AcquireStateLock(napi_env env, napi_callback_info info) {
 }
 
 napi_value ReleaseStateLock(napi_env env, napi_callback_info info) {
-  size_t argc = 1;
-  napi_value argv[1];
-  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 1) {
-    return ThrowTypeError(env, "release requires one state ownership handle");
+  size_t argc = 2;
+  napi_value argv[2];
+  std::string released;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1 ||
+      (argc == 2 && !ReadString(env, argv[1], &released))) {
+    return ThrowTypeError(env, "release requires a state ownership handle and optional handoff metadata");
   }
 
   bool tagged = false;
@@ -326,7 +398,9 @@ napi_value ReleaseStateLock(napi_env env, napi_callback_info info) {
   }
   if (!handle->active) return Undefined(env);
 
-  if (ftruncate(handle->fd, 0) != 0 || fsync(handle->fd) != 0) {
+  if (ftruncate(handle->fd, 0) != 0 ||
+      (!released.empty() && (lseek(handle->fd, 0, SEEK_SET) < 0 || !WriteAll(handle->fd, released))) ||
+      fsync(handle->fd) != 0) {
     return ThrowSystemError(
         env,
         "ELOCKRELEASE",
@@ -340,6 +414,34 @@ napi_value ReleaseStateLock(napi_env env, napi_callback_info info) {
   }
   handle->active = false;
   return Undefined(env);
+}
+
+#include "checkout_watch.h"
+
+// libuv can report ENOSYS for COPYFILE_FICLONE_FORCE on APFS. Select the
+// source by its held descriptor so a pathname swap cannot supply this byte view.
+napi_value CloneFileView(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value argv[2];
+  int32_t fd;
+  std::string destination;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 2 ||
+      napi_get_value_int32(env, argv[0], &fd) != napi_ok || fd < 0 ||
+      !ReadString(env, argv[1], &destination) || destination.find('\0') != std::string::npos) {
+    return ThrowTypeError(env, "cloneFileView requires a file descriptor and a destination");
+  }
+  bool cloned = false;
+#if defined(__APPLE__)
+  int result;
+  do { result = fclonefileat(fd, AT_FDCWD, destination.c_str(), 0); } while (result < 0 && errno == EINTR);
+  if (result < 0 && errno != ENOTSUP && errno != EXDEV && errno != ENOSYS && errno != ENOTTY && errno != EINVAL) {
+    return ThrowSystemError(env, "ECLONE", std::string("could not clone transcript: ") + std::strerror(errno));
+  }
+  cloned = result == 0;
+#endif
+  napi_value value;
+  napi_get_boolean(env, cloned, &value);
+  return value;
 }
 
 // Node's link() follows symlinks on Darwin. linkat with flags=0 preserves the
@@ -949,23 +1051,28 @@ napi_value ReadBoundedRemovalFiles(napi_env env, napi_callback_info info) {
   return QueueDirectoryListing(env, parent, limit, 60000, true);
 }
 
-// Prevent pathname traversal of the final removal slot while its descriptor
-// is in use. A lock on the enclosing directory also covers its permission
-// changes across daemon restarts and is released when the caller closes it.
-napi_value OpenRemovalSlots(napi_env env, napi_callback_info info) {
-  size_t argc = 1;
-  napi_value arg, result;
-  int32_t guard;
-  if (napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) != napi_ok || argc != 1 ||
-      napi_get_value_int32(env, arg, &guard) != napi_ok || guard < 0)
-    return ThrowTypeError(env, "openRemovalSlots requires a private directory descriptor");
+// A child spawned while this process held the lock can keep its inherited copy for a few ms after
+// spawn returns, so wait that out. Threadpool work only: the wait blocks the calling thread.
+int LockExclusiveOrFail(int fd) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  for (;;) {
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0) return 0;
+    if ((errno != EWOULDBLOCK && errno != EAGAIN && errno != EINTR) || std::chrono::steady_clock::now() >= deadline) return -1;
+    const struct timespec pause = {0, 1000000};
+    nanosleep(&pause, nullptr);
+  }
+}
+
+bool IsPrivateRemovalGuard(const struct stat& st) {
+  return S_ISDIR(st.st_mode) && st.st_uid == geteuid() &&
+      ((st.st_mode & 07777) == 0700 || (st.st_mode & 07777) == 0600);
+}
+
+// Lock a private guard and open its entries directory. Returns 0 with *entries set, or an errno.
+int LockRemovalSlots(int guard, bool wait, int* entries_out) {
+  if ((wait ? LockExclusiveOrFail(guard) : flock(guard, LOCK_EX | LOCK_NB)) < 0) return errno;
+  if (fchmod(guard, 0700) < 0) return errno;
   struct stat st;
-  if (fstat(guard, &st) < 0) return PlanIoError(env);
-  if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() ||
-      ((st.st_mode & 07777) != 0700 && (st.st_mode & 07777) != 0600))
-    return ThrowSystemError(env, "EPERM", "expected a private removal directory");
-  if (flock(guard, LOCK_EX | LOCK_NB) < 0) return PlanIoError(env);
-  if (fchmod(guard, 0700) < 0) return PlanIoError(env);
   int entries = -1;
   int failure = 0;
   if (mkdirat(guard, "entries", 0700) < 0 && errno != EEXIST) {
@@ -978,11 +1085,67 @@ napi_value OpenRemovalSlots(napi_env env, napi_callback_info info) {
   if (fchmod(guard, 0600) < 0) failure = errno;
   if (failure) {
     if (entries >= 0) close(entries);
-    errno = failure;
+    return failure;
+  }
+  *entries_out = entries;
+  return 0;
+}
+
+// Prevent pathname traversal of the final removal slot while its descriptor
+// is in use. A lock on the enclosing directory also covers its permission
+// changes across daemon restarts and is released when the caller closes it.
+napi_value OpenRemovalSlots(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value arg, result;
+  int32_t guard;
+  if (napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) != napi_ok || argc != 1 ||
+      napi_get_value_int32(env, arg, &guard) != napi_ok || guard < 0)
+    return ThrowTypeError(env, "openRemovalSlots requires a private directory descriptor");
+  struct stat st;
+  if (fstat(guard, &st) < 0) return PlanIoError(env);
+  if (!IsPrivateRemovalGuard(st)) return ThrowSystemError(env, "EPERM", "expected a private removal directory");
+  int entries;
+  if (int error = LockRemovalSlots(guard, false, &entries)) {
+    errno = error;
     return PlanIoError(env);
   }
   if (napi_create_int32(env, entries, &result) != napi_ok) { close(entries); return nullptr; }
   return result;
+}
+
+struct RemovalSlotsWork : FilesystemWork {
+  int guard = -1;
+  int entries = -1;
+  ~RemovalSlotsWork() override { if (entries >= 0) close(entries); }
+  void resolve(napi_env env) override {
+    napi_value value;
+    if (napi_create_int32(env, entries, &value) != napi_ok) value = Undefined(env);
+    else entries = -1;
+    napi_resolve_deferred(env, deferred, value);
+  }
+};
+
+void OpenRemovalSlotsExecute(napi_env, void* data) {
+  auto* job = static_cast<RemovalSlotsWork*>(data);
+  struct stat st;
+  if (fstat(job->guard, &st) < 0) job->error = errno;
+  else if (!IsPrivateRemovalGuard(st)) job->error = EPERM;
+  else job->error = LockRemovalSlots(job->guard, true, &job->entries);
+}
+
+// The same lock for a caller that holds it across awaits, where a spawn can inherit it.
+// Taken on the threadpool, so waiting out a briefly inherited copy never stalls the event loop.
+napi_value OpenRemovalSlotsAsync(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value arg;
+  int32_t guard;
+  if (napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) != napi_ok || argc != 1 ||
+      napi_get_value_int32(env, arg, &guard) != napi_ok || guard < 0)
+    return ThrowTypeError(env, "openRemovalSlotsAsync requires a private directory descriptor");
+  auto* job = new (std::nothrow) RemovalSlotsWork{};
+  if (!job) return ThrowSystemError(env, "ENOMEM", "could not allocate removal slot work");
+  job->guard = guard;
+  return ScheduleFilesystemWork(env, "open removal slots", job, OpenRemovalSlotsExecute);
 }
 
 struct RemoveDirectoryWork {
@@ -1304,6 +1467,11 @@ NAPI_MODULE_INIT() {
       {"hostTimeUs", nullptr, HostTimeUs, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"acquire", nullptr, AcquireStateLock, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"release", nullptr, ReleaseStateLock, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"openCheckoutWatch", nullptr, OpenCheckoutWatch, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"watchCheckoutPath", nullptr, WatchCheckoutPath, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"checkoutWatchRevision", nullptr, CheckoutWatchRevision, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"closeCheckoutWatch", nullptr, CloseCheckoutWatch, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"cloneFileView", nullptr, CloneFileView, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"linkSymlinkNoReplace", nullptr, LinkSymlinkNoReplace, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"exchangePaths", nullptr, ExchangePaths, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"renameNoReplace", nullptr, RenameNoReplace, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -1317,6 +1485,8 @@ NAPI_MODULE_INIT() {
       {"prepareCleanupReceipt", nullptr, PrepareCleanupReceipt, nullptr, nullptr, nullptr, napi_default_method, nullptr},
       {"finalizeCleanupReceipt", nullptr, FinishCleanupReceipt, nullptr, nullptr, nullptr, napi_default_method, nullptr},
       {"renameNoReplaceAsync", nullptr, RenameNoReplaceAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"watchDirectoryIdentity", nullptr, WatchDirectoryIdentity, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"directoryWatchChanged", nullptr, DirectoryWatchChanged, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"readRepositoryLink", nullptr, ReadRepositoryLink, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"openPlanEntry", nullptr, OpenPlanEntry, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"openPlanDirectory", nullptr, OpenPlanDirectory, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -1334,6 +1504,7 @@ NAPI_MODULE_INIT() {
       {"linkMissingEntry", nullptr, LinkMissingEntry, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"stageRemovalFile", nullptr, StageRemovalFile, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"openRemovalSlots", nullptr, OpenRemovalSlots, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"openRemovalSlotsAsync", nullptr, OpenRemovalSlotsAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"unlinkEntryAt", nullptr, UnlinkEntryAt, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"replaceEmptyDirectoryAt", nullptr, ReplaceEmptyDirectoryAt, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"removePlanDirectory", nullptr, RemovePlanDirectory, nullptr, nullptr, nullptr, napi_default, nullptr},

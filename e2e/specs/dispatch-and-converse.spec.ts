@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import type { Locator, Page } from "@playwright/test";
 
 import { CONVERSATION_TEXT_MAX_LENGTH } from "../../src/shared/protocol.ts";
+import { WRAPUP_PR } from "../../src/shared/queue.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { argvValue, recordsIn } from "../fixtures/records.ts";
@@ -481,12 +483,22 @@ test("Ship it starts No-Mistakes Review through the workflow route", async ({
   await card.getByRole("tab", { name: "Work queue" }).click();
   const review = card.getByRole("button", { name: "Run No-Mistakes Review" });
   await expect(review).toBeVisible();
-  await expect(card.getByLabel("Direct shipping instruction")).toBeVisible();
+  const instruction = card.getByLabel("Direct shipping instruction");
+  await expect(instruction).toBeVisible();
+  // The default instruction names the repository instead of leaving it to gh: "open a PR"
+  // invites `gh pr create`, which on a fork reads the SSO-protected parent. It opens through
+  // the REST command that reads origin, and follows CI by the PR's URL.
+  await expect(instruction).toHaveValue(WRAPUP_PR);
+  await expect(instruction).toHaveValue(/repo=\$\(git remote get-url origin .* && gh api "repos\/\$repo\/pulls"/);
+  await expect(instruction).toHaveValue(/gh pr checks <pr-url> --watch/);
+  await expect(instruction).not.toHaveValue(/gh pr create/);
   await expect(card.getByRole("button", { name: "Send direct PR instruction" })).toBeVisible();
 
   if (process.env.MC_E2E_EVIDENCE) {
     mkdirSync(EVIDENCE, { recursive: true });
     console.log('OBSERVED Ship it panel exposes "Run No-Mistakes Review" beside the direct shipping path');
+    // eslint-disable-next-line no-console
+    console.log(`OBSERVED direct shipping instruction: ${await instruction.inputValue()}`);
     await card.screenshot({
       path: `${EVIDENCE}ship-it-review-control.png`,
     });
@@ -552,12 +564,23 @@ test("Ship it starts No-Mistakes Review through the workflow route", async ({
   }
 });
 
+// Foreman's first config and status read reflows everything above the tab strip, so a click
+// pressed before it lands and released after it misses the tab. Wait for both reads first.
+async function openForemanSafety(page: Page): Promise<void> {
+  await expect(page.getByRole("group", { name: "Cheap tier" })
+    .getByRole("radio", { name: "On", exact: true })).toBeEnabled();
+  await expect(page.getByRole("heading", { name: "Right now" })).toBeVisible();
+  const safety = page.getByRole("tab", { name: "Safety" });
+  await safety.click();
+  await expect(safety).toHaveAttribute("aria-selected", "true");
+}
+
 test("Foreman completion safeguards default on and persist independently", async ({
   dashboard,
   daemon,
 }) => {
   await dashboard.goto(`${daemon.baseURL}/#/settings/foreman`);
-  await dashboard.getByRole("tab", { name: "Safety" }).click();
+  await openForemanSafety(dashboard);
 
   const scout = dashboard.getByRole("checkbox", {
     name: "Skip automatic completion for Scout tasks",
@@ -569,6 +592,17 @@ test("Foreman completion safeguards default on and persist independently", async
   await expect(artifacts).toBeVisible();
   await expect(scout).toBeChecked();
   await expect(artifacts).toBeChecked();
+  // A ship or bugfix task's wording never retires it: the tooltip names the diff as its only evidence.
+  await artifacts.hover();
+  await expect(dashboard.locator(".tooltip")).toContainText(
+    "Ship, Bugfix, and Chat tasks with a Workflow are judged only by changed paths that are all mockups, plans, or research.",
+  );
+  if (process.env.MC_E2E_EVIDENCE) {
+    await dashboard.screenshot({ path: `${EVIDENCE}review-artifact-safeguard-tooltip.png` });
+    console.log("CAPTURED e2e/.artifacts/dispatch-and-converse/review-artifact-safeguard-tooltip.png");
+  }
+  await dashboard.mouse.move(0, 0);
+  await expect(dashboard.locator(".tooltip")).toHaveCount(0);
   const recoveryWait = dashboard.getByRole("spinbutton", {
     name: "Quiet minutes before first recovery",
   });
@@ -593,7 +627,7 @@ test("Foreman completion safeguards default on and persist independently", async
   }).toBe(37);
 
   await dashboard.reload();
-  await dashboard.getByRole("tab", { name: "Safety" }).click();
+  await openForemanSafety(dashboard);
   await expect(scout).toBeChecked();
   await expect(artifacts).not.toBeChecked();
   await expect(recoveryWait).toHaveValue("37");
@@ -1411,4 +1445,49 @@ test("a managed launch shows only the human task request, and the agent still ge
   const launchTurn = served.messages.find((m) => m.role === "user");
   expect(launchTurn?.text).toContain(PLATFORM_ONLY_LAUNCH_LINE);
   expect(launchTurn?.text).toContain(HUMAN_REQUEST);
+});
+
+test("a shaped managed launch shows the request, then a task context card that holds no launch contract", async ({
+  dashboard,
+  daemon,
+}) => {
+  // Task shaping on, with the suite's fake shaper answering two guidance entries.
+  const shaper = fileURLToPath(new URL("../fixtures/fake-shaper.mjs", import.meta.url));
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "task-shaping", enabled: true }, "PUT");
+  await api(daemon, "/api/shaping", {
+    kind: "upsert",
+    shaper: { id: "acme-guidance", label: "Acme guidance", stage: "select", transport: { type: "command", command: process.execPath, args: [shaper, "ok"] } },
+  }, "PUT");
+  await api(daemon, "/api/shaping", { kind: "enable", id: "acme-guidance", enabled: true }, "PUT");
+  await dispatch(dashboard, daemon, { task: HUMAN_REQUEST });
+
+  const row = dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first();
+  await expect(row).toHaveClass(/tone-idle/, { timeout: 60_000 });
+  await row.click();
+  const detail = dashboard.locator(".console-detail");
+  await expect(detail.locator(".turn").getByText(`Mock reply to: ${HUMAN_REQUEST}`)).toBeVisible();
+  const yours = detail.locator('.transcript-log article[aria-label="you"]');
+  await expect(yours).toHaveCount(1);
+
+  // The bubble is still exactly the request. The card under it is the section, and only the
+  // section: the contract composed around the request stays out of both.
+  await expect(yours.locator(".turn-text")).toHaveText(HUMAN_REQUEST);
+  const card = yours.getByRole("group", { name: "Task context" });
+  await expect(card.locator("summary")).toHaveText(/^Task context added by Mission Control · 2 entries · /, { timeout: 30_000 });
+  await card.locator("summary").click();
+  const text = card.getByRole("region", { name: "Task context as delivered" });
+  await expect(text).toContainText("### Acme guidance: Idempotent charges");
+  await expect(text).not.toContainText(PLATFORM_ONLY_LAUNCH_LINE);
+  await expect(yours).not.toContainText(PLATFORM_ONLY_LAUNCH_LINE);
+
+  // The terminal rendering draws the same card under the same command line.
+  const terminalView = detail.getByRole("button", { name: "Conversation view" });
+  await terminalView.click();
+  await dashboard.getByRole("menuitemradio", { name: "Terminal" }).click();
+  await expect(detail.getByRole("region", { name: "Conversation terminal" })).toBeVisible();
+  await expect(yours.locator(".pty-command")).toHaveText(HUMAN_REQUEST);
+  await expect(yours.getByRole("group", { name: "Task context" })).toBeVisible();
+  await expect(yours).not.toContainText(PLATFORM_ONLY_LAUNCH_LINE);
+  await terminalView.click();
+  await dashboard.getByRole("menuitemradio", { name: "Chat" }).click();
 });

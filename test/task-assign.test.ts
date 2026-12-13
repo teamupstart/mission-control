@@ -116,7 +116,7 @@ for (const retainedHome of [true, false]) {
       repoRoot: clone,
       homeName: retainedHome ? "retained-home" : null,
       terminalResourceId: retainedHome ? "multiplexer:tmux:retained-home" : null,
-      worktreePath: join(clone, "retained-checkout"),
+      worktreePath: retainedHome ? null : join(clone, "retained-checkout"),
     });
     r.upsertTask(task);
     let delivered = 0;

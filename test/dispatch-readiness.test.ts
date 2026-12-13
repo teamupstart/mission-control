@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { Session } from "@shared/types.ts";
-import { mkMuxHandle } from "./helpers/session-fixture.ts";
+import { mkMuxHandle, mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // "Discovered" is not "ready", and a successful tmux write is not a delivered prompt.
@@ -361,6 +361,28 @@ test("waitForPromptAcceptedAtCwd resolves false when the agent just sits there",
   assert.equal(await registry.waitForPromptAcceptedAtCwd(CWD, BRIEF_MS), false);
 });
 
+test("drain stops waiting for prompt acknowledgement when dispatch has already settled", async (t) => {
+  const registry = new Registry();
+  const task = mkTask({ status: "running" });
+  registry.upsertTask(task);
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const accepted = registry.waitForPromptAcceptedAtCwd(CWD, null, controller.signal, undefined, task.id);
+  assert.equal(await Promise.race([accepted, Promise.resolve("still waiting")]), false);
+});
+
+test("drain stops waiting for prompt acknowledgement when the dispatch task is removed", async (t) => {
+  const registry = new Registry();
+  const task = mkTask({ status: "dispatching" });
+  registry.upsertTask(task);
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const accepted = registry.waitForPromptAcceptedAtCwd(CWD, null, controller.signal, undefined, task.id);
+  assert.equal(await Promise.race([accepted, Promise.resolve("still waiting")]), "still waiting");
+  registry.removeTask(task.id);
+  assert.equal(await Promise.race([accepted, Promise.resolve("still waiting")]), false);
+});
+
 test("drain keeps waiting for a submitted prompt through a provisional terminal exit", async (t) => {
   const registry = new Registry();
   const discovered = mkDiscovered({ syntheticId: "drain-transient-terminal" });
@@ -408,7 +430,7 @@ test("terminal turn-one delivery respects expiry and retains submitted prompts a
   const { configureLiveRun } = await import("../src/server/live-run.ts");
   configureLiveRun(60_000);
   const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
-  const { mkSession, mkTask } = await import("./helpers/session-fixture.ts");
+  const { mkSession } = await import("./helpers/session-fixture.ts");
   let admitting = false;
   t.mock.method(liveRun, "allowsStart", () => admitting);
   const session = mkSession({ state: "idle", cwd: CWD });

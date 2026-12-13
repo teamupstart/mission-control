@@ -997,6 +997,8 @@ export class PendingTurnManager {
 
   private moveConversationKey(sessionId: string, fromKey: string, toKey: string): void {
     this.cancelIdleTimer(fromKey);
+    // Direct submissions follow their terminal even when the durable queues cannot be combined.
+    this.moveTerminalDrainBoundaries(sessionId, fromKey, toKey);
     const candidate = this.pickup.get(fromKey);
     const sdkHandoff = this.sdkHandoffs.get(fromKey);
     if (
@@ -1005,12 +1007,9 @@ export class PendingTurnManager {
     ) {
       if (candidate) candidate.ownershipUncertain = true;
       if (sdkHandoff) sdkHandoff.ownershipUncertain = true;
-      // The other session owns the queue, but the moving session still owns its drain holds.
-      this.moveTerminalDrainBoundaries(sessionId, fromKey, toKey);
       return;
     }
     if (!rekeyPendingTurns(fromKey, toKey, this.deps.now())) {
-      this.removeTerminalDrainBoundaries(fromKey, boundary => boundary.sessionId === sessionId);
       return;
     }
     if (candidate) {
@@ -1023,7 +1022,6 @@ export class PendingTurnManager {
       sdkHandoff.turn.noteKey = toKey;
       this.sdkHandoffs.set(toKey, sdkHandoff);
     }
-    this.moveTerminalDrainBoundaries(sessionId, fromKey, toKey);
     this.registry.refreshPendingTurns(fromKey);
     this.registry.refreshPendingTurns(toKey);
   }

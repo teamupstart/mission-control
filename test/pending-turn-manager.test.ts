@@ -323,6 +323,31 @@ test("reset clears only the resetting terminal's hold on a shared conversation",
   assert.equal(f.manager.hasInFlightTerminalWork(), false, "the reset terminal no longer owns a hold");
 });
 
+test("a failed queue rekey preserves the moving terminal's drain hold", async (t) => {
+  const name = "rekey-busy-terminal";
+  const f = await directTimedTerminal(t, name);
+  const target = "agent:rekey-busy-target";
+  assert.equal((await f.inject(submitDirectPaste)).ok, true);
+  for (const key of [f.key, target]) {
+    t.after(() => { clearPendingTurns(key); });
+    createPendingTurn({ id: key, noteKey: key, text: "sending", now: 1 });
+    assert.ok(claimNextPendingTurn(key, 2));
+  }
+  assert.equal(f.registry.bindLaunchedAgentSession(f.id, "claude", target)?.agentSessionId, target);
+  assert.equal(listPendingTurns(f.key)[0]?.state, "sending");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  f.registry.applyHook({
+    agent: "claude", event: "UserPromptSubmit", sessionId: target, cwd: `/repo/${name}`,
+    transcriptPath: null, env: { tmuxPane: `%${name}` },
+  });
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  f.registry.applyHook({
+    agent: "claude", event: "Stop", sessionId: target, cwd: `/repo/${name}`,
+    transcriptPath: null, env: { tmuxPane: `%${name}` },
+  });
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
 test("a rekeyed terminal can release its hold while another terminal owns pickup", async (t) => {
   const { liveRun } = await import("../src/server/live-run.ts");
   const deadline = Object.getOwnPropertyDescriptor(liveRun, "deadline")!;

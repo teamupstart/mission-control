@@ -9698,7 +9698,9 @@ export class Registry extends EventEmitter {
     sessionId?: string,
     taskId?: string,
   ): Promise<boolean> {
-    if (signal?.aborted) return Promise.resolve(false);
+    if (signal?.aborted || (taskId !== undefined && this.getTask(taskId)?.status !== "dispatching")) {
+      return Promise.resolve(false);
+    }
     return new Promise<boolean>((resolve) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -9716,6 +9718,7 @@ export class Registry extends EventEmitter {
       if (timeoutMs !== null) timer = unref(setTimeout(() => finish(false), timeoutMs));
       unsub = this.subscribe((e) => {
         if ((e.type === "session_remove" && e.id === sessionId)
+          || (e.type === "task_remove" && e.id === taskId)
           || (e.type === "task_upsert" && e.task.id === taskId && e.task.status !== "dispatching")) {
           finish(false);
           return;

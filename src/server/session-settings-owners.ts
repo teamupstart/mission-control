@@ -368,6 +368,11 @@ export function typedSettings(
         "Installs skills into every harness's global folder, reaching sessions Mission Control didn't start."),
       available: () => featureEnabled(SESSION_SCOPED_SKILLS_FLAG_ID),
     },
+    {
+      ...operatorSetting("skills.pullRequestSkillMarkdown", "skills-catalog",
+        "Keeps an author session from changing the writing requirements for its own review.", "Pull request writing instructions"),
+      keywords: ["pull request", "writing instructions", "Markdown"],
+    },
     ...bindTypedSettings({ schema: SkillsConfigPatchSchema, read: getSkillsConfig, apply: owners.skills, changed },
       readCatalog().skills.map(skill => field("skills", `skills.${skill.id}`, "skills-catalog", {
         label: `Enable ${skill.name} skill`,

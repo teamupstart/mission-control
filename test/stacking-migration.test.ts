@@ -121,7 +121,7 @@ test("a PR packet carries the stacked base only when one is given", () => {
   const base = {
     origin: { kind: "run" as const, workflowName: "W", workflowVersion: 1, runId: "r1", repoRoot: null },
     actionName: "Pull request", promptMarkdown: "Open it.", skillCommand: null, workflowEvidence: false,
-    pullRequestPolicy: true,
+    completionKind: "pull_request" as const,
   };
   const plain = renderSessionAction(base);
   const nulled = renderSessionAction({ ...base, stackInstruction: null });

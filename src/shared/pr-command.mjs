@@ -77,6 +77,85 @@ function opensPullRequestViaApi(command) {
   return false;
 }
 
+// The native skill edits an existing PR by URL with this direct CLI form. Read each
+// simple command outside quoted arguments, so prose or a PR body mentioning it is not an edit.
+const PR_EDIT_RE = /^\s*(?:MISSION_PR_WRITING_DIGEST=([a-f0-9]{64})\s+)?gh\s+pr\s+edit(?=\s|$)/;
+const SHELL_WORD_RE = /(?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+/g;
+
+function literalShellArgument(word) {
+  // Quoting and escaping can make shell metacharacters literal. Expansions leave a gap.
+  let value = "";
+  let offset = 0;
+  for (const part of word.matchAll(/'([^']*)'|"((?:[^"\\$`]|\\.)*)"|\\(.)|([^\s'"\\$`(){}<>]+)/g)) {
+    if (part.index !== offset) return null;
+    value += part[1] ?? part[2]?.replace(/\\(["\\$`])/g, "$1") ?? part[3] ?? part[4];
+    offset += part[0].length;
+  }
+  return offset === word.length ? value : null;
+}
+
+/** Read an explicit base from a CLI or REST creation example. Null means the argument needs clarification. */
+export function pullRequestCommandBase(command) {
+  const create = /^gh\s+pr\s+create(?=\s|$)/.exec(command);
+  const api = create ? null : /^(?:repo=.*?&&\s*)?gh\s+api(?=\s|$)/.exec(command);
+  const prefix = create ?? api;
+  if (!prefix) return undefined;
+  const args = simpleCommandAt(command, prefix[0].length);
+  if (api && (!PULLS_ENDPOINT_RE.test(args) || READ_METHOD_RE.test(args))) return undefined;
+  const words = args.match(SHELL_WORD_RE) ?? [];
+  const flag = create ? /^(?:--base|-B)(?:=(.*))?$/ : /^(?:-[fF]|--(?:raw-)?field)(?:=(.*))?$/;
+  let base;
+  for (let index = 0; index < words.length; index++) {
+    const match = flag.exec(words[index]);
+    if (!match) continue;
+    const argument = match[1] ?? words[++index] ?? "";
+    const literal = literalShellArgument(argument);
+    if (api && !literal?.startsWith("base=")) {
+      if (/^["']?base(?:=|["']?$)/.test(argument)) return null;
+      continue;
+    }
+    const candidate = api ? literal?.slice(5) : literal;
+    if (!candidate || (base !== undefined && base !== candidate)) return null;
+    base = candidate;
+  }
+  // An unmatched quote or escape must not let the token matcher salvage part of a word.
+  return base !== undefined && args.replace(SHELL_WORD_RE, "").trim() ? null : base;
+}
+
+const PR_EDIT_TEXT_FLAG_RE = /^(?:--(?:title|body|body-file)|-[tbF])(?:=|$)/;
+const PR_EDIT_REPO_FLAG_RE = /^(?:--repo(?:=|$)|-R)/;
+const PR_EDIT_TARGET_RE = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?$/i;
+const LITERAL_ABSOLUTE_CD_RE = /^\s*cd\s+(?:--\s+)?(?:"(\/[^"$`\\\r\n]*)"|'(\/[^'\r\n]*)'|(\/[\w./-]*))\s*&&\s*$/;
+
+/** Report the digest, explicit pull request identity and any provable checkout override. */
+export function pullRequestEdit(command) {
+  if (typeof command !== "string") return undefined;
+  let edit;
+  for (let start = 0; start < command.length;) {
+    const part = simpleCommandAt(command, start);
+    const match = PR_EDIT_RE.exec(part);
+    const args = match ? (part.slice(match[0].length).match(SHELL_WORD_RE) ?? [])
+      .map(arg => arg.replace(/^(["'])(.*)\1$/, "$2")) : [];
+    if (match && args.some(arg => PR_EDIT_TEXT_FLAG_RE.test(arg))) {
+      const digest = match[1] ?? null;
+      const prefix = command.slice(0, start);
+      // A literal absolute `cd ... &&` proves where the edit runs if it runs at all.
+      // Other prefixes can depend on shell state, substitutions or a failed directory change.
+      const cd = LITERAL_ABSOLUTE_CD_RE.exec(prefix);
+      const target = cd?.[1] ?? cd?.[2] ?? cd?.[3];
+      const checkout = prefix.trim() ? (target && !target.split("/").includes("..") ? target : null) : undefined;
+      // The native command puts the URL first. Other selectors cannot establish this exemption.
+      const pr = args.some(arg => PR_EDIT_REPO_FLAG_RE.test(arg)) ? null : PR_EDIT_TARGET_RE.exec(args[0] ?? "");
+      const number = Number(pr?.[2]);
+      const targetPullRequest = pr && Number.isSafeInteger(number) ? { repository: pr[1].toLowerCase(), number } : undefined;
+      edit = edit ? { writingDigest: edit.writingDigest ?? digest, checkout: null }
+        : { writingDigest: digest, ...(checkout !== undefined ? { checkout } : {}), ...(targetPullRequest ? { targetPullRequest } : {}) };
+    }
+    start += part.length + 1;
+  }
+  return edit;
+}
+
 /** Whether `command` opens a pull request. Non-strings are never a match. */
 export function opensPullRequest(command) {
   return (

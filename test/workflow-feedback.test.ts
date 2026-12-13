@@ -273,7 +273,7 @@ test("a handoff on the session's own checkout names no repository and keeps its 
     workflowEvidence: false,
   });
   assert.doesNotMatch(rendered.payload, /Repository:/);
-  assert.match(rendered.payload, /get_pull_request_policy immediately before creating each PR/);
+  assert.match(rendered.payload, /Immediately before creating each PR, call Mission Control's `get_pull_request_policy`/);
   assert.match(rendered.payload, /-F draft=true/);
   assert.match(rendered.payload, /Only the human may promote/);
   assert.match(

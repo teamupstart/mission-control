@@ -74,15 +74,16 @@ into its private session folders under `mission-<id>`, and each harness loads th
 The **Pull Request** row applies whenever a session prepares, opens, or reports a
 PR. GitHub Inspector-gated workflows also require it for **Prepare PR in session** and invoke it
 through the bound harness's native skill syntax, so that final handoff is enforced rather
-than left to model selection. Its reviewer-ready description contract has two sections: a
+than left to model selection. The shipped writing instructions use two sections, a
 concise **For Humans** with change bullets and verification, including tradeoffs, known gaps,
 and follow-ups only when significant and specific to the task, with empty subsections omitted;
 and **For Agents** for direct links to the plan and technical documentation, technical context those documents do not cover, and deliberately
 handled failure modes. Links and technical context are descriptive references, without
 instructions to the reviewer. It does not inventory changed tests or repeat design detail
 already covered by the linked documents. Already-published workflow versions retain their frozen action prompts; newly published
-workflows capture the revised action. The full contract lives in
-[`skills/pull-request/SKILL.md`](../skills/pull-request/SKILL.md).
+workflows capture the revised action. The skill links to both the shipped writing instructions
+and the mandatory publication rules. The [writing preview](workflows.md#pull-request-actions)
+can select different writing instructions. [Pull Request skill](../skills/pull-request/SKILL.md)
 
 **Always create draft PRs**, beside that row, defaults off. Turning it on makes new PRs
 created through the Pull Request skill or a workflow PR phase drafts in every repository.
@@ -96,8 +97,35 @@ It stays editable and applies to workflow PR phases even when the Skills master 
 The skill and workflow packets use `get_pull_request_policy` immediately before each creation,
 so already-running sessions and older published workflow actions read the current choice.
 An unavailable tool or invalid stored configuration blocks creation instead of assuming off.
+With personal PR writing instructions active, the policy call tells a signed standalone
+session using the older cached wrapper to reload or restart and draft again from the selected
+instructions. The current standalone wrapper identifies its writing version on the live
+policy read. A workflow handoff supplies its repository slot for the live draft-status read
+and uses that repository's reviewed writing contract. Successful reads still return only
+`alwaysDraftPr`.
+When reporting an existing standalone PR, the skill reads the current writing instructions
+and checks GitHub's published content against them and the mandatory requirements. It reports
+any mismatch and corrects it only when the task authorizes an edit.
+
+For a standalone title or body edit under personal writing instructions, the native skill
+uses the digest from its scoped read on the `gh pr edit` command. Mission Control's shell
+hooks and SDK command gates stop cached or stale edits that reach them and explain how to
+refresh. An edit prepared under a previous revision needs the current scoped instructions
+before retrying, including after resetting the override or turning off the preview. Unversioned
+edits can still use the shipped format. A workflow edit uses its reviewed contract when the PR
+URL matches a PR whose GitHub-observed source repository, branch, and head match the reviewed
+work in that checkout's `origin`. A handoff with a pinned draft supplies the signed `publish`
+read instructions and asks for the PR URL when updating an existing PR. Mission Control verifies
+the source and intended base before recording the adoption. If the hook cannot determine the
+checkout for an edit, run it in a separate tool call from that checkout. Existing PRs keep their
+draft or ready status.
 The option is an agent instruction, not an interception of arbitrary GitHub commands outside
 the skill and workflow paths.
+
+The writing settings endpoint returns a conflict with the current revision if the saved
+override is invalid. The operator can send that revision with a replacement or with
+`markdown: null` to restore the shipped instructions when the other Skills settings validate.
+Scoped writing reads continue to report the error until the override is repaired.
 
 The **Retro** row carries the retrospective procedure: read a finished session back
 from its transcript, propose at most three durable memories, have each one approved, edited,

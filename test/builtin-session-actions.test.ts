@@ -121,9 +121,12 @@ test("Pull Request ships with the skill and the proof Phase 4 will enforce", () 
   assert.equal(action.requiredSkillId, PULL_REQUEST_SKILL);
   assert.deepEqual(action.completion, { kind: "pull_request" });
   assert.match(action.description, /pull request/i);
-  assert.match(action.promptMarkdown, /useful alt\s+text/i);
-  assert.match(action.promptMarkdown, /signed-in web interface/i);
-  assert.match(action.promptMarkdown, /render.*attachments/is);
+  assert.match(action.promptMarkdown, /skill's publication contract/);
+  assert.doesNotMatch(action.promptMarkdown, /## For Humans|## For Agents/);
+  const contract = readFileSync(new URL("../skills/pull-request/PUBLICATION.md", import.meta.url), "utf8");
+  assert.match(contract, /useful\s+alt text/i);
+  assert.match(contract, /signed-in GitHub web interface/i);
+  assert.match(contract, /each published attachment renders/i);
 });
 
 test("a shipped action never becomes a row, on a database that has opened", () => {

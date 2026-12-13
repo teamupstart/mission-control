@@ -13,7 +13,8 @@ import type {
   SessionRequestQuestion,
   ThinkingLevel,
 } from "@shared/types.ts";
-import { opensPullRequest, pullRequestUrlsIn } from "@shared/pr-command.mjs";
+import { opensPullRequest, pullRequestEdit, pullRequestUrlsIn } from "@shared/pr-command.mjs";
+import { checkPullRequestEdit } from "@shared/hook-bridge.mjs";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { operatorInputGuidance } from "../../ask-channel-prompt.ts";
 import type { StandingInstructionsMechanism } from "@shared/standing-instructions.ts";
@@ -954,7 +955,7 @@ class CodexSdkSession implements SdkSessionHandle {
    * would take the whole session down AND leave the turn hanging - two failures for one
    * unexpected payload, on a protocol whose own docs call several of these params unstable.
    */
-  onRequest = (method: string, id: RequestId, params: unknown): void => {
+  onRequest = async (method: string, id: RequestId, params: unknown): Promise<void> => {
     const threadId = frameThreadId(params);
     const kind = pendingKind(method);
     // A retired TREE, not just the retired root: a subagent of the thread we abandoned is
@@ -963,6 +964,34 @@ class CodexSdkSession implements SdkSessionHandle {
     if (this.isRetired(threadId) && kind) {
       this.client.respond(id, cancelResponse(kind));
       return;
+    }
+    if (method === "item/commandExecution/requestApproval") {
+      const approval = params as CommandExecutionRequestApprovalParams | null;
+      // Keep the full shell command when Codex wraps it. Parsed actions can omit directory changes.
+      const command = approval?.command;
+      const shellBody = typeof command === "string" ? /^(?:\/bin\/)?(?:zsh|bash|sh) -lc "([\s\S]*)"$/.exec(command)?.[1] : undefined;
+      let edit = pullRequestEdit(shellBody ?? command);
+      if (!edit && Array.isArray(approval?.commandActions)) {
+        const parsedEdit = pullRequestEdit(approval.commandActions.map(action => action?.command).join("\n"));
+        if (parsedEdit) edit = { ...parsedEdit, checkout: null };
+      }
+      if (edit && this.threadId) {
+        // Subagents have their own turn ids. Their approvals are bounded by the parent turn.
+        const originatingTurn = threadId === this.threadId ? (approval?.turnId ?? this.activeTurnId) : this.activeTurnId;
+        if (this.stopped || this.activeTurnId !== originatingTurn) {
+          this.client.respond(id, cancelResponse("commandExecution"));
+          return;
+        }
+        const refusal = await checkPullRequestEdit(edit, "codex", this.threadId, approval?.cwd ?? this.config.cwd);
+        if (this.stopped || this.isRetired(threadId) || this.activeTurnId !== originatingTurn) {
+          this.client.respond(id, cancelResponse("commandExecution"));
+          return;
+        }
+        if (refusal) {
+          this.client.respondError(id, -32000, refusal);
+          return;
+        }
+      }
     }
     let projected: Pending | null = null;
     try {

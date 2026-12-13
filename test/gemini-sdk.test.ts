@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
+import { deferred } from "./helpers/deferred.ts";
+import { prEditHookFixture } from "./helpers/pr-edit-hook-fixture.ts";
 
 // The transcript locator the driver calls on `bound` reads `<GEMINI_CLI_HOME>/.gemini`. Point
 // it at a fixture home before anything resolves it, so no test reads the host's `~/.gemini`.
@@ -1154,6 +1156,64 @@ const ASK_OPTIONS = [
   { optionId: "proceed_once", name: "Allow", kind: "allow_once" },
   { optionId: "cancel", name: "Reject", kind: "reject_once" },
 ];
+
+test("Gemini SDK rejects a stale PR edit before approval and sends the normal approval for a current digest", async t => {
+  const edit = prEditHookFixture(t);
+  const server = new FakeAcp(replies());
+  const { handle, events, drained } = await launch(server);
+  t.after(async () => { await handle.stop(); await drained; });
+  const askForEdit = (toolCallId: string, title: string) => server.request("session/request_permission", {
+    sessionId: SESSION, toolCall: { toolCallId, title, kind: "execute", status: "pending" }, options: ASK_OPTIONS,
+  });
+
+  const stale = askForEdit("stale", edit.staleCommand);
+  await until(() => server.responseTo(stale) !== undefined, "the stale PR edit refusal");
+  assert.deepEqual(server.responseTo(stale), {
+    jsonrpc: "2.0", id: stale, error: { code: -32000, message: edit.reason },
+  });
+  assert.equal(events.some(event => event.kind === "request"), false);
+
+  const current = askForEdit("current", edit.currentCommand);
+  await until(() => events.some(event => event.kind === "request"), "ordinary approval for the current PR edit");
+  const request = events.find(event => event.kind === "request")?.request;
+  assert.equal(request?.kind, "approval");
+  assert.match(request.prompt, /gh pr edit/);
+  assert.equal(server.responseTo(current), undefined, "the current edit should wait for ordinary approval");
+  await handle.answer(request.id, { kind: "option", number: 1, label: "Yes" });
+  assert.deepEqual(server.responseTo(current), {
+    jsonrpc: "2.0", id: current, result: { outcome: { outcome: "selected", optionId: "proceed_once" } },
+  });
+  edit.assertRequests("gemini", SESSION, "/work/repo");
+});
+
+test("Gemini SDK cancels a pending PR edit check when its turn is interrupted", { timeout: 5_000 }, async t => {
+  const checking = deferred();
+  const allowEdit = deferred();
+  const edit = prEditHookFixture(t, () => {
+    checking.resolve();
+    return allowEdit.promise;
+  });
+  const server: FakeAcp = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle, events, drained } = await launch(server);
+  t.after(async () => { allowEdit.resolve(); await handle.stop(); await drained; });
+  assert.equal(await handle.send({ text: "Update the pull request" }), "started");
+  const id = server.request("session/request_permission", {
+    sessionId: SESSION, options: ASK_OPTIONS,
+    toolCall: { toolCallId: "pr-edit-pending", title: edit.currentCommand, kind: "execute", status: "pending" },
+  });
+  await checking.promise;
+  await handle.interrupt();
+  assert.deepEqual(server.calls("session/cancel").map(call => call.params), [{ sessionId: SESSION }]);
+  assert.equal(server.responseTo(id), undefined);
+  server.finishPrompt({ stopReason: "cancelled" });
+  await until(() => kinds(events, "turn_done").length === 1, "the interrupted turn's turn_done");
+  assert.equal(await handle.send({ text: "Start a new turn" }), "started");
+
+  allowEdit.resolve();
+  await until(() => server.responseTo(id) !== undefined || kinds(events, "request").length > 0, "the pending edit's outcome");
+  assert.deepEqual(server.responseTo(id), { jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } });
+  assert.equal(kinds(events, "request").length, 0);
+});
 
 function ask(server: FakeAcp, sessionId = SESSION, options: unknown[] = ASK_OPTIONS): number {
   return server.request("session/request_permission", {

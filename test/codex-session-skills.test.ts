@@ -66,7 +66,7 @@ function catalog(): Catalog {
 
 function cfg(over: Partial<SkillsConfig> = {}): SkillsConfig {
   return {
-    enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository", grillFirstKinds: [],
+    enabled: true, alwaysDraftPr: false, pullRequestSkillMarkdown: null, commitPlanHtml: false, planStorage: "repository", grillFirstKinds: [],
     defaultSkillEnabled: true, globalInstall: false, skills: {}, generation: 4, generationAt: 0, ...over,
   };
 }

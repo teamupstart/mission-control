@@ -9,6 +9,7 @@ import { envVar } from "../config.ts";
 import {
   adoptInspectorPr,
   getInspectorPr,
+  getInspectorPrForTarget,
   inTransaction,
   loadInspectorComments,
   loadOpenInspectorPrs,
@@ -414,13 +415,15 @@ export function adoptOpenedPr(
   }
 }
 
+type PrAdoptionContext = { sessionId: string | null; noteKey?: string | null; cwd: string | null; repoRoot: string | null };
+
 /**
  * Record a PR as ours to review. Idempotent - the DB's `DO NOTHING` is the dedup, so
  * both adoption signals can call this freely.
  */
 export function adoptPr(
   url: string,
-  ctx: { sessionId: string | null; noteKey?: string | null; cwd: string | null; repoRoot: string | null },
+  ctx: PrAdoptionContext,
   source: InspectorSource,
   now: number,
 ): boolean {
@@ -580,6 +583,45 @@ function diffOncePerTick(dir: string, pr: InspectorPr, cfg: InspectorConfig): Ti
     fetchDiff(dir, pr.owner, pr.repo, pr.number, resolveMaxDiffBytes(model.id))));
 }
 
+/** Map one GitHub snapshot to the observed fields on the Inspector ledger. */
+function prObservationPatch(s: PrSnapshot, now: number) {
+  return {
+    observedHeadSha: s.headSha || null,
+    observedHeadRepository: s.headRepository || null,
+    observedState: s.state,
+    observedAt: now,
+    headRefName: s.headRefName || null,
+    baseRefName: s.baseRefName || null,
+    observedDefaultBranch: s.defaultBranch || null,
+    mergeCommitSha: s.mergeCommitSha ?? null,
+    // A PR can be renamed at any time. Missing titles use the ledger's branch fallback.
+    title: s.title || null,
+  };
+}
+
+/** Persist an already verified workflow target and its GitHub observation together. */
+export function adoptVerifiedPr(url: string, ctx: PrAdoptionContext, snapshot: PrSnapshot, now: number): boolean {
+  const target = parsePrUrl(url);
+  if (!target || snapshot.state !== "OPEN") return false;
+  const repository = `${target.owner}/${target.repo}`.toLowerCase();
+  try {
+    return inTransaction(() => {
+      let adopted = getInspectorPrForTarget(repository, target.number);
+      if (adopted && adopted.state !== "open") return false;
+      if (!adopted) {
+        if (!adoptPr(url, ctx, "workflow", now)) return false;
+        adopted = getInspectorPrForTarget(repository, target.number);
+        if (!adopted) throw new Error("Verified pull request adoption is ambiguous in the Inspector ledger.");
+      }
+      updateInspectorPr(adopted.key, prObservationPatch(snapshot, now), now);
+      return true;
+    });
+  } catch (error) {
+    console.error("[inspector] could not record the verified pull request:", url, error);
+    return false;
+  }
+}
+
 /**
  * Record what one GitHub read said about a pull request, on its ledger row.
  *
@@ -590,18 +632,7 @@ function recordPrObservation(key: string, s: PrSnapshot, now: number, reopen = f
   updateInspectorPr(
     key,
     {
-      observedHeadSha: s.headSha || null,
-      observedState: s.state,
-      observedAt: now,
-      headRefName: s.headRefName || null,
-      baseRefName: s.baseRefName || null,
-      mergeCommitSha: s.mergeCommitSha ?? null,
-      // Re-recorded on every read rather than written once, because a pull request gets
-      // renamed - most often from the placeholder its author opened it with. The empty
-      // string `normalizePr` yields for a missing title collapses to null so the ledger
-      // has one reading of "we do not know what this is called", and the renderers'
-      // branch fallback covers it either way.
-      title: s.title || null,
+      ...prObservationPatch(s, now),
       ...(reopen && s.state === "OPEN" ? { state: "open" as const } : {}),
     },
     now,

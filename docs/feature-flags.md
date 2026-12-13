@@ -35,6 +35,11 @@ controls and skips the stage when a saved workflow reaches it. It is an
 operator, including those on alpha and those who had switched it on, and each turns it on again
 by hand. See [Local Inspector Command](workflows.md#local-inspector-command-preview).
 
+**Pull request writing instructions** (`pull-request-writing`) is opt-in. It enables the scoped
+writing reader and operator settings API. Turning it off returns new drafts to the shipped
+instructions. Already reviewed workflow drafts retain their pinned instructions.
+See [Pull Request workflow phases](workflows.md#pull-request-actions).
+
 **Enterprise package recommendations** (`enterprise-packages`) lists packages under each coding
 agent in Setup. Organizations can deploy their own [JSON catalog](enterprise-packages.md).
 

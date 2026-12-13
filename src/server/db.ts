@@ -1824,6 +1824,14 @@ function createSchemaObjects(d: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_workflow_runs_version_updated
       ON workflow_runs(workflow_version_id, updated_at DESC, id DESC);
 
+    -- A draft starts under conversation ownership and is claimed by one repository run.
+    CREATE TABLE IF NOT EXISTS workflow_pull_request_drafts (
+      owner_key TEXT PRIMARY KEY,
+      binding_id TEXT NOT NULL REFERENCES workflow_bindings(id) ON DELETE CASCADE,
+      run_id TEXT REFERENCES workflow_runs(id) ON DELETE CASCADE,
+      draft_json TEXT NOT NULL
+    );
+
     -- One immutable evidence snapshot, identified by (round, segment).
     --
     -- round counts REPAIR and nothing else, so max_repair_rounds compares it alone.
@@ -2871,11 +2879,13 @@ function createSchemaObjects(d: DatabaseSync): void {
       -- Written every tick from the snapshot fetchPr already pays for, so this is the
       -- durable form of a signal that was otherwise transient, not a second poller.
       observed_head_sha  TEXT,
+      observed_head_repository TEXT,
       observed_state     TEXT,           -- OPEN | CLOSED | MERGED
       observed_at        INTEGER,
       head_ref_name      TEXT,           -- the branch the PR is opened FROM
       title              TEXT,           -- as of the last poll; NULL until one happens
       base_ref_name      TEXT,           -- the branch the PR targets, as of the last poll
+      observed_default_branch TEXT,      -- the target repository's default branch, as of the last poll
       reviewed_base_ref  TEXT,           -- the base head_sha's review was made against
       reviewed_base_sha  TEXT,           -- that base's tip, for the merge-base check
       merge_commit_sha   TEXT,           -- GitHub's merge commit once it merged
@@ -6138,6 +6148,8 @@ function migrate(d: DatabaseSync): void {
   // has no recorded base (its review counts only while the base is the default branch), no
   // merge commit, and no stack lineage - so neither stacking gate ever evaluates it.
   addColumn(d, "inspector_prs", "base_ref_name", "TEXT");
+  addColumn(d, "inspector_prs", "observed_default_branch", "TEXT");
+  addColumn(d, "inspector_prs", "observed_head_repository", "TEXT");
   addColumn(d, "inspector_prs", "reviewed_base_ref", "TEXT");
   addColumn(d, "inspector_prs", "reviewed_base_sha", "TEXT");
   addColumn(d, "inspector_prs", "merge_commit_sha", "TEXT");
@@ -20517,11 +20529,13 @@ interface InspectorPrRow {
   merged_at: number | null;
   merge_block: string | null;
   observed_head_sha: string | null;
+  observed_head_repository?: string | null;
   observed_state: string | null;
   observed_at: number | null;
   head_ref_name: string | null;
   title: string | null;
   base_ref_name?: string | null;
+  observed_default_branch?: string | null;
   reviewed_base_ref?: string | null;
   reviewed_base_sha?: string | null;
   merge_commit_sha?: string | null;
@@ -20586,7 +20600,7 @@ function rowToInspectorPr(r: InspectorPrRow): InspectorPr {
     cwd: r.cwd,
     sessionId: r.session_id,
     noteKey: r.note_key ?? null,
-    source: r.source === "hook" || r.source === "pipeline" ? r.source : "legacy",
+    source: r.source === "hook" || r.source === "pipeline" || r.source === "workflow" ? r.source : "legacy",
     state: r.state as InspectorPrState,
     headSha: r.head_sha,
     reviewPosture: (r.review_posture as InspectorPr["reviewPosture"]) ?? null,
@@ -20607,6 +20621,8 @@ function rowToInspectorPr(r: InspectorPrRow): InspectorPr {
     headRefName: r.head_ref_name,
     title: r.title,
     baseRefName: r.base_ref_name ?? null,
+    observedDefaultBranch: r.observed_default_branch ?? null,
+    observedHeadRepository: r.observed_head_repository ?? null,
     reviewedBaseRef: r.reviewed_base_ref ?? null,
     reviewedBaseSha: r.reviewed_base_sha ?? null,
     mergeCommitSha: r.merge_commit_sha ?? null,
@@ -20708,6 +20724,8 @@ export function updateInspectorPr(
     /** Re-recorded every tick, so a retitled pull request stops being stale. */
     title?: string | null;
     baseRefName?: string | null;
+    observedDefaultBranch?: string | null;
+    observedHeadRepository?: string | null;
     /** Written beside `headSha` by a completed review. */
     reviewedBaseRef?: string | null;
     /** Written beside `reviewedBaseRef`; advanced when GitHub confirms the same merge base. */
@@ -20729,8 +20747,8 @@ export function updateInspectorPr(
               last_reviewed_at = ?, last_error = ?, fail_count = ?, last_fail_kind = ?,
               next_attempt_at = ?, last_attempt_sha = ?,
               merged_at = ?, merge_block = ?,
-              observed_head_sha = ?, observed_state = ?, observed_at = ?, head_ref_name = ?,
-              title = ?, base_ref_name = ?, reviewed_base_ref = ?, reviewed_base_sha = ?, merge_commit_sha = ?,
+              observed_head_sha = ?, observed_head_repository = ?, observed_state = ?, observed_at = ?, head_ref_name = ?,
+              title = ?, base_ref_name = ?, observed_default_branch = ?, reviewed_base_ref = ?, reviewed_base_sha = ?, merge_commit_sha = ?,
               local_review_head_sha = ?, updated_at = ?
         WHERE key = ?`,
     )
@@ -20750,11 +20768,13 @@ export function updateInspectorPr(
       next.mergedAt,
       next.mergeBlock,
       next.observedHeadSha,
+      next.observedHeadRepository ?? null,
       next.observedState,
       next.observedAt,
       next.headRefName,
       next.title,
       next.baseRefName ?? null,
+      next.observedDefaultBranch ?? null,
       next.reviewedBaseRef ?? null,
       next.reviewedBaseSha ?? null,
       next.mergeCommitSha ?? null,
@@ -21088,6 +21108,13 @@ export function getInspectorPr(key: string, db = openDb()): InspectorPr | null {
     | InspectorPrRow
     | undefined;
   return r ? rowToInspectorPr(r) : null;
+}
+
+/** Match GitHub's case-insensitive owner and repository names without guessing between ledger rows. */
+export function getInspectorPrForTarget(repository: string, number: number): InspectorPr | null {
+  const rows = openDb().prepare("SELECT * FROM inspector_prs WHERE key = ? COLLATE NOCASE LIMIT 2")
+    .all(`${repository}#${number}`) as unknown as InspectorPrRow[];
+  return rows.length === 1 ? rowToInspectorPr(rows[0]!) : null;
 }
 
 export function getInspectorReviewGrant(by: "pr" | "request", key: string): InspectorReviewGrant | null {

@@ -7,49 +7,61 @@ import { serve } from "@hono/node-server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import type { Registry } from "../../src/server/registry.ts";
+import type { WorkflowManager } from "../../src/server/workflows/manager.ts";
 
 /** Real HTTP and MCP, with a stateful GitHub subprocess fixture and no model or GitHub calls. */
-export async function prCreationFixture(registry: Registry, home: string) {
+export async function prCreationFixture(registry: Registry, home: string, options: {
+  port?: number;
+  workflows?: WorkflowManager;
+} = {}) {
   // Import after the caller establishes its isolated test home.
   const { ReviewManager } = await import("../../src/server/reviews.ts");
   const { QueueManager } = await import("../../src/server/queue.ts");
   const { buildApp } = await import("../../src/server/routes.ts");
   const { ensureToken } = await import("../../src/server/auth.ts");
   const { TaskManager } = await import("./task-manager-fixture.ts");
+  const { run } = await import("../../src/server/util/exec.ts");
   const tasks = new TaskManager(registry);
-  const app = buildApp({ registry, tasks, reviews: new ReviewManager(registry), queues: new QueueManager(registry) });
+  const app = buildApp({ registry, tasks, reviews: new ReviewManager(registry), queues: new QueueManager(registry), workflows: options.workflows });
   const token = ensureToken();
-  const reads: Array<{ alwaysDraftPr: boolean }> = [];
-  const server = serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => {
+  const operations: Array<{ kind: "policy"; alwaysDraftPr: boolean } | { kind: "gh"; args: string[] }> = [];
+  const server = serve({ hostname: "127.0.0.1", port: options.port ?? 0, fetch: async (request) => {
     const response = await app.fetch(request);
     if (new URL(request.url).pathname === "/api/skills/pull-request-policy" && response.ok) {
-      reads.push(await response.clone().json());
+      operations.push({ kind: "policy", ...await response.clone().json() });
     }
     return response;
   } });
   await new Promise<void>((resolve) => server.listening ? resolve() : server.once("listening", resolve));
   const address = server.address();
   assert(address && typeof address !== "string");
-  const client = new Client({ name: "pr-creation-integration", version: "1" });
+  const clients: Client[] = [];
+  const connect = async (locator = "") => {
+    const client = new Client({ name: "pr-creation-integration", version: "1" });
+    clients.push(client);
+    await client.connect(new StdioClientTransport({ command: process.execPath,
+      args: ["--import", "tsx", fileURLToPath(new URL("../../src/mcp/server.ts", import.meta.url))],
+      env: { ...process.env, MISSION_HOME: home, MISSION_PORT: String(address.port), MISSION_API_TOKEN: token,
+        MISSION_SCOUT_SESSION_LOCATOR: locator } as Record<string, string>,
+      stderr: "pipe",
+    }));
+    return client;
+  };
   const close = async () => {
-    await client.close();
+    await Promise.all(clients.map(client => client.close()));
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     await tasks.stop();
   };
-  try {
-    await client.connect(new StdioClientTransport({ command: process.execPath,
-      args: ["--import", "tsx", fileURLToPath(new URL("../../src/mcp/server.ts", import.meta.url))],
-      env: { ...process.env, MISSION_HOME: home, MISSION_PORT: String(address.port), MISSION_API_TOKEN: token } as Record<string, string>,
-      stderr: "pipe",
-    }));
-  } catch (error) {
-    await close();
-    throw error;
-  }
-  const commands: string[][] = [];
+  let policyClient: Client | undefined;
   return {
-    reads,
-    commands,
+    connect,
+    operations,
+    get reads() {
+      return operations.flatMap(operation => operation.kind === "policy" ? [{ alwaysDraftPr: operation.alwaysDraftPr }] : []);
+    },
+    get commands() {
+      return operations.flatMap(operation => operation.kind === "gh" ? [operation.args] : []);
+    },
     async setPolicy(alwaysDraftPr: boolean) {
       const response = await app.request("/api/skills/config", { method: "PUT",
         headers: { host: "127.0.0.1", "content-type": "application/json", "x-harness-token": token },
@@ -57,13 +69,23 @@ export async function prCreationFixture(registry: Registry, home: string) {
       });
       assert.equal(response.status, 200, await response.clone().text());
     },
-    async readPolicy(): Promise<{ alwaysDraftPr: boolean }> {
-      const result = await client.callTool({ name: "get_pull_request_policy", arguments: {} });
+    async readPolicy(name = "get_pull_request_policy", caller?: Client, repoSlot?: string): Promise<{ alwaysDraftPr: boolean }> {
+      const client = caller ?? (policyClient ??= await connect());
+      const result = await client.callTool({ name, arguments: repoSlot ? { repoSlot } : {} });
       assert.notEqual(result.isError, true, JSON.stringify(result));
       return JSON.parse((result.content as { text: string }[])[0]!.text);
     },
+    async checkEdit(sessionId: string, cwd: string, command: string) {
+      const hook = fileURLToPath(new URL("../../hooks/harness-hook.mjs", import.meta.url));
+      const result = await run(process.execPath, [hook, "PreToolUse"], {
+        input: JSON.stringify({ session_id: sessionId, cwd, tool_name: "Bash", tool_input: { command } }),
+        env: { ...process.env, MISSION_PORT: String(address.port), MISSION_API_TOKEN: token },
+      });
+      assert.equal(result.code, 0, result.stderr);
+      return result.stdout.trim() ? JSON.parse(result.stdout).hookSpecificOutput : null;
+    },
     async gh(args: string[]): Promise<string> {
-      commands.push(args);
+      operations.push({ kind: "gh", args });
       const { stdout } = await promisify(execFile)(process.execPath, [
         fileURLToPath(new URL("../fixtures/draft-pr-gh.mjs", import.meta.url)), ...args,
       ], { env: { ...process.env, DRAFT_PR_FIXTURE_STORE: join(home, "created-prs.json") } });

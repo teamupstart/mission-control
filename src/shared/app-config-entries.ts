@@ -176,6 +176,7 @@ const worktreesFields = {
 
 const skillsFields = {
   alwaysDraftPr: "setting",
+  pullRequestSkillMarkdown: "setting",
   commitPlanHtml: "setting",
   planStorage: "setting",
   grillFirstKinds: "setting",

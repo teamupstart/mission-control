@@ -1,3 +1,4 @@
+import { PullRequestDraftSchema, PullRequestReviewBaseSchema, PullRequestWritingSourceSchema } from "./pull-request-writing.ts";
 import { LocalInspectorReviewSchema } from "./inspector-review.ts";
 export { FeatureFlagIntentSchema } from "./feature-flags.ts";
 export { shapingConfigView, ShapingIntentSchema, ShapingTestRequestSchema } from "./shaping.ts";
@@ -343,6 +344,16 @@ export const HookIngestSchema = z.object({
   env: EnvSchema,
   // Selected fields lifted from the raw hook JSON; everything is optional.
   toolName: z.string().optional(),
+  pullRequestEdit: z.object({
+    writingDigest: z.hash("sha256").nullable(),
+    checkout: z.string().max(4096).refine(path => path.startsWith("/") && ![...path].some(char => char.charCodeAt(0) < 32))
+      .nullable().optional().catch(null),
+    targetPullRequest: z.object({
+      repository: z.string().max(256).regex(/^[\w.-]+\/[\w.-]+$/),
+      number: z.int().positive(),
+    }).optional().catch(undefined),
+    checkOnly: z.literal(true).optional(),
+  }).optional().catch(undefined),
   prompt: z.string().optional(),
   message: z.string().optional(),
   source: z.string().optional(),
@@ -3130,6 +3141,7 @@ export const SKILLS_CONFIG_MAX_ENTRIES = 5_000;
 export const SkillsConfigSchema = z.object({
   /** Shared by direct skill invocations and workflow PR phases. */
   alwaysDraftPr: z.boolean().default(false),
+  pullRequestSkillMarkdown: PullRequestWritingSourceSchema.nullable().default(null),
   /** Pinned by new managed plans; rendered previews are retained regardless. */
   commitPlanHtml: z.boolean().default(false),
   planStorage: z.enum(["repository", "local"]).default("repository"),
@@ -3366,6 +3378,8 @@ export const InspectorInspectionSchema = z.object({
   headRefName: z.string().nullable(),
   title: z.string().nullable(),
   baseRefName: z.string().nullable().optional(),
+  observedDefaultBranch: z.string().nullable().optional(),
+  observedHeadRepository: z.string().nullable().optional(),
   reviewedBaseRef: z.string().nullable().optional(),
   reviewedBaseSha: z.string().nullable().optional(),
   mergeCommitSha: z.string().nullable().optional(),
@@ -7878,6 +7892,8 @@ export const CodeRabbitConfigSnapshotSchema = z.object({
   state: z.enum(["enabled", "disabled", "missing", "invalid", "unreadable"]), diagnostic: z.string().max(1000),
 });
 const WorkflowContextSnapshotFields = z.object({
+  pullRequestDraft: PullRequestDraftSchema.nullable().optional(),
+  pullRequestBase: PullRequestReviewBaseSchema.optional(),
   primaryGoal: z.object({
     rawPrompt: z.string().max(16_000),
     openingAsk: z.string().nullable().optional(),

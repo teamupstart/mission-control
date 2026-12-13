@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { captureTerminalEnv } from "../src/shared/harness-runtime.mjs";
 import { postHookEvent, readStdin } from "../src/shared/hook-bridge.mjs";
-import { opensPullRequest } from "../src/shared/pr-command.mjs";
+import { opensPullRequest, pullRequestEdit } from "../src/shared/pr-command.mjs";
 import { hookText } from "../src/shared/hook-subagents.mjs";
 
 /**
@@ -21,13 +21,15 @@ async function main() {
   const event = process.argv[2] || payload.hook_event_name || payload.event || "";
   const input = payload.tool_input ?? payload.input;
   const command = input?.command ?? (typeof input === "string" ? input : undefined);
-  await postHookEvent({
+  const edit = event === "PreToolUse" ? pullRequestEdit(command) : undefined;
+  const decision = await postHookEvent({
     agent: "codex", event,
     sessionId: payload.session_id ?? payload.sessionId ?? null,
     cwd: payload.cwd ?? null,
     transcriptPath: payload.transcript_path ?? payload.transcriptPath ?? null,
     ts: Date.now(), env: captureTerminalEnv(),
     toolName: payload.tool_name ?? payload.toolName,
+    pullRequestEdit: edit,
     prompt: payload.prompt,
     message: payload.message,
     source: payload.source,
@@ -40,6 +42,11 @@ async function main() {
     const output = JSON.stringify({
       hookSpecificOutput: { hookEventName: event, additionalContext: INPUT_ROUTING },
     });
+    await new Promise(resolve => process.stdout.write(`${output}\n`, resolve));
+  } else if (edit && decision?.decision === "block" && typeof decision.reason === "string") {
+    const output = JSON.stringify({ hookSpecificOutput: {
+      hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: decision.reason,
+    } });
     await new Promise(resolve => process.stdout.write(`${output}\n`, resolve));
   }
 }

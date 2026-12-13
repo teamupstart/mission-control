@@ -571,7 +571,12 @@ test("the shipped pull-request skill is a real, triggered Mission Control skill"
   assert.equal(skill.enforcement, "triggered");
   assert.match(skill.description, /opening.*pull request/i);
 
-  const text = readFileSync(new URL("../skills/pull-request/SKILL.md", import.meta.url), "utf8");
+  const wrapper = readFileSync(new URL("../skills/pull-request/SKILL.md", import.meta.url), "utf8");
+  assert.match(wrapper, /get_pull_request_writing/);
+  assert.match(wrapper, /\(PUBLICATION\.md\)/);
+  assert.match(wrapper, /\(DEFAULT\.md\)/);
+  const text = readFileSync(new URL("../skills/pull-request/DEFAULT.md", import.meta.url), "utf8");
+  const publication = readFileSync(new URL("../skills/pull-request/PUBLICATION.md", import.meta.url), "utf8");
 
   // The description is split by audience, and each section is a literal heading rather than a
   // described convention, so the order is part of the contract: the approver's section first,
@@ -591,27 +596,27 @@ test("the shipped pull-request skill is a real, triggered Mission Control skill"
   // What each side of the split owes a reader. Human prose stays short and scannable. The agent
   // section links existing design sources instead of duplicating them, omits a test inventory,
   // and preserves deliberate failure-mode context.
-  assert.match(text, /screenshots/i);
-  assert.match(text, /durable/i);
-  assert.match(text, /pull request description/i);
-  assert.match(text, /pull request comment/i);
-  assert.match(text, /never committed/i);
-  assert.match(text, /gitignored/i);
-  assert.match(text, /2\.100\.0/);
+  assert.match(publication, /screenshots/i);
+  assert.match(publication, /durable/i);
+  assert.match(publication, /pull request description/i);
+  assert.match(publication, /pull request comment/i);
+  assert.match(publication, /never\s+committed/i);
+  assert.match(publication, /gitignored/i);
+  assert.match(publication, /2\.100\.0/);
   // The pull request is opened through REST, by the exact command Mission Control adopts from.
   // With the base as a placeholder: REST has no default branch, and a literal `main` would open
   // against the wrong base, or fail, in a repository whose default is something else.
-  assert.ok(text.includes(openPullRequestCommand("<base>")), "the skill gives the REST open command");
-  assert.doesNotMatch(text, /-f base=(?!<base>)/);
-  assert.doesNotMatch(text, /gh pr create --/);
+  assert.ok(publication.includes(openPullRequestCommand("<base>")), "the skill gives the REST open command");
+  assert.doesNotMatch(publication, /-f base=(?!<base>)/);
+  assert.doesNotMatch(publication, /gh pr create --/);
   for (const command of ["gh pr edit", "gh pr comment"]) {
-    assert.match(text, new RegExp(command));
+    assert.match(publication, new RegExp(command));
   }
-  assert.match(text, /--attach/);
-  assert.match(text, /signed-in web interface/i);
-  assert.match(text, /render.*attachments/is);
-  assert.match(text, /secrets.*credentials.*personal data/is);
-  assert.match(text, /cannot be safely redacted.*unavailable/is);
+  assert.match(publication, /--attach/);
+  assert.match(publication, /signed-in GitHub web interface/i);
+  assert.match(publication, /attachment renders/i);
+  assert.match(publication, /secrets.*credentials.*personal data/is);
+  assert.match(publication, /cannot be safely redacted.*unavailable/is);
   assert.match(text, /Concision is a requirement/i);
   assert.match(text, /use bullets wherever possible/i);
   assert.match(text, /Remove filler/i);

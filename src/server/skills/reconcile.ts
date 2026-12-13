@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import type { SkillsConfig } from "@shared/protocol.ts";
+import type { SkillsDeliveryConfig } from "./config.ts";
 import { envVar, resolveStateDir } from "@shared/harness-runtime.mjs";
 import { CLAUDE_SKILLS, HARNESS_CAPABILITIES, harnessAvailable } from "@shared/harness-capabilities.ts";
 import type { SkillsSpec, ExtensionsSpec } from "@shared/harness-capabilities.ts";
@@ -404,7 +404,7 @@ export interface ReconcileResult {
  * to drop the skills. A master switch that skipped the reconciler instead would leave
  * the symlinks on disk and every session still using skills the panel says are off.
  */
-export function desiredSkillIds(cfg: SkillsConfig, catalog: Catalog): Set<string> {
+export function desiredSkillIds(cfg: SkillsDeliveryConfig, catalog: Catalog): Set<string> {
   if (!cfg.enabled) return new Set();
   const parsed = new Set(catalog.skills.map((skill) => skill.id));
   return new Set([...catalog.present].filter((id) =>
@@ -446,7 +446,7 @@ function classify(path: string): Entry {
  * however many directories it took.
  */
 export function reconcileSkillLinks(
-  cfg: SkillsConfig,
+  cfg: SkillsDeliveryConfig,
   catalog: Catalog,
   dirs: string[] = skillsDirs(),
   options: ReconcileOptions = {},
@@ -477,7 +477,7 @@ interface ReconcileOptions {
 
 /** One directory's walk. See `reconcileSkillLinks`, which folds this over every harness. */
 function reconcileOneDir(
-  cfg: SkillsConfig,
+  cfg: SkillsDeliveryConfig,
   catalog: Catalog,
   dir: string,
   options: ReconcileOptions = {},
@@ -705,7 +705,7 @@ function msg(err: unknown): string {
  * config records the operator's intent and `skillDrift` says loudly that the disk doesn't
  * have it yet.
  */
-export function skillBlockers(cfg: SkillsConfig, catalog: Catalog, dirs: string[] = skillsDirs()): Map<string, string> {
+export function skillBlockers(cfg: SkillsDeliveryConfig, catalog: Catalog, dirs: string[] = skillsDirs()): Map<string, string> {
   const out = new Map<string, string>();
 
   // Nothing to refuse: switching off needs no knowledge of what's in the catalog.
@@ -757,7 +757,7 @@ export function skillBlockers(cfg: SkillsConfig, catalog: Catalog, dirs: string[
  * One lstat per enabled skill, next to a `readCatalog` that already reads every
  * SKILL.md on the same request.
  */
-export function skillDrift(cfg: SkillsConfig, catalog: Catalog, dirs: string[] = skillsDirs()): string[] {
+export function skillDrift(cfg: SkillsDeliveryConfig, catalog: Catalog, dirs: string[] = skillsDirs()): string[] {
   if (!cfg.enabled || !catalog.readable) return [];
   const out: string[] = [];
   for (const id of desiredSkillIds(cfg, catalog)) {
@@ -803,7 +803,7 @@ export function skillDrift(cfg: SkillsConfig, catalog: Catalog, dirs: string[] =
  */
 export function uninstallSkillLinks(dirs: string[] = allSkillsDirs()): ReconcileResult {
   return reconcileSkillLinks(
-    { enabled: false, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, globalInstall: false, skills: {}, generation: 0, generationAt: 0 },
+    { enabled: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, globalInstall: false, skills: {}, generation: 0, generationAt: 0 },
     { readable: true, skills: [], present: new Set(), problems: [] },
     dirs,
   );
@@ -850,7 +850,7 @@ export function catalogLinkTarget(id: string, target: string): boolean {
  */
 export function retireSkillLinks(dirs: string[]): ReconcileResult {
   return reconcileSkillLinks(
-    { enabled: false, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, globalInstall: false, skills: {}, generation: 0, generationAt: 0 },
+    { enabled: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, globalInstall: false, skills: {}, generation: 0, generationAt: 0 },
     { readable: true, skills: [], present: new Set(), problems: [] },
     dirs,
     { removable: catalogLinkTarget },

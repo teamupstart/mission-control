@@ -210,8 +210,8 @@ export interface WorkflowEngineOptions {
    * subscriber that acts once per launch keeps its own guard. Must not throw.
    */
   onSubmissionActivated?: (submissionId: string) => void;
-  /** Claims a successful End for an external final gate. Returns true when claimed. */
-  onSubmissionSucceeded?: (submissionId: string) => boolean;
+  /** Claims a successful End for an external final gate. Check isCurrent after asynchronous work before writing. */
+  onSubmissionSucceeded?: (submissionId: string, isCurrent: () => boolean) => boolean | Promise<boolean>;
   /**
    * The daemon's ceiling on check commands, which is NOT the review budget.
    *
@@ -539,6 +539,7 @@ export class WorkflowEngine {
   private pumping = false;
   private wakeTimer: ReturnType<typeof setTimeout> | null = null;
   private inFlight = new Set<Promise<void>>();
+  private readonly settlingEnds = new Set<string>();
   private scheduledAttempts = new Set<string>();
   private readonly scheduledCodeRabbitRuns = new Set<string>();
   /**
@@ -971,27 +972,7 @@ export class WorkflowEngine {
         if (existingEnd?.state === "completed") {
           const existingOutcome = outcome(existingEnd.output);
           if (existingOutcome) {
-            if (
-              existingOutcome === "pass"
-              && version.completionPolicy.kind === "inspector"
-              && this.onSubmissionSucceeded(submission.id)
-            ) {
-              this.onRunChanged(submission.runId);
-              return;
-            }
-            this.store.setSubmissionState(
-              submission.id,
-              existingOutcome === "pass" ? "completed" : "failed",
-              this.now(),
-            );
-            this.store.setRunState(
-              submission.runId,
-              existingOutcome === "pass" ? "completed" : "failed",
-              existingOutcome === "pass" ? "complete" : "failed_outcome",
-              existingEnd.output,
-              this.now(),
-            );
-            this.onRunChanged(submission.runId);
+            this.settleEnd(submission, version, existingOutcome, existingEnd.output);
             return;
           }
           continue;
@@ -1018,29 +999,50 @@ export class WorkflowEngine {
           output: packet,
         }, this.now());
         this.store.appendEvent(submission.runId, "workflow_end", packet, this.now());
-        if (
-          endOutcome === "pass"
-          && version.completionPolicy.kind === "inspector"
-          && this.onSubmissionSucceeded(submission.id)
-        ) {
-          this.onRunChanged(submission.runId);
-          return;
-        }
-        this.store.setSubmissionState(submission.id, endOutcome === "pass" ? "completed" : "failed", this.now());
-        this.store.setRunState(
-          submission.runId,
-          endOutcome === "pass" ? "completed" : "failed",
-          endOutcome === "pass" ? "complete" : "failed_outcome",
-          {
-            ...packet,
-            completionPolicy: "none",
-          },
-          this.now(),
-        );
-        this.onRunChanged(submission.runId);
+        this.settleEnd(submission, version, endOutcome, { ...packet, completionPolicy: "none" });
         return;
       }
     }
+  }
+
+  private settleEnd(submission: WorkflowSubmission, version: WorkflowVersion, endOutcome: "pass" | "fail", output: WorkflowJson): void {
+    const { id, runId } = submission;
+    if (this.settlingEnds.has(id)) return;
+    const isCurrent = () => {
+      if (this.stopped || this.store.getRun(runId)?.status !== "running") return false;
+      const latest = this.store.latestSubmissionMetadata(runId);
+      return latest?.id === id && latest.status === "running";
+    };
+    if (!isCurrent()) return;
+    const settle = (claimed: boolean) => {
+      if (!claimed && isCurrent()) {
+        const passed = endOutcome === "pass";
+        const status = passed ? "completed" : "failed";
+        const now = this.now();
+        this.store.transact(() => {
+          this.store.setSubmissionState(id, status, now);
+          this.store.setRunState(runId, status, passed ? "complete" : "failed_outcome", output, now);
+        });
+      }
+      this.onRunChanged(runId);
+    };
+    const claimed = endOutcome === "pass" && version.completionPolicy.kind === "inspector"
+      && this.onSubmissionSucceeded(id, isCurrent);
+    if (typeof claimed === "boolean") {
+      settle(claimed);
+      return;
+    }
+    // End is already durable. Recovery takes the same path if the final check was interrupted.
+    this.settlingEnds.add(id);
+    const pending = claimed.then(settle, error => {
+      if (!isCurrent()) return;
+      this.store.setRunState(runId, "blocked", "inspector_gate_context_invalid", { error: String(error) }, this.now());
+      this.onRunChanged(runId);
+    }).finally(() => {
+      this.settlingEnds.delete(id);
+      this.inFlight.delete(pending);
+    });
+    this.inFlight.add(pending);
   }
 
   private async pump(): Promise<void> {

@@ -35,6 +35,37 @@ test("a clean detached checkout at or behind origin/main proves no changes", asy
   assert.ok(await readUnchangedRepository(root, head));
 });
 
+test("an explicit base uses the current origin tip after a rewrite and leaves stale tracking refs untouched", async () => {
+  const root = repo("release-base");
+  const origin = join(home, "release-origin.git");
+  git(root, "init", "--bare", "-q", origin);
+  git(root, "remote", "add", "origin", origin);
+  const base = git(root, "rev-parse", "HEAD");
+  const target = "refs/heads/release/2.x";
+  const tracking = "refs/remotes/origin/release/2.x";
+  git(root, "push", "--quiet", "origin", `HEAD:${target}`);
+  git(root, "switch", "-q", "main");
+  git(root, "commit", "-q", "--allow-empty", "-m", "change for release");
+  git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+  const head = git(root, "rev-parse", "HEAD");
+  assert.ok(await readUnchangedRepository(root, head));
+  assert.equal(await readUnchangedRepository(root, head, "release/2.x"), null);
+  git(root, "push", "--quiet", "origin", `HEAD:${target}`);
+  const proof = await readUnchangedRepository(root, head, "release/2.x");
+  assert.ok(proof);
+  assert.equal(proof.baseRef, tracking);
+  assert.equal(proof.baseOid, head);
+
+  git(origin, "update-ref", target, base, head);
+  assert.equal(git(root, "rev-parse", tracking), head);
+  assert.equal(await readUnchangedRepository(root, head, "release/2.x"), null);
+  assert.equal(git(root, "rev-parse", tracking), head);
+
+  git(origin, "update-ref", "-d", target, base);
+  await assert.rejects(readUnchangedRepository(root, head, "release/2.x"), /intended base could not be verified at origin/);
+  assert.equal(git(root, "rev-parse", tracking), head);
+});
+
 test("dirty, staged, untracked, ahead, missing base and stale head never prove no changes", async () => {
   const root = repo("negative");
   const head = git(root, "rev-parse", "HEAD");

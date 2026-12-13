@@ -32,7 +32,7 @@ const { parseGitHubRemoteUrl, parsePrUrl } = await import(
 const { getInspectorConfig, setInspectorConfig } = await import(
   "../src/server/inspector/config.ts"
 );
-const { opensPullRequest, openPullRequestCommand } = await import("../src/shared/pr-command.mjs");
+const { opensPullRequest, openPullRequestCommand, pullRequestEdit } = await import("../src/shared/pr-command.mjs");
 const { Registry, SDK_SESSION_ID_PREFIX } = await import("../src/server/registry.ts");
 const { mkMuxHandle } = await import("./helpers/session-fixture.ts");
 
@@ -410,6 +410,29 @@ test("a command that is not a string is never a match", () => {
   for (const bad of [undefined, null, 42, { command: "gh pr create" }, ["gh pr create"]]) {
     assert.equal(opensPullRequest(bad), false);
   }
+});
+
+test("the PR edit hook reports the digest of each direct edit and ignores read commands and quoted prose", () => {
+  const digest = "a".repeat(64);
+  const edit = "gh pr edit https://github.com/owner/repo/pull/1 --body-file body.md";
+  assert.equal(pullRequestEdit("gh pr view https://github.com/owner/repo/pull/1"), undefined);
+  assert.equal(pullRequestEdit("gh pr edit https://github.com/owner/repo/pull/1 --add-label verified"), undefined);
+  assert.equal(pullRequestEdit("gh pr edit https://github.com/owner/repo/pull/1 --add-label 'example --body flag'"), undefined);
+  assert.deepEqual(pullRequestEdit('gh pr edit "https://github.com/Owner/Repo/pull/1" "--title" "Fixed title"'), {
+    writingDigest: null, targetPullRequest: { repository: "owner/repo", number: 1 },
+  });
+  assert.deepEqual(pullRequestEdit("gh pr edit 1 --body 'https://github.com/owner/sibling/pull/1'"), { writingDigest: null });
+  assert.deepEqual(pullRequestEdit(`${edit} --repo owner/sibling`), { writingDigest: null });
+  assert.equal(pullRequestEdit(`printf '%s' 'Use this command; ${edit}'`), undefined);
+  assert.deepEqual(pullRequestEdit(`cd '/repo sibling' && MISSION_PR_WRITING_DIGEST=${digest} ${edit}`), {
+    writingDigest: digest, checkout: "/repo sibling", targetPullRequest: { repository: "owner/repo", number: 1 },
+  });
+  for (const prefix of ['cd repo && ', 'cd "$REPO" && ', 'cd /repo; ', 'cd /repo || ']) {
+    assert.deepEqual(pullRequestEdit(`${prefix}MISSION_PR_WRITING_DIGEST=${digest} ${edit}`), {
+      writingDigest: digest, checkout: null, targetPullRequest: { repository: "owner/repo", number: 1 },
+    });
+  }
+  assert.deepEqual(pullRequestEdit(`${edit}; MISSION_PR_WRITING_DIGEST=${digest} ${edit}`), { writingDigest: digest, checkout: null });
 });
 
 // ---- the retry backoff ----

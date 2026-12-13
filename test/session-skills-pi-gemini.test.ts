@@ -305,7 +305,7 @@ test("an embedded Gemini session's home is not refreshed: it reads its folder at
   prepareGeminiHomeOverlay({ stateHome, sessionSkills: launch.directory });
   const skills = join(stateHome, GEMINI_HOME_OVERLAY_DIR, ".gemini", "skills");
   const config: SkillsConfig = {
-    enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository", grillFirstKinds: [],
+    enabled: true, alwaysDraftPr: false, pullRequestSkillMarkdown: null, commitPlanHtml: false, planStorage: "repository", grillFirstKinds: [],
     defaultSkillEnabled: true, globalInstall: false, skills: { alpha: false }, generation: 9, generationAt: 0,
   };
   const catalog = {

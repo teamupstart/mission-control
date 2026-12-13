@@ -121,7 +121,7 @@ import { verifyHeadIs } from "./git/ensemble-snapshot.ts";
 import { worktreeReturnBlocker } from "./git/worktree-return-safety.ts";
 import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
 import { freshRemoteDefaultSha, originConfigured } from "./git/remote-default.ts";
-import { stackPrInstruction } from "./stacking/lineage.ts";
+import { taskPullRequestInstruction } from "./stacking/lineage.ts";
 import { FULL_SHA } from "./workflows/commit-id.ts";
 import {
   kindMissionMcpRequirement,
@@ -956,7 +956,7 @@ export class Dispatcher {
           editableIntent,
           // A stacked launch was just pinned to its prerequisite's open pull request, so the
           // base it names is that pull request's branch. `undefined`: no episode exists yet.
-          stackInstruction: stackPrInstruction(provisioned, undefined),
+          stackInstruction: taskPullRequestInstruction(provisioned, undefined),
         }) + (terminalGuidance?.turnOneSuffix ?? "");
       // The whole turn one an unshaped launch sends, skills included: what the shaping budget
       // measures, and byte-identical to a launch from before shaping.

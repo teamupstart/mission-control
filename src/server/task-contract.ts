@@ -1,3 +1,4 @@
+import { pullRequestWritingDraftInstructions, pullRequestWritingEnabled } from "./skills/pull-request-policy.ts";
 import { taskGrillsFirst, taskHasRepository } from "@shared/task.ts";
 import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { INTENT_PROPOSAL_GUIDANCE } from "@shared/intent.ts";
@@ -73,9 +74,8 @@ export interface TaskContractInputs {
   workflowEvidence?: boolean;
   planDiscovery?: string;
   /**
-   * Stacked pull requests: which base the task's pull request belongs on, computed by the
-   * caller when the text is composed (`stackPrInstruction`). Null for every task that was
-   * not cut on a parent.
+   * The task's requested or stacked pull request base, resolved by the caller with
+   * `taskPullRequestInstruction`. Null when publication uses the repository default.
    */
   stackInstruction?: string | null;
   /**
@@ -193,6 +193,8 @@ export function withTaskKindContract(
     // order: handing over the report is what its kind means, and registering proof is what
     // the workflow waiting behind it needs.
     inputs.workflowEvidence ? workflowEvidenceContractAppendix() : null,
+    task.workflowId && (task.kind === "ship" || task.kind === "bugfix") && pullRequestWritingEnabled()
+      ? pullRequestWritingDraftInstructions() : null,
     // A session something can judge is told when to propose an intent change itself, only while
     // `editable-intent` is on at launch, so every prompt is unchanged with the preview off.
     (inputs.editableIntent ?? featureEnabled(EDITABLE_INTENT_FLAG_ID)) && KIND_CAN_BE_JUDGED[task.kind] ? INTENT_PROPOSAL_GUIDANCE : null,

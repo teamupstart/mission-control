@@ -3553,7 +3553,7 @@ export interface MissionReport {
 export type InspectorMode = "dry-run" | "live";
 
 /** How a PR came to be adopted. Older persisted provenance is normalized to `legacy`. */
-export const INSPECTOR_SOURCES = ["hook", "legacy", "pipeline"] as const;
+export const INSPECTOR_SOURCES = ["hook", "legacy", "pipeline", "workflow"] as const;
 export type InspectorSource = (typeof INSPECTOR_SOURCES)[number];
 
 /** Whether the PR is still worth polling. Merged and closed-unmerged are both "closed". */
@@ -3694,6 +3694,8 @@ export interface InspectorPr {
    * completing on a head nobody observed.
    */
   observedHeadSha: string | null;
+  /** The source repository from the same GitHub observation as the PR head. */
+  observedHeadRepository?: string | null;
   /** What that same poll saw the pull request's state to be, or null when never polled. */
   observedState: InspectorObservedState | null;
   /** When that observation was made, epoch ms, or null when never polled. */
@@ -3723,6 +3725,8 @@ export interface InspectorPr {
   title: string | null;
   /** The branch the pull request targets, as of the last poll. Null until polled. */
   baseRefName?: string | null;
+  /** The target repository's default branch from the same GitHub observation. */
+  observedDefaultBranch?: string | null;
   /**
    * The base the review recorded in `headSha` was made against. A base that changed under
    * an unchanged head is a different diff, so the review no longer counts. Null on rows

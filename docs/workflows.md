@@ -811,6 +811,41 @@ repository has no changes to publish. Duplicating it keeps
 that completion and that skill, so you can rewrite the instruction without losing the adoption
 proof.
 
+The opt-in `pull-request-writing` runtime lets a session stage its exact title, body and any
+planned comment before review. The daemon binds the instructions and draft to the issued
+repository and workflow run. Staging records the checkout's Git HEAD and content tree. If either
+changes before a fresh review, stage a corrected candidate or reaffirm the same candidate under
+its original writing pin. The candidate and its checkout proof are saved together. Preflight
+validates the writing pin and assesses the exact title,
+body, and planned comment against the pinned instructions and task and repository requirements
+before Persona review. This content check runs even when all evidence claims map directly.
+Preflight reports draft changes needed for another review. If assessment is unavailable, an
+unfinished capture can retry with a candidate restaged under the same pin. A verified unchanged
+checkout needs no publication even if the author staged a candidate. An action with Pull Request
+completion asks the session to acknowledge the no-change result. Custom actions with a different
+completion type still receive their authored prompt and any required skill invocation. When
+there is a reviewed draft, those actions can read its pinned writing instructions through the
+scoped draft read. The publication contract applies to Pull Request completion and the Inspector
+handoff. Personas receive the same frozen draft and evidence. Custom headings are supported.
+A settings edit, reset, daemon
+restart, or preview rollback leaves a reviewed draft eligible for publication under its pinned
+instructions. Changing the candidate requires a fresh review. Existing reviews keep the shipped
+writing contract. The publication action and Inspector handoff verify the adopted PR's source
+repository, branch and head, intended base, title, body and planned comment. For a non-stacked
+task, a directive such as `PR base: release+hotfix`, a sentence naming the branch, or a literal
+base argument in a GitHub PR creation example selects the primary repository's base. An explicit
+destination that cannot be resolved requires clarification. The repository default applies when
+the task has no named base. Capture records the base selection for each reviewed repository.
+Changing that selection requires a fresh review, even when the checkout is unchanged. Stacked
+reviews keep their parent identity and follow the parent's live state. A no-change proof for a
+named base uses the current tip advertised by `origin`. If Git cannot verify that tip, the workflow
+has no proof that publication can be skipped. Legacy Inspector workflows check the proof again
+after review. If the checkout or intended base no longer supports it, stage a draft and submit a
+fresh review. The handoff for a pinned draft directs the publisher to supply an existing PR's URL
+on the signed publication read to verify the same source and base before editing. Legacy handoffs
+select the shipped writing instructions.
+Screenshot rendering still needs to be confirmed at publication.
+
 PR phases share **Settings → Skills → Always create draft PRs** with the Pull Request skill.
 When enabled, new PRs are drafts and only the human promotes them to ready for review. A draft
 still counts as an open PR for this phase. The runtime instruction also reaches actions frozen

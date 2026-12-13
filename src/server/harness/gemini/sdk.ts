@@ -4,6 +4,7 @@ import { extname } from "node:path";
 import type { PaneOption, PermissionMode, SdkSendDisposition } from "@shared/types.ts";
 import { normalizeGeminiTokenUsage } from "@shared/gemini-pricing.ts";
 import { opensPullRequest, pullRequestUrlsIn } from "@shared/pr-command.mjs";
+import { pullRequestEditRefusal } from "@shared/hook-bridge.mjs";
 import { injectionFingerprint } from "../../injections.ts";
 import { EventStream } from "../../sdk/event-stream.ts";
 import { AppServerClient } from "../codex/app-server/client.ts";
@@ -1041,19 +1042,33 @@ class GeminiSdkSession implements SdkSessionHandle {
    * no file system and no terminal, so anything else is refused by name rather than left
    * hanging - an error the agent can read beats a turn that never moves again.
    */
-  onRequest = (method: string, id: RequestId, params: unknown): void => {
+  onRequest = async (method: string, id: RequestId, params: unknown): Promise<void> => {
     if (method !== ACP_METHODS.requestPermission) {
       this.client.respondError(id, -32601, `Mission Control does not provide ${method}`);
       return;
     }
     const p = params as AcpRequestPermissionParams | undefined;
+    const turn = this.turn;
     const cancelled: AcpRequestPermissionResponse = { outcome: { outcome: "cancelled" } };
     if (!p || typeof p.sessionId !== "string" || p.sessionId !== this.sessionId || this.stopped || !p.toolCall
-      || this.turn?.cancelling) {
+      || turn?.cancelling) {
       // A retired conversation, one this card never bound, or a turn already interrupted:
       // nobody is waiting to answer it.
       this.client.respond(id, cancelled);
       return;
+    }
+    const edit = p.toolCall.kind === "execute"
+      ? pullRequestEditRefusal(p.toolCall.title, "gemini", p.sessionId, this.config.cwd) : null;
+    if (edit) {
+      const refusal = await edit;
+      if (p.sessionId !== this.sessionId || this.stopped || this.turn !== turn || turn?.cancelling) {
+        this.client.respond(id, cancelled);
+        return;
+      }
+      if (refusal) {
+        this.client.respondError(id, -32000, refusal);
+        return;
+      }
     }
     let rows: ReturnType<typeof permissionRows>;
     let prompt: string;

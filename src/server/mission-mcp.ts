@@ -90,6 +90,8 @@ export const MISSION_MCP_TOOLS = [
   PLAN_READ_TOOL,
   "publish_plan",
   "get_pull_request_policy",
+  "get_pull_request_writing",
+  "stage_pull_request_draft",
   "request_input",
   "list_open_questions",
   "withdraw_question",

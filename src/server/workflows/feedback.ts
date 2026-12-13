@@ -1,11 +1,14 @@
 import { createHash } from "node:crypto";
-import { pullRequestPolicyContract } from "../skills/pull-request-policy.ts";
+import type { ReviewedPullRequest } from "./pull-request-writing.ts";
+import { pullRequestPolicyContract, pullRequestWritingDraftInstructions, pullRequestWritingForAction, pullRequestWritingPublication } from "../skills/pull-request-policy.ts";
+import { acknowledgesUnchangedCheckout } from "./session-action-adapters.ts";
 import { PersonaVerdictSchema, WorkflowContextSnapshotSchema } from "@shared/protocol.ts";
 import { repositoryCitationLabel, type RepositoryEvidenceHandle } from "@shared/repository-access.ts";
 import { PERSONA_TURN_LIMIT, WORKFLOW_LIMITS, isVerdictNode, verdictAuthor } from "@shared/workflow.ts";
 import type {
   EvidenceRef,
   PersonaVerdict,
+  SessionActionCompletionKind,
   WorkflowNodeAttempt,
   WorkflowEvidenceReadinessGapCode,
   WorkflowEvidenceReadinessResult,
@@ -79,6 +82,9 @@ export interface InspectorFeedbackInput {
 }
 
 export interface PrHandoffInput {
+  reviewedPullRequest?: ReviewedPullRequest;
+  /** Binding-derived slot for a handoff without a pinned draft. */
+  bindingPullRequestRepoSlot?: string | null;
   workflowName: string;
   workflowVersion: number;
   runId: string;
@@ -153,8 +159,11 @@ export interface SessionActionPacketInput {
   workflowEvidence: boolean;
   /** Enabled only for workflow PR completion actions at packet preparation. */
   pullRequestCi?: boolean;
-  /** PR completion or a required Pull Request skill, including older published actions. */
-  pullRequestPolicy?: boolean;
+  /** The immutable workflow action's completion contract. */
+  completionKind?: SessionActionCompletionKind;
+  reviewedPullRequest?: ReviewedPullRequest;
+  /** Binding-derived slot for a handoff without a pinned draft. */
+  bindingPullRequestRepoSlot?: string | null;
   /**
    * Stacked pull requests: the base the session's pull request belongs on, computed when the
    * packet is prepared. Rendered only beside the pull-request policy, and only when non-null,
@@ -520,7 +529,7 @@ export function renderWorkflowFeedback(input: WorkflowFeedbackInput): RenderedWo
     ...finalizePacket(
       bodyParts.join("\n"),
       truncated,
-      FINAL_INSTRUCTION,
+      context.pullRequestDraft ? `${FINAL_INSTRUCTION}\n\n${pullRequestWritingDraftInstructions()}` : FINAL_INSTRUCTION,
       input.version.graph.nodes.some((node) => node.kind === "persona"),
     ),
     failedPersonaCount: blocks.length,
@@ -746,7 +755,7 @@ export function renderParkedRepairReminder(
 }
 
 /**
- * Render one authored SessionAction packet: a small envelope plus the exact prompt.
+ * Render a SessionAction packet. An unchanged PR checkout only needs an acknowledgment.
  *
  * Deliberately NOT routed through `finalizePacket`, and the difference is the whole point.
  * Every other packet is prose the DAEMON composed from verdicts or findings, so clipping it
@@ -775,26 +784,35 @@ export function renderSessionAction(input: SessionActionPacketInput): RenderedSe
       : [`Session: ${sanitizeWorkflowFeedback(input.origin.sessionId)}`]),
     "",
   ];
-  // The skill invocation leads, exactly as the PR handoff's does, so the harness resolves it
-  // as the turn's first line. `deliveryBlock` re-checks this prefix immediately before the
-  // write, which is what stops a prepared packet invoking a link that has since drifted.
-  const lines = input.skillCommand
-    ? [sanitizeWorkflowFeedback(input.skillCommand), "", ...header]
-    : header;
-  const authorization = executionAuthorizationContract({
-    workflowEvidence: input.workflowEvidence,
-    workflowContinuation: input.origin.kind === "run",
-  });
-  // The transcript reader collapses extra blank lines. Put one between policy sections
-  // so the confirmed instruction retains its exact identity in the next intent snapshot.
-  const policies: string[] = [];
-  if (input.origin.kind === "run" && input.pullRequestCi) policies.push(workflowPullRequestCiContract());
-  if (input.pullRequestPolicy) {
-    policies.push(pullRequestPolicyContract());
-    if (input.stackInstruction) policies.push(sanitizeWorkflowFeedback(input.stackInstruction));
+  const isWorkflow = input.origin.kind === "run";
+  const review = isWorkflow ? input.reviewedPullRequest : undefined;
+  const completionKind = isWorkflow ? input.completionKind : undefined;
+  let payload: string;
+  if (acknowledgesUnchangedCheckout(completionKind, review)) {
+    payload = [...header, NO_CHANGE_PUBLICATION].join("\n");
+  } else {
+    // The skill invocation leads so the harness resolves it as the turn's first line.
+    // `deliveryBlock` re-checks this prefix immediately before sending.
+    const lines = input.skillCommand
+      ? [sanitizeWorkflowFeedback(input.skillCommand), "", ...header]
+      : header;
+    const authorization = executionAuthorizationContract({
+      workflowEvidence: input.workflowEvidence,
+      workflowContinuation: input.origin.kind === "run",
+    });
+    // The transcript reader collapses extra blank lines. Put one between policy sections
+    // so the confirmed instruction retains its exact identity in the next intent snapshot.
+    const policies: string[] = [];
+    if (completionKind === "pull_request") {
+      if (input.pullRequestCi) policies.push(workflowPullRequestCiContract());
+      policies.push(...publicationPacketInstructions(review, input.bindingPullRequestRepoSlot,
+        input.stackInstruction ? sanitizeWorkflowFeedback(input.stackInstruction) : null));
+    } else if (review && review.kind !== "unchanged") {
+      policies.push(pullRequestWritingForAction(review.kind === "reviewed" ? review.draft : null));
+    }
+    const body = [authorization, ...policies].join("\n\n");
+    payload = [...lines, body, ...(policies.length ? [""] : []), sanitizeWorkflowFeedback(input.promptMarkdown)].join("\n");
   }
-  const body = [authorization, ...policies].join("\n\n");
-  const payload = [...lines, body, ...(policies.length ? [""] : []), sanitizeWorkflowFeedback(input.promptMarkdown)].join("\n");
   // REFUSED, never truncated. Every other packet in this file clips, because every other
   // packet is prose the daemon composed and a shorter summary is still a true summary. This
   // one is the operator's own instruction, frozen into an immutable version: a prefix of
@@ -813,6 +831,18 @@ export function renderSessionAction(input: SessionActionPacketInput): RenderedSe
   };
 }
 
+const NO_CHANGE_PUBLICATION = "The reviewed checkout had no changes to publish. Return a no-change result and leave GitHub untouched.";
+
+function publicationPacketInstructions(review?: ReviewedPullRequest,
+  bindingSlot?: string | null, stackInstruction?: string | null): string[] {
+  if (review?.kind === "unchanged") return [NO_CHANGE_PUBLICATION];
+  const slot = review?.kind === "reviewed" ? review.draft.repoSlot : bindingSlot;
+  const sections = [pullRequestPolicyContract(slot)];
+  if (review) sections.push(pullRequestWritingPublication(review.kind === "reviewed" ? review.draft : null));
+  if (stackInstruction) sections.push(stackInstruction);
+  return sections;
+}
+
 /** Render the explicit human-chosen PR preparation handoff. */
 export function renderPrHandoff(input: PrHandoffInput): RenderedWorkflowFeedback {
   let truncated = false;
@@ -821,14 +851,18 @@ export function renderPrHandoff(input: PrHandoffInput): RenderedWorkflowFeedback
     truncated ||= result.truncated;
     return result.value;
   };
+  const review = input.reviewedPullRequest;
+  const unchanged = review?.kind === "unchanged";
   const body = [
     bounded(input.skillCommand),
     "",
-    "Prepare the reviewed work for the workflow's GitHub Inspector final gate.",
-    "",
-    pullRequestPolicyContract(),
-    "",
-    ...(input.stackInstruction ? [bounded(input.stackInstruction), ""] : []),
+    ...(!unchanged ? [
+      "Prepare the reviewed work for the workflow's GitHub Inspector final gate.",
+      "",
+      publicationPacketInstructions(review, input.bindingPullRequestRepoSlot,
+        input.stackInstruction ? bounded(input.stackInstruction) : null).join("\n\n"),
+      "",
+    ] : []),
     "Original user goal:",
     bounded(input.originalGoal),
     "",
@@ -836,7 +870,7 @@ export function renderPrHandoff(input: PrHandoffInput): RenderedWorkflowFeedback
     `Run: ${input.runId}`,
     ...(input.repoRoot ? [`Repository: ${bounded(input.repoRoot)}`] : []),
   ].join("\n");
-  const instruction = input.repoRoot
+  const instruction = unchanged ? NO_CHANGE_PUBLICATION : input.repoRoot
     ? "Use the invoked pull-request skill to commit the reviewed work in the repository named above, push it, and open that repository's pull request with a reviewer-ready description and concrete proof. Leave the task's other repositories alone; each has its own review and its own pull request."
     : "Use the invoked pull-request skill to commit all reviewed work, push it, and open the pull request with a reviewer-ready description and concrete proof.";
   return {

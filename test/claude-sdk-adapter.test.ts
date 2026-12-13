@@ -26,6 +26,7 @@ import type {
 } from "../src/server/harness/claude/sdk-types.ts";
 import type { SdkEvent } from "../src/server/harness/types.ts";
 import { CompactionError } from "../src/server/harness/compaction.ts";
+import { prEditHookFixture } from "./helpers/pr-edit-hook-fixture.ts";
 
 // What is at stake: this adapter is the only thing standing between the vendor's message
 // stream and every surface in the app. If a permission callback is projected wrongly, a
@@ -2433,4 +2434,26 @@ test("a launch's per-call refusal is a PreToolUse deny, before any allow rule; w
   await claudeSdkSpec(plain.deps).launch(launchOpts());
   const plainHooks = (await plain.started).options.hooks as typeof hooks;
   assert.deepEqual(await plainHooks.PreToolUse![0]!.hooks[0]!({ tool_name: "mcp__github__create_issue", tool_input: {}, tool_use_id: "t3" }), {});
+});
+
+test("Claude SDK PreToolUse denies a stale PR edit and allows the current writing digest", async t => {
+  const edit = prEditHookFixture(t);
+  const { deps, started } = fakeDeps();
+  const handle = await claudeSdkSpec(deps).launch(launchOpts({ prompt: "" }));
+  t.after(() => handle.stop());
+  const { query, options } = await started;
+  query.emit(INIT("claude-pr-edit"));
+  await collect(handle.events, event => event.kind === "bound");
+  const hooks = options.hooks as Record<string, Array<{ hooks: Array<(input: Record<string, unknown>) => Promise<unknown>> }>>;
+  const pre = hooks.PreToolUse![0]!.hooks[0]!;
+  const call = (command: string, toolUseId: string) =>
+    pre({ session_id: "claude-pr-edit", tool_name: "Bash", tool_input: { command }, tool_use_id: toolUseId });
+
+  assert.deepEqual(await call(edit.staleCommand, "stale"), {
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: edit.reason,
+    },
+  });
+  assert.deepEqual(await call(edit.currentCommand, "current"), {});
+  edit.assertRequests("claude", "claude-pr-edit", "/wt/one");
 });

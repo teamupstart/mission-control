@@ -484,9 +484,10 @@ async function seed(over: SeedOptions = {}) {
   });
   if (over.startBeforeGate) manager.start();
   over.beforeGate?.(registry, ids.session, now);
-  const claimed = !over.skipGateEntry && (manager as unknown as {
-    enterInspectorGate(id: string, at: number): boolean;
-  }).enterInspectorGate(ids.submission, now);
+  const claim = !over.skipGateEntry && (manager as unknown as {
+    enterInspectorGate(id: string, at: number, isCurrent: () => boolean): boolean | Promise<boolean>;
+  }).enterInspectorGate(ids.submission, now, () => true);
+  const claimed = typeof claim === "boolean" ? claim : await claim;
   if (!over.startBeforeGate) manager.start();
   return { ids, head, key, url, manager, registry, store, claimed, now, injected, snapshotPath };
 }

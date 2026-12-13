@@ -25,6 +25,8 @@ import type { SdkEvent, LaunchedSdkSession } from "../src/server/harness/types.t
 import { CodexSubagents } from "../src/server/harness/codex/subagents.ts";
 import { CompactionError } from "../src/server/harness/compaction.ts";
 import { tempDir } from "./temp-root.mjs";
+import { deferred } from "./helpers/deferred.ts";
+import { prEditHookFixture } from "./helpers/pr-edit-hook-fixture.ts";
 
 // What is at stake: this adapter is the only thing standing between `codex app-server` and
 // every surface in the app, and three of its decisions are the difference between an
@@ -813,6 +815,118 @@ test("a command approval becomes an answerable request, and its rows map to deci
   assert.ok(events.some((e) => e.kind === "request_resolved" && e.requestId === request.request.id));
   await handle.stop();
   await drained;
+});
+
+test("Codex SDK rejects a stale PR edit before approval and sends the normal approval for a current digest", async t => {
+  const edit = prEditHookFixture(t);
+  const server = new FakeServer(defaultReplies());
+  const { handle, events, drained } = await launch(server);
+  t.after(async () => { await handle.stop(); await drained; });
+  const askForEdit = (id: number, command: string) => server.push({
+    id, method: "item/commandExecution/requestApproval",
+    params: {
+      threadId: THREAD.id, turnId: "turn-1", itemId: `pr-edit-${id}`, cwd: "/work/repo",
+      command: `/bin/zsh -lc "${command}"`,
+      commandActions: [{ type: "unknown", command }],
+    },
+  });
+
+  askForEdit(101, edit.staleCommand);
+  await settle();
+  assert.deepEqual(server.responseTo(101), {
+    jsonrpc: "2.0", id: 101, error: { code: -32000, message: edit.reason },
+  });
+  assert.equal(events.some(event => event.kind === "request"), false);
+
+  askForEdit(102, edit.currentCommand);
+  await settle();
+  assert.equal(server.responseTo(102), undefined, "the current edit should wait for ordinary approval");
+  const request = events.find(event => event.kind === "request")?.request;
+  assert.equal(request?.kind, "approval");
+  assert.match(request.prompt, /gh pr edit/);
+  await handle.answer(request.id, { kind: "option", number: 1, label: "Yes" });
+  assert.deepEqual(server.responseTo(102), { jsonrpc: "2.0", id: 102, result: { decision: "accept" } });
+  edit.assertRequests("codex", THREAD.id, "/work/repo");
+});
+
+test("Codex SDK cancels a pending PR edit check when its thread is retired", { timeout: 5_000 }, async t => {
+  const checking = deferred();
+  const allowEdit = deferred();
+  const edit = prEditHookFixture(t, () => {
+    checking.resolve();
+    return allowEdit.promise;
+  });
+  let started = 0;
+  const server = new FakeServer(defaultReplies({
+    "thread/start": () => threadResponse(++started === 1 ? THREAD : SECOND_THREAD),
+  }));
+  const { handle, events, drained } = await launch(server);
+  t.after(async () => { allowEdit.resolve(); await handle.stop(); await drained; });
+  const id = 103;
+  const command = edit.currentCommand;
+  server.push({
+    id, method: "item/commandExecution/requestApproval",
+    params: {
+      threadId: THREAD.id, turnId: "turn-1", itemId: "pr-edit-pending", cwd: "/work/repo",
+      command: `/bin/zsh -lc "${command}"`, commandActions: [{ type: "unknown", command }],
+    },
+  });
+  await checking.promise;
+  assert.ok(handle.clearContext);
+  await handle.clearContext();
+  assert.equal(server.calls("thread/start").length, 2);
+  assert.equal(server.responseTo(id), undefined);
+
+  allowEdit.resolve();
+  await settle();
+  assert.deepEqual(server.responseTo(id), { jsonrpc: "2.0", id, result: { decision: "cancel" } });
+  assert.equal(events.some(event => event.kind === "request"), false);
+});
+
+test("Codex SDK cancels pending and late PR edits from a replaced turn on the same thread", { timeout: 5_000 }, async t => {
+  const checking = deferred();
+  const allowEdit = deferred();
+  let daemonChecks = 0;
+  const edit = prEditHookFixture(t, () => {
+    daemonChecks++;
+    checking.resolve();
+    return allowEdit.promise;
+  });
+  const server = new FakeServer(defaultReplies());
+  const { handle, events, drained } = await launch(server);
+  t.after(async () => { allowEdit.resolve(); await handle.stop(); await drained; });
+  assert.equal(server.calls("turn/start").length, 1);
+  const pending = 104;
+  const late = 105;
+  const command = edit.currentCommand;
+  const askForOldTurn = (id: number) => server.push({
+    id, method: "item/commandExecution/requestApproval",
+    params: {
+      threadId: THREAD.id, turnId: "turn-1", itemId: `pr-edit-original-turn-${id}`, cwd: "/work/repo",
+      command: `/bin/zsh -lc "${command}"`, commandActions: [{ type: "unknown", command }],
+    },
+  });
+  askForOldTurn(pending);
+  await checking.promise;
+  await handle.interrupt();
+  assert.deepEqual(server.calls("turn/interrupt").map(call => call.params), [{ threadId: THREAD.id, turnId: "turn-1" }]);
+  server.notify("turn/completed", { threadId: THREAD.id, turn: { id: "turn-1", status: "interrupted" } });
+  await settle();
+  assert.ok(events.some(event => event.kind === "turn_done"));
+  assert.equal(await handle.send({ text: "Start the replacement turn" }), "started");
+  assert.equal(server.calls("turn/start").length, 2);
+  assert.equal(server.calls("thread/start").length, 1);
+  assert.equal(server.responseTo(pending), undefined);
+
+  askForOldTurn(late);
+  await settle();
+  assert.deepEqual(server.responseTo(late), { jsonrpc: "2.0", id: late, result: { decision: "cancel" } });
+  assert.equal(daemonChecks, 1, "a stale request arriving after replacement must be cancelled before calling the daemon");
+
+  allowEdit.resolve();
+  await settle();
+  assert.deepEqual(server.responseTo(pending), { jsonrpc: "2.0", id: pending, result: { decision: "cancel" } });
+  assert.equal(events.some(event => event.kind === "request"), false);
 });
 
 test("an answer naming the wrong label for its row is refused", async () => {

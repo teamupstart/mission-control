@@ -12,6 +12,7 @@ process.env.MISSION_USAGE_POLL_MS = "15";
 const { Registry } = await import("../src/server/registry.ts");
 const { startUsagePoller, usageSourceKey } = await import("../src/server/usage.ts");
 const {
+  closeDb,
   commitUsageRead,
   openDb,
   recordAutomationUsage,
@@ -20,7 +21,10 @@ const {
   usageCursorFor,
 } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function token(ts: string): string {
   return JSON.stringify({

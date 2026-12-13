@@ -37,7 +37,10 @@ const { bindIntentNoticeOutbox } = await import("../src/server/intent/notice.ts"
 const { classifyPending } = await import("../src/server/foreman/pending.ts");
 const { reviewShapeOf } = await import("../src/server/home-dispatch/approval.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 db.openDb();
 

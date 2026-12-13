@@ -11,7 +11,10 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-resident-recovery-upgrade-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { CURRENT_DATABASE_SCHEMA_VERSION, openDb, closeDb, upsertTask } = await import("../src/server/db.ts");
 const { upsertSdkSession, sdkSessionEndedUnexpectedly } = await import("../src/server/sdk/store.ts");

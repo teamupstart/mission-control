@@ -20,7 +20,6 @@ import { shellWords, wrapperAgentCommand } from "../src/server/terminal/shell.ts
 import { PLAIN_NAMES } from "../src/server/terminal/names.ts";
 
 const dir = tempDir("mission-dispatch-environment-");
-after(() => rmSync(dir, { recursive: true, force: true }));
 
 // Scenarios mock setTimeout to drive launch deadlines. An allocator retry is not one of them,
 // so it waits on the real clock, as in production, instead of a mocked timer nothing ticks.
@@ -40,6 +39,13 @@ const hooks = registerHooks({
   },
 });
 after(() => hooks.deregister());
+// Each scenario sets the state home before it first imports the database module, so the
+// module is loaded here rather than above, where the home is not set yet.
+after(async () => {
+  const { closeDb } = await import("../src/server/db.ts");
+  closeDb();
+  rmSync(dir, { recursive: true, force: true });
+});
 
 async function checkTerminalDispatch(t: TestContext, scenario: "ship" | "resident" | "cleared" | "unconfirmed" | "never-started" | "already-exited" | "never-started-dirty" | "settled" | "cancel-probe" | "cancel-inventory" | "cancel-retry" | "exited" | "exited-dirty" | "late-dirty" | "late-settled") {
   const timesOut = scenario === "already-exited" || scenario === "unconfirmed" || scenario === "never-started" || scenario === "never-started-dirty" || scenario === "settled" || scenario === "exited" || scenario === "exited-dirty" || scenario === "late-dirty" || scenario === "late-settled";

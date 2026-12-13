@@ -35,18 +35,19 @@ import { withProcessEnv } from "./helpers/process-env.ts";
 
 const home = tempDir("mission-workflow-engine-");
 process.env.MISSION_HOME = home;
-after(async () => {
-  await settleRepositoryArtifacts();
-  rmSync(home, { recursive: true, force: true });
-});
 
 // A directory for the one test that needs a real one, kept OUTSIDE the state dir. The daemon
 // owns what lives under `MISSION_HOME` and sweeps parts of it at startup; a test's stand-in
 // worktree planted in there passes or fails depending on what ran before it.
 const checkTree = tempDir("mission-workflow-engine-tree-");
 after(() => rmSync(checkTree, { recursive: true, force: true }));
+after(async () => {
+  await settleRepositoryArtifacts();
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { WorkflowStore, workflowJson } = await import("../src/server/workflows/store.ts");
 const { WorkflowEngine, reviewedCommit } = await import("../src/server/workflows/engine.ts");

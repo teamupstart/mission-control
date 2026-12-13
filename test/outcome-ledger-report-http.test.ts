@@ -16,7 +16,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-outcome-ledger-report-");
 process.env.HARNESS_HOME = home;
 
-const { openDb, reserveRetroFollowup } = await import("../src/server/db.ts");
+const { closeDb, openDb, reserveRetroFollowup } = await import("../src/server/db.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
@@ -28,7 +28,10 @@ const { insertTaskOutcome } = await import("../src/server/outcome-ledger/store.t
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { TOUR_DEMO_LABEL } = await import("../src/server/tours.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 afterEach(() => {
   for (const table of ["retro_outcome_reports", "task_outcome_lessons", "task_outcomes", "session_retro_corrections", "reviews"]) {
     openDb().exec(`DELETE FROM ${table}`);

@@ -40,6 +40,7 @@ const { closeDb, openDb, managedTasksAwaitingPrMerge, bindTaskWorkEpisode, repla
 const managers: InstanceType<typeof TaskManager>[] = [];
 after(() => {
   for (const manager of managers.splice(0)) manager.stopMissionSessionClosures();
+  closeDb();
   rmSync(home, { recursive: true, force: true });
 });
 

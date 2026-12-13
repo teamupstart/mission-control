@@ -15,7 +15,7 @@ process.env.CLAUDE_SETTINGS_PATH = join(home, "claude-settings.json");
 
 const root = resolve(import.meta.dirname, "..");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { ResidentManager } = await import("../src/server/residents/manager.ts");
 const store = await import("../src/server/residents/store.ts");
@@ -29,7 +29,10 @@ const { routeUtterance, VoiceUtteranceSchema } = await import("../src/shared/voi
 const { validateSpokenName } = await import("../src/shared/voice-names.ts");
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => {
   db.exec("DELETE FROM resident_runs; DELETE FROM resident_profile_revisions; DELETE FROM resident_profiles;");
 });

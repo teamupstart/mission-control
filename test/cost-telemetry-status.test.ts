@@ -49,6 +49,7 @@ const managedRoot = join(home, "managed-root");
 process.env.MISSION_MANAGED_SETTINGS_ROOT = managedRoot;
 
 const {
+  closeDb,
   commitUsageRead,
   noteOtelExportSeen,
   openDb,
@@ -59,7 +60,10 @@ const {
 const { costTelemetryStatus, setCostConfig } = await import("../src/server/cost.ts");
 const { refreshManagedMetricsPolicy } = await import("../src/server/environment/claude-managed.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 openDb();
 

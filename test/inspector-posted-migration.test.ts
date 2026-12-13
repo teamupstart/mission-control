@@ -10,7 +10,10 @@ import { tempDir } from "./temp-root.mjs";
 // nothing proves either way must read as unknown rather than as a confident answer.
 const home = tempDir("mission-inspector-posted-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 // `inspector_comments` exactly as the build before this change left it: `body` and
 // `resolution_pending` already migrated, no posting columns.

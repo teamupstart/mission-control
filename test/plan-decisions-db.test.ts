@@ -10,11 +10,14 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-plan-decisions-db-");
 process.env.MISSION_HOME = home;
 
-const { openDb, insertReview, updateReviewStatus, loadPendingReviews } = await import(
+const { closeDb, openDb, insertReview, updateReviewStatus, loadPendingReviews } = await import(
   "../src/server/db.ts"
 );
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 openDb();
 

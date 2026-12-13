@@ -31,9 +31,12 @@ raw.exec(`
 `);
 raw.close();
 
-const { getInspectorPr, updateInspectorPr } = await import("../src/server/db.ts");
+const { closeDb, getInspectorPr, updateInspectorPr } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("legacy reviewed heads gain nullable posture and cannot count as live", () => {
   const legacy = getInspectorPr("mancej/ai-harness#146");

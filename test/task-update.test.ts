@@ -12,7 +12,11 @@ process.env.MISSION_PI_EXTENSION = join(home, "missing-extension.js");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 /**
  * Retriage - changing a task's priority or labels after it exists.

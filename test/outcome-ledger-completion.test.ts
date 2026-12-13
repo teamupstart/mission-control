@@ -30,7 +30,10 @@ const { parsePrUrl } = await import("../src/server/inspector/github.ts");
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { TOUR_DEMO_LABEL } = await import("../src/server/tours.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const LEDGER_TABLES = ["retro_outcome_reports", "task_outcome_lessons", "task_outcomes", "session_retro_corrections"];
 afterEach(() => {

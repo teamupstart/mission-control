@@ -13,7 +13,7 @@ const home = tempDir("mission-personas-store-");
 process.env.HARNESS_HOME = join(home, "state");
 
 const { DB_PATH } = await import("../src/server/config.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { WorkflowStore, clearWorkflowTables } = await import("../src/server/workflows/store.ts");
 const { normalizePersonaName } = await import("../src/shared/workflow.ts");
 
@@ -24,7 +24,10 @@ const db = openDb();
 const store = new WorkflowStore(db, []);
 const exact = "# Code Quality\r\n\r\nKeep trailing spaces.  \r\nNo final newline";
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearWorkflowTables(db));
 
 function insert(id: string, name = "Code Quality", guidanceMarkdown = exact) {

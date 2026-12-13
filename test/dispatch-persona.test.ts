@@ -50,7 +50,7 @@ const { Registry } = await import("../src/server/registry.ts");
 const { Dispatcher } = await import("../src/server/dispatcher.ts");
 const { askChannelPrompt } = await import("../src/server/ask-channel.ts");
 const { TaskManager, TaskPersonaError } = await import("../src/server/tasks.ts");
-const { openDb, getTask } = await import("../src/server/db.ts");
+const { closeDb, openDb, getTask } = await import("../src/server/db.ts");
 const { setHarnessesConfig } = await import("../src/server/harnesses.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { standingInstructionsView, updateStandingInstructions } = await import("../src/server/instructions/config.ts");
@@ -59,6 +59,7 @@ const { setPipelinesConfig } = await import("../src/server/pipelines/config.ts")
 type SdkSupervisor = import("../src/server/sdk/supervisor.ts").SdkSupervisor;
 
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   delete process.env.MISSION_CLAUDE_BIN;
   delete process.env.MISSION_CODEX_BIN;

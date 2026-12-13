@@ -9,7 +9,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-builtin-round-limit-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { WorkflowStore, clearWorkflowTables } = await import("../src/server/workflows/store.ts");
 const { PersonaManager } = await import("../src/server/workflows/personas.ts");
@@ -20,7 +20,10 @@ const { NO_MISTAKES_REVIEW_WORKFLOW_ID } = await import("../src/shared/builtin-w
 const { WORKFLOW_LIMITS } = await import("../src/shared/workflow.ts");
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const shipped = BUILTIN_WORKFLOWS.find((builtin) => builtin.definition.id === NO_MISTAKES_REVIEW_WORKFLOW_ID)!;
 const SHIPPED_ROUNDS = shipped.definition.bindingDefaults.maxRepairRounds;

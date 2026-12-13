@@ -19,9 +19,12 @@ ensureNativeStateLockAddon();
 
 const home = tempDir("mission-residents-profiles-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const {
   MANUAL_DISPATCH_TASK_CREATE,

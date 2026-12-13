@@ -27,6 +27,7 @@ process.env.HARNESS_HOME = home;
 const { Registry, SDK_SESSION_ID_PREFIX } = await import("../src/server/registry.ts");
 const { pollAndReconcilePrs } = await import("../src/server/pr.ts");
 const {
+  closeDb,
   getInspectorPr,
   loadInspectorInspection: getInspectorInspection,
   openDb,
@@ -40,7 +41,10 @@ const {
 const { inspectorSummaryOf } = await import("../src/shared/inspector.ts");
 const { adoptPr } = await import("../src/server/inspector/worker.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const PR_A = "https://github.com/example/repo/pull/10";
 const PR_B = "https://github.com/example/other/pull/20";

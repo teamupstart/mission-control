@@ -8,12 +8,15 @@ import { tempDir } from "./temp-root.mjs";
 // Isolate the db in a throwaway home before config.ts resolves the state dir.
 const home = tempDir("mission-notes-");
 process.env.HARNESS_HOME = home;
-const { openDb, upsertSessionNote, getSessionNote, loadSessionNotes } = await import(
+const { closeDb, openDb, upsertSessionNote, getSessionNote, loadSessionNotes } = await import(
   "../src/server/db.ts"
 );
 const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function mkNote(over: Partial<SessionNote> = {}): SessionNote {
   return {

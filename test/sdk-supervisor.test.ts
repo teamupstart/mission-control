@@ -26,7 +26,7 @@ const home = tempDir("mission-sdk-sup-");
 // Set before importing anything that resolves the state dir (see db-isolation.test.ts).
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb, workCycleFor, openTaskSessionClosure, getTaskSessionClosure, clearTaskSessionClosure, getTask } = await import("../src/server/db.ts");
+const { closeDb, openDb, workCycleFor, openTaskSessionClosure, getTaskSessionClosure, clearTaskSessionClosure, getTask } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { MAX_RESUME_DEFERRALS, RESTART_CONTINUATION_PROMPT, SdkSupervisor } = await import(
   "../src/server/sdk/supervisor.ts"
@@ -105,7 +105,10 @@ test("a retired mission's failed SDK stop stays owed and rejects follow-up until
   assert.equal(registry.getTask(taskId)?.status, "done");
 });
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   openDb().exec("DELETE FROM sdk_sessions; DELETE FROM tasks;");

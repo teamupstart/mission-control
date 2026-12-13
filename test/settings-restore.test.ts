@@ -33,7 +33,7 @@ const home = tempDir("mission-settings-restore-");
 process.env.HARNESS_HOME = join(home, "state");
 process.env.CLAUDE_SETTINGS_PATH = join(home, "claude-settings.json");
 
-const { openDb, getAppConfig, setAppConfig } = await import("../src/server/db.ts");
+const { closeDb, openDb, getAppConfig, setAppConfig } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { personaView } = await import("../src/server/workflows/personas.ts");
 const { BUILTIN_PERSONAS } = await import("../src/server/workflows/builtin-personas.ts");
@@ -75,7 +75,10 @@ const { preflightSkillsReconcile, reconcileSkills } =
 const db = openDb();
 const workflowStore = new WorkflowStore(db);
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => {
   clearWorkflowTables(db);
   db.exec("DELETE FROM app_config");

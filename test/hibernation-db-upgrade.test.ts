@@ -9,7 +9,10 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-hibernation-upgrade-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { openDb, closeDb, getTask, upsertTask, CURRENT_DATABASE_SCHEMA_VERSION } = await import("../src/server/db.ts");
 const { mkTask } = await import("./helpers/session-fixture.ts");

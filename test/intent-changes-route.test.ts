@@ -29,6 +29,7 @@ type RegistryT = InstanceType<typeof Registry>;
 
 after(() => {
   bindIntentNoticeOutbox(null);
+  db.closeDb();
   rmSync(home, { recursive: true, force: true });
 });
 

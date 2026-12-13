@@ -16,8 +16,11 @@ const { ArchiveManager } = await import("../src/server/archives/manager.ts");
 const { ArchiveCaptureStore } = await import("../src/server/archives/capture-store.ts");
 const { captureArchive } = await import("../src/server/archives/capture.ts");
 const { ArchiveStore, clearArchiveTables } = await import("../src/server/archives/store.ts");
-const { openDb } = await import("../src/server/db.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb, openDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 let sequence = 0;
 
 function fixture(kind: "scout" | "ship" | "plan" | null = "scout", overrides: Partial<ArchiveManagerOptions> = {}) {

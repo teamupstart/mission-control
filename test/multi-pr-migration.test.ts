@@ -77,6 +77,7 @@ function seedPreFeatureDb(): void {
 seedPreFeatureDb();
 
 const {
+  closeDb,
   openDb,
   markWorkEpisodeMerged,
   primaryRepoPrForTask,
@@ -85,7 +86,10 @@ const {
   workEpisodeRepoPrsForTask,
 } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("a pre-feature database still opens, and gains the per-repo pull request table", () => {
   const d = openDb();

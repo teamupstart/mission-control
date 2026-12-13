@@ -13,13 +13,16 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-gemini-usage-");
 process.env.MISSION_HOME = home;
 
-const { openDb, sessionCostFor, usageLedgerHasRows } = await import("../src/server/db.ts");
+const { closeDb, openDb, sessionCostFor, usageLedgerHasRows } = await import("../src/server/db.ts");
 const { Registry, SDK_SESSION_ID_PREFIX } = await import("../src/server/registry.ts");
 const { usageFrom } = await import("../src/server/harness/gemini/sdk.ts");
 const { HARNESSES } = await import("../src/server/harness/index.ts");
 const { GEMINI_PRICE_VERSION, estimateGeminiCostUsd } = await import("../src/shared/gemini-pricing.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 openDb();
 
 // The usage agy 1.5.28 sent for one model turn (`probe-1.5.28.jsonl`), as a `PromptResponse`.

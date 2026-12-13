@@ -17,7 +17,11 @@ const { QueueManager } = await import("../src/server/queue.ts");
 const { setShippingConfig } = await import("../src/server/shipping/config.ts");
 const { ShippingConfigSchema } = await import("../src/shared/protocol.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 /**
  * Regression coverage for merged-task settlement. README's "When a task's pull request

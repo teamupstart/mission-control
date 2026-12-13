@@ -27,13 +27,16 @@ const { CompiledEnsemblePlanSchema, EnsembleActionSchema } = await import("../sr
 const { BestOfNComparisonResultSchema } = await import("../src/shared/ensemble-strategies/best-of-n.ts");
 const { ensembleSnapshotRef } = await import("../src/server/git/ensemble-snapshot.ts");
 const { selectOneDecisionDriver } = await import("../src/server/ensembles/decisions/index.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { EnsembleStore, clearEnsembleTables } = await import("../src/server/ensembles/store.ts");
 const { runInsert } = await import("./ensemble-fixture.ts");
 const fx = await import("./ensemble-strategy-fixtures.ts");
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearEnsembleTables(db));
 
 async function waitFor(predicate: () => boolean, timeoutMs = 4000): Promise<void> {

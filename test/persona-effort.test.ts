@@ -15,7 +15,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-persona-effort-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { WorkflowStore, clearWorkflowTables } = await import("../src/server/workflows/store.ts");
 const {
@@ -40,7 +40,10 @@ const { personaRoutingLabel } = await import("../src/web/library/library-model.t
 
 const db = openDb();
 const store = new WorkflowStore(db);
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearWorkflowTables(db));
 
 const CLAUDE = { id: "claude", source: "default", unknown: null } as const;

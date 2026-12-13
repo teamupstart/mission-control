@@ -14,7 +14,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-achievements-away-");
 process.env.HARNESS_HOME = home;
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { setUiConfig } = await import("../src/server/ui-config.ts");
@@ -30,7 +30,10 @@ const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts
 type Tracker = ReturnType<typeof startAchievementTracker>;
 type Source = NonNullable<Parameters<typeof startAchievementTracker>[0]["sources"]>[number];
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const trackers: Tracker[] = [];
 afterEach(() => {

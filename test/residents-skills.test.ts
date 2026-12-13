@@ -9,11 +9,14 @@ import { tempDir } from "./temp-root.mjs";
 
 const root = tempDir("resident-skills-test-");
 process.env.MISSION_HOME = join(root, "state");
-after(() => rmSync(root, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(root, { recursive: true, force: true });
+});
 const { defaultSkillSources, parseResidentSkill, scanSkillSources, saveResidentSkillSources, residentSkillIndex, rescanResidentSkillIndex, validateSkillDirectories } = await import("../src/server/residents/skill-index.ts");
 const { ResidentSkillSourcesSchema } = await import("../src/shared/resident-skills.ts");
 const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
-const { getAppConfig, setAppConfig } = await import("../src/server/db.ts");
+const { closeDb, getAppConfig, setAppConfig } = await import("../src/server/db.ts");
 const { captureSettingsConfig, stageSettingsConfigRestore, restoreSettingsConfigInTransaction } = await import("../src/server/settings-backups/config-registry.ts");
 const { openDb } = await import("../src/server/db.ts");
 

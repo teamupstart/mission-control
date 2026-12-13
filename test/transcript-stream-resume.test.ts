@@ -32,7 +32,9 @@ process.env.HARNESS_HOME = home;
 const { buildApp } = await import("../src/server/routes.ts");
 
 const dir = tempDir("mission-stream-resume-tx-");
+const { closeDb } = await import("../src/server/db.ts");
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   rmSync(dir, { recursive: true, force: true });
 });

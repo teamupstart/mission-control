@@ -70,8 +70,8 @@ export function BackgroundServiceView({
             )}
             {installed && (
               <>
-                <button type="button" className="btn" disabled={!idle} onClick={onRestart}>{busy === "restart" ? "Restarting..." : "Restart service"}</button>
-                <button type="button" className="btn btn-ghost" disabled={!idle} onClick={onUninstall}>{busy === "uninstall" ? "Removing..." : "Turn off background service"}</button>
+                <Tooltip label="Restart the daemon and Foreman in place"><button type="button" className="btn" disabled={!idle} onClick={onRestart}>{busy === "restart" ? "Restarting..." : "Restart service"}</button></Tooltip>
+                <Tooltip label="Stop the service and remove its LaunchAgents; state stays"><button type="button" className="btn btn-ghost" disabled={!idle} onClick={onUninstall}>{busy === "uninstall" ? "Removing..." : "Turn off background service"}</button></Tooltip>
               </>
             )}
           </div>
@@ -88,8 +88,8 @@ export function BackgroundServiceView({
             <ul>{read.consent.map((line) => <li key={line}>{line}</li>)}</ul>
           </div>
           <footer className="modal-foot">
-            <button type="button" className="btn btn-ghost" onClick={onCancel}>Cancel</button>
-            <button type="button" className="btn" onClick={onConfirm}>{state === "legacy" ? "Replace and install" : "Install and start at login"}</button>
+            <Tooltip label="Close without installing anything"><button type="button" className="btn btn-ghost" onClick={onCancel}>Cancel</button></Tooltip>
+            <Tooltip label="Register the daemon and Foreman to start at every login"><button type="button" className="btn" onClick={onConfirm}>{state === "legacy" ? "Replace and install" : "Install and start at login"}</button></Tooltip>
           </footer>
         </Overlay>
       )}

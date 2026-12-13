@@ -250,7 +250,7 @@ export async function installService({ home, executable, appRoot, stateDir, env 
     }
     for (const old of older) await attempt("restoring " + old.path, async () => { writeFileSync(old.path, old.text); });
     for (const snap of [...snapshots, ...older]) {
-      if (snap.wasLoaded && snap.text !== null) await attempt("reloading " + snap.label, async () => { await ld.bootstrap(snap.path); });
+      if (snap.wasLoaded && snap.text !== null) await attempt("reloading " + snap.label, async () => { const r = await ld.bootstrap(snap.path); if (r.code !== 0) throw new Error(failure(snap.label, r).message); });
     }
     return problems;
   };

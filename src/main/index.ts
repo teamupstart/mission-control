@@ -25,7 +25,7 @@ import { featureFlagsAt, stageBundledModAtStart } from "./headless-mod-stage.ts"
 import { daemonCompatibility, startDaemon } from "./daemon.ts";
 import {
   attachToService, attachedForeman, recoverUnavailableService, restartBackgroundService, serviceRegistered,
-  loadMissingServiceJobs, uninstallBackgroundService, watchServiceRemoval, type RecoveryChoice,
+  loadMissingServiceJobs, uninstallBackgroundService, watchServiceRemoval,
 } from "./background-service.ts";
 import type { DaemonController } from "./daemon.ts";
 import {
@@ -52,6 +52,7 @@ import { armResidentLaunchAuthorization, armSessionControlAuthorization, armSess
 import { serveDashboardClick } from "./dashboard-click-ipc.ts";
 import { registerWindowBackgroundIpc } from "../server/window-background.ts";
 import { isQuitting, setQuitting } from "./lifecycle.ts";
+import { askServiceRecovery } from "./service-recovery-dialog.ts";
 import {
   createDefaultUpdaterPort,
   requestUpdateQuit,
@@ -445,18 +446,7 @@ app.whenReady().then(async () => {
   // The Settings controls call the very daemon that is down, so a service that never answers gets a desktop
   // choice that works before any dashboard has loaded.
   const offerServiceRecovery = (): Promise<unknown> => recoverUnavailableService({
-    choose: async (): Promise<RecoveryChoice> => {
-      const { response } = await dialog.showMessageBox({
-        type: "warning",
-        title: "Mission Control",
-        message: "The background service is not answering",
-        detail: "Mission Control is set to use its background service, but the daemon has not started. Restart the service, or turn it off and let this app run its own daemon and Foreman.",
-        buttons: ["Restart service", "Turn off service and run in the app", "Keep waiting"],
-        defaultId: 0,
-        cancelId: 2,
-      });
-      return response === 0 ? "restart" : response === 1 ? "turn-off" : "wait";
-    },
+    choose: askServiceRecovery,
     restart: () => restartBackgroundService(serviceEnv),
     uninstall: () => uninstallBackgroundService(serviceEnv),
     answered: async () => {
@@ -522,8 +512,9 @@ app.whenReady().then(async () => {
         // Quitting while the old daemon was leaving: the drain already ran against the attached controller, so
         // processes started now would never be stopped.
         if (isQuitting()) return;
-        backgroundStart = ownProcesses();
-        await backgroundStart.ready;
+        const own = ownProcesses();
+        backgroundStart = own;
+        await own.ready;
         return true;
       },
       log: logMain,

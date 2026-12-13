@@ -317,3 +317,18 @@ test("a failed install that is rolled back completely says nothing was left inst
   assert.match(result.ok ? "" : result.message, /Nothing was left installed/);
   assert.equal(f.fake.loaded.size, 0);
 });
+
+test("a rollback whose own re-bootstrap is refused says the install was only partly undone", async () => {
+  const f = fixture();
+  assert.equal((await installService({ ...f, ld: f.fake.ld, sleep: noSleep })).ok, true);
+  const moved = join(f.home, "Applications", "Other.app", "Contents", "MacOS", "Mission Control");
+  mkdirSync(join(moved, ".."), { recursive: true });
+  writeFileSync(moved, "x");
+  f.fake.knobs.failBootstrap = FOREMAN_LABEL;
+  const result = await installService({ ...f, ld: f.fake.ld, executable: moved, sleep: noSleep });
+  assert.equal(result.ok, false);
+  const message = result.ok ? "" : result.message;
+  assert.match(message, /only partly undone/);
+  assert.match(message, new RegExp("reloading " + FOREMAN_LABEL));
+  assert.doesNotMatch(message, /Nothing was left installed/);
+});

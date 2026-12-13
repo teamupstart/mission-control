@@ -1,0 +1,32 @@
+# Phase 4 · Voice submission and correction
+
+Let a speaker send the completed Dispatch draft once, with a visible opportunity to stop inferred intent and no risk that an unfinished correction is silently skipped.
+
+**Entry** · teamupstart/mission-control only. Read the [product plan](plan.md) and [merge sequence](phased-plan.md). Requires the planning merge and Phase 3. Inherit the confirmed draft, target generation, action descriptors, authenticated capture evidence and validated intent. Own the reusable action state machine and its first integration in Dispatch. Keep the existing message-cancel window independent. No new Inbox or navigation targets.
+
+## Implementation order
+
+1. Extend the reserved send phrases from Phase 3 into a pure command matcher alongside the shared form contract. Normalize case, punctuation and apostrophes. Match “send it”, “submit” or a complete available action label only as a standalone command. Never treat the opening keyword, quoted content, a negation, a description containing the label or a provisional prefix as immediate authorization. Keep useful visible labels, using one alias table for equivalent actions. Match stop intent locally, including cancel, stop, wait, hold on, don’t send and do not submit. Local commands never trigger a model call.
+2. Extend the daemon’s form coordinator in `src/server/voice/`. Track editing, waiting for the last turn, counting down, committing and settled states. Bind each attempt to the window, instance, generation, captured action, edit revision and accepted turn. Immediate commands bypass the timer. If a phrase is outstanding, allow just that phrase to finish and revalidate. Never silently retarget a changed action. A stop, intervening manual edit, further instruction, failed or unresolved turn invalidates a queued send. Require fresh intent to retry.
+3. Arm an inferred action only from a current affirmative patch with confidence at least 0.98, all required fields satisfied, no pending uncertainty, and a currently enabled primary action. Use a monotonic two-second window and a single authority for its deadline. Present an accessible countdown with target, action, time and keyboard-accessible stop control in the registered form. A low-confidence answer stays editable. A user click invokes the ordinary path and retires any conflicting timer.
+4. Reuse `src/server/voice/state.ts` onset checks and `router.ts` held-speech ordering. Reserve speech that begins before expiry, including delayed decoding or key-up. Do not commit a held action until authorized release. A possible stop may hold execution until resolved. Only local stop intent cancels by speech. Filler, music and non-speech leave the deadline unchanged and cannot initiate another turn. A valid model correction restarts two complete seconds after application and validation. An unresolved correction, manual edit, failed onset proof, loss of focus or ownership, mute, disconnect or disabled gate disarms delivery. A stale result cannot rearm it. Idle “cancel” uses normal close. A stop during delivery preparation keeps the form open.
+5. Deliver a short-lived single-use execution request through Phase 3’s owner channel. Claim it once and recheck all live invariants immediately before invoking the current form handler. Guard the button, shortcut and speech paths synchronously against double entry, including same-tick clicks. A lost acknowledgement or unknown POST outcome cannot cause automatic retry. Keep native errors and the draft available. Report actual success only after the existing action confirms it. Never replay on reconnect.
+6. In `src/web/components/DispatchModal.tsx` reuse the guards and submission function shared by the existing controls. Generic submit and countdown map to `submit(true)`, including Schedule after dependencies. Only the explicit available “Add to backlog” invokes `submit(false)`. Preserve uploads, repository collisions, workflow checks, disabled kinds, dependencies and the owner’s submitted-draft identity check. Keep the semantics of manual-only flows. Update `docs/voice.md` and `docs/dispatch-and-backlog.md` with examples and failure behavior. No durable timers or database changes.
+
+## Verification
+
+- Add a fake clock and action-count matrix in `test/voice-form-submit.test.ts`. Include confidence immediately below and at the threshold, missing required data, stale intent, noise, quoted text, all stop variants, late onset at the deadline, corrected countdown, held release, expired action, manual changes, unavailable action, transport failure and duplicate claims. Include a false-send corpus of ordinary task descriptions.
+- Run `node --test --import ./test/setup-state.mjs --import tsx test/voice-form-submit.test.ts test/voice-form-owner.test.ts test/voice-delivery-http.test.ts test/voice-native-cancel.test.ts`.
+- Add `e2e/specs/voice-form-submit.spec.ts`. Observe actual action counts and submitted values for immediate, queued and inferred send, stop then idle cancel, visible countdown reset, button race, unavailable backlog, unmet dependencies, disconnect and late responses. Verify failure leaves the draft and the next form starts clean.
+
+Run `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm run build`, then `npm run smoke`. Use Node 24 or newer, isolated fixtures and fake models. Leave full suites to CI.
+
+Read `e2e/README.md` first. Exercise the built dashboard after build, with fake agent binaries and SDKs, accessible locators and `expectContentClearsBorder` for a newly opened modal. Inspect narrow and wide layouts and keyboard feedback. Run `npm run test:e2e -- e2e/specs/voice-form-submit.spec.ts e2e/specs/voice-form-dispatch.spec.ts e2e/specs/voice-push-to-talk-hold.spec.ts`.
+
+## Exit and handoff
+
+Merge only when every allowed path commits the intended action at most once and all blocked paths commit zero. Phase 5 gets a generic, revocable execution request with a target-specific final validation hook. This request cannot substitute for a review token or native desktop consent. A target with no actions cannot arm a timer.
+
+## Cross-phase audit
+
+Rechecked the three earlier contracts. The original capture clock governs onset, the provider supplies only intent and the dashboard owns the draft. Queued send advances only over its one permitted pending update. The same matcher that reserved send phrases now enables them. There is no second model classifier or submission endpoint. Later adapters keep this same timer and revalidation rule.

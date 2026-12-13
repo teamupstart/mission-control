@@ -266,6 +266,7 @@ import { useSetupChecks } from "./useSetupChecks.ts";
 import { useGuidedDispatch } from "./lib/guided-dispatch.ts";
 import { activateDeleteShortcut, deleteShortcutMatchesChord } from "./lib/delete-shortcut.ts";
 import { GuidedTourController } from "./tour/GuidedTourController.tsx";
+import { OperatorNamePrompt } from "./components/OperatorName.tsx";
 import { TourPicker } from "./components/TourPicker.tsx";
 import { TourPreferenceNotice } from "./components/TourPreferenceNotice.tsx";
 import { tourCatalog } from "./tour/catalog.ts";
@@ -1534,8 +1535,9 @@ export function App(): React.JSX.Element {
   // from any page, and `DispatchSettingsPanel` and the dispatch modal's header switch read
   // the same module-level store, so this is a third reader of one value rather than a copy.
   const [guidedDispatch, setGuidedDispatch] = useGuidedDispatch();
-  const { showToursOnStartup, announcedTours } = useUiConfig();
+  const { showToursOnStartup, announcedTours, namePromptSeen } = useUiConfig();
   const tourPreferenceHydrated = useUiConfigHydrated();
+  const namePromptPending = tourPreferenceHydrated && !namePromptSeen && !standalone;
   // A tour that needs a preview (voice practice needs voice) is listed only while it is on.
   const catalog = useMemo(
     () => tourCatalog(availableTourEntries({ voice: spokenNames })),
@@ -1987,7 +1989,7 @@ export function App(): React.JSX.Element {
       // dialog must not open past an opt-out for a debt another window has since settled.
       announcing: owedTourAnnouncement() !== null,
       hasTours: catalog.length > 0,
-      busy: overlaysRef.current.anyOpen || activeTour !== null,
+      busy: namePromptPending || overlaysRef.current.anyOpen || activeTour !== null,
     });
     if (decision === "settle") startupTourHandled.current = true;
     if (decision === "wait") {
@@ -2017,6 +2019,7 @@ export function App(): React.JSX.Element {
     announcedTours,
     catalog,
     hasSnapshot,
+    namePromptPending,
     openTourPicker,
     overlays.anyOpen,
     owedTourAnnouncement,
@@ -6424,6 +6427,8 @@ export function App(): React.JSX.Element {
                 stores={paletteStores}
               />
 
+              <OperatorNamePrompt pending={namePromptPending && !activeTour && !tourPickerOpen
+                && overlays.onlyOpen(OVERLAY_IDS.operatorName)} />
               {tourPickerOpen && (
                 <TourPicker entries={catalog} featuredId={tourPickerFeatured} enabled={showToursOnStartup}
                   hydrated={tourPreferenceHydrated} saving={tourPreferenceSaving}

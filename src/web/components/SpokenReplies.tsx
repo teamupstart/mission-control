@@ -7,6 +7,7 @@ import { VOICE_SPEECH_SPEED_CONTROL } from "@shared/settings-controls.ts";
 import { REPLY_RETENTION_DAYS, VOICE_CONFIG_DEFAULTS, type ReplyFilingMode, type ReplyScope, type VoiceConfigPatch, type VoiceState } from "@shared/voice.ts";
 import { VOICE_INBOX_REPLIES_FLAG, type ReplyMute } from "@shared/voice-replies.ts";
 import { SPOKEN_REPLIES_PRIVACY_NOTE, VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { OperatorName } from "./OperatorName.tsx";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { VOICE_SPEECH_MODELS, VOICE_SPEECH_NEURAL_VOICES } from "@shared/voice-models.ts";
 import { resolveSpeechVoice, VOICE_SPEECH_SPEED_INCREASE, type VoiceSpeechCatalog, type VoiceSpeechVoice } from "@shared/voice-speech.ts";
@@ -325,6 +326,7 @@ export function SpokenReplies({ state, voice, replyMutes }: {
   return (
     <section className="settings-group voice-spoken-replies" aria-labelledby="spoken-replies-title" data-anchor="voice/spoken-replies">
       <h3 className="settings-group-label" id="spoken-replies-title">Spoken replies</h3>
+      <OperatorName />
       <div className="kb-row">
         <div className="kb-row-text">
           <span className="kb-row-label">Speak replies aloud</span>

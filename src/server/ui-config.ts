@@ -6,7 +6,7 @@ import {
   UI_CONFIG_DEFAULTS,
   UiConfigSchema,
 } from "@shared/protocol.ts";
-import type { UiConfig, UiConfigPatch, UiConfigView } from "@shared/protocol.ts";
+import type { NamePromptAnswer, UiConfig, UiConfigPatch, UiConfigView } from "@shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { SKIN_SETTING } from "@shared/session-settings-metadata.ts";
 import type { SettingDescriptor } from "./settings-dispatcher.ts";
@@ -120,10 +120,12 @@ function migrateGuidedTour(raw: unknown): unknown {
  * `migrateGuidedTour` reads, and it holds for the same reason - an older build cannot have
  * written a key this one invented.
  */
-function migrateAnnouncedTours(raw: unknown): unknown {
+function migrateOnboarding(raw: unknown): unknown {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return raw;
   const stored = raw as Record<string, unknown>;
-  return "announcedTours" in stored ? raw : { ...stored, announcedTours: [] };
+  if ("announcedTours" in stored && "namePromptSeen" in stored) return raw;
+  // A saved record missing either acknowledgement predates that prompt.
+  return { announcedTours: [], namePromptSeen: false, ...stored };
 }
 
 /**
@@ -160,8 +162,8 @@ export function getUiConfig(persistMigration = true): UiConfig {
   // then correct itself. Runs on the raw record, like the two above, so the absence of its
   // marker still means "written before this build".
   const migrated = stored === undefined
-    ? {}
-    : seedHiddenDisplayItems(migrateAnnouncedTours(
+    ? { namePromptSeen: !getAppConfig(APP_CONFIG_ENTRIES.predatesNamePrompt) }
+    : seedHiddenDisplayItems(migrateOnboarding(
       migrateGuidedTour(migrateHiddenLineDensity(migrateRetiredLayout(stored))),
     ));
   const config = UiConfigSchema.parse(migrated);
@@ -201,6 +203,13 @@ function withAnnouncementsAdded(current: UiConfig, patch: UiConfigPatch): UiConf
   return { ...patch, announcedTours: [...new Set([...current.announcedTours, ...patch.announcedTours])] };
 }
 
+/** The daemon is the sole writer. Keep this check and write synchronous so the first answer wins. */
+export function answerNamePrompt(answer: NamePromptAnswer): boolean {
+  if (getUiConfig(false).namePromptSeen) return false;
+  setUiConfig(answer);
+  return true;
+}
+
 /**
  * Merge a patch over the current config, persist, and return the result.
  *
@@ -218,6 +227,10 @@ export function setUiConfig(patch: UiConfigPatch): UiConfig {
   const stored = getAppConfig(CONFIG_ENTRY);
   const current = getUiConfig();
   patch = withAnnouncementsAdded(current, patch);
+  // Choosing a name settles onboarding in the same write. A stale window cannot re-arm it.
+  if (patch.operatorName !== undefined || (current.namePromptSeen && patch.namePromptSeen === false)) {
+    patch = { ...patch, namePromptSeen: true };
+  }
   const next = UiConfigSchema.parse({ ...current, ...patch });
   persistConfigPatch(CONFIG_ENTRY, current, next, patch, ["alerts", "inbox"]);
   if (patch.voice) {

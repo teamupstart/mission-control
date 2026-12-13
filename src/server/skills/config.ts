@@ -432,7 +432,8 @@ export function updatePullRequestWriting(update: PullRequestWritingUpdate): bool
   const { value } = readSkillsConfigValue();
   const other = SkillsConfigSchema.omit({ pullRequestSkillMarkdown: true }).safeParse(value);
   if (!other.success) return false;
-  const patch = { pullRequestSkillMarkdown: update.markdown };
+  const { markdown, format } = update;
+  const patch = { pullRequestSkillMarkdown: markdown !== null && format === "body" ? { format, markdown } : markdown };
   const next = SkillsConfigSchema.safeParse({ ...other.data, ...patch });
   if (!next.success) return false;
   persistConfigPatch(CONFIG_ENTRY, other.data, next.data, patch);
@@ -442,6 +443,7 @@ export function updatePullRequestWriting(update: PullRequestWritingUpdate): bool
 export function pullRequestWritingSetting() {
   const writing = readPullRequestWritingConfig();
   const revision = appConfigRevision(CONFIG_ENTRY);
-  return "error" in writing ? { revision, error: writing.error }
-    : { revision, override: writing.config.pullRequestSkillMarkdown };
+  if ("error" in writing) return { revision, error: writing.error };
+  const override = writing.config.pullRequestSkillMarkdown;
+  return { revision, override: override && typeof override === "object" ? override.markdown : override };
 }

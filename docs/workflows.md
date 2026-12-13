@@ -810,9 +810,18 @@ repository has no changes to publish. Duplicating it keeps
 that completion and that skill, so you can rewrite the instruction without losing the adoption
 proof.
 
-The opt-in `pull-request-writing` runtime lets a session stage its exact title, body and any
-planned comment before review. The daemon binds the instructions and draft to the issued
-repository and workflow run. Staging records the checkout's Git HEAD and content tree. If either
+The opt-in `pull-request-writing` preview lets the operator
+[edit or import the active skill](skills-and-settings.md#edit-the-pull-request-skill) in Settings.
+For example, a team can use `fix(api): preserve the response (MC-42)`, replace the shipped
+headings with **Impact** and **Verification**, require a migration note, and place screenshot
+proof in a comment. Mandatory repository fields, task requirements and
+[release title rules](release-verification.md#choosing-the-release-version) still apply to each
+changed repository.
+
+The first scoped read holds the selected writing instructions for that repository's draft. The
+session stages its exact title, body and planned comment before review. The daemon pins the
+instructions and candidate to the workflow run when it captures the draft. Staging records the
+checkout's Git HEAD and content tree. If either
 changes before a fresh review, stage a corrected candidate or reaffirm the same candidate under
 its original writing pin. The candidate and its checkout proof are saved together. Preflight
 validates the writing pin and assesses the exact title,
@@ -844,7 +853,10 @@ after review. If the checkout or intended base no longer supports it, stage a dr
 fresh review. The handoff for a pinned draft directs the publisher to supply an existing PR's URL
 on the signed publication read to verify the same source and base before editing. Legacy handoffs
 select the shipped writing instructions.
-Screenshot rendering still needs to be confirmed at publication.
+Verify that screenshots render with alt text in their reviewed location. If the published text
+differs from the approved draft, a retry may restore the exact approved text or insert the
+verified URL of the same approved screenshot in its reviewed location. Changes beyond these
+publication steps require fresh review. Surface concurrent human edits before publishing again.
 
 PR phases share **Settings → Skills → Always create draft PRs** with the Pull Request skill.
 When enabled, new PRs are drafts and only the human promotes them to ready for review. A draft

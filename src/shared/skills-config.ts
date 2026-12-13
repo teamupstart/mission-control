@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { PullRequestWritingSourceSchema } from "./pull-request-writing-source.ts";
+import { PullRequestWritingOverrideSchema } from "./pull-request-writing-source.ts";
 import { GRILL_FIRST_TASK_KINDS, type GrillFirstTaskKind } from "./task.ts";
 import { boundedRecord, partialPatch } from "./zod-shapes.ts";
 
@@ -17,7 +17,7 @@ export const SKILLS_CONFIG_MAX_ENTRIES = 5_000;
 export const SkillsConfigSchema = z.object({
   /** Shared by direct skill invocations and workflow PR phases. */
   alwaysDraftPr: z.boolean().default(false),
-  pullRequestSkillMarkdown: PullRequestWritingSourceSchema.nullable().default(null),
+  pullRequestSkillMarkdown: PullRequestWritingOverrideSchema.nullable().default(null),
   /** Pinned by new managed plans; rendered previews are retained regardless. */
   commitPlanHtml: z.boolean().default(false),
   planStorage: z.enum(["repository", "local"]).default("repository"),

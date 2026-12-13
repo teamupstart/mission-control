@@ -1,4 +1,6 @@
 import type { SkillsConfigPatch } from "@shared/skills-config.ts";
+import type { PullRequestWritingSettings } from "@shared/pull-request-writing.ts";
+import type { PullRequestWritingUpdate } from "@shared/pull-request-writing-source.ts";
 import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
 import { markReportRead, type ReportItem } from "@shared/reports.ts";
 import type { IntentChangesRead, IntentNoticeStatus, IntentStopAsking, SessionIntentChange, SessionIntentRead } from "@shared/intent.ts";
@@ -1530,6 +1532,21 @@ const put = <T extends ActionResult = ActionResult>(path: string, body?: unknown
   request<T>("PUT", path, body, options);
 const patch = (path: string, body?: unknown) => request("PATCH", path, body);
 const del = (path: string) => request("DELETE", path);
+
+const pullRequestWritingPath = "/api/skills/pull-request-writing";
+type PullRequestWritingSettingsResult = ActionResult & Partial<PullRequestWritingSettings>;
+
+export async function readPullRequestWritingSettings(signal?: AbortSignal): Promise<PullRequestWritingSettingsResult> {
+  const deadline = AbortSignal.timeout(5000);
+  const result = await request<PullRequestWritingSettingsResult>("GET", pullRequestWritingPath, undefined, {
+    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+  });
+  return deadline.aborted && !signal?.aborted
+    ? { ok: false, error: "Loading the active instructions timed out." }
+    : result;
+}
+export const savePullRequestWritingSettings = (update: PullRequestWritingUpdate) =>
+  put<PullRequestWritingSettingsResult>(pullRequestWritingPath, { ...update, format: "body" });
 
 /**
  * How long voice practice waits for start or stop, and for the repository list a start needs.

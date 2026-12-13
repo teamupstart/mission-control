@@ -62,6 +62,17 @@ export async function prCreationFixture(registry: Registry, home: string, option
     get commands() {
       return operations.flatMap(operation => operation.kind === "gh" ? [operation.args] : []);
     },
+    async setWriting(markdown: string | null) {
+      const path = "/api/skills/pull-request-writing";
+      const headers = { host: "127.0.0.1", "content-type": "application/json" };
+      const before = await app.request(path, { headers });
+      assert.equal(before.status, 200, await before.clone().text());
+      const { revision } = await before.json();
+      const saved = await app.request(path, {
+        method: "PUT", headers, body: JSON.stringify({ expectedRevision: revision, markdown }),
+      });
+      assert.equal(saved.status, 200, await saved.clone().text());
+    },
     async setPolicy(alwaysDraftPr: boolean) {
       const response = await app.request("/api/skills/config", { method: "PUT",
         headers: { host: "127.0.0.1", "content-type": "application/json", "x-harness-token": token },

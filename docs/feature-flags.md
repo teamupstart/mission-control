@@ -36,8 +36,9 @@ operator, including those on alpha and those who had switched it on, and each tu
 by hand. See [Local Inspector Command](workflows.md#local-inspector-command-preview).
 
 **Pull request writing instructions** (`pull-request-writing`) is opt-in. It enables the scoped
-writing reader and operator settings API. Turning it off returns new drafts to the shipped
-instructions. Already reviewed workflow drafts retain their pinned instructions.
+writing reader and the [Markdown editor in Settings → Skills](skills-and-settings.md#edit-the-pull-request-skill).
+Turning it off returns new drafts to the shipped instructions and keeps the saved personal copy
+available when re-enabled. Already reviewed workflow drafts retain their pinned instructions.
 See [Pull Request workflow phases](workflows.md#pull-request-actions).
 
 **Enterprise package recommendations** (`enterprise-packages`) lists packages under each coding

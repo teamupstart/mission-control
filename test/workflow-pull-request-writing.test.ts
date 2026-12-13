@@ -267,25 +267,32 @@ test("signed MCP stages the exact repository draft and Preflight reviews it even
   });
 });
 
-test("Preflight blocks a deficient PR draft even with directly mapped evidence and reviews the correction", async t => {
+test("Preflight reports the saved skill's missing migration note and accepts a corrected draft under the original pin", async t => {
   const checkout = tempDir("pr-workflow-preflight-content-");
   allowFixtureCheckout(t, checkout);
   preview(true);
-  changeWriting("Use Customer impact and put the rollout note in a comment.");
   t.after(() => { changeWriting(null); preview(false); });
+  const selectedMarkdown = "Use Impact and Verification headings. Include a migration note in the PR body. Place screenshot evidence in a comment.";
+  const migrationNote = "Migration note: no database migration is needed.";
   const h = await harness("workflow-preflight-content", {
     pullRequest: true, checkout, evidenceReadinessPolicy: "criterion_mapped_v1",
-    assessPullRequestDraft: async prompt => prompt.includes('"comment":"Roll out to the beta group."')
-      ? { kind: "ok", value: { verdict: "pass", summary: "The rollout note is ready." } }
-      : { kind: "ok", value: { verdict: "needs_changes", summary: "Add the required rollout comment." } },
+    assessPullRequestDraft: async prompt => {
+      assert.match(prompt, /Include a migration note in the PR body/);
+      return prompt.includes(migrationNote)
+        ? { kind: "ok", value: { verdict: "pass", summary: "The migration note is ready." } }
+        : { kind: "ok", value: { verdict: "needs_changes", summary: "Add the required migration note." } };
+    },
   });
   t.after(() => h.stop());
-  const candidate = { title: "fix(api): keep the reviewed response", body: "## Customer impact\n\nKeep the response stable." };
+  const fixture = await prCreationFixture(h.registry, home, { workflows: h.manager, port });
+  t.after(() => fixture.close());
+  await fixture.setWriting(selectedMarkdown);
+  const candidate = { title: "fix(api): keep the reviewed response", body: "## Impact\n\nKeep the response stable.\n\n## Verification\n\nAPI tests passed." };
   const { binding, session, scope } = await stageReviewedCandidate(h, candidate);
   registerDraftClaim(h, binding.noteKey, checkout, "criterion-reviewed-content");
   const first = await h.manager.submit(binding.id, { requestId: "submit-incomplete-draft" });
   assert.equal(first.ok, false);
-  assert.match(first.message, /Preflight requires changes.*Add the required rollout comment/);
+  assert.match(first.message, /Preflight requires changes.*Add the required migration note/);
   const run = h.store.activeRunForBinding(binding.id)!;
   const failed = h.store.latestSubmission(run.id)!;
   assert.equal(failed.status, "failed");
@@ -293,8 +300,9 @@ test("Preflight blocks a deficient PR draft even with directly mapped evidence a
   assert.deepEqual(h.store.listDeliveries(run.id), []);
 
   const read = await h.manager.pullRequestWriting.read(session, { ...scope, operation: "draft" });
-  changeWriting("Use this only for new drafts.");
-  const corrected = { ...candidate, comment: "Roll out to the beta group." };
+  assert.equal(read.writing.markdown, selectedMarkdown);
+  await fixture.setWriting("Use this only for new drafts.");
+  const corrected = { ...candidate, body: `${candidate.body}\n\n${migrationNote}` };
   await h.manager.pullRequestWriting.stage(session, { ...scope, candidate: corrected, digest: read.writing.digest });
   const next = await h.manager.resubmit(run.id, { requestId: "submit-corrected-draft", resubmitUnchanged: true });
   assert.ok(next.ok, JSON.stringify(next));

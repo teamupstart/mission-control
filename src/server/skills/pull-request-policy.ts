@@ -5,7 +5,7 @@ import {
   PULL_REQUEST_WRITING_VERSION,
   type PullRequestDraft, type PullRequestDraftScope, type PullRequestWriting,
 } from "@shared/pull-request-writing.ts";
-import { parsePullRequestWriting } from "@shared/pull-request-writing-source.ts";
+import { parsePullRequestWriting, type PullRequestWritingOverride } from "@shared/pull-request-writing-source.ts";
 import { PULL_REQUEST_SKILL, skillEnabled } from "@shared/skills.ts";
 import type { Session } from "@shared/types.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
@@ -54,10 +54,11 @@ export function resolvePullRequestWriting(usePersonal = pullRequestWritingEnable
   return writingFromOverride(writing.config.pullRequestSkillMarkdown);
 }
 
-function writingFromOverride(override: string | null): PullRequestWriting {
-  const source = override ?? new TextDecoder("utf-8", { fatal: true })
-    .decode(readFileSync(join(skillSourceDir("pull-request"), "DEFAULT.md")));
-  const parsed = parsePullRequestWriting(source);
+function writingFromOverride(override: PullRequestWritingOverride | null): PullRequestWriting {
+  const parsed = override && typeof override === "object"
+    ? parsePullRequestWriting(override.markdown, "body")
+    : parsePullRequestWriting(override ?? new TextDecoder("utf-8", { fatal: true })
+      .decode(readFileSync(join(skillSourceDir("pull-request"), "DEFAULT.md"))), "legacy");
   if ("code" in parsed) throw new Error(parsed.message);
   return {
     version: PULL_REQUEST_WRITING_VERSION,

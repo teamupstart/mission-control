@@ -4,9 +4,11 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 import { serve } from "@hono/node-server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { parsePullRequestWriting } from "../src/shared/pull-request-writing-source.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-pr-policy-");
@@ -94,6 +96,162 @@ test("HTTP settings and the real MCP policy tool share one live preference, incl
   }
 });
 
+test("file imports distinguish a leading Markdown rule from native metadata", () => {
+  const markdown = "---\r\n\r\n## Impact\r\n\r\nDescribe the change.\r\n";
+  assert.deepEqual(parsePullRequestWriting(`\uFEFF${markdown}`), { markdown });
+  const formatted = "---\r\n\r\n**Describe the change.**\r\n\r\n---\r\n\r\nVerify it.\r\n";
+  assert.deepEqual(parsePullRequestWriting(`\uFEFF${formatted}`), { markdown: formatted });
+  const formattedHeading = "---\r\n\r\n**Impact**\r\n---\r\n\r\nDescribe the change.\r\n";
+  assert.deepEqual(parsePullRequestWriting(`\uFEFF${formattedHeading}`), { markdown: formattedHeading });
+  assert.deepEqual(parsePullRequestWriting(markdown, "body"), { markdown });
+  const legacy = parsePullRequestWriting(markdown, "legacy");
+  assert.equal("code" in legacy && legacy.code, "invalid_frontmatter");
+
+  const bodyWithTwoRules = "---\n\n## Impact\n\nDescribe the change.\n\n---\n\n## Verification\n";
+  assert.deepEqual(parsePullRequestWriting(bodyWithTwoRules), { markdown: bodyWithTwoRules });
+  const headings = "---\n\n## Impact\n\n---\n\n## Verification\n";
+  assert.deepEqual(parsePullRequestWriting(headings), { markdown: headings });
+  assert.deepEqual(parsePullRequestWriting(headings, "legacy"), { markdown: "## Verification" });
+  for (const rule of ["---", "***", "___", "  * * *"]) {
+    for (const heading of ["", "## Impact\n\n"]) {
+      const markdown = `---\n\n${heading}${rule}\n\nDescribe the change.\n`;
+      assert.deepEqual(parsePullRequestWriting(markdown), { markdown });
+    }
+  }
+  const rulesAfterHeadings = "---\n\n## Impact\n\n### Scope\n\n***\n\n---\n\nVerify it.\n";
+  assert.deepEqual(parsePullRequestWriting(rulesAfterHeadings), { markdown: rulesAfterHeadings });
+  assert.deepEqual(parsePullRequestWriting("---\n---\nDescribe the change.\n"), { markdown: "Describe the change.\n" });
+  assert.deepEqual(parsePullRequestWriting("---\n\n---\n\nDescribe the change.\n", "legacy"), { markdown: "Describe the change." });
+  for (const title of ["Impact", "**Impact**", "*Impact*"]) {
+    for (const underline of ["======", "---"]) {
+      const setext = `---\n\n${title}\n${underline}\n\nDescribe the change.\n`;
+      assert.deepEqual(parsePullRequestWriting(setext), { markdown: setext });
+    }
+  }
+  for (const marker of ["-", "+", "*", "1.", "1)"]) {
+    for (const heading of ["", "## Impact\n\n", "Impact\n======\n\n"]) {
+      const list = `---\n\n${heading}${marker} Describe the change: include context\n`;
+      assert.deepEqual(parsePullRequestWriting(list), { markdown: list });
+    }
+  }
+  const standaloneList = "---\n\n- name: example\n";
+  assert.deepEqual(parsePullRequestWriting(standaloneList), { markdown: standaloneList });
+  const fencedExample = "```yaml\ncontext: fork\n---\n```\n";
+  for (const marker of ["-", "+", "*", "1.", "1)"]) {
+    const markdown = `---\n\n${marker} Describe the change.\n\n${fencedExample}`;
+    assert.deepEqual(parsePullRequestWriting(markdown), { markdown });
+  }
+  for (const block of ["> Verify it.", "Verify it.", "## Verification\n\n> Verify it."]) {
+    const markdown = `---\n\n- Describe the change.\n\n${block}\n\n${fencedExample}`;
+    assert.deepEqual(parsePullRequestWriting(markdown), { markdown });
+  }
+  const proseListExample = "Describe the change.\n\n- Verification: run the tests.\n\n```yaml\nexample: value\n---\n```\n";
+  const proseListMarkdown = `---\n\n${proseListExample}`;
+  assert.deepEqual(parsePullRequestWriting(proseListMarkdown), { markdown: proseListMarkdown });
+  assert.deepEqual(parsePullRequestWriting(`---\n\nname: example\n---\n${proseListExample}`), { markdown: proseListExample });
+  const colonProse = "Verification: run the tests.";
+  const yamlExample = "```yaml\nexample: value\n```\n";
+  for (const fence of [yamlExample, fencedExample]) {
+    for (const list of ["", "\n\n- Record the result."]) {
+      const markdown = `---\n\n${colonProse}${list}\n\n${fence}`;
+      assert.deepEqual(parsePullRequestWriting(markdown), { markdown });
+    }
+    for (const metadata of ["name: example", "name: example\ndescription: Writing preferences", "name: example\n\n- Record the result."]) {
+      assert.deepEqual(parsePullRequestWriting(`---\n\n${metadata}\n\n${fence}`), {
+        code: "invalid_frontmatter",
+        message: "Close the skill frontmatter with a line containing ---.",
+      });
+    }
+    for (const directive of ["allowed-tools: Bash", "context: fork", "disable-model-invocation: true"]) {
+      assert.deepEqual(parsePullRequestWriting(`---\n\n${directive}\n\n${fence}`), {
+        code: "unsupported_frontmatter",
+        message: "Use only name, description, and Mission catalog metadata. Execution directives and companion imports are unsupported.",
+      });
+    }
+  }
+  for (const item of [
+    "* Describe the change.",
+    "  * Describe the change: include context.",
+    "+ Describe the change: include context.",
+    "1. Describe the change: include context.\n2. Verify: include results.",
+    "1) Describe the change: include context.",
+  ]) {
+    const markdown = `---\n\n## Impact\n\n${item}\n\n---\n\nVerify it.\n`;
+    assert.deepEqual(parsePullRequestWriting(markdown), { markdown });
+  }
+
+  for (const block of [
+    "Describe the change.\n",
+    "**Describe the change.**\n",
+    "## Impact\n\n**Describe the change.**\n",
+    "## Impact\n\n### Scope\n\n**Describe the change.**\n\n---\n\nVerify it.\n",
+    "**Describe the change.**\n\n---\n\nVerify it.\n",
+    "*Describe the change.*\n",
+    "`Describe the change.`\n",
+    "`Describe the change.`\n\n---\n\nVerify it.\n",
+    "[Describe the change.](https://example.invalid)\n",
+    "[Describe the change.](https://example.invalid)\n\n---\n\nVerify it.\n",
+    '"Describe the change."\n',
+    "    Describe the change.\n",
+    "Describe the change.\n\n---\n\nVerify it.\n",
+    "> Describe the change.\n",
+    ">\n> Describe the change: include context.\n",
+    "```yaml\ncontext: fork\n---\n```\n",
+    "Describe the change.\n\n```yaml\ncontext: fork\n---\n```\n\nVerify it.\n",
+    "**Describe the change.**\n\n```yaml\ncontext: fork\n---\n```\n\nVerify it.\n",
+    "## Impact\n\n*Describe the change.*\n\n~~~yaml\ncontext: fork\n---\n~~~\n",
+    "[Describe the change.](https://example.invalid)\n\n```yaml\ncontext: fork\n---\n```\n",
+    "Describe the change.\r\n\r\n~~~yaml\r\ncontext: fork\r\n---\r\n~~~\r\n\r\n---\r\n\r\nVerify it.\r\n",
+    "~~~text\nDescribe the change.\n~~~\n",
+  ]) {
+    const markdown = `---\n\n${block}`;
+    assert.deepEqual(parsePullRequestWriting(markdown), { markdown });
+  }
+
+  assert.deepEqual(parsePullRequestWriting("---\n\nname: example\n---\nBody"), { markdown: "Body" });
+  assert.deepEqual(parsePullRequestWriting("---\n\ndescription: >\n  Describe the change.\n---\nBody"), { markdown: "Body" });
+  const codeBody = "Describe the change.\n\n```yaml\ncontext: fork\n---\n```\n";
+  assert.deepEqual(parsePullRequestWriting(`---\n\nname: example\n---\n${codeBody}`), { markdown: codeBody });
+  const opening = "---\n\n## Native metadata comment\n";
+  assert.deepEqual(parsePullRequestWriting(`${opening}name: example\n---\nBody`), { markdown: "Body" });
+  for (const [source, code] of [
+    [`${opening}name: example\n`, "invalid_frontmatter"],
+    [`${opening}name: [\n---\nBody`, "invalid_frontmatter"],
+    [`${opening}allowed-tools: Bash\n---\nBody`, "unsupported_frontmatter"],
+    [`${opening}[example]\n---\nBody`, "unsupported_frontmatter"],
+    ["---\n\n[example]\n\n---\n\n[example]: https://example.invalid\n", "unsupported_frontmatter"],
+    ["---\n\n[example]\n---\n\n[example]: https://example.invalid\n", "unsupported_frontmatter"],
+    ["---\n\nname: [\n---\nBody", "invalid_frontmatter"],
+    ["---\n\nname: [\n\n```yaml\ncontext: fork\n---\n```\n", "invalid_frontmatter"],
+    ["---\n\n**Describe the change.**\n\nname: [\n\n```yaml\ncontext: fork\n---\n```\n", "invalid_frontmatter"],
+    ['---\n\n"**Unterminated native quote**\n\n```yaml\ncontext: fork\n---\n```\n', "invalid_frontmatter"],
+    ["---\n\n- name: example\n---\nDescribe the change.", "unsupported_frontmatter"],
+    [`---\n\n- Describe the change.\n\n---\n\n${fencedExample}`, "unsupported_frontmatter"],
+    [`---\n\n${colonProse}\n\n---\n\n${fencedExample}`, "unsupported_frontmatter"],
+    [`---\n\nname: [\n\n- Record the result.\n\n${yamlExample}`, "invalid_frontmatter"],
+    [`---\n\n- Describe the change.\n\nname: [\n\n${fencedExample}`, "invalid_frontmatter"],
+    [`---\n\n- Describe the change.\n\n> Verify it.\n\nname: [\n\n${fencedExample}`, "invalid_frontmatter"],
+    [`---\n\nname: [\n\n${proseListExample}`, "invalid_frontmatter"],
+    ["---\n\n## Native metadata\n\n- name: example\n\n---\nDescribe the change.", "unsupported_frontmatter"],
+    ["---\n\n- name: [\n---\nBody", "invalid_frontmatter"],
+    ['---\n\n"Unterminated quote\n---\nBody', "invalid_frontmatter"],
+    ['---\n\n"Use a short title"\n---\nDescribe the change.', "unsupported_frontmatter"],
+    ['---\n\n"**Use a short title**"\n---\nDescribe the change.', "unsupported_frontmatter"],
+    ["---\n\n'Use a short title'\n\n---\nDescribe the change.", "unsupported_frontmatter"],
+    ["---\n\nname: example\n", "invalid_frontmatter"],
+    ["---\n\n**Describe the change.**\n\nname: example\n", "invalid_frontmatter"],
+    ["---\n\n## Impact\n\n**Describe the change.**\n\nname: example\n", "invalid_frontmatter"],
+    ["---\n\n    name: [\n---\nBody", "invalid_frontmatter"],
+    ["---\n\n    context: fork\n---\nBody", "unsupported_frontmatter"],
+    ["---\n\ncontext: fork\n---\nBody", "unsupported_frontmatter"],
+    ["---\n\n+ Describe the change: include context.\nname: example\n\n---\nBody", "unsupported_frontmatter"],
+    ["---\n\n>\n  Describe the change.\n---\nBody", "unsupported_frontmatter"],
+  ] as const) {
+    const parsed = parsePullRequestWriting(source);
+    assert.equal("code" in parsed && parsed.code, code);
+  }
+});
+
 test("cached standalone creation and edits require a refresh, and REST creation and edits use the selected revision", async t => {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { maintainScoutSessionCredentials } = await import("../src/server/scouts/session-credentials.ts");
@@ -101,7 +259,6 @@ test("cached standalone creation and edits require a refresh, and REST creation 
   const { sessionScoutCredentialPath } = await import("../src/shared/harness-runtime.mjs");
   const { applySkillsConfig } = await import("../src/server/skills/config.ts");
   const { mergeSettingPayload, settingPayloadForEntry } = await import("../src/server/settings-backups/config-registry.ts");
-  const { parsePullRequestWriting } = await import("../src/shared/pull-request-writing-source.ts");
   const { PullRequestWritingReadResultSchema, PullRequestWritingSettingsErrorSchema, PULL_REQUEST_WRITING_MAX_BYTES } =
     await import("../src/shared/pull-request-writing.ts");
   const registry = new Registry();
@@ -438,6 +595,56 @@ test("cached standalone creation and edits require a refresh, and REST creation 
     assert.match(sizeError.error, /16385 UTF-8 bytes.*16384 bytes/);
     assert.equal(sizeError.issues[0].params.code, "too_large");
     assert.deepEqual(await (await read()).json(), boundary);
+
+    await t.test("unmarked pre-upgrade sources keep their normalized runtime Markdown and digest", async () => {
+      const original = openDb().prepare("SELECT value FROM app_config WHERE key = 'skills'").get()!;
+      const save = openDb().prepare("UPDATE app_config SET value = ? WHERE key = 'skills'");
+      const settings = JSON.parse(String(original.value));
+      try {
+        for (const [legacy, expected] of [
+          ["    Describe the impact.\n", "Describe the impact."],
+          ["---\nname: legacy\n---\n\n    Describe the impact.\n", "Describe the impact."],
+          ["\n---\n\n## Impact\n", "---\n\n## Impact"],
+        ] as const) {
+          save.run(JSON.stringify({ ...settings, pullRequestSkillMarkdown: legacy }));
+          const response = await scopedRead("repo-01");
+          assert.equal(response.status, 200, await response.clone().text());
+          const { writing } = PullRequestWritingReadResultSchema.parse(await response.json());
+          assert.equal(writing.markdown, expected);
+          assert.equal(writing.digest, createHash("sha256").update(expected).digest("hex"));
+        }
+      } finally {
+        save.run(String(original.value));
+      }
+    });
+
+    await t.test("saved editor bodies are tagged and round-trip through backup and scoped reads", async () => {
+      const body = "    fix(api): preserve the response\n\nExplain verification.  \nInclude a migration note.\n";
+      const initial = await (await read()).json();
+      const writeBody = (expectedRevision: string, markdown: string) => app.request(settings, {
+        method: "PUT", headers, body: JSON.stringify({ expectedRevision, markdown, format: "body" }),
+      });
+      const saved = await writeBody(initial.revision, body);
+      assert.equal(saved.status, 200);
+      const personal = await saved.json();
+      assert.equal(personal.override, body);
+      assert.equal(personal.active.markdown, body);
+      const tagged = { format: "body", markdown: body };
+      assert.deepEqual(getSkillsConfig().pullRequestSkillMarkdown, tagged);
+      const backup = settingPayloadForEntry(APP_CONFIG_ENTRIES.skills, getSkillsConfig());
+      const restored = mergeSettingPayload(APP_CONFIG_ENTRIES.skills, { ...getSkillsConfig(), pullRequestSkillMarkdown: null }, backup);
+      assert.deepEqual(APP_CONFIG_ENTRIES.skills.schema.parse(restored).pullRequestSkillMarkdown, tagged);
+      assert.deepEqual((await (await scopedRead("repo-01")).json()).writing, personal.active);
+
+      const leadingBreak = `\n---\n\n${"é".repeat((PULL_REQUEST_WRITING_MAX_BYTES - 6) / 2)}`;
+      assert.equal(Buffer.byteLength(leadingBreak), PULL_REQUEST_WRITING_MAX_BYTES);
+      const atLimit = await writeBody(personal.revision, leadingBreak);
+      assert.equal(atLimit.status, 200, await atLimit.clone().text());
+      const current = await atLimit.json();
+      assert.equal(current.active.markdown, leadingBreak);
+      assert.equal((await writeBody(current.revision, `${leadingBreak}a`)).status, 400);
+      assert.deepEqual(await (await read()).json(), current);
+    });
 
     await t.test("only the operator can replace or reset a corrupt writing override with its current revision", async () => {
       const valid = getSkillsConfig();

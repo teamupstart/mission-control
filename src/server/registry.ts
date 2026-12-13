@@ -140,7 +140,7 @@ import type {
 import { inFlightItem as inFlightItemOf, isTerminalState } from "@shared/queue.ts";
 import { noteAwaitsYou } from "@shared/foreman.ts";
 import { agentActive, hasBlocker, isAwaiting, reportBucket } from "@shared/session.ts";
-import { INTENT_CARRIED_OVER_RATIONALE, intentChangedNotice, isIntentProposalReview, type IntentActor, type IntentChangeOrigin, type IntentProposalSource, type IntentSurface, type SessionIntentChange } from "@shared/intent.ts";
+import { INTENT_CARRIED_OVER_RATIONALE, intentChangedNotice, isIntentProposalReview, type IntentActor, type IntentChangeOrigin, type IntentProposalDetails, type IntentProposalSource, type IntentSurface, type SessionIntentChange } from "@shared/intent.ts";
 import { sendIntentNotice } from "./intent/notice.ts";
 import { GOAL_ACCEPTED_RATIONALE, GOAL_KEPT_AS_STEERING_RATIONALE, goalLine, isGoalAmendmentReview, isHandoffReleaseOnlyGoal, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import { fullTaskTitle } from "@shared/title.ts";
@@ -1010,6 +1010,15 @@ export interface InboxFiguresSources {
   now: () => number;
 }
 
+
+export type IntentPair = Pick<IntentProposalDetails, "currentIntent" | "proposed">;
+type IntentSummaryUpdate =
+  | { summaryState: "loading"; summary?: never }
+  | { summary: string | null; summaryState?: never };
+
+function sameIntentPair(a: IntentPair, b: IntentPair): boolean {
+  return a.currentIntent === b.currentIntent && a.proposed === b.proposed;
+}
 
 /** Every field a Goal write may carry: the shared patch plus provenance only the daemon sets. */
 type GoalPatch = SetGoal & {
@@ -8790,6 +8799,17 @@ export class Registry extends EventEmitter {
     return !isInactiveGoalAmendment(this, review) && !isInactiveIntentProposal(this, review);
   }
 
+  /** Recheck the current card and publish its stale notice once, independent of model work.
+   * An answer publishing its own Goal change is already committed and about to settle. */
+  refreshIntentProposalApplicability(review: ReviewItem, expected?: IntentPair): boolean {
+    if (!review.intentProposal || review.status !== "pending" || review.id === this.publishingCommittedReview
+      || this.reviews.get(review.id) !== review || review.intentProposal.summaryState === "stale") return false;
+    if (expected && !sameIntentPair(review.intentProposal, expected)) return false;
+    if (this.reviewStillApplies(review)) return true;
+    this.publishIntentSummary(review, { summaryState: "stale" });
+    return false;
+  }
+
   /**
    * The pending reviews a person can still act on, optionally narrowed to one session: `pendingReviews`
    * without the inactive daemon-filed cards. A question an agent asked while it kept working is kept,
@@ -8824,23 +8844,60 @@ export class Registry extends EventEmitter {
 
   /** Make the whole committed batch visible before synchronous listeners can answer any member. */
   upsertReviews(reviews: ReviewItem[]): void {
-    for (const review of reviews) this.storeReview(review);
-    for (const review of reviews) {
+    const stored = reviews.map(review => this.storeReview(review));
+    for (const review of stored) {
       if (this.reviews.get(review.id) === review) this.publishReview(review);
     }
   }
 
   upsertReview(review: ReviewItem): void {
-    this.storeReview(review);
-    this.publishReview(review);
+    this.publishReview(this.storeReview(review));
   }
 
-  private storeReview(review: ReviewItem): void {
+  /** A matching pair can still belong to an obsolete objective, especially before the restore scan. */
+  setIntentSummary(id: string, expected: IntentPair, state: IntentSummaryUpdate): boolean {
+    const current = this.reviews.get(id);
+    if (!current || !this.refreshIntentProposalApplicability(current, expected)) return false;
+    this.publishIntentSummary(current, state);
+    return true;
+  }
+
+  /** Disabling the feature cancels work without making the pending proposal permanently stale. */
+  cancelIntentSummary(id: string, expected: IntentPair): void {
+    const current = this.reviews.get(id);
+    if (current?.status !== "pending" || current.intentProposal?.summaryState !== "loading"
+      || !sameIntentPair(current.intentProposal, expected)) return;
+    this.publishIntentSummary(current, {});
+  }
+
+  /** Presentation only. Re-filing a question here would clear a new wait and notify voice again. */
+  private publishIntentSummary(current: ReviewItem, state: Pick<IntentProposalDetails, "summary" | "summaryState">): void {
+    if (!current.intentProposal) return;
+    const { summary, summaryState } = state;
+    const review = { ...current, intentProposal: { ...current.intentProposal, summary, summaryState } };
+    this.reviews.set(current.id, review);
+    this.emitEvent({ type: "review_upsert", review });
+  }
+
+  private storeReview(review: ReviewItem): ReviewItem {
     const previous = this.reviews.get(review.id);
+    // Database reloads (including joined alternatives) omit the in-memory comparison.
+    // Carry it across only for the same pair of texts, never onto a replacement draft.
+    const before = previous?.intentProposal;
+    const next = review.intentProposal;
+    if (before && next) {
+      const same = previous.status === "pending" && review.status === "pending" && sameIntentPair(before, next);
+      review = { ...review, intentProposal: {
+        ...next,
+        summary: same ? before.summary : undefined,
+        summaryState: same ? before.summaryState : undefined,
+      } };
+    }
     this.reviews.set(review.id, review);
     if (this.voiceRouter && review.kind === "input" && featureEnabled(VOICE_FLAG)) {
       this.voiceRouter.observeQuestion(review, previous);
     }
+    return review;
   }
 
   private publishReview(review: ReviewItem): void {
@@ -12671,6 +12728,9 @@ export class Registry extends EventEmitter {
       const next = { ...s, goal: summary, pendingReviews };
       this.sessions.set(id, next);
       this.emitSession(next);
+      if (s.goal?.objectiveVersion !== summary?.objectiveVersion) {
+        for (const review of this.pendingReviews(id)) this.refreshIntentProposalApplicability(review);
+      }
     }
   }
 

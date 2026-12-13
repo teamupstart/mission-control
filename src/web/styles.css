@@ -40035,12 +40035,59 @@ body.foreman-sidecar-open .modal-backdrop {
 
 /* The intent card in the review modal (`ReviewModal.tsx`). The modal shell supplies the
    horizontal inset, so nothing here declares one. */
-.intent-card {
+.intent-card,
+.intent-card-fields {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+.intent-card {
+  background: var(--panel);
+  border-color: var(--border);
   /* The bordered body box's own padding, as `.question` gives an input review's body. */
-  padding: 12px 14px 14px;
+  padding: 15px 16px;
+}
+.intent-summary-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 560;
+  margin-bottom: 8px;
+}
+.intent-summary-label svg {
+  color: var(--working);
+}
+.intent-summary p {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.intent-summary strong {
+  color: var(--fg-strong);
+  font-weight: 650;
+}
+.intent-advanced {
+  border-top: 1px solid var(--border);
+  padding-top: 11px;
+}
+.intent-advanced summary {
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.intent-advanced summary strong,
+.intent-advanced summary:hover {
+  color: var(--fg);
+}
+.intent-card-fields {
+  margin-top: 14px;
+}
+.intent-card-actions {
+  justify-content: flex-end;
 }
 .intent-card-field {
   display: flex;

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "jsonc-parser";
 import { buildOwnedIntegrationInstaller } from "./helpers/owned-integration-installer.ts";
@@ -273,10 +273,9 @@ if (command === "claude") {
   }
 });
 
-test("Gemini CLI is registered only while its preview flag is on, with the command ahead of its --", async t => {
-  // Gemini CLI 0.72.1 reads `gemini mcp add <name> -- <command> <args>` as a server whose command
-  // is `--`, so its argv puts the separator after the command (`McpSpec.commandSeparator`).
-  // `null` is a daemon that could not be asked: nothing registered, and not reported as off.
+test("Gemini registers nothing machine-wide, whatever its flag: agy takes Mission's server per session", async t => {
+  // Decision D4: Mission Control never writes `~/.gemini` or agy's config. The `gemini mcp add`
+  // integration is gone; each Gemini session gets Mission's server in `session/new` instead.
   for (const flagOn of [false, null, true]) {
     await t.test(flagOn === null ? "flag unknown" : flagOn ? "flag on" : "flag off", async t => {
       const home = tempDir("owned-gemini-");
@@ -293,29 +292,13 @@ test("Gemini CLI is registered only while its preview flag is on, with the comma
       const result = JSON.parse(execFileSync(process.execPath, [installer], {
         env: {...process.env, HOME: home, MISSION_HOME: join(home, "state"), MISSION_TEST_APP_ROOT: home,
           CLAUDE_SETTINGS_PATH: settingsPath, CLAUDE_CONFIG_DIR: join(home, ".claude"), GEMINI_CLI_HOME: home,
-          MISSION_CLAUDE_BIN: "/usr/bin/true", MISSION_CODEX_BIN: "/usr/bin/true", MISSION_GEMINI_BIN: fakeGemini},
+          MISSION_CLAUDE_BIN: "/usr/bin/true", MISSION_CODEX_BIN: "/usr/bin/true", MISSION_AGY_BIN: fakeGemini},
         encoding: "utf8",
       }));
       assert.equal(result.ok, true, result.message);
-      if (flagOn === null) {
-        assert.match(result.message, /Gemini CLI: could not confirm the gemini-integration preview flag with the running daemon, so nothing was registered\./);
-        assert.doesNotMatch(result.message, /preview feature is off/);
-        assert.throws(() => readFileSync(recorded, "utf8"), /ENOENT/);
-        return;
-      }
-      if (!flagOn) {
-        assert.match(result.message, /Gemini CLI: preview feature is off, so nothing was registered\./);
-        assert.throws(() => readFileSync(recorded, "utf8"), /ENOENT/);
-        return;
-      }
-      assert.match(result.message, /Gemini CLI: MCP review server registered\./);
-      const argv = readFileSync(recorded, "utf8").trimEnd().split("\n");
-      assert.deepEqual(argv.slice(0, 5), ["mcp", "add", "-s", "user", "mission-control"]);
-      const separator = argv.indexOf("--");
-      assert.ok(separator > 5, argv.join(" "));
-      assert.equal(argv[separator - 1], process.execPath, "the command precedes the separator");
-      assert.match(argv[separator + 1]!, /server\.mjs$/);
-      assert.ok(argv.slice(5, separator - 1).every((arg, i) => i % 2 === 1 || arg === "-e"), "env pairs come before the command");
+      assert.match(result.message, /Gemini \(Antigravity\): Mission Control's MCP server is passed to each session it launches, so nothing was registered\./);
+      assert.throws(() => readFileSync(recorded, "utf8"), /ENOENT/, "no gemini or agy command ran");
+      assert.equal(existsSync(join(home, ".gemini")), false, "nothing was written under ~/.gemini");
     });
   }
 });

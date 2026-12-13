@@ -200,6 +200,40 @@ export const MODEL_CATALOG: Record<AgentType, readonly ShippedHarnessModelChoice
   ],
 };
 
+/** One agy model as a shipped choice: Gemini 4 models take 1,048,576 tokens, Claude 1,000,000. */
+function agyModel(id: string, label: string, hint: string): ShippedHarnessModelChoice {
+  return { id, label, hint, provider: null, contextWindow: id.startsWith("claude-") ? 1_000_000 : 1_048_576, reasoning: true, inputModes: ["text", "image"] };
+}
+
+/**
+ * The Gemini harness's shipped models: the Antigravity CLI's own effort-suffixed ids, as agy
+ * 1.5.28 listed them for a Google AI Pro account (`spike-findings.md` answer 7). A Gemini
+ * session runs on `agy acp`, whose `session/set_model` takes only these, so the session pickers
+ * offer them until `agy models` answers. `MODEL_CATALOG.gemini` above stays the Gemini CLI's
+ * list for the offline runner, which still runs `gemini -p` until it moves to agy.
+ */
+export const AGY_MODEL_CATALOG: readonly ShippedHarnessModelChoice[] = [
+  agyModel("gemini-4-neon-high", "Gemini 4 Neon (High)", "most capable"),
+  agyModel("gemini-4-neon-medium", "Gemini 4 Neon (Medium)", "strong all-rounder"),
+  agyModel("gemini-4-neon-low", "Gemini 4 Neon (Low)", "faster Neon"),
+  agyModel("gemini-4-carbon-high", "Gemini 4 Carbon (High)", "balanced, deeper thinking"),
+  agyModel("gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)", "balanced everyday work"),
+  agyModel("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)", "fast"),
+  agyModel("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)", "fastest"),
+  agyModel("claude-opus-5-5-high", "Claude Opus 5.5 (High)", "Claude through Antigravity"),
+  agyModel("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)", "Claude through Antigravity"),
+];
+
+/**
+ * Each harness's shipped session models: what a session of that harness can be started on.
+ * Equal to `MODEL_CATALOG` except Gemini, whose sessions run on agy (`AGY_MODEL_CATALOG`).
+ * Session pickers and the harness registry read this; the offline runners read `MODEL_CATALOG`.
+ */
+export const HARNESS_MODEL_CATALOG: Record<AgentType, readonly ShippedHarnessModelChoice[]> = {
+  ...MODEL_CATALOG,
+  gemini: AGY_MODEL_CATALOG,
+};
+
 /**
  * The shipped catalog for one harness, with `extra` folded in when it isn't already there.
  *
@@ -213,7 +247,7 @@ export function modelChoicesFor(
   agent: AgentType,
   extra?: string | null,
 ): readonly ModelChoice[] {
-  const known = MODEL_CATALOG[agent];
+  const known = HARNESS_MODEL_CATALOG[agent];
   if (!extra || known.some((c) => c.id === extra)) return known;
   return [...known, { id: extra, label: modelLabel(extra) ?? extra, hint: "not in this build" }];
 }
@@ -230,8 +264,8 @@ export function modelChoicesFor(
  * `--model` flag naming a model it has never heard of.
  */
 export function modelBelongsToAnotherHarness(agent: AgentType, modelId: string): boolean {
-  if (MODEL_CATALOG[agent].some((choice) => choice.id === modelId)) return false;
-  return Object.entries(MODEL_CATALOG).some(
+  if (HARNESS_MODEL_CATALOG[agent].some((choice) => choice.id === modelId)) return false;
+  return Object.entries(HARNESS_MODEL_CATALOG).some(
     ([other, choices]) => other !== agent && choices.some((choice) => choice.id === modelId),
   );
 }

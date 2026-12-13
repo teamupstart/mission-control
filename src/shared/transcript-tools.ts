@@ -246,6 +246,10 @@ const DETAIL_KEYS: Record<string, readonly string[]> = {
   toolsearch: ["query"],
   artifact: ["file_path"],
   senduserfile: ["caption"],
+  // The Antigravity CLI's own tools spell their arguments in PascalCase (measured on agy 1.5.28,
+  // `probe-1.5.28.jsonl` and its transcript sample).
+  view_file: ["AbsolutePath"],
+  write_file: ["Path"],
 };
 /** Fallback for a tool we don't know (MCP servers, new built-ins). */
 const GENERIC_KEYS = ["description", "name", "file_path", "path", "pattern", "query", "url"];
@@ -254,10 +258,10 @@ const GENERIC_KEYS = ["description", "name", "file_path", "path", "pattern", "qu
  * The tools that run a command line, across harnesses.
  *
  * Claude calls it `Bash`; Codex records `exec` (and `exec_command`, `shell`, `local_shell`
- * depending on which tool the model reached for). They are one kind of call to a reader, and
+ * depending on which tool the model reached for); the Antigravity CLI calls it `run_command`. They are one kind of call to a reader, and
  * naming them here is what keeps that judgement in one place instead of in each rendering.
  */
-const SHELL_TOOLS = new Set(["bash", "bashoutput", "exec", "exec_command", "shell", "local_shell"]);
+const SHELL_TOOLS = new Set(["bash", "bashoutput", "exec", "exec_command", "shell", "local_shell", "run_command"]);
 /**
  * Where a shell call keeps its command line. First one present wins.
  *
@@ -265,8 +269,9 @@ const SHELL_TOOLS = new Set(["bash", "bashoutput", "exec", "exec_command", "shel
  * `tools.exec_command({ cmd: "…" })` call rather than a top-level field. Measured over 32 real
  * rollouts, reading these two keys names 598 of 927 calls - about 80% of `exec` calls, the rest
  * being `wait` (no command to name) and `apply_patch` payloads (a patch, not a command line).
+ * `CommandLine` is the Antigravity CLI's `run_command` argument.
  */
-const SHELL_KEYS = ["command", "cmd"];
+const SHELL_KEYS = ["command", "cmd", "CommandLine"];
 
 /** Display name for a tool: `mcp__chrome-devtools__click` reads `chrome-devtools:click`. */
 function chipName(name: string): string {

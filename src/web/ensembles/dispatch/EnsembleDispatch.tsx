@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AGENT_TYPES, type AgentType, type ThinkingLevel } from "@shared/types.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
-import { capabilitiesFor, harnessAvailable } from "@shared/harness-capabilities.ts";
+import { capabilitiesFor, carriesMissionMcp, harnessAvailable } from "@shared/harness-capabilities.ts";
 import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { useFeatureFlag } from "../../useFeatureFlag.ts";
 import { withAttachments } from "@shared/attachments.ts";
@@ -780,7 +780,7 @@ function Roster({
                     <option value="">Default agent</option>
                     {AGENT_TYPES.filter(
                       (a) =>
-                        (harnessAvailable(a, geminiEnabled) && capabilitiesFor(a).mcp !== null) ||
+                        (harnessAvailable(a, geminiEnabled) && carriesMissionMcp(a)) ||
                         a === agent,
                     ).map((a) => (
                       <option key={a} value={a}>

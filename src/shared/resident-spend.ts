@@ -22,8 +22,8 @@ export function residentModelSpendAvailable(agent: ResidentAgent, model: string 
     claude: () => model === null || ["opus", "sonnet", "haiku", "fable"].includes(model) ||
       CLAUDE_REPORTED_SPEND_MODELS.some((id) => id === coreModelId(model)),
     codex: () => standardTokenPrice(model) !== null,
-    // Gemini CLI reports tokens, priced from the versioned Gemini table; its default is a
-    // router (`auto`), whose model is unknown until it answers, so it is not priced.
+    // agy reports tokens, priced from the versioned Gemini table (api-equivalent). agy's own
+    // model ids that the table does not know are unpriced, so they cannot hold a cap.
     gemini: () => geminiTokenPrice(model) !== null,
   };
   return measurable[agent]();

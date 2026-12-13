@@ -60,14 +60,14 @@ const SAMPLES: Record<AgentType, DetectionSamples> = {
     ],
     wrapped: ["sh -c pi", "make pi"],
   },
+  // Gemini sessions run on Google's Antigravity CLI, a native `agy` binary.
   gemini: {
     native: [
-      "gemini",
-      "gemini --approval-mode auto_edit",
-      "/opt/homebrew/bin/gemini",
-      "node /opt/homebrew/lib/node_modules/@google/gemini-cli/dist/index.js",
+      "agy",
+      "agy --model gemini-4-neon-high",
+      "/Users/me/.local/bin/agy",
     ],
-    wrapped: ["sh -c gemini", "make gemini"],
+    wrapped: ["sh -c agy", "make agy"],
   },
 };
 

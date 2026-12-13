@@ -68,6 +68,11 @@ export const MECHANISM_PROSE: Record<StandingInstructionsMechanism, MechanismPro
     detail: "global GEMINI.md in a launch-private GEMINI_CLI_HOME",
     inTranscript: false,
   },
+  "agy-system-prompt-append": {
+    channel: "system prompt",
+    detail: "_meta.antigravity.systemPrompt.append",
+    inTranscript: false,
+  },
 };
 
 /** One `✓` line of the reach block: a harness · runtime pair and the channel it uses. */

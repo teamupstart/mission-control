@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 import type { PaneOption, PermissionMode, SdkSendDisposition } from "@shared/types.ts";
-import { normalizeGeminiTokenUsage } from "@shared/gemini-pricing.ts";
 import { opensPullRequest, pullRequestUrlsIn } from "@shared/pr-command.mjs";
 import { injectionFingerprint } from "../../injections.ts";
+import { OPERATOR_INPUT_TOOLS } from "../../ask-channel-prompt.ts";
 import { EventStream } from "../../sdk/event-stream.ts";
 import { AppServerClient } from "../codex/app-server/client.ts";
 import type { RequestId } from "../codex/app-server/protocol.ts";
@@ -37,63 +38,66 @@ import {
   type AcpToolCall,
   type AcpToolKind,
 } from "./acp-protocol.ts";
-import { classifyGeminiFailure, geminiFailureRemedy, geminiLaunchError, type GeminiFailure } from "./auth-diagnosis.ts";
-import { defaultGeminiSdkDeps, geminiAcpEnv, type GeminiSdkDeps } from "./sdk-deps.ts";
-import { GEMINI_TRUST_WORKSPACE_ENV, prepareGeminiAcpLaunch } from "./acp-launch.ts";
-import { prepareGeminiHomeOverlay } from "./home-overlay.ts";
 import {
-  geminiResidentAcpServers,
-  geminiResidentAllowlistArgs,
-  geminiResidentMcpProblem,
-  geminiUnsupportedRemoteServers,
-} from "./resident-mcp.ts";
-import { geminiContextWindowSize } from "./meta.ts";
+  classifyGeminiFailure,
+  geminiFailureRemedy,
+  geminiLaunchError,
+  isAgyQuotaRefusal,
+  redactGeminiDetail,
+  type GeminiFailure,
+} from "./auth-diagnosis.ts";
+import { defaultGeminiSdkDeps, type GeminiSdkDeps } from "./sdk-deps.ts";
+import { agySessionParams, prepareGeminiAcpLaunch, type GeminiAcpLaunch } from "./acp-launch.ts";
+import { prepareAgyGeminiDir } from "./agy-home.ts";
+import { GEMINI_PRICE_VERSION, estimateGeminiCostUsd } from "@shared/gemini-pricing.ts";
+import { geminiResidentAcpServers, geminiUnsupportedRemoteServers } from "./resident-mcp.ts";
+import { agyContextWindowSize } from "./meta.ts";
 import { CompactionCompletion, type CompactionResult } from "../compaction.ts";
 import type { StandingInstructionsMechanism } from "@shared/standing-instructions.ts";
-import { locateGeminiTranscriptByConversation } from "./transcript.ts";
+import { agyTranscriptPath } from "./transcript.ts";
 
-// Gemini CLI, driven EMBEDDED - `gemini --acp` over the Agent Client Protocol behind `SdkSpec`.
+// Gemini, driven EMBEDDED - the Antigravity CLI's `agy acp --disable-telemetry` over the Agent
+// Client Protocol behind `SdkSpec`. The one Gemini engine (decisions D1 and D10): the Gemini CLI
+// driver this replaced is gone, with no switch back.
 //
-// The fourth driver, and the second over a JSON-RPC subprocess: it reuses the Codex driver's
-// protocol-agnostic client (`AppServerClient`) and the `AppServerTransport` seam, because ACP
-// over stdio is line-framed JSON-RPC 2.0 and a second client would only be a second place for
-// framing bugs to live. What ACP MEANS stays here; `acp-protocol.ts` holds its vocabulary.
+// It reuses the Codex driver's protocol-agnostic client (`AppServerClient`) and the
+// `AppServerTransport` seam, because ACP over stdio is line-framed JSON-RPC 2.0 and a second
+// client would only be a second place for framing bugs to live. What ACP MEANS stays here;
+// `acp-protocol.ts` holds its vocabulary.
 //
 // ## What was measured, and what it decided
 //
-// Against `@google/gemini-cli@0.72.1` (`scripts/probe-gemini-harness.ts --acp`, recorded in
-// `test/fixtures/gemini/acp/probe-0.72.1.jsonl`, plus a reading of its bundled ACP agent):
+// Against agy 1.5.28 (`scripts/probe-antigravity.ts`, recorded in
+// `test/fixtures/antigravity/acp/probe-1.5.28.jsonl`, explained in
+// `docs/plans/gemini-antigravity-migration/spike-findings.md`):
 //
 //  - `session/prompt` answers only when the WHOLE turn is over. There is no acceptance frame,
 //    so a turn counts as accepted at the first sign of the agent working on it - a streamed
 //    chunk, a tool call, a permission ask - or at its response, whichever comes first.
-//  - A second `session/prompt` while one is running ABORTS the running one. Gemini has no
+//  - A second `session/prompt` while one is running would cut into it, and agy has no
 //    steering, so a message that arrives mid-turn is held in this driver's own FIFO and
 //    reported `queued`; each queued turn later produces its own `turn_done`.
-//  - `session/load` replays the conversation as `session/update` frames before it answers.
-//    Those are history, not work, and are ignored.
-//  - `session/set_mode` refuses `autoEdit` / `yolo` in a folder Gemini CLI does not trust
-//    ("Cannot enable privileged approval modes in an untrusted folder"). See `applyMode`.
-//  - Gemini CLI writes the same `~/.gemini/tmp/<project>/chats/` file in this mode that its
-//    terminal UI writes, so `geminiTranscript` reads an embedded session's turns with no arm
-//    of its own, and `gemini --resume <sessionId>` reopens it in a terminal.
+//  - `session/resume` reopens a conversation in a new process WITHOUT replaying it, and both it
+//    and `session/load` come back on the account's DEFAULT model, so the driver selects the
+//    session's model again after either (answer 10).
+//  - Permission asks offer exactly `allow_once` and `reject_once`, with string JSON-RPC ids
+//    (answer 4). Mission MCP calls arrive as agy's own `call_mcp_tool` and ask in `default`
+//    mode (answer 19); the operator-input tools are answered here, without a card.
+//  - `PromptResponse.usage` carries the turn's tokens, non-overlapping, on every model turn; a
+//    quota refusal streams a warning as its reply and carries none (answers 14 and 15). Tokens
+//    reach `usage_ledger` from here, as a turn identity and a per-model breakdown.
+//  - `auto` mode runs calls without asking. agy documents an `autoReview` marker on the calls
+//    its auto review escalates but never sent one in the probe (answer 6), so a call that ran
+//    in `auto` without an ask is marked auto-approved here, and the marker is read when sent.
 //
-// Mission's MCP server reaches each session through `session/new` / `session/load`
-// `mcpServers`, and a multi-repository task's secondary worktrees through
-// `--include-directories` on the agent process (`acp-launch.ts`). Standing instructions ride the
-// global memory file of a launch-private home (`home-overlay.ts`), because `GEMINI_SYSTEM_MD`
-// REPLACES Gemini CLI's whole system prompt rather than appending to it. Usage reaches
-// `usage_ledger` through the chat file Gemini CLI writes (`geminiUsage`), never through this
-// driver.
-//
-// A Resident's pinned MCP set rides `session/new` too, in a home that declares none of the
-// operator's servers, under an allowlist of exactly those names (`resident-mcp.ts`). ACP has no
-// compaction request and no way to close a session - an abandoned session keeps its MCP servers
-// running, and a launcher entry's credential is single-use - so `compact` asks for a summary,
-// starts a NEW `gemini --acp` process with fresh credentials, opens a session there seeded with
-// the summary, and closes the old process with every server it started.
+// Mission's MCP server, a Resident's pinned set, the secondary worktrees of a multi-repo task
+// and the standing instructions all ride each session's parameters (`acp-launch.ts`): nothing is
+// written to agy's settings (D4). A Resident's isolation and a session skill folder need a
+// private `--gemini-dir` (`agy-home.ts`). `compact` asks for a summary, starts a NEW `agy acp`
+// process with fresh credentials, opens a session there seeded with the summary, and closes the
+// old process with every server it started.
 
-/** The three rows an approval offers - the same spellings the Claude and Codex drivers use. */
+/** The rows an approval offers - the same spellings the Claude and Codex drivers use. */
 const ACCEPT_LABEL = "Yes";
 const ACCEPT_ALWAYS_LABEL = "Yes, and don't ask again";
 const DECLINE_LABEL = "No";
@@ -104,11 +108,18 @@ const ACTIVITY_CAP = 120;
 const APPROVAL_PROMPT_CAP = 2000;
 /** Tool calls remembered for activity lines and PR evidence. A turn rarely runs dozens. */
 const TOOL_CALL_CAP = 256;
+/** How much of a turn's reply is kept to recognise agy's quota refusal. */
+const REPLY_PREFIX_CAP = 1024;
+/** How long `session/close` may take before a stop goes on without it. */
+const CLOSE_SESSION_TIMEOUT_MS = 2000;
 
 /** The client we identify as on the wire. */
 export const GEMINI_CLIENT_INFO = { name: "mission-control", title: "Mission Control", version: "1" };
 
-/** Image types Gemini accepts inline, mapped from the upload's extension. */
+/** agy's own tool for calling a client-provided MCP tool (spike answer 19). */
+const AGY_MCP_TOOL = "call_mcp_tool";
+
+/** Image types agy accepts inline, mapped from the upload's extension. */
 const IMAGE_MEDIA_TYPES: Readonly<Record<string, string>> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -118,31 +129,37 @@ const IMAGE_MEDIA_TYPES: Readonly<Record<string, string>> = {
 };
 
 /**
- * Mission Control's permission modes as Gemini CLI's ACP session modes.
- *
- * The same four the terminal path spells as `--approval-mode` (`default`, `auto_edit`, `plan`,
- * `yolo`), in ACP's own camel-cased ids - measured: `session/new` lists `default`, `autoEdit`,
- * `yolo` and, where plan mode is enabled, `plan`. A mode outside this table (a Claude-only
- * `dontAsk`, a Codex profile) maps to nothing and leaves Gemini CLI's own default standing.
+ * Mission Control's permission modes as agy's ACP session modes (spike answer 5: `default`,
+ * `accept-edits`, `auto`, `plan`). `bypassPermissions` has no ACP mode: it is agy's
+ * `--dangerously-skip-permissions` launch flag (`acp-launch.ts`), so it maps to nothing here and
+ * cannot be entered or left on a running session. A mode outside this table (a Claude-only
+ * `dontAsk`, a Codex profile) maps to nothing and leaves agy's own default standing.
  */
 const ACP_MODES = {
   default: "default",
-  acceptEdits: "autoEdit",
+  acceptEdits: "accept-edits",
   plan: "plan",
-  bypassPermissions: "yolo",
+  auto: "auto",
 } as const satisfies Partial<Record<PermissionMode, string>>;
 
 /** How much each ACP mode lets the agent do without asking. Lower is more restrictive. */
-const MODE_PERMISSIVENESS: Readonly<Record<string, number>> = { plan: 0, default: 1, autoEdit: 2, yolo: 3 };
+const MODE_PERMISSIVENESS: Readonly<Record<string, number>> = { plan: 0, default: 1, "accept-edits": 2, auto: 3 };
 
 const MODE_LABELS: Readonly<Record<string, string>> = {
   default: "Default",
-  autoEdit: "Auto Edit",
+  "accept-edits": "Accept edits",
   plan: "Plan",
-  yolo: "YOLO",
+  auto: "Auto",
 };
 
-/** The ACP mode id for a permission mode, or null when Gemini has none. */
+/** The settled card's line for the calls a turn ran without asking, or null when there were none. */
+function autoApprovedNote(titles: readonly string[]): string | null {
+  if (titles.length === 0) return null;
+  const shown = titles.slice(0, 2).join("; ");
+  return clip(`agy auto-approved ${titles.length === 1 ? "1 call" : `${titles.length} calls`}: ${shown}${titles.length > 2 ? "; …" : ""}`);
+}
+
+/** The ACP mode id for a permission mode, or null when agy has none. */
 export function geminiAcpMode(mode: PermissionMode | null): string | null {
   if (!mode) return null;
   return (ACP_MODES as Partial<Record<PermissionMode, string>>)[mode] ?? null;
@@ -175,66 +192,64 @@ export function toolActivity(call: Pick<AcpToolCall, "title" | "kind">): string 
   return clip(title) ?? verb;
 }
 
-/**
- * The ticker line for a thought. Gemini CLI renders each thought as `**subject**\ndescription`;
- * the subject is the one-line summary the terminal UI shows too.
- */
+/** The ticker line for a thought. A thought that opens with `**subject**` shows the subject. */
 export function thoughtActivity(text: string): string {
   const subject = /^\s*\*\*(.+?)\*\*/.exec(text)?.[1]?.trim();
   return clip(subject ? `Thinking: ${subject}` : "Thinking") ?? "Thinking";
 }
 
-/**
- * A turn's usage, flattened for the card's chip.
- *
- * Through `normalizeGeminiTokenUsage`, the one place Gemini token fields become the ledger's
- * non-overlapping convention: input EXCLUDES cached reads, output INCLUDES thinking tokens.
- * No `turnId` and no `models`, which keeps this out of `usage_ledger`: the chat file Gemini CLI
- * writes in this mode records every request's tokens, and `geminiUsage` is the one writer that
- * bills them, for this runtime and the terminal alike (cross-phase contract 5). Reporting them
- * here as well would count every turn twice. `costUsd` is null because Gemini CLI reports
- * tokens, not money.
- */
-export function usageFrom(response: AcpPromptResponse, fallbackModel: string | null): SdkUsage | null {
-  const usage = response.usage;
-  if (!usage) return null;
-  const split = normalizeGeminiTokenUsage({
-    promptTokenCount: usage.inputTokens ?? 0,
-    candidatesTokenCount: usage.outputTokens ?? 0,
-    cachedContentTokenCount: usage.cachedReadTokens ?? 0,
-    thoughtsTokenCount: usage.thoughtTokens ?? 0,
-  });
-  if (!split) return null;
-  return {
-    input: split.input,
-    output: split.output,
-    cacheRead: split.cacheRead,
-    cacheWrite: 0,
-    reasoningOutput: split.reasoningOutput,
-    modelId: servedModel(response) ?? fallbackModel,
-    costUsd: null,
-  };
+function tokens(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
 }
 
-/** The one model a turn was served by, when Gemini CLI's quota metadata names exactly one. */
-function servedModel(response: AcpPromptResponse): string | null {
-  const models = new Set(
-    (response._meta?.quota?.model_usage ?? [])
-      .map((entry) => (typeof entry?.model === "string" ? entry.model.trim() : ""))
-      .filter(Boolean),
-  );
-  return models.size === 1 ? [...models][0]! : null;
+/**
+ * A turn's usage, for the card's chip and, with a `turnId`, for `usage_ledger`.
+ *
+ * agy's counts already follow the ledger's non-overlapping convention (spike answer 14): input
+ * EXCLUDES cached reads and writes, and output carries any thinking tokens, which are also
+ * reported as `reasoningOutput`. Nothing is subtracted. agy reports tokens, not money, so the
+ * turn is valued as Gemini turns always were: at Google's Standard API rates for a model the
+ * versioned price table knows (`api-equivalent`), and unpriced otherwise. Cached writes are
+ * billed as prompt input there. Pricing a turn by its sign-in method is Phase 5's. Null when the
+ * turn carried no usage - a quota refusal - so no row is written.
+ */
+export function usageFrom(response: AcpPromptResponse, modelId: string | null, turnId?: string): SdkUsage | null {
+  const usage = response.usage;
+  if (!usage || typeof usage !== "object") return null;
+  const input = tokens(usage.inputTokens);
+  const output = tokens(usage.outputTokens);
+  const cacheRead = tokens(usage.cachedReadTokens);
+  const cacheWrite = tokens(usage.cachedWriteTokens);
+  const reasoningOutput = tokens(usage.thoughtTokens);
+  if (input + output + cacheRead + cacheWrite === 0) return null;
+  const costUsd = estimateGeminiCostUsd(modelId, { input: input + cacheWrite, cacheRead, output });
+  const apiEquivalent = costUsd === null ? {} : { apiEquivalent: { costUsd, pricingVersion: GEMINI_PRICE_VERSION } };
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    reasoningOutput,
+    modelId,
+    costUsd,
+    ...(turnId
+      ? {
+          turnId,
+          models: [{ modelId: modelId ?? "", input, output, reasoningOutput, cacheRead, cacheWrite, reportedCostUsd: null, ...apiEquivalent }],
+        }
+      : {}),
+  };
 }
 
 /** Why a turn stopped short, in the words a card can show, or null for an ordinary end. */
 function stopNote(reason: AcpPromptResponse["stopReason"]): string | null {
   switch (reason) {
     case "max_tokens":
-      return "Gemini CLI stopped: the conversation reached its context limit";
+      return "agy stopped: the conversation reached its context limit";
     case "max_turn_requests":
-      return "Gemini CLI stopped: the turn reached its request limit or a loop was detected";
+      return "agy stopped: the turn reached its request limit";
     case "refusal":
-      return "Gemini CLI stopped: the model declined to continue";
+      return "agy stopped: the model declined to continue";
     default:
       return null;
   }
@@ -243,32 +258,39 @@ function stopNote(reason: AcpPromptResponse["stopReason"]): string | null {
 /** The session-scoped "always" option, never one that saves a rule for every future session. */
 function sessionAllowOption(options: readonly AcpPermissionOption[]): AcpPermissionOption | null {
   const always = options.filter((o) => o.kind === "allow_always" && !o.optionId.endsWith("_and_save"));
-  return (
-    always.find((o) => o.optionId === "proceed_always") ??
-    always.find((o) => o.optionId === "proceed_always_tool") ??
-    always[0] ??
-    null
-  );
+  return always[0] ?? null;
 }
 
 const ASK_HEADINGS: Readonly<Record<AcpToolKind, string>> = {
-  read: "Gemini CLI wants to read a file.",
-  edit: "Gemini CLI wants to edit a file.",
-  delete: "Gemini CLI wants to delete a file.",
-  move: "Gemini CLI wants to move a file.",
-  search: "Gemini CLI wants to search.",
-  execute: "Gemini CLI wants to run a command.",
-  think: "Gemini CLI wants to use a tool.",
-  fetch: "Gemini CLI wants to fetch from the web.",
-  switch_mode: "Gemini CLI wants to change its approval mode.",
-  other: "Gemini CLI wants to use a tool.",
+  read: "Gemini wants to read a file.",
+  edit: "Gemini wants to edit a file.",
+  delete: "Gemini wants to delete a file.",
+  move: "Gemini wants to move a file.",
+  search: "Gemini wants to search.",
+  execute: "Gemini wants to run a command.",
+  think: "Gemini wants to use a tool.",
+  fetch: "Gemini wants to fetch from the web.",
+  switch_mode: "Gemini wants to change its approval mode.",
+  other: "Gemini wants to use a tool.",
 };
 
-/** What a human is being asked to approve, in the words Gemini CLI's own prompt would use. */
+/** The MCP server and tool an agy `call_mcp_tool` call names, or null for any other call. */
+export function agyMcpCall(call: Pick<AcpToolCall, "name" | "args" | "rawInput" | "title">): { server: string; tool: string } | null {
+  const args = (call.args && typeof call.args === "object" ? call.args : null)
+    ?? (call.rawInput && typeof call.rawInput === "object" && !Array.isArray(call.rawInput) ? call.rawInput as Record<string, unknown> : null);
+  const named = call.name === AGY_MCP_TOOL || /^MCP Tool\b/.test(call.title ?? "");
+  if (!named || !args) return null;
+  const server = typeof args.ServerName === "string" ? args.ServerName : "";
+  const tool = typeof args.ToolName === "string" ? args.ToolName : "";
+  return server && tool ? { server, tool } : null;
+}
+
+/** What a human is being asked to approve, in the words agy's own prompt would use. */
 export function permissionPrompt(call: AcpToolCall): string {
-  const parts = [ASK_HEADINGS[call.kind ?? "other"] ?? ASK_HEADINGS.other];
+  const mcp = agyMcpCall(call);
+  const parts = [mcp ? `Gemini wants to use the MCP tool ${mcp.tool} from ${mcp.server}.` : ASK_HEADINGS[call.kind ?? "other"] ?? ASK_HEADINGS.other];
   const title = call.title?.trim();
-  if (title) parts.push(title);
+  if (title && !mcp) parts.push(title);
   const paths = (call.locations ?? []).map((l) => l?.path).filter((p): p is string => typeof p === "string" && !!p);
   const diffs: string[] = [];
   const notes: string[] = [];
@@ -288,11 +310,12 @@ export function permissionPrompt(call: AcpToolCall): string {
 }
 
 /**
- * A permission ask as the rows a card offers, and which Gemini option each row selects.
+ * A permission ask as the rows a card offers, and which agy option each row selects.
  *
- * "No" is always offered. When Gemini CLI listed no reject option it maps to `cancelled`,
- * which Gemini treats exactly as its own Reject: a refusal must always be possible, and an
- * ask nobody answered must never read as approval.
+ * "No" is always offered. When agy listed no reject option it maps to `cancelled`, which agy
+ * treats exactly as its own reject: a refusal must always be possible, and an ask nobody
+ * answered must never read as approval. agy 1.5.28 offers no "always" option (answer 4); one a
+ * later build adds is offered only when it is session-scoped.
  */
 export function permissionRows(options: readonly AcpPermissionOption[]): {
   rows: PaneOption[];
@@ -316,10 +339,22 @@ export function permissionRows(options: readonly AcpPermissionOption[]): {
   return { rows, choices };
 }
 
+/**
+ * Whether agy's own auto review marked this call approved. The shape is documented, not
+ * measured (spike answer 6): a bare `true`, or an object whose `approved` or `decision` says so.
+ */
+export function autoReviewApproved(call: Pick<AcpToolCall, "_meta">): boolean {
+  const review = call._meta?.antigravity?.autoReview;
+  if (review === true) return true;
+  if (!review || typeof review !== "object") return false;
+  if (review.approved === true) return true;
+  return typeof review.decision === "string" && /^(?:allow|approve|accept)/i.test(review.decision);
+}
+
 /** Read one upload into an ACP image block, or refuse it by name rather than silently. */
 async function imageBlock(path: string, mediaType: string | null): Promise<AcpContentBlock> {
   const type = mediaType ?? IMAGE_MEDIA_TYPES[extname(path).toLowerCase()] ?? null;
-  if (!type || !type.startsWith("image/")) throw new Error(`Gemini CLI cannot tell what kind of image ${path} is`);
+  if (!type || !type.startsWith("image/")) throw new Error(`agy cannot tell what kind of image ${path} is`);
   return { type: "image", data: (await readFile(path)).toString("base64"), mimeType: type };
 }
 
@@ -331,13 +366,23 @@ interface PendingAsk {
   choices: Map<string, string | null>;
 }
 
-/** The turn Gemini CLI is running for us, from `session/prompt` to its response. */
+/** The turn agy is running for us, from `session/prompt` to its response. */
 interface ActiveTurn {
   sessionId: string;
   accepted: boolean;
   /** Set by `interrupt`: an ask still in transit for this turn is answered `cancelled`. */
   cancelling: boolean;
-  accept(): void;
+  accept(delivered?: boolean): void;
+  /** The model selected when the prompt was sent, used to price its usage. */
+  modelId: string | null;
+  /** The start of the reply, where agy emits its quota warning (spike answer 15). */
+  replyPrefix: string;
+  /** agy's `messageId` of the newest reply chunk (`step-N`), the turn's ledger identity. */
+  lastMessageId: string | null;
+  /** Tool calls that asked permission this turn: a call that ran without asking was auto-approved. */
+  asked: Set<string>;
+  /** Titles of calls `auto` mode, or agy's own auto review, approved without an ask. */
+  autoApproved: string[];
   /** The agent's reply text, collected only for a turn this driver reads itself (compaction). */
   chunks?: string[];
   /** Called once when the turn ends, after its `turn_done`. */
@@ -350,13 +395,34 @@ interface LaunchConfig {
   permissionMode: PermissionMode | null;
   imagesAccepted: boolean;
   /**
-   * Mission's server and a Resident's pinned set, registered on every session this process
-   * opens. Rebuilt for each process start, because a pinned launcher credential is single-use.
+   * Mission's server and a Resident's pinned set for the conversation this handle serves.
+   * Every new conversation, including a fork, receives its own single-use tickets.
    */
   mcpServers: AcpMcpServer[];
+  /** The secondary worktrees and the standing instructions every session of this launch carries. */
+  launch: Pick<GeminiAcpLaunch, "additionalDirectories" | "sessionMeta">;
+  /** Used in a new conversation's first turn when the process cannot append a system prompt. */
+  standingInstructions: string;
+  /** Mission's MCP server name, whose `autoAllowTools` run without an approval card. */
+  missionServer: string | null;
+  /** The operator-input tools and this launch's preapproved Mission tools. */
+  autoAllowTools: ReadonlySet<string>;
+  /** What this process's `initialize` advertised. */
+  capabilities: { resume: boolean; close: boolean; fork: boolean };
 }
 
-/** One running `gemini --acp`, initialized and pumping. */
+/** What one process's `initialize` says this driver may use. */
+function sessionCapabilities(init: AcpInitializeResponse): LaunchConfig["capabilities"] {
+  const caps = init.agentCapabilities?.sessionCapabilities;
+  const offered = (value: unknown): boolean => value === true || (!!value && typeof value === "object");
+  return { resume: offered(caps?.resume), close: offered(caps?.close), fork: offered(caps?.fork) };
+}
+
+function supportsStandingAppend(init: AcpInitializeResponse): boolean {
+  return init.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true;
+}
+
+/** One running `agy acp`, initialized and pumping. */
 export interface GeminiProcess {
   client: AppServerClient;
   pumping: Promise<void>;
@@ -366,13 +432,13 @@ export interface GeminiProcess {
 /** How a session starts a replacement process, and what each start registers. */
 interface GeminiRestart {
   start(): Promise<GeminiProcess>;
-  /** This start's MCP servers. Mints a pinned set's credentials, so call it once per start. */
+  /** Mint a fresh set of the pinned MCP entries immediately before opening a conversation. */
   mcpServers(init: AcpInitializeResponse): AcpMcpServer[];
-  /** A Resident's launcher credentials cannot serve a second session on one process. */
+  /** A Resident's launcher credentials are consumed when its session starts. */
   everyNewSession: boolean;
 }
 
-/** The turn that asks Gemini CLI for the summary a compacted session continues from. */
+/** The turn that asks agy for the summary a compacted session continues from. */
 export function geminiCompactionPrompt(focus: string): string {
   return [
     "Mission Control is compacting this conversation. A new session will continue from your summary alone.",
@@ -392,7 +458,7 @@ export function geminiCompactedSeed(summary: string): string {
 }
 
 /**
- * One embedded Gemini session: one `gemini --acp` process, one ACP session at a time.
+ * One embedded Gemini session: one `agy acp` process, one ACP session at a time.
  *
  * Everything the supervisor can do to it is a method on `SdkSessionHandle`; everything it
  * learns arrives on `events`.
@@ -405,13 +471,14 @@ class GeminiSdkSession implements SdkSessionHandle {
   private readonly pending = new Map<string, PendingAsk>();
   /** Turns accepted while another was running, oldest first. Each owes one `turn_done`. */
   private readonly queue: AcpContentBlock[][] = [];
-  private readonly tools = new Map<string, { title: string; kind: AcpToolKind | undefined }>();
+  private readonly tools = new Map<string, { title: string; kind: AcpToolKind | undefined; autoApproved: boolean }>();
   /** ACP sessions this process abandoned to a clear. Their late frames belong to nobody. */
   private readonly retired = new Set<string>();
   private sessionId: string | null = null;
   private turn: ActiveTurn | null = null;
   /** True while `session/load` replays history, which is not work. */
   private loading = false;
+  private pendingStandingInstructions = "";
   private clearing = false;
   private stopped = false;
   private modelId: string | null = null;
@@ -434,6 +501,7 @@ class GeminiSdkSession implements SdkSessionHandle {
     private client: AppServerClient,
     private pumping: Promise<void>,
     private config: LaunchConfig,
+    private init: AcpInitializeResponse,
     private readonly restart: GeminiRestart | null = null,
   ) {}
 
@@ -456,37 +524,48 @@ class GeminiSdkSession implements SdkSessionHandle {
 
   // ---- startup, called only by `launch` ------------------------------------------------
 
+  /** The parameters every session this launch opens carries. */
+  private sessionParams(mcpServers = this.config.mcpServers, init = this.init): ReturnType<typeof agySessionParams> {
+    const launch = this.config.launch;
+    return agySessionParams(
+      supportsStandingAppend(init) ? launch : { ...launch, sessionMeta: undefined },
+      this.config.cwd,
+      mcpServers,
+    );
+  }
+
+  private standingInstructionsForNextTurn(): string {
+    return supportsStandingAppend(this.init) ? "" : this.config.standingInstructions;
+  }
+
   async open(resume: string | null): Promise<void> {
     if (resume) {
-      // Bound BEFORE the call, so the history it replays is recognised as ours and ignored.
+      // `session/resume` where agy offers it: it reopens WITHOUT replaying the history (spike
+      // answer 10). `session/load` otherwise, bound BEFORE the call so the history it replays
+      // is recognised as ours and ignored.
+      const method = this.config.capabilities.resume ? ACP_METHODS.sessionResume : ACP_METHODS.sessionLoad;
       this.sessionId = resume;
-      this.loading = true;
+      this.loading = method === ACP_METHODS.sessionLoad;
       let loaded: AcpLoadSessionResponse;
       try {
-        loaded = await this.client.request<AcpLoadSessionResponse>(ACP_METHODS.sessionLoad, {
-          sessionId: resume,
-          cwd: this.config.cwd,
-          mcpServers: this.config.mcpServers,
-        });
+        loaded = await this.client.request<AcpLoadSessionResponse>(method, { sessionId: resume, ...this.sessionParams() });
       } catch (err) {
-        throw geminiLaunchError(`reopen conversation ${resume}`, err, true);
+        throw geminiLaunchError(`reopen conversation ${resume}`, err);
       } finally {
         this.loading = false;
       }
+      // agy reopens on the account's default model, not the session's: select it again.
       await this.configure(loaded?.modes ?? null, loaded?.models?.currentModelId ?? null);
       return;
     }
     let created: AcpNewSessionResponse;
     try {
-      created = await this.client.request<AcpNewSessionResponse>(ACP_METHODS.sessionNew, {
-        cwd: this.config.cwd,
-        mcpServers: this.config.mcpServers,
-      });
+      created = await this.client.request<AcpNewSessionResponse>(ACP_METHODS.sessionNew, this.sessionParams());
     } catch (err) {
       throw geminiLaunchError("start a session", err);
     }
     if (!created || typeof created.sessionId !== "string" || !created.sessionId) {
-      throw new Error("Gemini CLI started a session without naming it");
+      throw new Error("agy started a session without naming it");
     }
     this.sessionId = created.sessionId;
     await this.configure(created.modes ?? null, created.models?.currentModelId ?? null);
@@ -505,8 +584,7 @@ class GeminiSdkSession implements SdkSessionHandle {
       }
       this.modelId = this.config.model;
     } else {
-      // `auto` is Gemini CLI's router, not a model - the transcript names the one it chose.
-      this.modelId = currentModel && currentModel !== "auto" ? currentModel : null;
+      this.modelId = currentModel || null;
     }
     this.currentModeId = modes?.currentModeId ?? null;
     await this.applyMode(this.config.permissionMode, modes);
@@ -515,13 +593,11 @@ class GeminiSdkSession implements SdkSessionHandle {
   /**
    * Put the session in the requested approval mode - or explain, on the card, why not.
    *
-   * Gemini CLI refuses `autoEdit` and `yolo` in a folder it has not been told to trust, and a
-   * dispatched worktree is a new folder. Failing the launch there would make every default
-   * dispatch fail, so a refusal that leaves the session MORE restrictive than asked continues
-   * in Gemini's mode and says so - every tool Gemini would have auto-approved is then asked in
-   * the Attention Inbox instead, which is the direction no operator is surprised by. A refusal
-   * that would leave it LESS restrictive (plan mode unavailable, so it would run in default)
-   * rejects the launch, because a read-only session that can write is not a degradation.
+   * A refusal that leaves the session MORE restrictive than asked continues in agy's mode and
+   * says so - every tool agy would have auto-approved is then asked in the Attention Inbox
+   * instead, which is the direction no operator is surprised by. A refusal that would leave it
+   * LESS restrictive (plan mode unavailable, so it would run in default) rejects the launch,
+   * because a read-only session that can write is not a degradation.
    */
   private async applyMode(requested: PermissionMode | null, modes: AcpSessionModes | null): Promise<void> {
     const target = geminiAcpMode(requested);
@@ -530,7 +606,7 @@ class GeminiSdkSession implements SdkSessionHandle {
     const available = modes?.availableModes?.map((m) => m.id) ?? null;
     let refusal: string | null = null;
     if (available && !available.includes(target)) {
-      refusal = "this Gemini CLI does not offer that mode here";
+      refusal = "this agy does not offer that mode here";
     } else {
       try {
         await this.client.request(ACP_METHODS.sessionSetMode, { sessionId, modeId: target });
@@ -543,23 +619,24 @@ class GeminiSdkSession implements SdkSessionHandle {
     const current = this.currentModeId;
     const wanted = MODE_LABELS[target] ?? target;
     if (current && current in MODE_PERMISSIVENESS && MODE_PERMISSIVENESS[current]! <= MODE_PERMISSIVENESS[target]!) {
-      this.notice = clip(`Gemini CLI kept ${MODE_LABELS[current] ?? current} approvals instead of ${wanted}: ${refusal}`, 300);
+      this.notice = clip(`agy kept ${MODE_LABELS[current] ?? current} approvals instead of ${wanted}: ${refusal}`, 300);
       console.warn(`[sdk] gemini ${this.notice}`);
       return;
     }
-    throw new Error(`Gemini CLI could not switch this session to ${wanted} approvals: ${refusal}`);
+    throw new Error(`agy could not switch this session to ${wanted} approvals: ${refusal}`);
   }
 
-  /** Tell the daemon which Gemini conversation this card is. */
+  /** Tell the daemon which agy conversation this card is. */
   bind(cleared = false): void {
     const sessionId = this.requireSession();
+    const transcript = agyTranscriptPath(sessionId);
     this.out.emit({
       kind: "bound",
       agentSessionId: sessionId,
-      // Gemini CLI does not report the chat file, and a new session has none until its first
-      // message - so this is the file when it already exists (a resume) and null otherwise,
-      // where `geminiTranscript.locate` finds it later by this same session id.
-      transcriptPath: locateGeminiTranscriptByConversation({ cwd: this.config.cwd, agentSessionId: sessionId }),
+      // agy writes the transcript at a path its conversation id decides (`transcript.ts`), but a
+      // new session has none until its first turn - so this is the file when it already exists
+      // (a resume) and null otherwise, where `geminiTranscript.locate` finds it by the same id.
+      transcriptPath: existsSync(transcript) ? transcript : null,
       modelId: this.modelId,
       pid: this.client.pid,
       ...(cleared ? { cleared: true as const } : {}),
@@ -576,12 +653,12 @@ class GeminiSdkSession implements SdkSessionHandle {
   // ---- delivery ------------------------------------------------------------------------
 
   /**
-   * Deliver a turn, and say what Gemini CLI will do with it.
+   * Deliver a turn, and say what agy will do with it.
    *
    * `queued` rather than `steered` while a turn is running, and the difference is the
    * supervisor's to act on: a queued turn keeps its completion reservation, because it will
-   * end in a `turn_done` of its own. Sending it on to Gemini CLI instead would CANCEL the
-   * running turn - ACP's `session/prompt` aborts whatever prompt is in flight.
+   * end in a `turn_done` of its own. Sending it on to agy instead would cut into the running
+   * turn: ACP has one prompt in flight per session.
    */
   async send(turn: SdkTurn): Promise<SdkSendDisposition> {
     this.requireSession();
@@ -595,7 +672,7 @@ class GeminiSdkSession implements SdkSessionHandle {
     return "started";
   }
 
-  /** Start a turn only while Gemini CLI is positively idle, and deliver nothing otherwise. */
+  /** Start a turn only while agy is positively idle, and deliver nothing otherwise. */
   async sendIfIdle(turn: SdkTurn): Promise<"started" | null> {
     this.requireSession();
     if (this.busy()) return null;
@@ -612,7 +689,7 @@ class GeminiSdkSession implements SdkSessionHandle {
   private async blocks(turn: SdkTurn): Promise<AcpContentBlock[]> {
     const images = turn.images ?? [];
     if (images.length && !this.config.imagesAccepted) {
-      throw new Error("this Gemini CLI does not accept images in a prompt");
+      throw new Error("this agy does not accept images in a prompt");
     }
     const encoded = await Promise.all(images.map((image) => imageBlock(image.path, image.mediaType)));
     // Text last, as the composer sends a pasted image followed by the sentence about it.
@@ -620,11 +697,11 @@ class GeminiSdkSession implements SdkSessionHandle {
   }
 
   /**
-   * Hand a prompt to Gemini CLI, resolving when it has visibly ACCEPTED it.
+   * Hand a prompt to agy, resolving when it has visibly ACCEPTED it.
    *
-   * A direct turn that fails before Gemini CLI shows any sign of working on it REJECTS: nothing
+   * A direct turn that fails before agy shows any sign of working on it REJECTS: nothing
    * ran, and the supervisor retires its reservation on the rejection, so no `turn_done` is owed.
-   * The one exception is capacity - Gemini CLI's own retries are spent and the work is
+   * The one exception is capacity - agy's own retries are spent and the work is
    * unfinished - which resolves and then reports a capacity `turn_done`, so the supervisor's
    * retry backstop takes it from there. A QUEUED turn was already acknowledged as `queued`, so
    * every way it can end is a `turn_done`.
@@ -637,13 +714,21 @@ class GeminiSdkSession implements SdkSessionHandle {
       resolveAccepted = resolve;
       rejectAccepted = reject;
     });
+    const standing = this.pendingStandingInstructions;
+    const prompt: AcpContentBlock[] = standing ? [{ type: "text", text: standing }, ...blocks] : blocks;
     const active: ActiveTurn = {
       sessionId,
       accepted: false,
       cancelling: false,
+      modelId: this.modelId,
+      replyPrefix: "",
+      lastMessageId: null,
+      asked: new Set(),
+      autoApproved: [],
       ...read,
-      accept() {
+      accept: (delivered = true) => {
         if (active.accepted) return;
+        if (standing && delivered && this.sessionId === sessionId) this.pendingStandingInstructions = "";
         active.accepted = true;
         resolveAccepted();
       },
@@ -652,7 +737,7 @@ class GeminiSdkSession implements SdkSessionHandle {
     this.activity = null;
     this.publish("working");
     this.client
-      .request<AcpPromptResponse>(ACP_METHODS.sessionPrompt, { sessionId, prompt: blocks })
+      .request<AcpPromptResponse>(ACP_METHODS.sessionPrompt, { sessionId, prompt })
       .then(
         (response) => {
           active.accept();
@@ -668,7 +753,7 @@ class GeminiSdkSession implements SdkSessionHandle {
             this.drain();
             return;
           }
-          active.accept();
+          active.accept(false);
           this.finishTurn(active, null, failure);
         },
       );
@@ -676,24 +761,34 @@ class GeminiSdkSession implements SdkSessionHandle {
   }
 
   /** Close out a turn exactly once, then start whatever was queued behind it. */
-  private finishTurn(active: ActiveTurn, response: AcpPromptResponse | null, failure: GeminiFailure | null): void {
+  private finishTurn(active: ActiveTurn, response: AcpPromptResponse | null, reported: GeminiFailure | null): void {
     if (this.turn !== active) return;
+    let failure = reported;
     this.turn = null;
     this.tools.clear();
-    // An ask can only outlive its turn if Gemini CLI abandoned it; never leave it on a card.
+    // An ask can only outlive its turn if agy abandoned it; never leave it on a card.
     this.cancelPending(active.sessionId);
-    const usage = response ? usageFrom(response, this.modelId) : null;
-    if (usage?.modelId) this.modelId = usage.modelId;
+    // The turn's ledger identity: agy's own step id for the reply, which no other turn of this
+    // conversation shares, or a fresh one when the turn streamed no reply.
+    const turnId = `${active.sessionId}:${active.lastMessageId ?? randomUUID()}`;
+    const usage = response ? usageFrom(response, active.modelId, turnId) : null;
+    if (!failure && response && isAgyQuotaRefusal(active.replyPrefix)) {
+      failure = { kind: "quota", message: redactGeminiDetail(active.replyPrefix), code: null };
+    }
     // A maintenance turn this driver reads itself (`done`) reports its failure to its own caller:
     // a capacity failure here must not arm the supervisor's ordinary continuation as well.
     const capacity = failure?.kind === "capacity" && !active.done;
     this.out.emit({
       kind: "turn_done",
       usage,
-      ...(capacity ? { failure: { kind: "capacity" as const, message: failure.message } } : {}),
+      ...(capacity && failure ? { failure: { kind: "capacity" as const, message: failure.message } } : {}),
     });
     if (failure && failure.kind !== "capacity") this.activity = clip(failureSentence(failure), 300);
-    else this.activity = (response ? stopNote(response.stopReason) : null) ?? this.takeNotice();
+    else {
+      this.activity = (response ? stopNote(response.stopReason) : null)
+        ?? autoApprovedNote(active.autoApproved)
+        ?? this.takeNotice();
+    }
     active.done?.(response, failure);
     this.drain();
   }
@@ -713,7 +808,7 @@ class GeminiSdkSession implements SdkSessionHandle {
   private drain(): void {
     // `ended` as well as `stopped`: when the stream fails, the running turn's rejection settles
     // BEFORE `pump` marks the driver stopped, and a queued message started then would fail at
-    // once and be reported finished though Gemini CLI never received it. It leaves with the
+    // once and be reported finished though agy never received it. It leaves with the
     // session's `exited` instead.
     if (this.turn || this.clearing || this.compacting || this.stopped || this.client.ended) return;
     const next = this.queue.shift();
@@ -734,7 +829,7 @@ class GeminiSdkSession implements SdkSessionHandle {
   // ---- controls ------------------------------------------------------------------------
 
   /**
-   * Cancel the running turn. ACP's `session/cancel` is a notification; Gemini CLI answers the
+   * Cancel the running turn. ACP's `session/cancel` is a notification; agy answers the
    * outstanding `session/prompt` with `stopReason: "cancelled"`, which ends the turn through
    * the ordinary path. Every open permission ask is answered `cancelled` first, as ACP
    * requires of a client that cancels. Turns queued behind it are kept - they were accepted.
@@ -742,7 +837,7 @@ class GeminiSdkSession implements SdkSessionHandle {
   async interrupt(): Promise<void> {
     if (this.stopped || !this.turn) return;
     const sessionId = this.turn.sessionId;
-    // An ask Gemini CLI wrote before it read the cancel is still on its way here; it belongs
+    // An ask agy wrote before it read the cancel is still on its way here; it belongs
     // to a turn the operator just stopped, so it is answered `cancelled` rather than shown.
     this.turn.cancelling = true;
     this.cancelPending(sessionId);
@@ -750,20 +845,25 @@ class GeminiSdkSession implements SdkSessionHandle {
   }
 
   setPermissionMode = async (mode: PermissionMode): Promise<void> => {
+    // agy skips permissions only from launch (`--dangerously-skip-permissions`), for the whole
+    // process: a running session can neither enter that mode nor leave it.
+    if (mode === "bypassPermissions" || this.config.permissionMode === "bypassPermissions") {
+      throw new Error("agy skips permission prompts only from launch. Start a new session in the mode you want");
+    }
     const target = geminiAcpMode(mode);
-    if (!target) throw new Error(`Gemini CLI has no approval mode for "${mode}"`);
+    if (!target) throw new Error(`agy has no approval mode for "${mode}"`);
     const sessionId = this.requireSession();
     try {
       await this.client.request(ACP_METHODS.sessionSetMode, { sessionId, modeId: target });
     } catch (err) {
       // Live changes never degrade: the operator is looking at the chip they just changed.
-      throw new Error(`Gemini CLI refused ${MODE_LABELS[target] ?? target} approvals: ${classifyGeminiFailure(err).message}`, { cause: err });
+      throw new Error(`agy refused ${MODE_LABELS[target] ?? target} approvals: ${classifyGeminiFailure(err).message}`, { cause: err });
     }
     this.currentModeId = target;
     this.config = { ...this.config, permissionMode: mode };
   };
 
-  /** Gemini CLI has no reasoning-effort control (`effort: null`), so there is nothing to set. */
+  /** Effort reaches agy sessions in a later phase (`effort: null`), so there is nothing to set. */
   setEffort: null = null;
 
   setModel = async (model: string): Promise<void> => {
@@ -771,7 +871,7 @@ class GeminiSdkSession implements SdkSessionHandle {
     try {
       await this.client.request(ACP_METHODS.sessionSetModel, { sessionId, modelId: model });
     } catch (err) {
-      throw new Error(`Gemini CLI could not select ${model}: ${classifyGeminiFailure(err).message}`, { cause: err });
+      throw new Error(`agy could not select ${model}: ${classifyGeminiFailure(err).message}`, { cause: err });
     }
     this.config = { ...this.config, model };
     this.modelId = model;
@@ -806,14 +906,11 @@ class GeminiSdkSession implements SdkSessionHandle {
       await this.interrupt();
       let created: AcpNewSessionResponse;
       try {
-        created = await this.client.request<AcpNewSessionResponse>(ACP_METHODS.sessionNew, {
-          cwd: this.config.cwd,
-          mcpServers: this.config.mcpServers,
-        });
+        created = await this.client.request<AcpNewSessionResponse>(ACP_METHODS.sessionNew, this.sessionParams());
       } catch (err) {
         throw geminiLaunchError("start a fresh session", err);
       }
-      if (!created?.sessionId) throw new Error("Gemini CLI started a session without naming it");
+      if (!created?.sessionId) throw new Error("agy started a session without naming it");
       // `configure` addresses `this.sessionId`, so the replacement is installed for it - but
       // committed only once it has the launch's model and mode. A refusal puts the old
       // conversation back exactly as it was and retires the replacement instead: the card
@@ -830,6 +927,9 @@ class GeminiSdkSession implements SdkSessionHandle {
       this.retired.add(retiring);
       this.cancelPending(retiring);
       this.tools.clear();
+      // The cleared conversation stays resumable; closing it frees what agy holds for it.
+      void this.closeSession(this.client, retiring);
+      this.pendingStandingInstructions = this.standingInstructionsForNextTurn();
       this.bind(true);
     } finally {
       this.clearing = false;
@@ -850,7 +950,7 @@ class GeminiSdkSession implements SdkSessionHandle {
   compact = (focus: string): Promise<CompactionResult> => {
     this.requireSession();
     if (this.busy()) return Promise.reject(new Error("Cannot compact a busy session."));
-    if (!this.restart) return Promise.reject(new Error("This Gemini CLI session cannot start the new process a compaction needs."));
+    if (!this.restart) return Promise.reject(new Error("This Gemini session cannot start the new process a compaction needs."));
     let abandoned = false;
     let run: Promise<void> = Promise.resolve();
     const completed = this.compaction.begin(async () => {
@@ -880,25 +980,25 @@ class GeminiSdkSession implements SdkSessionHandle {
     const summary = await this.runTurn(geminiCompactionPrompt(focus));
     if (abandoned() || this.stopped) throw new Error("Compaction was interrupted.");
     if (summary.failure) throw new Error(failureSentence(summary.failure));
-    // Only a summary Gemini finished: one cut off at its token limit (or refused) streams text and
+    // Only a summary agy finished: one cut off at its token limit (or refused) streams text and
     // ends without an error, and would replace the conversation with part of it.
     const stopReason = summary.response?.stopReason ?? null;
     if (stopReason !== "end_turn") {
-      throw new Error(`Gemini CLI did not finish the summary (${stopReason ?? "no stop reason"}), so the conversation was kept as it was.`);
+      throw new Error(`agy did not finish the summary (${stopReason ?? "no stop reason"}), so the conversation was kept as it was.`);
     }
     const text = summary.text.trim();
-    if (!text) throw new Error("Gemini CLI returned no summary to compact into.");
+    if (!text) throw new Error("agy returned no summary to compact into.");
     // Seeded BEFORE the swap commits: until the new session has accepted the summary, the
     // original conversation stays open and is what a failure leaves the session on.
     const seeded = await this.replaceProcess(geminiCompactedSeed(text), abandoned);
     this.bind();
     this.out.emit({ kind: "compacted" });
     const usage = seeded?.response ? usageFrom(seeded.response, this.modelId) : null;
-    this.compaction.observe(usage ? usage.input + usage.cacheRead + usage.output : null, geminiContextWindowSize(this.modelId));
+    this.compaction.observe(usage ? usage.input + usage.cacheRead + usage.cacheWrite + usage.output : null, agyContextWindowSize(this.modelId));
   }
 
   /**
-   * Move this session onto a NEW `gemini --acp` process with a new conversation, then close the
+   * Move this session onto a NEW `agy acp` process with a new conversation, then close the
    * old process and every MCP server it started.
    *
    * The swap is provisional until it commits: the candidate is opened, configured and, when a
@@ -912,7 +1012,7 @@ class GeminiSdkSession implements SdkSessionHandle {
     abandoned: () => boolean,
   ): Promise<{ response: AcpPromptResponse | null } | null> {
     const restart = this.restart;
-    if (!restart) throw new Error("This Gemini CLI session cannot start a new process.");
+    if (!restart) throw new Error("This Gemini session cannot start a new process.");
     const next = await restart.start();
     this.incoming = next;
     const discard = async (): Promise<void> => {
@@ -925,15 +1025,15 @@ class GeminiSdkSession implements SdkSessionHandle {
     // A stall can fire while `start()` is still pending, when there is no candidate yet for it to
     // close; checked again here so a candidate started after it is discarded, never kept waiting.
     const halted = (): void => {
-      if (this.stopped) throw new Error("this Gemini CLI session's driver has stopped");
+      if (this.stopped) throw new Error("this Gemini session's driver has stopped");
       if (abandoned()) throw new Error("Compaction was interrupted.");
     };
     try {
       halted();
       mcpServers = restart.mcpServers(next.init);
-      created = await next.client.request<AcpNewSessionResponse>(ACP_METHODS.sessionNew, { cwd: this.config.cwd, mcpServers });
+      created = await next.client.request<AcpNewSessionResponse>(ACP_METHODS.sessionNew, this.sessionParams(mcpServers, next.init));
       if (!created || typeof created.sessionId !== "string" || !created.sessionId) {
-        throw new Error("Gemini CLI started a session without naming it");
+        throw new Error("agy started a session without naming it");
       }
       halted();
     } catch (err) {
@@ -945,6 +1045,8 @@ class GeminiSdkSession implements SdkSessionHandle {
       pumping: this.pumping,
       sessionId: this.sessionId,
       config: this.config,
+      init: this.init,
+      pendingStandingInstructions: this.pendingStandingInstructions,
       modelId: this.modelId,
       currentModeId: this.currentModeId,
       notice: this.notice,
@@ -955,8 +1057,15 @@ class GeminiSdkSession implements SdkSessionHandle {
     this.client = next.client;
     this.pumping = next.pumping;
     this.incoming = null;
-    this.config = { ...this.config, mcpServers, imagesAccepted: next.init.agentCapabilities?.promptCapabilities?.image === true };
+    this.config = {
+      ...this.config,
+      mcpServers,
+      imagesAccepted: next.init.agentCapabilities?.promptCapabilities?.image === true,
+      capabilities: sessionCapabilities(next.init),
+    };
     this.sessionId = created.sessionId;
+    this.init = next.init;
+    this.pendingStandingInstructions = this.standingInstructionsForNextTurn();
     this.tools.clear();
     let seeded: { response: AcpPromptResponse | null } | null = null;
     try {
@@ -975,6 +1084,8 @@ class GeminiSdkSession implements SdkSessionHandle {
         this.client = old.client;
         this.pumping = old.pumping;
         this.config = old.config;
+        this.init = old.init;
+        this.pendingStandingInstructions = old.pendingStandingInstructions;
         this.sessionId = old.sessionId;
         this.modelId = old.modelId;
         this.currentModeId = old.currentModeId;
@@ -1012,12 +1123,60 @@ class GeminiSdkSession implements SdkSessionHandle {
     }
   }
 
+  /**
+   * Fork the conversation: a NEW agy conversation continuing a copy of this one's history, with
+   * this one's model (spike answer 11), opened on this process with fresh MCP credentials. This
+   * session stays on its own conversation; the fork's id is returned for the caller to resume.
+   */
+  async fork(): Promise<string> {
+    const sessionId = this.requireSession();
+    if (!this.config.capabilities.fork) throw new Error("this agy cannot fork a conversation");
+    const client = this.client;
+    let forked: AcpLoadSessionResponse;
+    try {
+      // The fork can start its own MCP servers. The source session keeps its servers, while
+      // the fork receives fresh tickets from the same Resident snapshot.
+      const mcpServers = this.restart?.everyNewSession ? this.restart.mcpServers(this.init) : this.config.mcpServers;
+      forked = await client.request<AcpLoadSessionResponse>(ACP_METHODS.sessionFork, {
+        sessionId,
+        ...this.sessionParams(mcpServers),
+      });
+    } catch (err) {
+      throw geminiLaunchError(`fork conversation ${sessionId}`, err);
+    }
+    if (!forked || typeof forked.sessionId !== "string" || !forked.sessionId) throw new Error("agy forked a conversation without naming it");
+    // A fork served from this process is not this card's conversation; its frames belong to nobody here.
+    this.retired.add(forked.sessionId);
+    void this.closeSession(client, forked.sessionId);
+    return forked.sessionId;
+  }
+
+  /**
+   * `session/close` on a conversation `client` serves, where agy offers it: agy releases what
+   * it holds for the conversation, which stays resumable (spike answer 12). Best effort and
+   * bounded - a stop or a clear never waits on it.
+   */
+  private async closeSession(client: AppServerClient, sessionId: string): Promise<void> {
+    if (!this.config.capabilities.close || client.ended) return;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        client.request(ACP_METHODS.sessionClose, { sessionId }),
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, CLOSE_SESSION_TIMEOUT_MS); }),
+      ]);
+    } catch {
+      // Closing is a courtesy; the process ending releases everything anyway.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
     if (this.queue.length) {
-      // Held only in this process: Gemini CLI never received them, and nothing else will.
-      console.warn(`[sdk] gemini stopped with ${this.queue.length} queued message(s) Gemini CLI never received`);
+      // Held only in this process: agy never received them, and nothing else will.
+      console.warn(`[sdk] gemini stopped with ${this.queue.length} queued message(s) agy never received`);
     }
     this.queue.length = 0;
     this.cancelPending(null);
@@ -1030,7 +1189,9 @@ class GeminiSdkSession implements SdkSessionHandle {
     const provisional = this.provisional;
     this.provisional = null;
     if (provisional) await provisional.client.close().catch(() => {});
-    // Ending the connection is Gemini CLI's graceful stop; the pump reports `exited`.
+    // Close the conversation first, while nothing is running in it, then end the connection,
+    // which is agy's graceful stop; the pump reports `exited`.
+    if (!this.turn && this.sessionId) await this.closeSession(this.client, this.sessionId);
     await this.client.close();
   }
 
@@ -1065,6 +1226,17 @@ class GeminiSdkSession implements SdkSessionHandle {
       return;
     }
     this.turn?.accept();
+    if (typeof p.toolCall.toolCallId === "string") this.turn?.asked.add(p.toolCall.toolCallId);
+    // Mission's operator-input tools run without a card in front of the question they ask, as
+    // Claude's ask channel allows them: the question itself is what reaches the Inbox.
+    const mcp = agyMcpCall(p.toolCall);
+    if (mcp && mcp.server === this.config.missionServer && this.config.autoAllowTools.has(mcp.tool)) {
+      const allow = (Array.isArray(p.options) ? p.options : []).find((o) => o?.kind === "allow_once");
+      if (allow) {
+        this.client.respond(id, { outcome: { outcome: "selected", optionId: allow.optionId } } satisfies AcpRequestPermissionResponse);
+        return;
+      }
+    }
     const key = randomUUID();
     const request: SessionRequest = { id: key, kind: "approval", prompt, options: rows.rows };
     this.pending.set(key, { request, id, sessionId: p.sessionId, choices: rows.choices });
@@ -1100,13 +1272,19 @@ class GeminiSdkSession implements SdkSessionHandle {
         break;
     }
     // Everything below is the agent working on a turn. Without one this is a stray frame
-    // (Gemini CLI emits none outside a prompt), and it must not move a parked card.
+    // (agy emits none outside a prompt), and it must not move a parked card.
     const turn = this.turn;
     if (!turn || turn.sessionId !== note.sessionId) return;
     turn.accept();
     switch (update.sessionUpdate) {
       case "agent_message_chunk":
-        if (turn.chunks && update.content?.type === "text") turn.chunks.push(update.content.text);
+        if (update.content?.type === "text") {
+          turn.chunks?.push(update.content.text);
+          if (turn.replyPrefix.length < REPLY_PREFIX_CAP) {
+            turn.replyPrefix += update.content.text.slice(0, REPLY_PREFIX_CAP - turn.replyPrefix.length);
+          }
+        }
+        if (typeof update.messageId === "string" && update.messageId) turn.lastMessageId = update.messageId;
         this.activity = "Responding";
         break;
       case "agent_thought_chunk":
@@ -1117,7 +1295,7 @@ class GeminiSdkSession implements SdkSessionHandle {
         break;
       case "tool_call":
       case "tool_call_update":
-        this.onToolCall(update);
+        this.onToolCall(update, turn);
         break;
       case "usage_update":
         return;
@@ -1125,20 +1303,29 @@ class GeminiSdkSession implements SdkSessionHandle {
     this.publish("working");
   }
 
-  private onToolCall(call: AcpToolCall & { sessionUpdate: "tool_call" | "tool_call_update" }): void {
+  private onToolCall(call: AcpToolCall & { sessionUpdate: "tool_call" | "tool_call_update" }, turn: ActiveTurn): void {
     if (typeof call.toolCallId !== "string") return;
     const known = this.tools.get(call.toolCallId);
     const title = call.title?.trim() || known?.title || "";
     const kind = call.kind ?? known?.kind;
+    // Auto-approved: agy's own auto review said so (documented, not yet seen - spike answer 6),
+    // or the call ran in `auto` mode without asking (what 1.5.28 actually does).
+    const reviewed = autoReviewApproved(call) || known?.autoApproved === true;
+    const autoApproved = reviewed
+      || (this.currentModeId === "auto" && call.status !== "pending" && !turn.asked.has(call.toolCallId));
     if (!known && this.tools.size >= TOOL_CALL_CAP) this.tools.delete(this.tools.keys().next().value!);
-    this.tools.set(call.toolCallId, { title, kind });
+    this.tools.set(call.toolCallId, { title, kind, autoApproved: reviewed });
     if (call.status === "completed" || call.status === "failed") {
-      if (call.status === "completed") this.notePullRequest(title, kind, call);
+      if (call.status === "completed") {
+        this.notePullRequest(title, kind, call);
+        if (autoApproved && turn.autoApproved.length < TOOL_CALL_CAP) turn.autoApproved.push(title || "a tool");
+      }
       this.tools.delete(call.toolCallId);
       this.activity = null;
       return;
     }
-    this.activity = toolActivity({ title, kind });
+    const doing = toolActivity({ title, kind });
+    this.activity = autoApproved ? clip(`Auto-approved: ${doing ?? "a tool"}`) : doing;
   }
 
   /**
@@ -1183,7 +1370,7 @@ class GeminiSdkSession implements SdkSessionHandle {
   /**
    * Pump the connection, then say why it ended. Every exit converges here: the supervisor's
    * eviction hangs off `exited`, and a stream that simply stopped would leave a card whose
-   * Send button lies. Resumable whenever Gemini CLI named the conversation.
+   * Send button lies. Resumable whenever agy named the conversation.
    */
   async pump(): Promise<void> {
     let reason = "the session ended";
@@ -1209,7 +1396,7 @@ class GeminiSdkSession implements SdkSessionHandle {
         break;
       }
     } finally {
-      this.compaction.fail("The Gemini CLI process ended during compaction.");
+      this.compaction.fail("The agy process ended during compaction.");
       this.stopped = true;
       this.queue.length = 0;
       for (const key of this.pending.keys()) this.forget(key);
@@ -1219,14 +1406,14 @@ class GeminiSdkSession implements SdkSessionHandle {
   }
 
   private requireSession(): string {
-    if (this.stopped) throw new Error("this Gemini CLI session's driver has stopped");
-    if (!this.sessionId) throw new Error("this Gemini CLI session has not started yet");
+    if (this.stopped) throw new Error("this Gemini session's driver has stopped");
+    if (!this.sessionId) throw new Error("this Gemini session has not started yet");
     return this.sessionId;
   }
 }
 
 /**
- * How long `gemini --acp` may take to answer `initialize`.
+ * How long `agy acp` may take to answer `initialize`.
  *
  * Only the handshake is bounded. The shared client sets no deadline on any request, because a
  * prompt can honestly run for as long as its work takes; but `initialize` asks for nothing but
@@ -1251,99 +1438,71 @@ async function withinStartup<T>(work: Promise<T>, ms: number): Promise<T> {
 
 /** The card's sentence for a failure, with the remedy when there is one. */
 function failureSentence(failure: GeminiFailure): string {
-  const base = `Gemini CLI: ${failure.message.replace(/[.\s]+$/, "")}`;
+  const base = `agy: ${failure.message.replace(/[.\s]+$/, "")}`;
   const remedy = geminiFailureRemedy(failure.kind);
   return remedy ? `${base}. ${remedy}.` : base;
 }
 
 /**
- * Gemini CLI's `SdkSpec`: start (or resume) an embedded session.
+ * The Gemini harness's `SdkSpec`: start (or resume) an embedded session on `agy acp`.
  *
  * `deps` is the transport seam - a test hands in scripted frames and drives this exact code
- * with no `gemini` on the machine. Production takes the default, which is the only module
- * that spawns a subprocess.
+ * with no `agy` on the machine. Production takes the default, which is the only module that
+ * spawns a subprocess.
  *
- * `answersRequests: true`: every tool, command and file permission Gemini CLI asks arrives as
- * a correlated `session/request_permission` the Attention Inbox and Foreman can answer.
+ * `answersRequests: true`: every tool, command and file permission agy asks arrives as a
+ * correlated `session/request_permission` the Attention Inbox and Foreman can answer.
  */
 export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSpec {
   return {
     answersRequests: true,
     async launch(opts: SdkLaunchOptions): Promise<LaunchedSdkSession> {
-      // A Resident's pinned set (`mcpSelection`, mechanism `gemini-home-overlay`). Only the pinned
-      // form: Gemini CLI has no measured way to start a resident on all of its native sources.
+      // A Resident's pinned set (`mcpSelection`, mechanism `agy-gemini-dir`). Only the pinned
+      // form: there is no measured way to start a resident on all of agy's native sources.
       const resident = opts.residentMcp ?? null;
       if (resident && resident.nativeSources !== "pinned") {
-        throw new Error("Gemini CLI cannot start a resident on all of its native MCP sources");
+        throw new Error("agy cannot start a resident on all of its native MCP sources");
       }
       const missionServer = opts.mcp?.serverName ?? null;
-      // The environment the agent itself starts with, named values included, so the settings
-      // layers checked and read here are the ones Gemini CLI will load (a named
-      // `GEMINI_CLI_SYSTEM_SETTINGS_PATH`, for one).
-      const agentEnv = geminiAcpEnv(process.env, opts.cwd, opts.stateHome, null, null, opts.namedEnvironment);
-      if (resident) {
-        const problem = geminiResidentMcpProblem({ cwd: opts.cwd, missionServer, names: resident.names, env: agentEnv });
-        if (problem) throw new Error(`this resident's MCP servers cannot be pinned: ${problem}`);
+      // A private `--gemini-dir` (`agy-home.ts`) only when the launch needs one: a Resident, so
+      // the operator's own agy MCP servers stay out, or a session skill folder, which agy reads
+      // only from a skills folder of its gemini dir. Every other launch runs on the operator's
+      // own agy configuration, untouched. The dir links agy's conversation store back to the
+      // operator's, so a resume from a launch with or without one finds the conversation.
+      const sessionSkills = opts.sessionSkillsDir ?? null;
+      let geminiDir: string | null = null;
+      if (resident || sessionSkills) {
+        try {
+          geminiDir = prepareAgyGeminiDir({ stateHome: opts.stateHome, isolateMcp: resident !== null, sessionSkills });
+        } catch (err) {
+          const why = err instanceof Error ? err.message : String(err);
+          if (resident) throw new Error(`agy's private configuration for this resident could not be written: ${why}`, { cause: err });
+          throw new Error(`agy's private configuration could not be written, so this session's skill folder cannot reach it: ${why}`, { cause: err });
+        }
       }
-      // The native backstop: Gemini CLI's own compression, at the profile's threshold.
-      const compressionThreshold = opts.residentCompaction ? opts.residentCompaction.threshold / 100 : null;
+      // Standing instructions ride agy's system-prompt append on every session this launch opens
+      // (spike answer 17), so they are never composed into turn one as well.
+      const standing = opts.standingInstructions.trim();
       const launch = prepareGeminiAcpLaunch({
-        cwd: opts.cwd,
-        stateHome: opts.stateHome,
         mcp: opts.mcp,
         extraDirs: opts.extraDirs,
-        baseEnv: agentEnv,
+        standingInstructions: standing,
+        permissionMode: opts.permissionMode,
+        geminiDir,
       });
-      // The private home carries the standing instructions in its global memory file, for a
-      // Resident the settings copy without the operator's servers and with the backstop, and the
-      // session's skill folder (`sessionSkills`, `home-overlay`) in its `.gemini/skills`. A
-      // standing-only overlay that cannot be written falls back to the prose the caller composed,
-      // and says so. One carrying a Resident's set or a skill folder cannot: without it the set is
-      // not pinned, and the folder the caller already counted as delivered (required skills
-      // included, `undeliveredSkillProblem`) would never reach the agent, so the launch fails as
-      // a terminal launch does. ACP has no `/skills reload`, so the folder is read at launch,
-      // relaunch and restore, each of which rebuilds this home.
-      let standingMechanism: StandingInstructionsMechanism | undefined;
-      let overlayEnv: Record<string, string> = {};
-      const residentOverlay = resident !== null || compressionThreshold !== null;
-      const sessionSkills = opts.sessionSkillsDir ?? null;
-      if (opts.standingInstructions || residentOverlay || sessionSkills) {
-        try {
-          overlayEnv = prepareGeminiHomeOverlay({
-            stateHome: opts.stateHome,
-            standingInstructions: opts.standingInstructions,
-            isolateMcp: resident !== null,
-            compressionThreshold,
-            sessionSkills,
-          }).env;
-          if (opts.standingInstructions) standingMechanism = "gemini-home-memory";
-        } catch (err) {
-          if (residentOverlay) throw new Error(`Gemini CLI's private home for this resident could not be written: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
-          if (sessionSkills) throw new Error(`Gemini CLI's private home could not be written, so this session's skill folder cannot reach it: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
-          console.warn("[sdk] gemini private home unavailable; standing instructions go as prose:", err);
-          standingMechanism = "prompt-prefix";
-        }
-      }
-      const args = resident ? [...launch.args, ...geminiResidentAllowlistArgs(missionServer, resident.names)] : launch.args;
-      // An ACP server starts only in a trusted folder; a Resident's pinned set needs it even
-      // when it carries no Mission server.
-      const env = { ...launch.env, ...overlayEnv, ...(resident ? { [GEMINI_TRUST_WORKSPACE_ENV]: "true" } : {}) };
       let session: GeminiSdkSession | null = null;
-      // One `gemini --acp`, initialized. The launch starts one; a compaction, and a Resident's
-      // clear, start another with the same argv and environment.
+      // One `agy acp`, initialized. The launch starts one; a compaction, and a Resident's clear,
+      // start another with the same argv and environment.
       const start = async (): Promise<GeminiProcess> => {
-        // Every start, not only the launch's: a compaction or a Resident's clear starts a new
-        // process, and a workspace that gained a pinned server's name since would start it too.
-        if (resident) {
-          const problem = geminiResidentMcpProblem({ cwd: opts.cwd, missionServer, names: resident.names, env: agentEnv });
-          if (problem) throw new Error(`this resident's MCP servers cannot be pinned: ${problem}`);
-        }
-        const transport = await deps.connect(args, opts.cwd, opts.stateHome, {
+        // A missing or too-old `agy` is refused here (`agyExecutable`); classified, so the card
+        // names the install or update step rather than the bare error.
+        const transport = await deps.connect(launch.args, opts.cwd, opts.stateHome, {
           ...(opts.childOwner ? { childOwner: opts.childOwner } : {}),
           ...(opts.namedEnvironment ? { namedEnvironment: opts.namedEnvironment } : {}),
           traceContext: opts.traceContext ?? null,
           workUnitId: opts.workUnitId ?? null,
-          env,
+        }).catch((err: unknown) => {
+          throw geminiLaunchError("start", err);
         });
         const client: AppServerClient = new AppServerClient(
           transport,
@@ -1356,7 +1515,7 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
               if (session?.serves(client)) session.onNotification(method, params);
             },
           },
-          "Gemini CLI",
+          "agy",
         );
         // Pumped BEFORE the handshake, because the handshake's own response arrives on it.
         const pumping = client.pump();
@@ -1382,7 +1541,7 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
           }
           if (init?.protocolVersion !== ACP_PROTOCOL_VERSION) {
             throw new Error(
-              `Gemini CLI speaks Agent Client Protocol version ${String(init?.protocolVersion)}, and Mission Control speaks version ${ACP_PROTOCOL_VERSION}`,
+              `agy speaks Agent Client Protocol version ${String(init?.protocolVersion)}, and Mission Control speaks version ${ACP_PROTOCOL_VERSION}`,
             );
           }
           return { client, pumping, init };
@@ -1398,33 +1557,44 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
         if (!resident) return launch.mcpServers;
         const unsupported = geminiUnsupportedRemoteServers(resident.preview(), init.agentCapabilities?.mcpCapabilities);
         if (unsupported.length > 0) {
-          throw new Error(`this Gemini CLI cannot connect to the resident's remote MCP server ${unsupported[0]} over Agent Client Protocol`);
+          throw new Error(`this agy cannot connect to the resident's remote MCP server ${unsupported[0]} over Agent Client Protocol`);
         }
         return [...launch.mcpServers, ...geminiResidentAcpServers(resident.forStart())];
       };
       const first = await start();
+      // An agy that does not advertise the append would drop the block silently; the caller's
+      // prose goes in turn one instead, and the card records that channel.
+      const appends = supportsStandingAppend(first.init);
+      const standingMechanism: StandingInstructionsMechanism | null = standing
+        ? appends ? "agy-system-prompt-append" : "prompt-prefix"
+        : null;
       const config: LaunchConfig = {
         cwd: opts.cwd,
         model: opts.model,
         permissionMode: opts.permissionMode,
         imagesAccepted: first.init.agentCapabilities?.promptCapabilities?.image === true,
         mcpServers: [],
+        launch,
+        standingInstructions: standing,
+        missionServer,
+        autoAllowTools: new Set([...OPERATOR_INPUT_TOOLS, ...(opts.preapprovedMissionTools ?? [])]),
+        capabilities: sessionCapabilities(first.init),
       };
-      session = new GeminiSdkSession(first.client, first.pumping, config, { start, mcpServers, everyNewSession: resident !== null });
+      session = new GeminiSdkSession(first.client, first.pumping, config, first.init, { start, mcpServers, everyNewSession: resident !== null });
       if (standingMechanism) session.standingInstructionsMechanism = standingMechanism;
       const pump = session.pump();
       try {
-        if (opts.resume && first.init.agentCapabilities?.loadSession !== true) {
-          throw new Error("this Gemini CLI cannot reopen a saved conversation over the Agent Client Protocol");
+        if (opts.resume && first.init.agentCapabilities?.loadSession !== true && !config.capabilities.resume) {
+          throw new Error("this agy cannot reopen a saved conversation over the Agent Client Protocol");
         }
         config.mcpServers = mcpServers(first.init);
         await session.open(opts.resume);
         session.bind();
-        // Turn one, awaited to acceptance: a dispatch whose intent Gemini never took must FAIL
+        // Turn one, awaited to acceptance: a dispatch whose intent agy never took must FAIL
         // rather than come back as a card sitting idle with its task marked running. A resume
-        // sends no intent - the conversation already holds it. The standing block is in the
-        // overlay's memory when that channel held; only when it fell back is the caller's prose
-        // sent instead: turn one with the block composed in, or the block alone on a resume.
+        // sends no intent - the conversation already holds it, and the standing instructions
+        // ride the resume's system-prompt append. Only when the append is unavailable is the
+        // caller's prose sent: turn one with the block composed in, or the block alone on a resume.
         const turnOne = standingMechanism === "prompt-prefix" ? opts.standingInstructionsPrompt : opts.prompt;
         if (turnOne) await session.seed(turnOne);
       } catch (err) {

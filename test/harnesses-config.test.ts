@@ -125,6 +125,7 @@ test("a config saved before runtime selection keeps its terminal behavior", () =
     claude: "terminal",
     codex: "terminal",
     pi: "terminal",
-    gemini: "terminal",
+    // Gemini has no terminal runtime any more: an upgrade carries it on agy acp.
+    gemini: "sdk",
   });
 });

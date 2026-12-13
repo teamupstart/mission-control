@@ -89,7 +89,7 @@ test("POST /api/tasks refuses Gemini with 400 while gemini-integration is off an
   assert.equal(deniedAgain.status, 400);
 });
 
-test("GET /api/setup/checks hides gemini-cli while gemini-integration is off and exposes it once enabled", async () => {
+test("GET /api/setup/checks shows Antigravity rows only while Gemini is enabled and keeps the old Gemini CLI row retired", async () => {
   const app = mkApp();
   const headers = { ...LOOPBACK, "content-type": "application/json" };
 
@@ -120,8 +120,7 @@ test("GET /api/setup/checks hides gemini-cli while gemini-integration is off and
   assert.equal(onRes.status, 200);
   const onBody = (await onRes.json()) as { rows: Array<{ rowId: { source: string; id: string }; label: string }> };
   const row = onBody.rows.find((r) => r.rowId.source === "dependency" && r.rowId.id === "gemini-cli");
-  assert.ok(row, "gemini-cli row must appear when gemini-integration is enabled");
-  assert.equal(row.label, "Gemini CLI");
+  assert.equal(row, undefined, "the Gemini CLI row is retired");
   const agyLabels = onBody.rows
     .filter((r) => r.rowId.source === "dependency" && (r.rowId.id === "agy-cli" || r.rowId.id === "agy-auth"))
     .map((r) => r.label);

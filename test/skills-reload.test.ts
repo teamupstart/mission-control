@@ -288,18 +288,16 @@ test("pendingReloads reaches zero once everyone has acked", () => {
   assert.equal(pendingReloads(sessions, acks({ "a-c1": 3 }), mkCfg()), 0);
 });
 
-test("a Gemini session is owed `/skills reload` in a terminal and nothing on the embedded runtime", () => {
-  // `gemini --acp` 0.72.1 has no `/skills` command, so the line would reach the model as a
-  // prompt. An embedded session reads the directory at its next launch instead.
+test("a Gemini session on agy acp is owed no reload: it reads its skills when it next opens", () => {
+  // agy acp has no `/skills` command, so the line would reach the model as a prompt.
   const transcript = HARNESSES.gemini.transcript!;
   const locate = transcript.locate;
-  transcript.locate = () => "/tmp/gemini-chat.jsonl";
+  transcript.locate = () => "/tmp/agy-transcript.jsonl";
   try {
-    const terminal = mkSession({ id: "gemini-terminal", agent: "gemini", runtime: "terminal", hooksSeen: false });
     const embedded = mkSession({ id: "gemini-sdk", agent: "gemini", runtime: "sdk", terminals: [], hooksSeen: false });
-    assert.equal(pendingReloads([terminal, embedded], acks(), mkCfg()), 1);
-    assert.deepEqual(picked([terminal, embedded]), ["gemini-terminal"]);
-    assert.deepEqual(HARNESSES.gemini.skills?.reloadRuntimes, ["terminal"]);
+    assert.equal(pendingReloads([embedded], acks(), mkCfg()), 0);
+    assert.deepEqual(picked([embedded]), []);
+    assert.equal(HARNESSES.gemini.skills?.reloadCommand, null);
   } finally {
     transcript.locate = locate;
   }

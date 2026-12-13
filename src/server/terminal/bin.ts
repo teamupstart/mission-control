@@ -19,6 +19,7 @@ import { executableSpec } from "../executables/catalog.ts";
 export function resolveBin(spec: BinSpec): string {
   if (spec.id) {
     const declared = executableSpec(spec.id);
+    if (!declared) return "";
     // A bound backend can outlive its installed binary. Keep the command name as the
     // failure token so the shared runner reports `executable "tmux" was not found`
     // instead of treating an empty argv0 as a PATH directory. Successful resolution
@@ -53,7 +54,7 @@ export function binEnv(spec: BinSpec, base: NodeJS.ProcessEnv = process.env): No
 
 /** Environment keys the catalog or an injected compatibility spec excludes. */
 export function binDropEnv(spec: BinSpec): readonly string[] {
-  return spec.id ? executableSpec(spec.id).dropEnv : spec.dropEnv;
+  return spec.id ? (executableSpec(spec.id)?.dropEnv ?? []) : spec.dropEnv;
 }
 
 /**

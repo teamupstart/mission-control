@@ -7,18 +7,23 @@ import { sdkSubprocessEnv } from "../claude/sdk-deps.ts";
 import { readFrames } from "../codex/sdk-deps.ts";
 import type { AppServerTransport } from "../codex/app-server/client.ts";
 import type { SdkChildOwner } from "../types.ts";
-import { GeminiInteractivePromptError } from "./auth-diagnosis.ts";
+import { AgyNotInstalledError, GeminiInteractivePromptError } from "./auth-diagnosis.ts";
 import { processLifetime } from "../../platform/process-lifetime.ts";
+import { requireAgyVersion } from "../../agy/version.ts";
 
-// The ONE module that starts a `gemini --acp` process.
+// The ONE module that starts an `agy acp` process: the Antigravity CLI's Agent Client Protocol
+// server, which every Gemini session runs on.
 //
 // Everything else in the Gemini driver is written against `AppServerTransport` - the same
 // line-framed JSON-RPC 2.0 seam the Codex driver uses, because ACP over stdio IS line-framed
 // JSON-RPC 2.0 - so a test hands in scripted frames and drives the real client and the real
-// adapter with no `gemini` on the machine. This file is deliberately thin: spawning, framing
+// adapter with no `agy` on the machine. This file is deliberately thin: spawning, framing
 // and JSON parsing live here because a scripted transport has none of them.
 
-/** How long a closing agent may take to flush its chat file before it is killed outright. */
+/** The subcommand and the flag every session launch carries (decision D8). */
+export const AGY_ACP_ARGS = ["acp", "--disable-telemetry"] as const;
+
+/** How long a closing agent may take to finish its own shutdown before it is killed outright. */
 const CLOSE_GRACE_MS = 3000;
 /** How long the agent's process group has to act on SIGTERM before SIGKILL. */
 const GROUP_TERM_MS = 1000;
@@ -40,36 +45,33 @@ function signalGroup(pid: number | undefined, signal: NodeJS.Signals): void {
 }
 
 /**
- * The `gemini` binary, as an ABSOLUTE path this process has confirmed exists.
+ * The `agy` binary, as an ABSOLUTE path this process has confirmed exists and whose version is
+ * at least `AGY_MINIMUM_VERSION` (D16).
  *
- * The same `ExecutableLocator` resolution a dispatched terminal Gemini session takes
- * (`MISSION_GEMINI_BIN` first), so an embedded and a terminal session can never run two
- * different installs - which matters here more than anywhere, because "continue in terminal"
- * reopens with `gemini --resume` the very chat file the embedded process wrote. Throws rather
- * than degrades, per `SdkSpec.launch`: there is no second Gemini CLI to fall back to.
+ * The `ExecutableLocator` resolution Setup shows (`MISSION_AGY_BIN` first, then `~/.local/bin`,
+ * where agy's installer puts it). Throws rather than degrades, per `SdkSpec.launch`: there is no
+ * second engine to fall back to (D10).
  */
-export async function geminiExecutable(): Promise<string> {
-  const executable = await locateExecutable("gemini");
-  if (!executable) throw new Error('agent binary "gemini" not found in the executable environment');
+export async function agyExecutable(): Promise<string> {
+  const executable = await locateExecutable("agy");
+  if (!executable) throw new AgyNotInstalledError();
+  await requireAgyVersion(executable.path);
   return executable.path;
 }
 
 /**
- * Spawn `gemini --acp` and hand back its frames.
+ * Spawn `agy acp --disable-telemetry` and hand back its frames.
  *
- * `--acp` rather than `--experimental-acp`: Gemini CLI 0.72.1 documents the latter as the
- * deprecated spelling of the former (`gemini --help`). `args` are the remaining launch flags
- * the caller assembled (`prepareGeminiAcpLaunch`): directory grants and policy files.
+ * `args` are the launch flags the caller assembled (`prepareGeminiAcpLaunch`): a private
+ * `--gemini-dir` and the bypass flag when they apply.
  *
  * ONE AGENT PROCESS PER SESSION, for the reasons the Codex driver gives for one app-server per
  * session: crash isolation, and a process group the pause freezer can stop and continue as a
  * unit (`sdkDriverStoppable`).
  *
- * Its OWN process group, because closing stdin is not enough to stop it. Measured on 0.72.1
- * (`scripts/probe-resident-mcp.ts --gemini`): the `gemini` entry point relaunches itself as a
- * child Node process, and that process does not exit at end of input while MCP servers are
- * connected. Killing the entry point alone then orphaned the agent and every server it had
- * started. `close` signals the group, which holds all of them.
+ * Its OWN process group, because closing stdin is not enough to stop everything it started:
+ * agy starts each session's stdio MCP servers at `session/new` (spike answer 2), and an agent
+ * killed alone would orphan them. `close` signals the group, which holds all of them.
  */
 export function spawnAcpAgent(
   executable: string,
@@ -78,7 +80,7 @@ export function spawnAcpAgent(
   env: Record<string, string | undefined>,
   owner?: SdkChildOwner,
 ): AppServerTransport {
-  const child = spawnSdkChild(executable, ["--acp", ...args], { ...(GROUPS ? processLifetime.treeRootOptions : {}), cwd, env }, owner);
+  const child = spawnSdkChild(executable, [...AGY_ACP_ARGS, ...args], { ...(GROUPS ? processLifetime.treeRootOptions : {}), cwd, env }, owner);
   const failure: { error: Error | null } = { error: null };
   const fail = (err: Error): void => {
     failure.error ??= err;
@@ -91,11 +93,10 @@ export function spawnAcpAgent(
   let diagnostic = "";
   async function* frames(): AsyncGenerator<unknown> {
     try {
-      // Before the first frame, a line that is not one is the agent talking to a human: Gemini
-      // CLI with a saved `oauth-personal` choice and no stored token prints "Please visit the
-      // following URL to authorize the application:" here and then reads stdin - our
-      // `initialize` - as the authorization code (scout T12b). It never answers, so waiting
-      // only spends the whole initialize timeout; end the launch at the first such line.
+      // Before the first frame, a line that is not one is the agent talking to a human - a
+      // login prompt, which then reads stdin (our `initialize`) as its answer (scout T12b). It
+      // never answers, so waiting only spends the whole initialize timeout; end the launch at
+      // the first such line.
       const unframed = (): void => {
         if (launching) throw new GeminiInteractivePromptError();
       };
@@ -117,16 +118,16 @@ export function spawnAcpAgent(
       clearTimeout(timer);
     }
     if (child.exitCode !== null && child.exitCode !== 0) {
-      // Only the classification and the configured path. Gemini CLI's stderr can carry
-      // account and project details, and shells format exec failures differently.
+      // Only the classification and the configured path. agy's stderr can carry account
+      // details, and shells format exec failures differently.
       const missing = child.exitCode === 127 || /no such file|not found|bad interpreter/i.test(diagnostic);
       throw new Error(
-        `Could not start Gemini CLI executable ${executable}: ${missing ? "executable or interpreter not found" : `it exited with status ${child.exitCode}`}`,
+        `Could not start the Antigravity CLI executable ${executable}: ${missing ? "executable or interpreter not found" : `it exited with status ${child.exitCode}`}`,
       );
     }
   }
-  // Read and discard: Gemini CLI logs startup notices and per-request errors to stderr, and a
-  // pipe nobody drains fills and blocks the writer. Faults reach the driver as JSON-RPC errors.
+  // Read and discard: agy logs startup notices and per-request errors to stderr, and a pipe
+  // nobody drains fills and blocks the writer. Faults reach the driver as JSON-RPC errors.
   child.stderr?.on("data", (chunk: Buffer) => {
     if (launching && diagnostic.length < 2048) diagnostic += chunk.subarray(0, 2048 - diagnostic.length).toString();
   });
@@ -134,7 +135,7 @@ export function spawnAcpAgent(
     pid: child.pid ?? null,
     runtimeClosed: closed,
     send(frame) {
-      if (!child.stdin || child.stdin.destroyed) throw new Error("this session's Gemini CLI has closed its input");
+      if (!child.stdin || child.stdin.destroyed) throw new Error("this session's agy has closed its input");
       child.stdin.write(`${JSON.stringify(frame)}\n`);
     },
     frames: frames(),
@@ -150,8 +151,8 @@ export function spawnAcpAgent(
         });
       };
       if (child.exitCode === null && child.signalCode === null) {
-        // Closing stdin ends the ACP connection, which is Gemini CLI's own graceful stop: it
-        // runs its exit cleanup and flushes the chat file `gemini --resume` reads back.
+        // Closing stdin ends the ACP connection, which is agy's own graceful stop: it runs its
+        // exit cleanup and flushes the conversation a later `session/resume` reopens.
         child.stdin?.end();
         if (!(await exited(CLOSE_GRACE_MS))) {
           signalGroup(child.pid, "SIGTERM");
@@ -171,15 +172,12 @@ export function spawnAcpAgent(
 }
 
 function geminiOversizeFrame(mib: number): string {
-  return (
-    `Gemini CLI sent one message longer than ${mib} MiB, which is more than this daemon can ` +
-    "hold as a single string."
-  );
+  return `agy sent one message longer than ${mib} MiB, which is more than this daemon can hold as a single string.`;
 }
 
 /** Everything the Gemini driver reaches for outside itself. Tests replace the whole object. */
 export interface GeminiSdkDeps {
-  /** Start one `gemini --acp` connection in `cwd`. */
+  /** Start one `agy acp --disable-telemetry` connection in `cwd`. */
   connect(
     args: readonly string[],
     cwd: string,
@@ -200,8 +198,9 @@ export interface GeminiSdkDeps {
 /**
  * The agent's environment: the shared SDK subprocess environment (pane identity removed, so
  * machine-installed hooks firing inside it cannot key to the daemon's own terminal), this
- * session's trace context and work unit, and nothing else. Google credentials are whatever
- * the operator's environment and `~/.gemini` already hold - Mission Control adds none.
+ * session's trace context and work unit, and nothing else. agy's login is the operator's own
+ * (the keychain, or `GEMINI_API_KEY` / `AGY_ADC_AUTH` in the daemon's environment) - Mission
+ * Control adds none and never writes agy's settings (D4).
  */
 export function geminiAcpEnv(
   base: NodeJS.ProcessEnv,
@@ -227,6 +226,6 @@ export const defaultGeminiSdkDeps: GeminiSdkDeps = {
       options?.workUnitId,
       options?.namedEnvironment,
     );
-    return spawnAcpAgent(await geminiExecutable(), args, cwd, { ...env, ...options?.env }, options?.childOwner);
+    return spawnAcpAgent(await agyExecutable(), args, cwd, { ...env, ...options?.env }, options?.childOwner);
   },
 };

@@ -48,7 +48,8 @@ function skillsAudience(geminiEnabled: boolean) {
     reloaded,
     hookReloaded: reloaded.filter((a) => capabilitiesFor(a).skills?.reloadIdleSource === "hooks"),
     identityReloaded: reloaded.filter((a) => capabilitiesFor(a).skills?.reloadIdleSource === "transcript"),
-    selfReloading: skilled.filter((a) => !reloaded.includes(a)),
+    selfReloading: skilled.filter((a) => !reloaded.includes(a) && !capabilitiesFor(a).skills?.loadsAtLaunchOnly),
+    launchLoaded: skilled.filter((a) => !reloaded.includes(a) && capabilitiesFor(a).skills?.loadsAtLaunchOnly),
     /**
      * Where the links actually go, read off the same `homeDir` the reconciler symlinks
      * into. Spelled out rather than said in prose because the operator may want to look:
@@ -272,6 +273,8 @@ export function SkillsPanel({ state }: { state: SkillsState }): React.JSX.Elemen
         {audience.identityReloaded.length > 0 &&
           ` Dispatched, identity-bound ${agentList(audience.identityReloaded)} sessions also reload at idle; operator-started ${agentList(audience.identityReloaded)} sessions load changes on their next launch or restart.`}
         {audience.selfReloading.length > 0 && ` Changes are picked up automatically by ${agentList(audience.selfReloading)}.`}
+        {audience.launchLoaded.length > 0 &&
+          ` ${agentList(audience.launchLoaded)} sessions load changes when they next launch or resume.`}
       </p>
 
       {error && <p className="settings-error">{error}</p>}

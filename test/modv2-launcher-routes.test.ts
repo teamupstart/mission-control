@@ -3,7 +3,7 @@ import test from "node:test";
 import type { FlowSession } from "../src/mod/flows/routes.ts";
 import type { DaemonFetcher } from "../src/modv2/hooks/daemon.ts";
 import type { TaskProposal } from "../src/modv2/hooks/launcher-model.ts";
-import { NEEDS_REPO_LINE, NEEDS_REPO_TOOL_LINE, NO_FACTS, fetchChipFacts, fileTask, loadChipFacts, progressLine } from "../src/modv2/hooks/launcher-routes.ts";
+import { CONFIRM_LOST_LINE, NEEDS_REPO_LINE, NEEDS_REPO_TOOL_LINE, NO_FACTS, fetchChipFacts, fileTask, loadChipFacts, progressLine } from "../src/modv2/hooks/launcher-routes.ts";
 
 const SESSION: FlowSession = { sessionId: "s-1", cwd: "/tmp/outside" };
 const TASK: TaskProposal = { kind: "ship", repo: null, afterWork: null, when: "now" };
@@ -141,4 +141,78 @@ test("a session that ends while the draft is being created never confirms it", a
   const filed = await fileTask(fetcher, { ...SESSION, live: () => live }, TASK, "add a flag");
   assert.equal(filed.ok, false);
   assert.ok(!calls.some((call) => call.path.endsWith("/confirm") && call.body.choice !== "cancel"), "nothing is started for a session that has gone");
+});
+
+type Reply = { status: number; body: unknown } | "lost";
+
+/**
+ * A daemon whose first confirm takes effect but whose reply is lost, and which answers each later
+ * confirm of the same draft from `replays` (a reply, or "lost" when it cannot be reached).
+ */
+function lostConfirm(replays: Reply[]) {
+  const calls: { path: string; body: Record<string, unknown> }[] = [];
+  let confirms = 0;
+  const fetcher: DaemonFetcher = {
+    baseUrl: "http://127.0.0.1:0",
+    fetch: async (path, init) => {
+      calls.push({ path, body: (init?.body ?? {}) as Record<string, unknown> });
+      if (path === "/dispatch/drafts") return { status: 200, text: JSON.stringify(summary("d-9", "/code/web")), headers: {} } as Awaited<ReturnType<DaemonFetcher["fetch"]>>;
+      confirms += 1;
+      const reply = confirms === 1 ? "lost" : replays.shift();
+      if (reply === undefined || reply === "lost") throw new Error("connection reset");
+      return { status: reply.status, text: JSON.stringify(reply.body), headers: {} } as Awaited<ReturnType<DaemonFetcher["fetch"]>>;
+    },
+  };
+  const confirmsSent = () => calls.filter((call) => call.path.endsWith("/confirm"));
+  return { fetcher, calls, confirmsSent };
+}
+
+const cancels = (calls: { body: Record<string, unknown> }[]) => calls.filter((call) => call.body.choice === "cancel").length;
+const original = (choice: string, started: boolean) => ({ status: 200, body: { choice, taskId: "t-9", started } });
+
+test("a lost confirm is asked again, and the daemon's original result is the receipt, with no cancel", async () => {
+  const { fetcher, calls, confirmsSent } = lostConfirm([original("start", true)]);
+  assert.deepEqual(await fileTask(fetcher, SESSION, TASK, "add a flag"), { ok: true, line: "Started: Ship a change in web." });
+  assert.equal(cancels(calls), 0, "a draft that became a task is not cancelled");
+  assert.deepEqual(confirmsSent().map((call) => call.body.choice), ["start", "start"], "the same confirm is replayed, never a new draft");
+  assert.equal(calls.filter((call) => call.path === "/dispatch/drafts").length, 1);
+});
+
+test("a lost confirm for a backlog task replays as a backlog receipt, not a start", async () => {
+  const { fetcher, calls } = lostConfirm([original("backlog", false)]);
+  assert.deepEqual(await fileTask(fetcher, SESSION, { ...TASK, when: "backlog" }, "add a flag"), { ok: true, line: "Saved to the backlog: Ship a change in web." });
+  assert.equal(cancels(calls), 0);
+});
+
+test("a lost confirm whose task the daemon filed but could not start is never reported as started", async () => {
+  const { fetcher, calls } = lostConfirm([{ status: 409, body: { error: "launches are held", taskId: "t-9", started: false } }]);
+  const filed = await fileTask(fetcher, SESSION, TASK, "add a flag");
+  assert.deepEqual(filed, { ok: true, line: 'Saved to the backlog: Ship a change in web. It did not start: launches are held' });
+  assert.equal(cancels(calls), 0);
+});
+
+test("a lost confirm the daemon cannot recover says so, without 'not running', 'none was filed', or a cancel", async () => {
+  for (const reply of [{ status: 404, body: { error: "no such draft" } }, { status: 409, body: { error: "this draft is being confirmed" } }] as Reply[]) {
+    const { fetcher, calls } = lostConfirm([reply]);
+    const filed = await fileTask(fetcher, SESSION, TASK, "add a flag");
+    assert.equal(filed.ok, false);
+    assert.equal(filed.line, CONFIRM_LOST_LINE);
+    assert.doesNotMatch(filed.line, /not running|none was filed/);
+    assert.equal(cancels(calls), 0);
+  }
+});
+
+test("a draft still being confirmed is kept for the replay, a spent one is not offered for a retry", async () => {
+  const pending = lostConfirm([{ status: 409, body: { error: "this draft is being confirmed" } }]);
+  assert.deepEqual(await fileTask(pending.fetcher, SESSION, TASK, "add a flag"), { ok: false, line: CONFIRM_LOST_LINE, draftId: "d-9" });
+  const spent = lostConfirm([{ status: 404, body: { error: "no such draft" } }]);
+  assert.deepEqual(await fileTask(spent.fetcher, SESSION, TASK, "add a flag"), { ok: false, line: CONFIRM_LOST_LINE });
+});
+
+test("a daemon that cannot be reached for the replay either is not running, and nothing is cancelled", async () => {
+  const { fetcher, calls } = lostConfirm(["lost"]);
+  const filed = await fileTask(fetcher, SESSION, TASK, "add a flag");
+  assert.equal(filed.ok, false);
+  assert.match(filed.line, /not running/);
+  assert.equal(cancels(calls), 0, "the draft may already be a task, and the daemon could not be asked");
 });

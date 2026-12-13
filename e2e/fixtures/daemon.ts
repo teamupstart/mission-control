@@ -291,6 +291,9 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   const workspace = join(home, "workspace");
   const port = await freeLoopbackPort();
   const { recordDir, bins } = writeFakeAgents(home);
+  // agy has run on this machine: its conversation store exists, as it does after a real login.
+  // A Resident or session-skills Gemini launch links it into its private `--gemini-dir`.
+  mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
   if (extraEnv.MC_E2E_RESUME_PRIVATE_MCP === "1") {
     copyFileSync(join(REPO_ROOT, "dist/mcp/server.mjs"), join(home, "resume-mcp.mjs"));
     extraEnv = { ...extraEnv, MISSION_MCP_SERVER: join(home, "resume-mcp.mjs") };
@@ -521,13 +524,11 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     MISSION_CLAUDE_BIN: bins.claude,
     MISSION_CODEX_BIN: codexOnDaemonPathOnly ? "codex" : bins.codex,
     MISSION_PI_BIN: bins.pi,
-    MISSION_GEMINI_BIN: bins.gemini,
-    // Setup reads the Antigravity CLI while `gemini-integration` is on. A missing override reads
-    // as "not installed" with no PATH fallback, so a developer's real, signed-in `agy` is never
-    // run. The Setup spec points it at `fake-agy-status.mjs` through `daemonEnv`.
-    MISSION_AGY_BIN: join(home, "missing-agy"),
-    // Keep Gemini CLI config/transcript reads inside the disposable home, never host ~/.gemini.
-    GEMINI_CLI_HOME: join(home, "gemini-home"),
+    // Every Gemini session runs on the Antigravity CLI, so it is the scripted `fake-agy.mjs`:
+    // a developer's real, signed-in `agy` is never run. It reads `$HOME/.gemini`, the fixture's
+    // disposable home above. Specs flip its sign-in and version through `fake-agy-state.json`
+    // in the record directory.
+    MISSION_AGY_BIN: bins.agy,
     // Catalog-only fake has no installed extension unless a spec explicitly supplies one.
     MISSION_PI_EXTENSION: join(home, "missing-pi-extension.js"),
     // Pi's MANAGED runtime has no subprocess - its SDK is imported into the daemon - so the

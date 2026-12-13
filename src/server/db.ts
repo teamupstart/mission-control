@@ -478,7 +478,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 138: unanswered message returned to a resident when its replacement cannot take over.
 // 139: historical unanswered messages from earlier resident work episodes, never queued.
 // 140: bind a resident exhaustion to the specific outbox claim awaiting confirmation.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 140;
+// 141: retain deferred workflow criteria and their deployment proof approvals.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 141;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };

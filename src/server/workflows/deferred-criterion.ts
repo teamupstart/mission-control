@@ -1,6 +1,9 @@
 import { z } from "zod";
 import type { Task } from "@shared/types.ts";
 import type { WorkflowCanonicalCriterion } from "@shared/workflow.ts";
+import type { Registry } from "../registry.ts";
+import type { TaskManager } from "../tasks.ts";
+import type { WorkflowManager } from "./manager.ts";
 import { openDb } from "../db.ts";
 
 const label = z.string().trim().min(1).max(300);
@@ -48,6 +51,41 @@ function decode(row: Row): DeferredCriterion {
 }
 
 export class DeferredCriterionConflict extends Error {}
+export class DeferredCriterionNotFound extends Error {}
+
+/** Read eligibility and persist the gate together without yielding between them. */
+export function moveDeferredCriterion(
+  runId: string, move: Move, registry: Registry, tasks: TaskManager, manager: WorkflowManager | null,
+): DeferredCriterion {
+  const detail = manager?.run(runId);
+  if (!manager || detail?.kind !== "found") throw new DeferredCriterionNotFound("Workflow run not found");
+  const { run, binding } = detail.detail;
+  if (binding.state !== "active" || !binding.sessionId
+      || !["waiting_for_session", "blocked", "waiting_for_evidence_readiness"].includes(run.status)) {
+    throw new DeferredCriterionConflict("The implementation workflow must be attached and waiting before its criterion can move");
+  }
+  if (manager.store.deferredCriterionRefinementExhausted(runId)) {
+    throw new DeferredCriterionConflict("The held submission has no evidence readiness refinements remaining");
+  }
+  const criterion = run.criteria?.canonicalCriteria.find((item) => item.id === move.criterionId);
+  const followUp = registry.getTask(move.followUpTaskId);
+  const downstream = registry.getTask(move.downstreamTaskId);
+  if (!criterion || !followUp || !downstream) {
+    throw new DeferredCriterionNotFound("Select a frozen criterion and two existing tasks");
+  }
+  const implementation = registry.taskForSession(binding.sessionId, binding.sessionCwd);
+  if (implementation?.id === followUp.id || implementation?.id === downstream.id
+      || !tasks.canAddDeferredProofGate(downstream.id)) {
+    throw new DeferredCriterionConflict("Select a separate follow-up and an idle downstream backlog task");
+  }
+  if (tasks.deferredProofWouldCreateCycle(downstream, followUp.id)) {
+    throw new DeferredCriterionConflict("The deployment proof gate would create a task dependency cycle");
+  }
+  const decision = createDeferredCriterion({ runId, move, criterion, followUp, downstream });
+  registry.refreshDeploymentProofs();
+  return decision;
+}
+
 
 export function deferredCriterionForRun(runId: string, db = openDb()): DeferredCriterion | null {
   const row = db.prepare(`SELECT decision_json, proof_json FROM workflow_deferred_criteria WHERE run_id = ?`).get(runId) as Row | undefined;

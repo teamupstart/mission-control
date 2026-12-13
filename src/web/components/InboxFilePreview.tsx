@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { HTML_PREVIEW_KEYBOARD_MESSAGE, HTML_PREVIEW_LINK_MESSAGE } from "../lib/htmlPreview.ts";
-import { checkoutLinkTarget, workspaceAssetPath } from "../lib/workspaceLinks.ts";
+import { checkoutLinkTarget } from "../lib/workspaceLinks.ts";
 import { CheckoutDocument } from "./CheckoutDocument.tsx";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -20,8 +20,7 @@ export function InboxFilePreview({ file, paths, onChange }: {
   const { sessionId, path, line } = file;
   function follow(href: string): boolean {
     if (!paths) return false;
-    const relative = workspaceAssetPath(href, path);
-    const target = relative && paths.has(relative) ? { path: relative } : checkoutLinkTarget(href, paths);
+    const target = checkoutLinkTarget(href, paths, path);
     if (!target) return false;
     onChange({ sessionId, ...target });
     return true;

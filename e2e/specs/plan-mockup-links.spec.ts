@@ -186,12 +186,15 @@ test("inbox previews render images, follow Markdown links to plain text in place
   const body = [
     "[Diagram](diagram.svg)",
     "[Guide](guide.md)",
+    "[Index](docs/index.md)",
     `[Source line](guide.md#L${targetLine})`,
     "[Log](run.txt)",
   ].join("\n\n");
   const { inbox, preview, back } = await openPreviewForm(page, daemon, "input", body, cwd => {
     writeFileSync(join(cwd, "diagram.svg"), '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="green"/></svg>');
     writeFileSync(join(cwd, "guide.md"), guide.join("\n"));
+    writeFileSync(join(cwd, "docs/index.md"), "[Check the release](guide.md#L42)");
+    writeFileSync(join(cwd, "docs/guide.md"), "\n".repeat(41) + "Release checkpoint");
     writeFileSync(join(cwd, "run.txt"), "Build finished <successfully>");
   });
   const diagram = inbox.getByRole("link", { name: "Diagram" });
@@ -217,6 +220,14 @@ test("inbox previews render images, follow Markdown links to plain text in place
   expect(await preview.evaluate((current, original) => current === original, dialog)).toBe(true);
   await capture(preview, "markdown-link-destination", page);
   await back.click();
+  await test.step("A relative line link highlights the sibling file, even with a matching root filename", async () => {
+    await inbox.getByRole("link", { name: "Index" }).click();
+    await preview.getByRole("link", { name: "Check the release" }).click();
+    await expect(preview.getByText("docs/guide.md:42", { exact: true })).toBeVisible();
+    await expect(preview.locator("pre mark")).toHaveText("Release checkpoint");
+    await capture(preview, "relative-line", page);
+    await back.click();
+  });
   await inbox.getByRole("link", { name: "Source line" }).click();
   await expect(preview.locator("pre")).toContainText("# Release guide");
   const highlight = preview.locator("pre mark");

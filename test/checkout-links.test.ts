@@ -14,6 +14,15 @@ import { questionLinkPath } from "../src/web/components/QuestionBody.tsx";
 const MOCKUP = "docs/mockups/editable-intent/intent-view.html";
 const PATHS = new Set([MOCKUP, "docs/plan.md", "README.md", "notes#1.md"]);
 
+test("preview links retain the line and column on a listed sibling before falling back to the root", () => {
+  const paths = new Set(["docs/guide.md", "guide.md", "README.md"]);
+  const follow = (href: string) => checkoutLinkTarget(href, paths, "docs/index.md");
+  assert.deepEqual(follow("guide.md#L42"), { path: "docs/guide.md", line: 42, column: null });
+  assert.deepEqual(follow("./guide.md?v=2#L8C4"), { path: "docs/guide.md", line: 8, column: 4 });
+  assert.deepEqual(follow("README.md#L9"), { path: "README.md", line: 9, column: null });
+  assert.equal(follow("missing.md#L9"), null);
+});
+
 test("every spelling an agent writes for a mock-up resolves to the one listed file", () => {
   const at = (href: string) => checkoutLinkTarget(href, PATHS);
   assert.deepEqual(at(MOCKUP), { path: MOCKUP, line: null, column: null });

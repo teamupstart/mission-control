@@ -80,6 +80,8 @@ test("the Gemini flag defaults off, propagates live across windows, and gates Ha
   await expect(geminiCard).toBeVisible();
   await liveCatalog;
   await expect(geminiCard.getByText("Gemini (Antigravity)", { exact: true })).toBeVisible();
+  await expect(geminiCard.locator(".harness-card-note")).toContainText("questions answered from the card");
+  await expect(geminiCard.locator(".harness-card-note")).not.toContainText("Continue in terminal");
   const model = geminiCard.getByRole("combobox", { name: "Default model for dispatched Gemini (Antigravity) sessions" });
   await expect(model).toBeVisible();
   // agy's own model ids, not the Gemini CLI's.
@@ -95,6 +97,9 @@ test("the Gemini flag defaults off, propagates live across windows, and gates Ha
   await expect(
     peer.locator('[data-anchor="harnesses/codex"]').getByRole("combobox", { name: "Session runtime for dispatched Codex sessions" }),
   ).toBeVisible();
+
+  await geminiCard.scrollIntoViewIfNeeded();
+  await shoot(peer, "gemini-runtime-note");
 
   // The auto-mode row names Gemini, and says its posture goes through the driver alone: there is
   // no terminal dispatch for a harness that runs only on agy acp. Codex keeps its terminal clause.

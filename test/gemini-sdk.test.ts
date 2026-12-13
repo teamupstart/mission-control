@@ -42,6 +42,7 @@ const { AgyVersionError } = await import("../src/server/agy/version.ts");
 const { OPERATOR_INPUT_TOOLS } = await import("../src/server/ask-channel-prompt.ts");
 const { AppServerError } = await import("../src/server/harness/codex/app-server/client.ts");
 type AppServerTransport = import("../src/server/harness/codex/app-server/client.ts").AppServerTransport;
+type AcpInitializeResponse = import("../src/server/harness/gemini/acp-protocol.ts").AcpInitializeResponse;
 type SdkEvent = import("../src/server/harness/types.ts").SdkEvent;
 type LaunchedSdkSession = import("../src/server/harness/types.ts").LaunchedSdkSession;
 type SdkLaunchOptions = import("../src/server/harness/types.ts").SdkLaunchOptions;
@@ -226,7 +227,7 @@ function recordedResult(method: string): Record<string, unknown> {
   return reply!.frame.result as Record<string, unknown>;
 }
 
-const INIT = recordedResult("initialize");
+const INIT = recordedResult("initialize") as AcpInitializeResponse;
 const NEW_SESSION = recordedResult("session/new");
 const RECORDED_MODEL = (NEW_SESSION.models as { currentModelId: string }).currentModelId;
 const ALL_SESSION_CAPS = (INIT.agentCapabilities as { sessionCapabilities: Record<string, unknown> }).sessionCapabilities;
@@ -421,8 +422,12 @@ test("standing instructions ride agy's system-prompt append on every session, ne
   assert.equal(reopened.handle.standingInstructionsMechanism, "agy-system-prompt-append");
 });
 
+function withoutStandingAppend(init: AcpInitializeResponse): AcpInitializeResponse {
+  return { ...init, agentCapabilities: { ...init.agentCapabilities, _meta: { antigravity: { tier: true } } } };
+}
+
 test("an agy that does not advertise the system-prompt append gets the caller's prose in turn one", async () => {
-  const noAppend = { ...INIT, agentCapabilities: { ...(INIT.agentCapabilities as object), _meta: { antigravity: { tier: true } } } };
+  const noAppend = withoutStandingAppend(INIT);
   let server!: FakeAcp;
   server = new FakeAcp(replies({ initialize: noAppend, "session/prompt": acceptAndHold(() => server) }));
   const { handle } = await launch(server, {
@@ -442,6 +447,34 @@ test("an agy that does not advertise the system-prompt append gets the caller's 
   await launch(resumed, { resume: SESSION, standingInstructions: "Always run the linter.", standingInstructionsPrompt: "Always run the linter." });
   assert.deepEqual(resumed.calls("session/resume")[0]!.params, { sessionId: SESSION, cwd: "/work/repo", mcpServers: [] });
   assert.equal((resumed.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> }).prompt[0]!.text, "Always run the linter.");
+});
+
+test("a cleared conversation retries the standing instructions with its first accepted turn", async () => {
+  const standing = "Always run the linter.";
+  let attempts = 0;
+  const server = new FakeAcp(replies({
+    initialize: withoutStandingAppend(INIT),
+    "session/new": () => ({ ...NEW_SESSION, sessionId: attempts++ === 0 ? SESSION : SECOND }),
+    "session/prompt": (params: unknown) => {
+      const text = (params as { prompt: Array<{ text: string }> }).prompt.at(-1)?.text;
+      return text === "refuse" ? new Fail(-32603, "refused before acceptance") : { stopReason: "end_turn" };
+    },
+  }));
+  const { handle, events } = await launch(server, {
+    standingInstructions: standing,
+    standingInstructionsPrompt: standing,
+  });
+  await until(() => kinds(events, "turn_done").length === 1, "initial standing instructions");
+  await handle.clearContext!();
+  assert.equal(server.calls("session/prompt").length, 1, "clear starts no turn by itself");
+  await assert.rejects(handle.send({ text: "refuse" }), /refused before acceptance/);
+  await handle.send({ text: "first accepted" });
+  await until(() => kinds(events, "turn_done").length === 2, "first accepted turn");
+  await handle.send({ text: "second accepted" });
+  const prompts = server.calls("session/prompt").slice(1).map((call) =>
+    (call.params as { prompt: Array<{ text: string }> }).prompt.map((block) => block.text));
+  assert.deepEqual(prompts, [[standing, "refuse"], [standing, "first accepted"], ["second accepted"]]);
+  await handle.stop();
 });
 
 test("Mission's MCP server and secondary worktrees ride every session's parameters, not agy's argv", async () => {
@@ -569,8 +602,8 @@ type ResidentMcpEntry = import("../src/server/harness/types.ts").ResidentMcpEntr
 
 /** A pinned set of one stdio and one SSE server, counting the credentials each start mints. */
 function pinned(nativeSources: "pinned" | "all" = "pinned"): ResidentMcpLaunch & { starts: number } {
-  const entries = (withCredential: boolean): ResidentMcpEntry[] => [
-    { name: "snap", options: {}, shape: "launcher", command: "node", args: ["launcher.mjs", "--credential", withCredential ? "/run/cred.json" : "<preview>"], env: {} },
+  const entries = (credential: string): ResidentMcpEntry[] => [
+    { name: "snap", options: {}, shape: "launcher", command: "node", args: ["launcher.mjs", "--credential", credential], env: {} },
     { name: "remote", options: {}, shape: "http", transport: "sse", url: "https://mcp.example/sse", headers: { "X-Plain": "visible" } },
   ];
   const launch = {
@@ -579,10 +612,10 @@ function pinned(nativeSources: "pinned" | "all" = "pinned"): ResidentMcpLaunch &
     names: ["snap", "remote"],
     forStart: () => {
       launch.starts++;
-      return entries(true);
+      return entries(launch.starts === 1 ? "/run/cred.json" : `/run/cred-${launch.starts}.json`);
     },
-    prepareStart: () => ({ entries: entries(true), issue: () => {}, revoke: () => {} }),
-    preview: () => entries(false),
+    prepareStart: () => ({ entries: entries("/run/cred.json"), issue: () => {}, revoke: () => {} }),
+    preview: () => entries("<preview>"),
     privateDir: tempDir("gemini-resident-private-"),
   };
   return launch;
@@ -713,6 +746,27 @@ test("compact asks for a summary, continues in a new process seeded with it, and
   await handle.send({ text: "next iteration" });
   assert.equal(second.calls("session/prompt").length, 2);
   assert.equal(first.calls("session/prompt").length, 1);
+  await handle.stop();
+});
+
+test("compaction seeds the summary with standing instructions when the replacement lacks append", async () => {
+  const standing = "Always run the linter.";
+  let first!: FakeAcp;
+  let second!: FakeAcp;
+  first = new FakeAcp(replies({
+    "session/prompt": answerWith(() => first, "SUMMARY", { inputTokens: 10, outputTokens: 1 }),
+  }));
+  second = new FakeAcp(replies({
+    initialize: withoutStandingAppend(INIT),
+    "session/new": { ...NEW_SESSION, sessionId: SECOND },
+    "session/prompt": answerWith(() => second, "acknowledged", { inputTokens: 10, outputTokens: 1 }),
+  }));
+  const { handle } = await launchOn([first, second], { standingInstructions: standing });
+  await handle.compact!("");
+  assert.equal((second.calls("session/new")[0]!.params as Record<string, unknown>)._meta, undefined);
+  const seed = second.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> };
+  assert.equal(seed.prompt[0]?.text, standing);
+  assert.match(seed.prompt[1]!.text, /SUMMARY/);
   await handle.stop();
 });
 
@@ -1056,6 +1110,25 @@ test("fork opens a copy with this launch's servers, returns its id, and closes i
   const other = await launch(noFork);
   await assert.rejects((other.handle as unknown as Forkable).fork(), /cannot fork a conversation/);
   assert.equal(noFork.calls("session/fork").length, 0);
+});
+
+test("a Resident fork receives fresh MCP tickets and leaves the source conversation open", async () => {
+  const server = new FakeAcp(replies({ initialize: REMOTE_INIT, "session/prompt": { stopReason: "end_turn" } }));
+  const residentMcp = pinned();
+  const { handle } = await launchOn([server], { residentMcp });
+  assert.equal(await (handle as unknown as Forkable).fork(), FORKED);
+  const source = server.calls("session/new")[0]!.params as { mcpServers: Array<{ name: string; args?: string[] }> };
+  const fork = server.calls("session/fork")[0]!.params as typeof source & { sessionId: string };
+  assert.equal(fork.sessionId, SESSION);
+  assert.deepEqual(fork.mcpServers.map((item) => item.name), source.mcpServers.map((item) => item.name));
+  assert.equal(source.mcpServers[1]?.args?.at(-1), "/run/cred.json");
+  assert.equal(fork.mcpServers[1]?.args?.at(-1), "/run/cred-2.json");
+  assert.equal(residentMcp.starts, 2);
+  await until(() => server.calls("session/close").length === 1, "the fork's close");
+  assert.deepEqual(server.calls("session/close")[0]!.params, { sessionId: FORKED });
+  await handle.send({ text: "continue the original" });
+  assert.equal((server.calls("session/prompt")[0]!.params as { sessionId: string }).sessionId, SESSION);
+  await handle.stop();
 });
 
 test("stop on an idle session closes the conversation, then the connection", async () => {
@@ -1696,7 +1769,9 @@ test("failures are classified into agy's kinds, keeping Phase 1's, and redacted"
   assert.equal(classifyGeminiFailure(new AgyVersionError("too-old", "1.4.0")).kind, "too-old");
   assert.equal(classifyGeminiFailure(new Error("wrapped", { cause: new AgyVersionError("too-old", "1.4.0") })).kind, "too-old");
   assert.equal(classifyGeminiFailure(new Error(QUOTA_TEXT)).kind, "quota");
-  assert.equal(classifyGeminiFailure(new AppServerError(-32603, "RESOURCE_EXHAUSTED")).kind, "quota");
+  assert.equal(classifyGeminiFailure(new AppServerError(-32603, "RESOURCE_EXHAUSTED")).kind, "capacity");
+  assert.equal(classifyGeminiFailure(new AppServerError(503, "RESOURCE_EXHAUSTED: model is overloaded")).kind, "capacity");
+  assert.equal(classifyGeminiFailure(new AppServerError(429, "RESOURCE_EXHAUSTED: quota exceeded")).kind, "quota");
   assert.equal(classifyGeminiFailure(new GeminiInteractivePromptError()).kind, "interactive-prompt");
   assert.equal(classifyGeminiFailure(new AppServerError(-32000, "IneligibleTierError: not eligible")).kind, "unsupported-account");
   const other = classifyGeminiFailure(new AppServerError(-32603, "Internal error", { details: "Session not found" }));

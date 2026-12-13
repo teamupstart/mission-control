@@ -698,6 +698,9 @@ A Gemini session runs on the Antigravity CLI you already installed, started as
 It is measured against agy 1.5.28, the minimum it accepts, and stays behind the
 `gemini-integration` preview flag. Offline Gemini jobs also use Antigravity in headless mode ([Models](models.md)).
 
+Saved Gemini CLI conversations cannot reopen in Antigravity. Their original chat files
+stay on disk. Mission Control omits their historical messages and model metadata after the switch.
+
 - **agy owns every credential.** Sign in once with `agy acp --login` in a terminal. A launch
   that agy refuses as signed out says "Not signed in to Antigravity" and names that command,
   plus the Gemini API key (`GEMINI_API_KEY` with agy's `modelProvider` setting) and Vertex AI

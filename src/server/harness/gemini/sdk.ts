@@ -372,7 +372,7 @@ interface ActiveTurn {
   accepted: boolean;
   /** Set by `interrupt`: an ask still in transit for this turn is answered `cancelled`. */
   cancelling: boolean;
-  accept(): void;
+  accept(delivered?: boolean): void;
   /** The end of the reply so far, to recognise agy's quota refusal (spike answer 15). */
   replyTail: string;
   /** agy's `messageId` of the newest reply chunk (`step-N`), the turn's ledger identity. */
@@ -393,12 +393,14 @@ interface LaunchConfig {
   permissionMode: PermissionMode | null;
   imagesAccepted: boolean;
   /**
-   * Mission's server and a Resident's pinned set, registered on every session this process
-   * opens. Rebuilt for each process start, because a pinned launcher credential is single-use.
+   * Mission's server and a Resident's pinned set for the conversation this handle serves.
+   * Every new conversation, including a fork, receives its own single-use tickets.
    */
   mcpServers: AcpMcpServer[];
   /** The secondary worktrees and the standing instructions every session of this launch carries. */
   launch: Pick<GeminiAcpLaunch, "additionalDirectories" | "sessionMeta">;
+  /** Used in a new conversation's first turn when the process cannot append a system prompt. */
+  standingInstructions: string;
   /** Mission's MCP server name, whose `autoAllowTools` run without an approval card. */
   missionServer: string | null;
   /** The operator-input tools and this launch's preapproved Mission tools. */
@@ -414,6 +416,10 @@ function sessionCapabilities(init: AcpInitializeResponse): LaunchConfig["capabil
   return { resume: offered(caps?.resume), close: offered(caps?.close), fork: offered(caps?.fork) };
 }
 
+function supportsStandingAppend(init: AcpInitializeResponse): boolean {
+  return init.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true;
+}
+
 /** One running `agy acp`, initialized and pumping. */
 export interface GeminiProcess {
   client: AppServerClient;
@@ -424,9 +430,9 @@ export interface GeminiProcess {
 /** How a session starts a replacement process, and what each start registers. */
 interface GeminiRestart {
   start(): Promise<GeminiProcess>;
-  /** This start's MCP servers. Mints a pinned set's credentials, so call it once per start. */
+  /** Mint a fresh set of the pinned MCP entries immediately before opening a conversation. */
   mcpServers(init: AcpInitializeResponse): AcpMcpServer[];
-  /** A Resident's launcher credentials cannot serve a second session on one process. */
+  /** A Resident's launcher credentials are consumed when its session starts. */
   everyNewSession: boolean;
 }
 
@@ -470,6 +476,7 @@ class GeminiSdkSession implements SdkSessionHandle {
   private turn: ActiveTurn | null = null;
   /** True while `session/load` replays history, which is not work. */
   private loading = false;
+  private pendingStandingInstructions = "";
   private clearing = false;
   private stopped = false;
   private modelId: string | null = null;
@@ -492,6 +499,7 @@ class GeminiSdkSession implements SdkSessionHandle {
     private client: AppServerClient,
     private pumping: Promise<void>,
     private config: LaunchConfig,
+    private init: AcpInitializeResponse,
     private readonly restart: GeminiRestart | null = null,
   ) {}
 
@@ -515,8 +523,17 @@ class GeminiSdkSession implements SdkSessionHandle {
   // ---- startup, called only by `launch` ------------------------------------------------
 
   /** The parameters every session this launch opens carries. */
-  private sessionParams(mcpServers = this.config.mcpServers): ReturnType<typeof agySessionParams> {
-    return agySessionParams(this.config.launch, this.config.cwd, mcpServers);
+  private sessionParams(mcpServers = this.config.mcpServers, init = this.init): ReturnType<typeof agySessionParams> {
+    const launch = this.config.launch;
+    return agySessionParams(
+      supportsStandingAppend(init) ? launch : { ...launch, sessionMeta: undefined },
+      this.config.cwd,
+      mcpServers,
+    );
+  }
+
+  private standingInstructionsForNextTurn(): string {
+    return supportsStandingAppend(this.init) ? "" : this.config.standingInstructions;
   }
 
   async open(resume: string | null): Promise<void> {
@@ -695,6 +712,8 @@ class GeminiSdkSession implements SdkSessionHandle {
       resolveAccepted = resolve;
       rejectAccepted = reject;
     });
+    const standing = this.pendingStandingInstructions;
+    const prompt: AcpContentBlock[] = standing ? [{ type: "text", text: standing }, ...blocks] : blocks;
     const active: ActiveTurn = {
       sessionId,
       accepted: false,
@@ -704,8 +723,9 @@ class GeminiSdkSession implements SdkSessionHandle {
       asked: new Set(),
       autoApproved: [],
       ...read,
-      accept() {
+      accept: (delivered = true) => {
         if (active.accepted) return;
+        if (standing && delivered && this.sessionId === sessionId) this.pendingStandingInstructions = "";
         active.accepted = true;
         resolveAccepted();
       },
@@ -714,7 +734,7 @@ class GeminiSdkSession implements SdkSessionHandle {
     this.activity = null;
     this.publish("working");
     this.client
-      .request<AcpPromptResponse>(ACP_METHODS.sessionPrompt, { sessionId, prompt: blocks })
+      .request<AcpPromptResponse>(ACP_METHODS.sessionPrompt, { sessionId, prompt })
       .then(
         (response) => {
           active.accept();
@@ -730,7 +750,7 @@ class GeminiSdkSession implements SdkSessionHandle {
             this.drain();
             return;
           }
-          active.accept();
+          active.accept(false);
           this.finishTurn(active, null, failure);
         },
       );
@@ -907,6 +927,7 @@ class GeminiSdkSession implements SdkSessionHandle {
       this.tools.clear();
       // The cleared conversation stays resumable; closing it frees what agy holds for it.
       void this.closeSession(this.client, retiring);
+      this.pendingStandingInstructions = this.standingInstructionsForNextTurn();
       this.bind(true);
     } finally {
       this.clearing = false;
@@ -1008,7 +1029,7 @@ class GeminiSdkSession implements SdkSessionHandle {
     try {
       halted();
       mcpServers = restart.mcpServers(next.init);
-      created = await next.client.request<AcpNewSessionResponse>(ACP_METHODS.sessionNew, this.sessionParams(mcpServers));
+      created = await next.client.request<AcpNewSessionResponse>(ACP_METHODS.sessionNew, this.sessionParams(mcpServers, next.init));
       if (!created || typeof created.sessionId !== "string" || !created.sessionId) {
         throw new Error("agy started a session without naming it");
       }
@@ -1022,6 +1043,8 @@ class GeminiSdkSession implements SdkSessionHandle {
       pumping: this.pumping,
       sessionId: this.sessionId,
       config: this.config,
+      init: this.init,
+      pendingStandingInstructions: this.pendingStandingInstructions,
       modelId: this.modelId,
       currentModeId: this.currentModeId,
       notice: this.notice,
@@ -1039,6 +1062,8 @@ class GeminiSdkSession implements SdkSessionHandle {
       capabilities: sessionCapabilities(next.init),
     };
     this.sessionId = created.sessionId;
+    this.init = next.init;
+    this.pendingStandingInstructions = this.standingInstructionsForNextTurn();
     this.tools.clear();
     let seeded: { response: AcpPromptResponse | null } | null = null;
     try {
@@ -1057,6 +1082,8 @@ class GeminiSdkSession implements SdkSessionHandle {
         this.client = old.client;
         this.pumping = old.pumping;
         this.config = old.config;
+        this.init = old.init;
+        this.pendingStandingInstructions = old.pendingStandingInstructions;
         this.sessionId = old.sessionId;
         this.modelId = old.modelId;
         this.currentModeId = old.currentModeId;
@@ -1096,22 +1123,29 @@ class GeminiSdkSession implements SdkSessionHandle {
 
   /**
    * Fork the conversation: a NEW agy conversation continuing a copy of this one's history, with
-   * this one's model (spike answer 11), opened on this process with this launch's servers. This
+   * this one's model (spike answer 11), opened on this process with fresh MCP credentials. This
    * session stays on its own conversation; the fork's id is returned for the caller to resume.
    */
   async fork(): Promise<string> {
     const sessionId = this.requireSession();
     if (!this.config.capabilities.fork) throw new Error("this agy cannot fork a conversation");
+    const client = this.client;
     let forked: AcpLoadSessionResponse;
     try {
-      forked = await this.client.request<AcpLoadSessionResponse>(ACP_METHODS.sessionFork, { sessionId, ...this.sessionParams() });
+      // The fork can start its own MCP servers. The source session keeps its servers, while
+      // the fork receives fresh tickets from the same Resident snapshot.
+      const mcpServers = this.restart?.everyNewSession ? this.restart.mcpServers(this.init) : this.config.mcpServers;
+      forked = await client.request<AcpLoadSessionResponse>(ACP_METHODS.sessionFork, {
+        sessionId,
+        ...this.sessionParams(mcpServers),
+      });
     } catch (err) {
       throw geminiLaunchError(`fork conversation ${sessionId}`, err);
     }
     if (!forked || typeof forked.sessionId !== "string" || !forked.sessionId) throw new Error("agy forked a conversation without naming it");
     // A fork served from this process is not this card's conversation; its frames belong to nobody here.
     this.retired.add(forked.sessionId);
-    void this.closeSession(this.client, forked.sessionId);
+    void this.closeSession(client, forked.sessionId);
     return forked.sessionId;
   }
 
@@ -1525,7 +1559,7 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
       const first = await start();
       // An agy that does not advertise the append would drop the block silently; the caller's
       // prose goes in turn one instead, and the card records that channel.
-      const appends = first.init.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true;
+      const appends = supportsStandingAppend(first.init);
       const standingMechanism: StandingInstructionsMechanism | null = standing
         ? appends ? "agy-system-prompt-append" : "prompt-prefix"
         : null;
@@ -1535,12 +1569,13 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
         permissionMode: opts.permissionMode,
         imagesAccepted: first.init.agentCapabilities?.promptCapabilities?.image === true,
         mcpServers: [],
-        launch: standingMechanism === "prompt-prefix" ? { ...launch, sessionMeta: undefined } : launch,
+        launch,
+        standingInstructions: standing,
         missionServer,
         autoAllowTools: new Set([...OPERATOR_INPUT_TOOLS, ...(opts.preapprovedMissionTools ?? [])]),
         capabilities: sessionCapabilities(first.init),
       };
-      session = new GeminiSdkSession(first.client, first.pumping, config, { start, mcpServers, everyNewSession: resident !== null });
+      session = new GeminiSdkSession(first.client, first.pumping, config, first.init, { start, mcpServers, everyNewSession: resident !== null });
       if (standingMechanism) session.standingInstructionsMechanism = standingMechanism;
       const pump = session.pump();
       try {

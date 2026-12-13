@@ -1,4 +1,4 @@
-import { isProviderCapacityMessage } from "../../llm/provider-failure.ts";
+import { isProviderCapacityMessage, isUsageExhaustion } from "../../llm/provider-failure.ts";
 import { scrubSecrets } from "../../util/scrub-secrets.ts";
 import { AppServerError } from "../codex/app-server/client.ts";
 import { AGY_SIGN_IN_COMMAND, GEMINI_UNSUPPORTED_ACCOUNT_REMEDY } from "@shared/gemini-sign-in.ts";
@@ -94,7 +94,7 @@ export const AGY_QUOTA_REMEDY =
  * agy's quota refusal, as it streams it in place of a reply (spike answer 15): "⚠ Individual
  * quota reached. Please upgrade your subscription to increase your limits. Resets in ...".
  */
-const AGY_QUOTA_TEXT = /\bindividual quota reached\b|\bRESOURCE_EXHAUSTED\b/i;
+const AGY_QUOTA_TEXT = /\b(?:individual )?quota (?:reached|exceeded)\b/i;
 
 /** Whether a turn's reply text is agy's quota refusal. */
 export function isAgyQuotaText(text: string): boolean {
@@ -186,7 +186,7 @@ export function classifyGeminiFailure(err: unknown): GeminiFailure {
   if (err instanceof AgyVersionError && err.kind === "too-old") return { kind: "too-old", message, code };
   // Before authentication: the refusal arrives as `-32000`, the same code as a missing login.
   if (isGeminiUnsupportedAccountText(text)) return { kind: "unsupported-account", message, code };
-  if (isAgyQuotaText(text)) return { kind: "quota", message, code };
+  if (isAgyQuotaText(text) || isUsageExhaustion(text)) return { kind: "quota", message, code };
   if (code === 429 || code === 503 || isProviderCapacityMessage(text)) {
     return { kind: "capacity", message, code };
   }

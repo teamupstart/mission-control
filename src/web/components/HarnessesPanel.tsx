@@ -392,14 +392,16 @@ function HarnessCard({
   const sdkWhy = sdkRuntimeUnsupportedWhy(agent);
   // oxlint-disable-next-line repository/agent-comparison -- The panel reports readiness for the Pi SDK installation.
   const piSdkBlocked = agent === "pi" && !piSdkReady;
-  const hasEffort = capabilitiesFor(agent).effort !== null;
-  const hasAdvisor = capabilitiesFor(agent).advisor !== null;
+  const capabilities = capabilitiesFor(agent);
+  const hasEffort = capabilities.effort !== null;
+  const hasAdvisor = capabilities.advisor !== null;
+  const terminalHandoff = capabilities.resumes ? " Choose Continue in terminal when you want to take over." : "";
   const runtimeNote =
     runtime === null
       ? `Loading saved runtime default for ${label}.`
       : (sdkWhy ??
         (resolved?.runtime === "sdk"
-          ? "They run inside Mission Control on the Agent SDK - no terminal pane, questions answered from the card, and Continue in terminal when you want to take over."
+          ? `They run inside Mission Control on the Agent SDK with no terminal pane and questions answered from the card.${terminalHandoff}`
           : resolvedTerminal.backend
             ? "They run in a terminal pane using the terminal selected above."
             : "They run in a terminal pane, selecting an available multiplexer or terminal app automatically."));

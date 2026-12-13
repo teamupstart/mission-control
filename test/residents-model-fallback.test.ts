@@ -2358,7 +2358,15 @@ for (const recovery of ["handoff", "answer"]) test(`a refused workspace refresh 
     assert.equal(completed.length, 1);
     assert.equal(h.registry.listResidentRuns().some(r => r.fallbackProblem), false);
   } else {
+    const held = store.returnedResidentMessage(run.id);
+    view.endTurn(from, { kind: "capacity", message: "model overloaded" });
+    assert.equal(h.registry.listResidentRuns().find(row => row.id === run.id)?.fallbackProblem, diagnostic);
+    assert.equal(store.getResidentRun(run.id)?.run.fallbackProblem, diagnostic);
+    assert.deepEqual(store.returnedResidentMessage(run.id), held);
+    assert.deepEqual({ submitted, completed }, { submitted: [], completed: [] });
+
     view.endTurn(from, null);
+    assert.equal(h.registry.listResidentRuns().find(row => row.id === run.id)?.fallbackProblem, undefined);
     assert.equal(store.getResidentRun(run.id)?.run.fallbackProblem, undefined);
     assert.equal(store.returnedResidentMessage(run.id), null);
     assert.deepEqual(submitted, []);

@@ -2589,6 +2589,8 @@ rl.on("line", (line) => {
       return;
     }
     if (prompt === CAPACITY_TURN) {
+      // A scripted overload ends any earlier usage limit so the continuation can answer.
+      usageLimitReached = false;
       answerCapacityFailure();
       return;
     }

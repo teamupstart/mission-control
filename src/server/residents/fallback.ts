@@ -407,14 +407,15 @@ export class ResidentFallback {
   // ---- the mid-run trigger ----
 
   private turnDone(event: DriverTurnDone): void {
-    if (event.failure?.kind !== "exhausted") {
+    if (!event.failure) {
       if (this.turnSeq.has(event.sessionId)) this.advance(event.sessionId);
       this.exhaustedBeforeDelivery.delete(event.sessionId);
       this.retireMessage(event.sessionId, "answer");
-      // An ordinary end, or one no fallback answers: the last message had its turn.
       this.unanswered.delete(event.sessionId);
       return;
     }
+    // Capacity retries continue the unanswered turn on the same session.
+    if (event.failure.kind !== "exhausted") return;
     const session = this.deps.registry.getSession(event.sessionId);
     const run = session?.task?.kind === "resident" ? residentRunForTask(session.task.id)?.run : undefined;
     if (!session || !run || run.endedAt !== null || run.launchState !== "launched") return;

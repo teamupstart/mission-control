@@ -311,6 +311,27 @@ test.describe("delayed takeover verification", () => {
 test.describe("unverified native Claude policy", () => {
   test.use({ daemonEnv: { MC_E2E_RESIDENT_WORKSPACE: "user-rules" } });
 
+  test("Sidekick keeps the blocked warning during a capacity retry until Claude answers", async ({ daemon, dashboard: page }) => {
+    const { reply, band } = await exhaustSidekick(daemon, page);
+    await expect(band).toContainText("Fallback blocked");
+    await reply.fill("E2E_CLAUDE_AT_CAPACITY");
+    await reply.press("Enter");
+    const detail = page.locator(".console-detail");
+    const retrying = detail.getByText(/^Model at capacity - retrying/);
+    await expect(retrying).toBeVisible();
+    // Read the settled warning from a fresh snapshot while the continuation is pending.
+    await page.reload();
+    await openResident(page, "Sidekick");
+    await expect(retrying).toBeVisible();
+    await expect(band).toContainText("Fallback blocked", { timeout: 5_000 });
+    await capture(detail, "sidekick-blocked-during-capacity");
+
+    await expect(detail.locator(".turn").getByText(/^Mock reply to: Your previous turn stopped because the model provider reported it was at capacity/))
+      .toBeVisible({ timeout: 40_000 });
+    await expect(band).toBeVisible();
+    await expect(band).not.toContainText("Fallback blocked");
+  });
+
   test("Sidekick explains a blocked fallback and keeps the unanswered request on Claude", async ({ daemon, dashboard: page }) => {
     const { band } = await exhaustSidekick(daemon, page);
     await expect(band).toContainText("Fallback blocked", { timeout: 30_000 });

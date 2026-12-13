@@ -530,7 +530,7 @@ test("startup stops before migrations when it cannot create a recovery point", (
   untouched.close();
 });
 
-function openDbAt(home: string): ReturnType<typeof spawnSync> {
+function openDbAt(home: string) {
   return spawnSync(
     process.execPath,
     [

@@ -4,6 +4,8 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type { ReviewItem, Session } from "../src/shared/types.ts";
 import type { ResolveReview } from "../src/shared/protocol.ts";
+import type { LlmRunOptions } from "../src/shared/llm.ts";
+import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
 import { questionHoldsCompletion } from "../src/shared/async-input.ts";
 import { deliversContinuation } from "../src/shared/review-item.ts";
 import { GOAL_OPERATOR_HANDOFF_ONLY } from "../src/shared/goal.ts";
@@ -136,12 +138,22 @@ test("a replace in a judged session files one card and moves nothing; it holds c
   assert.equal(proposals.refinerIntentHooks(registry, reviews).cardOpen(s), true);
 });
 
-test("intent comparison sends both texts intact at INTENT_MAX and skips either oversized input", async (t) => {
+test("intent comparison uses the Goal job's default Haiku model, sends both texts intact at INTENT_MAX and skips oversized inputs", async (t) => {
   const { INTENT_MAX } = await import("../src/shared/protocol.ts");
-  const prompts: string[] = [];
+  const { setLlmConfig } = await import("../src/server/llm/config.ts");
+  // Only Goal uses Claude. Leave its model unconfigured to exercise the shipped default.
+  const previousModel = process.env.MISSION_GOAL_MODEL;
+  process.env.MISSION_GOAL_MODEL = "";
+  t.after(() => {
+    if (previousModel === undefined) delete process.env.MISSION_GOAL_MODEL;
+    else process.env.MISSION_GOAL_MODEL = previousModel;
+    db.deleteAppConfig(APP_CONFIG_ENTRIES.llm);
+  });
+  setLlmConfig({ runner: "codex", runners: { goal: "claude" } });
+  const calls: Array<{ prompt: string; runner: string; model?: string }> = [];
   for (const runner of allLlmRunners()) {
-    t.mock.method(runner, "run", async (prompt: string) => {
-      prompts.push(prompt);
+    t.mock.method(runner, "run", async (prompt: string, options?: LlmRunOptions) => {
+      calls.push({ prompt, runner: runner.id, model: options?.model });
       return JSON.stringify({ summary: "Change the final requirement." });
     });
   }
@@ -149,11 +161,13 @@ test("intent comparison sends both texts intact at INTENT_MAX and skips either o
   const proposed = "Proposed".padEnd(INTENT_MAX - 1, "y") + "B";
   const signal = new AbortController().signal;
   assert.equal(await summarizeIntentChange(current, proposed, signal), "Change the final requirement.");
-  assert.ok(prompts[0]?.includes(JSON.stringify(current)));
-  assert.ok(prompts[0]?.includes(JSON.stringify(proposed)));
+  assert.equal(calls[0]?.runner, "claude");
+  assert.equal(calls[0]?.model, "claude-haiku-4-5");
+  assert.ok(calls[0]?.prompt.includes(JSON.stringify(current)));
+  assert.ok(calls[0]?.prompt.includes(JSON.stringify(proposed)));
   assert.equal(await summarizeIntentChange(current + "!", proposed, signal), null);
   assert.equal(await summarizeIntentChange(current, proposed + "!", signal), null);
-  assert.equal(prompts.length, 1);
+  assert.equal(calls.length, 1);
 });
 
 test("intent summary publishes 280 characters and marks 281, internal newlines, blanks and null unavailable", async (t) => {

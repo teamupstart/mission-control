@@ -42,6 +42,7 @@ const DRAFT = {
 };
 const OPTIONS = {
   questions: [{ id: "after-work", header: "After work", question: "What runs after the work?", options: [{ value: "wf-bug", label: "Bug Fix Review", description: "Default for bugfix" }, { value: "none", label: "None" }] }],
+  agents: [{ value: "claude", label: "Claude Code", defaultModel: "Opus 5.5" }, { value: "codex", label: "Codex", defaultModel: "GPT-6.2 Sol" }],
 };
 
 const BAND = { plugin: "mission-controller", surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 24, bodyColumns: 100, scroll: { offset: 0, bodyRows: 24 }, view: {} } } as const;
@@ -57,6 +58,10 @@ function gate() {
 type Gate = ReturnType<typeof gate>;
 /** When set, the daemon answers every session registration with this refusal (Headless mode off answers 404). */
 const registrationRefusal: { current: { status: number; body: unknown } | null } = { current: null };
+/** When set, the daemon answers every options request with this instead of `OPTIONS`. */
+const optionsOverride: { current: unknown } = { current: null };
+/** The person's keybindings file, as the mod reads it for the chip's chord hint. */
+const KEYBINDINGS = JSON.stringify({ bindings: [{ context: "Chat", bindings: { "ctrl+x a": "command:mission-key-agent", "ctrl+x m": "command:mission-key-model", "ctrl+x w": "command:mission-key-after-work" } }] });
 
 /**
  * The engine beneath the mod; `posts` records every POST body by path, `toasts` every toast, `logs`
@@ -106,17 +111,20 @@ function world(on: On, registration = REGISTRATION, prompt = { text: "" }, turns
     }
     const refused = confirm === "refused" && path === "/dispatch/drafts/d1/confirm";
     if (refused) return { value: { status: 400, ok: false, headers: {}, text: JSON.stringify({ error: "unknown repository nope" }) } };
+    // A refusal that is not about the repository, so the chip stays as it is and the words come back to the box.
+    if (confirm === "busy" && path === "/dispatch/drafts/d1/confirm") return { value: { status: 409, ok: false, headers: {}, text: JSON.stringify({ error: "Mission Control is busy" }) } };
     if (registrationRefusal.current && path.startsWith("/dispatch/sessions")) {
       return { value: { status: registrationRefusal.current.status, ok: false, headers: {}, text: JSON.stringify(registrationRefusal.current.body) } };
     }
     const body = path.startsWith("/dispatch/sessions") ? registration
       : path.startsWith("/dispatch/inbox") ? INBOX
-      : path.startsWith("/dispatch/dispatch-options") ? OPTIONS
+      : path.startsWith("/dispatch/dispatch-options") ? (optionsOverride.current ?? OPTIONS)
       : path === "/dispatch/drafts/d1/confirm" ? confirm
       : path === "/dispatch/drafts" ? DRAFT
       : { residents: [] };
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(body) } };
   });
+  on("fs.read", (_, e) => (e.path === "/home/test/.claude/keybindings.json" ? { value: KEYBINDINGS } : undefined));
   on("session.start", (_, e) => ({ cwd: e.cwd }));
   on("session.end", (_, e) => ({ sessionId: e.sessionId }));
   return { clock, seen, prompt };
@@ -176,9 +184,13 @@ test("a task row opens its chip, and the prompt becomes its description and file
   const ui = await $.ui.mount(BAND);
   await ui.press({ key: "launcher:kind:bugfix" });
   await clock.settle();
-  expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control · then Bug Fix Review/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control/ })).toBeDefined();
+  // The three choices sit on the chip itself, each with its current value.
+  expect(await ui.find({ type: "Text", text: /Claude Code/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Default \(Opus 5\.5\) · 1 of 9/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Bug Fix Review/ })).toBeDefined();
   // Picked from the menu, the chip's Esc is Back to it.
-  expect(await ui.find({ type: "Text", text: /Describe the bug below · ⏎ start now · ⇥ details · esc back/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Describe the bug below · ⏎ start now · ⇥ agent, model, after work · esc back/ })).toBeDefined();
 
   const submitted = await send($, prompt, "the retry test flakes on CI");
   await clock.settle();
@@ -245,7 +257,7 @@ test("a filing empties the prompt at once and shows each step until the daemon h
   await ui.unmount();
 });
 
-test("a refusal ends the progress with the daemon's sentence and puts the description back", async ($, on) => {
+test("a refusal about the repository ends the progress and opens Task details on it, keeping the description", async ($, on) => {
   const { clock, seen, prompt } = world(on, REGISTRATION, { text: "" }, 0, {}, "refused");
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
@@ -256,7 +268,10 @@ test("a refusal ends the progress with the daemon's sentence and puts the descri
   await clock.settle();
   expect(await ui.find({ type: "Text", text: /unknown repository nope/ })).toBeDefined();
   expect(await ui.find({ key: "chip:progress" })).toBeUndefined();
-  expect(prompt.text).toBe("the retry test flakes on CI");
+  // A refusal about the repository goes straight to Task details, which lifts the description out of the
+  // box; the chip quotes it meanwhile, and closing the pane puts it back.
+  expect(seen.opened).toContain("mission-controller-task");
+  expect(await ui.find({ type: "Text", text: /"the retry test flakes on CI"/ })).toBeDefined();
   expect(receipts(seen.logs)).toEqual([]);
   expect(receipts(seen.toasts)).toEqual([]);
   await ui.unmount();
@@ -388,7 +403,7 @@ test("/mission-dispatch with a kind and words opens that chip with the words in 
   await $.command.run(DISPATCH("bugfix the retry test flakes on CI"));
   await clock.settle();
   const ui = await $.ui.mount(BAND);
-  expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control · then Bug Fix Review/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control/ })).toBeDefined();
   expect(seen.fills).toContain("the retry test flakes on CI");
 
   await $.prompt.submit({ text: "the retry test flakes on CI", origin: { kind: "composer" } });
@@ -502,7 +517,7 @@ test("a prompt a notification delivers is never taken as the open chip's descrip
 
 test("a refusal puts the description back before what the person typed while it was pending", async ($, on) => {
   const holds = { "/dispatch/drafts/d1/confirm": gate() };
-  const { clock, prompt } = world(on, REGISTRATION, { text: "" }, 0, holds, "refused");
+  const { clock, prompt } = world(on, REGISTRATION, { text: "" }, 0, holds, "busy");
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
   const ui = await $.ui.mount(BAND);
@@ -520,7 +535,7 @@ test("a refusal puts the description back before what the person typed while it 
 
 test("a refusal does not double a description the person already typed back", async ($, on) => {
   const holds = { "/dispatch/drafts/d1/confirm": gate() };
-  const { clock, prompt } = world(on, REGISTRATION, { text: "" }, 0, holds, "refused");
+  const { clock, prompt } = world(on, REGISTRATION, { text: "" }, 0, holds, "busy");
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
   const ui = await $.ui.mount(BAND);
@@ -627,5 +642,173 @@ test("a chip's Enter checks the flag as it is now: turned off since the chip ope
   expect(seen.posts.some((post) => post.path === "/dispatch/drafts")).toBe(false);
   expect(await ui.find({ type: "Text", text: /launcher is a preview that is turned off/ })).toBeDefined();
   expect(prompt.text).toBe("the retry test flakes on CI");
+  await ui.unmount();
+});
+
+test("ctrl+x a cycles the open chip's Agent from the prompt, and the task is filed on the agent shown", async ($, on) => {
+  const { clock, seen, prompt } = world(on, { ...REGISTRATION, keyboardShortcuts: true });
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await $.command.run({ command: "mission-key-agent", args: "" });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /GPT-6\.2 Sol|Codex/ })).toBeDefined();
+  // Changing the agent starts the model again from that agent's default.
+  expect(await ui.find({ type: "Text", text: /Default \(GPT-6\.2 Sol\) · 1 of 10/ })).toBeDefined();
+  await $.command.run({ command: "mission-key-model", args: "" });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /GPT-6\.2 Astra · 2 of 10/ })).toBeDefined();
+
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  expect(seen.posts.find((post) => post.path === "/dispatch/drafts")?.body).toMatchObject({ kind: "bugfix", agent: "codex", model: "gpt-6.2-astra" });
+  await ui.unmount();
+});
+
+test("a chord with no chip open says so and changes nothing", async ($, on) => {
+  const { clock, seen } = world(on, { ...REGISTRATION, keyboardShortcuts: true });
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ command: "mission-key-agent", args: "" });
+  await clock.settle();
+  expect(seen.toasts.some((text) => /Open a task first/.test(text))).toBe(true);
+});
+
+const KEYS_ON = { ...REGISTRATION, keyboardShortcuts: true };
+const openChip = async ($, clock) => {
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  return ui;
+};
+
+test("ctrl+x w cycles After work from the prompt, wrapping back to the default", async ($, on) => {
+  const { clock, seen, prompt } = world(on, KEYS_ON);
+  const ui = await openChip($, clock);
+  await $.command.run({ command: "mission-key-after-work", args: "" });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /^None$/ })).toBeDefined();
+  await $.command.run({ command: "mission-key-after-work", args: "" });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /Bug Fix Review/ })).toBeDefined();
+  await $.command.run({ command: "mission-key-after-work", args: "" });
+  await clock.settle();
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  expect(seen.posts.find((post) => post.path === "/dispatch/drafts")?.body).toMatchObject({ workflowId: "none" });
+  await ui.unmount();
+});
+
+test("a chord on a slot with one choice toasts why and leaves the value alone", async ($, on) => {
+  optionsOverride.current = { ...OPTIONS, agents: [OPTIONS.agents[0]] };
+  try {
+    const { clock, seen } = world(on, KEYS_ON);
+    const ui = await openChip($, clock);
+    await $.command.run({ command: "mission-key-agent", args: "" });
+    await clock.settle();
+    expect(seen.toasts.some((text) => text.includes("Agent has one choice: Claude Code (Codex isn't available)."))).toBe(true);
+    expect(await ui.find({ type: "Text", text: /Claude Code \(Codex isn't available\)/ })).toBeDefined();
+    await ui.unmount();
+  } finally {
+    optionsOverride.current = null;
+  }
+});
+
+test("a chord while Task details is open is refused and changes nothing", async ($, on) => {
+  const { clock, seen, prompt } = world(on, KEYS_ON, { text: "" }, 0, {}, "refused");
+  const ui = await openChip($, clock);
+  // A refusal about the repository opens Task details.
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  expect(seen.opened).toContain("mission-controller-task");
+  await $.command.run({ command: "mission-key-agent", args: "" });
+  await clock.settle();
+  expect(seen.toasts).toContain("Close Task details first, then cycle again.");
+  expect(await ui.find({ type: "Text", text: /^Claude Code$/ })).toBeDefined();
+  await ui.unmount();
+});
+
+test("the chip's hint names the chords only with modv2-keys on", async ($, on) => {
+  const on1 = world(on, KEYS_ON);
+  const ui = await openChip($, on1.clock);
+  expect(await ui.find({ type: "Text", text: /⌃x a agent · ⌃x m model · ⌃x w after work/ })).toBeDefined();
+  await ui.unmount();
+});
+
+test("with modv2-keys off the chip's hint names no chord", async ($, on) => {
+  const { clock } = world(on, { ...REGISTRATION, keyboardShortcuts: false });
+  const ui = await openChip($, clock);
+  expect(await ui.find({ type: "Text", text: /⇥ agent, model, after work/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /⌃x/ })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("start_dispatch refuses an agent or model that is not offered in the first call: no proposal, nothing to confirm", async ($, on) => {
+  const { clock, seen } = world(on);
+  promptEnters(on);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const badAgent = resultText(await $.tool.run({ tool: TOOL, brief: "the retry test flakes", kind: "bugfix", agent: "pi" }));
+  expect(badAgent).toMatch(/not an agent that can run this task now\. The choices are: Claude Code, Codex/);
+  const badModel = resultText(await $.tool.run({ tool: TOOL, brief: "the retry test flakes", kind: "bugfix", agent: "codex", model: "Opus 5.5" }));
+  expect(badModel).toMatch(/is not a Codex model\. The choices are: Default, GPT-6\.2 Astra/);
+  await $.prompt.submit({ text: "yes", origin: { kind: "composer" } });
+  // No refusal set a pending proposal, and none consumed a code: the first real proposal is mc-1.
+  expect(resultText(await $.tool.run({ tool: TOOL, confirm: "mc-1" }))).toMatch(/not the latest proposal/);
+  expect(seen.posts.some((post) => post.path === "/dispatch/drafts")).toBe(false);
+  const good = resultText(await $.tool.run({ tool: TOOL, brief: "the retry test flakes", kind: "bugfix" }));
+  expect(good).toContain('confirm: "mc-1"');
+  expect(good).not.toMatch(/Agent:|Model:/);
+});
+
+test("a confirmed start_dispatch with an agent and model files the draft on them", async ($, on) => {
+  const { clock, seen } = world(on);
+  promptEnters(on);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const proposed = resultText(await $.tool.run({ tool: TOOL, brief: "the retry test flakes", kind: "bugfix", agent: "Codex", model: "GPT-6.2 Sol" }));
+  expect(proposed).toContain("Agent: Codex");
+  expect(proposed).toContain("Model: GPT-6.2 Sol");
+  await $.prompt.submit({ text: "yes", origin: { kind: "composer" } });
+  await $.tool.run({ tool: TOOL, confirm: "mc-1" });
+  await clock.settle();
+  expect(seen.posts.find((post) => post.path === "/dispatch/drafts")?.body).toMatchObject({ kind: "bugfix", agent: "codex", model: "gpt-6.2-sol" });
+});
+
+test("an untouched Agent follows the kind's own agent: a Pi kind shows Pi and files with no agent named", async ($, on) => {
+  optionsOverride.current = { ...OPTIONS, kindAgent: "pi" };
+  try {
+    const { clock, seen, prompt } = world(on);
+    await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+    await clock.settle();
+    const ui = await $.ui.mount(BAND);
+    await ui.press({ key: "launcher:kind:bugfix" });
+    await clock.settle();
+    expect(await ui.find({ type: "Text", text: /^Pi$/ })).toBeDefined();
+    await send($, prompt, "the retry test flakes on CI");
+    await clock.settle();
+    const body = seen.posts.find((post) => post.path === "/dispatch/drafts")?.body as Record<string, unknown>;
+    expect(body.kind).toBe("bugfix");
+    expect("agent" in body).toBe(false);
+    await ui.unmount();
+  } finally {
+    optionsOverride.current = null;
+  }
+});
+
+test("clicking More opens Task details", async ($, on) => {
+  const { clock, seen } = world(on);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await ui.press({ key: "chip:slot:more" });
+  await clock.settle();
+  expect(seen.opened).toContain("mission-controller-task");
   await ui.unmount();
 });

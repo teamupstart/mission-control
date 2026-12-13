@@ -66,6 +66,7 @@ const TABLE: Array<[string, unknown, unknown]> = [
   ["HomeDispatchReceiptSchema", { reviewId: "r1", taskId: "t1", sent: "x", at: 1 }, { reviewId: "r1" }],
   ["HomeDispatchOptionsRequestSchema", { sessionId: "s1", cwd: "/repo", entry: "command" }, { sessionId: "s1", cwd: "/repo", entry: "other" }],
   ["HomeDispatchQuestionSchema", question, { ...question, id: "harness" }],
+  ["HomeDispatchAgentChoiceSchema", { value: "claude", label: "Claude Code", defaultModel: "Opus 5.5" }, { value: "pi-2", label: "x", defaultModel: null }],
   ["HomeDispatchOptionsResponseSchema", { questions: [question] }, { questions: [{}] }],
   ["HomeDispatchDraftCreateSchema", { sessionId: "s1", kind: "ship" }, { sessionId: "s1" }],
   ["HomeDispatchDraftUpdateSchema", { sessionId: "s1", words: "x" }, { words: "x" }],

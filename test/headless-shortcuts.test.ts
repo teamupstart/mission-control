@@ -31,7 +31,7 @@ test("every chord is bound in the one context Claude Code runs a command binding
 });
 
 test("every shortcut has its own chord and command, and every slot from 1 to 9 is reachable", () => {
-  assert.equal(HEADLESS_SHORTCUTS.length, 5 + 2 * SHORTCUT_SLOTS);
+  assert.equal(HEADLESS_SHORTCUTS.length, 8 + 2 * SHORTCUT_SLOTS);
   assert.equal(new Set(HEADLESS_SHORTCUTS.map((s) => s.chord)).size, HEADLESS_SHORTCUTS.length);
   assert.equal(new Set(HEADLESS_SHORTCUTS.map((s) => s.command)).size, HEADLESS_SHORTCUTS.length);
   for (const shortcut of HEADLESS_SHORTCUTS) {

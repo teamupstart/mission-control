@@ -238,7 +238,7 @@ export class RegistryArchiveTaskGateway implements ArchiveTaskGateway {
   }
 
   scoutPromptTrailFor(subject: ArchiveSubject): ArchiveManifestPromptTrail | null {
-    const task = subject.taskId ? this.registry.getTask(subject.taskId) : undefined;
+    const task = subject.taskId ? this.registry.getTask(subject.taskId) ?? getDurableTask(subject.taskId) : undefined;
     if (!task || !isScoutTask(task)) return null;
     const session = subject.sessionId ? this.registry.getSession(subject.sessionId) : undefined;
     return this.collectPromptTrail(task, subject.episodeId, session ?? null).trail;

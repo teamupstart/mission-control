@@ -1281,3 +1281,18 @@ test("restart recovery waits only for a live scout with no durable submission", 
 function escape(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
+
+test("cleanup preserves an evicted scout's prompt trail without admitting a live capture", () => {
+  const h = harness();
+  const task = mkScout({ status: "failed", sessionId: null });
+  upsertTask(task);
+  const gateway = new RegistryArchiveTaskGateway(h.registry);
+  assert.equal(h.registry.getTask(task.id), undefined);
+  assert.equal(gateway.subjectForTask(task.id, "scout"), null);
+  const subject = gateway.subjectForTask(task.id, "scout", "cleanup");
+  assert.ok(subject);
+  assert.deepEqual(gateway.scoutPromptTrailFor(subject)?.entries[0], {
+    kind: "initial", text: task.intent, at: null,
+  });
+  assert.equal(h.registry.getTask(task.id), undefined);
+});

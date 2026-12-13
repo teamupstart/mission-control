@@ -9,6 +9,7 @@ export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
 export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as const;
 export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
 export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
+export const WORKFLOW_HOLD_DETAILS_FLAG_ID = "workflow-hold-details" as const;
 export const INBOX_FILE_PREVIEWS_FLAG_ID = "inbox-file-previews" as const;
 import type { FeatureFlagDefinition } from "../../src/shared/feature-flags.ts";
 

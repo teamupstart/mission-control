@@ -136,6 +136,8 @@ export const SESSION_SCOPED_SKILLS_FLAG_ID = "session-scoped-skills" as const;
  */
 export const COPILOT_FLAG_ID = "copilot" as const;
 
+export const WORKFLOW_HOLD_DETAILS_FLAG_ID = "workflow-hold-details" as const;
+
 export const FEATURE_FLAGS = [
   {
     id: SESSION_SCOPED_SKILLS_FLAG_ID,
@@ -216,6 +218,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["setup", "packages", "harness", "enterprise"],
+  },
+  {
+    id: WORKFLOW_HOLD_DETAILS_FLAG_ID,
+    label: "Workflow hold details",
+    description: "Show why each workflow holds a Fleet session, who acts next, and a link to its run.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["fleet", "workflow", "held", "waiting"],
   },
   {
     id: "managed-session-completion",

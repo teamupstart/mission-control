@@ -24,6 +24,8 @@ export const MODV2_KEYS_FLAG_ID = "modv2-keys" as const;
 
 export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as const;
 
+export const SETUP_TOURS_FLAG_ID = "setup-tours" as const;
+
 export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
 
 /**
@@ -61,6 +63,7 @@ export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
  */
 export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 /**
@@ -166,6 +169,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["inbox", "launch failure", "did not start", "dispatch", "retry"],
+  },
+  {
+    id: ENSEMBLE_LIVE_REVIEW_FLAG_ID,
+    label: "Live review for ensemble winners",
+    description: "Start a Live workflow on the winning session after you confirm the winner in Ensemble.",
+    stage: "preview",
+    sessionSetting: "Only the operator can enable Live workflow handoffs to winning sessions.",
+    keywords: ["dispatch", "ensemble", "workflow", "winner", "foreman"],
   },
   {
     id: WORKFLOW_DECISION_RECORDING_FLAG,
@@ -495,6 +506,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Only the operator can enable Gemini integration.",
     keywords: ["gemini", "google", "antigravity", "agy", "harness", "agent", "sdk", "cli"],
+  },
+  {
+    id: SETUP_TOURS_FLAG_ID,
+    label: "Guided tours in Setup",
+    description: "Move Help & tours from the Settings sidebar to an illustrated Guided tours tab in Setup.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["setup", "tours", "walkthroughs", "gallery", "help"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

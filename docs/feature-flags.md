@@ -44,6 +44,12 @@ See [Pull Request workflow phases](workflows.md#pull-request-actions).
 **Enterprise package recommendations** (`enterprise-packages`) lists packages under each coding
 agent in Setup. Organizations can deploy their own [JSON catalog](enterprise-packages.md).
 
+## Guided tours in Setup
+
+Turn on **Guided tours in Setup** (`setup-tours`) to replace the sidebar links with an
+illustrated gallery. Turning it off restores the links in every window. A tour already
+running continues. See [where to browse and start tours in Settings](ui.md#guided-tours).
+
 ## Factory Droid readiness preview
 
 On **Settings > Feature flags**, turn on **Factory Droid preview** (`factory-droid-preview`),
@@ -307,6 +313,7 @@ authority require an operator. Each new feature flag declares its session policy
 
 | Id | Stage | Gates | Guide |
 | --- | --- | --- | --- |
+| `setup-tours` | preview | An illustrated tour gallery with a Start button for each tour | [Guided tours](ui.md#guided-tours) |
 | `achievements` | preview | The achievements tracker and its backfill, `GET /api/achievements`, the dashboard's tour signal (`POST /api/achievements/tour`), the `achievements` event, the ✦ title-bar glyph and its Display > Title bar row, the `#/achievements` page, Settings > Achievements and the palette's Achievements row. Off, nothing is tracked or written, the routes answer 404, none of those surfaces renders (`#/achievements` lands on the fleet), and stored unlocks are kept | [Achievements](achievements.md) |
 | `copilot` | preview | The Copilot system resident and its docs lookup routes. On, the daemon's supervisor starts Copilot's one live run when the daemon starts, relaunches it when it ends, and restarts it on new settings. The `builtin:copilot` profile is listed and launchable by that supervisor alone, the Residents page shows its **Copilot** section, and its overrides routes (`/api/residents/profiles/builtin:copilot/overrides`) serve it. The lookup routes are `POST /mcp/copilot/docs/search` and `POST /mcp/copilot/docs/read`, behind `copilot_search_docs` and `copilot_read_doc`. Off, the supervisor stops relaunching and ends the live run when it is next idle, the profile is neither listed nor launchable, the section is not shown, and the overrides and lookup routes answer 404. `GET /api/copilot/status` answers either way and reports whether the flag is on. Not gated: the generated knowledge digest and `dist/copilot/docs-index.json`, which every build carries. Copilot itself can never switch the flag off | [Copilot](copilot.md) |
 | `outcome-ledger` | preview | The outcome ledger's completion write (one `task_outcomes` row per task completion, from both writers of `done`), the durable `session_retro_corrections` signal and its 180-day startup prune, the retro report route (`POST /mcp/retros/outcome`, behind `report_retro_outcome`), and `GET /api/outcomes`, `GET /api/outcomes/:id` and `GET /api/lessons`. Off, nothing is written, the routes answer 404, and completion behaves as before. Not gated: the schema 121 and 122 migrations that create the empty tables, the `report_retro_outcome` tool and its launch grant, the retro skill's reporting step, and the review id on a waited `request_plan_decisions` result | [Outcome ledger](outcome-ledger.md) |

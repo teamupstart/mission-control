@@ -323,6 +323,11 @@ test("task publication uses only an explicit base for its primary repository", (
   assert.equal(taskPullRequestInstruction({ ...task, intent: "Open the pull request to verify the results and report the URL." }, undefined), null);
   assert.equal(taskPullRequestInstruction({ ...task, intent: "Open the pull request to verify the results and send me the link." }, undefined), null);
   assert.equal(taskPullRequestInstruction({ ...task, intent: "Fix the crash and open a PR to verify the result." }, undefined), null);
+  for (const intent of ["Create a PR to review", "Create a PR to review. Include the test results.", "Open the PR to test."]) {
+    assert.deepEqual(taskPublicationTarget({ ...task, intent }, undefined, "/repo").base, { kind: "default" }, intent);
+  }
+  assert.deepEqual(taskPublicationTarget({ ...task, intent: "Create a PR to branch review." }, undefined, "/repo").base,
+    { kind: "branch", name: "review" });
   for (const verb of ["verify", "deploy", "publish"]) {
     const ambiguous = { ...task, intent: `Open the pull request to ${verb} and report the URL.` };
     assert.deepEqual(taskPublicationTarget(ambiguous, undefined, "/repo").base, { kind: "unknown" });

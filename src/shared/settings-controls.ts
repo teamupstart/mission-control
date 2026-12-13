@@ -1,5 +1,5 @@
 import { SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
-import { EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, PULL_REQUEST_WRITING_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, PULL_REQUEST_WRITING_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
@@ -63,6 +63,8 @@ export interface SettingsControl {
   /** A preview flag the control is drawn under (a gated shortcut's row): off, search leaves it out. */
   featureFlag?: FeatureFlagId;
 }
+
+export const SETUP_TOURS_ANCHOR = "setup/tours";
 
 export const SHIPPING_LIFECYCLE_CONTROL = {
   id: "shipping-lifecycle",
@@ -572,6 +574,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     ],
     kind: "jump",
     backup: backupNotApplicable("derived-status"),
+  },
+  {
+    id: "setup-tours",
+    label: "Guided tours",
+    description: "Browse and start Mission Control walkthroughs.",
+    category: "setup",
+    anchor: SETUP_TOURS_ANCHOR,
+    keywords: ["help", "walkthrough", "gallery", "onboarding"],
+    kind: "jump",
+    featureFlag: SETUP_TOURS_FLAG_ID,
+    backup: backupNotApplicable("operational-action"),
   },
   {
     // The setup CHECKS are derived status and back up nothing. This one control on the same

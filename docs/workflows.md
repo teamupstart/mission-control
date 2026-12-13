@@ -103,8 +103,7 @@ checks, and delivery/session matching. Failed calls return the daemon's error wi
 retry or fallback. Workflow definition and Persona authoring remain in the Library.
 
 The **Follow the review** guided tour is the fastest orientation to the run side of
-everything below: it walks one real No-Mistakes Review run stage by stage, from the Settings
-rail's **Help & tours** footer or the ⌘K palette; see [guided tours](ui.md#guided-tours).
+everything below: it walks one real No-Mistakes Review run stage by stage, from Settings or the ⌘K palette; see [guided tours](ui.md#guided-tours).
 
 A Persona is a reusable Markdown review role, not an agent, terminal session, Foreman rule,
 or GitHub Inspector setting. Personas you create or import live in Mission Control's SQLite
@@ -387,7 +386,7 @@ The durable No-Mistakes workflow ID remains
 The **Author what runs** guided tour walks No-Mistakes Review - its seven stages, its disabled
 Publish, and its binding control - after teaching the three assets it is composed of, and then
 follows one already-ended run of it - completed, cancelled or failed - into the Runs page and
-its session's Workflows tab. Start it from the Settings rail's **Help & tours** footer or the
+its session's Workflows tab. Start it from Settings or the
 ⌘K palette. See [guided tours](ui.md#guided-tours).
 
 Stage 1 is a deterministic gate: the [`typecheck`, `test`, and `lint` Commands](#command-nodes),
@@ -1445,7 +1444,7 @@ enter the decision and click **Record decision**. The app's
 own daemon verifies the click for the exact decision and run before writing it to the run history.
 A fresh resubmission applies the decision even when the checkout has stayed the same. Recording
 a decision neither starts a submission nor changes the run's repair allowance.
-An external result can refresh its review only from its original pinned commit and a clean
+A Preview handoff can refresh its review only from its original pinned commit and a clean
 checkout. If a decision changes after Persona review, the Inspector gate waits for fresh
 evaluation before completing the run.
 
@@ -3092,6 +3091,11 @@ stopped there for good, and turning GitHub Inspector back on did not revive it. 
 those runs to `inspector_disabled`, where both routes find them again.
 
 ### Live repair delivery and Foreman completion
+
+With the [ensemble Live review preview](ensembles.md#the-workflow-handoff), confirming a winner
+starts the pinned workflow on that session. Ensemble supplies the first clean commit. Subsequent
+Live repair submissions use the current checkout and the workflow's normal trigger. Foreman
+Complete advances the existing run after repairs. The original commit stays in round one's history.
 
 Live workflow delivery is **on by default, and authorised nowhere**. Those are two halves of
 one gate, and only the second one is consent: the switch says *this machine may type repair

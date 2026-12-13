@@ -2,7 +2,7 @@ import { sourceRef } from "../diff.ts";
 import { advertisedRemoteBranchSha } from "../git/remote-default.ts";
 import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
 import { run } from "../util/exec.ts";
-import { FULL_SHA } from "./commit-id.ts";
+import { capturedHead, FULL_SHA } from "./commit-id.ts";
 import type { WorkflowContextSnapshot } from "@shared/workflow.ts";
 import { workflowHasUnpublishedChanges, workflowPublicationTree } from "@shared/workflow-publication.ts";
 
@@ -15,8 +15,9 @@ export interface UnchangedRepositoryProof {
 }
 
 export function unchangedRepositoryMatchesEvidence(proof: UnchangedRepositoryProof, evidence: WorkflowContextSnapshot["evidence"]): boolean {
-  return !!evidence.headSha && proof.headOid.startsWith(evidence.headSha)
-    && proof.treeOid === workflowPublicationTree(evidence) && !workflowHasUnpublishedChanges(evidence);
+  const head = capturedHead(evidence);
+  const matchesHead = head === proof.headOid || (evidence.headOid === undefined && !!head && proof.headOid.startsWith(head));
+  return matchesHead && proof.treeOid === workflowPublicationTree(evidence) && !workflowHasUnpublishedChanges(evidence);
 }
 
 /** Checks the intended publication base, using the review diff's default-branch rule when unspecified.

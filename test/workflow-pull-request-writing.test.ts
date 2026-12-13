@@ -62,6 +62,44 @@ async function stageReviewedCandidate(h: Harness, candidate: PullRequestDraft["c
   return { binding: binding.value, session, scope };
 }
 
+test("revoking Live ensemble review during draft Preflight blocks the external submission", async t => {
+  const workflowPolicy = getWorkflowPolicy();
+  const liveReview = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "ensemble-live-review", enabled });
+  preview(true);
+  liveReview(true);
+  t.after(() => { setWorkflowPolicy(workflowPolicy); liveReview(false); preview(false); });
+  const assess = t.mock.fn(async () => {
+    setWorkflowPolicy({ repoAllowlist: [] });
+    return { kind: "ok" as const, value: { verdict: "pass" as const, summary: "The draft follows the selected instructions." } };
+  });
+  const h = await harness("live-ensemble-pr-preflight", { pullRequest: true, assessPullRequestDraft: assess });
+  t.after(() => h.stop());
+  h.reportIdle();
+  const head = h.full(h.head.sha);
+  h.captureHead.sha = head;
+  const source = { kind: "ensemble" as const, sourceId: "ensemble-pr-preflight", resultId: "winner" };
+  const bound = h.manager.ensureExternalBinding({ source, workflowVersionId: h.versionId, sessionId: h.sessionId });
+  assert.ok(bound.ok, JSON.stringify(bound));
+  const bindingId = bound.value.binding.id;
+  const session = h.registry.getSession(h.sessionId)!;
+  const scope = { version: 1 as const, repoSlot: "repo-01" };
+  const reader = h.manager.pullRequestWriting;
+  const selected = await reader.read(session, { ...scope, operation: "draft" });
+  await reader.stage(session, { ...scope, digest: selected.writing.digest,
+    candidate: { title: "fix(api): handle the reviewed response", body: "## Impact" } });
+
+  const result = await h.manager.submitExternal(bindingId, {
+    source, expectation: { expectedHeadSha: head, requireCleanWorktree: true },
+  });
+  assert.equal(assess.mock.callCount(), 1);
+  assert.ok(!result.ok && result.reason === "unsupported_mode", JSON.stringify(result));
+  assert.match(result.message, /Settings → Trust/);
+  const run = h.store.activeRunForBinding(bindingId)!;
+  assert.equal(run.currentPhase, "capture_error");
+  assert.equal(h.store.latestSubmission(run.id)!.status, "failed");
+  assert.deepEqual(h.store.listDeliveries(run.id), []);
+});
+
 function fakeGithubReadback(t: TestContext) {
   const directory = tempDir("writing-github-readback-");
   const binary = join(directory, "gh");
@@ -1430,7 +1468,7 @@ test("GitHub read-back verifies the exact title, body, head and planned comment"
   });
 });
 
-for (const [outcome, failure, taskIntent, explicitBase] of [
+for (const [index, [outcome, failure, taskIntent, explicitBase]] of ([
   ["blocks on mismatched GitHub content", "content"],
   ["completes after read-back and creates with the live draft policy", null],
   ["blocks a newly created stacked PR targeting the wrong base", "base"],
@@ -1451,6 +1489,7 @@ for (const [outcome, failure, taskIntent, explicitBase] of [
   ["settles a PR on a plain base before a request to send the link", "requested-base-to-send-link", "Open the pull request to staging and send me the link", "staging"],
   ["settles a PR on a plain base introduced by to before a new sentence", "requested-base-to-sentence", "Open the pull request to staging. Then report the URL.", "staging"],
   ["settles on the default base when to introduces a purpose clause", null, "Open the pull request to verify the results and report the URL."],
+  ["settles on the default base when review is the standalone purpose", null, "Create a PR to review"],
   ["settles a non-stacked PR on an explicit base before a new sentence", "requested-base-sentence", "Open the pull request against release/2.x. Include the migration notes."],
   ["settles a non-stacked PR on an explicit base before a purpose clause", "requested-base-purpose", "Open the pull request against release/2.x so QA can test it."],
   ["settles a non-stacked draft PR on the named base", "requested-base-draft", "Open a draft PR against release/2.x"],
@@ -1466,14 +1505,14 @@ for (const [outcome, failure, taskIntent, explicitBase] of [
   ["settles a non-stacked PR on a plus-sign base from a GitHub CLI argument", "requested-base-plus-cli", "`gh pr create --base release+hotfix`", "release+hotfix"],
   ["settles a non-stacked PR on a plus-sign base from a GitHub REST argument", "requested-base-plus-rest", 'gh api "repos/$repo/pulls" -f "base=release+hotfix" --jq .html_url', "release+hotfix"],
   ["blocks a non-stacked PR on the default when the task explicitly requested a different base", "requested-base-default"],
-] as const) {
+] as const).entries()) {
   test(`Pull Request action ${outcome}`, async t => {
     const checkout = tempDir("pr-action-reviewed-checkout-");
     execFileSync("git", ["-C", checkout, "init", "--quiet"]);
     execFileSync("git", ["-C", checkout, "remote", "add", "origin", "https://github.com/owner/repo.git"]);
     allowFixtureCheckout(t, checkout);
     const checkedBases: (string | undefined)[] = [];
-    const h = await harness(`writing-pr-action-${failure ?? (taskIntent ? "purpose" : "matching")}`, { pullRequest: true, checkout,
+    const h = await harness(`writing-pr-action-${failure ?? index}`, { pullRequest: true, checkout,
       readUnchangedRepository: async (_checkout, _head, base) => { checkedBases.push(base); return null; },
     });
     const { write: writeReadback } = fakeGithubReadback(t);

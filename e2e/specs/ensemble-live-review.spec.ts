@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { EnsembleRunDetail } from "../../src/shared/ensemble.ts";
+import { parseBestOfNComparison } from "../../src/shared/ensemble-strategies/best-of-n.ts";
 import type { Session } from "../../src/shared/types.ts";
 import type { WorkflowRunDetail } from "../../src/shared/workflow.ts";
 import { ENSEMBLE_LIVE_REVIEW_FLAG_ID } from "../../src/shared/feature-flag-registry.ts";
@@ -80,11 +81,23 @@ test("After the winner requires fresh launch review, starts Live on confirmation
     });
     expect(response.ok(), await response.text()).toBe(true);
   }
-  await page.getByRole("radio", { name: /#2 / }).check();
+  // #2 is the comparison rank, which can differ from the member's ordinal.
+  const choice = page.getByRole("radio", { name: /^#2 / });
+  await choice.check();
+  const before = await detail();
+  const comparison = parseBestOfNComparison(before.evaluations.find(e => e.status === "succeeded")?.result?.body);
+  const second = comparison?.scorecards.find(card => card.rank === 2);
+  if (!second) throw new Error("Missing second-ranked submission");
+  expect(second.artifactId).not.toBe(comparison!.recommendedArtifactId);
+  const artifact = before.artifacts.find(a => a.id === second.artifactId)!;
+  const chosen = before.members.find(m => m.selectedAttemptId === artifact.attemptId)!;
+  await expect(choice).toHaveAccessibleName(new RegExp(`^#2 Candidate ${chosen.ordinal}\\b`));
+  const snapshot = (artifact.locator as { snapshotSha: string }).snapshotSha;
+  expect(snapshot).toMatch(/^[0-9a-f]{40}$/);
   await page.getByLabel(/Rationale \(required/).fill("The second patch is easier to maintain.");
   const confirm = page.getByRole("button", { name: "Confirm winner" });
   await expect(confirm).toBeDisabled();
-  expect((await detail()).run.workflowHandoff?.bindingId).toBeNull();
+  expect(before.run.workflowHandoff?.bindingId).toBeNull();
   await page.getByRole("checkbox", { name: /other worktrees will be reaped/ }).check();
   await confirm.click();
   const outcome = page.getByRole("region", { name: "Outcome" });
@@ -98,14 +111,15 @@ test("After the winner requires fresh launch review, starts Live on confirmation
   const handoff = winner.run.workflowHandoff!;
   const selected = winner.run.outcome;
   if (selected?.kind !== "selected") throw new Error("No selected winner");
-  const artifact = winner.artifacts.find(a => a.id === selected.artifactIds[0])!;
-  const snapshot = (artifact.locator as { snapshotSha: string }).snapshotSha;
-  expect(snapshot).toMatch(/^[0-9a-f]{40}$/);
+  expect(selected.memberIds).toEqual([chosen.id]);
+  expect(selected.artifactIds).toEqual([artifact.id]);
+  await expect(outcome).toContainText(`Selected member #${chosen.ordinal}.`);
   expect(handoff.expectedHeadSha).toBe(snapshot);
-  const taskId = selected.materializedTaskId ?? winner.members.find(m => m.id === selected.memberIds[0])!.taskId;
+  const taskId = selected.materializedTaskId ?? chosen.taskId;
   const sessions = await (await page.request.get(daemon.baseURL + "/api/sessions")).json() as Session[];
   const session = sessions.find(s => s.task?.id === taskId);
   if (!session?.cwd) throw new Error("No checkout on the winning session");
+  expect(readFileSync(join(session.cwd, "winner.txt"), "utf8")).toBe(chosen.id);
   expect(winner.run.status).toBe("completed");
   await expect(outcome).toContainText("General Review v" + handoff.workflowVersion);
   await expect(outcome).toContainText("Foreman complete · Live");
@@ -119,7 +133,7 @@ test("After the winner requires fresh launch review, starts Live on confirmation
   expect(review.run.triggerSource).toBe("ensemble");
   expect(review.submissions).toHaveLength(1);
   expect(review.submissions[0]).toMatchObject({
-    id: handoff.submissionId, round: 1, context: { evidence: { headOid: handoff.expectedHeadSha, workingTreeDirty: false } },
+    id: handoff.submissionId, round: 1, context: { evidence: { headOid: snapshot, workingTreeDirty: false } },
   });
   await open.scrollIntoViewIfNeeded();
   await capture("winner");

@@ -32,7 +32,8 @@ function sameList(a: readonly string[] | null, b: readonly string[]): boolean {
  * - `revision` rises only when an answer changes the list; an identical answer keeps it.
  * - A `dropped` answer was sent for directories no longer indexed and is never applied.
  * - A read that failed with nothing held leaves "loading" while another read may still answer.
- * - After `dropped()` the list is null ("loading") until a read for the new index answers.
+ * - After `dropped()` the list is null ("loading") until a read for the new index answers, or
+ *   until every read out has settled without one, which shows the empty answer.
  *
  * Every rescan goes through one `createRescanQueue`, so bursts cannot stack walks and a trigger
  * during a walk is not lost.
@@ -63,8 +64,17 @@ export function createIndexedReposController(deps: {
     }
     if (disposed) return;
     const { repos, outcome } = result;
-    // Sent for directories that are no longer indexed: `dropped()` has already asked again.
-    if (outcome === "dropped") return;
+    // Sent for directories that are no longer indexed: `dropped()` has already asked again, so the
+    // list is never taken from it. When it is the last read to settle and the list is still
+    // loading, every replacement read has failed already, so it ends "loading" the way the last
+    // failed read would have (with the empty answer) rather than leaving it up until a focus.
+    if (outcome === "dropped") {
+      if (pending === 0 && state.repos === null) {
+        answered = [];
+        publish({ repos: [], revision: state.revision + 1 });
+      }
+      return;
+    }
     // Failed with nothing held: leave "loading" while another read may still answer.
     if (outcome === "failed" && pending > 0) return;
     if (sameList(answered, repos)) return;

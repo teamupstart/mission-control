@@ -142,6 +142,33 @@ test("when every read has failed, the empty answer is shown", async () => {
   assert.deepEqual(h.latest(), { repos: [], revision: 1 });
 });
 
+test("an obsolete read settling last after every replacement failed still ends loading", async () => {
+  const h = harness();
+  h.controller.readAll();
+  // The mount rescan answers; the cached read is still out when the index changes.
+  await h.call(1).settle(["/old/a"], "answered");
+  h.controller.dropped();
+  assert.equal(h.latest().repos, null);
+  // Both replacement reads (cached read 2, rescan 3) fail with nothing held.
+  await h.call(2).settle([], "failed");
+  await h.call(3).settle([], "failed");
+  assert.equal(h.latest().repos, null, "the obsolete read is still out and could not answer, but has not settled");
+  // The obsolete read settles last, for the directories that were: no read is left to answer.
+  await h.call(0).settle(["/old/a"], "dropped");
+  assert.deepEqual(h.latest(), { repos: [], revision: 2 });
+});
+
+test("an obsolete read settling while a replacement is still out leaves loading to it", async () => {
+  const h = harness();
+  h.controller.readAll();
+  await h.call(1).settle(["/old/a"], "answered");
+  h.controller.dropped();
+  await h.call(0).settle(["/old/a"], "dropped");
+  assert.equal(h.latest().repos, null);
+  await h.call(2).settle(["/new/b"], "answered");
+  assert.deepEqual(h.latest(), { repos: ["/new/b"], revision: 2 });
+});
+
 test("after dispose no answer is applied and no rescan is sent", async () => {
   const h = harness();
   h.controller.readAll();

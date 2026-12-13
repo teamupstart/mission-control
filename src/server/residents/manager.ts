@@ -2,7 +2,8 @@ import { launchAgentEnvironment } from "../agent-environment.ts";
 import { ensureResidentState, removeResidentState, residentStateDir } from "./state.ts";
 import { residentSpokenNameRefusal } from "@shared/voice-practice-names.ts";
 import { normalizeSpokenName } from "@shared/voice-names.ts";
-import { residentProfileTasks } from "./store.ts";
+import { ResidentWorkspaceError } from "../harness/resident-workspace.ts";
+import { residentProfileTasks, setResidentFallbackProblem } from "./store.ts";
 import { residentSpendProblem } from "./spend.ts";
 import { residentSkillIndex } from "./skill-index.ts";
 import { randomUUID } from "node:crypto";
@@ -1599,13 +1600,20 @@ export class ResidentManager {
       : null;
   }
 
+  reportFallbackProblem(runId: string, problem: string | null): void {
+    if (setResidentFallbackProblem(runId, problem)) this.publishRun(runId);
+  }
+
   refreshMovePermissions(sessionId: string): Promise<string | null> | undefined {
     // The driver invalidates its attestation before reading mutable rules.
     // The synchronous check below uses the current handle after all awaits.
-    return this.deps.refreshResidentWorkspace?.(sessionId)?.then(
-      () => null,
-      () => "Cannot verify the running command sandbox and tool permissions. Check for missing launch approvals or restrictions and custom permission rules. Update the harness and relaunch.",
-    );
+    const failure = (error: unknown) => error instanceof ResidentWorkspaceError ? error.message
+      : "Cannot verify the running command sandbox and tool permissions. Check custom permission rules, update the harness and relaunch.";
+    try {
+      return this.deps.refreshResidentWorkspace?.(sessionId)?.then(() => null, failure);
+    } catch (error) {
+      return Promise.resolve(failure(error));
+    }
   }
 
   movePermissionProblem(run: ResidentRun, session: Session): string | null {

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
+import { ResidentWorkspaceError } from "../src/server/harness/resident-workspace.ts";
 import { unexpectedActiveSdkDelivery } from "./helpers/pending-turn-sender.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { mkSession, mkTaskSummary } from "./helpers/session-fixture.ts";
@@ -992,6 +993,36 @@ test("a launch that throws while moving resumes the run and restores its message
   h.residents.launch = launch;
 });
 
+test("a rejected fallback attempt shows safe daemon log guidance on the surviving primary and retries the unanswered request once", async t => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const { submitted, completed } = fallbackFor(h, view);
+  const run = await launched(h, profile(h).id, "req-attempt-rejected");
+  const sessionId = h.registry.getTask(run.taskId)!.sessionId!;
+  const exhausted = { kind: "exhausted", message: "weekly limit" } as const;
+  const log = t.mock.method(console, "error", () => {});
+  // Reject the move itself before launch can turn an exception into a failed outcome.
+  const rejection = new Error("private handoff details");
+  t.mock.method(h.residents, "refreshMovePermissions", async () => { throw rejection; }, { times: 1 });
+  view.deliverHuman(sessionId, "triage the backlog");
+  view.endTurn(sessionId, exhausted);
+
+  const primary = await until(() => h.registry.listResidentRuns().find(row => row.id === run.id && row.fallbackProblem),
+    "the rejected attempt to warn the live primary");
+  assert.equal(primary.fallbackProblem, "The handoff failed. Check the daemon log before retrying.");
+  assert.doesNotMatch(JSON.stringify(primary), /private handoff details/);
+  assert.ok(log.mock.calls.some(call => call.arguments.join(" ").includes(rejection.message)));
+  assert.equal(store.getResidentRun(run.id)!.run.endedAt, null);
+  assert.equal(store.returnedResidentMessage(run.id)?.message, "triage the backlog");
+  assert.deepEqual({ submitted, completed }, { submitted: [], completed: [] });
+
+  view.endTurn(sessionId, exhausted);
+  await until(() => submitted.length, "the saved request after retry without a new delivery");
+  assert.deepEqual(submitted.map(row => row.text), ["triage the backlog"]);
+  assert.equal(completed.length, 1);
+});
+
 test("a move whose pending launch later fails restores the held-back message", async (t) => {
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
   const h = harness();
@@ -1000,6 +1031,7 @@ test("a move whose pending launch later fails restores the held-back message", a
   const unanswered = (fallback as unknown as { unanswered: Map<string, string> }).unanswered;
   const run = await launched(h, profile(h).id, "req-pending-fails");
   const sessionId = h.registry.getTask(run.taskId)!.sessionId!;
+  assert.ok(h.registry.setSessionControlEnabled(sessionId, true, "read"));
   // The launch answers pending, then settles as failed.
   let settle: () => void = () => {};
   const settledLater = new Promise<void>((resolve) => { settle = resolve; });
@@ -1021,6 +1053,10 @@ test("a move whose pending launch later fails restores the held-back message", a
   assert.equal(store.returnedResidentMessage(run.id)?.message, "triage the backlog");
   assert.equal(unanswered.get(sessionId), "triage the backlog");
   assert.equal(store.getResidentRun(run.id)!.run.endedAt, null);
+  assert.ok(h.registry.sessionControlEnabled(sessionId, "read"));
+  const primary = h.registry.listResidentRuns().find(row => row.id === run.id);
+  assert.equal(primary?.pauseReason, null);
+  assert.equal(primary?.fallbackProblem, "The replacement could not start. Check the failed launch and daemon log before retrying.");
 });
 
 test("with the flag off, an exhausted turn ends like any other", async (t) => {
@@ -2170,6 +2206,217 @@ test("a target with edit-only approvals cannot stand in for automatic workspace 
   }
 });
 
+test("an unexpected workspace refresh rejection gives the primary safe permission guidance and keeps the unanswered request", async t => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const { submitted, completed } = fallbackFor(h, view);
+  const run = await launched(h, profile(h).id, "unexpected-refresh-error");
+  const from = h.registry.getTask(run.taskId)!.sessionId!;
+  t.mock.method(console, "error", () => {});
+  h.probe.refreshResidentWorkspace = async () => { throw new Error("private SDK output"); };
+
+  view.deliverHuman(from, "finish the report");
+  view.endTurn(from, { kind: "exhausted", message: "weekly limit" });
+  const primary = await until(() => h.registry.listResidentRuns().find(row => row.id === run.id && row.fallbackProblem),
+    "permission guidance on the unanswered primary");
+  const diagnostic = "Cannot verify the running command sandbox and tool permissions. Check custom permission rules, update the harness and relaunch.";
+  assert.equal(primary.executionSlot, "primary");
+  assert.equal(primary.fallbackProblem, diagnostic);
+  assert.doesNotMatch(primary.fallbackProblem, /private SDK output/);
+  const stored = store.getResidentRun(run.id)!.run;
+  assert.equal(stored.endedAt, null);
+  assert.equal(stored.fallbackProblem, diagnostic);
+  assert.equal(store.returnedResidentMessage(run.id)?.message, "finish the report");
+  assert.deepEqual({ submitted, completed }, { submitted: [], completed: [] });
+});
+
+for (const phase of ["initial check", "takeover"]) test(`an unknown workspace failure at ${phase} never exposes SDK output or marks an already answered turn blocked`, async t => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const { submitted } = fallbackFor(h, view);
+  const run = await launched(h, profile(h).id, "delayed-report");
+  const from = h.registry.getTask(run.taskId)!.sessionId!;
+  const log = t.mock.method(console, "error", () => {});
+  let failReport!: (error: Error) => void;
+  const report = new Promise<void>((_resolve, reject) => { failReport = reject; });
+  let checks = 0;
+  h.probe.refreshResidentWorkspace = id => {
+    if (id !== from) return;
+    checks++;
+    return phase === "takeover" && checks === 1 ? Promise.resolve() : report;
+  };
+  view.deliverHuman(from, "first");
+  view.endTurn(from, { kind: "exhausted", message: "limit" });
+  await until(() => checks === (phase === "takeover" ? 2 : 1), "the delayed source refresh");
+  view.deliverHuman(from, "new request");
+  view.endTurn(from, null);
+  failReport(new Error("private SDK output"));
+  await until(() => log.mock.calls.some(call => String(call.arguments[0]).includes("could not move")), "the stale refusal");
+  assert.doesNotMatch(JSON.stringify(log.mock.calls.map(call => call.arguments)), /private SDK output/);
+  assert.equal(h.registry.listResidentRuns().find(row => row.id === run.id)?.fallbackProblem, undefined);
+  assert.equal(store.getResidentRun(run.id)?.run.fallbackProblem, undefined);
+  assert.equal(store.returnedResidentMessage(run.id), null);
+  assert.deepEqual(submitted, []);
+});
+
+test("a refused takeover warns the primary when a newer request also exhausts and retries only the newer request", async t => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const { fallback, submitted, completed } = fallbackFor(h, view);
+  const run = await launched(h, profile(h).id, "newer-exhaustion");
+  const from = h.registry.getTask(run.taskId)!.sessionId!;
+  const exhausted = { kind: "exhausted", message: "weekly limit" } as const;
+  const diagnostic = "Claude Code reported no command sandbox.";
+  t.mock.method(console, "error", () => {});
+  let refuse: (() => void) | undefined;
+  let checks = 0;
+  h.probe.refreshResidentWorkspace = id => {
+    if (id !== from) return;
+    checks++;
+    if (checks !== 2) return Promise.resolve();
+    return new Promise<void>((_resolve, reject) => {
+      refuse = () => reject(new ResidentWorkspaceError(diagnostic));
+    });
+  };
+
+  view.deliverHuman(from, "first request");
+  view.endTurn(from, exhausted);
+  const refuseTakeover = await until(() => refuse, "the primary's takeover permission check");
+  const pending = fallback.relaunchOnFallback(run.id, "join");
+  view.deliverHuman(from, "newer request");
+  view.endTurn(from, exhausted);
+  refuseTakeover();
+  const result = await pending;
+  assert.equal("refused" in result && result.refused, diagnostic);
+  const primary = h.registry.listResidentRuns().find(row => row.id === run.id);
+  assert.ok(primary);
+  assert.equal(primary.fallbackProblem, diagnostic);
+  assert.equal(primary.pauseReason, null);
+  assert.equal(store.getResidentRun(run.id)!.run.endedAt, null);
+  assert.equal(store.returnedResidentMessage(run.id)?.message, "newer request");
+  assert.deepEqual({ submitted, completed }, { submitted: [], completed: [] });
+
+  view.endTurn(from, exhausted);
+  await until(() => submitted.length, "the saved newer request after a verified retry");
+  assert.deepEqual(submitted.map(row => row.text), ["newer request"]);
+  assert.equal(completed.length, 1);
+});
+
+test("a synchronous workspace refresh failure shows the exact diagnostic on the primary and preserves the unanswered request", async t => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const { submitted, completed } = fallbackFor(h, view);
+  const run = await launched(h, profile(h).id, "sync-refresh-failure");
+  const from = h.registry.getTask(run.taskId)!.sessionId!;
+  const diagnostic = "Claude Code tool permissions are inactive. Check managed policy before relaunching.";
+  t.mock.method(console, "error", () => {});
+  h.probe.refreshResidentWorkspace = () => { throw new ResidentWorkspaceError(diagnostic); };
+
+  view.deliverHuman(from, "triage the backlog");
+  view.endTurn(from, { kind: "exhausted", message: "weekly limit" });
+  const primary = await until(() => h.registry.listResidentRuns().find(row => row.id === run.id && row.fallbackProblem),
+    "the synchronous refusal on the live primary");
+  assert.equal(primary.fallbackProblem, diagnostic);
+  assert.equal(primary.executionSlot, "primary");
+  assert.equal(store.getResidentRun(run.id)!.run.endedAt, null);
+  assert.equal(store.returnedResidentMessage(run.id)?.message, "triage the backlog");
+  assert.deepEqual({ submitted, completed }, { submitted: [], completed: [] });
+});
+
+for (const recovery of ["handoff", "answer"]) test(`a refused workspace refresh preserves the request and reports the cause until ${recovery}`, async t => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  const { submitted, completed } = fallbackFor(h, view);
+  const run = await launched(h, profile(h).id, "blocked");
+  const from = h.registry.getTask(run.taskId)!.sessionId!;
+  assert.ok(h.registry.setSessionControlEnabled(from, true, "read"));
+  const diagnostic = "Claude Code reported no command sandbox.";
+  const failure = { kind: "exhausted", message: "weekly limit" } as const;
+  const log = t.mock.method(console, "error", () => {});
+  h.probe.refreshResidentWorkspace = async () => { throw new ResidentWorkspaceError(diagnostic); };
+  view.deliverHuman(from, "keep this");
+  view.endTurn(from, failure);
+  await until(() => h.registry.listResidentRuns().find(r => r.id === run.id)?.fallbackProblem, "the refusal on the live run");
+  assert.ok(log.mock.calls.some(call => String(call.arguments[0]).includes(diagnostic)));
+  const stored = store.getResidentRun(run.id)!.run;
+  assert.equal(residentRunSummary(stored)?.fallbackProblem, diagnostic);
+  assert.equal(stored.fallbackReason, null);
+  assert.equal(store.returnedResidentMessage(run.id)?.message, "keep this");
+  assert.equal(h.registry.listTasks().length, 1);
+  assert.ok(h.registry.sessionControlEnabled(from, "read"));
+  assert.deepEqual({ submitted, completed }, { submitted: [], completed: [] });
+  h.probe.refreshResidentWorkspace = () => Promise.resolve();
+  if (recovery === "handoff") {
+    view.endTurn(from, failure);
+    await until(() => submitted.length, "the saved request after a verified retry");
+    assert.deepEqual(submitted.map(row => row.text), ["keep this"]);
+    assert.equal(completed.length, 1);
+    assert.equal(h.registry.listResidentRuns().some(r => r.fallbackProblem), false);
+  } else {
+    view.endTurn(from, null);
+    assert.equal(store.getResidentRun(run.id)?.run.fallbackProblem, undefined);
+    assert.equal(store.returnedResidentMessage(run.id), null);
+    assert.deepEqual(submitted, []);
+  }
+});
+
+test("a late refusal cannot overwrite or republish an ended primary's fallback warning", async t => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const run = await launched(h, profile(h).id, "late-refusal");
+  assert.equal(run.executionSlot, "primary");
+  const warnings: Array<string | undefined> = [];
+  t.after(h.registry.subscribe(event => {
+    if (event.type === "resident_run_upsert" && event.run.id === run.id) warnings.push(event.run.fallbackProblem);
+  }));
+  const original = "Claude Code reported no command sandbox.";
+  h.residents.reportFallbackProblem(run.id, original);
+  assert.deepEqual(warnings, [original]);
+
+  h.residents.endRun(run.id);
+  const ended = store.getResidentRun(run.id)!.run;
+  assert.notEqual(ended.endedAt, null);
+  assert.equal(ended.fallbackProblem, original);
+
+  h.residents.reportFallbackProblem(run.id, "Claude permissions changed during verification. Retry the move.");
+  assert.equal(store.getResidentRun(run.id)!.run.fallbackProblem, original);
+  assert.deepEqual(warnings, [original]);
+  assert.equal(h.registry.listResidentRuns().some(row => row.id === run.id), false);
+});
+
+test("a scheduled wake leaves the blocked fallback warning and unanswered operator request intact on the primary", async t => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  const view = sessionsView(h);
+  fallbackFor(h, view);
+  const run = await launched(h, profile(h, { loop: { enabled: true } }).id, "blocked-wake");
+  const from = h.registry.getTask(run.taskId)!.sessionId!;
+  const diagnostic = "Claude Code reported no command sandbox.";
+  const warning = () => h.registry.listResidentRuns().find(row => row.id === run.id)?.fallbackProblem;
+  t.mock.method(console, "error", () => {});
+  h.probe.refreshResidentWorkspace = async () => { throw new ResidentWorkspaceError(diagnostic); };
+  view.deliverHuman(from, "finish the report");
+  view.endTurn(from, { kind: "exhausted", message: "weekly limit" });
+  assert.equal(await until(warning, "the blocked warning on the live primary"), diagnostic);
+  const held = store.returnedResidentMessage(run.id);
+  assert.equal(held?.message, "finish the report");
+
+  const wake = loopStore.claimResidentWake(run.id, "loop", 0, Date.now());
+  assert.ok(wake);
+  loopStore.settleResidentClaim(wake, "sent", Date.now());
+  assert.equal(loopStore.residentTurnOrigin(run.id), "wake");
+  view.endTurn(from, null);
+
+  assert.equal(warning(), diagnostic);
+  assert.equal(store.getResidentRun(run.id)!.run.fallbackProblem, diagnostic);
+  assert.deepEqual(store.returnedResidentMessage(run.id), held);
+});
+
 test("a primary with the expected mode but no applied workspace policy cannot move", async (t) => {
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
   const h = harness();
@@ -2217,7 +2464,10 @@ for (const direction of ["fallback", "return"]) test(`resident handoff rechecks 
   assert.ok(h.registry.sessionControlEnabled(from, "read"));
   assert.ok(!h.registry.sessionControlEnabled(to, "read"));
   assert.deepEqual({ completed, submitted }, { completed: [], submitted: [] });
-  if (direction === "fallback") assert.equal(store.returnedResidentMessage(source.id)?.message, "keep this");
+  if (direction === "fallback") {
+    assert.equal(store.returnedResidentMessage(source.id)?.message, "keep this");
+    assert.equal(h.registry.listResidentRuns().find(row => row.id === source.id)?.fallbackProblem, result.refused);
+  }
 });
 
 for (const lostPolicy of [false, true]) test(lostPolicy

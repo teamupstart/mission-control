@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
@@ -233,7 +233,7 @@ test("the shipped Sidekick answers on GPT-6.1 Terra after Claude runs out of usa
   await page.mouse.move(0, 0);
   await capture(execution, "sidekick-fallback-default");
 
-  await api(daemon, "/api/residents/profiles/builtin%3Asidekick/launch", { repoRoot: daemon.repo, requestId: "sidekick-fallback-e2e" });
+  await api(daemon, "/api/residents/profiles/builtin%3Asidekick/launch", { repoRoot: null, requestId: "sidekick-fallback-e2e" });
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await openResident(page, "Sidekick");
   const reply = page.locator(".console-detail").getByPlaceholder(/^Reply to this session/);
@@ -255,8 +255,121 @@ test("the shipped Sidekick answers on GPT-6.1 Terra after Claude runs out of usa
     .toMatchObject({ agent: "codex", model: "gpt-6.1-terra", effort: "xhigh" });
   await page.mouse.move(0, 0);
   await capture(band, "sidekick-fallback-run");
+  await capture(page, "sidekick-fallback-answered");
 
   await page.goto(`${daemon.baseURL}/#/residents/builtin%3Asidekick`);
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "resident-model-fallback", enabled: false }, "PUT");
   await expect(allNative).toBeChecked();
+});
+
+async function exhaustSidekick(daemon: DaemonHandle, page: Page) {
+  await setFlag(daemon, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  await api(daemon, "/api/residents/profiles/builtin%3Asidekick/launch", { repoRoot: null, requestId: "blocked-sidekick" });
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await openResident(page, "Sidekick");
+  const reply = page.locator(".console-detail").getByPlaceholder(/^Reply to this session/);
+  await expect(reply).toBeEnabled({ timeout: 30_000 });
+  await reply.fill(USAGE_LIMIT_TURN);
+  await reply.press("Enter");
+  return { reply, band: page.getByRole("group", { name: "Resident Sidekick" }) };
+}
+
+test("Sidekick shows the replacement startup failure on the surviving primary", async ({ daemon, dashboard: page }) => {
+  // Without Terra in the native catalog, Codex refuses startup before its first turn.
+  seedCodexContextWindow(daemon, "another-model");
+  const { band } = await exhaustSidekick(daemon, page);
+  await expect(band).toContainText("The replacement could not start. Check the failed launch and daemon log before retrying.");
+  expect(withDaemonDb(daemon, db => db.prepare(
+    "SELECT execution_slot, launch_state, json_extract(returned_message, '$.message') AS held FROM resident_runs ORDER BY created_at",
+  ).all())).toEqual([
+    { execution_slot: "primary", launch_state: "launched", held: USAGE_LIMIT_TURN },
+    { execution_slot: "fallback", launch_state: "failed", held: null },
+  ]);
+  await capture(band, "sidekick-startup-failed");
+});
+
+test.describe("delayed takeover verification", () => {
+  test.use({ daemonEnv: { MC_E2E_RESIDENT_WORKSPACE: "delay-takeover" } });
+
+  test("Sidekick stays clear of a stale refusal after answering during takeover", async ({ daemon, dashboard: page }) => {
+    seedCodexContextWindow(daemon, "gpt-6.1-terra");
+    const { reply, band } = await exhaustSidekick(daemon, page);
+    await expect.poll(() => existsSync(join(daemon.recordDir, "takeover-check"))).toBe(true);
+    await reply.fill("new request");
+    await reply.press("Enter");
+    await expect(page.locator(".console-detail .turn").getByText("Mock reply to: new request")).toBeVisible();
+    await expect.poll(() => daemon.readLog()).toContain("cancelled handoff");
+    await expect.poll(() => runs(daemon).map(run => [run.execution_slot, run.ended_at !== null]))
+      .toEqual([["primary", false], ["fallback", true]]);
+    await expect(band).toBeVisible();
+    await expect(band).not.toContainText("Fallback blocked");
+    await page.mouse.move(0, 0);
+    await capture(page, "sidekick-answered-during-takeover");
+  });
+});
+
+test.describe("unverified native Claude policy", () => {
+  test.use({ daemonEnv: { MC_E2E_RESIDENT_WORKSPACE: "user-rules" } });
+
+  test("Sidekick explains a blocked fallback and keeps the unanswered request on Claude", async ({ daemon, dashboard: page }) => {
+    const { band } = await exhaustSidekick(daemon, page);
+    await expect(band).toContainText("Fallback blocked", { timeout: 30_000 });
+    await expect(band).toContainText("no command sandbox");
+    await expect(band).toContainText("custom permission rules");
+    await expect(band).not.toContainText("private command");
+    expect(daemon.readLog()).toContain("no command sandbox");
+    expect(daemon.readLog()).not.toContain("private command");
+    expect(runs(daemon)).toMatchObject([{ execution_slot: "primary", ended_at: null }]);
+    expect(withDaemonDb(daemon, db => db.prepare(
+      "SELECT json_extract(returned_message, '$.message') AS held FROM resident_runs WHERE ended_at IS NULL",
+    ).get())).toMatchObject({ held: USAGE_LIMIT_TURN });
+    await page.reload();
+    await page.getByRole("button", { name: "Residents - 1 live", exact: true }).click();
+    const dock = page.getByRole("dialog", { name: "Residents", exact: true });
+    await expect(dock.getByText("Fallback blocked", { exact: true })).toBeVisible();
+    await dock.getByRole("button", { name: "Open Sidekick", exact: true }).click();
+    await expect(band).toContainText("Fallback blocked");
+    await capture(band, "sidekick-fallback-blocked");
+
+    await page.goto(`${daemon.baseURL}/#/settings/display`);
+    await page.getByRole("radiogroup", { name: "Dashboard layout" }).getByRole("radio", { name: "Board", exact: true }).check();
+    await page.goto(`${daemon.baseURL}/#/fleet`);
+    const tile = page.locator("main.board .tile").filter({
+      has: page.getByRole("button", { name: "Open Sidekick", exact: true }),
+    });
+    await expect(tile.getByRole("status").filter({ hasText: /^Fallback blocked$/ })).toBeVisible();
+    await capture(page, "sidekick-fallback-blocked-board");
+
+    await page.goto(`${daemon.baseURL}/#/settings/display`);
+    await page.getByRole("radiogroup", { name: "Where residents live" }).getByRole("radio", { name: "Drawer" }).check();
+    await page.goto(`${daemon.baseURL}/#/fleet`);
+    await page.getByRole("button", { name: "Open the Residents drawer - 1 live", exact: true }).click();
+    await page.mouse.move(0, 0);
+    const drawer = page.getByRole("complementary", { name: "Residents", exact: true });
+    const card = drawer.getByRole("listitem").filter({ has: page.getByRole("button", { name: /^Sidekick, / }) });
+    await expect(card.getByRole("status").filter({ hasText: /^Fallback blocked$/ })).toBeVisible();
+    await capture(drawer, "sidekick-fallback-blocked-drawer");
+  });
+});
+
+test("Agent Shepherd hands off a repo-less weekly limit to Terra and answers exactly once", async ({ daemon, dashboard: page }) => {
+  seedCodexContextWindow(daemon, "gpt-6.1-terra");
+  await setFlag(daemon, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  await api(daemon, "/api/residents/profiles/builtin%3Aagent-shepherd/launch", { repoRoot: null, requestId: "shepherd-fallback" });
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await openResident(page, "Agent Shepherd");
+  const reply = page.locator(".console-detail").getByPlaceholder(/^Reply to this session/);
+  await expect(reply).toBeEnabled({ timeout: 30_000 });
+  await reply.fill(USAGE_LIMIT_TURN);
+  await reply.press("Enter");
+  await expect.poll(() => runs(daemon).map(run => [run.execution_slot, run.ended_at !== null]), { timeout: 60_000 })
+    .toEqual([["primary", true], ["fallback", false]]);
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await openResident(page, "Agent Shepherd");
+  const band = page.getByRole("group", { name: "Resident Agent Shepherd" });
+  await expect(band).toContainText("On fallback: GPT-6.1 Terra, Claude Code usage limit");
+  await expect(page.locator(".console-detail .turn").getByText(`Mock reply to: ${USAGE_LIMIT_TURN}`, { exact: true }))
+    .toHaveCount(1, { timeout: 60_000 });
+  await page.mouse.move(0, 0);
+  await capture(page, "shepherd-fallback-answered");
 });

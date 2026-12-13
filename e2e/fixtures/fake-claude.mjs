@@ -137,6 +137,8 @@ let authenticationExpired = false;
 const USAGE_LIMIT_TURN = "E2E_CLAUDE_USAGE_LIMIT";
 const USAGE_LIMIT_ERROR = "You've hit your weekly limit · resets Dec 17 at 3am (America/New_York)";
 let usageLimitReached = false;
+let exhaustedPolicyReads = 0;
+let heldTakeoverReport;
 
 // An explicit dispatch model is echoed by the real CLI's init frame. Keep the mock label
 // for default launches, but preserve a pinned model so browser specs can exercise the
@@ -2379,24 +2381,37 @@ rl.on("line", (line) => {
       ok(frame.request_id, {});
       return;
     }
-    if (process.env.MC_E2E_RESIDENT_WORKSPACE === "1") {
+    const incompatible = process.env.MC_E2E_RESIDENT_WORKSPACE === "user-rules";
+    const delayTakeover = process.env.MC_E2E_RESIDENT_WORKSPACE === "delay-takeover";
+    if (incompatible || delayTakeover || process.env.MC_E2E_RESIDENT_WORKSPACE === "1") {
       const dirs = process.argv.flatMap((arg, i) => arg === "--add-dir" ? [process.argv[i + 1]]
         : arg.startsWith("--add-dir=") ? [arg.slice("--add-dir=".length)] : []);
       if (frame.request?.subtype === "get_settings") {
+        if (incompatible) {
+          ok(frame.request_id, { effective: {} });
+          return;
+        }
         ok(frame.request_id, { effective: { sandbox: {
           enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false,
           allowUnsandboxedCommands: false, excludedCommands: [],
           network: { allowedDomains: [], strictAllowlist: true },
-          filesystem: { allowWrite: [process.env.RESIDENT_STATE_DIR] },
+          filesystem: { allowWrite: [process.env.RESIDENT_STATE_DIR, process.cwd()] },
         } } });
         return;
       }
       if (frame.request?.subtype === "list_permission_rules") {
+        // Let preflight pass. Hold the takeover check until the primary answers a newer request.
+        if (delayTakeover && usageLimitReached && ++exhaustedPolicyReads === 2) {
+          heldTakeoverReport = frame.request_id;
+          writeFileSync(join(recordDir, "takeover-check"), "pending");
+          return;
+        }
         const allowed = (argvValue("--allowedTools") ?? "").split(/[,\s]+/).filter(Boolean);
         ok(frame.request_id, { state: {
           originalCwd: process.cwd(),
           workspaceDirectories: dirs.map(path => ({ path, source: "cliArg" })),
           rules: [
+            ...(incompatible ? [{ rule: "Bash(private command)", behavior: "allow", source: "userSettings" }] : []),
             ...allowed.map(rule => ({ rule, behavior: "allow", source: "cliArg" })),
             ...DISALLOWED_TOOLS.map(rule => ({ rule, behavior: "deny", source: "cliArg" })),
           ],
@@ -2575,6 +2590,13 @@ rl.on("line", (line) => {
     }
     if (prompt === CAPACITY_TURN) {
       answerCapacityFailure();
+      return;
+    }
+    if (heldTakeoverReport) {
+      usageLimitReached = false;
+      answer([prompt]);
+      ok(heldTakeoverReport, { state: { withheld: true } });
+      heldTakeoverReport = undefined;
       return;
     }
     if (prompt === USAGE_LIMIT_TURN) usageLimitReached = true;

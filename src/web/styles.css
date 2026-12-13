@@ -44499,6 +44499,8 @@ body.foreman-sidecar-open .modal-backdrop {
 /* Wraps, unlike the facts beside it: it is the one sentence here that must be read whole - which
    revision the profile is on now - and on a narrow pane it takes its own line rather than run
    past the edge. */
+.resident-fallback-problem { flex-basis: 100%; }
+.resident-fallback-problem,
 .resident-band-changed {
   color: var(--attention);
   min-width: 0;

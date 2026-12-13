@@ -1040,6 +1040,42 @@ earlier request under its original identity, even if a new request arrives
 before the SDK records the change. Return waits for the stored and live
 identities to agree. Only the current unanswered request follows the return.
 
+**Fallback blocked.** If a usage limit triggers a move and verification fails,
+the resident stays on its primary. Look for **Fallback blocked** in the dock,
+drawer or Board and open the resident in the Console to read the cause. The
+notice survives a reload and clears when the primary answers an operator turn
+or the run ends. The daemon log also records the refusal. A later eligible
+exhaustion checks the policy again. A newer request replaces the saved request.
+
+If Claude Code reports **no command sandbox**, Auto mode alone is insufficient.
+Review the effective Claude Code settings for this workspace. A compatible
+sandbox for a resident with no additional repositories looks like this, with
+the placeholder replaced by the absolute path of that profile's state directory.
+
+```json
+{
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "autoAllowBashIfSandboxed": false,
+    "allowUnsandboxedCommands": false,
+    "excludedCommands": [],
+    "network": { "allowedDomains": [], "strictAllowlist": true },
+    "filesystem": { "allowWrite": ["<resident state directory>"] }
+  }
+}
+```
+
+Include every additional workspace in `allowWrite`. The current working directory
+is implicit and may also appear once. The order of those paths does not matter.
+Keep each resident's state private. Adding a shared parent or another resident's
+state directory blocks the move. If the notice also mentions **custom permission
+rules**, review the user, project and managed settings.
+Keep any required restrictions in place. If they cannot transfer, wait for
+the primary's limit to reset or launch a separate profile with the other
+harness selected as primary after reviewing its permissions. A new manual
+launch starts a separate conversation and does not resend the saved request.
+
 **Access during a move.** When the predecessor has session access, the replacement
 starts its driver and checks its identity and permissions before sending any opening
 work. Pending reviews or queued work keep the opening on hold. Successful takeover

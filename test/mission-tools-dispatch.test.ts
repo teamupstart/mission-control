@@ -14,6 +14,7 @@ process.env.MISSION_PRODUCT_ISSUE_CLIENT = "browser";
 process.env.MISSION_CLAUDE_BIN = "/bin/echo";
 process.env.MISSION_CODEX_BIN = "/bin/echo";
 process.env.MISSION_PI_BIN = "/bin/echo";
+process.env.MISSION_AGY_BIN = "/bin/echo";
 process.env.MISSION_MCP_SERVER = join(home, "server.mjs");
 process.env.MISSION_CODEX_HOOK = join(home, "codex-hook.mjs");
 writeFileSync(process.env.MISSION_CODEX_HOOK, "// Registration fixture.\n");

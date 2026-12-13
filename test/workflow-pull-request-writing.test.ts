@@ -1434,6 +1434,7 @@ for (const [outcome, failure, taskIntent, explicitBase] of [
   ["settles a non-stacked PR on a single-segment release base introduced by to", "requested-base-single", "Open the pull request to release-2.x.", "release-2.x"],
   ["settles a PR on a plain base introduced by to before a separate instruction", "requested-base-to-plain", "Open the pull request to staging, then report the URL.", "staging"],
   ["settles a PR on a plain base before a coordinated follow-up", "requested-base-to-and-then", "Open the pull request to staging and then report the URL", "staging"],
+  ["settles a PR on staging named at the end of the request", "requested-base-to-terminal", "Open a PR to staging!", "staging"],
   ["settles a PR on staging before a coordinated evidence instruction", "requested-base-to-and-evidence",
     "Open the pull request to staging and include the verification results.", "staging"],
   ["settles a PR after a failed readback from a superseded turn", "prior-turn"],

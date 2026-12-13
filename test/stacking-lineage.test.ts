@@ -377,6 +377,10 @@ test("task publication uses only an explicit base for its primary repository", (
     assert.deepEqual(taskPublicationTarget(staging, undefined, "/repo").base, { kind: "branch", name: "staging" });
     assert.match(taskPullRequestInstruction(staging, undefined)!, /requested base branch `staging`/);
   }
+  for (const punctuation of ["", ".", "!"]) {
+    const conventional = { ...task, intent: `Open a PR to main${punctuation}` };
+    assert.deepEqual(taskPublicationTarget(conventional, undefined, "/repo").base, { kind: "branch", name: "main" });
+  }
   for (const intent of [
     "Open the pull request to verify.",
     "Open the pull request to staging after CI passes.",

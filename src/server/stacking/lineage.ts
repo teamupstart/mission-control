@@ -344,10 +344,11 @@ function prosePublicationBase(destination: string, text: string): string | typeo
   const branch = bare.replace(/\.$/, "");
   if (branch === "default" && !labeled) return EXPLICIT_DEFAULT_BASE;
   if (needsBranchHint && !explicitBranch) {
-    // A separate instruction identifies a destination for conventional repository or
-    // environment names. Other plain words can be purpose verbs and need a branch cue.
-    if (CONVENTIONAL_BASE_NAME.test(branch)) {
-      return separateInstruction || /^,?\s+and\b/i.test(remainder) ? branch : null;
+    // A conventional branch name can end the request or precede a separate instruction.
+    // Other plain words can be purpose verbs and need a branch cue.
+    const conventional = bare.replace(/[.,;!?]$/, "");
+    if (CONVENTIONAL_BASE_NAME.test(conventional)) {
+      return !remainder || separateInstruction || /^,?\s+and\b/i.test(remainder) ? conventional : null;
     }
     return !remainder || separateInstruction || /^\s+(?:before|after|once|when)\b/i.test(remainder) ? null : undefined;
   }

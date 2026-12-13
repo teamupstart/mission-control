@@ -571,6 +571,39 @@ since become a Git repository can still be removed; Shipping's list is never cha
 are still honoured. Sessions cannot change trusted folders: `mission_settings` refuses the
 `trust.folders` key for reads and writes.
 
+### Fixing trust from Dispatch
+
+With the preview on, the dispatch form fixes missing trust where you meet it instead of sending
+you to **Settings > Trust**. A card appears in two cases:
+
+- A workflow that uses Live delivery is refused because this repository is not granted ("This
+  workflow uses Live delivery, which is not granted for this repository"). The card replaces the
+  **Grant it in Trust** link. After a trust write, a refusal that saved nothing clears, so
+  **Dispatch now** works on the next press. When the task was already saved, the form says
+  "Trusted. The saved task can launch from the backlog." The machine-wide **Turn on Live
+  delivery** link is unchanged, because that is a switch in Settings, not a grant.
+- Before you submit, Foreman is enabled, Live and running with backlog autopilot on, the draft
+  keeps **Allow backlog autopilot** on, and one of its repositories is not trusted for Foreman.
+  The card appears in the dispatch form, above its buttons, with the backlog's own sentence
+  ("Autopilot cannot schedule this task: … Manual launch still works."). It shows even while
+  **Backlog details**, which holds the autopilot switch, is collapsed. With several untrusted
+  repositories it offers them one at a time, and it leaves once Foreman's allowlist covers every
+  repository.
+
+The card offers **Trust ~/code (N repositories)** when an indexed directory covers the repository
+and the daemon would accept it as a trusted folder, and **Trust only this repository**, which
+writes the same Foreman, Workflows and GitHub Inspector grants **Add repositories** writes, never
+YOLO merges. A list that already covers the repository through a folder is left alone. The card
+never disables or blocks a dispatch: you can still send or shelve the task untrusted. A refusal
+from the daemon is shown inside the card. The routes are `GET /api/trust/repositories?path=`, which
+answers which grants already cover the repository and the folder it may offer, and
+`POST /api/trust/repositories`. Both expand `~` and resolve the path to the main checkout of the
+repository it belongs to, so a subdirectory or a linked worktree trusts the repository that owns
+it. They refuse a path that is not inside a repository and a worktree whose main checkout cannot
+be found, and the write also refuses every entry the broad-entry rule above refuses. When git
+cannot answer whether the path is a repository, both answer 503 and the write changes nothing. With the flag off both answer 404 and the **Grant it in Trust**
+link works as before.
+
 This is not **Trust repositories Claude Code starts in** (`workflows.autoTrustRepos`), which adds
 one repository at a time to the Workflows allowlist when a Claude Code session first starts in it.
 

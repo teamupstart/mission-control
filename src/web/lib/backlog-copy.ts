@@ -123,7 +123,11 @@ export interface BacklogTrustView {
  * deliberately absent from this gate: finishing upstream work cannot grant repository trust.
  */
 export function backlogTrustHold(
-  task: Pick<Task, "status" | "enabled" | "error" | "kind" | "scheduleId" | "repoRoot" | "extraRepos">,
+  // Only each attached repository's root is read, so a draft that is not a task yet (the
+  // Dispatch trust card's pre-submit check) can be asked the same question.
+  task: Pick<Task, "status" | "enabled" | "error" | "kind" | "scheduleId" | "repoRoot"> & {
+    extraRepos: readonly { repoRoot: string }[];
+  },
   view: BacklogTrustView | null,
 ): string[] | null {
   if (

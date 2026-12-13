@@ -125,6 +125,14 @@ export const SESSION_SCOPED_SKILLS_FLAG_ID = "session-scoped-skills" as const;
  */
 export const COPILOT_FLAG_ID = "copilot" as const;
 
+/**
+ * The one owner of the Trusted folders preview's id. While it is on, `/api/trust/folders` can
+ * trust and stop trusting a whole folder: one validated entry in the Foreman, Workflows and
+ * GitHub Inspector allowlists. Off, the routes answer 404; a folder entry already stored is still
+ * honoured by the unchanged matcher. See `docs/configuration.md#trusted-folders-preview`.
+ */
+export const TRUSTED_FOLDERS_FLAG_ID = "trusted-folders" as const;
+
 export const FEATURE_FLAGS = [
   {
     id: SESSION_SCOPED_SKILLS_FLAG_ID,
@@ -484,6 +492,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["setup", "tours", "walkthroughs", "gallery", "help"],
+  },
+  {
+    id: TRUSTED_FOLDERS_FLAG_ID,
+    label: "Trusted folders",
+    description: "Trust a whole folder such as ~/code: every repository inside it, at any depth, gets Foreman, Workflows and GitHub Inspector. Never YOLO merges.",
+    stage: "preview",
+    sessionSetting: "Only the operator can turn on trusted folders, which grant repository trust.",
+    keywords: ["trust", "folder", "code", "workspace", "allowlist"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

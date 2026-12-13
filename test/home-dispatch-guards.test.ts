@@ -199,10 +199,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The listener's POST /voice/listener/inbox-rewrite answers 404 with Voice off.
   // GET /api/ui/config adds operatorName and the one-time upgrade marker namePromptSeen.
   // PUT /api/ui/name-prompt accepts an answer only while onboarding is pending.
+  // Trusted folders adds GET, POST and DELETE /api/trust/folders, which answer 404 with
+  // `trusted-folders` off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 596);
+  assert.equal(others.length, 599);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "85a228a233e3848e870fd727eb3162885407962bad64907c2ce7db846d8df210");
+    "ebeed8ec8b99b2b6020ee8010019eaad9a36d556505f223500e428db17c48817");
 });
 
 function sourceFiles(dir: string): string[] {

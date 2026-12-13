@@ -202,9 +202,12 @@ How the chosen design (B + C, below) handles each:
   pools, a path that is not a directory, and a path that is itself a repository root (that is an
   ordinary repository grant). A folder that only sits inside another repository's work tree, such
   as `~/code` under a dotfiles repository at home, is allowed.
-- **Index.** Trusting a folder adds it to the indexed directories when it is not already indexed
-  (unless `MISSION_WORKSPACE_DIRS` manages the index, in which case Trust says the folder is
-  trusted but not indexed). The reverse never happens: indexing grants nothing.
+- **Index.** Trusting a folder adds it to the indexed directories when it is not already indexed.
+  A folder that cannot be indexed, because `MISSION_WORKSPACE_DIRS` sets the index and does not
+  cover it or because the index is full, is refused and nothing is written. (Superseded: this
+  bullet first said Trust would report the folder as trusted but not indexed when
+  `MISSION_WORKSPACE_DIRS` manages the index. See "Later decisions" below.) The reverse never
+  happens: indexing grants nothing.
 - **Show.** Each trusted folder shows its path, its resolved path on hover, how many indexed
   repositories it covers, and the grants it gives. Covered cells are dashed folder pills, and
   repositories first seen since the operator last looked carry a **new** tag. In the matrix a
@@ -340,6 +343,12 @@ Jordan's answers to review `53af0559-4dc1-4ba6-afb8-a69dd6be6358` (revision 1, 2
 Revision 1 was approved as a bundle in the same answer. Every later revision, which applied these
 answers, added the phase files and folded in review findings, was approved before it was
 committed.
+
+### Later decisions
+
+| Decision | Answer |
+|---|---|
+| A trusted folder that cannot be indexed (index full, or `MISSION_WORKSPACE_DIRS` sets it and does not cover the folder) | **Refuse it; write nothing.** Jordan's answer to question `9016868b-209c-4135-98e9-58a8a463baf5` during phase 2's review (2026-12-13). It replaces "trusted but not indexed" here and "trust anyway and return `indexWarning`" in phase 2. A folder the environment's directories already cover is trusted as usual. The write result keeps `indexWarning`, always null. |
 
 ## The Trust pane design (B + C)
 

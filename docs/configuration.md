@@ -526,6 +526,54 @@ and legacy-write preservation. Defaults are major, observed origin/HEAD, 45 minu
 executions. Enabled unavailable reviews block with Setup diagnostics; exhausted allowance
 always warns and skips. See [workflow behavior](workflows.md#local-coderabbit-command).
 
+## Trusted folders (preview)
+
+Turn on **Trusted folders** (`trusted-folders`) in **Settings > Feature flags** to trust a whole
+folder such as `~/code` instead of one repository at a time. This phase adds the daemon side
+only; the Trust pane gains its folder controls in a later release.
+
+Trusting a folder writes its resolved path once into the **Foreman**, **Workflows** and **GitHub
+Inspector** allowlists, the same grants **Add repositories** gives one repository. Every
+repository inside the folder, at any depth, is covered the moment it exists on disk, including one
+an agent clones there later. A trusted folder never grants **YOLO merges**. If no indexed
+directory covers the folder, it is added to the indexed directories in the same write. When it
+cannot be, because 16 directories are already indexed or `MISSION_WORKSPACE_DIRS` sets them and
+does not cover the folder, the folder is refused and nothing changes. Indexing a directory never
+trusts it.
+
+The daemon refuses, each with its own sentence:
+
+- a relative path, a path that does not exist, or one that is not a folder;
+- the filesystem root, your home directory, or anything above it;
+- Mission Control's state directory or its worktree roots, a folder inside them, and a folder
+  that contains them;
+- a repository itself, the top level of a work tree or a bare repository. Add it in **Add
+  repositories** instead. A folder that only sits inside another work tree, such as `~/code` under
+  a dotfiles repository at home, is allowed.
+
+While the preview is on, the root, home and Mission Control root refusals also apply to every
+newly added entry in the Foreman, Workflows, GitHub Inspector and Shipping allowlists, to `mctl
+trust`, and to **Trust repositories Claude Code starts in**. Entries already stored are left
+alone. With the preview off those writers behave as before. Those writers still store each entry
+as given. A folder trusted through the trusted-folders routes is stored as its resolved path, so
+re-pointing a symlink later never moves or widens that folder's trust.
+
+Stopping trust removes the folder's entry from all three lists. **Keep each as its own grant**
+first gives every covered repository its own entry, and is refused while the repository scan
+cannot answer. A write that would take any list past 500 entries is refused before any list
+changes, and every write commits in one transaction, so a failure part-way changes nothing.
+If the repository scan cannot answer after a write has committed, the write still succeeds and
+its answer carries `repositoryScanError`: the covered repositories are then unknown, not none.
+Removing a folder whose path now resolves to another folder removes only the entry you named.
+Removal goes by the stored entry, not by what the path holds today, so a trusted folder that has
+since become a Git repository can still be removed; Shipping's list is never changed. The routes are `GET`, `POST` and
+`DELETE /api/trust/folders`; with the flag off they answer 404, and folder entries already stored
+are still honoured. Sessions cannot change trusted folders: `mission_settings` refuses the
+`trust.folders` key for reads and writes.
+
+This is not **Trust repositories Claude Code starts in** (`workflows.autoTrustRepos`), which adds
+one repository at a time to the Workflows allowlist when a Claude Code session first starts in it.
+
 ## Mission Control MCP trust
 
 After installing the Mission Control MCP integration, open **Settings > Setup > Agent

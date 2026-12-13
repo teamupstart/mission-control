@@ -17,6 +17,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Achievements](achievements.md) (`achievements`) and
 [Copilot](copilot.md) (`copilot`) and
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`) and
+[Trusted folders](configuration.md#trusted-folders-preview) (`trusted-folders`) and
 [Leftover checkouts](worktrees-and-checks.md#leftover-checkouts-preview) (`leftover-checkouts`) and
 [Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state-preview) (`lease-owned-slot-state`) and
 [Did not start in the inbox](attention-and-alerts.md#did-not-start-preview) (`inbox-launch-failures`) as previews.

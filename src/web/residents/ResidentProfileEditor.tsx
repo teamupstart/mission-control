@@ -196,8 +196,9 @@ export function ResidentProfileEditor({
       ...current,
       // A fallback on the harness now chosen would be refused; any other fallback is kept.
       execution: {
+        ...current.execution,
         agent, model: null, effort: null,
-        ...(current.execution.fallback && current.execution.fallback.agent !== agent && { fallback: current.execution.fallback }),
+        ...(current.execution.fallback?.agent === agent && { fallback: null }),
       },
       mcp: { ...current.mcp, nativeSources },
     }));

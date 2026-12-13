@@ -364,7 +364,12 @@ export function realApplyOperations(
     // after it, or after a rollback. Neither may ever fail an update: a person without the service
     // sees nothing, and one whose service cannot restart can run `mctl service restart`.
     suspendService: async () => {
-      try { return await suspendService({ home: process.env.HOME }); }
+      try {
+        const failures = [];
+        const labels = await suspendService({ home: process.env.HOME, failures });
+        for (const failed of failures) log(`the background service job ${failed.label} did not stop: ${failed.message}`);
+        return labels;
+      }
       catch (error) { log(`could not stop the background service: ${error?.message ?? error}`); return []; }
     },
     resumeService: async (labels, appPath) => {
@@ -649,7 +654,11 @@ export async function runApplyUpdate(args, ops = realApplyOperations(args.logPat
         ops.log(`launch attempt ${attempt + 1} failed: ${error?.message ?? error}`);
         if (attempt === 1) throw error;
         await ops.stopLaunch(args.appPath, launchNonce);
+        // The service resumed from this bundle holds it open, so the wait below would run out its 120 seconds.
+        const again = (await ops.suspendService?.()) ?? [];
+        if (!suspendedService.length) suspendedService = again;
         await ops.waitForBundle(args.appPath);
+        await ops.resumeService?.(suspendedService, args.appPath);
         await ops.prepareLaunch(args.appPath);
       }
     }

@@ -6,7 +6,7 @@ import {
   DAEMON_LABEL, FOREMAN_LABEL, classifyOlderPlist, installService, installedEndpoint, launchd, plistPathFor,
   restartService, resumeService, serviceStatus, suspendService, uninstallService,
 } from "../scripts/launchd-service.mjs";
-import { recoverUnavailableService, withServiceEndpoint, type RecoveryChoice } from "../src/main/background-service.ts";
+import { loadMissingServiceJobs, recoverUnavailableService, withServiceEndpoint, type RecoveryChoice } from "../src/main/background-service.ts";
 import { applyServiceEndpoint } from "../src/main/service-endpoint.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -222,4 +222,39 @@ test("the shell finds the port and state home of an installed service it was not
   const dev: NodeJS.ProcessEnv = { MISSION_DEV_SERVER_URL: "http://localhost:5173" };
   applyServiceEndpoint(dev, f.home);
   assert.equal(dev.MISSION_PORT, undefined, "development never adopts a service's endpoint");
+});
+
+test("install registers Foreman before the daemon, so it finishes even when it runs inside the daemon it replaces", async () => {
+  const f = fixture();
+  f.fake.calls.length = 0;
+  await installService({ ...f, ld: f.fake.ld, sleep: noSleep });
+  const boots = f.fake.calls.filter((c) => c.startsWith("bootstrap"));
+  assert.match(boots[0]!, new RegExp(FOREMAN_LABEL));
+  assert.match(boots[1]!, new RegExp(DAEMON_LABEL));
+
+  // A daemon that is already loaded with the plist it would get is left running.
+  f.fake.calls.length = 0;
+  assert.equal((await installService({ ...f, ld: f.fake.ld, sleep: noSleep })).ok, true);
+  assert.deepEqual(f.fake.calls.filter((c) => c.startsWith("bootout") || c.startsWith("bootstrap")), []);
+});
+
+test("suspend reports a job that will not stop instead of presenting it as stopped", async () => {
+  const f = fixture();
+  await installService({ ...f, ld: f.fake.ld, sleep: noSleep });
+  f.fake.knobs.stuck.add(DAEMON_LABEL);
+  const failures: Array<{ label: string; message: string }> = [];
+  const labels = await suspendService({ home: f.home, ld: f.fake.ld, sleep: noSleep, failures });
+  assert.deepEqual(failures.map((x) => x.label), [DAEMON_LABEL]);
+  assert.ok(labels.includes(DAEMON_LABEL), "still returned, so the resume and the bundle wait see it");
+});
+
+test("a Foreman job that is installed but not loaded is loaded without restarting the daemon", async () => {
+  const f = fixture();
+  await installService({ ...f, ld: f.fake.ld, sleep: noSleep });
+  f.fake.loaded.delete(FOREMAN_LABEL);
+  f.fake.calls.length = 0;
+  const result = await loadMissingServiceJobs({ env: {}, home: f.home, ld: f.fake.ld });
+  assert.equal(result.ok, true);
+  assert.ok(f.fake.loaded.has(FOREMAN_LABEL));
+  assert.deepEqual(f.fake.calls.filter((c) => c.startsWith("kickstart") || c.startsWith("bootout")), []);
 });

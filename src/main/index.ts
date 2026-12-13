@@ -25,7 +25,7 @@ import { featureFlagsAt, stageBundledModAtStart } from "./headless-mod-stage.ts"
 import { daemonCompatibility, startDaemon } from "./daemon.ts";
 import {
   attachToService, attachedForeman, recoverUnavailableService, restartBackgroundService, serviceRegistered,
-  uninstallBackgroundService, watchServiceRemoval, type RecoveryChoice,
+  loadMissingServiceJobs, uninstallBackgroundService, watchServiceRemoval, type RecoveryChoice,
 } from "./background-service.ts";
 import type { DaemonController } from "./daemon.ts";
 import {
@@ -491,7 +491,10 @@ app.whenReady().then(async () => {
         load: async () => { await requireRestarted(); },
         restart: async () => { await requireRestarted(); },
         log: logMain,
-      }).then((attached) => {
+      }).then(async (attached) => {
+        // A compatible daemon does not mean Foreman's job is loaded; load it without touching the daemon.
+        const loaded = await loadMissingServiceJobs(serviceEnv).catch((error: unknown) => ({ ok: false, failures: [{ label: "service", message: error instanceof Error ? error.message : String(error) }] }));
+        for (const failed of loaded.failures) logMain(`background service job ${failed.label} did not load: ${failed.message}`);
         if (!attached.answered) void offerServiceRecovery();
         return attached;
       }),
@@ -508,6 +511,9 @@ app.whenReady().then(async () => {
         // The plist goes before the service's daemon finishes leaving. Starting now would adopt it and then
         // find nothing running, so wait until the port is free.
         for (let i = 0; i < 80 && await daemonCompatibility() !== "unreachable"; i += 1) await new Promise((r) => setTimeout(r, 500));
+        // Quitting while the old daemon was leaving: the drain already ran against the attached controller, so
+        // processes started now would never be stopped.
+        if (isQuitting()) return;
         backgroundStart = ownProcesses();
         await backgroundStart.ready;
       },

@@ -29,6 +29,13 @@ function fakeLaunchctl() {
   return { ld: launchd({ uid: 501, run }), loaded, calls };
 }
 
+/** Answers `print` and `bootstrap` for a launchd the fixture already loaded, so only the one call under test differs. */
+async function realish(f: ReturnType<typeof fixture>, args: string[]) {
+  const label = args[args.length - 1]!.split("/").pop()!;
+  if (args[0] === "print") return f.fake.loaded.has(label) ? { code: 0, stdout: "pid = 4242\n", stderr: "" } : { code: 113, stdout: "", stderr: "" };
+  return { code: 0, stdout: "", stderr: "" };
+}
+
 function fixture() {
   const home = tempDir("mission-service-home-");
   const bundle = join(home, "Applications", "Mission Control.app");
@@ -319,4 +326,23 @@ test("restart survives being run by the daemon: Foreman is kickstarted first and
   };
   await assert.rejects(restartService({ home: f.home, ld }), /terminated/);
   assert.deepEqual(kicked, [FOREMAN_LABEL, DAEMON_LABEL], "nothing is left to do after the daemon's own kickstart");
+});
+
+test("a restart or removal that fails after its response is kept and shown by the next read", async () => {
+  const f = fixture();
+  await installService({ ...f, ld: f.fake.ld, sleep: noSleep });
+  const app = new Hono();
+  const deferred: Array<() => Promise<unknown>> = [];
+  const failing = launchd({ uid: 501, run: async (args) => (args[0] === "kickstart" ? { code: 1, stdout: "", stderr: "kickstart refused" } : await realish(f, args)) });
+  registerBackgroundServiceRoutes(app, { env: { HOME: f.home, MISSION_APP_EXECUTABLE: f.executable, MISSION_APP_ROOT: f.appRoot, MISSION_HOME: f.stateDir }, home: f.home, ld: failing, health: async () => true, defer: (work) => { deferred.push(work); } });
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    assert.equal((await app.request("/api/service/restart", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status, 200);
+    for (const work of deferred) await work();
+  } finally {
+    console.error = originalError;
+  }
+  const read = await (await app.request("/api/service")).json() as { lastFailure: string | null };
+  assert.match(read.lastFailure ?? "", /kickstart refused/);
 });

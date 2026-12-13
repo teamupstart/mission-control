@@ -34,5 +34,5 @@ export function serviceStatus(options: { home: string; ld?: Launchd; health?: (d
 export function installService(options: AppPaths & { home: string; ld?: Launchd; replaceLegacy?: boolean; sleep?: (ms: number) => Promise<void> }): Promise<InstallResult>;
 export function uninstallService(options: { home: string; ld?: Launchd; sleep?: (ms: number) => Promise<void> }): Promise<{ ok: boolean; removed: string[]; failures: JobFailure[] }>;
 export function restartService(options: { home: string; ld?: Launchd }): Promise<{ ok: boolean; failures: JobFailure[] }>;
-export function suspendService(options: { home: string; ld?: Launchd; sleep?: (ms: number) => Promise<void> }): Promise<string[]>;
+export function suspendService(options: { home: string; ld?: Launchd; sleep?: (ms: number) => Promise<void>; failures?: JobFailure[] }): Promise<string[]>;
 export function resumeService(options: { home: string; labels?: readonly string[]; ld?: Launchd } & Partial<AppPaths>): Promise<{ ok: boolean; failures: JobFailure[] }>;

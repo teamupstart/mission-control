@@ -118,7 +118,12 @@ export function BackgroundServicePanel(): React.JSX.Element {
     for (let i = 0; i < 20 && alive.current; i += 1) {
       await new Promise((r) => setTimeout(r, 500));
       const next = await fetchBackgroundService();
-      if (next && alive.current) { setRead(next); setReadFailed(false); if (next.state !== "loaded" || next.healthy !== false) return; }
+      if (next && alive.current) {
+        setRead(next);
+        setReadFailed(false);
+        if (next.lastFailure) setError(next.lastFailure);
+        if (next.lastFailure || next.state !== "loaded" || next.healthy !== false) return;
+      }
     }
   }, []);
 
@@ -128,7 +133,7 @@ export function BackgroundServicePanel(): React.JSX.Element {
     const result = await work();
     if (!result.ok && alive.current) setError(result.message ?? result.error ?? "That did not work.");
     await refresh();
-    if (key !== "install" && result.ok) await settle();
+    if (result.ok) await settle();
     if (alive.current) setBusy(null);
   };
 

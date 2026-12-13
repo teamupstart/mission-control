@@ -125,7 +125,7 @@ function operations(
   const locks = new Map<string, string>();
   const ops = {
     preflight: async (_bundle: string) => {},
-    waitForBundle: async (_bundle: string) => {},
+    waitForBundle: async (_bundle: string) => { actions.push("bundle:wait"); },
     prepareLaunch: async (_bundle: string) => {},
     verifyLaunch: async (_bundle: string, _nonce: string) => {},
     stopLaunch: async (_bundle: string, _nonce: string) => {},
@@ -1390,9 +1390,24 @@ test("a failed update stops the service again, rolls back, and resumes the resto
   const suspends = f.actions.map((a, i) => (a === "service:suspend" ? i : -1)).filter((i) => i >= 0);
   const restore = f.actions.findIndex((a) => a.startsWith("restore:"));
   const resumes = f.actions.map((a, i) => (a.startsWith("service:resume:") ? i : -1)).filter((i) => i >= 0);
-  assert.equal(suspends.length, 2);
-  assert.ok(suspends[1]! < restore, "the service is stopped again before the rollback");
+  assert.equal(suspends.length, 3, "before the swap, before the retry's wait, and before the rollback");
+  assert.ok(suspends[2]! < restore, "the service is stopped again before the rollback");
   assert.ok(resumes[resumes.length - 1]! > restore, "the restored app's service is resumed last");
+});
+
+test("a failed first launch stops the resumed service before the retry waits for the bundle, then resumes it", async (t) => {
+  const state = await tempDirAsync("mission-apply-service-retry-");
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const f = operations({ serviceLoaded: true, launchFailures: 1 });
+  const result = await runApplyUpdate(args(state), f.ops);
+  assert.equal(result.ok, true);
+  const app = "/Applications/Mission Control.app";
+  const launches = f.actions.map((a, i) => (a.startsWith("launch:" + app) ? i : -1)).filter((i) => i >= 0);
+  assert.equal(launches.length, 2);
+  const between = f.actions.slice(launches[0]! + 1, launches[1]!);
+  assert.ok(between.indexOf("service:suspend") >= 0, "the service is stopped after the failed launch");
+  assert.ok(between.indexOf("bundle:wait") > between.indexOf("service:suspend"), "and before the bundle wait");
+  assert.ok(between.some((a) => a.startsWith("service:resume:")), "and brought back before the second launch");
 });
 
 test("an update with no background service resumes nothing", async (t) => {

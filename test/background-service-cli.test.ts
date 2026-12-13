@@ -134,7 +134,7 @@ test("install failures reach the CLI, the route and the panel: bootstrap failure
   writeFileSync(join(scratch, "fail-bootstrap"), "");
   const refused = await m.run({}, "service", "install", "--yes");
   assert.equal(refused.code, 1);
-  assert.match(refused.err, /launchctl could not load com\.mission-control\.daemon: Bootstrap failed: 5: boom/);
+  assert.match(refused.err, /launchctl could not load com\.mission-control\.foreman: Bootstrap failed: 5: boom/);
   rmSync(join(scratch, "fail-bootstrap"));
 
   const app = new Hono();

@@ -28,6 +28,21 @@ export function registerBackgroundServiceRoutes(app: Hono, deps: BackgroundServi
   const env = deps.env ?? process.env;
   const service: ServiceEnv = { env, ...(deps.home ? { home: deps.home } : { home: env.HOME ?? homedir() }), ...(deps.ld ? { ld: deps.ld } : {}), ...(deps.health ? { health: deps.health } : {}) };
   const defer = deps.defer ?? ((work) => { setTimeout(() => void work().catch(() => undefined), 200); });
+  // Restart and removal answer before they run, so a launchctl refusal cannot be in their response. It is kept
+  // here, logged, and shown by the next read until another action starts.
+  let lastFailure: string | null = null;
+  const lifecycle = (operation: string, run: () => Promise<{ ok: boolean; failures: ReadonlyArray<{ label: string; message: string }> }>) => {
+    lastFailure = null;
+    defer(async () => {
+      try {
+        const result = await run();
+        if (!result.ok) lastFailure = result.failures.map((f) => `${f.label}: ${f.message}`).join("; ") || `${operation} failed`;
+      } catch (error) {
+        lastFailure = error instanceof Error ? error.message : String(error);
+      }
+      if (lastFailure) console.error(`background service ${operation} failed: ${lastFailure}`);
+    });
+  };
 
   const read = async (): Promise<BackgroundServiceRead> => {
     const status = await readServiceStatus(service);
@@ -35,7 +50,7 @@ export function registerBackgroundServiceRoutes(app: Hono, deps: BackgroundServi
     const job = (j: typeof status.daemon) => ({ label: j.label, loaded: j.loaded, pid: j.pid });
     return {
       state: status.state, healthy: status.healthy, daemon: job(status.daemon), foreman: job(status.foreman),
-      installProblem: app.ok ? null : app.message, consent: [...BACKGROUND_SERVICE_CONSENT],
+      installProblem: app.ok ? null : app.message, lastFailure, consent: [...BACKGROUND_SERVICE_CONSENT],
     };
   };
 
@@ -56,13 +71,13 @@ export function registerBackgroundServiceRoutes(app: Hono, deps: BackgroundServi
     if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
     const status = await readServiceStatus(service);
     if (status.state === "not-installed" || status.state === "legacy") return c.json({ ok: false, error: "The background service is not installed." }, 409);
-    defer(() => restartBackgroundService(service));
+    lifecycle("restart", () => restartBackgroundService(service));
     return c.json({ ok: true });
   });
 
   app.post(BACKGROUND_SERVICE_ROUTES.uninstall, async (c) => {
     if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
-    defer(() => uninstallBackgroundService(service));
+    lifecycle("uninstall", () => uninstallBackgroundService(service));
     return c.json({ ok: true });
   });
 }

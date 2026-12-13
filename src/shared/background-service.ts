@@ -35,6 +35,8 @@ export const BackgroundServiceReadSchema = z.object({
   foreman: BackgroundServiceJobSchema,
   /** Why this daemon cannot install the service (not started by a packaged app), or null. */
   installProblem: z.string().nullable(),
+  /** What the last restart or removal, which runs after its response, reported as wrong; null when it worked. */
+  lastFailure: z.string().nullable(),
   consent: z.array(z.string()),
 });
 export type BackgroundServiceRead = z.infer<typeof BackgroundServiceReadSchema>;

@@ -259,12 +259,16 @@ export async function installService({ home, executable, appRoot, stateDir, env 
       if (old.wasLoaded && !(await bootoutAndWait(ld, old.label, sleep))) throw new Error(old.label + " would not stop");
       rmSync(old.path, { force: true });
     }
-    for (const job of jobs) {
+    // Foreman first and the daemon last: Settings runs this inside the daemon, and booting the daemon out ends
+    // the caller, so everything else has to be registered by then.
+    for (const job of [...jobs].sort((a, b) => (a.role === "foreman" ? -1 : 1) - (b.role === "foreman" ? -1 : 1))) {
       const path = plistPathFor(home, job.label);
+      const rendered = renderPlist(job);
+      if (readPlist(path) === rendered && await isLoaded(ld, job.label)) { written.push(path); continue; }
       // A job already loaded (ours or the legacy one) is unloaded first so launchd re-reads the file.
       if (await isLoaded(ld, job.label) && !(await bootoutAndWait(ld, job.label, sleep))) throw new Error(job.label + " would not stop");
       mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, renderPlist(job));
+      writeFileSync(path, rendered);
       const r = await ld.bootstrap(path);
       if (r.code !== 0) throw Object.assign(new Error("launchctl could not load " + job.label + ": " + failure(job.label, r).message), { launchctl: true });
       written.push(path);
@@ -325,12 +329,14 @@ export async function restartService({ home, ld = launchd() }) {
  * Boot our jobs out so the bundle they run from has no running process, for an update's bundle swap.
  * Returns the labels that were loaded, which `resumeService` brings back.
  */
-export async function suspendService({ home, ld = launchd(), sleep = realSleep }) {
+export async function suspendService({ home, ld = launchd(), sleep = realSleep, failures = [] }) {
   const suspended = [];
   for (const label of [FOREMAN_LABEL, DAEMON_LABEL]) {
     if (classifyPlist(readPlist(plistPathFor(home, label))) !== "owned") continue;
     if (!(await isLoaded(ld, label))) continue;
-    await bootoutAndWait(ld, label, sleep);
+    // A job that is still loaded is reported, and still listed so the resume has it: the bundle wait that
+    // follows refuses a swap under a running process.
+    if (!(await bootoutAndWait(ld, label, sleep))) failures.push({ label, message: label + " is still loaded after launchctl bootout" });
     suspended.push(label);
   }
   return suspended;

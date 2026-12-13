@@ -3,7 +3,7 @@ import { dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BASE_URL, resolveStateDir } from "@shared/harness-runtime.mjs";
 import {
-  DAEMON_LABEL, classifyPlist, installService, installedEndpoint, plistPathFor, restartService, serviceStatus, uninstallService,
+  DAEMON_LABEL, classifyPlist, installService, installedEndpoint, plistPathFor, restartService, resumeService, serviceStatus, uninstallService,
   type AppPaths, type InstallResult, type Launchd, type ServiceStatus,
 } from "../../scripts/launchd-service.mjs";
 import { readFileSync } from "node:fs";
@@ -88,6 +88,8 @@ export async function installBackgroundService(e: ServiceEnv, options: { replace
   return installService({ home: serviceHome(e), ...app.app, ...(e.ld ? { ld: e.ld } : {}), ...(options.replaceLegacy ? { replaceLegacy: true } : {}) });
 }
 
+/** Load an installed job that is not loaded, leaving a running one alone: a healthy daemon is not restarted for a missing Foreman. */
+export const loadMissingServiceJobs = (e: ServiceEnv) => resumeService({ home: serviceHome(e), ...(e.ld ? { ld: e.ld } : {}) });
 export const uninstallBackgroundService = (e: ServiceEnv) => uninstallService({ home: serviceHome(e), ...(e.ld ? { ld: e.ld } : {}) });
 export const restartBackgroundService = (e: ServiceEnv) => restartService({ home: serviceHome(e), ...(e.ld ? { ld: e.ld } : {}) });
 

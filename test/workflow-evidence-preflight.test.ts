@@ -2721,3 +2721,20 @@ test("draft PR evidence reaches review before publication and survives a Persona
   assert.equal(h.store.listReadinessOverrides(runId).length, 0);
   assert.equal(h.injected.some(packet => packet.includes("# Evidence preflight needs repair")), false);
 });
+
+test("an earlier deferral with changed criterion text cannot hold an exhausted snapshot", async t => {
+  const { createDeferredCriterion } = await import("../src/server/workflows/deferred-criterion.ts");
+  const h = await exhaustedWaitingRun(t, "replaced-deferred-criterion");
+  const current = h.store.getRun(h.runId)?.criteria?.canonicalCriteria[0];
+  assert.ok(current);
+  const criterion = { ...current, text: "Earlier intent before adoption" };
+  const followUp = mkTask({ id: "previous-deploy" });
+  const downstream = mkTask({ id: "previous-signoff" });
+  createDeferredCriterion({ runId: h.runId, criterion, followUp, downstream, move: {
+    criterionId: criterion.id, followUpTaskId: followUp.id, downstreamTaskId: downstream.id,
+    actor: "Operator", owner: "SRE", requirement: { monitor: "m", alert: "alert", environment: "prod",
+      deployment: "d", destination: "ops", source: "monitoring" },
+  } });
+  assert.equal(h.store.continueExhaustedEvidenceReadiness(h.runId, h.submissionId, Date.now()), true);
+  assert.equal(h.store.deferredCriterion(h.runId)?.criterion.text, criterion.text);
+});

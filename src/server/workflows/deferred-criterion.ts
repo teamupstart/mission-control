@@ -44,6 +44,14 @@ interface DeferredCriterion {
   proof: { artifact: string; receipt: z.infer<typeof receiptSchema>; approvedBy: string; approvedAt: number } | null;
 }
 
+/** Only the exact material criterion frozen in this submission can consume the deferral. */
+export function appliesToCriteria(
+  deferral: DeferredCriterion, criteria: readonly WorkflowCanonicalCriterion[] | undefined,
+): boolean {
+  return criteria?.some(row => row.material && row.fulfilledByAction === null
+    && row.id === deferral.criterion.id && row.text === deferral.criterion.text) ?? false;
+}
+
 type Row = { decision_json: string; proof_json: string | null };
 function decode(row: Row): DeferredCriterion {
   return { ...JSON.parse(row.decision_json) as Omit<DeferredCriterion, "proof">,

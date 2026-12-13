@@ -141,3 +141,35 @@ test("a pending proof keeps an evicted producer's dependency in cycle checks", a
   assert.match(edit.error ?? "", /dependencies cannot form a cycle/);
   assert.deepEqual(registry.getTask(prerequisite.id)?.dependencies, []);
 });
+
+test("a throwing observer cannot interrupt a committed proof refresh or hide later tasks", () => {
+  const registry = new Registry();
+  const pairs = ["first", "second"].map(id => ({
+    followUp: mkTask({ id: "publish-" + id, status: "backlog" }),
+    downstream: mkTask({ id: "consume-" + id, status: "backlog" }),
+  }));
+  const requirement = { monitor: "m", alert: "disk", environment: "prod", deployment: "d", destination: "ops", source: "monitoring" };
+  for (const { followUp, downstream } of pairs) {
+    registry.upsertTasks([followUp, downstream]);
+    createDeferredCriterion({ runId: downstream.id, criterion: alert, followUp, downstream, move: {
+      criterionId: alert.id, followUpTaskId: followUp.id, downstreamTaskId: downstream.id,
+      owner: "Ops", requirement, actor: "Release operator",
+    } });
+  }
+  registry.refreshDeploymentProofs(false);
+  const now = Date.now();
+  for (const { downstream } of pairs) {
+    approveDeferredProof(downstream.id, { actor: "Release operator", verifiedSource: true,
+      artifact: JSON.stringify({ ...requirement, kind: "monitoring_run", receiptId: downstream.id,
+        outcome: "delivered", deployedAt: now - 2000, deliveredAt: now - 1000 }) });
+  }
+  const observed: string[] = [];
+  registry.subscribe(() => { throw new Error("broken observer"); });
+  registry.subscribe(event => {
+    if (event.type !== "task_upsert") return;
+    const stale = pairs.some(({downstream}) => registry.getTask(downstream.id)?.pendingDeploymentProofs);
+    observed.push(stale ? "stale" : event.task.id);
+  });
+  registry.refreshDeploymentProofs();
+  assert.deepEqual(observed, pairs.map(({ downstream }) => downstream.id));
+});

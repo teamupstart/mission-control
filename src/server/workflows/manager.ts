@@ -1,3 +1,4 @@
+import { appliesToCriteria } from "./deferred-criterion.ts";
 import { repositoryProbeEvidence, type RepositoryProbeEvidence } from "./repository-probe-evidence.ts";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { openCheckoutWatch } from "./checkout-watch.ts";
@@ -9840,8 +9841,7 @@ export class WorkflowManager {
       context = WorkflowContextSnapshotSchema.parse({
         ...undecoratedContext,
         ...(operatorAnswers.length ? { operatorAnswers } : {}),
-        ...(deferral && context.canonicalCriteria?.some((row) => row.material && row.fulfilledByAction === null
-          && row.id === deferral.criterion.id && row.text === deferral.criterion.text) ? {
+        ...(deferral && appliesToCriteria(deferral, context.canonicalCriteria) ? {
           deferredCriterion: {
             criterionId: deferral.criterion.id, followUpTaskId: deferral.followUp.id,
             followUpTitle: deferral.followUp.title, owner: deferral.owner,

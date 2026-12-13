@@ -6,7 +6,7 @@ import type { EvidenceRef, WorkflowRetentionMode } from "@shared/workflow.ts";
 import type { PersonaWorkloadRequest, PersonaWorkloadEvent } from "@shared/repository-access.ts";
 import { PersonaVerdictSchema, SpendReportSchema } from "@shared/protocol.ts";
 import { canOfferEvidenceRecovery, recoveryFromFrozenEvidence } from "./evidence-recovery.ts";
-import { deferredCriterionForRun } from "./deferred-criterion.ts";
+import { appliesToCriteria, deferredCriterionForRun } from "./deferred-criterion.ts";
 import {
   WORKFLOW_RETENTION_MODES, WORKFLOW_RUN_STATUSES,
   workflowRunIsOpen, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector,
@@ -3445,9 +3445,11 @@ export class WorkflowStore {
   }
 
   private hasPendingDeferredCriterion(runId: string, readContext: () => unknown): boolean {
-    if (!this.deferredCriterion(runId)) return false;
+    const deferral = this.deferredCriterion(runId);
+    if (!deferral) return false;
     const context = WorkflowContextSnapshotSchema.safeParse(readContext());
-    return context.success && !context.data.deferredCriterion;
+    return context.success && !context.data.deferredCriterion
+      && appliesToCriteria(deferral, context.data.canonicalCriteria);
   }
 
   deferredCriterionRefinementExhausted(runId: string): boolean {

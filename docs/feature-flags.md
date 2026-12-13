@@ -248,6 +248,13 @@ Do not skip the default-on release: it gives operators a way to disable a proble
 feature becomes permanent. Removing a flag makes the feature unconditional by deleting its
 gates, not by resolving an unknown id as on.
 
+### Preview exception for What's new cards
+
+The operator approved a one-time exception to the preview policy for the
+[What's new card stack](ui.md#whats-new-cards). A separate preview switch would
+hide announcements for released features that need no opt-in. The exception
+covers only the stack. Each announced feature keeps its own rollout rules.
+
 ### Workflow history retention starts at default-on
 
 The operator approved an exception to the preview stage for `workflow-history-retention`.

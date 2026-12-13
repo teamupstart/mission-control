@@ -4029,9 +4029,14 @@ function DispatchModal({
             reason={`${error.message}.`}
             returnFocusTo={primaryButtonRef}
             onTrusted={() => {
-              setError(error.saved
-                ? { message: "Trusted. The saved task can launch from the backlog.", fix: null, saved: true, tone: "notice", repoRoot: null }
-                : null);
+              // Only while the refusal this write answered is still the one shown. Dispatch stays
+              // available while the write is in flight, so a newer submit may already have
+              // replaced it, and a late answer must not erase that newer outcome.
+              const answered = error;
+              setError((current) => current !== answered ? current
+                : answered.saved
+                  ? { message: "Trusted. The saved task can launch from the backlog.", fix: null, saved: true, tone: "notice", repoRoot: null }
+                  : null);
             }}
           />
         )}

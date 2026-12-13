@@ -520,3 +520,50 @@ test("a repository path typed key by key raises no card or offer read until it n
   await expect(card).toHaveAttribute("aria-busy", "false");
   expect(offerReads).toEqual([beta]);
 });
+
+test("a trust write that answers after a newer refusal leaves that refusal in place", async ({
+  dashboard,
+  daemon,
+}) => {
+  await turnOnTrustedFolders(dashboard, daemon);
+  let releaseWrite!: () => void;
+  const writeHeld = new Promise<void>((resolve) => { releaseWrite = resolve; });
+  let heldWrites = 0;
+  await dashboard.route(
+    (url) => url.pathname === "/api/trust/repositories",
+    async (route) => {
+      if (route.request().method() !== "POST" || heldWrites > 0) return route.fallback();
+      heldWrites += 1;
+      await writeHeld;
+      await route.fallback();
+    },
+  );
+
+  const dialog = await fillDispatch(dashboard, alpha, "Bump the lint config.");
+  const dispatchNow = dialog.getByRole("button", { name: "Dispatch now" });
+  await dispatchNow.click();
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  const refusal = "This workflow uses Live delivery, which is not granted for this repository.";
+  await expect(card).toContainText(refusal);
+  await card.getByRole("button", { name: "Trust only this repository" }).click();
+  await expect.poll(() => heldWrites).toBe(1);
+
+  // The write is held before it reaches the daemon, so this second press is refused again.
+  const secondRefusal = dashboard.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/api/tasks" && response.request().method() === "POST");
+  await dispatchNow.click();
+  expect((await secondRefusal).status()).toBe(409);
+  await expect(card).toContainText(refusal);
+
+  const lateWrite = dashboard.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/api/trust/repositories" && response.request().method() === "POST");
+  releaseWrite();
+  expect((await lateWrite).status()).toBe(200);
+  await expect.poll(async () => (await allowlists(daemon)).workflows).toEqual([alpha]);
+  // Let the page settle the late answer before asserting it changed nothing.
+  await dashboard.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 150)));
+  }));
+  await expect(card).toContainText(refusal);
+  await expect(dialog).toBeVisible();
+});

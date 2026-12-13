@@ -2,11 +2,14 @@ import { afterEach, beforeEach, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { Hono } from "hono";
 
 import type { Persona } from "../src/shared/workflow.ts";
 import type { ResidentLaunchAuthorization } from "../src/shared/session-control-authorization.ts";
 import type { Task } from "../src/shared/types.ts";
+import type { AuthorizeSessionControl } from "../src/server/session-control-authorization.ts";
+import { deferred } from "./helpers/deferred.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -39,6 +42,8 @@ const {
 } = await import("../src/main/session-control-authorization.ts");
 const { residentLaunchAuthorization } = await import("../src/server/session-control-authorization.ts");
 const { serveDashboardClick } = await import("../src/main/dashboard-click-ipc.ts");
+const { ensureToken } = await import("../src/server/auth.ts");
+const { provisionSessionScoutCredential } = await import("../src/server/scouts/submission-auth.ts");
 
 type Registry = InstanceType<typeof Registry>;
 type Manager = InstanceType<typeof ResidentManager>;
@@ -332,27 +337,37 @@ test("the inspector desktop click grants only inspection, including after restor
   assert.equal(after.h.registry.sessionControlEnabled(after.sessionId), false);
 });
 
-for (const slot of ["primary", "fallback"] as const) test(`the inspector ${slot} menu requires a desktop click and grants only inspection`, async () => {
+async function launchedInspector(slot: "primary" | "fallback" = "primary") {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
   applyFeatureFlagIntent({ kind: "flag", id: "bug-fix-inspector", enabled: true });
   const h = harness();
   store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, Date.now());
-  const { run, sessionId } = await launched(h, "builtin:bug-fix-inspector", randomUUID(), {
+  const live = await launched(h, "builtin:bug-fix-inspector", randomUUID(), {
     execution: { slot, reason: slot === "fallback" ? "Claude Code usage limit" : null },
   });
-  assert.equal(h.registry.sessionControlEnabled(sessionId, "read"), false);
-  const requestId = randomUUID();
-  let armed = false;
-  const app = buildApp({
+  return { ...h, ...live };
+}
+
+function inspectorControlApp(h: Harness, authorizeSessionControl?: AuthorizeSessionControl) {
+  return buildApp({
     registry: h.registry,
     reviews: {} as ReviewManager,
     tasks: {} as import("../src/server/tasks.ts").TaskManager,
     queues: {} as QueueManager,
     residents: h.residents,
-    authorizeSessionControl: async (input) =>
-      armed && input.sessionId === sessionId && input.requestId === requestId && input.enabled,
+    ...(authorizeSessionControl ? { authorizeSessionControl } : {}),
   });
+}
+
+for (const slot of ["primary", "fallback"] as const) test(`the inspector ${slot} menu requires a desktop click and grants only inspection`, async () => {
+  const h = await launchedInspector(slot);
+  const { run, sessionId } = h;
+  assert.equal(h.registry.sessionControlEnabled(sessionId, "read"), false);
+  const requestId = randomUUID();
+  let armed = false;
+  const app = inspectorControlApp(h, async (input) =>
+    armed && input.sessionId === sessionId && input.requestId === requestId && input.enabled);
   const authorize = (controlRequestId?: string) => app.request(`/api/sessions/${encodeURIComponent(sessionId)}/session-control`, {
     method: "PUT",
     headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
@@ -378,6 +393,79 @@ for (const slot of ["primary", "fallback"] as const) test(`the inspector ${slot}
   assert.equal(h.registry.sessionControlEnabled(sessionId, "read"), true);
   assert.equal(h.registry.sessionControlEnabled(sessionId), false);
   assert.deepEqual(control(run.id), { authorizedAt: null, conversationId: null, cwd: null, episodeId: null });
+});
+
+for (const bound of [true, false]) test(`an inspector with ${bound ? "a published" : "an unpublished"} task binding cannot request full control`, async () => {
+  const h = await launchedInspector();
+  const { registry, run, sessionId } = h;
+  const task = registry.getTask(run.taskId)!;
+  if (!bound) registry.upsertTask({ ...task, sessionId: null });
+  const session = registry.getSession(sessionId)!;
+  const episode = registry.workEpisodeForSession(sessionId)!;
+  const taskId = registry.taskForSession(sessionId, session.cwd)?.id ?? null;
+  assert.equal(taskId, bound ? task.id : null);
+  const [credentialPath] = provisionSessionScoutCredential({
+    sessionId, taskId, episodeId: episode.episodeId, pid: session.pid,
+    agentSessionId: session.agentSessionId, cwd: session.cwd!,
+  });
+  const response = await inspectorControlApp(h).request("/mcp/session-control/requests", {
+    method: "POST",
+    headers: {
+      host: "127.0.0.1:7317",
+      "content-type": "application/json",
+      "x-harness-token": ensureToken(),
+      "x-mission-scout-credential": readFileSync(credentialPath!, "utf8").trim(),
+    },
+    body: JSON.stringify({ reason: "Help a blocked session" }),
+  });
+  assert.equal(response.status, bound ? 403 : 409);
+  assert.deepEqual(await response.json(), { error: bound
+    ? "The operator can grant read-only inspection from the desktop session menu"
+    : "Session control requires a bound resident run" });
+  assert.equal(registry.sessionControlRequest(sessionId), null);
+});
+
+test("unpublishing a resident binding while desktop authorization is pending refuses the grant", async (t) => {
+  const h = await launchedInspector();
+  const { registry, residents, run, sessionId } = h;
+  const task = registry.getTask(run.taskId)!;
+  const conversationId = registry.getSession(sessionId)?.agentSessionId;
+  assert.ok(conversationId);
+  const readIdentity = registry.sessionControlIdentity.bind(registry);
+  const identity = readIdentity(sessionId);
+  assert.ok(identity);
+  assert.equal(residents.sessionControlMenuScope(sessionId), "read");
+  // The composite identity normally changes when its task id disappears. Keep that separate
+  // check stable so the real scope resolver must catch the lost task binding on its own.
+  t.mock.method(registry, "sessionControlIdentity", (id: string) => id === sessionId ? identity : readIdentity(id));
+  const requestId = randomUUID();
+  const entered = deferred();
+  const decision = deferred();
+  const app = inspectorControlApp(h, async (input) => {
+    assert.deepEqual(input, { sessionId, requestId, enabled: true });
+    entered.resolve();
+    await decision.promise;
+    return true;
+  });
+  const granting = app.request(`/api/sessions/${encodeURIComponent(sessionId)}/session-control`, {
+    method: "PUT",
+    headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    body: JSON.stringify({ enabled: true, requestId }),
+  });
+  try {
+    assert.equal(await Promise.race([entered.promise, granting]), undefined, "the grant reached the desktop check");
+    registry.upsertTask({ ...task, sessionId: null });
+    assert.equal(registry.getSession(sessionId)?.agentSessionId, conversationId);
+    assert.equal(registry.sessionControlIdentity(sessionId), identity);
+    assert.equal(residents.sessionControlMenuScope(sessionId), null);
+  } finally {
+    decision.resolve();
+  }
+  const response = await granting;
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { error: "Session control requires a live, registered conversation" });
+  assert.equal(registry.sessionControlEnabled(sessionId, "read"), false);
+  assert.equal(registry.sessionControlEnabled(sessionId, "control"), false);
 });
 
 test("Sidekick, like Agent Shepherd: a desktop Launch click grants full session control, and a launch without it starts ungranted", async () => {

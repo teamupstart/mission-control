@@ -5,6 +5,9 @@ import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { APP_CONFIG_ENTRIES } from "../../src/shared/app-config-entries.ts";
+import { RESIDENT_CARD_NAMES_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID } from "../../src/shared/feature-flag-registry.ts";
+import { FEATURE_FLAGS_DEFAULTS, type FeatureFlagId, type FeatureFlagsConfig } from "../../src/shared/feature-flags.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
 import type { Task } from "../../src/shared/types.ts";
 
@@ -15,8 +18,13 @@ import type { Task } from "../../src/shared/types.ts";
 
 const EVIDENCE = artifactsDir("resident-model-fallback");
 const NAME = "Fallback Groomer";
+const SIDEKICK_ID = "builtin:sidekick";
 const CHIP = "On fallback: GPT-5.6 Terra, Claude Code usage limit";
 const USAGE_LIMIT_TURN = "E2E_CLAUDE_USAGE_LIMIT";
+const SIDEKICK_PREVIEW_SETTINGS = {
+  mcp: { nativeSources: "pinned" },
+  execution: { fallback: { agent: "codex", model: "gpt-6.1-terra", effort: "xhigh" } },
+};
 
 type Run = { id: string; task_id: string; execution_slot: string; fallback_reason: string | null; ended_at: number | null };
 
@@ -29,6 +37,10 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   if (!response.ok) throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
   return await response.json() as T;
 }
+
+const residentProfiles = (daemon: DaemonHandle) => api<ResidentProfile[]>(daemon, "/api/residents/profiles");
+const setFlag = (daemon: DaemonHandle, id: FeatureFlagId, enabled: boolean) =>
+  api<{ config: FeatureFlagsConfig }>(daemon, "/api/feature-flags", { kind: "flag", id, enabled }, "PUT");
 
 function runs(daemon: DaemonHandle): Run[] {
   return withDaemonDb(daemon, (db) => db.prepare(
@@ -60,6 +72,64 @@ async function openResident(page: Page, name = NAME): Promise<void> {
 
 // Model a native Claude workspace sandbox compatible with the Codex fallback.
 test.use({ daemonEnv: { MC_E2E_RESIDENT_WORKSPACE: "1" } });
+
+test("startup publishes the pinned Terra Sidekick when the fallback preview was already enabled", async ({ daemon }) => {
+  const before = (await residentProfiles(daemon)).find(({ id }) => id === SIDEKICK_ID)!;
+  expect(before.settings.mcp.nativeSources).toBe("all");
+
+  // Persist the preview with the daemon down so its live flag listener cannot reconcile it.
+  await daemon.shutdown();
+  withDaemonDb(daemon, (db) => {
+    const config: FeatureFlagsConfig = { ...FEATURE_FLAGS_DEFAULTS, overrides: { [RESIDENT_MODEL_FALLBACK_FLAG_ID]: true } };
+    db.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES (?, ?)")
+      .run(APP_CONFIG_ENTRIES.featureFlags.key, JSON.stringify(config));
+  });
+  await daemon.restart();
+
+  // This first read is from the new Registry and precedes any live flag changes.
+  const firstPublished = await residentProfiles(daemon);
+  expect(firstPublished.find(({ id }) => id === SIDEKICK_ID)).toMatchObject({
+    revision: before.revision + 1,
+    settings: SIDEKICK_PREVIEW_SETTINGS,
+  });
+});
+
+test("a failed Sidekick preview reconciliation keeps the catalog and retries on the next flag change", async ({ daemon, dashboard: page }) => {
+  const before = await residentProfiles(daemon);
+  const sidekick = before.find(({ id }) => id === SIDEKICK_ID)!;
+  await page.goto(`${daemon.baseURL}/#/residents/${encodeURIComponent(SIDEKICK_ID)}`);
+  const profile = page.getByRole("region", { name: "Resident profile Sidekick" });
+  const sources = profile.getByRole("region", { name: "MCP servers" });
+  const allNative = sources.getByRole("radio", { name: "All native sources (not pinned)" });
+  await expect(allNative).toBeChecked();
+
+  withDaemonDb(daemon, (db) => db.exec(`
+    CREATE TRIGGER refuse_sidekick_preview_revision
+    BEFORE INSERT ON resident_profile_revisions
+    WHEN NEW.profile_id = 'builtin:sidekick'
+    BEGIN SELECT RAISE(ABORT, 'fixture rejected the Sidekick preview revision'); END
+  `));
+  try {
+    const { config } = await setFlag(daemon, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+    expect(config.overrides[RESIDENT_MODEL_FALLBACK_FLAG_ID]).toBe(true);
+    await expect.poll(() => daemon.readLog()).toContain("fixture rejected the Sidekick preview revision");
+    expect(await residentProfiles(daemon)).toEqual(before);
+    await expect(allNative).toBeChecked();
+  } finally {
+    withDaemonDb(daemon, (db) => db.exec("DROP TRIGGER refuse_sidekick_preview_revision"));
+  }
+
+  // A different flag delivers another notification with the original preview value still on.
+  const { config } = await setFlag(daemon, RESIDENT_CARD_NAMES_FLAG_ID, true);
+  expect(config.overrides[RESIDENT_MODEL_FALLBACK_FLAG_ID]).toBe(true);
+  const recovered = await residentProfiles(daemon);
+  expect(recovered.find(({ id }) => id === SIDEKICK_ID)).toMatchObject({
+    revision: sidekick.revision + 1,
+    settings: SIDEKICK_PREVIEW_SETTINGS,
+  });
+  expect(recovered.filter(({ id }) => id !== SIDEKICK_ID)).toEqual(before.filter(({ id }) => id !== SIDEKICK_ID));
+  await expect(sources.getByRole("radio", { name: "Pinned at launch" })).toBeChecked();
+});
 
 test("a Claude resident with a weekly limit reported only in the assistant error continues on Codex and answers the message", async ({ daemon, dashboard: page }) => {
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "resident-model-fallback", enabled: true }, "PUT");

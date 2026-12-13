@@ -67,22 +67,19 @@ export const COPILOT_WAKE_PROMPT = [
   "4. Reply with one short line saying the suggestion is ready, and end the turn.",
 ].join("\n");
 
-/** Copilot's fallback model: GPT Terra, as the shipped Codex catalog names it (`src/shared/model.ts`). */
-export const COPILOT_FALLBACK_MODEL = "gpt-5.6-terra";
+const TERRA_EXTRA_HIGH_FALLBACK = {
+  agent: "codex",
+  model: "gpt-6.1-terra",
+  effort: "xhigh",
+  triggers: ["provider-exhausted"],
+  returnPolicy: "next-wake",
+} satisfies NonNullable<ResidentProfileRevision["execution"]["fallback"]>;
 
-// Keep the primary's extra-high effort on Codex. Terra has pricing for the residents
-// whose loop tracks spend.
 const SONNET_EXTRA_HIGH_EXECUTION: ResidentProfileRevision["execution"] = {
   agent: "claude",
   model: "claude-sonnet-5-5",
   effort: "xhigh",
-  fallback: {
-    agent: "codex",
-    model: "gpt-6.1-terra",
-    effort: "xhigh",
-    triggers: ["provider-exhausted"],
-    returnPolicy: "next-wake",
-  },
+  fallback: TERRA_EXTRA_HIGH_FALLBACK,
 };
 
 const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
@@ -92,7 +89,7 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
     persona: "copilot",
     identity: { referenceName: "Copilot" },
     system: true,
-    // Sonnet 5.5 at medium effort, falling back to GPT Terra at medium effort when Claude Code is
+    // Sonnet 5.5 at medium effort, falling back to GPT-6.1 Terra at extra-high effort when Claude Code is
     // missing, signed out or out of usage (R1.3). The fallback is read only while the
     // `resident-model-fallback` preview is on (`docs/residents.md#model-fallback-preview`).
     execution: {
@@ -100,11 +97,8 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
       model: "claude-sonnet-5-5",
       effort: "medium",
       fallback: {
-        agent: "codex",
-        model: COPILOT_FALLBACK_MODEL,
-        effort: "medium",
+        ...TERRA_EXTRA_HIGH_FALLBACK,
         triggers: ["harness-unavailable", "provider-exhausted"],
-        returnPolicy: "next-wake",
       },
     },
     // No connectors and no other MCP servers by default (R2.11): only Mission Control's own,

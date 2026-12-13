@@ -109,11 +109,12 @@ editable, archivable, and never touched by an upgrade. Every saved profile also 
 **Duplicate**.
 
 With **Settings → Feature flags → Resident model fallback** enabled, Sidekick, Agent Shepherd,
-and Bug Fix Inspector switch to **GPT-6.1 Terra on Codex at extra-high effort** when Claude reports
-an account usage or spend limit during a turn. Claude Code is required for their initial launch.
-[Copilot](copilot.md#model-fallback) uses **GPT-5.6 Terra on Codex at medium effort** and can also
-start on Codex when Claude Code is missing or signed out. Codex must be available to run the
-fallback. While the preview is on, new Sidekick launches pin their MCP sources so the daemon can
+Bug Fix Inspector, and [Copilot](copilot.md#model-fallback) switch to **GPT-6.1 Terra on Codex at
+extra-high effort** when Claude reports an account usage or spend limit during a turn. The
+fallback requires Codex. Sidekick, Agent Shepherd, and Bug Fix Inspector require Claude Code
+for their initial launch.
+
+While the preview is on, new Sidekick launches pin their MCP sources so the daemon can
 verify the same servers on both harnesses. Turning the preview off restores all native sources
 for new Sidekick launches, including Claude-native plugins and claude.ai connectors. A running
 Sidekick keeps its launch revision until you use **Restart on new profile**.

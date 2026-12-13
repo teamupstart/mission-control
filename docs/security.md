@@ -395,7 +395,9 @@ The session control menu shows **Read-only** and **Off** revokes the grant.
 
 An inspection-only resident's session control menu grants the read scope from its pinned
 revision on both its primary and fallback harnesses. Its full-control requests are refused.
-When an automatic move leaves the replacement without access, grant access with a fresh desktop
+
+When an automatic move leaves a replacement without access, wait for Mission Control to bind
+the replacement conversation to its live resident task, then grant access with a fresh desktop
 click. A menu grant can follow a verified move as described above. It ends when you choose
 **Off**, the session's conversation identity changes, or the daemon restarts. The restart
 restoration rules below apply to launch grants.

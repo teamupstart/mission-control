@@ -35,9 +35,16 @@ the Dispatch form's own refresh, a server-side file watcher, any trusted-folder 
    - on mount, call `fetchRepos()` and `fetchRepos({ rescan: true })`; apply whichever answers,
      relying on `fetchReposAnswer`'s newest-scan rule;
    - on window `focus`, and on `visibilitychange` to visible, call `fetchRepos({ rescan: true })`;
-     coalesce: skip a new rescan while one is in flight;
    - subscribe to `onCachedReposDropped` and re-run the mount reads;
-   - clean up every listener on unmount and ignore answers after unmount.
+   - coalesce rescans without dropping one: every rescan the hook sends (mount, focus, visibility,
+     drop listener) goes through one queue. While a rescan is in flight, a new trigger only marks
+     one rescan as queued; when the in-flight rescan answers or fails, the queued one is sent at
+     once. At most one rescan is in flight and at most one is queued. The queued rescan is
+     required: the walk already running may have passed the folder a repository was just cloned
+     into, and only a rescan sent after the clone is answered by a walk started after it
+     (`src/server/repos.ts:464-507`). Keep the rule in a small pure helper,
+     `src/web/lib/rescan-queue.ts`, so it is unit-tested without a browser;
+   - clean up every listener on unmount, drop a queued rescan, and ignore answers after unmount.
 2. In `TrustPanel`, replace the `useEffect` at `:193-195` with `useIndexedRepos()`. Keep
    `repos === null` meaning "Looking for repositories…". Picks of a repository that disappears from
    the list drop out because `candidates` is derived; no extra pruning.
@@ -47,8 +54,9 @@ the Dispatch form's own refresh, a server-side file watcher, any trusted-folder 
 
 ## 6. Data, API and compatibility
 
-No schema, route or stored state changes. Each focus can cost one index walk; the server queues
-walks per scan key, so repeated focus events cannot stack walks.
+No schema, route or stored state changes. Each focus can cost one index walk. The client keeps at
+most one rescan in flight and one queued, and the server queues walks per scan key, so repeated
+focus events cannot stack walks.
 
 ## 7. Tests and verification
 
@@ -58,6 +66,18 @@ walks per scan key, so repeated focus events cannot stack walks.
   then expect the count to rise by one and the new repository's checkbox to appear in the list named
   "Repositories to add". Select by role and label only. Confirm the spec fails on the current
   build before the fix.
+- In the same spec, the event order this phase must not lose: intercept the first
+  `/api/repos?rescan=1` request with `page.route`, take the daemon's answer with `route.fetch()`
+  before creating the repository, and hold it. Then create the repository with `seedRepo`, dispatch
+  a window `focus` event while the answer is held, and only then fulfill the held answer. Expect the
+  new repository to appear, delivered by the queued rescan, and expect exactly one more
+  `/api/repos?rescan=1` request after the held one. Without the queue the held answer lacks the
+  repository and no further rescan is sent, so this test fails.
+- New unit test `test/rescan-queue.test.ts` for the pure helper: a trigger while idle sends one
+  rescan at once; a trigger while one is in flight sends nothing until it answers, then exactly one;
+  three triggers during one in-flight rescan still queue exactly one; a failed in-flight rescan
+  still sends the queued one; after dispose nothing more is sent.
+- `node --test --import ./test/setup-state.mjs --import tsx test/rescan-queue.test.ts`
 - `node --test --import ./test/setup-state.mjs --import tsx test/trust-panel.test.ts`
 - `npm run typecheck`, `npm run lint`, `npm run konsistent`, then `npm run build` and the one spec
   under `npm run test:e2e`.
@@ -71,7 +91,8 @@ The spec passes in CI, existing Trust specs (`trust-batch-add`, `trust-matrix-sc
 
 Phases 3 and 5 rely on `useIndexedRepos` being the only way Trust reads the index, on a focus
 re-read triggering a rescan, and on `revision` changing when a rescan finds a different list. They
-must not remove the focus or drop-listener behavior.
+must not remove the focus or drop-listener behavior, or the queued rescan that keeps a trigger
+from being dropped while a scan is in flight.
 
 ## 10. Cross-phase audit
 

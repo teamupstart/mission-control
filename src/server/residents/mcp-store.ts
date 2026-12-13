@@ -423,6 +423,8 @@ export type ResidentMcpSnapshotTransport =
 
 /** One server of a run's effective set, as the snapshot holds it. */
 export interface ResidentMcpSnapshotServer {
+  /** Stable catalog identity. Older custom snapshots only stored the name. */
+  customId?: string;
   source: "global" | "custom";
   name: string;
   transport: ResidentMcpSnapshotTransport;

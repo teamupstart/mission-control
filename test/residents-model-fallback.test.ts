@@ -3345,7 +3345,7 @@ for (const path of ["launch-time", "mid-run restart", "missing secret", "missing
     const start = await h.residents.launch(p.id, { requestId: "copilot:start", repoRoot: null }, { systemLaunch: true });
     assert.ok(start.ok && start.result.state === "launched", JSON.stringify(start));
     h.probe.present = true;
-    await h.residents.updateMcpServer(server.id, { ...definition("changed"), expectedRevision: 1 });
+    await h.residents.updateMcpServer(server.id, { ...definition("changed"), name: `new-${name}`, expectedRevision: 1 });
     h.residents.mcpCatalog.read = async () => assert.fail("handoff must not reload the catalog");
     const moved = path === "launch-time" ? start : await fallback.relaunchOnFallback(start.result.run.id, "limit");
     assert.ok(moved.ok && moved.result.state === "launched", JSON.stringify(moved));

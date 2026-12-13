@@ -2519,6 +2519,29 @@ test("resident primary observes Claude network settings without overriding them 
   }
 });
 
+test("live Claude policy accepts implicit cwd but still requires every additional write root", async () => {
+  const { deps } = fakeDeps();
+  const start = deps.query;
+  const dirs = ["/secondary", "/state/profile"];
+  let roots = dirs;
+  deps.query = async params => {
+    const query = await start(params);
+    query.getSettings = async () => ({ effective: { sandbox: {
+      ...params.options.sandbox, filesystem: { allowWrite: roots },
+    } } });
+    return query;
+  };
+  const handle = await claudeSdkSpec(deps).launch(launchOpts({
+    residentWorkspace: true, permissionMode: "auto", extraDirs: [dirs[0]!], residentStateDir: dirs[1],
+  }));
+  assert.equal(handle.residentWorkspaceApplied, true);
+  for (roots of [dirs.slice(1), [...dirs, "/other"]]) {
+    await assert.rejects(handle.refreshResidentWorkspace!(), /command sandbox/);
+    assert.equal(handle.residentWorkspaceApplied, false);
+  }
+  await handle.stop();
+});
+
 test("resident primary attests matching native Claude settings only while its permission mode is unchanged", async () => {
   for (const changed of [false, true]) {
     const { deps, started } = fakeDeps();

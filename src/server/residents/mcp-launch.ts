@@ -117,6 +117,7 @@ function resolvedCustom(server: ResidentMcpCustomServer, secrets: ReadonlyMap<st
     }
     return {
       source: "custom",
+      customId: server.id,
       name: server.name,
       transport: { type: "stdio", command: server.transport.command, args: [...server.transport.args], env, secretEnv, cwd: null },
       launcher: secretEnv.length > 0,
@@ -144,6 +145,7 @@ function resolvedCustom(server: ResidentMcpCustomServer, secrets: ReadonlyMap<st
   }
   return {
     source: "custom",
+    customId: server.id,
     name: server.name,
     transport: { type: "http", url: server.transport.url, headers, secretHeaders, secretQuery: [...server.transport.query] },
     launcher: secretHeaders.length > 0 || server.transport.query.length > 0,
@@ -292,7 +294,8 @@ export async function resolveMoveMcp(
     if (transport.type === "redacted") return fail(`${name} was redacted. Restore its credentials and relaunch.`);
     if (!restricted && Object.keys(options).length) return fail(`${name} uses harness-specific MCP options or tool filters. Configure a portable definition.`);
     if (server.source === "custom" && !primary.mcp.selected.some(ref => ref.source === "custom"
-      && custom.some(entry => entry.id === ref.id && entry.name === name && entry.harnesses.includes(destination)))) {
+      && custom.some(entry => entry.id === ref.id && entry.harnesses.includes(destination)
+        && (server.customId === undefined ? entry.name === name : entry.id === server.customId)))) {
       return fail(`Authorize the custom MCP server ${name} for ${AGENT_IDENTITY[destination].label} before relaunching.`);
     }
     const missing = (kind: "env" | "header" | "query", names: string[]) =>

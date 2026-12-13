@@ -362,12 +362,12 @@ class ClaudeSdkSession implements SdkSessionHandle {
 
   refreshResidentWorkspace?: () => Promise<void>;
 
-  async checkWorkspace(query: ClaudeSdkQuery, expected: NonNullable<ClaudeSdkQueryOptions["sandbox"]>, options: ClaudeSdkQueryOptions): Promise<void> {
+  async checkWorkspace(query: ClaudeSdkQuery, writeDirs: string[], options: ClaudeSdkQueryOptions): Promise<void> {
     const check = ++this.workspaceCheck;
     this.checkedWorkspace = null;
     const report = Promise.all([query.getSettings?.(), query.listPermissionRules?.()]);
     const [applied, rules] = await settlesWithin(report, 5000) ? await report.catch(() => []) : [];
-    if (!applied || applied.errors?.length || !isDeepStrictEqual(applied.effective?.sandbox, expected)) {
+    if (!applied || applied.errors?.length || !residentSandboxMatches(applied.effective?.sandbox, options.cwd, writeDirs)) {
       throw new Error("Claude Code could not confirm the applied command sandbox. Check sandbox overrides and update Claude Code before relaunching.");
     }
     if (!workspaceRulesMatch(rules?.state, options)) {
@@ -1894,6 +1894,12 @@ function residentSandbox(allowWrite: string[]): NonNullable<ClaudeSdkQueryOption
   };
 }
 
+// Claude includes cwd by default. Every additional write root must be explicit.
+function residentSandboxMatches(sandbox: unknown, cwd: string, dirs: string[]): boolean {
+  return isDeepStrictEqual(sandbox, residentSandbox(dirs))
+    || isDeepStrictEqual(sandbox, residentSandbox([cwd, ...dirs]));
+}
+
 /** Ask the configured CLI, even when signed out. Never inject the sandbox
  * being measured or give this process a turn, connector or session grant. */
 async function verifyNativeWorkspace(deps: ClaudeSdkDeps, input: Parameters<NonNullable<SdkSpec["verifyResidentWorkspace"]>>[0]): Promise<boolean> {
@@ -1918,10 +1924,7 @@ async function verifyNativeWorkspace(deps: ClaudeSdkDeps, input: Parameters<NonN
       const rules = (await query.listPermissionRules?.())?.state;
       const settings = await query.getSettings?.();
       if (settings?.errors?.length || !workspaceRulesMatch(rules, { cwd: input.cwd, additionalDirectories: dirs })) return false;
-      // Claude includes cwd by default. Every additional write root must be explicit.
-      const sandbox = settings?.effective?.sandbox;
-      return isDeepStrictEqual(sandbox, residentSandbox(dirs))
-        || isDeepStrictEqual(sandbox, residentSandbox([input.cwd, ...dirs]));
+      return residentSandboxMatches(settings?.effective?.sandbox, input.cwd, dirs);
     } finally {
       prompt.close();
       await query.return();
@@ -2010,7 +2013,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       // A resident's login is checked before anything is started or any MCP credential issued,
       // so an expired login is reported as itself and never as a server that did not appear.
       if (opts.residentMcp) await refuseUnauthenticatedResident(deps, executable, env, opts.cwd);
-      const workspace = residentSandbox([opts.cwd, ...opts.extraDirs, ...(opts.residentStateDir ? [opts.residentStateDir] : [])]);
+      const writeDirs = [...opts.extraDirs, ...(opts.residentStateDir ? [opts.residentStateDir] : [])];
       const options: ClaudeSdkQueryOptions = {
         cwd: opts.cwd,
         pathToClaudeCodeExecutable: executable,
@@ -2018,7 +2021,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         ...(opts.model ? { model: opts.model } : {}),
         ...(opts.effort ? { effort: opts.effort } : {}),
         ...(permissionMode ? { permissionMode } : {}),
-        ...(opts.residentWorkspace === true ? { sandbox: workspace } : {}),
+        ...(opts.residentWorkspace === true ? { sandbox: residentSandbox([opts.cwd, ...writeDirs]) } : {}),
         // The ask-channel redirect and the operator's repository standing instructions, as
         // a NON-DESTRUCTIVE append.
         //
@@ -2116,7 +2119,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       });
       if (opts.residentMcp || opts.residentWorkspace) {
         session.configureStartCheck(async (query, observed) => {
-          const check = () => session.checkWorkspace(query, workspace, options);
+          const check = () => session.checkWorkspace(query, writeDirs, options);
           if (opts.residentWorkspace) session.refreshResidentWorkspace = check;
           if (opts.residentWorkspace === "observe") {
             // A missing or slow settings report cannot block the primary.

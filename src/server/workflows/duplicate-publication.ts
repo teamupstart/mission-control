@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { capturedHead, matchesCapturedHead } from "./commit-id.ts";
 import { PersonaVerdictSchema, SessionActionCompletedOutputSchema, WorkflowContextSnapshotSchema, WorkflowInspectorGateStateSchema } from "@shared/protocol.ts";
 import type { WorkflowBinding, WorkflowRun } from "@shared/workflow.ts";
 import { workflowRunIntentFingerprint } from "./intent-fingerprint.ts";
@@ -50,7 +51,7 @@ function publishedReview(store: WorkflowStore, run: WorkflowRun, binding: Workfl
     || !expected.acceptedContentTreeOid || !parsed.success || parsed.data.session.cwd !== binding.sessionCwd
     || parsed.data.session.branch !== ci.branch) return null;
   const evidence = parsed.data.evidence;
-  if (!evidence.headSha || !evidence.contentTreeOid || evidence.workingTreeDirty || evidence.workingTreeStatusTruncated
+  if (!capturedHead(evidence) || !evidence.contentTreeOid || evidence.workingTreeDirty || evidence.workingTreeStatusTruncated
     || evidence.publication?.pathsTruncated || evidence.publication?.unpublishedPaths.length
     || evidence.publication?.artifactProblems?.length || workflowPublicationTree(evidence) !== expected.acceptedContentTreeOid) return null;
   return { terminal, actionId: action.id, evidence, expected, agent: parsed.data.session.agent };
@@ -76,7 +77,7 @@ export function duplicatePublicationProof(store: WorkflowStore, run: WorkflowRun
   const duplicate = publishedReview(store, run, binding, key, ci);
   if (!accepted || !duplicate || accepted.expected.acceptedContentTreeOid !== duplicate.expected.acceptedContentTreeOid
     || accepted.expected.repositoryRoot !== duplicate.expected.repositoryRoot
-    || accepted.evidence.headSha !== duplicate.evidence.headSha || accepted.evidence.contentTreeOid !== duplicate.evidence.contentTreeOid
+    || !matchesCapturedHead(accepted.evidence, duplicate.evidence) || accepted.evidence.contentTreeOid !== duplicate.evidence.contentTreeOid
     || !store.deliveredActionOwnsPrompt(prior.run.id, sessionId, prior.episodeId, prior.promptedAt,
       earlier.intentSource.promptRevision, accepted.actionId)) return null;
   const delivery = deliveredCiAction(store, accepted.actionId);
@@ -101,7 +102,7 @@ export function duplicatePublicationProof(store: WorkflowStore, run: WorkflowRun
   // Catch a duplicate whose root was a different checkout and only returned to the old head during publication.
   const root = WorkflowContextSnapshotSchema.safeParse(store.listSubmissions(run.id)[0]?.context);
   if (!root.success || root.data.session.cwd !== binding.sessionCwd || root.data.session.branch !== ci.branch
-    || root.data.evidence.workingTreeDirty || root.data.evidence.headSha !== accepted.evidence.headSha
+    || root.data.evidence.workingTreeDirty || !matchesCapturedHead(root.data.evidence, accepted.evidence)
     || root.data.evidence.contentTreeOid !== accepted.evidence.contentTreeOid) return null;
   return { accepted, duplicate, prior };
 }

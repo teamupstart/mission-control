@@ -1,3 +1,4 @@
+import { externalOwnsReview } from "./external-binding.ts";
 import { repositoryProbeEvidence, readRepositoryProbeEvidence } from "./repository-probe-evidence.ts";
 import { PREPARATION_GATE_SQL, RESUMPTION_INDEX } from "./resumption-query.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, INSPECTOR_SEVERITIES } from "@shared/inspector-review.ts";
@@ -5691,6 +5692,18 @@ export class WorkflowStore {
     try { return parseWorkflowBindingClaimRow(row); } catch (error) { diagnose(error); return null; }
   }
 
+  /** Before round one, the claim holds a policy message or a session or transfer refusal. */
+  recordExternalClaimRefusal(bindingId: string, refusal: string): void {
+    this.db.prepare("UPDATE workflow_binding_claims SET pre_reservation_refusal = ? WHERE binding_id = ?")
+      .run(refusal, bindingId);
+  }
+
+  externalClaimRefusal(bindingId: string): string | null {
+    const row = this.db.prepare("SELECT pre_reservation_refusal FROM workflow_binding_claims WHERE binding_id = ?")
+      .get(bindingId);
+    return row?.pre_reservation_refusal ? String(row.pre_reservation_refusal) : null;
+  }
+
   /**
    * Resolve one external orchestrator's claim, creating the claim and its binding together
    * or returning exactly what an earlier call created.
@@ -6350,7 +6363,8 @@ export class WorkflowStore {
           bindingId: run.bindingId,
           bindingState: z.enum(WORKFLOW_BINDING_STATES).parse(row.binding_state),
           sessionId: typeof row.session_id === "string" ? row.session_id : null,
-          external: (WORKFLOW_EXTERNAL_SOURCE_KINDS as readonly string[]).includes(run.triggerSource),
+          external: (WORKFLOW_EXTERNAL_SOURCE_KINDS as readonly string[]).includes(run.triggerSource)
+            && externalOwnsReview(readDeliveryMode(row.binding_delivery_mode), run.currentPhase, row.latest_trigger_source === run.triggerSource),
           externalDecisionRefresh,
           round: Number(row.current_round),
           maxRepairRounds: run.maxRepairRounds,
@@ -7966,6 +7980,45 @@ export class WorkflowStore {
     return row ? parseWorkflowSubmissionRow(row) : null;
   }
 
+  /** Capture precedes acceptance. Require durable graph entry or a Workflow-owned
+   * preflight gate for this exact submission. Attempts cover runs predating the
+   * activation event. Cancellation cannot change any of these receipts. */
+  acceptedExternalSubmission(bindingId: string, sourceKey: string): { runId: string; submissionId: string } | null {
+    const row = this.db.prepare(`SELECT s.run_id AS runId, s.id AS submissionId
+      FROM workflow_submissions s JOIN workflow_runs r ON r.id = s.run_id
+      JOIN workflow_binding_claims c ON c.binding_id = r.binding_id AND c.source_key = s.trigger_key
+      WHERE r.binding_id = ? AND s.trigger_key = ? AND s.round = 1 AND s.segment = 0
+        AND s.status <> 'capturing' AND EXISTS (
+          SELECT 1 FROM workflow_events e WHERE e.run_id = s.run_id AND e.event_kind = 'submission_captured'
+            AND json_extract(e.payload_json, '$.submissionId') = s.id
+            AND json_extract(e.payload_json, '$.evidenceFingerprint') = s.evidence_fingerprint
+        ) AND (
+          EXISTS (SELECT 1 FROM workflow_node_attempts a WHERE a.submission_id = s.id)
+          OR EXISTS (SELECT 1 FROM workflow_events gate WHERE gate.run_id = s.run_id
+            AND gate.event_kind IN ('external_submission_activated', 'evidence_readiness_waiting',
+              'evidence_reconciliation_error', 'submission_operator_decisions_stale')
+            AND json_extract(gate.payload_json, '$.submissionId') = s.id)
+        )
+      UNION ALL
+      SELECT accepted_run_id, accepted_submission_id FROM workflow_expired_submission_receipts
+      WHERE binding_id = ? AND trigger_key = ?
+        AND accepted_run_id IS NOT NULL AND accepted_submission_id IS NOT NULL`)
+      .get(bindingId, sourceKey, bindingId, sourceKey);
+    return row ? { runId: String(row.runId), submissionId: String(row.submissionId) } : null;
+  }
+
+  /** Cancellation leaves an already failed submission failed. Require the
+   * cancelled reservation to be the only work on this binding. */
+  isSoleCancelledReservation(bindingId: string, sourceKey: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM workflow_runs r
+      JOIN workflow_submissions s ON s.run_id = r.id AND s.trigger_key = r.trigger_key
+      WHERE r.binding_id = ? AND r.trigger_key = ? AND r.status = 'cancelled'
+        AND s.round = 1 AND s.segment = 0 AND s.status IN ('failed', 'cancelled')
+        AND NOT EXISTS (SELECT 1 FROM workflow_submissions WHERE run_id = r.id AND id <> s.id)
+        AND NOT EXISTS (SELECT 1 FROM workflow_runs WHERE binding_id = r.binding_id AND id <> r.id)`)
+      .get(bindingId, sourceKey);
+  }
+
   /** Every submission of one run in evidence order: repair rounds, and segments within them. */
   listSubmissions(runId: string): WorkflowSubmission[] {
     return (this.db.prepare(
@@ -8197,6 +8250,9 @@ export class WorkflowStore {
         origin: { kind: "root" },
       });
       if (run.externalExpectation) {
+        // Transfer recovery to the reservation in the same transaction as its creation.
+        this.db.prepare("UPDATE workflow_binding_claims SET pre_reservation_refusal = '' WHERE binding_id = ?")
+          .run(run.binding.id);
         this.appendEvent(run.id, "external_expectation_pinned", {
           expectedHeadSha: run.externalExpectation.expectedHeadSha,
           requireCleanWorktree: run.externalExpectation.requireCleanWorktree,
@@ -13102,6 +13158,10 @@ export class WorkflowStore {
           if (!this.db.prepare(`SELECT 1 ${retentionEligibleRuns} AND r.id = ? AND r.completed_at <= ?`)
             .get(runId, input.completedRunsBefore)) return false;
           this.recordExpiredReviewOwner(run);
+          // Read acceptance before removing node attempts, which are the only
+          // activation record for older runs. A cancelled reservation may have none.
+          const accepted = run.triggerSource === "ensemble"
+            ? this.acceptedExternalSubmission(run.bindingId, run.triggerKey) : null;
           this.db.prepare(`DELETE FROM workflow_llm_calls WHERE run_id = ?`).run(runId);
           this.db.prepare(`DELETE FROM workflow_deliveries WHERE run_id = ?`).run(runId);
           this.db.prepare(
@@ -13130,12 +13190,16 @@ export class WorkflowStore {
           ).run(runId);
           // The binding can still receive a replay after the review and its event ledger expire.
           // Save only keys accepted from manual callers or the binding's external source.
-          this.db.prepare(`INSERT INTO workflow_expired_submission_receipts (trigger_key, binding_id, expected_head_sha)
-            SELECT s.trigger_key, b.id, CASE WHEN s.trigger_key = claim.source_key THEN ? END
+          this.db.prepare(`INSERT INTO workflow_expired_submission_receipts
+            (trigger_key, binding_id, expected_head_sha, accepted_run_id, accepted_submission_id)
+            SELECT s.trigger_key, b.id, CASE WHEN s.trigger_key = claim.source_key THEN ? END,
+              CASE WHEN s.id = ? THEN s.run_id END, CASE WHEN s.id = ? THEN s.id END
             FROM workflow_submissions s JOIN workflow_bindings b ON b.id = ?
             LEFT JOIN workflow_binding_claims claim ON claim.binding_id = b.id
             WHERE s.run_id = ? AND ((s.trigger_source = 'manual' AND instr(s.trigger_key, ?) = 1) OR s.trigger_key = claim.source_key)`)
-            .run(this.externalExpectationFor(runId)?.expectedHeadSha ?? null, run.bindingId, runId, manualWorkflowTriggerKey(run.bindingId, ""));
+            .run(this.externalExpectationFor(runId)?.expectedHeadSha ?? null,
+              accepted?.submissionId ?? null, accepted?.submissionId ?? null,
+              run.bindingId, runId, manualWorkflowTriggerKey(run.bindingId, ""));
           this.db.prepare(`DELETE FROM workflow_submissions WHERE run_id = ?`).run(runId);
           this.db.prepare(`DELETE FROM workflow_events WHERE run_id = ?`).run(runId);
           this.db.prepare(`DELETE FROM workflow_runs WHERE id = ?`).run(runId);
@@ -13744,6 +13808,20 @@ export class WorkflowStore {
     }, (result) => result ? { kind: "run_cancelled", runId: id, now } : null);
   }
 
+  /** An unaccepted Live reservation must remain resumable by the same source after reconnect. */
+  private interruptDetachedCapture(binding: WorkflowBinding, run: WorkflowRun, now: number): boolean {
+    if (binding.deliveryMode !== "live") return false;
+    const claim = this.claimForBinding(binding.id);
+    if (!claim || this.acceptedExternalSubmission(binding.id, claim.sourceKey)) return false;
+    const initial = this.latestSubmissionMetadata(run.id);
+    if (initial?.triggerKey !== claim.sourceKey) return false;
+    this.setSubmissionState(initial.id, "failed", now);
+    this.setRunState(run.id, "blocked", "capture_interrupted", {
+      error: "Reconnect the winning session and retry the workflow handoff.",
+    }, now);
+    return true;
+  }
+
   orphanBinding(
     id: string,
     reason: WorkflowRunPhase,
@@ -13757,7 +13835,7 @@ export class WorkflowStore {
       this.db.prepare(
         `UPDATE workflow_bindings SET state = 'orphaned', session_id = NULL, updated_at = ? WHERE id = ?`,
       ).run(now, id);
-      if (active) {
+      if (active && !this.interruptDetachedCapture(binding, active, now)) {
         this.db.prepare(
           `UPDATE workflow_node_attempts SET state = 'cancelled', error = ?, updated_at = ?,
                   finished_at = COALESCE(finished_at, ?)
@@ -13778,8 +13856,8 @@ export class WorkflowStore {
             WHERE run_id = ? AND state = 'running'`,
         ).run(now, now, reason, active.id);
         this.setRunState(active.id, "blocked", reason, { reason }, now);
-        this.appendEvent(active.id, "binding_orphaned", { reason }, now);
       }
+      if (active) this.appendEvent(active.id, "binding_orphaned", { reason }, now);
       return this.getBinding(id);
     });
   }
@@ -13797,7 +13875,7 @@ export class WorkflowStore {
       this.db.prepare(
         `UPDATE workflow_bindings SET state = 'paused', updated_at = ? WHERE id = ?`,
       ).run(now, id);
-      if (active) {
+      if (active && !this.interruptDetachedCapture(binding, active, now)) {
         this.db.prepare(
           `UPDATE workflow_node_attempts SET state = 'cancelled', error = ?, updated_at = ?,
                   finished_at = COALESCE(finished_at, ?)
@@ -13818,8 +13896,8 @@ export class WorkflowStore {
             WHERE run_id = ? AND state = 'running'`,
         ).run(now, now, reason, active.id);
         this.setRunState(active.id, "blocked", reason, { reason }, now);
-        this.appendEvent(active.id, "binding_paused", { reason }, now);
       }
+      if (active) this.appendEvent(active.id, "binding_paused", { reason }, now);
       return this.getBinding(id);
     });
   }

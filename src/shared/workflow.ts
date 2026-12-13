@@ -2483,6 +2483,18 @@ export type WorkflowTriggerMode = (typeof WORKFLOW_TRIGGER_MODES)[number];
 export const WORKFLOW_DELIVERY_MODES = ["preview", "live"] as const;
 export type WorkflowDeliveryMode = (typeof WORKFLOW_DELIVERY_MODES)[number];
 
+/** The picker and daemon agree on modes. Only the daemon can authorize a specific checkout. */
+export function externalWorkflowModeIssue(
+  { deliveryMode, triggerMode }: Pick<WorkflowBindingDefaults, "deliveryMode" | "triggerMode">,
+  liveEnabled: boolean,
+): string | null {
+  if (deliveryMode === "preview" && triggerMode === "manual") return null;
+  if (deliveryMode === "live" && (triggerMode === "foreman_complete" || triggerMode === "manual")) {
+    return liveEnabled ? null : "Enable Live review for ensemble winners in Settings → Feature flags, or choose Preview with Manual.";
+  }
+  return "Choose a published workflow with Preview and Manual, or Live with Manual or Foreman Complete.";
+}
+
 export interface WorkflowBindingDefaults {
   triggerMode: WorkflowTriggerMode;
   deliveryMode: WorkflowDeliveryMode;
@@ -5114,7 +5126,10 @@ export type WorkflowContextSnapshot = WorkflowSteeringContext & {
     branch: string | null;
   };
   evidence: {
+    /** Display abbreviation from the session diff. */
     headSha: string | null;
+    /** Full commit sampled with the content tree. Absent on legacy captures, null for unborn HEAD. */
+    headOid?: string | null;
     /** Complete tracked and nonignored worktree content, independent of commit identity. */
     contentTreeOid?: string | null;
     /** Daemon-derived publication proof. Older captures retain their strict dirty-tree rule. */

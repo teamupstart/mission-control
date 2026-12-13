@@ -1397,7 +1397,7 @@ enter the decision and click **Record decision**. The app's
 own daemon verifies the click for the exact decision and run before writing it to the run history.
 A fresh resubmission applies the decision even when the checkout has stayed the same. Recording
 a decision neither starts a submission nor changes the run's repair allowance.
-An external result can refresh its review only from its original pinned commit and a clean
+A Preview handoff can refresh its review only from its original pinned commit and a clean
 checkout. If a decision changes after Persona review, the Inspector gate waits for fresh
 evaluation before completing the run.
 
@@ -3044,6 +3044,11 @@ stopped there for good, and turning GitHub Inspector back on did not revive it. 
 those runs to `inspector_disabled`, where both routes find them again.
 
 ### Live repair delivery and Foreman completion
+
+With the [ensemble Live review preview](ensembles.md#the-workflow-handoff), confirming a winner
+starts the pinned workflow on that session. Ensemble supplies the first clean commit. Subsequent
+Live repair submissions use the current checkout and the workflow's normal trigger. Foreman
+Complete advances the existing run after repairs. The original commit stays in round one's history.
 
 Live workflow delivery is **on by default, and authorised nowhere**. Those are two halves of
 one gate, and only the second one is consent: the switch says *this machine may type repair

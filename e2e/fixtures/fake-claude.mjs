@@ -131,13 +131,11 @@ const CAPACITY_ERROR =
   "API Error: Repeated 529 Overloaded errors. The API is at capacity - this is usually temporary. Try again in a moment.";
 let authenticationExpired = false;
 /**
- * Ends its turn the way Claude Code does when the account's plan window is spent: an assistant
- * frame tagged `rate_limit` carrying the usage-limit sentence, then an error `result` whose
- * `terminal_reason` is `blocking_limit`. Every later prompt in the same process is refused the
- * same way, as the real CLI keeps refusing until the window resets.
+ * Reports a spent weekly window in the tagged assistant frame. The closing result leaves
+ * out the diagnostic so the test exercises fallback from the assistant error itself.
  */
 const USAGE_LIMIT_TURN = "E2E_CLAUDE_USAGE_LIMIT";
-const USAGE_LIMIT_ERROR = "You've hit your usage limit · resets 3pm (UTC)";
+const USAGE_LIMIT_ERROR = "You've hit your weekly limit · resets Dec 17 at 3am (America/New_York)";
 let usageLimitReached = false;
 
 // An explicit dispatch model is echoed by the real CLI's init frame. Keep the mock label
@@ -1754,8 +1752,6 @@ function answerUsageLimit() {
     type: "result",
     subtype: "success",
     is_error: true,
-    terminal_reason: "blocking_limit",
-    result: USAGE_LIMIT_ERROR,
     session_id: SESSION_ID,
     ...turnUsage(),
   });

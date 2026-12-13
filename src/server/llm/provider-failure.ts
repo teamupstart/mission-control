@@ -28,6 +28,7 @@ export function isContextExhaustion(message: string, code?: string | null): bool
 const USAGE_EXHAUSTION_MESSAGES = [
   /\b(?:usage_limit_reached|insufficient_quota|credits_required)\b/i,
   /\b(?:5-hour|five-hour|weekly|daily|session|opus|sonnet) limit reached\b/i,
+  /\bhit your (?:5-hour|five-hour|weekly|daily|session|opus|sonnet) limit\b/i,
   /\b(?:usage limit reached|hit your (?:usage )?limit|out of (?:extra )?usage|out of credits|credits exhausted|exceeded your (?:current )?quota|daily quota|per[- ]day quota|spend(?:ing)? limit|billing (?:limit|quota|required|disabled|not enabled)|check your (?:plan and )?billing)\b/i,
 ];
 

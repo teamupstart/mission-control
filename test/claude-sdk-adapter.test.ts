@@ -1963,11 +1963,38 @@ test("a turn Claude ended at capacity reports the failure on turn_done; other AP
   );
   const highLoad = "Opus is experiencing high load, please use /model to switch to Sonnet";
   assert.deepEqual(await turnEndingWith("rate_limit", highLoad), { kind: "capacity", message: highLoad });
-  assert.equal(
-    await turnEndingWith("rate_limit", "You've hit your usage limit. Try again later."),
-    undefined,
-    "a usage limit is not capacity: waiting minutes does not refill a plan",
-  );
+  assert.equal(await turnEndingWith("rate_limit", "API Error: 429 Too Many Requests"), undefined);
+  query.end();
+});
+
+test("a tagged Claude weekly-limit refusal survives a result without error details", async () => {
+  const { deps, started } = fakeDeps();
+  const handle = await claudeSdkSpec(deps).launch(launchOpts());
+  const { query } = await started;
+  const limit = "You've hit your weekly limit · resets Dec 17 at 3am (America/New_York)";
+  const assistant = {
+    type: "assistant", session_id: "agent-1",
+    message: { role: "assistant", content: [{ type: "text", text: limit }] },
+  };
+  const result = { type: "result", subtype: "success", is_error: true, session_id: "agent-1" };
+  const failure = async () => {
+    const done = (await collect(handle.events, (e) => e.kind === "turn_done")).at(-1);
+    return done?.kind === "turn_done" ? done.failure : null;
+  };
+
+  query.emit({ ...assistant, error: "rate_limit", parent_tool_use_id: null });
+  query.emit(result);
+  assert.deepEqual(await failure(), { kind: "exhausted", message: limit });
+
+  assert.equal(await handle.sendIfIdle({ text: "again" }), "started");
+  query.emit({ ...assistant, error: "rate_limit", parent_tool_use_id: "toolu_1" });
+  query.emit(result);
+  assert.equal(await failure(), undefined, "a subagent's refusal does not exhaust the parent turn");
+
+  assert.equal(await handle.sendIfIdle({ text: "quote the limit" }), "started");
+  query.emit(assistant);
+  query.emit({ ...result, is_error: false });
+  assert.equal(await failure(), undefined, "ordinary assistant prose is not a provider refusal");
   query.end();
 });
 

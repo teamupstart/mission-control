@@ -236,7 +236,7 @@ for (const provider of process.argv.includes("--codex-only")
                   call_id: "c1",
                   name: "exec",
                   namespace: "functions",
-                  input: `if(typeof tools.apply_patch!=="undefined"||JSON.stringify(ALL_TOOLS.map(t=>t.name).sort())!==${JSON.stringify(JSON.stringify([...REPOSITORY_TOOL_NAMES].sort()))})throw Error("Capability leak");text({native:typeof tools.apply_patch,inventory:ALL_TOOLS.map(t=>t.name)});${queries.map((q) => `text(await tools.mcp__repository__${q.name}(${JSON.stringify(q.input)}));`).join("")}`,
+                  input: `if(typeof tools.apply_patch!=="undefined"||JSON.stringify(ALL_TOOLS.map(t=>t.name).sort())!==${JSON.stringify(JSON.stringify([...REPOSITORY_TOOL_NAMES].sort()))})throw Error("Unexpected callable inventory " + JSON.stringify(ALL_TOOLS.map(t=>t.name).sort()));text({native:typeof tools.apply_patch,inventory:ALL_TOOLS.map(t=>t.name)});${queries.map((q) => `text(await tools.mcp__repository__${q.name}(${JSON.stringify(q.input)}));`).join("")}`,
                 }
               : {
                   type: "message",
@@ -407,6 +407,7 @@ for (const provider of process.argv.includes("--codex-only")
       console.log(
         JSON.stringify({
           provider,
+          version: execFileSync(binaries[provider], ["--version"], { encoding: "utf8" }).trim(),
           cancel,
           imagePreserved: sawImage,
           modelRequests: calls,

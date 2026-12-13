@@ -396,12 +396,14 @@ test("Codex capability config disables native action tools and registers only re
     env: {},
   });
   assert.equal(config.features.shell_tool, false);
+  assert.equal("tools" in config, false);
   assert.equal(config.features.view_image, false);
   assert.equal(config.web_search, "disabled");
   assert.deepEqual(config.features.code_mode.excluded_tool_namespaces, [
     "functions",
     "clock",
     "collaboration",
+    "message_user",
   ]);
   assert.equal(config.agents.enabled, false);
   assert.deepEqual(Object.keys(config.mcp_servers), ["repository"]);
@@ -413,7 +415,7 @@ test("Codex capability config disables native action tools and registers only re
 async function capabilityFixture(
   t: TestContext,
   provider: "codex" | "claude",
-  capabilities: { version: string; servers?: { name: string; enabled: boolean }[]; tools?: string[]; omitStructuredOutput?: boolean },
+  capabilities: { version: string; inventoryError?: string; servers?: { name: string; enabled: boolean }[]; tools?: string[]; omitStructuredOutput?: boolean },
 ) {
   const cwd = await tempDirAsync("repository-provider-");
   t.after(() => rm(cwd, { recursive: true, force: true }));
@@ -448,7 +450,7 @@ for (const provider of ["codex", "claude"] as const) {
 const providerBuildCases = {
   codex: {
     banner: (v: string) => `codex-cli ${v}`,
-    accepted: ["0.166.0", "0.166.1", "0.167.0", "0.172.0", "0.1000.0", "1.0.0"],
+    accepted: ["0.166.0", "0.166.1", "0.167.0", "0.172.0", "0.174.0", "0.177.4", "0.1000.0", "1.0.0"],
     refused: ["0.165.9", "0.165.999", "0.99.0", "0.9.0"],
   },
   claude: {
@@ -531,6 +533,28 @@ test("Claude hands the repository server over --mcp-config, which every accepted
   const config = JSON.parse(argv[argv.indexOf("--mcp-config") + 1]!);
   assert.deepEqual(Object.keys(config.mcpServers), ["repository"]);
   assert.equal(config.mcpServers.repository.command, fixture.launch.mcp.command);
+});
+
+test("Codex reports the rejected inventory configuration key without the launch arguments", async (t) => {
+  const fixture = await capabilityFixture(t, "codex", {
+    version: "codex-cli 0.177.4",
+    inventoryError: "unknown configuration field `tools.view_image`",
+  });
+  await assert.rejects(fixture.run, {
+    message: "Codex mcp list --json failed (unknown configuration field tools.view_image). Check the Codex CLI version and run the repository provider isolation probe.",
+  });
+  assert.deepEqual(await fixture.launches(), ["version", "mcp list"]);
+});
+
+test("Codex gives version and probe guidance without stderr or launch arguments on a generic inventory failure", async (t) => {
+  const fixture = await capabilityFixture(t, "codex", {
+    version: "codex-cli 0.177.4",
+    inventoryError: "inventory unavailable: private-stderr-marker",
+  });
+  await assert.rejects(fixture.run, {
+    message: "Codex mcp list --json failed. Check the Codex CLI version and run the repository provider isolation probe.",
+  });
+  assert.deepEqual(await fixture.launches(), ["version", "mcp list"]);
 });
 
 test("Codex refuses an extra enabled MCP server before starting a review session", async (t) => {

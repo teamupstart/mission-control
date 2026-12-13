@@ -11,6 +11,10 @@ if (args[0] === "--version") {
   console.log(fixture.version);
 } else if (args.slice(0, 3).join(" ") === "mcp list --json") {
   record("mcp list");
+  if (fixture.inventoryError) {
+    console.error(fixture.inventoryError);
+    process.exit(1);
+  }
   console.log(JSON.stringify(fixture.servers));
 } else {
   record("session");

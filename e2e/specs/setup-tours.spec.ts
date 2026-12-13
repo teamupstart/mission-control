@@ -92,11 +92,12 @@ test("Setup moves the footer to a live, keyboard-accessible tour gallery and lau
   const voice = flags.getByRole("button", { name: /^Voice addressing:/ });
   await voice.click();
   const practice = gallery.getByRole("article", { name: "Practice voice" });
+  const startPractice = practice.getByRole("button", { name: "Start Practice voice" });
   await expect(practice).toContainText("9 steps");
   await page.setViewportSize({ width: 1280, height: 720 });
   await gallery.getByText("Choose a tour to explore Mission Control step by step.").click();
   await page.mouse.move(0, 0);
-  await expect(practice.getByRole("button", { name: "Start Practice voice" })).toBeInViewport({ ratio: 1 });
+  await expect(startPractice).toBeInViewport({ ratio: 1 });
   if (process.env.MC_E2E_EVIDENCE) {
     const dir = artifactsDir("setup-tours");
     mkdirSync(dir, { recursive: true });
@@ -104,9 +105,19 @@ test("Setup moves the footer to a live, keyboard-accessible tour gallery and lau
     await page.screenshot({ path: `${dir}gallery.png`, animations: "disabled" });
   }
   await page.setViewportSize({ width: 660, height: 820 });
-  await expect(practice.getByRole("button", { name: "Start Practice voice" })).toBeVisible();
+  await expect(startPractice).toBeVisible();
   expect(await gallery.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.setViewportSize({ width: 1280, height: 880 });
+  await test.step("Start Practice voice opens the practice page at its first step", async () => {
+    await startPractice.click();
+    await expect(page).toHaveURL(/#\/voice\/practice$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Say the name first", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Exit practice" }).click();
+    await expect(page).toHaveURL(/#\/fleet$/);
+  });
+  await page.goto(`${daemon.baseURL}/#/settings/setup`);
+  await tours.click();
+  await expect(startPractice).toBeVisible();
   await voice.click();
   await expect(practice).toHaveCount(0);
 

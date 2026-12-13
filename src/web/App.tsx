@@ -5747,6 +5747,7 @@ export function App(): React.JSX.Element {
           }}
           fleetActionError={fleetActionError}
           fleetCost={fleetCost}
+          selectedUsage={route.page === "fleet" ? detailSession ?? selected : null}
           costView={cost.status?.config.view ?? "usd"}
           onOpenCostSettings={() => navigate({ page: "settings", category: "cost" })}
           scheduleAttentionCount={scheduleAttentionCount}

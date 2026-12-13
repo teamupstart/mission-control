@@ -245,7 +245,7 @@ test("ScheduleManager fails an occurrence loudly when an inheriting schedule car
         kind: "ship",
         agent: null,
         model: null,
-        effort: "high",
+        effort: "max",
         priority: null,
         labels: [],
         workflowId: null,
@@ -258,7 +258,7 @@ test("ScheduleManager fails an occurrence loudly when an inheriting schedule car
     assert.equal(run.ok, true, JSON.stringify(run));
     if (!run.ok) return;
     assert.equal(run.occurrence.status, "failed", "expected occurrence to fail loudly on unsupported effort");
-    assert.match(run.occurrence.error ?? "", /reasoning effort high is not supported by gemini/i);
+    assert.match(run.occurrence.error ?? "", /reasoning effort max is not supported by gemini/i);
     assert.equal(
       tasks.list().some((row) => row.scheduleId === created.schedule.id),
       false,

@@ -14,6 +14,7 @@
  *     catalog. `FAKE_AGY_SIGNED_OUT=1`, or `{"signedIn": false}` in `fake-agy-state.json` under
  *     `MC_E2E_RECORD_DIR` (read on every invocation, so a spec can flip it), makes
  *     `login --status`, `usage --json`, `models` and `session/new` fail as a signed-out agy does.
+ *     `{"malformedUsage": true}` makes `usage --json` exit successfully with truncated JSON.
  *     `{"version": "1.5.25"}` in the same file changes what `--version` prints.
  *   - `-p <prompt>` / `--print=<prompt>` with `--output-format json`: the print-mode JSON
  *     envelope. The prompt is the flag's value; agy does not read stdin in this form.
@@ -33,6 +34,7 @@
  *     auto mode does for a safe command; in any other mode it asks first.
  *   - `AGY_AUTO_HOLD`: starts the same `run_command` call without asking and holds it running
  *     until `session/cancel`, so a spec can read a card while an auto-approved call is live.
+ *   - `AGY_EFFORT`: echo the current session thought level.
  *   - `AGY_QUOTA`: the measured quota refusal, a warning streamed as the reply with
  *     `stopReason: end_turn` and no usage.
  *   - a background job's prompt (the task titler's, for one): that job's canned JSON answer, so
@@ -89,6 +91,7 @@ const flagValue = (name) => {
 /** The models agy 1.5.28 offered the probe account, cut to one of each family. */
 const MODELS = [
   { modelId: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
+  ...(state.suffixlessNeon ? [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon (Auto)" }] : []),
   { modelId: "gemini-4-carbon-medium", name: "Gemini 4 Carbon (Medium)" },
   { modelId: "gemini-4-hydrogen-low", name: "Gemini 4 Hydrogen (Low)" },
   { modelId: "claude-sonnet-5-5-low", name: "Claude Sonnet 5.5 (Low)" },
@@ -130,6 +133,10 @@ if (argv.length === 1 && argv[0] === "--version") {
   if (signedOut) {
     await write("Not signed in.\n");
     process.exitCode = 1;
+  } else if (state.apiKey) {
+    await write("Signed in via Gemini API key (GEMINI_API_KEY).\n");
+  } else if (state.vertex) {
+    await write("Signed in (Application Default Credentials (ADC), project: offline-test).\n");
   } else {
     await write("Signed in as operator@example.com (Google OAuth).\n");
   }
@@ -138,6 +145,8 @@ if (argv.length === 1 && argv[0] === "--version") {
   if (signedOut) {
     await write(`${JSON.stringify({ conversation_id: "", status: "ERROR", response: "", error: "Not signed in. Run agy login.", usage: TOKENS })}\n`);
     process.exitCode = 1;
+  } else if (state.malformedUsage) {
+    await write('{"status":"SUCCESS","command":');
   } else {
     await write(`${JSON.stringify(usageEnvelope())}\n`);
   }
@@ -188,10 +197,11 @@ if (argv.length === 1 && argv[0] === "--version") {
 }
 
 function usageEnvelope() {
+  const reset = new Date(Date.now() + 4 * 86_400_000).toISOString();
   return {
     conversation_id: "",
     status: "SUCCESS",
-    response: "Gemini Models\tWeekly Limit Remaining\t80%\t2026-12-13T20:07:43Z\n",
+    response: `Gemini Models\tWeekly Limit Remaining\t80%\t${reset}\n`,
     duration_seconds: 0,
     num_turns: 0,
     usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 },
@@ -204,7 +214,7 @@ function usageEnvelope() {
             name: "Gemini Models",
             description: "Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen",
             buckets: [
-              { id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.8, reset_time: "2026-12-13T20:07:43Z" },
+              { id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.8, reset_time: reset },
               { id: "gemini-5h", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 1 },
             ],
           },
@@ -233,7 +243,8 @@ function serveAcp() {
     { id: "auto", name: "Auto", description: "Approve edits and safe commands; ask before irreversible actions." },
     { id: "plan", name: "Plan", description: "Plan carefully before executing a task." },
   ];
-  const TIER = { antigravity: { tier: { name: "Google AI Pro", id: "g1-pro-tier", upgradeUri: "https://antigravity.google/g1-upgrade" } } };
+  // agy 1.5.30 omits _meta for API keys and Vertex ADC. Only login --status identifies the method.
+  const TIER = state.apiKey || state.vertex || state.omitTier ? undefined : { antigravity: { tier: { name: "Google AI Pro", id: "g1-pro-tier", upgradeUri: "https://antigravity.google/g1-upgrade" } } };
   /** sessionId -> { cwd, mode, model, effort, mcpServers, additionalDirectories, append, step, cancel } */
   const sessions = new Map();
   const asked = new Map();
@@ -286,8 +297,11 @@ function serveAcp() {
       name: "Thinking Level",
       category: "thought_level",
       type: "select",
-      currentValue: session.effort,
-      options: [{ value: "low", name: "Low" }, { value: "medium", name: "Medium" }, { value: "high", name: "High" }],
+      currentValue: session.effort ?? undefined,
+      options: [
+        { value: "low", name: "Low" }, { value: "medium", name: "Medium" }, { value: "high", name: "High" },
+        ...(/^gemini-4-(neon|hydrogen)(-|$)/.test(session.model) ? [{ value: "xhigh", name: "Extra high" }] : []),
+      ],
     },
     { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: session.mode, options: MODES.map((m) => ({ value: m.id, name: m.name, description: m.description })) },
   ];
@@ -578,6 +592,10 @@ function serveAcp() {
       reply(sessionId, session, allowed ? `agy wrote NOTES.md after ${outcome}.` : "agy left NOTES.md alone.");
       return { stopReason: "end_turn", usage: usage() };
     }
+    if (text.includes("AGY_EFFORT")) {
+      reply(sessionId, session, `agy effort: ${session.effort} on ${session.model}`);
+      return { stopReason: "end_turn", usage: usage() };
+    }
     reply(sessionId, session, jobReplyFor(text) ?? `agy answered: ${text}`);
     return { stopReason: "end_turn", usage: usage() };
   }
@@ -674,14 +692,32 @@ function serveAcp() {
       case "session/set_model": {
         const session = known(params.sessionId);
         if (!session) return fail(-32002, `Session not found: ${params.sessionId}`);
+        if (state.rejectModelRestore && session.model === "gemini-4-carbon-medium" && params.modelId === "gemini-4-neon-high") {
+          return fail(-32602, "Neon unavailable");
+        }
         session.model = params.modelId;
+        session.effort = session.model === "gemini-4-neon"
+          ? (state.suffixlessNeon === "unreported" ? null : "medium")
+          : /-(low|medium|high|xhigh)$/.exec(session.model)?.[1] ?? "high";
         ok({});
         return update(params.sessionId, { sessionUpdate: "config_option_update", configOptions: configOptions(session) });
       }
       case "session/set_config_option": {
         const session = known(params.sessionId);
         if (!session) return fail(-32002, `Session not found: ${params.sessionId}`);
-        if (params.configId === "thought_level") session.effort = params.value;
+        if (state.conflictingModel && params.configId === "model" && params.value === "gemini-4-neon") {
+          session.model = "gemini-4-carbon-medium";
+          session.effort = "medium";
+        }
+        // Simulate a switch that loses the selected effort and then refuses restoration.
+        if (params.configId === "thought_level" && !(state.rejectModelRestore && session.model === "gemini-4-carbon-medium")) {
+          session.effort = params.value;
+          // Confirm the requested level on the wrong model, leaving Neon Low available for rollback.
+          if (state.conflictingEffortModel) {
+            if (session.model === "gemini-4-carbon-medium") session.model = "gemini-4-neon-high";
+            else if (params.value === "medium") session.model = "gemini-4-carbon-medium";
+          }
+        }
         if (params.configId === "mode") session.mode = params.value;
         return ok({ configOptions: configOptions(session) });
       }

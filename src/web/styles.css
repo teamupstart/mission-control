@@ -4702,6 +4702,8 @@ body {
    desktop shell's no-drag rule above - a layer painted over the title bar does not take
    its own clicks back unless it says so explicitly. */
 .spend-pop {
+  max-height: calc(100dvh - var(--topbar-h, 68px) - 20px);
+  overflow-y: auto;
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
@@ -4733,6 +4735,9 @@ body {
   display: flex;
   flex-direction: column;
   padding: 6px 0;
+}
+.spend-rows > .spend-sec {
+  padding: 5px 14px 0;
 }
 .spend-row {
   display: flex;
@@ -4821,6 +4826,7 @@ body {
   color: var(--muted);
 }
 .runway-head b {
+  white-space: nowrap;
   color: var(--idle);
   font-variant-numeric: tabular-nums;
 }

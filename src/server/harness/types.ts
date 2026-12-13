@@ -1094,6 +1094,14 @@ export interface SdkTurn {
  * after seeding, or with null if startup ends without accepting a turn. */
 export type LaunchedSdkSession = SdkSessionHandle & SdkLaunchReceipt;
 
+/** The live selection confirmed by a driver that controls both model and effort. */
+export interface SdkModelSelection {
+  modelId: string;
+  effort: ThinkingLevel | null;
+}
+
+export type SdkModelSelector = (model: string) => Promise<void | SdkModelSelection>;
+
 export interface SdkLaunchReceipt {
   readonly acceptedPromptFingerprint: string | null | Promise<string | null>;
 }
@@ -1151,7 +1159,12 @@ export interface SdkSessionHandle {
    */
   setPermissionMode: ((mode: PermissionMode) => Promise<void>) | null;
   setEffort: ((effort: ThinkingLevel) => Promise<void>) | null;
-  setModel: ((model: string) => Promise<void>) | null;
+  /** Direct selection for drivers that need no delivery scope. */
+  setModel: SdkModelSelector | null;
+  /** Queued drivers expose their selector only inside this scope and leave setModel null.
+   * Selections run one at a time. A failed selection rejects the scope unless a retry succeeds.
+   * Delivery waits for both the caller's save or restoration and any outstanding selection. */
+  withModelChange?<T>(change: (select: SdkModelSelector) => Promise<T>): Promise<T>;
   clearContext: (() => Promise<void>) | null;
   compact?: (focus: string) => Promise<import("./compaction.ts").CompactionResult>;
   /** Stop the session's driver. Graceful; the handle must then emit `exited`. */
@@ -1249,6 +1262,8 @@ export interface SdkUsage {
    * across them. Absent means "do not write this turn", never "invent a key".
    */
   turnId?: string;
+  /** Confirmed plan usage. Missing means a null price is unknown. */
+  quotaOnly?: true;
   /**
    * The per-model breakdown the ledger stores a row each for.
    *
@@ -1289,6 +1304,7 @@ export type SdkEvent =
   | {
       /** Identity, as soon as the harness mints it. This is what keeps the READ path working. */
       kind: "bound";
+      effort?: ThinkingLevel | null;
       agentSessionId: string;
       transcriptPath: string | null;
       /**

@@ -264,5 +264,16 @@ test("preview flag capability gate hides Gemini when off and retains saved value
   assert.match(harnessUnavailableWhy("gemini", false) ?? "", /gemini-integration/);
   assert.equal(harnessUnavailableWhy("gemini", true), null);
   assert.deepEqual(portableEffortLevels(visibleAgentTypes(false)), ["low", "medium", "high", "xhigh"]);
-  assert.deepEqual(portableEffortLevels(visibleAgentTypes(true)), [], "Gemini has no effort control (Phase 5)");
+  assert.deepEqual(portableEffortLevels(visibleAgentTypes(true)), ["low", "medium", "high"]);
+});
+
+test("agy offers xhigh on Neon and Hydrogen and only common levels without a model", () => {
+  const effort = capabilitiesFor("gemini").effort!;
+  assert.deepEqual(effort.launchArgs("high"), []);
+  for (const model of ["gemini-4-neon-low", "gemini-4-hydrogen-high"]) {
+    assert.deepEqual(effort.levelsFor(model), ["low", "medium", "high", "xhigh"]);
+  }
+  for (const model of [null, "gemini-4-carbon-medium", "claude-sonnet-5-5-low"]) {
+    assert.deepEqual(effort.levelsFor(model), ["low", "medium", "high"]);
+  }
 });

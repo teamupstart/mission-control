@@ -309,6 +309,8 @@ test("the recorded streamed turn reaches the ledger under agy's step id, its cou
   const done = await turn(handle, events, "prompt-stream");
   const usage = promptResult("prompt-stream").usage!;
   assert.equal(done.usage?.turnId, `${SESSION}:step-3`);
+  assert.equal(done.usage?.quotaOnly, true);
+  assert.equal(done.usage?.costUsd, null);
   assert.equal(done.usage?.input, usage.inputTokens);
   assert.equal(done.usage?.cacheRead, usage.cachedReadTokens);
   assert.equal(done.usage?.output, usage.outputTokens);
@@ -451,4 +453,14 @@ test("a conversation agy no longer has fails the resume by name", async () => {
   );
   assert.equal(replay.closed, true);
   assert.deepEqual(replay.mismatches, []);
+});
+
+test("the recorded agy thought_level request and confirmation match the session's live effort control", async () => {
+  const { replay, handle } = await launchA("session/set_model", "session/set_config_option");
+  await handle.withModelChange!(select => select("claude-sonnet-5-5-low"));
+  await handle.setEffort!("low");
+  const sent = replay.pair("session/set_config_option", "session/set_config_option");
+  assert.deepEqual(sent.driver.params, sent.recorded.params);
+  assert.deepEqual(replay.mismatches, []);
+  await handle.stop();
 });

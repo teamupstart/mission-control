@@ -43,7 +43,7 @@ const { DispatchSchema, HarnessesConfigPatchSchema, HarnessesConfigSchema } = aw
   "@shared/protocol.ts"
 );
 const { HARNESS_LAUNCHED_TASK_KINDS, TASK_KIND_BEHAVIOR } = await import("@shared/task.ts");
-const { MODEL_CATALOG } = await import("@shared/model.ts");
+const { HARNESS_MODEL_CATALOG } = await import("@shared/model.ts");
 const { launchEffortLevels, supportsEffort } = await import("@shared/harness-capabilities.ts");
 const { launchEffortFor, launchModelFor, launchModelTier, resolveLaunchModel } = await import("@shared/kind-defaults.ts");
 const { AGENT_TYPES, TASK_KINDS, THINKING_LEVELS } = await import("@shared/types.ts");
@@ -285,26 +285,23 @@ test("the harness default effort is checked against the model too, with nothing 
   // while the levels are offered per MODEL, so a card set to a level only some of that
   // harness's models offer would otherwise reach the others as a flag the CLI rejects.
   //
-  // Today no shipped model can produce that pair, and the first assertion is what says so:
-  // `HarnessesConfigSchema` only accepts a level in the harness's BASE list, and no shipped
-  // model removes one - Codex's per-model rule only ADDS `max` on its newest two. So this is
-  // a guard against a narrowing that does not exist yet, and the invariant is asserted here
-  // rather than assumed, so the day a model does narrow, this test says which guard it is.
+  // Gemini now has this pair: Neon offers xhigh, Carbon does not. Exercise the actual
+  // session catalog (the offline Gemini runner has a different model list).
   for (const agent of AGENT_TYPES) {
-    for (const choice of MODEL_CATALOG[agent]) {
-      for (const level of THINKING_LEVELS.filter((l) => supportsEffort(agent, l))) {
-        assert.ok(
-          launchEffortLevels(agent, choice.id).includes(level),
-          `${choice.id} narrows ${agent}'s levels by dropping ${level}: the ladder's final`
-            + " tier now has a reachable case, and this test should assert it end to end",
+    for (const level of THINKING_LEVELS.filter((l) => supportsEffort(agent, l))) {
+      const defaults = HarnessesConfigSchema.parse({ defaultEffort: { [agent]: level } });
+      for (const choice of HARNESS_MODEL_CATALOG[agent]) {
+        assert.equal(
+          launchEffortFor(defaults, agent, "ship", null, choice.id),
+          launchEffortLevels(agent, choice.id).includes(level) ? level : null,
+          `${agent} default ${level} on ${choice.id}`,
         );
       }
     }
   }
 
-  // The guard itself, at the one door that can be handed such a pair: a stored config from a
-  // build whose base list was wider, or a model that narrows later. `max` is not in Codex's
-  // base list, so the schema would refuse this - which is exactly why it is built by hand.
+  // Also guard a config from a build whose base list was wider. Codex's schema
+  // would refuse max as a harness default today, so construct it by hand.
   const config = HarnessesConfigSchema.parse({});
   const stored = { ...config, defaultEffort: { ...config.defaultEffort, codex: "max" as const } };
   assert.equal(

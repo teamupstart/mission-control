@@ -31,6 +31,7 @@ import { isPersonReply } from "./launcher-tool.ts";
 import {
   LAUNCHER_TOOL_ID,
   PICKER_PANE_ID,
+  cycleChipSlot,
   launcherKey,
   launcherPickerClosed,
   launcherPromptSubmitted,
@@ -293,6 +294,10 @@ async function runShortcut($: EngineInterface, target: ShortcutTarget): Promise<
     }
     case "dispatch": {
       const refused = await toggleLauncher($);
+      return refused === null ? {} : toastRefusal($, refused);
+    }
+    case "chip": {
+      const refused = await cycleChipSlot($, target.slot);
       return refused === null ? {} : toastRefusal($, refused);
     }
     case "sheet": {

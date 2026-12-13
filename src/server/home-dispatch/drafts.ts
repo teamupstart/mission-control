@@ -16,7 +16,8 @@ import {
   type HomeDispatchDraftSummary,
 } from "@shared/home-dispatch.ts";
 import { TASK_KIND_INFO, hasReviewableDiff, taskKindAllowsBacklog, taskKindBacklogRefusal } from "@shared/task.ts";
-import type { Task, TaskKind } from "@shared/types.ts";
+import type { AgentType, Task, TaskKind } from "@shared/types.ts";
+import { modelLabel } from "@shared/model.ts";
 import { grillFirstDispatchBlock } from "../grill-first.ts";
 import { parseBody } from "../http-body.ts";
 import { openDb } from "../db.ts";
@@ -26,6 +27,7 @@ import { listRepos, resolveRepoRoot } from "../repos.ts";
 import { prepareTaskRepositories } from "../task-repository-preparation.ts";
 import { TaskDependencyError, TaskEffortUnsupportedError, TaskHarnessUnavailableError, TaskPersonaError } from "../tasks.ts";
 import { getWorkflowPolicy } from "../workflows/config.ts";
+import { launchPick } from "./launch-choices.ts";
 import { defaultPlanStorage, publishedWorkflows } from "./options.ts";
 import { requireHomeSession, type HomeSessionRow } from "./sessions.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
@@ -49,6 +51,10 @@ interface Draft {
   workflowId: string | null | undefined;
   words: string;
   context: string | null;
+  /** The agent the person picked; `undefined` follows the kind's configured agent. */
+  agent: AgentType | undefined;
+  /** A model of that agent the person picked; `undefined` follows its default. */
+  model: string | undefined;
   changedAt: number;
   /** Set while a confirm is filing this draft, so a second confirm or an edit cannot race it. */
   confirming: boolean;
@@ -181,6 +187,8 @@ function summarize(deps: HomeDispatchDeps, draft: Draft): HomeDispatchDraftSumma
     needs,
     brief: briefText({ words: draft.words, context: draft.context }),
     text: draftSummaryText({ repoRoot, kindLabel, afterWork, words: draft.words, context: draft.context }),
+    ...(draft.agent === undefined ? {} : { agent: draft.agent }),
+    ...(draft.model === undefined ? {} : { model: modelLabel(draft.model) ?? draft.model }),
   };
 }
 
@@ -203,6 +211,8 @@ export const createDraftHandler: HomeDispatchHandler = (deps): Handler => async 
   const workflowId = workflowPick(body.workflowId);
   const blocked = selectionBlock(deps, workflowId);
   if (blocked) return c.json(blocked.body, blocked.status);
+  const pick = await launchPick(body.kind, body.agent, body.model || undefined);
+  if ("refusal" in pick) return c.json({ error: pick.refusal }, 400);
   let repoRoot = acting.session.repoRoot;
   if (body.repo !== undefined) {
     const resolved = await resolveRepoSelector(body.repo, acting.session);
@@ -221,6 +231,8 @@ export const createDraftHandler: HomeDispatchHandler = (deps): Handler => async 
     workflowId,
     words: body.words ?? "",
     context: body.context?.trim() || null,
+    agent: body.agent,
+    model: pick.model,
     changedAt: Date.now(),
     confirming: false,
   };
@@ -246,6 +258,23 @@ export const updateDraftHandler: HomeDispatchHandler = (deps): Handler => async 
   const workflowId = workflowPick(body.workflowId);
   const blocked = selectionBlock(deps, workflowId);
   if (blocked) return c.json(blocked.body, blocked.status);
+  // The agent and model are checked as the draft will hold them once this change lands: a new agent
+  // without a model drops the old model, which belonged to the agent it replaces.
+  // Only a request that touches the kind, agent or model needs them checked, and it writes only the
+  // fields it changed: a words-only update that overlaps an agent change must not put the old pick back.
+  const checksPick = body.kind !== undefined || body.agent !== undefined || body.model !== undefined;
+  const seen = { agent: draft.agent, model: draft.model, kind: draft.kind };
+  const agentChanged = body.agent !== undefined && body.agent !== seen.agent;
+  const writesModel = body.model !== undefined || agentChanged;
+  const nextAgent = body.agent ?? seen.agent;
+  // An empty model is an explicit Default: it clears what the draft held.
+  const askedModel = body.model !== undefined ? (body.model === "" ? undefined : body.model) : (agentChanged ? undefined : seen.model);
+  let nextModel: string | undefined = seen.model;
+  if (checksPick) {
+    const pick = await launchPick(body.kind ?? draft.kind, nextAgent, askedModel);
+    if ("refusal" in pick) return c.json({ error: pick.refusal }, 400);
+    nextModel = pick.model;
+  }
   let repoRoot = draft.repoRoot;
   if (body.repo !== undefined) {
     const resolved = await resolveRepoSelector(body.repo, acting.session);
@@ -259,7 +288,15 @@ export const updateDraftHandler: HomeDispatchHandler = (deps): Handler => async 
     draft.kind = body.kind;
     draft.workflowId = undefined;
   }
+  // What was checked is what is held: another update that changed the pick during the awaits above
+  // would make this check stale, so the caller retries against the draft as it now stands.
+  // The kind counts too when this request leaves it alone: it decides the agent an unpicked draft runs on.
+  if (checksPick && (draft.agent !== seen.agent || draft.model !== seen.model || (body.kind === undefined && draft.kind !== seen.kind))) {
+    return c.json({ error: "this draft changed while it was being updated; try again" }, 409);
+  }
   if (workflowId !== undefined) draft.workflowId = workflowId;
+  if (body.agent !== undefined) draft.agent = body.agent;
+  if (writesModel) draft.model = nextModel;
   draft.repoRoot = repoRoot;
   if (body.words !== undefined) draft.words = body.words;
   if (body.context !== undefined) draft.context = body.context.trim() || null;
@@ -282,6 +319,7 @@ async function fileTask(
     primary: draft.repoRoot!,
     extras: [],
     kind: draft.kind,
+    agent: draft.agent,
     shortNameSelectors: "none",
   });
   if (!prepared.ok) return fail(prepared.status, prepared.error);
@@ -311,6 +349,7 @@ async function fileTask(
       intent: briefText({ words: draft.words, context: draft.context }),
       kind: draft.kind,
       agent: prepared.agent,
+      ...(draft.model === undefined ? {} : { model: draft.model }),
       workflowId: policy.workflowId,
       enabled: false,
       backlog: true,

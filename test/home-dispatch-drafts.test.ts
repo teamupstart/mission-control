@@ -2,13 +2,22 @@
 // and guard 1 of plan 4.2: a home-dispatched task takes the runtime and Focus a dashboard task has.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, mock, test } from "node:test";
 
 // Above the imports: `openDb` refuses a state dir this file did not name.
 const home = realpathSync(tempDir("mission-home-dispatch-drafts-"));
 process.env.MISSION_HOME = home;
+// The chip offers an agent only when its binary resolves: two stand-ins make "can run now" certain.
+const fakeBin = (name: string): string => {
+  const path = join(home, name);
+  writeFileSync(path, "#!/bin/sh\nexit 0\n");
+  chmodSync(path, 0o755);
+  return path;
+};
+process.env.MISSION_CLAUDE_BIN = fakeBin("fake-claude");
+process.env.MISSION_CODEX_BIN = fakeBin("fake-codex");
 
 const { buildApp } = await import("../src/server/routes.ts");
 const { Registry } = await import("../src/server/registry.ts");
@@ -680,4 +689,116 @@ test("the draft summary names only published workflows, as the options page does
   assert.equal((await createDraft({ kind: "ship", words: "x" })).body.afterWork, "Unavailable workflow", "archived");
   mock.method(workflows, "list", () => [{ ...live, currentVersionId: null }] as never);
   assert.equal((await createDraft({ kind: "ship", words: "x" })).body.afterWork, "Unavailable workflow", "unpublished");
+});
+
+/* ------------------------------------------------------------ agent and model (launcher chip) */
+
+test("the options route lists the agents that can run the kind, its own first, with each default model", async () => {
+  await register("s1", repo);
+  const res = await post("/dispatch/dispatch-options", { sessionId: "s1", cwd: repo, entry: "command", kind: "bugfix" });
+  const body = shared.HomeDispatchOptionsResponseSchema.parse(await res.json());
+  assert.deepEqual(body.agents?.map((agent) => agent.value).sort(), ["claude", "codex"]);
+  assert.equal(body.agents?.[0]?.value, "claude", "an unpinned bugfix runs on the kind's own agent, which leads");
+  const noKind = shared.HomeDispatchOptionsResponseSchema.parse(await (await post("/dispatch/dispatch-options", { sessionId: "s1", cwd: repo, entry: "command" })).json());
+  assert.equal(noKind.agents, undefined, "a dialog's first page has no kind, so no agents");
+});
+
+test("a confirmed draft files the task on the agent and model it names", async () => {
+  await register("s1", repo);
+  const { res, body } = await createDraft({ kind: "scout", words: "look at the poller", agent: "codex", model: "gpt-6.2-sol" });
+  assert.equal(res.status, 200);
+  assert.equal(body.agent, "codex");
+  assert.equal(body.model, "GPT-6.2 Sol", "the summary names the model by its friendly name");
+  const result = shared.HomeDispatchConfirmResultSchema.parse(await (await confirm(body.draftId, "backlog")).json());
+  const row = openDb().prepare("SELECT agent, model FROM tasks WHERE id = ?").get(result.taskId!) as { agent: string; model: string | null };
+  assert.equal(row.agent, "codex");
+  assert.equal(row.model, "gpt-6.2-sol");
+});
+
+test("a draft that names neither agent nor model files the task as before", async () => {
+  await register("s1", repo);
+  const { body } = await createDraft({ kind: "scout", words: "look at the poller" });
+  assert.equal("agent" in body, false);
+  assert.equal("model" in body, false);
+  const result = shared.HomeDispatchConfirmResultSchema.parse(await (await confirm(body.draftId, "backlog")).json());
+  const row = openDb().prepare("SELECT agent, model FROM tasks WHERE id = ?").get(result.taskId!) as { agent: string; model: string | null };
+  assert.equal(row.agent, "claude");
+  assert.equal(row.model, null);
+});
+
+test("an agent that cannot run, a model of another agent and an unknown model are refused with the choices, creating no draft", async () => {
+  await register("s1", repo);
+  const refusedAgent = await createDraft({ kind: "scout", words: "x", agent: "gemini" });
+  assert.equal(refusedAgent.res.status, 400);
+  assert.match(refusedAgent.body.error, /Gemini \(Antigravity\) cannot run this task now\. The choices are: .*Claude Code/);
+  const wrongModel = await createDraft({ kind: "scout", words: "x", agent: "codex", model: "claude-opus-5-5" });
+  assert.equal(wrongModel.res.status, 400);
+  assert.match(wrongModel.body.error, /is not a Codex model\. The choices are: Default, GPT-6\.2 Astra/);
+  const unknown = await createDraft({ kind: "scout", words: "x", model: "nonsense" });
+  assert.equal(unknown.res.status, 400);
+  assert.equal((await post("/dispatch/drafts/none/confirm", { sessionId: "s1", choice: "backlog" })).status, 404, "no draft was created by any refusal");
+});
+
+test("updating the agent drops a model that belonged to the old one", async () => {
+  await register("s1", repo);
+  const { body } = await createDraft({ kind: "scout", words: "x", agent: "codex", model: "gpt-6.2-sol" });
+  const switched = await (await post(`/dispatch/drafts/${body.draftId}`, { sessionId: "s1", agent: "claude" })).json() as Record<string, unknown>;
+  assert.equal(switched.agent, "claude");
+  assert.equal("model" in switched, false, "a Codex model is not carried to Claude");
+  const wrong = await post(`/dispatch/drafts/${body.draftId}`, { sessionId: "s1", model: "gpt-6.2-sol" });
+  assert.equal(wrong.status, 400, "and a model of another agent is refused on update too");
+});
+
+test("an update with an empty model clears the draft's model, so the filed task runs on the agent's default", async () => {
+  await register("s1", repo);
+  const { body } = await createDraft({ kind: "scout", words: "x", agent: "codex", model: "gpt-6.2-sol" });
+  const cleared = await (await post("/dispatch/drafts/" + body.draftId, { sessionId: "s1", agent: "codex", model: "" })).json() as Record<string, unknown>;
+  assert.equal("model" in cleared, false);
+  const result = shared.HomeDispatchConfirmResultSchema.parse(await (await confirm(body.draftId, "backlog")).json());
+  const row = openDb().prepare("SELECT agent, model FROM tasks WHERE id = ?").get(result.taskId!) as { agent: string; model: string | null };
+  assert.equal(row.agent, "codex");
+  assert.equal(row.model, null);
+});
+
+test("a model named by label or as Default is stored as the catalog id, or as no override at all", async () => {
+  await register("s1", repo);
+  const byLabel = await createDraft({ kind: "scout", words: "x", agent: "codex", model: "gpt-6.2 sol" });
+  const labelled = shared.HomeDispatchConfirmResultSchema.parse(await (await confirm(byLabel.body.draftId, "backlog")).json());
+  assert.equal((openDb().prepare("SELECT model FROM tasks WHERE id = ?").get(labelled.taskId!) as { model: string | null }).model, "gpt-6.2-sol", "the resolver's id, not the words typed");
+
+  await register("s2", repo);
+  const byDefault = await createDraft({ sessionId: "s2", kind: "scout", words: "x", agent: "codex", model: "Default" });
+  assert.equal(byDefault.res.status, 200);
+  const defaulted = shared.HomeDispatchConfirmResultSchema.parse(await (await confirm(byDefault.body.draftId, "backlog", "s2")).json());
+  assert.equal((openDb().prepare("SELECT model FROM tasks WHERE id = ?").get(defaulted.taskId!) as { model: string | null }).model, null, "Default is no model override");
+
+  await register("s3", repo);
+  const made = await createDraft({ sessionId: "s3", kind: "scout", words: "x", agent: "codex", model: "gpt-6.2-sol" });
+  await post("/dispatch/drafts/" + made.body.draftId, { sessionId: "s3", agent: "codex", model: "Default" });
+  const cleared = shared.HomeDispatchConfirmResultSchema.parse(await (await confirm(made.body.draftId, "backlog", "s3")).json());
+  assert.equal((openDb().prepare("SELECT model FROM tasks WHERE id = ?").get(cleared.taskId!) as { model: string | null }).model, null, "an update to Default clears the held model");
+});
+
+test("a words-only update that overlaps an agent change never puts the old agent back", async () => {
+  await register("s1", repo);
+  const { body } = await createDraft({ kind: "scout", words: "x" });
+  const [kindChange, agentChange] = await Promise.all([
+    post("/dispatch/drafts/" + body.draftId, { sessionId: "s1", kind: "bugfix", words: "y" }),
+    post("/dispatch/drafts/" + body.draftId, { sessionId: "s1", agent: "codex" }),
+  ]);
+  assert.ok([200, 409].includes(agentChange.status) && [200, 409].includes(kindChange.status), "a stale check is refused to retry, never applied");
+  const after = await (await post("/dispatch/drafts/" + body.draftId, { sessionId: "s1", words: "z" })).json() as Record<string, unknown>;
+  assert.equal(after.agent, agentChange.status === 200 ? "codex" : undefined, "an update that landed is never undone by the words-only one, and one refused leaves nothing");
+});
+
+test("a model update that overlaps a kind change is never stored against an agent it was not checked for", async () => {
+  await register("s1", repo);
+  const { body } = await createDraft({ kind: "scout", words: "x" });
+  const [kindChange, modelChange] = await Promise.all([
+    post("/dispatch/drafts/" + body.draftId, { sessionId: "s1", kind: "bugfix" }),
+    post("/dispatch/drafts/" + body.draftId, { sessionId: "s1", model: "claude-sonnet-5-5" }),
+  ]);
+  assert.ok([200, 409].includes(kindChange.status) && [200, 409].includes(modelChange.status), "a stale check is refused to retry, never a server error");
+  const after = await (await post("/dispatch/drafts/" + body.draftId, { sessionId: "s1", words: "y" })).json() as Record<string, unknown>;
+  assert.ok(after.model === undefined || after.model === "claude-sonnet-5-5");
 });

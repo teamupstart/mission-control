@@ -380,7 +380,24 @@ export const HomeDispatchQuestionSchema = z.object({
   question: z.string(),
   options: z.array(z.object({ value: Text, label: z.string(), description: z.string().optional() })),
 });
-export const HomeDispatchOptionsResponseSchema = z.object({ questions: z.array(HomeDispatchQuestionSchema) });
+/**
+ * An agent the launcher chip may run a task on now. `defaultModel` is the friendly name of the model
+ * it would run on when none is picked (`null` when the harness decides). The kind's own agent is first.
+ */
+export const HomeDispatchAgentChoiceSchema = z.object({
+  value: z.enum(AGENT_TYPES),
+  label: z.string(),
+  defaultModel: z.string().nullable(),
+});
+export type HomeDispatchAgentChoice = z.infer<typeof HomeDispatchAgentChoiceSchema>;
+
+/** `agents` is additive: absent from a daemon that predates the chip's Agent and Model slots. */
+export const HomeDispatchOptionsResponseSchema = z.object({
+  questions: z.array(HomeDispatchQuestionSchema),
+  agents: z.array(HomeDispatchAgentChoiceSchema).optional(),
+  /** The agent the kind runs on when none is picked. It may be one the chip does not offer (Pi). */
+  kindAgent: z.enum(AGENT_TYPES).optional(),
+});
 export type HomeDispatchOptionsResponse = z.infer<typeof HomeDispatchOptionsResponseSchema>;
 
 export const HomeDispatchDraftCreateSchema = z.object({
@@ -390,6 +407,10 @@ export const HomeDispatchDraftCreateSchema = z.object({
   repo: z.string().optional(),
   words: z.string().optional(),
   context: z.string().optional(),
+  /** The agent to run on; omitted follows the kind's configured agent. */
+  agent: z.enum(AGENT_TYPES).optional(),
+  /** A model of that agent; omitted follows the agent's default. */
+  model: z.string().optional(),
   intent: z.enum(["now", "backlog"]).optional(),
 });
 export type HomeDispatchDraftCreate = z.infer<typeof HomeDispatchDraftCreateSchema>;
@@ -401,6 +422,8 @@ export const HomeDispatchDraftUpdateSchema = z.object({
   repo: z.string().optional(),
   words: z.string().optional(),
   context: z.string().optional(),
+  agent: z.enum(AGENT_TYPES).optional(),
+  model: z.string().optional(),
 });
 export type HomeDispatchDraftUpdate = z.infer<typeof HomeDispatchDraftUpdateSchema>;
 
@@ -423,6 +446,9 @@ export const HomeDispatchDraftSummarySchema = z.object({
   needs: z.array(z.string()),
   brief: z.string(),
   text: z.string(),
+  /** The agent and model the draft will run on, when the draft names them. */
+  agent: z.enum(AGENT_TYPES).optional(),
+  model: z.string().optional(),
 });
 export type HomeDispatchDraftSummary = z.infer<typeof HomeDispatchDraftSummarySchema>;
 

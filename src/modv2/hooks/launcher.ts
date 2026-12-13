@@ -1,14 +1,17 @@
 import { atom, read, update } from "claude-code";
 import type { EngineInterface, PromptBox, RenderElement } from "claude-code";
 import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
+import type { ChipSlot } from "@shared/headless-shortcuts.ts";
 import { launcherMenuRows } from "@shared/launcher-menu.ts";
 import type { TaskKind } from "@shared/types.ts";
 import type { DaemonResult } from "../../mod/client.ts";
 import { confirmDraft, type FlowSession } from "../../mod/flows/routes.ts";
 import { createDaemonFetcher, type DaemonFetcher } from "./daemon.ts";
 import { LAUNCHER_BUSY, LAUNCHER_FLAG_OFF, LAUNCHER_UNAVAILABLE, registrationFailedLine } from "./launcher-command.ts";
-import { CHIP_BUSY, CHIP_TAKEN, PICKER_BLOCKED, PICKER_FAILED, PICKER_TITLE, drawChip, drawMenu, drawPicker, pickerFields, repoEntryFor, type LauncherElements, type PickerField } from "./launcher-draw.ts";
-import { HIDDEN, TOOL_BUSY, canParkPrompt, chipOwnsKeys, decideKey, hasImageChip, initialState, openPickerPane, pickerBlockedByDraft, step, takesPromptText, type LauncherEvent, type LauncherState, type PromptKey, type TaskProposal } from "./launcher-model.ts";
+import { CHIP_BUSY, CHIP_TAKEN, PICKER_BLOCKED, PICKER_FAILED, PICKER_TITLE, chordHint, drawChip, drawMenu, drawPicker, pickerFields, repoEntryFor, type ChipControls, type LauncherElements, type PickerField } from "./launcher-draw.ts";
+import { HIDDEN, TOOL_BUSY, canParkPrompt, chipOwnsKeys, decideKey, hasImageChip, initialState, kindEdit, openPickerPane, pickerBlockedByDraft, slotEdit, step, takesPromptText, type ChipChoices, type LauncherEvent, type LauncherState, type PromptKey, type TaskProposal } from "./launcher-model.ts";
+import { SLOT_LABEL, cycledValue, slotViews } from "./launcher-slots.ts";
+import { readBoundChords } from "./shortcuts.ts";
 import { NEEDS_REPO_TOOL_LINE, NO_FACTS, OPTIONS_UNAVAILABLE, fetchChipFacts, fileTask, type ChipFacts, type Filed, type RefusalAudience } from "./launcher-routes.ts";
 import {
   LAUNCHER_TOOL,
@@ -21,6 +24,7 @@ import {
   isPersonReply,
   proposalFrom,
   resolveAfterWork,
+  resolveLaunchPick,
   type PendingProposal,
   type SubmittedPrompt,
 } from "./launcher-tool.ts";
@@ -76,6 +80,10 @@ const rows = launcherMenuRows();
 let toolRegistered = false;
 /** The daemon's latest answer: the flag is on. The tool stays registered for the session, but only works while this holds. */
 let toolEnabled = false;
+/** The daemon's latest answer: `modv2-keys` is on, so the chip's hint names the chords. */
+let keysOn = false;
+/** The chords the person bound, read once a chip needs them; `null` until then. */
+let boundChordMap: ReadonlyMap<string, string> | null = null;
 /** The text the launcher put in the box itself (`/mission-dispatch {kind} {words}`, a restored refusal): Enter files it even when it reads as a slash command. */
 let prefilled: string | null = null;
 /** Claude's latest `start_dispatch` proposal, until it is confirmed or replaced. */
@@ -125,6 +133,8 @@ export async function stopLauncher($: EngineInterface): Promise<void> {
   factsFailedKind = null;
   pending = null;
   prefilled = null;
+  keysOn = false;
+  boundChordMap = null;
   await syncPicker($);
 }
 
@@ -134,6 +144,8 @@ export async function launcherRegistered($: EngineInterface, answer: HomeSession
   repoName = answer.repoRoot ? (answer.repoRoot.split("/").filter(Boolean).at(-1) ?? null) : null;
   outsideRepo = !answer.repoRoot;
   toolEnabled = answer.launcherMenu === true;
+  keysOn = answer.keyboardShortcuts === true;
+  if (!keysOn) boundChordMap = null;
   // The preview was turned off under an open menu or chip: they close, so Enter cannot file a task. The
   // description stays in the box (a chip's draft is dropped, the words are the person's to keep); a
   // filing already under way finishes.
@@ -170,7 +182,8 @@ export async function launcherEvent($: EngineInterface, event: LauncherEvent): P
         break;
       case "fillPrompt":
         prefilled = effect.text.trim();
-        void restorePrompt($, effect.text);
+        // Awaited: a refusal about the repository opens Task details at once, which lifts the box's text out.
+        await restorePrompt($, effect.text);
         break;
       case "clearPrompt":
         void clearPromptIf($, effect.text);
@@ -184,8 +197,31 @@ export async function launcherEvent($: EngineInterface, event: LauncherEvent): P
     }
   }
   ensureFacts($);
+  ensureChords($);
   await syncPicker($);
   await redraw($);
+}
+
+/** Reads the person's bound chords once a chip is up with `modv2-keys` on, for the hint's chord line. */
+function ensureChords($: EngineInterface): void {
+  if (!keysOn || boundChordMap !== null || state.phase !== "chip") return;
+  const mine = generation;
+  boundChordMap = new Map();
+  void readBoundChords($).then(async (chords) => {
+    if (mine !== generation) return;
+    boundChordMap = chords;
+    await redraw($);
+  }).catch(() => undefined);
+}
+
+/** The agent the open chip shows, which a chosen model is pinned to. */
+function shownAgent(): TaskProposal["agent"] {
+  return state.phase === "chip" ? slotViews(state.task, facts).agent.current as TaskProposal["agent"] : null;
+}
+
+/** The three slots as the chip stands now, for the keys. */
+function chipChoices(): ChipChoices | undefined {
+  return state.phase === "chip" ? slotViews(state.task, facts) : undefined;
 }
 
 /**
@@ -206,7 +242,7 @@ async function fileAndReport($: EngineInterface, fetcher: DaemonFetcher, session
   if (mine !== generation) return null;
   await launcherEvent($, filed.ok
     ? { type: "filed", line: filed.line }
-    : { type: "refused", line: filed.line, ...(filed.draftId === undefined ? {} : { draftId: filed.draftId }) });
+    : { type: "refused", line: filed.line, ...(filed.draftId === undefined ? {} : { draftId: filed.draftId }), ...(filed.repo ? { repo: true as const } : {}) });
   return filed.line;
 }
 
@@ -335,8 +371,18 @@ export async function renderLauncherBand($: EngineInterface, ui: LauncherElement
     const highlight = Math.min(state.highlight, rows.length - 1);
     return drawMenu(ui, rows, highlight, (row, index) => void launcherEvent($, { type: "pick", row, index })) as RenderElement;
   }
-  if (state.phase === "chip" || state.phase === "filing") return drawChip(ui, state, facts, repoName, parked?.text ?? null) as RenderElement;
+  if (state.phase === "chip" || state.phase === "filing") return drawChip(ui, state, facts, repoName, parked?.text ?? null, chipControls($)) as RenderElement;
   return null;
+}
+
+/** What the chip's slots do when pressed, and the chord line its hint ends with. */
+function chipControls($: EngineInterface): ChipControls {
+  return {
+    chords: keysOn && boundChordMap ? chordHint(boundChordMap) : null,
+    onFocus: (target) => void launcherEvent($, { type: "focus", target }),
+    onOpenMore: () => void launcherEvent($, { type: "openPicker" }),
+    onPickModel: (value) => void launcherEvent($, slotEdit("model", value, shownAgent())),
+  };
 }
 
 /** The picker pane's tree, or `null` when the picker is not up. */
@@ -346,7 +392,7 @@ export async function renderLauncherPicker($: EngineInterface, ui: LauncherEleme
   const kinds = rows.flatMap((row) => (row.id === "kind" ? [{ value: row.kind, label: row.label }] : []));
   const fields = pickerFields(state.task, facts, kinds);
   const typed = repoEntryFor(state.task, facts, outsideRepo);
-  return drawPicker(ui, fields, (field, value) => void launcherEdit($, field, value), typed) as RenderElement;
+  return drawPicker(ui, fields, (field, value) => void launcherEdit($, field, value), typed, state.pickerOn ?? null) as RenderElement;
 }
 
 async function launcherEdit($: EngineInterface, field: PickerField["key"], value: string): Promise<void> {
@@ -354,14 +400,13 @@ async function launcherEdit($: EngineInterface, field: PickerField["key"], value
   switch (field) {
     case "kind": {
       const kind = rows.find((row) => row.id === "kind" && row.kind === value);
-      if (kind?.id === "kind") await launcherEvent($, { type: "edit", change: { kind: kind.kind } });
+      if (kind?.id !== "kind") return;
+      await launcherEvent($, { type: "edit", change: kindEdit(state.task, kind.kind, shownAgent()) });
       return;
     }
     case "repo":
       // An emptied typed field gives the repository back to the daemon to resolve.
       return launcherEvent($, { type: "edit", change: { repo: value === "" ? null : value } });
-    case "afterWork":
-      return launcherEvent($, { type: "edit", change: { afterWork: value } });
     case "when":
       return launcherEvent($, { type: "edit", change: { when: value === "backlog" ? "backlog" : "now" } });
   }
@@ -369,7 +414,7 @@ async function launcherEdit($: EngineInterface, field: PickerField["key"], value
 
 /** Whether the launcher takes a key pressed at the prompt. Answers within the engine's 50 ms. */
 export async function launcherKey($: EngineInterface, e: PromptKey): Promise<boolean> {
-  const decision = decideKey(state, e, rows);
+  const decision = decideKey(state, e, rows, chipChoices());
   if (!decision) return false;
   if (decision.whenPromptEmpty) {
     const typed = (await $.prompt.read()).text;
@@ -396,6 +441,21 @@ export async function launcherKey($: EngineInterface, e: PromptKey): Promise<boo
   }
   if (event) await launcherEvent($, event);
   return decision.take;
+}
+
+/**
+ * The `ctrl+x a`, `ctrl+x m` and `ctrl+x w` chords: cycle the open chip's Agent, Model or After work
+ * one choice on, from the prompt, wrapping at the end. Returns the line to toast when it cannot, or
+ * `null` once it has cycled. A chip that is filing, or has Task details open, is left alone.
+ */
+export async function cycleChipSlot($: EngineInterface, slot: ChipSlot): Promise<string | null> {
+  if (state.phase !== "chip") return state.phase === "filing" ? LAUNCHER_BUSY : "Open a task first: ctrl+x d, then pick a kind.";
+  if (state.picker) return "Close Task details first, then cycle again.";
+  const view = slotViews(state.task, facts)[slot];
+  const next = cycledValue(view, 1);
+  if (next === null) return view.reason ? `${SLOT_LABEL[slot]} has one choice: ${view.shown} (${view.reason}).` : `${SLOT_LABEL[slot]} has one choice: ${view.shown}.`;
+  await launcherEvent($, slotEdit(slot, next, shownAgent()));
+  return null;
 }
 
 /**
@@ -501,7 +561,10 @@ async function proposeTask($: EngineInterface, current: LauncherWiring, input: R
   if (offered === null) return OPTIONS_UNAVAILABLE;
   const resolved = resolveAfterWork(input.afterWork, proposal.kind, offered);
   if ("refusal" in resolved) return resolved.refusal;
-  const task: TaskProposal = { ...proposal, afterWork: resolved.afterWork };
+  // Agent and model are checked here, in the first call, against what the chip offers.
+  const pick = resolveLaunchPick(input.agent, input.model, offered);
+  if ("refusal" in pick) return pick.refusal;
+  const task: TaskProposal = { ...proposal, afterWork: resolved.afterWork, ...(pick.agent ? { agent: pick.agent } : {}), ...(pick.model ? { model: pick.model } : {}) };
   proposals += 1;
   // A new proposal replaces the last: only the latest code files, and only after a reply to it.
   pending = { code: `mc-${proposals}`, task, replied: false };

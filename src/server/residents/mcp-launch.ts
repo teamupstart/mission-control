@@ -6,20 +6,23 @@ import { WORK_UNIT_HEADER } from "@shared/work-unit.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { BASE_URL } from "@shared/harness-runtime.mjs";
 import {
+  RESIDENT_MCP_RESERVED_NAME,
   plaintextCredentialProblem,
   residentMcpSecretField,
   type ResidentMcpCredentialFile,
   type ResidentMcpCustomServer,
   type ResidentMcpLauncherDefinition,
 } from "@shared/resident-mcp.ts";
-import type { ResidentMcpNativeSources, ResidentProfileRevision } from "@shared/residents.ts";
+import { residentFallbackWithholdsMcp, type ResidentMcpNativeSources, type ResidentProfileRevision } from "@shared/residents.ts";
 import { STATE_DIR, residentMcpLauncherPath } from "../config.ts";
 import type { ResidentMcpEntry, ResidentMcpLaunch } from "../harness/types.ts";
+import { geminiServerNameProblem } from "../harness/gemini/resident-mcp.ts";
 import { resolveMissionMcpRuntime } from "../mission-mcp.ts";
 import type { GlobalMcpDefinition, GlobalMcpRead } from "./mcp-catalog.ts";
 import {
   removeRunMcpSnapshot,
   residentRunIsOpen,
+  returnMcpSnapshot,
   runMcpSecretValues,
   runMcpSnapshot,
   type ResidentMcpResolvedServer,
@@ -64,7 +67,7 @@ export interface ResidentMcpResolveDeps {
 }
 
 export type ResidentMcpResolution =
-  | { ok: true; servers: ResidentMcpResolvedServer[] | null }
+  | { ok: true; servers: ResidentMcpResolvedServer[] | null; returnServers?: ResidentMcpResolvedServer[] }
   | { ok: false; error: string };
 
 export function residentNativeMcpProblem(settings: ResidentProfileRevision): string | null {
@@ -249,6 +252,62 @@ export async function resolveResidentMcpSet(
     names.add(key);
   }
   return { ok: true, servers: [...chosen.values()] };
+}
+
+/** A move uses the source snapshot, never today's catalog or a same-named target server.
+ * A launch-time fallback resolves that same set against the primary once. */
+export async function resolveMoveMcp(
+  primary: ResidentProfileRevision,
+  target: ResidentProfileRevision,
+  deps: ResidentMcpResolveDeps,
+  sourceId?: string,
+): Promise<ResidentMcpResolution> {
+  const agent = target.execution.agent;
+  const label = AGENT_IDENTITY[agent].label;
+  const fail = (error: string): ResidentMcpResolution => ({ ok: false, error: `Cannot move to ${label}: ${error}` });
+  const control = capabilitiesFor(agent).mcpSelection;
+  if (primary.mcp.nativeSources === "all" || !control) {
+    return fail("native MCP sources cannot be isolated across harnesses. Select pinned servers and relaunch.");
+  }
+  const resolved = sourceId ? null : await resolveResidentMcpSet(primary, deps);
+  if (resolved && !resolved.ok) return resolved;
+  // A system fallback without a per-call gate must never receive connector
+  // entries. Only the original primary harness can use this pinned set.
+  const restricted = residentFallbackWithholdsMcp(primary);
+  const returning = restricted && agent === primary.execution.agent;
+  const destination = restricted ? primary.execution.agent : agent;
+  const snapshot = !sourceId ? resolved?.servers : returning ? returnMcpSnapshot(sourceId)
+    : runMcpSnapshot(sourceId)?.map(server => ({
+      ...server, secrets: runMcpSecretValues(sourceId, server.source, server.name),
+    }));
+  // Older connector-free fallbacks have only the active, empty snapshot.
+  if (!snapshot && sourceId && returning && !primary.mcp.inheritDefaults && !primary.mcp.selected.length
+    && runMcpSnapshot(sourceId)?.length === 0) return { ok: true, servers: [] };
+  if (!snapshot) return fail("missing pinned MCP snapshot. Review the connector settings and relaunch the resident.");
+  const servers: ResidentMcpResolvedServer[] = [];
+  const custom = deps.custom();
+  for (const server of snapshot) {
+    const { name, transport, options, secrets } = server;
+    if (name.toLowerCase() === RESIDENT_MCP_RESERVED_NAME) return fail("Rename the server that conflicts with Mission Control.");
+    const nameProblem = control.mechanism === "gemini-home-overlay" && geminiServerNameProblem(name);
+    if (nameProblem) return fail(`Rename ${name}: ${nameProblem}`);
+    if (server.harnessLogin) return fail(`${name} needs its original harness login. Configure a scoped custom server instead.`);
+    if (transport.type === "redacted") return fail(`${name} was redacted. Restore its credentials and relaunch.`);
+    if (!restricted && Object.keys(options).length) return fail(`${name} uses harness-specific MCP options or tool filters. Configure a portable definition.`);
+    if (server.source === "custom" && !primary.mcp.selected.some(ref => ref.source === "custom"
+      && custom.some(entry => entry.id === ref.id && entry.name === name && entry.harnesses.includes(destination)))) {
+      return fail(`Authorize the custom MCP server ${name} for ${AGENT_IDENTITY[destination].label} before relaunching.`);
+    }
+    const missing = (kind: "env" | "header" | "query", names: string[]) =>
+      names.some(key => !secrets.has(residentMcpSecretField(kind, key)));
+    if (transport.type === "stdio" ? missing("env", transport.secretEnv)
+      : missing("header", transport.secretHeaders) || missing("query", transport.secretQuery)) {
+      return fail(`Restore the missing secrets for ${name} and relaunch.`);
+    }
+    // The scoped bridge supports stdio, HTTP and SSE even on stdio-only clients.
+    servers.push({ ...server, transport, secrets, launcher: true });
+  }
+  return restricted && !returning ? { ok: true, servers: [], returnServers: servers } : { ok: true, servers };
 }
 
 // ---- 2 and 3. per-start entries and their tickets ----

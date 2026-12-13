@@ -106,6 +106,8 @@ test("Phase 1 rows upgrade with null workspace markers and keep their pinned rev
   assert.equal(task.workspaceKind, null);
   assert.equal(task.repoRoot, "/existing/repo");
   assert.equal(taskHasRepository(task), true);
+  assert.equal(db.prepare("SELECT retained_messages FROM resident_runs WHERE id = 'phase1-run'").get()!.retained_messages, null);
+  assert.ok(db.prepare("SELECT 1 FROM pragma_table_info('pending_turns') WHERE name = 'resident_exhaustion'").get());
   const run = store.getResidentRun("phase1-run")!;
   assert.equal(run.run.workspaceDir, null);
   assert.equal(run.run.launchState, "launched");

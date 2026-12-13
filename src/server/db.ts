@@ -2740,7 +2740,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       created_at  INTEGER NOT NULL,
       updated_at  INTEGER NOT NULL,
       claimed_at  INTEGER,
-      last_error  TEXT
+      last_error  TEXT,
+      resident_exhaustion TEXT
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_turns_order
       ON pending_turns(note_key, seq);
@@ -3072,6 +3073,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       control_conversation_id TEXT,
       control_cwd             TEXT,
       control_episode_id      TEXT,
+      mcp_snapshot_at         INTEGER,
+      mcp_return_count        INTEGER,
       handoff                 TEXT,
       returned_message        TEXT,
       retained_messages       TEXT

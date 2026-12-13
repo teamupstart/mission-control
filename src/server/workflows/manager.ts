@@ -7,6 +7,7 @@ import { captureCheckoutRevision, confirmCaptureHandoff, publicationCheckoutRevi
 import { canonicalWorktreePath } from "../worktrees/path.ts";
 import type { readUnchangedRepository } from "./unchanged-repository.ts";
 import { publicationBaseMatches } from "./pull-request-readback.ts";
+import { pullRequestWritingEnabled } from "../skills/pull-request-policy.ts";
 import { hibernationHoldsConversation } from "@shared/hibernation.ts";
 import { PAUSED_SESSION_REASON } from "@shared/pause.ts";
 import { workflowHasUnpublishedChanges, workflowPublicationTree } from "@shared/workflow-publication.ts";
@@ -8162,7 +8163,10 @@ export class WorkflowManager {
     const pullRequestPolicy = usesPullRequestPolicy(snapshot);
     let reviewedPullRequest: ReviewedPullRequest | undefined;
     let stackInstruction: string | null = null;
-    if (pullRequestPolicy && (snapshot.completion.kind === "pull_request" || workflowPreparesPullRequest(version))) {
+    // Keep the legacy packet with preview off. A skill-only workflow without a publisher
+    // reads the active standalone instructions when preview is on.
+    if (pullRequestPolicy && (!pullRequestWritingEnabled() || snapshot.completion.kind === "pull_request"
+      || workflowPreparesPullRequest(version))) {
       try {
         reviewedPullRequest = this.pullRequestWriting.reviewed(run, binding, submission);
         if (snapshot.completion.kind === "pull_request") {

@@ -415,7 +415,7 @@ test("Codex capability config disables native action tools and registers only re
 async function capabilityFixture(
   t: TestContext,
   provider: "codex" | "claude",
-  capabilities: { version: string; inventoryError?: string; servers?: { name: string; enabled: boolean }[]; tools?: string[]; omitStructuredOutput?: boolean },
+  capabilities: { version: string; inventoryError?: string; holdInventory?: boolean; servers?: { name: string; enabled: boolean }[]; tools?: string[]; omitStructuredOutput?: boolean },
 ) {
   const cwd = await tempDirAsync("repository-provider-");
   t.after(() => rm(cwd, { recursive: true, force: true }));
@@ -533,6 +533,22 @@ test("Claude hands the repository server over --mcp-config, which every accepted
   const config = JSON.parse(argv[argv.indexOf("--mcp-config") + 1]!);
   assert.deepEqual(Object.keys(config.mcpServers), ["repository"]);
   assert.equal(config.mcpServers.repository.command, fixture.launch.mcp.command);
+});
+
+test("Codex preserves cancellation during inventory preflight and never starts the review session", async (t) => {
+  const fixture = await capabilityFixture(t, "codex", {
+    version: "codex-cli 0.177.4",
+    holdInventory: true,
+  });
+  const controller = new AbortController();
+  fixture.launch.signal = controller.signal;
+  const reason = new Error("cancel the active inventory probe");
+  await Promise.all([
+    assert.rejects(fixture.run, { name: "AbortError", code: "ABORT_ERR", cause: reason }),
+    t.waitFor(async () => assert.deepEqual(await fixture.launches(), ["version", "mcp list"]), { timeout: 5_000 })
+      .finally(() => controller.abort(reason)),
+  ]);
+  assert.deepEqual(await fixture.launches(), ["version", "mcp list"]);
 });
 
 test("Codex reports the rejected inventory configuration key without the launch arguments", async (t) => {

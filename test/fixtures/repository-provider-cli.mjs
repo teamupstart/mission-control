@@ -2,6 +2,7 @@
 // Stand in for the executable across the version probe, Codex MCP list and Claude SDK stream.
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 
 const fixture = JSON.parse(readFileSync("capabilities.json", "utf8"));
 const record = (step) => appendFileSync("launches.log", step + "\n");
@@ -11,6 +12,7 @@ if (args[0] === "--version") {
   console.log(fixture.version);
 } else if (args.slice(0, 3).join(" ") === "mcp list --json") {
   record("mcp list");
+  if (fixture.holdInventory) await delay(30_000); // Outlast the probe timeout unless aborted.
   if (fixture.inventoryError) {
     console.error(fixture.inventoryError);
     process.exit(1);

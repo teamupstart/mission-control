@@ -258,3 +258,18 @@ test("a Foreman job that is installed but not loaded is loaded without restartin
   assert.ok(f.fake.loaded.has(FOREMAN_LABEL));
   assert.deepEqual(f.fake.calls.filter((c) => c.startsWith("kickstart") || c.startsWith("bootout")), []);
 });
+
+test("a service job ends itself once the app it runs from is gone, and only a service job does", async () => {
+  const { watchServiceBundle } = await import("../src/server/service-bundle-watch.ts");
+  let present = true;
+  let stops = 0;
+  const env = { MISSION_BACKGROUND_SERVICE: "1", MISSION_APP_EXECUTABLE: "/Applications/Mission Control.app/Contents/MacOS/Mission Control" };
+  const cancel = watchServiceBundle({ env, exists: () => present, stop: () => { stops++; }, intervalMs: 5 });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(stops, 0, "the app is still there");
+  present = false;
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(stops, 1, "stopped once, not on every tick");
+  cancel?.();
+  assert.equal(watchServiceBundle({ env: { MISSION_APP_EXECUTABLE: env.MISSION_APP_EXECUTABLE }, exists: () => false, stop: () => { stops++; } }), null, "an app-owned daemon is never watched");
+});

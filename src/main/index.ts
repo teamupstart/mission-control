@@ -488,7 +488,12 @@ app.whenReady().then(async () => {
       () => attachToService({
         compatibility: () => daemonCompatibility(),
         // launchd's refusals are thrown so the attach log says which job and why.
-        load: async () => { await requireRestarted(); },
+        // Loaded but not answering yet is a daemon that is still starting: load what is missing and never kickstart,
+        // which would interrupt work Foreman already picked up.
+        load: async () => {
+          const result = await loadMissingServiceJobs(serviceEnv);
+          if (!result.ok) throw new Error(result.failures.map((f) => `${f.label}: ${f.message}`).join("; "));
+        },
         restart: async () => { await requireRestarted(); },
         log: logMain,
       }).then(async (attached) => {

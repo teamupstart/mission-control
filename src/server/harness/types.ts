@@ -758,6 +758,14 @@ export type ControlSpec =
  * pane-backed whatever this slot says. See `docs/plans/agent-sdk-sessions/plan.md`.
  */
 export interface SdkSpec {
+  /** A fresh, turn-free native policy check for a primary that cannot accept work. */
+  verifyResidentWorkspace?(input: {
+    cwd: string;
+    extraDirs: readonly string[];
+    residentStateDir: string;
+    model: string | null;
+    namedEnvironment?: NamedAgentEnvironment;
+  }): Promise<boolean>;
   /** The session runtime lives entirely in its owning daemon and cannot survive that process. */
   runsInDaemon?: true;
   /** The SDK accepts a caller-supplied identifier on the native user message. */
@@ -958,6 +966,10 @@ export interface SdkLaunchOptions {
    * which cannot remove its built-in tools (`residentSystemBoundaryForTask`).
    */
   systemSandbox?: true;
+  /** Observe a native primary without overriding it. Require the verified boundary on replacements. */
+  residentWorkspace?: true | "observe";
+  /** Bind and verify the driver without sending work. The handoff owns the final rendered prompt. */
+  deferResidentOpening?: (prompt: string) => void;
   /**
    * Asked before every tool call this session makes, at call time; a reason refuses the call and
    * is what the model reads. A system resident's launch sets it so a wake turn cannot call a
@@ -1106,6 +1118,10 @@ export interface SdkLaunchReceipt {
  * a stream-json subprocess, a JSON-RPC server or a JSONL pipe.
  */
 export interface SdkSessionHandle {
+  /** Only the current driver can attest to its checked sandbox and approval policy. */
+  readonly residentWorkspaceApplied?: boolean;
+  /** Refresh mutable permission rules before relying on the driver's attestation. */
+  refreshResidentWorkspace?(): Promise<void>;
   /** Native resident backstop actually configured at launch; persisted for the next resume. */
   readonly residentCompactionTokenLimit?: number;
   /**

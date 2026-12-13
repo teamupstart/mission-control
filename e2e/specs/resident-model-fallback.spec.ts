@@ -49,6 +49,9 @@ async function openResident(page: Page): Promise<void> {
   await dock.getByRole("button", { name: `Open ${NAME}`, exact: true }).click();
 }
 
+// Model a native Claude workspace sandbox compatible with the Codex fallback.
+test.use({ daemonEnv: { MC_E2E_RESIDENT_WORKSPACE: "1" } });
+
 test("a Claude resident with a weekly limit reported only in the assistant error continues on Codex and answers the message", async ({ daemon, dashboard: page }) => {
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "resident-model-fallback", enabled: true }, "PUT");
   // A resident Codex launch reads its model's context window from the native catalog.
@@ -64,6 +67,7 @@ test("a Claude resident with a weekly limit reported only in the assistant error
   await editor.getByRole("combobox", { name: "Persona" }).selectOption({ label: "Code Risk Reviewer · built-in" });
   await editor.getByLabel("Default repository").fill(daemon.repo);
   await page.keyboard.press("Escape");
+  await editor.getByRole("radio", { name: "Pinned at launch" }).check();
   const execution = editor.getByRole("region", { name: "Harness, model and effort", exact: true });
   const advanced = execution.locator("summary").filter({ hasText: "Advanced: model fallback" });
   await expect(advanced).toContainText("· Off");

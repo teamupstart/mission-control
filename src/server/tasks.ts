@@ -82,9 +82,7 @@ import { isAnnotationOnlyUpdate, TASK_ANNOTATION_FIELDS } from "@shared/protocol
 import {
   callSignReservationRefusal,
   heldPracticeCallSign,
-  isReservedCallSign,
   isVoicePracticeTask,
-  reservedCallSignRefusal,
   VOICE_PRACTICE_IDENTITY_REFUSAL,
 } from "@shared/voice-practice.ts";
 import { bulkTaskPatch } from "@shared/task-bulk.ts";
@@ -852,7 +850,7 @@ interface CompletionInput {
   /**
    * The session this completion also finishes with, or null when it finishes with nobody.
    *
-   * Present only for a concluded recurring mission run. Threaded through the completion
+   * Used for a concluded recurring mission or a replaced resident. Threaded through the completion
    * rather than recorded by the caller afterwards because the two writes must be ONE: a
    * daemon that died between a durable `done` task and the closure it owes leaves a live
    * agent nothing will ever revisit. See `completeTaskWithSessionClosure`.
@@ -5069,13 +5067,15 @@ export class TaskManager {
     // (`createVoicePracticeAgent`), and a practice agent itself is refused any edit above.
     // Judged on the values the row will store, as `create` judges them, so padding cannot hide it.
     const storedTitle = title === undefined ? t.title : title || deriveTitle(intent);
-    if (isVoicePracticeTask({ labels: patch.labels ?? t.labels, title: storedTitle, intent })) {
+    const identity = { labels: patch.labels ?? t.labels, title: storedTitle, intent };
+    if (isVoicePracticeTask(identity)) {
       return { ok: false, error: VOICE_PRACTICE_IDENTITY_REFUSAL };
     }
-    // So giving any task a practice call sign is refused; a task that already held one from before
+    // Giving a task a reserved call sign is refused; a task that already held one from before
     // the names were kept may still be saved with it, so an unrelated edit never forces a rename.
-    if (patch.callSign && normalizeSpokenName(patch.callSign) !== normalizeSpokenName(t.callSign ?? "") && isReservedCallSign(patch.callSign)) {
-      return { ok: false, error: reservedCallSignRefusal(patch.callSign) };
+    if (patch.callSign && normalizeSpokenName(patch.callSign) !== normalizeSpokenName(t.callSign ?? "")) {
+      const refusal = callSignReservationRefusal(identity, patch.callSign);
+      if (refusal) return { ok: false, error: refusal };
     }
     const agent = patch.agent ?? t.agent;
     const agentChanged = agent !== t.agent;
@@ -6695,6 +6695,16 @@ export class TaskManager {
     return cancellationWarnings.length === 0
       ? { ok: true }
       : { ok: false, error: `task cancelled, but ${cancellationWarnings.join("; ")}` };
+  }
+
+  /** A resident without worktrees still owes a durable stop of this exact SDK session. */
+  completeReplacedResident(id: string, outcome: string, sessionId: string, joinCompletion: NonNullable<CompletionInput["joinCompletion"]>): Promise<Task | null> {
+    const task = this.registry.getTask(id);
+    if (task?.kind !== "resident" || task.sessionId !== sessionId || task.status !== "running") return Promise.resolve(null);
+    return this.runCompletion(id, {
+      outcome, closeSessionId: sessionId, joinCompletion,
+      satisfyDependents: false, requireStopped: false, confirmIncompleteScout: false, inferredFrom: null,
+    });
   }
 
   /**

@@ -350,10 +350,15 @@ test("a confirm sent again while the start is still running waits for it and get
   dispatchGate = new Promise<void>((resolve) => { release = resolve; });
   const draft = (await createDraft({ kind: "scout", words: "investigate the pending start" })).body;
   const first = confirm(draft.draftId, "start");
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  const retry = confirm(draft.draftId, "start");
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Wait until the start is really running (a fixed pause is too short on a slow runner).
+  for (let waited = 0; dispatched.length === 0 && waited < 10_000; waited += 5) await new Promise((resolve) => setTimeout(resolve, 5));
   assert.equal(dispatched.length, 1, "one start is in flight");
+  // The pending record is made in the same tick the start begins, so this retry reaches it. Held
+  // start: the retry must still be waiting (an unknown-draft refusal would have answered at once).
+  const retry = confirm(draft.draftId, "start");
+  const waiting = await Promise.race([retry.then(() => "answered"), new Promise((resolve) => setTimeout(() => resolve("waiting"), 150))]);
+  assert.equal(waiting, "waiting", "the retry waits for the start in flight instead of being answered or refused");
+  assert.equal(dispatched.length, 1, "and does not start a second one");
   release();
   const [a, b] = await Promise.all([first, retry]);
   assert.equal(a.status, 200);

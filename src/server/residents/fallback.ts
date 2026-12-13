@@ -169,6 +169,7 @@ export interface ResidentFallbackLauncher {
   launchProblem(profileId: string, execution: ResidentLaunchExecution, additionalRepoCount: number): string | null;
   /** The launch's answer once it has settled. See `ResidentManager.settledLaunch`. */
   settledLaunch(runId: string): Promise<ResidentLaunchOutcome>;
+  reportFallbackProblem: ResidentManager["reportFallbackProblem"];
   refreshMovePermissions: ResidentManager["refreshMovePermissions"];
   movePermissionProblem: ResidentManager["movePermissionProblem"];
   moveAuthority: ResidentManager["moveAuthority"];
@@ -196,6 +197,8 @@ export interface ResidentFallbackDeps {
   enabled?: () => boolean;
   now?: () => number;
 }
+
+const REPLACEMENT_FAILED = "The replacement could not start. Check the failed launch and daemon log before retrying.";
 
 type RelaunchOutcome = ResidentLaunchOutcome | { ok: false; refused: string };
 
@@ -337,6 +340,7 @@ export class ResidentFallback {
     // A scheduled wake can finish while the primary is unavailable. It did
     // not answer the operator's exhausted turn, which still belongs on return.
     if (reason === "answer" && residentTurnOrigin(run.id) === "wake") return;
+    if (reason === "answer" && run.fallbackProblem) this.deps.residents.reportFallbackProblem(run.id, null);
     retireResidentMessage(run.id, reason, {
       sessionId, conversation: session.agentSessionId, cwd: session.cwd,
       sourceEpisode: this.deps.residents.moveAuthority(sessionId).sourceEpisode,
@@ -403,14 +407,15 @@ export class ResidentFallback {
   // ---- the mid-run trigger ----
 
   private turnDone(event: DriverTurnDone): void {
-    if (event.failure?.kind !== "exhausted") {
+    if (!event.failure) {
       if (this.turnSeq.has(event.sessionId)) this.advance(event.sessionId);
       this.exhaustedBeforeDelivery.delete(event.sessionId);
       this.retireMessage(event.sessionId, "answer");
-      // An ordinary end, or one no fallback answers: the last message had its turn.
       this.unanswered.delete(event.sessionId);
       return;
     }
+    // Capacity retries continue the unanswered turn on the same session.
+    if (event.failure.kind !== "exhausted") return;
     const session = this.deps.registry.getSession(event.sessionId);
     const run = session?.task?.kind === "resident" ? residentRunForTask(session.task.id)?.run : undefined;
     if (!session || !run || run.endedAt !== null || run.launchState !== "launched") return;
@@ -448,19 +453,33 @@ export class ResidentFallback {
     const requestId = residentMoveAttempt(run.id, "fallback", run.loopState !== "paused");
     const launch = this.fallbackAttempt(run.id, requestId, residentUsageLimitReason(run.settings.execution.agent), unanswered, this.now());
     this.unanswered.delete(event.sessionId);
-    void launch
-      .then((outcome) => {
-        // No move to hand a late message to: the next delivery is an ordinary one.
-        if (!outcome.ok && this.exhaustedBeforeDelivery.get(event.sessionId)?.runId === run.id) {
-          this.exhaustedBeforeDelivery.delete(event.sessionId);
-        }
-        // Refused or failed: the run stays here, and the message it held back is its own again.
-        if (!outcome.ok && unanswered !== undefined && this.matchesSource(run, source)) {
-          this.restoreUnanswered(event.sessionId, unanswered, seq);
-        }
-        if (!outcome.ok) console.error(`[residents] could not move run ${run.id} to its fallback: ${moveFailureReason(outcome)}`);
-      })
-      .catch((error: unknown) => console.error(`[residents] could not move run ${run.id} to its fallback:`, error));
+    const refused = (problem: string) => {
+      if (this.exhaustedBeforeDelivery.get(event.sessionId)?.runId === run.id) {
+        this.exhaustedBeforeDelivery.delete(event.sessionId);
+      }
+      if (!this.matchesSource(run, source)) return;
+      if (unanswered !== undefined) this.restoreUnanswered(event.sessionId, unanswered, seq);
+      this.reportCurrentRefusal(run.id, event.sessionId, seq, problem);
+    };
+    const message = `[residents] could not move ${JSON.stringify(run.settings.identity.name)} (run ${run.id}) to its fallback:`;
+    void launch.then((outcome) => {
+      if (outcome.ok) return;
+      console.error(`${message} ${moveFailureReason(outcome)}`);
+      // Dispatch errors can include subprocess output. Only forward our
+      // own refusal messages to the live summary.
+      refused("refused" in outcome ? outcome.refused : REPLACEMENT_FAILED);
+    }, (error: unknown) => {
+      console.error(message, error);
+      refused("The handoff failed. Check the daemon log before retrying.");
+    }).catch(error => console.error("[residents] could not record the fallback refusal:", error));
+  }
+
+  // A later answer retires the request even while a replacement starts or
+  // checks permissions. A newer exhausted request can still be returned to us.
+  private reportCurrentRefusal(runId: string, sessionId: string, seq: number, problem: string): void {
+    if ((this.turnSeq.get(sessionId) ?? 0) === seq || returnedResidentMessage(runId)) {
+      this.deps.residents.reportFallbackProblem(runId, problem);
+    }
   }
 
   /**
@@ -485,6 +504,9 @@ export class ResidentFallback {
       slot: "fallback",
       reason,
       exhaustedAt,
+      reportRefusal: (primary, problem) => {
+        if (sessionId) this.reportCurrentRefusal(primary.id, sessionId, seq, problem);
+      },
       ...(unansweredMessage !== undefined && sessionId
         ? { restore: () => this.restoreUnanswered(sessionId, unansweredMessage, seq) }
         : {}),
@@ -593,6 +615,8 @@ export class ResidentFallback {
     ready?: () => string | null;
     /** Put the held-back message back when the move does not launch. */
     restore?: () => void;
+    /** Only a move away from an exhausted primary publishes a blocked notice. */
+    reportRefusal?: (primary: ResidentRun, problem: string) => void;
     pauseReason: string;
     message?: string;
     eligible(run: ResidentRun): string | null;
@@ -738,6 +762,7 @@ export class ResidentFallback {
         plan.restore?.();
       }
       if (replaced.pauseReason === plan.pauseReason) this.resumeAfterMove(replaced);
+      plan.reportRefusal?.(replaced, REPLACEMENT_FAILED);
       return;
     }
     // An operator decision during startup may have changed tool rules.
@@ -773,6 +798,7 @@ export class ResidentFallback {
       if (sameSource) this.restoreReturnedMessage(source);
       console.error(`[residents] cancelled handoff of ${source.id}: ${reason}`);
       this.resumeAfterMove(source);
+      if (sameSource) plan.reportRefusal?.(source, reason);
       return reason;
     };
     if (target.endedAt !== null || replacement?.status !== "running" || to?.state === "exited" || to?.state === "stopping") {

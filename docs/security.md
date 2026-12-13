@@ -368,6 +368,10 @@ The live driver must confirm the policy before a move and again at takeover. Cod
 access and on-request automatic review. Claude Code must run in auto mode with command
 sandboxing required, no unsandboxed fallback and an empty network allowlist. A missing
 Claude Code settings report or a merged sandbox override fails the check.
+The write roots may appear in any order. Each additional workspace and the
+resident state directory must still appear explicitly. The Console and daemon
+log report sandbox and permission checks separately, without copying rule
+contents or raw SDK errors into the refusal.
 The daemon refreshes Claude's live permission rules and workspace directories
 before dispatch and at takeover. Claude must report every tool approval supplied by Mission Control
 and the denial of `AskUserQuestion` that routes questions to the attention inbox.

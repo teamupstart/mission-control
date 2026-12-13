@@ -187,7 +187,7 @@ export class WorkflowPullRequestWriting {
 
   isPublicationDelivery(delivery: WorkflowDelivery): boolean {
     return delivery.kind === "pr_handoff" || (delivery.kind === "session_action" && !!delivery.nodeAttemptId
-      && usesPullRequestPolicy(this.store.getAttempt(delivery.nodeAttemptId)?.sessionAction));
+      && this.store.getAttempt(delivery.nodeAttemptId)?.sessionAction?.completion.kind === "pull_request");
   }
 
   private handoffForContext(session: Session, { scope, run, binding }: ReturnType<typeof this.context>): PublicationHandoff | null {

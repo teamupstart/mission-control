@@ -393,10 +393,17 @@ test("task publication uses only an explicit base for its primary repository", (
     "Open the pull request to verify.",
     "Open the pull request to staging after CI passes.",
     "Open the pull request to staging while QA is available.",
+    "Open the pull request to qa while QA is available.",
   ]) {
     const ambiguousDestination = { ...task, intent };
     assert.deepEqual(taskPublicationTarget(ambiguousDestination, undefined, "/repo").base, { kind: "unknown" });
     assert.match(taskPullRequestInstruction(ambiguousDestination, undefined)!, /Confirm the intended pull request base/);
+  }
+  assert.deepEqual(taskPublicationTarget({ ...task, intent: "Open the PR against release/2.x!" }, undefined, "/repo").base,
+    { kind: "branch", name: "release/2.x" });
+  for (const intent of ["Open the PR against `release/2.x!`.", "PR base: release/2.x!"]) {
+    assert.deepEqual(taskPublicationTarget({ ...task, intent }, undefined, "/repo").base,
+      { kind: "branch", name: "release/2.x!" }, intent);
   }
   const conflicting = { ...task, intent: "PR base: release/2.x\nOpen the PR against release/3.x." };
   assert.deepEqual(taskPublicationTarget(conflicting, undefined, "/repo").base, { kind: "unknown" });

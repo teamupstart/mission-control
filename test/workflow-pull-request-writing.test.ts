@@ -1041,6 +1041,29 @@ test("a checkout change after the no-change proof requires a freshly staged draf
   assert.deepEqual(h.injected, []);
 });
 
+test("a skill-only workflow action uses standalone writing and cannot read a publishing handoff", async t => {
+  const customPrompt = "Use the Pull Request skill to recommend how to describe the work.";
+  const h = await harness("standalone-writing-for-skill-action", {
+    actions: [{ id: "custom", prompt: customPrompt, skillId: "pull-request", completion: "session_turn" }],
+  });
+  t.after(() => h.stop());
+  t.after(() => { preview(false); changeWriting(null); });
+  preview(true);
+  const markdown = "Use ## Reviewer notes for the body.";
+  changeWriting(markdown);
+  const runId = await runToAction(h);
+  await waitFor(() => h.injected.length > 0, "the custom action did not reach the session");
+  assert.ok(h.injected[0]!.endsWith(customPrompt));
+  assert.doesNotMatch(h.injected[0]!, /legacy writing contract|operation publish/);
+  const session = h.registry.getSession(h.sessionId)!;
+  const scope = { version: 1 as const, repoSlot: "repo-01" };
+  const read = await h.manager.pullRequestWriting.read(session, { ...scope, operation: "draft" });
+  assert.equal(read.workflow, false);
+  assert.equal(read.writing.markdown, markdown);
+  await assert.rejects(h.manager.pullRequestWriting.read(session, { ...scope, operation: "publish" }), /No current reviewed pull request handoff/);
+  assert.equal(h.store.readRunPullRequestDraft(h.store.getRun(runId)!.bindingId, runId), null);
+});
+
 test("an unchanged review delivers a custom skill action before the Pull Request acknowledgment", async t => {
   const github = fakeGithubReadback(t);
   const customPrompt = "Summarize the reviewed changes and verification in the conversation.";
@@ -1088,7 +1111,7 @@ test("an unchanged review delivers a custom skill action before the Pull Request
   }
 });
 
-test("an ambiguous timing clause blocks Pull Request settlement but allows the custom skill action to complete", async t => {
+test("an unresolved destination before a timing clause blocks PR settlement but allows the custom skill action to complete", async t => {
   const github = fakeGithubReadback(t);
   const readUnchangedRepository = t.mock.fn(async () => null);
   const h = await harness("ambiguous-pr-base-mixed-actions", {
@@ -1099,7 +1122,7 @@ test("an ambiguous timing clause blocks Pull Request settlement but allows the c
     ],
   });
   const task = { id: "ambiguous-pr-base", kind: "ship", status: "running", repoRoot: "/repo", worktreePath: "/repo", extraRepos: [],
-    intent: "Open the pull request to staging after CI passes." } as unknown as Task;
+    intent: "Open the pull request to qa while QA is available." } as unknown as Task;
   t.mock.method(h.registry, "taskForSession", () => task);
   try {
     preview(true);
@@ -1491,6 +1514,7 @@ for (const [index, [outcome, failure, taskIntent, explicitBase]] of ([
   ["settles on the default base when to introduces a purpose clause", null, "Open the pull request to verify the results and report the URL."],
   ["settles on the default base when review is the standalone purpose", null, "Create a PR to review"],
   ["settles a non-stacked PR on an explicit base before a new sentence", "requested-base-sentence", "Open the pull request against release/2.x. Include the migration notes."],
+  ["settles a PR after removing sentence punctuation from its base", "requested-base-terminal-punctuation", "Open the PR against release/2.x!"],
   ["settles a non-stacked PR on an explicit base before a purpose clause", "requested-base-purpose", "Open the pull request against release/2.x so QA can test it."],
   ["settles a non-stacked draft PR on the named base", "requested-base-draft", "Open a draft PR against release/2.x"],
   ["settles a draft PR on the named base before running CI", "requested-base-before-ci", "Open a draft PR against release/2.x before running CI"],
@@ -1515,8 +1539,12 @@ for (const [index, [outcome, failure, taskIntent, explicitBase]] of ([
     const h = await harness(`writing-pr-action-${failure ?? index}`, { pullRequest: true, checkout,
       readUnchangedRepository: async (_checkout, _head, base) => { checkedBases.push(base); return null; },
     });
+    t.after(() => h.stop());
     const { write: writeReadback } = fakeGithubReadback(t);
     const github = await prCreationFixture(h.registry, checkout, { port, workflows: h.manager });
+    t.after(() => github.close());
+    t.after(() => { preview(false); });
+    t.after(() => changeWriting(null));
     try {
       const requestedBase = failure?.startsWith("requested-base") ? explicitBase ?? "release/2.x" : null;
       const createsOnRequestedBase = requestedBase && failure !== "requested-base-default";
@@ -1622,10 +1650,6 @@ for (const [index, [outcome, failure, taskIntent, explicitBase]] of ([
       }
     } finally {
       await github.setPolicy(false);
-      await github.close();
-      changeWriting(null);
-      preview(false);
-      await h.stop();
     }
   });
 }
@@ -1662,6 +1686,40 @@ test("the Pull Request action blocks before GitHub read-back if its reviewed wri
     preview(false);
     await h.stop();
   }
+});
+
+test("legacy Inspector requires the live stacked base even without a writing pin", async t => {
+  const h = await harness("legacy-inspector-stacked-base", { actions: [], inspector: true });
+  t.after(() => h.stop());
+  const task = { id: "legacy-stack", kind: "ship", status: "running", repoRoot: "/repo", worktreePath: "/repo", extraRepos: [],
+    stackParentTaskId: "legacy-parent-task", stackBaseBranch: "feature/parent",
+    stackPrUrl: "https://github.com/owner/repo/pull/918", intent: "Ship the child change." } as unknown as Task;
+  t.mock.method(h.registry, "taskForSession", () => task);
+  const head = h.full(h.head.sha);
+  h.captureHead.sha = head;
+  const binding = h.manager.createBinding({ workflowVersionId: h.versionId, sessionId: h.sessionId });
+  assert.ok(binding.ok, JSON.stringify(binding));
+  const submitted = await h.manager.submit(binding.value.id, { requestId: "legacy-stacked-base" });
+  assert.ok(submitted.ok, JSON.stringify(submitted));
+  const { id: runId } = submitted.value.run;
+  const reviewed = WorkflowContextSnapshotSchema.parse(h.store.latestSubmission(runId)!.context);
+  assert.equal(reviewed.pullRequestDraft, undefined);
+  assert.deepEqual(reviewed.pullRequestBase, { kind: "stacked", parentTaskId: "legacy-parent-task" });
+  await waitFor(() => h.store.getRun(runId)?.status === "waiting_for_pr", "missing legacy Inspector gate");
+
+  const number = 93;
+  const key = `owner/repo#${number}`;
+  const now = Date.now();
+  await observeCleanInspectorReview(h, number, head, now, false);
+  updateInspectorPr(key, { baseRefName: "main", observedDefaultBranch: "main" }, now + 1);
+  await observeCleanInspectorReview(h, number, head, now + 1);
+  await waitFor(() => h.store.listEvents(runId).some(event => event.kind === "pull_request_readback_unverified"
+    && /could not confirm the reviewed pull request base/.test(JSON.stringify(event.payload))), "Inspector accepted the wrong base");
+  assert.equal(h.store.getRun(runId)?.status, "waiting_for_inspector");
+
+  updateInspectorPr(key, { baseRefName: "feature/parent" }, now + 2);
+  await observeCleanInspectorReview(h, number, head, now + 2);
+  await waitFor(() => h.store.getRun(runId)?.status === "completed", "Inspector did not accept the live parent branch");
 });
 
 test("legacy Inspector blocks a wrong-source or retargeted PR and settles only after the reviewed draft matches", async t => {
@@ -1749,7 +1807,16 @@ test("legacy Inspector blocks a wrong-source or retargeted PR and settles only a
 
     writeReadback(remote);
     updateInspectorPr(`owner/repo#${number}`, { baseRefName: "main" }, Date.now() + 6);
+    const changedHead = h.full("head-changed-during-readback");
+    duringTreeRead = () => {
+      duringTreeRead = () => {};
+      updateInspectorPr(`owner/repo#${number}`, { observedHeadSha: changedHead, observedAt: Date.now() + 7 }, Date.now() + 7);
+    };
     await observeCleanInspectorReview(h, number, head, Date.now() + 6);
+    await waitFor(() => !!mismatch(/head changed during readback verification/), "the review completed using a stale head");
+    assert.equal(h.store.getRun(runId)?.status, "waiting_for_inspector");
+
+    await observeCleanInspectorReview(h, number, head, Date.now() + 8);
     await waitFor(() => h.store.getRun(runId)?.status === "completed", "the matching legacy Inspector gate did not advance");
     assert.equal(h.store.listSubmissions(runId).length, 1);
   } finally {

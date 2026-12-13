@@ -327,7 +327,7 @@ function prosePublicationBase(destination: string, text: string): string | typeo
   const target = labeled ? clause.slice(labeled[0].length) : clause;
   if (/^[`'"]/.test(target)) return /^(`+|['"])(.*?)\1(?=$|[\s.,;!?])/.exec(target)?.[2] ?? null;
 
-  const bare = /^(\S+?)(?=$|[.,;!?]\s+\S|\s+(?:branch|rather than|instead of|before|after|once|when|if|and|so|with|for|to|in order to)\b)/i.exec(target)?.[1];
+  const bare = /^(\S+?)(?=$|[.,;!?]\s+\S|\s+(?:branch|rather than|instead of|before|after|once|when|while|until|if|and|so|with|for|to|in order to)\b)/i.exec(target)?.[1];
   const branchShape = /[/+]|[._-]\d/;
   // Generic prose such as "against the correct base" leaves the selection to the repository.
   if (!bare) {
@@ -342,17 +342,16 @@ function prosePublicationBase(destination: string, text: string): string | typeo
   const requestsPullRequestUrl = /^,?\s+and\s+(?:report|return|send|share|provide)\s+(?:(?:me|us)\s+)?(?:the|its)\s+(?:(?:PR|pull request)\s+)?(?:URL|link)\b/i.test(remainder);
   const explicitBranch = labeled || branchShape.test(bare) || /^\s+branch\b/i.test(remainder);
   const separateInstruction = requestsPullRequestUrl || /^(?:(?:,|\s+and)\s+then\b|[.!?]\s+)/i.test(remainder);
-  const branch = bare.replace(/\.$/, "");
+  const branch = bare.replace(/[.,;!?]$/, "");
   if (branch === "default" && !labeled) return EXPLICIT_DEFAULT_BASE;
   if (needsBranchHint && !explicitBranch) {
     // A conventional branch name can end the request or precede a separate instruction.
     // Other plain words can be purpose verbs and need a branch cue.
-    const word = bare.replace(/[.,;!?]$/, "");
-    if (CONVENTIONAL_BASE_NAME.test(word)) {
-      return !remainder || separateInstruction || /^,?\s+and\b/i.test(remainder) ? word : null;
+    if (CONVENTIONAL_BASE_NAME.test(branch)) {
+      return !remainder || separateInstruction || /^,?\s+and\b/i.test(remainder) ? branch : null;
     }
-    if (REVIEW_PURPOSE_VERB.test(word) && (!remainder || /^[.!?]\s/.test(remainder))) return undefined;
-    return !remainder || separateInstruction || /^\s+(?:before|after|once|when)\b/i.test(remainder) ? null : undefined;
+    if (REVIEW_PURPOSE_VERB.test(branch) && (!remainder || /^[.!?]\s/.test(remainder))) return undefined;
+    return !remainder || separateInstruction || /^\s+(?:before|after|once|when|while|until)\b/i.test(remainder) ? null : undefined;
   }
   return branch;
 }

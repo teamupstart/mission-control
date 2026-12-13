@@ -846,10 +846,10 @@ destination that cannot be resolved requires clarification. The repository defau
 the task has no named base. Capture records the base selection for each reviewed repository.
 Changing that selection requires a fresh review, even when the checkout is unchanged. Stacked
 reviews keep their parent identity and follow the parent's live state. An explicit base that
-conflicts with the stack requires confirmation before publication. A no-change proof for a
-named base uses the current tip advertised by `origin`. If Git cannot verify that tip, the workflow
-has no proof that publication can be skipped. Legacy Inspector workflows check the proof again
-after review. If the checkout or intended base no longer supports it, stage a draft and submit a
+conflicts with the stack requires confirmation before publication. A no-change proof uses the
+tip advertised by `origin` for the named branch or the repository default. If Git cannot verify
+that tip, the workflow has no proof that publication can be skipped. Legacy Inspector workflows
+check the proof again after review. If the checkout or intended base no longer supports it, stage a draft and submit a
 fresh review. The handoff for a pinned draft directs the publisher to supply an existing PR's URL
 on the signed publication read to verify the same source and base before editing. Legacy handoffs
 select the shipped writing instructions.

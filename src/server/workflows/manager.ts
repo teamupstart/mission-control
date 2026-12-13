@@ -1,4 +1,4 @@
-import { PullRequestDraftPreflightUnavailable, ReviewedPullRequestBaseChanged, usesPullRequestPolicy, WorkflowPullRequestWriting, type ReviewedPullRequest } from "./pull-request-writing.ts";
+import { PullRequestDraftPreflightUnavailable, ReviewedPullRequestBaseChanged, usesPullRequestPolicy, workflowPreparesPullRequest, WorkflowPullRequestWriting, type ReviewedPullRequest } from "./pull-request-writing.ts";
 import { repositoryProbeEvidence, type RepositoryProbeEvidence } from "./repository-probe-evidence.ts";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { openCheckoutWatch } from "./checkout-watch.ts";
@@ -6,6 +6,7 @@ import { captureCheckoutRevision, confirmCaptureHandoff, publicationCheckoutRevi
   restoreCheckpoint, restoreCheckoutUnchanged } from "./publication-revision.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
 import type { readUnchangedRepository } from "./unchanged-repository.ts";
+import { publicationBaseMatches } from "./pull-request-readback.ts";
 import { hibernationHoldsConversation } from "@shared/hibernation.ts";
 import { PAUSED_SESSION_REASON } from "@shared/pause.ts";
 import { workflowHasUnpublishedChanges, workflowPublicationTree } from "@shared/workflow-publication.ts";
@@ -6891,10 +6892,12 @@ export class WorkflowManager {
           : submission;
         const publication = reviewed ? this.pullRequestWriting.reviewed(run, binding, reviewed) : null;
         const checkout = reviewed ? this.pullRequestWriting.reviewedPublicationCheckout(binding, reviewed) : null;
-        problem = checkout?.target.base.kind === "unknown" ? "Confirm the intended pull request base before publishing."
+        const base = checkout?.target.base;
+        problem = base?.kind === "unknown" ? "Confirm the intended pull request base before publishing."
           : reviewed && publication?.kind === "reviewed"
           ? await this.pullRequestWriting.readbackProblem(run, binding, reviewed, publication.draft, state.prUrl, state.observedHeadSha)
-          : checkout?.selection.kind === "branch" && ledger.baseRefName !== checkout.selection.name
+          : base && (base.kind === "branch" || checkout?.selection.kind === "stacked")
+            && !publicationBaseMatches(base, ledger.baseRefName, ledger.observedDefaultBranch)
             ? "GitHub could not confirm the reviewed pull request base." : null;
       } catch (error) {
         if (error instanceof ReviewedPullRequestBaseChanged) {
@@ -7245,13 +7248,18 @@ export class WorkflowManager {
         "waiting_for_inspector", "inspector_clean_review", null, null, now);
       return;
     }
-    // Git reads can yield after readback. A newer base observation invalidates the
-    // readback even when the head and the run's gate state stayed the same.
+    // Git reads can yield after readback. Compare the durable observation again before
+    // settling, even when the run's gate state stayed the same.
     if (this.store.latestSubmissionIdentity(run.id)?.id !== submission.id) return;
     const latestInspection = loadInspectorInspection(state.prKey!);
     if (!latestInspection || latestInspection.state === "closed") return;
     if ((latestInspection.baseRefName ?? null) !== baseAtReadback) {
       waitForReadback(run, state, "The pull request base changed during readback verification. Verify the publication again.");
+      return;
+    }
+    if (latestInspection.observedAt !== null && latestInspection.observedAt >= (state.lastObservedAt ?? state.enteredAt)
+      && latestInspection.observedHeadSha !== state.targetHeadSha) {
+      waitForReadback(run, state, "The pull request head changed during readback verification. Verify the publication again.");
       return;
     }
     const cleanState: WorkflowInspectorGateState = {
@@ -8154,7 +8162,7 @@ export class WorkflowManager {
     const pullRequestPolicy = usesPullRequestPolicy(snapshot);
     let reviewedPullRequest: ReviewedPullRequest | undefined;
     let stackInstruction: string | null = null;
-    if (pullRequestPolicy) {
+    if (pullRequestPolicy && (snapshot.completion.kind === "pull_request" || workflowPreparesPullRequest(version))) {
       try {
         reviewedPullRequest = this.pullRequestWriting.reviewed(run, binding, submission);
         if (snapshot.completion.kind === "pull_request") {
@@ -9018,9 +9026,7 @@ export class WorkflowManager {
       try {
         const review = this.pullRequestWriting.reviewed(run, binding, submission);
         const completionKind = attempt?.sessionAction?.completion.kind;
-        if (delivery.kind === "pr_handoff" || completionKind === "pull_request") {
-          this.pullRequestWriting.reviewedPublicationCheckout(binding, submission);
-        }
+        this.pullRequestWriting.reviewedPublicationCheckout(binding, submission);
         invokesSkill = !acknowledgesUnchangedCheckout(completionKind, review);
       }
       catch (error) { return String(error); }

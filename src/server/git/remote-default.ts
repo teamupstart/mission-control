@@ -206,6 +206,19 @@ export async function fetchOrigin(root: string, execute: Run = run): Promise<Rem
   throw new Error("unreachable fetch attempt state");
 }
 
+/** Read origin's default branch and its tip together without updating a local ref. */
+export async function advertisedRemoteDefault(root: string, execute: Run = run): Promise<RemoteProbe<{ branch: string; head: string }>> {
+  const symref = await execute("git", ["-C", root, "ls-remote", "--symref", "origin", "HEAD"], {
+    timeoutMs: NETWORK_TIMEOUT_MS,
+  });
+  if (failed(symref)) return failure("git ls-remote --symref origin HEAD", symref, NETWORK_TIMEOUT_MS, "network probe timeout");
+  const branch = parseSymrefHeadBranch(symref.stdout);
+  if (!branch) return { ok: false, reason: "origin did not advertise a branch as its HEAD", outcomeUnknown: false };
+  const head = parseLsRemoteHeadSha(symref.stdout);
+  if (!head) return { ok: false, reason: `origin advertised ${branch} as its HEAD without a commit id`, outcomeUnknown: false };
+  return { ok: true, value: { branch, head } };
+}
+
 /**
  * The full commit id `origin` currently advertises as its default branch's tip.
  *
@@ -227,26 +240,9 @@ export async function currentRemoteDefaultSha(
   root: string,
   execute: Run = run,
 ): Promise<RemoteProbe<string>> {
-  const symref = await execute("git", ["-C", root, "ls-remote", "--symref", "origin", "HEAD"], {
-    timeoutMs: NETWORK_TIMEOUT_MS,
-  });
-  if (failed(symref)) return failure("git ls-remote --symref origin HEAD", symref, NETWORK_TIMEOUT_MS, "network probe timeout");
-  const branch = parseSymrefHeadBranch(symref.stdout);
-  if (!branch) {
-    return {
-      ok: false,
-      reason: "origin did not advertise a branch as its HEAD",
-      outcomeUnknown: false,
-    };
-  }
-  const advertised = parseLsRemoteHeadSha(symref.stdout);
-  if (!advertised) {
-    return {
-      ok: false,
-      reason: `origin advertised ${branch} as its HEAD without a commit id`,
-      outcomeUnknown: false,
-    };
-  }
+  const remote = await advertisedRemoteDefault(root, execute);
+  if (!remote.ok) return remote;
+  const { branch, head: advertised } = remote.value;
   const ref = `refs/remotes/origin/${branch}`;
   const resolved = await execute(
     "git",

@@ -1,5 +1,9 @@
 # Phase 6 — Recoverable Finalization and Workflow Handoff
 
+This plan describes the original Preview-only baseline. For current behavior, see
+[The Workflow handoff](../../ensembles.md#the-workflow-handoff) and
+[Live repair delivery and Foreman completion](../../workflows.md#live-repair-delivery-and-foreman-completion).
+
 ## 1. Outcome
 
 Complete the backend product boundary: a human can create a Best-of-N run, explicitly choose an eligible result, and drive a restart-safe select-one finalization that preserves the winner exactly, tears down losers through existing Task owners, and optionally submits the selected clean snapshot into the shipped one-Session Workflow Preview engine.

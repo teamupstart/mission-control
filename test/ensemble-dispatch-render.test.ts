@@ -353,7 +353,7 @@ test("workflow placement leaves unselected versions lazy", () => {
   assert.doesNotMatch(html, /Review winner \(v1\) · checking compatibility/);
 });
 
-test("workflow placement identifies unsupported Live and Foreman modes", () => {
+test("workflow placement gates Live and explains unsupported Preview with Foreman", () => {
   const version: WorkflowVersionMetadata = {
     id: "workflow-version-1",
     workflowId: "workflow-1",
@@ -378,14 +378,17 @@ test("workflow placement identifies unsupported Live and Foreman modes", () => {
       ...version,
       bindingDefaults: { ...version.bindingDefaults, deliveryMode: "live" },
     }).reason ?? "",
-    /Live delivery is not available/,
+    /Enable Live review for ensemble winners/,
   );
+  assert.deepEqual(compatibilityForWorkflowVersion({
+    ...version, bindingDefaults: { deliveryMode: "live", triggerMode: "foreman_complete", maxRepairRounds: 5 },
+  }, true), { supported: true, reason: null });
   assert.match(
     compatibilityForWorkflowVersion({
       ...version,
       bindingDefaults: { ...version.bindingDefaults, triggerMode: "foreman_complete" },
     }).reason ?? "",
-    /trigger mode is not available/,
+    /Preview and Manual/,
   );
 });
 

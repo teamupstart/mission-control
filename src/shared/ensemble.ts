@@ -827,8 +827,7 @@ export type EnsembleOutcome =
  * creation cannot re-aim it - exactly as a published Workflow pins a `PersonaSnapshot`. The mode
  * fields are plain strings on purpose: they are a display snapshot of what was chosen, and keeping
  * them decoupled from the Workflow enums keeps this browser-safe record append-only without
- * importing the Workflow vocabulary. Only Preview + manual is accepted on this baseline; a
- * Live/Foreman selection is a typed refusal at creation, never a silent Preview downgrade.
+ * importing the Workflow vocabulary. Unavailable modes are refused without changing the pin.
  *
  * Everything below `state` is runtime identity filled in AS the handoff runs: the derived
  * server-side `sourceKey`, the `expectedHeadSha` the submission was pinned to, and the returned
@@ -852,6 +851,10 @@ export interface EnsembleWorkflowHandoff {
   sourceKey: string | null;
   /** The snapshot SHA the submission was pinned to require. */
   expectedHeadSha: string | null;
+  /** A background wake cannot retry a held capture, including one interrupted mid-retry. */
+  restoreRetryRequired?: boolean;
+  /** A successful Preview restore permits one exact-clean submission, never another reset. */
+  previewResumePending?: boolean;
   bindingId: string | null;
   runId: string | null;
   submissionId: string | null;

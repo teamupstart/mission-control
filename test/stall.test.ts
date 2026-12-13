@@ -16,7 +16,7 @@ import type {
   SessionState,
   TaskSummary,
 } from "../src/shared/types.ts";
-import type { WorkflowRunSummary } from "../src/shared/workflow.ts";
+import type { WorkflowRunRecovery, WorkflowRunSummary } from "../src/shared/workflow.ts";
 import { WORKFLOW_RUN_STATUSES, workflowRunIsOpen, workflowRunParkedOnSession } from "../src/shared/workflow.ts";
 
 function mkSession(over: Partial<Session> = {}): Session {
@@ -646,9 +646,14 @@ test("unfinished work names a task with no queue, a queue with no task, and both
   for (const st of [taskOnly, queueOnly, both]) assert.equal(st.reason, "idle 20m with work unfinished");
 });
 
+const resubmitRecovery: WorkflowRunRecovery = {
+  operations: ["cancel", "resubmit"], primary: "resubmit", phaseKnown: true, triage: null, grantRounds: 0,
+  resubmit: { resuming: false, refusal: null, unchanged: null, requestId: null },
+};
+
 test("a parked run's facts say whether Resubmit can move it and how many commits are unpushed", () => {
   const s = mkSession({ state: "idle", lastActivity: 0 });
-  const manual = one(s, TH.unfinishedMs, TH, [mkRun({ resumptionPolicy: "manual" })])!;
+  const manual = one(s, TH.unfinishedMs, TH, [mkRun({ resumptionPolicy: "manual", recovery: resubmitRecovery })])!;
   assert.deepEqual(manual.facts, {
     kind: "workflow-parked",
     runId: "run",
@@ -660,19 +665,42 @@ test("a parked run's facts say whether Resubmit can move it and how many commits
     externalSource: null,
   });
   assert.equal(manual.reason, "idle 20m - No-Mistakes Review repair round 2 never reopened");
-  const preview = one(s, TH.unfinishedMs, TH, [mkRun({ deliveryMode: "preview" })])!;
+  const preview = one(s, TH.unfinishedMs, TH, [mkRun({ deliveryMode: "preview", recovery: resubmitRecovery })])!;
   assert.equal(preview.facts?.kind === "workflow-parked" && preview.facts.resubmittable, true);
-  const auto = one(s, TH.unfinishedMs, TH, [mkRun({ resumptionPolicy: "auto", deliveryMode: "live" })])!;
+  const auto = one(s, TH.unfinishedMs, TH, [mkRun({ resumptionPolicy: "auto", deliveryMode: "live", recovery: resubmitRecovery })])!;
   assert.equal(auto.facts?.kind === "workflow-parked" && auto.facts.resubmittable, false);
   const external = one(s, TH.unfinishedMs, TH, [mkRun({ resumptionPolicy: "manual", externalSource: { kind: "ensemble", sourceId: "e1", createdAt: 0 } })])!;
   assert.equal(external.facts?.kind === "workflow-parked" && external.facts.resubmittable, false);
   assert.equal(external.facts?.kind === "workflow-parked" && external.facts.externalSource, "ensemble");
   assert.equal(external.reason, "idle 20m - No-Mistakes Review repair round 2 never reopened");
-  const head = one(s, TH.unfinishedMs, TH, [mkRun({ status: "waiting_for_new_head", resumptionPolicy: "manual" })], observed(AHEAD))!;
+  const head = one(s, TH.unfinishedMs, TH, [mkRun({ status: "waiting_for_new_head", resumptionPolicy: "manual", recovery: resubmitRecovery })], observed(AHEAD))!;
   assert.equal(head.facts?.kind === "workflow-parked" && head.facts.resubmittable, false);
   assert.equal(head.facts?.kind === "workflow-parked" && head.facts.unpushedCommits, 2);
   const pushed = one(s, TH.unfinishedMs, TH, [mkRun({ status: "waiting_for_new_head" })], observed({ state: "pushed", branch: "b", upstream: "origin/b" }))!;
   assert.equal(pushed.facts?.kind === "workflow-parked" && pushed.facts.unpushedCommits, 0);
+});
+
+test("parked ensemble reviews offer Resubmit only when Workflow allows it and keep Preview source-owned", () => {
+  const session = mkSession({ state: "idle", lastActivity: 0 });
+  const parked = mkRun({
+    status: "waiting_for_session",
+    resumptionPolicy: "manual",
+    externalSource: { kind: "ensemble", sourceId: "winner", createdAt: 0 },
+  });
+  const facts = (deliveryMode: "live" | "preview", recovery?: WorkflowRunRecovery) => {
+    const stall = one(session, TH.unfinishedMs, TH, [{ ...parked, deliveryMode, recovery }]);
+    assert.equal(stall?.facts?.kind, "workflow-parked");
+    return stall.facts;
+  };
+  const live = facts("live", resubmitRecovery);
+  assert.equal(live.resubmittable, true);
+  assert.equal(live.externalSource, null);
+  const cancelOnly: WorkflowRunRecovery = { ...resubmitRecovery, operations: ["cancel"], primary: null, resubmit: null };
+  assert.equal(facts("live", cancelOnly).resubmittable, false, "Workflow withheld Resubmit");
+  assert.equal(facts("live").resubmittable, false, "older summaries do not authorize recovery");
+  const preview = facts("preview", cancelOnly);
+  assert.equal(preview.resubmittable, false);
+  assert.equal(preview.externalSource, "ensemble");
 });
 
 test("an escalation carries what Foreman escalated", () => {

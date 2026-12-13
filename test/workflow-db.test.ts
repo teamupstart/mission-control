@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: Phase 1 is the only migration boundary for the complete workflow family.
@@ -12,7 +13,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-workflow-db-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { closeDb, openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb, upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
 const {
   WorkflowStore,
   WORKFLOW_TABLES,
@@ -188,6 +189,48 @@ test("submission capture round-trips readiness above the coverage authoring boun
   }, 2);
   assert.deepEqual(updated.readiness, readiness);
   assert.deepEqual(store.getSubmission("s1")?.readiness, readiness);
+});
+
+test("upgrade preserves external claims and keeps new Live refusals across reopen", () => {
+  const path = join(home, "external-claims.db");
+  const old = new DatabaseSync(path);
+  try {
+    old.exec(`
+      CREATE TABLE workflow_binding_claims (
+        source_key TEXT NOT NULL PRIMARY KEY, source_kind TEXT NOT NULL, source_id TEXT NOT NULL,
+        binding_id TEXT NOT NULL, created_at INTEGER NOT NULL
+      );
+      INSERT INTO workflow_binding_claims VALUES ('original', 'ensemble', 'e1', 'b1', 1);
+      PRAGMA user_version = 140;
+    `);
+    upgradeDatabaseToCurrentSchema(old);
+    const store = new WorkflowStore(old);
+    assert.equal(store.claimForBinding("b1")?.sourceKey, "original");
+    assert.equal(store.externalClaimRefusal("b1"), null);
+    store.recordExternalClaimRefusal("b1", "Grant Workflows access");
+  } finally { old.close(); }
+  const reopened = new DatabaseSync(path);
+  try {
+    upgradeDatabaseToCurrentSchema(reopened);
+    assert.equal(new WorkflowStore(reopened).externalClaimRefusal("b1"), "Grant Workflows access");
+  } finally { reopened.close(); }
+});
+
+test("upgrading an expired trigger key preserves the pin without inventing Live acceptance", () => {
+  const old = new DatabaseSync(":memory:");
+  try {
+    old.exec(`
+      CREATE TABLE workflow_expired_submission_receipts (
+        trigger_key TEXT PRIMARY KEY NOT NULL, binding_id TEXT NOT NULL, expected_head_sha TEXT
+      );
+      INSERT INTO workflow_expired_submission_receipts VALUES ('original', 'b1', 'pin');
+      PRAGMA user_version = 141;
+    `);
+    upgradeDatabaseToCurrentSchema(old);
+    const store = new WorkflowStore(old);
+    assert.equal(store.expiredSubmissionReceipt("original")?.expectedHeadSha, "pin");
+    assert.equal(store.acceptedExternalSubmission("b1", "original"), null);
+  } finally { old.close(); }
 });
 
 test("an external claim is unique by source key and owns at most one binding", () => {

@@ -1,5 +1,8 @@
 /** Audited operations owned by earlier phases or explicitly excluded from action counts. */
 export const ACTION_EXCLUSIONS = [
+  ["PUT", "/api/skills/pull-request-writing", "Operator settings change in the Pull Request writing preview. Instruction text stays private."],
+  ["POST", "/mcp/pull-request-writing", "Scoped writing lookup and optional workflow pin or adoption verification. Draft content stays private."],
+  ["POST", "/mcp/pull-request-draft", "Workflow draft checkpoint in the Pull Request writing preview. Candidate content stays private."],
   ["POST", "/mcp/questions/list", "Read-only outstanding-question query for the calling session."],
   ["POST", "/mcp/tasks/list", "Read-only saved-task query with filters and pagination; no task is launched, modified or reordered."],
   ["POST", "/mcp/tasks/get", "Read-only saved-task configuration query; no task is launched, modified or reordered."],

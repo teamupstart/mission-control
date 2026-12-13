@@ -15,9 +15,12 @@ function git(root: string, ...args: string[]): string {
 }
 function repo(name: string) {
   const root = join(home, name);
+  const origin = `${root}.git`;
   execFileSync("git", ["init", "-q", "-b", "main", root]);
+  git(root, "init", "--bare", "-q", "-b", "main", origin);
+  git(root, "remote", "add", "origin", origin);
   git(root, "commit", "-q", "--allow-empty", "-m", "base");
-  git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+  git(root, "push", "-q", "origin", "main");
   git(root, "checkout", "-q", "--detach");
   return root;
 }
@@ -26,13 +29,75 @@ test("a clean detached checkout at or behind origin/main proves no changes", asy
   const root = repo("clean");
   const head = git(root, "rev-parse", "HEAD");
   assert.deepEqual(await readUnchangedRepository(root, head), {
-    headOid: head, baseOid: head, baseRef: "origin/main", treeOid: git(root, "rev-parse", "HEAD^{tree}"),
+    headOid: head, baseOid: head, baseRef: "refs/remotes/origin/main", treeOid: git(root, "rev-parse", "HEAD^{tree}"),
   });
   git(root, "switch", "-q", "main");
   git(root, "commit", "-q", "--allow-empty", "-m", "upstream");
-  git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+  git(root, "push", "-q", "origin", "main");
   git(root, "checkout", "-q", "--detach", head);
   assert.ok(await readUnchangedRepository(root, head));
+});
+
+test("an explicit base uses the current origin tip after a rewrite and leaves stale tracking refs untouched", async () => {
+  const root = repo("release-base");
+  const origin = `${root}.git`;
+  const base = git(root, "rev-parse", "HEAD");
+  const target = "refs/heads/release/2.x";
+  const tracking = "refs/remotes/origin/release/2.x";
+  git(root, "push", "--quiet", "origin", `HEAD:${target}`);
+  git(root, "switch", "-q", "main");
+  git(root, "commit", "-q", "--allow-empty", "-m", "change for release");
+  git(root, "push", "-q", "origin", "main");
+  const head = git(root, "rev-parse", "HEAD");
+  assert.ok(await readUnchangedRepository(root, head));
+  assert.equal(await readUnchangedRepository(root, head, "release/2.x"), null);
+  git(root, "push", "--quiet", "origin", `HEAD:${target}`);
+  const proof = await readUnchangedRepository(root, head, "release/2.x");
+  assert.ok(proof);
+  assert.equal(proof.baseRef, tracking);
+  assert.equal(proof.baseOid, head);
+
+  git(origin, "update-ref", target, base, head);
+  assert.equal(git(root, "rev-parse", tracking), head);
+  assert.equal(await readUnchangedRepository(root, head, "release/2.x"), null);
+  assert.equal(git(root, "rev-parse", tracking), head);
+
+  git(origin, "update-ref", "-d", target, base);
+  await assert.rejects(readUnchangedRepository(root, head, "release/2.x"), /intended base could not be verified at origin/);
+  assert.equal(git(root, "rev-parse", tracking), head);
+});
+
+test("default-base proof follows origin's rewritten and renamed default without updating cached refs", async () => {
+  const root = repo("rewritten-default");
+  const origin = `${root}.git`;
+  const original = git(root, "rev-parse", "HEAD");
+  git(root, "switch", "-q", "main");
+  git(root, "commit", "-q", "--allow-empty", "-m", "change for default");
+  git(root, "push", "-q", "origin", "main");
+  const head = git(root, "rev-parse", "HEAD");
+  const tracking = "refs/remotes/origin/main";
+  git(root, "symbolic-ref", "refs/remotes/origin/HEAD", tracking);
+  assert.ok(await readUnchangedRepository(root, head));
+  git(origin, "update-ref", "refs/heads/main", original, head);
+  assert.equal(await readUnchangedRepository(root, head), null);
+  assert.equal(git(root, "rev-parse", tracking), head);
+
+  git(origin, "update-ref", "refs/heads/trunk", head);
+  git(origin, "symbolic-ref", "HEAD", "refs/heads/trunk");
+  const proof = await readUnchangedRepository(root, head);
+  assert.ok(proof);
+  assert.equal(proof.baseRef, "refs/remotes/origin/trunk");
+  assert.equal(proof.baseOid, head);
+  assert.equal(git(root, "symbolic-ref", "refs/remotes/origin/HEAD"), tracking);
+});
+
+test("a worktree edit made during the origin probe prevents no-change proof", async () => {
+  const root = repo("edit-during-origin-probe");
+  const upload = join(home, "record-probe-edit.sh");
+  writeFileSync(upload, `#!/bin/sh\nprintf 'new work\\n' > '${root}/during-probe.txt'\nexec git-upload-pack "$@"\n`, { mode: 0o755 });
+  git(root, "config", "remote.origin.uploadpack", upload);
+  assert.equal(await readUnchangedRepository(root, git(root, "rev-parse", "HEAD")), null);
+  assert.match(git(root, "status", "--porcelain"), /during-probe\.txt/);
 });
 
 test("dirty, staged, untracked, ahead, missing base and stale head never prove no changes", async () => {
@@ -50,6 +115,7 @@ test("dirty, staged, untracked, ahead, missing base and stale head never prove n
   assert.equal(await readUnchangedRepository(root, git(root, "rev-parse", "HEAD")), null);
   git(root, "update-ref", "-d", "refs/remotes/origin/main");
   git(root, "branch", "-D", "main");
+  git(`${root}.git`, "update-ref", "-d", "refs/heads/main");
   git(root, "restore", "work.txt");
   await assert.rejects(readUnchangedRepository(root, git(root, "rev-parse", "HEAD")), /default base/);
   await assert.rejects(readUnchangedRepository(join(home, "absent"), head), /status could not be read/);
@@ -63,6 +129,7 @@ for (const change of ["unstaged", "staged", "untracked"] as const) {
     git(root, "commit", "-q", "-m", "tracked base");
     git(root, "update-ref", "-d", "refs/remotes/origin/main");
     git(root, "branch", "-D", "main");
+    git(`${root}.git`, "update-ref", "-d", "refs/heads/main");
     const head = git(root, "rev-parse", "HEAD");
     // The same clean checkout cannot supply no-change proof without its base.
     await assert.rejects(readUnchangedRepository(root, head), /default base/);
@@ -91,7 +158,9 @@ test("reading the proof never takes the index lock or rewrites the index", async
   writeFileSync(join(root, "tracked.txt"), "same content\n");
   git(root, "add", "tracked.txt");
   git(root, "commit", "-q", "-m", "base");
-  git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+  git(root, "init", "--bare", "-q", "-b", "main", `${root}.git`);
+  git(root, "remote", "add", "origin", `${root}.git`);
+  git(root, "push", "-q", "origin", "main");
   git(root, "checkout", "-q", "--detach");
   // Same bytes, new mtime: the index's cached stat data no longer matches the file, which is
   // exactly what makes a plain `git status` refresh and write the index.

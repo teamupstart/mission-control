@@ -1,7 +1,9 @@
+import { HEADLESS_SHORTCUTS, keycap, type ChipSlot } from "@shared/headless-shortcuts.ts";
 import { launcherKindLabel, type LauncherMenuRow } from "@shared/launcher-menu.ts";
 import type { TaskKind } from "@shared/types.ts";
-import type { LauncherState, TaskProposal } from "./launcher-model.ts";
+import type { ChipFocus, LauncherState, TaskProposal } from "./launcher-model.ts";
 import type { ChipFacts, PickOption } from "./launcher-routes.ts";
+import { SLOT_ORDER, slotViews, type SlotView } from "./launcher-slots.ts";
 
 /**
  * The launcher's three trees: the first menu and the task chip (drawn in the band under the
@@ -23,10 +25,19 @@ export interface LauncherElements {
 
 export const MENU_TITLE = "Mission Control · What's next?";
 export const MENU_HINT = "↑↓ choose · ⏎ select · or just start typing";
-/** The chip's key hint. Esc goes back to the menu when the chip was picked from it, and cancels otherwise. */
-export function chipKeys(when: "now" | "backlog", fromMenu: boolean): string {
+/**
+ * The chip's key hint. Esc goes back to the menu when the chip was picked from it, and cancels otherwise.
+ * From the prompt it names Tab, which walks the slots; on a slot it names the arrows. `chords` is the
+ * chord line (with `modv2-keys` on), which the prompt's hint ends with.
+ */
+export function chipKeys(when: "now" | "backlog", fromMenu: boolean, focus?: ChipFocus, listOpen = false, chords: string | null = null): string {
   const enter = when === "backlog" ? "⏎ save to backlog" : "⏎ start now";
-  return [enter, "⇥ details", fromMenu ? "esc back" : "esc cancel"].join(" · ");
+  const leave = fromMenu ? "esc back" : "esc cancel";
+  if (listOpen) return ["↑↓ choose", "⏎ pick", "esc close"].join(" · ");
+  if (focus === "more") return ["→ open details", "⇥ next", enter, "esc to prompt"].join(" · ");
+  if (focus === "model") return ["←→ change", "⏎ list", "⇥ next", "esc to prompt"].join(" · ");
+  if (focus !== undefined) return ["←→ change", "⇥ next", enter, "esc to prompt"].join(" · ");
+  return [enter, "⇥ agent, model, after work", leave, ...(chords ? [chords] : [])].join(" · ");
 }
 export const CHIP_KEYS_NOW = chipKeys("now", false);
 export const CHIP_KEYS_BACKLOG = chipKeys("backlog", false);
@@ -45,7 +56,7 @@ export const PICKER_TITLE = "Task details";
 /** Shown on the chip when the engine would not place the Task details pane; the cause goes to the debug log. */
 /** Shown on the chip when Tab is pressed over a pasted block or an attached image, which Task details cannot lift out of the box. */
 export const PICKER_BLOCKED = "Task details cannot open while the box holds a pasted block or an image. Press Enter to file it as it is, or clear the box and press Tab again.";
-export const PICKER_FAILED = "The Task details pane could not open. Press Tab to try again.";
+export const PICKER_FAILED = "The Task details pane could not open. Press Tab to reach More, then → to try again.";
 export const REPO_ENTRY_PLACEHOLDER = "a repository name or path, then Enter";
 export const PICKER_HINT = "↑↓ change · Tab next field · Esc done";
 
@@ -98,11 +109,105 @@ export function afterWorkLabel(task: TaskProposal, facts: ChipFacts): string | n
   return chosen && chosen.value !== "none" ? chosen.label : null;
 }
 
-/** The chip's first line: kind, repo, After work, and the backlog when it is chosen. */
+/** The chip's first line: the kind and the repo. Agent, Model and After work are slots of their own below it. */
 export function chipSummary(task: TaskProposal, facts: ChipFacts, repoName: string | null): string {
   const repo = task.repo === null ? repoName : (facts.repos.find((option) => option.value === task.repo)?.label ?? task.repo);
-  const then = afterWorkLabel(task, facts);
-  return [launcherKindLabel(task.kind), repo ?? "choose a repo", ...(then ? [`then ${then}`] : [])].join(" · ");
+  return [launcherKindLabel(task.kind), repo ?? "choose a repo"].join(" · ");
+}
+
+/** The slot's key on the band, stable across redraws. */
+const slotKey = (slot: ChipSlot | "more"): string => `chip:slot:${slot}`;
+
+/**
+ * One slot: `Agent < Claude Code >`, its label dim and its value bold when it holds the keyboard. A slot
+ * with one choice is dim plain text without arrows, as is the reason it has no other. A leading `▸`
+ * marks the focused slot, so it reads without colour. The Model slot adds its place (`3 of 6`).
+ */
+function drawSlot(ui: LauncherElements, view: SlotView, focused: boolean, onFocus: () => void): unknown {
+  const key = slotKey(view.slot);
+  const mark = ui.Text({ key: `${key}:mark`, color: "claude", children: focused ? "▸ " : "  " });
+  const label = ui.Text({ key: `${key}:label`, dimColor: !focused, bold: focused, children: `${view.label} ` });
+  const place = view.position === null ? "" : ` · ${view.position} of ${view.choices.length}`;
+  const body = view.cycles
+    ? [
+        ui.Text({ key: `${key}:left`, dimColor: !focused, children: "< " }),
+        ui.Text({ key: `${key}:value`, bold: focused, children: `${view.shown}${place}` }),
+        ui.Text({ key: `${key}:right`, dimColor: !focused, children: " >" }),
+      ]
+    : [ui.Text({ key: `${key}:value`, dimColor: true, children: view.reason ? `${view.shown} (${view.reason})` : view.shown })];
+  return ui.Button({
+    key,
+    label: view.label,
+    plain: true,
+    onPress: onFocus,
+    children: ui.Box({ key: `${key}:box`, flexDirection: "row", flexShrink: 0, children: [mark, label, ...body] }),
+  });
+}
+
+/** What the chip's slot row and its key hint need beyond the task: where the keyboard is, and what to press. */
+export interface ChipControls {
+  /** The chord line of the hint, or `null` when `modv2-keys` is off. */
+  chords: string | null;
+  /** A slot was pressed with the mouse. */
+  onFocus: (target: ChipSlot) => void;
+  /** More was pressed with the mouse: the same opening the arrow key does. */
+  onOpenMore: () => void;
+  /** A row of the open Model list was pressed. */
+  onPickModel: (value: string) => void;
+}
+
+const CHORD_WORD: Readonly<Record<ChipSlot, string>> = { agent: "agent", model: "model", afterWork: "after work" };
+
+/**
+ * The hint's chord line, from the chords the person has bound (`boundChords`): `⌃x a agent · ⌃x m model
+ * · ⌃x w after work`. A chord bound nowhere is left out, so the hint never names a key that does nothing.
+ * `null` when none is bound, and with `modv2-keys` off the caller never asks.
+ */
+export function chordHint(bound: ReadonlyMap<string, string>): string | null {
+  const parts = HEADLESS_SHORTCUTS.flatMap((shortcut) => {
+    if (shortcut.target.kind !== "chip") return [];
+    const chord = bound.get(shortcut.command);
+    return chord ? [`${keycap(chord)} ${CHORD_WORD[shortcut.target.slot]}`] : [];
+  });
+  return parts.length === 0 ? null : parts.join(" · ");
+}
+
+export const NO_CONTROLS: ChipControls = { chords: null, onFocus: () => undefined, onOpenMore: () => undefined, onPickModel: () => undefined };
+
+/**
+ * The slot row: Agent, Model, After work and More, filling the banner's width. A slot is never cut: on a
+ * narrower screen the row wraps onto the next line instead.
+ */
+function drawSlots(ui: LauncherElements, task: TaskProposal, facts: ChipFacts, focus: ChipFocus | undefined, controls: ChipControls): unknown {
+  const views = slotViews(task, facts);
+  const slots = SLOT_ORDER.map((slot) => drawSlot(ui, views[slot], focus === slot, () => controls.onFocus(slot)));
+  const more = ui.Button({
+    key: slotKey("more"),
+    label: "More",
+    plain: true,
+    onPress: () => controls.onOpenMore(),
+    children: ui.Box({ key: `${slotKey("more")}:box`, flexDirection: "row", flexShrink: 0, children: [
+      ui.Text({ key: `${slotKey("more")}:mark`, color: "claude", children: focus === "more" ? "▸ " : "  " }),
+      ui.Text({ key: `${slotKey("more")}:label`, dimColor: focus !== "more", bold: focus === "more", children: "More >" }),
+    ] }),
+  });
+  return ui.Box({ key: "chip:slots", flexDirection: "row", flexWrap: "wrap", columnGap: 1, width: "100%", children: [...slots, more] });
+}
+
+/** The Model slot's list: every choice under the slot row, the highlighted one marked. */
+function drawModelList(ui: LauncherElements, view: SlotView, highlight: number, controls: ChipControls): unknown {
+  const rows = view.choices.map((choice, i) => ui.Button({
+    key: `chip:model:${i}`,
+    label: choice.label,
+    plain: true,
+    onPress: () => controls.onPickModel(choice.value),
+    children: [
+      ui.Text({ key: `chip:model:${i}:mark`, color: "claude", children: i === highlight ? "  › " : "    " }),
+      ui.Text({ key: `chip:model:${i}:label`, bold: i === highlight, children: choice.label }),
+      ...(choice.value === view.current ? [ui.Text({ key: `chip:model:${i}:now`, dimColor: true, children: " (now)" })] : []),
+    ],
+  }));
+  return ui.Box({ key: "chip:modellist", flexDirection: "column", children: rows });
 }
 
 export function drawChip(
@@ -112,6 +217,7 @@ export function drawChip(
   repoName: string | null,
   /** The description lifted out of the prompt box while Task details holds the keyboard. */
   kept: string | null = null,
+  controls: ChipControls = NO_CONTROLS,
 ): unknown {
   const task = state.task;
   const lines: unknown[] = [
@@ -125,11 +231,13 @@ export function drawChip(
     lines.push(drawProgress(ui, state.progress ?? CHIP_FILING));
     return ui.Box({ key: "launcher", flexDirection: "column", paddingX: 1, marginTop: 1, children: lines });
   }
+  lines.push(drawSlots(ui, task, facts, state.focus, controls));
+  if (state.modelList !== undefined) lines.push(drawModelList(ui, slotViews(task, facts).model, state.modelList, controls));
   // The prompt box is empty while Task details is open, so the chip shows the words it is keeping.
   if (kept !== null) lines.push(ui.Text({ key: "chip:kept", dimColor: true, wrap: "truncate-end", children: `  "${kept}"` }));
   if (state.error) lines.push(ui.Text({ key: "chip:error", color: "warning", children: `  ${state.error}` }));
   // A chip picked from the menu goes back to it on Esc, so its hint says back rather than cancel.
-  const keys = chipKeys(task.when === "backlog" ? "backlog" : "now", state.from !== undefined);
+  const keys = chipKeys(task.when === "backlog" ? "backlog" : "now", state.from !== undefined, state.focus, state.modelList !== undefined, controls.chords);
   const ask = `${describePrompt(task.kind)} · `;
   lines.push(ui.Text({ key: "chip:keys", dimColor: true, children: `  ${ask}${keys}` }));
   return ui.Box({ key: "launcher", flexDirection: "column", paddingX: 1, marginTop: 1, children: lines });
@@ -153,7 +261,7 @@ function drawProgress(ui: LauncherElements, text: string): unknown {
 
 /** A field of the picker: what it is called, its choices, and which one stands. */
 export interface PickerField {
-  key: "kind" | "repo" | "afterWork" | "when";
+  key: "kind" | "repo" | "when";
   label: string;
   options: PickOption[];
   value: string;
@@ -167,7 +275,7 @@ export const WHEN_OPTIONS: PickOption[] = [
   { value: "backlog", label: "Save to backlog" },
 ];
 
-/** The picker's fields, each with at least one choice; a field with nothing to choose is left out. */
+/** Task details' fields: the kind, the repository (outside one) and When. Agent, Model and After work are on the chip. */
 export function pickerFields(task: TaskProposal, facts: ChipFacts, kinds: readonly PickOption[]): PickerField[] {
   const fields: PickerField[] = [{ key: "kind", label: "Kind", options: [...kinds], value: task.kind }];
   if (facts.repos.length > 0) {
@@ -176,7 +284,6 @@ export function pickerFields(task: TaskProposal, facts: ChipFacts, kinds: readon
     const options = task.repo === null ? [REPO_UNCHOSEN, ...facts.repos] : facts.repos;
     fields.push({ key: "repo", label: "Repo", options, value: task.repo ?? REPO_UNCHOSEN.value });
   }
-  if (facts.afterWork.length > 1) fields.push({ key: "afterWork", label: "After work", options: facts.afterWork, value: task.afterWork ?? facts.afterWork[0]!.value });
   fields.push({ key: "when", label: "When", options: WHEN_OPTIONS, value: task.when });
   return fields;
 }
@@ -202,6 +309,8 @@ export function drawPicker(
   fields: readonly PickerField[],
   onSelect: (field: PickerField["key"], value: string) => void,
   repoEntry: RepoEntry | null = null,
+  /** The field the pane opens on: the repository after a refusal about it, else the first field. */
+  opensOn: "repo" | null = null,
 ): unknown {
   const labels = [...fields.map((field) => field.label), ...(repoEntry ? [repoEntry.label] : [])];
   const width = Math.max(...labels.map((label) => label.length));
@@ -210,7 +319,7 @@ export function drawPicker(
     label: `${field.label.padEnd(width)}  `,
     options: field.options,
     value: field.value,
-    ...(i === 0 ? { autoFocus: true } : {}),
+    ...((opensOn === "repo" ? field.key === "repo" : i === 0) ? { autoFocus: true } : {}),
     onSelect: (value: string) => onSelect(field.key, value),
   }));
   if (repoEntry) {
@@ -222,6 +331,7 @@ export function drawPicker(
       label: `${repoEntry.label.padEnd(width)}  `,
       placeholder: REPO_ENTRY_PLACEHOLDER,
       value: repoEntry.value,
+      ...(opensOn === "repo" && !fields.some((field) => field.key === "repo") ? { autoFocus: true } : {}),
       submitLabel: "use",
       onInput: typed,
       onSubmit: typed,

@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
+import { deferred } from "./helpers/deferred.ts";
+import { prEditHookFixture } from "./helpers/pr-edit-hook-fixture.ts";
 import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 
 // agy keeps everything under `$HOME/.gemini` (`agyGeminiDir`): its conversation store, its
@@ -1692,6 +1694,92 @@ test("images travel as base64 blocks ahead of the text, when agy accepts them", 
 });
 
 // ---- permissions -----------------------------------------------------------------------
+
+test("Antigravity rejects a stale PR edit before approval and uses the command checkout for current edits", async t => {
+  const edit = prEditHookFixture(t);
+  const server = new FakeAcp(replies());
+  const { handle, events, drained } = await launch(server);
+  t.after(async () => { await handle.stop(); await drained; });
+  const askForEdit = (toolCallId: string, command: string) => server.request("session/request_permission", {
+    sessionId: SESSION, options: AGY_OPTIONS,
+    toolCall: { toolCallId, name: "run_command", title: "Update the review title", kind: "execute",
+      status: "pending", rawInput: { CommandLine: command, Cwd: "/work/second" } },
+  });
+
+  const stale = askForEdit("stale", edit.staleCommand);
+  await until(() => server.responseTo(stale) !== undefined, "the stale PR edit refusal");
+  assert.deepEqual(server.responseTo(stale), {
+    jsonrpc: "2.0", id: stale, error: { code: -32000, message: edit.reason },
+  });
+  assert.equal(events.some(event => event.kind === "request"), false);
+
+  const current = askForEdit("current", edit.currentCommand);
+  await until(() => events.some(event => event.kind === "request"), "ordinary approval for the current PR edit");
+  const request = events.find(event => event.kind === "request")?.request;
+  assert.equal(request?.kind, "approval");
+  assert.match(request.prompt, /Update the review title/);
+  assert.equal(server.responseTo(current), undefined, "the current edit should wait for ordinary approval");
+  await handle.answer(request.id, { kind: "option", number: 1, label: "Yes" });
+  assert.deepEqual(server.responseTo(current), {
+    jsonrpc: "2.0", id: current, result: { outcome: { outcome: "selected", optionId: "allow" } },
+  });
+  edit.assertRequests("gemini", SESSION, "/work/second");
+});
+
+test("Gemini SDK cancels a pending PR edit check when its turn is interrupted", { timeout: 5_000 }, async t => {
+  const checking = deferred();
+  const allowEdit = deferred();
+  const edit = prEditHookFixture(t, () => {
+    checking.resolve();
+    return allowEdit.promise;
+  });
+  const server: FakeAcp = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle, events, drained } = await launch(server);
+  t.after(async () => { allowEdit.resolve(); await handle.stop(); await drained; });
+  assert.equal(await handle.send({ text: "Update the pull request" }), "started");
+  const id = server.request("session/request_permission", {
+    sessionId: SESSION, options: AGY_OPTIONS,
+    toolCall: { toolCallId: "pr-edit-pending", name: "run_command", title: "Update the review title", kind: "execute",
+      status: "pending", rawInput: { CommandLine: edit.currentCommand, Cwd: "/work/repo" } },
+  });
+  await checking.promise;
+  await handle.interrupt();
+  assert.deepEqual(server.calls("session/cancel").map(call => call.params), [{ sessionId: SESSION }]);
+  assert.equal(server.responseTo(id), undefined);
+  server.finishPrompt({ stopReason: "cancelled" });
+  await until(() => kinds(events, "turn_done").length === 1, "the interrupted turn's turn_done");
+  assert.equal(await handle.send({ text: "Start a new turn" }), "started");
+
+  allowEdit.resolve();
+  await until(() => server.responseTo(id) !== undefined || kinds(events, "request").length > 0, "the pending edit's outcome");
+  assert.deepEqual(server.responseTo(id), { jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } });
+  assert.equal(kinds(events, "request").length, 0);
+});
+
+test("Antigravity never answers a pending PR edit on a replacement connection", { timeout: 5_000 }, async t => {
+  const checking = deferred();
+  const allowEdit = deferred();
+  const edit = prEditHookFixture(t, () => {
+    checking.resolve();
+    return allowEdit.promise;
+  });
+  const original = new FakeAcp(replies({ initialize: REMOTE_INIT }));
+  const replacement = new FakeAcp(replies({ initialize: REMOTE_INIT, "session/new": { sessionId: SECOND } }));
+  const { handle, events, drained } = await launchOn([original, replacement], { residentMcp: pinned() });
+  t.after(async () => { allowEdit.resolve(); await handle.stop(); await drained; });
+  const id = original.request("session/request_permission", {
+    sessionId: SESSION, options: AGY_OPTIONS,
+    toolCall: { toolCallId: "pending-on-old-connection", name: "run_command", kind: "execute",
+      status: "pending", rawInput: { CommandLine: edit.currentCommand, Cwd: "/work/repo" } },
+  });
+  await checking.promise;
+  assert.ok(handle.clearContext);
+  await handle.clearContext();
+  allowEdit.resolve();
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(replacement.responseTo(id), undefined);
+  assert.equal(kinds(events, "request").length, 0);
+});
 
 function ask(server: FakeAcp, sessionId = SESSION, options: unknown[] = AGY_OPTIONS): string {
   return server.request("session/request_permission", {

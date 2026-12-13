@@ -347,9 +347,9 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       const names = small.map(tool => tool.name);
       // Preserve the original stdio surface alongside the settings and spoken reply operations.
       const existing = names.filter(name => name !== "mission_settings" && name !== "spoken_reply").sort();
-      // Changes only when a tool is added to or removed from the stdio surface (last: copilot_show).
+      // Changes only when a tool is added to or removed from the stdio surface (last: pull request writing and draft staging).
       assert.equal(createHash("sha256").update(existing.join("\n")).digest("hex"),
-        "21aee260e2d5501ad5e115781fb0c3a39f0164e29d4a32f7874775216ee46afb");
+        "55e4be303e13918f49b90c2fbbd1553f8ef33ca56d722a90e79baf5dd12bf519");
       assert.equal(names.length, existing.length + 2);
       assert.deepEqual(await call(claude, { operation: "find", query: "synthetic preference" }), {
         ok: true, operation: "find", matches: [{ key: "fixture.synthetic", access: "read-write", label: "Synthetic preference" }],
@@ -695,6 +695,18 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     assert.equal(saved.showTranscript, initial.showTranscript);
   });
 
+  await t.test("the session settings tool reads Speech speed and saves 1% and 99% without changing neighboring Voice preferences", async t => {
+    const key = "voice.speech.speedIncrease";
+    const before = getVoiceConfig();
+    t.after(() => setVoiceConfig({ speech: { speedIncrease: before.speech.speedIncrease } }));
+    await assertPreference(key, 25);
+    for (const speedIncrease of [1, 99]) {
+      await setPreference(key, speedIncrease);
+      await assertPreference(key, speedIncrease);
+      assert.deepEqual(getVoiceConfig(), { ...before, speech: { ...before.speech, speedIncrease } });
+    }
+  });
+
   await t.test("Away and shaping limits validate each leaf and preserve neighboring settings", async t => {
     setAwayConfig({ away: true }, 1_800_000_000_000);
     const awayCases = [
@@ -828,6 +840,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     for (const [key, destination] of [
       ["workflows.liveEnabled", "Workflows"], ["workflows.checksEnabled", "Workflows"], ["workflows.autoTrustRepos", "Workflows"],
       ["reports.muted", "Reports"], ["settings.restore", "Restore"], ["telemetry.user", "Telemetry"],
+      ["skills.pullRequestSkillMarkdown", "Skills"],
     ]) {
       await call(claude, { ...get, key }, "protected", `Manage this setting in Settings > ${destination}.`);
       await call(claude, { ...set, key, value: { credential: "private" } }, "protected",

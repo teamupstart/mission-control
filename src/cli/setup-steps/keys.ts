@@ -45,7 +45,7 @@ export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
 
 /** The chords a person presses: the whole set in short on a first run, else each one, the first four named. */
 function chordList(chords: readonly string[]): string {
-  if (chords.length === HEADLESS_SHORTCUTS.length) return `${chords.length} chords (ctrl+x i, d, 1-9, r 1-9, ], [, /)`;
+  if (chords.length === HEADLESS_SHORTCUTS.length) return `${chords.length} chords (ctrl+x i, d, a, m, w, 1-9, r 1-9, ], [, /)`;
   const named = chords.slice(0, 4).join(", ") + (chords.length > 4 ? ", …" : "");
   return chords.length === 1 ? named : `${chords.length} chords (${named})`;
 }

@@ -2,13 +2,14 @@ import { Fragment } from "react";
 import { ENFORCEMENT_LABEL, enforcementHint, PULL_REQUEST_SKILL } from "@shared/skills.ts";
 import { agentList } from "@shared/agent.ts";
 import { capabilitiesFor, skillLoadingAgents, skillsAgents, visibleAgentTypes } from "@shared/harness-capabilities.ts";
-import { GEMINI_INTEGRATION_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { GEMINI_INTEGRATION_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import type { SettingsScopeId } from "@shared/settings-registry.ts";
 import type { AgentType, SkillRow, SkillsView } from "@shared/types.ts";
 import type { SkillsState } from "../useSkills.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { PullRequestWritingEditor } from "./PullRequestWritingEditor.tsx";
 
 // The skills catalog, as a settings section. Rows are the `.kb-row` shape the
 // keyboard editor already uses - label, description, control - because that is what
@@ -227,6 +228,7 @@ export function SkillsPanel({ state }: { state: SkillsState }): React.JSX.Elemen
   const { view, update, error } = state;
   const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
   const sessionScopedSkills = useFeatureFlag(SESSION_SCOPED_SKILLS_FLAG_ID);
+  const pullRequestWriting = useFeatureFlag(PULL_REQUEST_WRITING_FLAG_ID);
   const audience = skillsAudience(geminiEnabled);
   const { unskilled } = audience;
   const draftPreference = (
@@ -243,6 +245,26 @@ export function SkillsPanel({ state }: { state: SkillsState }): React.JSX.Elemen
       </div>
     </div>
   );
+  const pullRequestPreferences = (
+    <Fragment key="pull-request-preferences">
+      {draftPreference}
+      {pullRequestWriting && <PullRequestWritingEditor />}
+    </Fragment>
+  );
+  const catalogRows = view?.skills.map((row) => (
+    <SkillRowView
+      key={`skill-${row.id}`}
+      row={row}
+      unskilled={unskilled}
+      skilled={audience.skilled}
+      disabled={!view.enabled}
+      perSession={view.delivery !== null}
+      onToggle={(on) => void update({ skills: { [row.id]: on } })}
+    />
+  )) ?? [];
+  const pullRequestIndex = view?.skills.findIndex((row) => row.id === PULL_REQUEST_SKILL) ?? -1;
+  // Keep one keyed sibling as the catalog arrives so the open editor retains its draft.
+  catalogRows.splice(pullRequestIndex < 0 ? catalogRows.length : pullRequestIndex + 1, 0, pullRequestPreferences);
 
   return (
     <section className="settings-section">
@@ -332,22 +354,7 @@ export function SkillsPanel({ state }: { state: SkillsState }): React.JSX.Elemen
           `skills/catalog` anchor is the settings-search jump target for the catalog as a
           whole - the per-skill rows are dynamic and are not indexed individually. */}
       <div className="skills-list" data-anchor="skills/catalog">
-        {view?.skills.map((row) => (
-          <Fragment key={row.id}>
-            <SkillRowView
-              row={row}
-              unskilled={unskilled}
-              skilled={audience.skilled}
-              disabled={!view.enabled}
-              perSession={view.delivery !== null}
-              onToggle={(on) => void update({ skills: { [row.id]: on } })}
-            />
-            {row.id === PULL_REQUEST_SKILL && (
-              draftPreference
-            )}
-          </Fragment>
-        ))}
-        {!view?.skills.some((row) => row.id === PULL_REQUEST_SKILL) && draftPreference}
+        {catalogRows}
       </div>
 
       {view && view.skills.length === 0 && (

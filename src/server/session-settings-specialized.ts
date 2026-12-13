@@ -31,7 +31,7 @@ import { launcherPromptEnabled, setLauncherPrompt } from "./home-dispatch/config
 import { getRepoIndexConfig, repositoryIndexEnvironmentOverride } from "./repo-index-config.ts";
 import { InvalidSettingValue, ProtectedSettingValue, type SettingDescriptor, type SettingScalar } from "./settings-dispatcher.ts";
 import { applyShapingIntent, getShapingConfig } from "./shaping/index.ts";
-import { getSkillsConfig } from "./skills/config.ts";
+import { getSkillsDeliveryConfig } from "./skills/config.ts";
 import { bindTypedSettings, choices, field } from "./typed-settings.ts";
 import { setVoiceConfirmation, setVoiceIndicator, storedVoiceUi } from "./ui-config.ts";
 import { getVoiceConfig, setVoiceConfig } from "./voice/config.ts";
@@ -202,6 +202,7 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
       field("voice", "cancelWindow.seconds", "voice-cancel-window", { label: "Voice cancel window in seconds" }),
       field("voice", "whenUnsure", "voice-when-unsure", { choices: choices(VOICE_WHEN_UNSURE) }),
       field("voice", "speech.playback", "voice-spoken-replies", { label: "Speak replies aloud" }),
+      field("voice", "speech.speedIncrease", "voice-speech-speed"),
       ...([
         ["workStarted", "Work started"],
         ["completionAcknowledgment", "Completion acknowledgment"],
@@ -297,7 +298,7 @@ export function specializedSettings(owners: {
 }
 
 function effectiveWorkflowDefault(kind: HarnessLaunchedTaskKind, defaults: KindWorkflowDefaults): string | null {
-  return taskDefaultWorkflowId(kind, defaults, kind === "plan" ? getSkillsConfig().planStorage : undefined);
+  return taskDefaultWorkflowId(kind, defaults, kind === "plan" ? getSkillsDeliveryConfig().planStorage : undefined);
 }
 
 export function workflowDefaultSettings(

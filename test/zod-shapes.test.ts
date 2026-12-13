@@ -1,3 +1,4 @@
+import { SkillsConfigPatchSchema, SkillsConfigSchema } from "../src/shared/skills-config.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { z } from "zod";
@@ -13,8 +14,6 @@ import {
   InspectorConfigSchema,
   ShippingConfigPatchSchema,
   ShippingConfigSchema,
-  SkillsConfigPatchSchema,
-  SkillsConfigSchema,
   UiConfigPatchSchema,
   UiConfigSchema,
 } from "../src/shared/protocol.ts";

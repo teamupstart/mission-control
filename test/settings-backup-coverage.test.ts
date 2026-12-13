@@ -10,7 +10,7 @@ import {
   SETTINGS_BACKUP_DOMAINS,
   SETTINGS_BACKUP_DOMAIN_IDS,
 } from "../src/shared/settings-backup-domains.ts";
-import { SkillsConfigSchema } from "../src/shared/protocol.ts";
+import { SkillsConfigSchema } from "../src/shared/skills-config.ts";
 import { getAppConfig } from "../src/server/db.ts";
 import { SETTINGS_BACKUP_CATALOGS } from "../src/server/settings-backups/catalogs.ts";
 import {
@@ -205,6 +205,7 @@ test("the initial app_config key and value-class partition is pinned", () => {
   }
   assert.deepEqual(APP_CONFIG_ENTRIES.skills.classification.fields, {
     alwaysDraftPr: "setting",
+    pullRequestSkillMarkdown: "setting",
     enabled: "setting",
     defaultSkillEnabled: "setting",
     globalInstall: "setting",
@@ -282,6 +283,7 @@ test("mixed config snapshots include settings and exclude derived or operational
     enabled: true,
     defaultSkillEnabled: true,
     alwaysDraftPr: true,
+    pullRequestSkillMarkdown: "## Impact",
     commitPlanHtml: true,
     planStorage: "local",
     grillFirstKinds: ["plan"],
@@ -293,6 +295,7 @@ test("mixed config snapshots include settings and exclude derived or operational
     enabled: true,
     defaultSkillEnabled: true,
     alwaysDraftPr: true,
+    pullRequestSkillMarkdown: "## Impact",
     commitPlanHtml: true,
     planStorage: "local",
     grillFirstKinds: ["plan"],

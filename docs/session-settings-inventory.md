@@ -67,6 +67,7 @@ follow the dashboard's feature and build gates.
 | `voice-focus-bring-forward` | 3 | Read/write | `voice.focusBringsForward` lets a voice focus ("focus Steve", "switch to Steve", "swap to Steve") bring Mission Control forward over another app. Off by default: the conversation is prepared behind it and a notice says to switch. |
 | `voice-focus-spoken` | 3 | Read/write | `voice.focusSpoken` speaks one short line after a voice focus, in Mission Control's voice, while Speak replies aloud is on. On by default. |
 | `voice-plan-forms` | 3 | Read/write | `voice.planFormsByVoice` controls form filling. Submission still requires a separate operator gesture. |
+| `voice-speech-speed` | 3 | Read/write | `voice.speech.speedIncrease` adjusts [Speech speed](voice.md#speech-speed) for Mission Control voices. |
 | `voice-heard-log` | 3 | Read/write and action | `voice.heardLog` keeps the text of what voice heard for seven days. A session can turn it off. Turning it on requires the operator because it keeps ambient speech. Clear log is an operator action in Settings > Voice. |
 | `voice-custom-words` | 3 | Read/write | `voice.customWords` is a versioned replacement of the whole custom word list: each entry's `word`, up to five `heardAs` forms and a `boost` of `gentle`, `normal` or `strong`. Available while the `voice` and `voice-custom-words` flags are on. A write states the voice config revision it replaces. |
 | `grill-first-defaults` | 2 | Read/write | `skills.grillFirstKinds`, a versioned replacement of the task-kind list |
@@ -81,6 +82,7 @@ follow the dashboard's feature and build gates.
 | `skills-plan-html` | 2 | Read/write | Skills config `commitPlanHtml` |
 | `skills-catalog` | 3 | Read/write | One boolean per shipped catalog entry using the link reconciler. The stored default supplies legacy inheritance. Reload is an action. |
 | `skills-always-draft-pr` | 2 | Read/write | Skills config `alwaysDraftPr` |
+| `skills-pull-request-writing` | 2 | Protected | `skills.pullRequestSkillMarkdown` is offered while the `pull-request-writing` flag is on. Only the operator edits it in Settings > Skills so an author session cannot change the writing requirements for its own review. |
 | `standing-instructions-default` | 3 | Protected | Standing-instructions owner, operator-authored instructions injected into launches |
 | `standing-instructions-repositories` | 3 | Protected | Standing-instructions owner, repository-scoped launch instructions and removal |
 | `reports-guidance` | 2 | Protected | Free-form report guidance supplies tool instructions to future sessions across repositories. Edit it in Settings > Reports. |

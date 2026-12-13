@@ -255,6 +255,7 @@ export class VoiceStateStore {
       directory: this.speechDirectory,
       now: this.deps.now, wallNow: this.deps.wallNow, setTimer: this.deps.setTimer, clearTimer: this.deps.clearTimer,
       synthesizer: this.deps.speechBackend?.synthesizer,
+      speechSpeed: () => 1 + this.deps.config().speech.speedIncrease / 100,
       claims: this.deps.announcementClaims,
       // Holding the talk key defers an announcement; release (the next publish) starts it.
       holdAnnouncements: () => this.state().mode === "push-to-talk",

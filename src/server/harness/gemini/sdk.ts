@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { extname } from "node:path";
+import { extname, resolve } from "node:path";
 import type { PaneOption, PermissionMode, SdkSendDisposition, ThinkingLevel } from "@shared/types.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { agyBilling, type AgyBilling } from "./pricing.ts";
 import { opensPullRequest, pullRequestUrlsIn } from "@shared/pr-command.mjs";
+import { pullRequestEditRefusal } from "@shared/hook-bridge.mjs";
 import { injectionFingerprint } from "../../injections.ts";
 import { OPERATOR_INPUT_TOOLS } from "../../ask-channel-prompt.ts";
 import { EventStream } from "../../sdk/event-stream.ts";
@@ -1431,19 +1432,36 @@ class GeminiSdkSession implements SdkSessionHandle {
    * no file system and no terminal, so anything else is refused by name rather than left
    * hanging - an error the agent can read beats a turn that never moves again.
    */
-  onRequest = (method: string, id: RequestId, params: unknown): void => {
+  onRequest = async (method: string, id: RequestId, params: unknown): Promise<void> => {
     if (method !== ACP_METHODS.requestPermission) {
       this.client.respondError(id, -32601, `Mission Control does not provide ${method}`);
       return;
     }
     const p = params as AcpRequestPermissionParams | undefined;
+    const turn = this.turn;
     const cancelled: AcpRequestPermissionResponse = { outcome: { outcome: "cancelled" } };
     if (!p || typeof p.sessionId !== "string" || p.sessionId !== this.sessionId || this.stopped || !p.toolCall
-      || this.turn?.cancelling) {
+      || turn?.cancelling) {
       // A retired conversation, one this card never bound, or a turn already interrupted:
       // nobody is waiting to answer it.
       this.client.respond(id, cancelled);
       return;
+    }
+    const raw = p.toolCall.rawInput as { CommandLine?: unknown; Cwd?: unknown } | undefined;
+    const command = typeof raw?.CommandLine === "string" ? raw.CommandLine : p.toolCall.title;
+    const cwd = typeof raw?.Cwd === "string" ? resolve(this.config.cwd, raw.Cwd) : this.config.cwd;
+    const edit = p.toolCall.kind === "execute" ? pullRequestEditRefusal(command, "gemini", p.sessionId, cwd) : null;
+    if (edit) {
+      const client = this.client;
+      const refusal = await edit;
+      if (client !== this.client || p.sessionId !== this.sessionId || this.stopped || this.turn !== turn || turn?.cancelling) {
+        client.respond(id, cancelled);
+        return;
+      }
+      if (refusal) {
+        client.respondError(id, -32000, refusal);
+        return;
+      }
     }
     let rows: ReturnType<typeof permissionRows>;
     let prompt: string;

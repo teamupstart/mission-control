@@ -16,7 +16,7 @@ import { join, relative, resolve } from "node:path";
 import { HARNESS_CAPABILITIES } from "@shared/harness-capabilities.ts";
 import type { SessionSkillsSpec } from "@shared/harness-capabilities.ts";
 import { stateDir } from "@shared/harness-runtime.mjs";
-import type { SkillsConfig } from "@shared/protocol.ts";
+import type { SkillsDeliveryConfig } from "./config.ts";
 import { SKILL_DIR_PREFIXES, missionSkillDirName, skillIdFromDirName } from "@shared/skills.ts";
 import type { AgentType, Session } from "@shared/types.ts";
 import { readCatalog, skillSourceDir, type Catalog } from "./catalog.ts";
@@ -362,7 +362,7 @@ function keyFor(owner: SessionBundleOwner): string {
 export interface MaterializeInput {
   agent: AgentType;
   owner: SessionBundleOwner;
-  config: SkillsConfig;
+  config: SkillsDeliveryConfig;
   catalog?: Catalog;
   now?: number;
 }
@@ -432,7 +432,7 @@ function abandoned(dir: string, now: number): boolean {
  * bumps the config to that same generation when `changed`, which is what owes live sessions a
  * reload.
  */
-export function updateLiveBundles(config: SkillsConfig, catalog: Catalog, generation: number, now = Date.now()): BundleWriteResult {
+export function updateLiveBundles(config: SkillsDeliveryConfig, catalog: Catalog, generation: number, now = Date.now()): BundleWriteResult {
   const out: BundleWriteResult = { changed: false, problems: [] };
   // Nothing is known about the catalog, so nothing is changed: an unreadable catalog would
   // otherwise read as "every skill was removed" and empty every live session's folder.
@@ -582,6 +582,14 @@ export function sessionBundleFor(session: { id: string }): SessionBundleManifest
     if (manifest) return manifest;
   }
   return null;
+}
+
+/** Native copies retain their content digest across daemon upgrades and restarts. */
+export function sessionSkillCopyIsCurrent(session: { id: string }, id: string): boolean {
+  const bundle = sessionBundleFor(session);
+  if (!bundle?.skills.includes(id)) return true;
+  try { return bundle.digests[id] === digestTree(skillSourceDir(id)); }
+  catch { return false; }
 }
 
 /**

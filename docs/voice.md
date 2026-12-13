@@ -1416,6 +1416,7 @@ the utterance and the word is ordinary speech.
 | When unsure (Ask or Show) | Names & routing | `whenUnsure` | `show` |
 | Custom words (preview) | Names & routing | `customWords [{ word, heardAs, boost }]` | none |
 | Speak replies aloud | Spoken replies | `speech.playback` | on |
+| Speech speed | Spoken replies | `speech.speedIncrease` | See [Speech speed](#speech-speed) |
 | Work started (preview) | Spoken replies | `spokenReplies.workStarted` | off |
 | Completion acknowledgment (preview) | Spoken replies | `spokenReplies.completionAcknowledgment` | off |
 | Direct answers (preview) | Spoken replies | `spokenReplies.directAnswers` | on |
@@ -1617,7 +1618,7 @@ never wrote needs no migration.
 | `endOfSpeechMs` | `2000` | Silence before automatic submission, in milliseconds (500, 800, 1000, 1500, 2000, 3000 or 5000) |
 | `cancelWindow` | `{ enabled: true, seconds: 4 }` | How long a routed message waits for "cancel" (1 to 30 seconds) |
 | `whenUnsure` | `show` | `show` the candidates, or `ask` aloud |
-| `speech` | `{ voice: null, playback: true }` | `voice` is Automatic (null) or a saved engine and voice ID. `playback` false keeps every sample and question silent |
+| `speech` | `voice: null`, `playback: true`, and the [speech speed default](#speech-speed) | `voice` is Automatic (null) or a saved engine and voice ID. `playback` false keeps every sample and question silent. `speedIncrease` controls the pace of Mission Control voices |
 | `planFormsByVoice` | `true` | Whether speech may fill a plan-decision form |
 | `heardLog` | `true` | Whether the text of what voice heard is kept on this Mac for seven days. See [The heard log](#the-heard-log) |
 | `inputDevice` | `built-in` | `built-in`, `system-default`, or a device id from a listener |
@@ -1765,6 +1766,20 @@ voice in System Settings > Accessibility > Read & Speak, or choose another voice
 **Play sample** uses the same listener and capture pause as a spoken question.
 As soon as the daemon reports a live sample, **Stop** can end it, even while
 the picker is waiting for the reply to its play request.
+
+### Speech speed
+
+With the **Voice addressing** preview enabled, **Speech speed** in **Settings > Voice >
+Spoken replies** sets how fast Mission Control voices speak. It accepts whole percentages
+from **0% (Normal)** to **100% faster (2×)**.
+The default is **25% faster (1.25×)** for any profile that has yet to save a speed,
+including profiles created before the slider was available.
+
+The next reply, announcement, routing question, focus confirmation or voice sample uses
+the saved speed. A reply already underway keeps its speed through its last part.
+Apple voices use their usual speed.
+While a speed change is saving, **Cancel sample** drops the queued sample and lets the speed
+save finish.
 
 ### Direct spoken answers (preview)
 

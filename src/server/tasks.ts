@@ -245,7 +245,7 @@ import type { shapeTask } from "./shaping/engine.ts";
 import { appleScriptPasteFits, DRIVER_TURN_ONE, PASTE_TURN_ONE, pasteTravelsAsArgument, platformArgMax } from "./turn-one-budget.ts";
 import { withStandingInstructions } from "./instructions/compose.ts";
 import { TASK_KIND_BEHAVIOR } from "@shared/task.ts";
-import { getSkillsConfig } from "./skills/config.ts";
+import { getSkillsDeliveryConfig } from "./skills/config.ts";
 import { newLaunchFailure, UNKNOWN_TERMINAL_GUIDANCE, type PendingTerminalLaunch, type TaskLaunchFailure } from "@shared/launch-failure.ts";
 import { residentRunForTask } from "./residents/store.ts";
 import { resolveTaskAgent } from "./harnesses.ts";
@@ -411,7 +411,7 @@ export function resolveGrillFirstPin(
   if (!isGrillFirstTaskKind(kind)) return false;
   if (explicit !== undefined) return explicit;
   if (isGrillFirstTaskKind(previous?.kind)) return previous?.grillFirst ?? false;
-  return getSkillsConfig().grillFirstKinds.includes(kind);
+  return getSkillsDeliveryConfig().grillFirstKinds.includes(kind);
 }
 
 /** Daemon-resolved creation decisions, never accepted from a request body. */

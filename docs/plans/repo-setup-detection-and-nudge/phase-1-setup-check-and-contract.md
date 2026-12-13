@@ -20,7 +20,7 @@ Not here: filing the setup task and the `start` choice (phase 2), any dashboard 
 ## 4. Repository findings and inherited contracts
 
 - `insideWorkTree()` (`src/server/repos.ts`) answers `worktree`, `not-worktree` or `unknown`; `resolveRepoRoot` counts a bare repository, so use `insideWorkTree`. `mainRepoRoot` is in `src/server/util/git.ts`.
-- `sourceRef()` (`src/server/diff.ts`) resolves the default ref locally with no network.
+- `sourceRef()` (`src/server/diff.ts`) resolves the default ref locally with no network. It returns null for a repository with no commit, and for one with no `origin/HEAD`, `main` or `master`; the check then reads `HEAD`, or answers `needed` with every presence reason when there is no commit (plan 4.1 step 2).
 - `gitTreeEntries` and `gitBlobPrefix` in `src/server/standards.ts` are module-private. Move them to `src/server/util/git-tree.ts`, imported by `standards.ts` and the gatherer, rather than copying them.
 - The gatherer module (`src/server/shaping/builtin/repository-files.ts`) owns `parseFacts`, `REPOSITORY_FACTS_MAX_BYTES` and the skip vocabulary. The setup check is added to this module so it uses them directly (FR-03 section 8 places the check in this gatherer). Its existing tests are in `test/shaping-builtin-repository-files.test.ts`.
 - `registerSessionHandler` (`src/server/home-dispatch/sessions.ts`) builds the answer from additive optional blocks (`trust`, `global`). The v2 launcher waits about 1.5 s for this answer (`MENU_WAIT_MS`), so the check here must never delay it noticeably.
@@ -33,10 +33,10 @@ Not here: filing the setup task and the `start` choice (phase 2), any dashboard 
 1. **Flag.** Register `repo-setup` ("Agent setup prompts") as a preview flag in `src/shared/feature-flag-registry.ts`, with its row in `docs/feature-flags.md`.
 2. **Contract commit** (its own `contract:` commit). `src/shared/repo-setup.ts`, browser safe:
    - `REPO_SETUP_FLAG_ID`, `REPO_SETUP_REASONS` (`no-agents-md`, `no-repo-facts`, `repo-facts-invalid`, `no-memory-index`, `facts-stale`, append-only), `REPO_SETUP_CHOICES` (`start`, `later`, `never`, `reset`), `REPO_SETUP_QUIET_MS` (7 days), `REPO_SETUP_PR_MARKER` (`mission-control-agent-setup`), `REPO_SETUP_TASK_LABEL` (`agent-setup`).
-   - Zod schemas: `RepoSetupCheckSchema`, `RepoSetupViewSchema` (plan 4.2), `RepoSetupChoiceRequestSchema` (`{ repoRoot, choice }`), `RepoSetupChoiceAnswerSchema` (`{ view, outcome, receipt, task? }`), `RepoSetupRefusalSchema` (`{ error, kind: "set-up" | "open-pr", url?, receipt }`), `RepoSetupNeverListSchema`, `HomeRepoSetupRequestSchema` (`{ sessionId, choice: "start" | "later" | "never" }`), `HomeRepoSetupAnswerSchema`, and `RepoSetupRegistrationBlockSchema` (`{ repoName, reasons, line }`).
+   - Zod schemas: `RepoSetupCheckSchema`, `RepoSetupViewSchema` (plan 4.2), `RepoSetupChoiceRequestSchema` (`{ repoRoot, choice }`), `RepoSetupChoiceAnswerSchema` (`{ view, outcome, receipt, task? }`), `RepoSetupRefusalSchema` (`{ error, kind: "set-up" | "open-pr" | "no-commits", url?, receipt }`), `RepoSetupNeverListSchema`, `HomeRepoSetupRequestSchema` (`{ sessionId, choice: "start" | "later" | "never" }`), `HomeRepoSetupAnswerSchema`, and `RepoSetupRegistrationBlockSchema` (`{ repoName, reasons, line }`).
    - `outcome` is `filed`, `existing` or `recorded`.
    - `repoSetupCopy({ repoName, reasons })` returns `{ line, start, later, never }`, with `line` at most 72 columns.
-   - `repoSetupReceipt(...)` returns one receipt sentence for each outcome and refusal (filed, existing, later, never, set-up, open-pr, unavailable).
+   - `repoSetupReceipt(...)` returns one receipt sentence for each outcome and refusal (filed, existing, later, never, set-up, open-pr, no-commits, unavailable).
    - Add `repoSetup: RepoSetupRegistrationBlockSchema.optional()` to the registration answer schema in `src/shared/home-dispatch.ts`. Copy follows plan 4.7.
 3. **Check, in the gatherer.** Add `checkRepositorySetup(repoRoot, { signal })` to `src/server/shaping/builtin/repository-files.ts` beside `callRepositoryFiles`, exactly as plan 4.1. It uses the module's `parseFacts` and `REPOSITORY_FACTS_MAX_BYTES` and the tree helpers moved to `src/server/util/git-tree.ts`. Cache by `(root, baseOid)`, at most 256 entries. Every git call has a deadline and honors the signal. `callRepositoryFiles`, the gatherer's options and its reply stay as they are.
 4. **Migration.** Create `repo_setup_prompts` (plan 4.2) beside its upgrade path at the next schema number, and bump `CURRENT_DATABASE_SCHEMA_VERSION`.
@@ -65,7 +65,8 @@ Not here: filing the setup task and the `start` choice (phase 2), any dashboard 
   - each reason on its own;
   - an invalid facts file, a valid one and a complete repository;
   - a file only on a feature branch, and an uncommitted file;
-  - a plain directory, a bare repository, a repository with no commits, and an unanswered git (injected runner);
+  - a plain directory, a bare repository and an unanswered git (injected runner), all `not-applicable`;
+  - a repository with no commits (`needed`, every presence reason, null `ref` and `baseOid`), and one whose only branch is `trunk` with no remote (read at `HEAD`);
   - an `AGENTS.md` symlink to `CLAUDE.md`, and a symlinked memory index (refused);
   - a linked worktree sharing its main checkout's key.
 - The existing gatherer tests (`test/shaping-builtin-repository-files.test.ts`) and the standards reader's tests pass unchanged.
@@ -94,4 +95,5 @@ All exit criteria in plan section 6.1, plus: the contract commit is separate and
 - 2026-12-12, phasing: the registration check has a 500 ms budget because the launcher waits about 1.5 s for the answer.
 - 2026-12-13, repair round 1 (Intent Conformance): the check moved from a separate `src/server/repo-setup/check.ts` into the repository-files gatherer as `checkRepositorySetup`, called on demand (D1). No `parseShapingFacts` export is needed. Phase 2 still reaches the check through `state.ts`.
 - 2026-12-13, repair round 1: `openPreviousSetupRun` and `REPO_SETUP_TASK_LABEL` moved here from phase 2, so the view and phase 2's filer read Mission Control's record of previous runs the same way, and a cancelled setup task whose pull request is open hid the nudge (narrowed in revision 5, below).
+- 2026-12-13, repair round 2 (Intent Conformance): a git checkout with no commits is no longer `not-applicable`. It answers `needed` with every presence reason, and a checkout with no default-branch ref is read at `HEAD`; the `no-default-branch` value is gone, and the `no-commits` refusal kind and its receipt join the contract for phase 2.
 - 2026-12-13, revision 5: a recorded pull request no longer hides the nudge. `primaryRepoPrForTask` reads a pull request closed unmerged as `open`, so as revision 4 wrote it, one rejected setup pull request would have hidden the nudge for that repository for good. `openPreviousSetupRun` now returns recorded URLs as candidates, and phase 2 confirms them against GitHub.

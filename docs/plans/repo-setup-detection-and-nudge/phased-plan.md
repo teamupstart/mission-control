@@ -11,7 +11,7 @@ The implementation index for [the repository setup plan](plan.md). Each phase is
 
 ## 1. Source and decisions
 
-- Source: `docs/plans/repo-setup-detection-and-nudge/plan.md`, managed plan `a6d193a9-cfda-4c6e-a929-de6a63e46143`. Revision 2 was approved as filed. Revision 3 recorded the decisions below, added the phase files, and was approved in review `68cf487e-b816-4cfb-8b50-cfa9c9542506`. Revision 4 answers repair round 1 of the Plan Validation workflow (the fifth and sixth rows of section 2). Revision 5 corrects how revision 4 read a recorded pull request (the last row of section 2).
+- Source: `docs/plans/repo-setup-detection-and-nudge/plan.md`, managed plan `a6d193a9-cfda-4c6e-a929-de6a63e46143`. Revision 2 was approved as filed. Revision 3 recorded the decisions below, added the phase files, and was approved in review `68cf487e-b816-4cfb-8b50-cfa9c9542506`. Revision 4 answers repair round 1 of the Plan Validation workflow (the fifth and sixth rows of section 2). Revision 5 corrects how revision 4 read a recorded pull request (the seventh row of section 2). Revision 6 answers repair round 2 (the last two rows of section 2).
 - Decisions submitted on 2026-12-12 in review `c88741fd-72c6-4685-9d94-ad31dfd91a3b`:
   - D1: the check runs on demand where work starts: the new-task form with a repository selected, and a Claude Code session's registration.
   - D2: the nudge shows on every repository visit until a choice is made.
@@ -24,7 +24,7 @@ The implementation index for [the repository setup plan](plan.md). Each phase is
 
 ## 2. What the repository showed during phasing
 
-Read on `main` at `97de065a5`. Each finding is the reason for a choice in a phase file. The first four changed `plan.md` in revision 3, the next two in revision 4, and the last in revision 5.
+Read on `main` at `97de065a5`. Each finding is the reason for a choice in a phase file. The first four changed `plan.md` in revision 3, the next two in revision 4, the seventh in revision 5, and the last two in revision 6.
 
 | Finding | Consequence |
 |---|---|
@@ -40,6 +40,8 @@ Read on `main` at `97de065a5`. Each finding is the reason for a choice in a phas
 | Repair round 1 required the check in the repository-files gatherer itself. The gatherer module already owns `parseFacts`, `REPOSITORY_FACTS_MAX_BYTES` and the skip vocabulary | Phase 1 adds `checkRepositorySetup` to `src/server/shaping/builtin/repository-files.ts`, called on demand by the D1 triggers through `state.ts`; there is no separate check module (plan 4.1) |
 | Repair round 1 required the previous-run check not to rest on the marker alone. `slugify` (`src/server/dispatcher.ts`) cuts a title to 32 characters, so a setup task's git-fallback branch starts `harness/set-up-agent-context-in-`; only the setup skill writes `.agents/repo-facts.json` (FR-03 section 3); `primaryRepoPrForTask` (`src/server/db.ts`) gives a task's tracked pull request | Phase 2 counts an open pull request as a previous run on Mission Control's own record, the marker, the branch prefix or a change to the facts file (plan 4.3 steps 3 and 4) |
 | `primaryRepoPrForTask` derives `prState` from the binding, so a pull request closed unmerged still reads `open` (its doc comment in `src/server/db.ts`) | Phase 1's `openPreviousSetupRun` hides the nudge only on an open setup task and returns the other setup tasks' recorded pull request URLs as candidates; phase 2 refuses only when GitHub's open list holds one (plan 4.2, 4.3 steps 3 and 4) |
+| Repair round 2 required the stop for every previous run's open pull request. The setup skill writes only `AGENTS.md`, `CLAUDE.md`, `.agents/repo-facts.json` and `.agents/memory/` (FR-03 sections 2 and 3), and Foreman ends an empty diff with no pull request; `dispatch` in `src/server/dispatcher.ts` already refuses before provisioning (pinned base, planning skills) | Phase 2 counts an open pull request that changes any setup file (`isRepoSetupPath`) and reruns the whole lookup at every launch of a setup task, before any worktree (plan 4.3) |
+| Repair round 2 required a git checkout missing setup files to be nudged even with no commits. `sourceRef` (`src/server/diff.ts`) finds no ref for a repository with no commit, or one whose only branch is not `main` or `master` and has no `origin/HEAD` | Phase 1 reads the `HEAD` commit when `sourceRef` finds none and answers `needed` with every presence reason for a repository with no commit; phase 2 refuses Start there with `no-commits` (plan 4.1, 4.3 step 1) |
 
 ## 3. Size and phase count
 
@@ -48,7 +50,7 @@ Estimated non-test production lines across shared contracts, migrations, server 
 | Phase | Estimate | Main parts |
 |---|---|---|
 | 1 | 450 to 600 | Contract schemas and copy (about 150), the gatherer's setup check with tree and blob reads (about 140), migration, state and view fold (about 90), three `/api` routes, the home route and the registration block (about 120), event, flag, docs |
-| 2 | 400 to 550 | Shared filing helper and filer (about 160), previous-run lookup over Mission Control's record and the three signals (about 110), intent builder (about 60), stage check (about 60), route wiring and docs |
+| 2 | 400 to 550 | Shared filing helper and filer (about 160), previous-run lookup over Mission Control's record and the four signals, with the launch recheck (about 140), intent builder (about 60), stage check (about 60), route wiring and docs |
 | 3 | 350 to 500 | Note component and choices (about 200), Settings list (about 90), client functions, styles and docs |
 | 4 | 250 to 400 | Row model (about 90), drawing and composition (about 80), choice posts and toasts (about 70), memory and docs |
 | Total | 1,450 to 2,050 | Assumes the helpers named in each phase file are reused as found |
@@ -87,7 +89,7 @@ flowchart LR
 | `src/shared/repo-setup.ts`: flag id, reasons, choices, quiet period, marker, task label, schemas, `repoSetupCopy`, `repoSetupReceipt` | 1 | 2, 3, 4 | Additive only, in a `contract:` commit; reasons append-only |
 | `checkRepositorySetup` in `src/server/shaping/builtin/repository-files.ts` | 1 | 2 (preflight), through `src/server/repo-setup/state.ts` | Returns `RepoSetupCheckSchema`; the gatherer's shaping reply is unchanged |
 | `openPreviousSetupRun` in `src/server/repo-setup/state.ts` (the open setup task, and the other setup tasks' recorded pull request URLs as candidates) | 1 | 2 (filer steps 3 and 4) | One reading of the record for the view and the filer; a candidate is never a refusal by itself |
-| `repoSetupTaskIntent`, `repoSetupTaskTitle`, `REPO_SETUP_TASK_BRANCH_PREFIX`, `repoSetupPrCheckCommand` | 2 | (none) | Fixed |
+| `repoSetupTaskIntent`, `repoSetupTaskTitle`, `REPO_SETUP_TASK_BRANCH_PREFIX`, `isRepoSetupPath`, `repoSetupPrCheckCommand` | 2 | (none) | Fixed |
 | `repo_setup_prompts` table and its migration | 1 | 2 (writes `setup_task_id`) | No column renamed or reused |
 | `GET`/`POST /api/repos/setup`, `GET /api/repos/setup/never` | 1 (`start` by 2) | 3 | Shapes fixed |
 | `POST /dispatch/repo-setup` and the registration `repoSetup` block | 1 (`start` by 2) | 4 | Shapes fixed; additive optional fields only |

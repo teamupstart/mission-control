@@ -126,16 +126,35 @@ test("the Copy button copies a fenced block exactly, in the conversation, plans 
   expect(plan.status, await plan.clone().text()).toBe(200);
   const saved = await plan.json() as ManagedPlanRevision & { preview: string };
   const planPage = await page.context().newPage();
+  let readerStreams = 0;
+  const watchReader = (reader: Page) => reader.on("request", request => {
+    if (new URL(request.url()).pathname === "/events") readerStreams++;
+  });
+  watchReader(planPage);
   await planPage.goto(daemon.baseURL + saved.preview);
   await planPage.getByRole("navigation", { name: "Plan revision files" }).getByRole("button", { name: "plan.md", exact: true }).click();
   const planArticle = planPage.locator("article");
   await expect(planArticle.getByRole("heading", { name: "Copy plan" })).toBeVisible();
   await expect(copyButton(planArticle)).toHaveCount(1);
+  const second = await page.context().newPage();
+  watchReader(second);
+  await second.goto(daemon.baseURL + saved.preview);
+  await second.getByRole("navigation", { name: "Plan revision files" }).getByRole("button", { name: "plan.md", exact: true }).click();
+  const secondArticle = second.locator("article");
+  await expect(copyButton(secondArticle)).toHaveCount(1);
+  expect(readerStreams).toBe(1);
   await setFlag(daemon, "code-block-copy", false);
+  await expect(copyButton(secondArticle)).toHaveCount(0);
   await expect(copyButton(planArticle)).toHaveCount(0);
   await setFlag(daemon, "code-block-copy", true);
   await expect(copyButton(planArticle)).toHaveCount(1);
+  await expect(copyButton(secondArticle)).toHaveCount(1);
   await planPage.close();
+  await expect.poll(() => readerStreams).toBe(2);
+  await setFlag(daemon, "code-block-copy", false);
+  await expect(copyButton(secondArticle)).toHaveCount(0);
+  await second.close();
+  await setFlag(daemon, "code-block-copy", true);
 
   // Reports: the report body, and the document an agent attached.
   writeFileSync(join(session.cwd!, "notes.md"), "# Release notes\n\n" + FENCE + "\n");

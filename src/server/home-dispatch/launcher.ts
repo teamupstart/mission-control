@@ -24,7 +24,7 @@ export interface LauncherFacts {
   promptSetting: boolean;
   /** The caller passed the home-session rule: registered, never a worker. */
   registeredHomeSession: boolean;
-  /** The `modv2-launcher` flag, which a client that draws the menu (`launcherMenu`) also needs. */
+  /** Headless mode, which a client that draws the menu (`launcherMenu`) also needs. */
   menuEnabled: boolean;
 }
 
@@ -33,7 +33,7 @@ export interface LauncherFacts {
  * `startup`, the entrypoint is `cli` (L6) and the session is interactive, nothing has been
  * prompted yet, it was never offered, the setting is on, the session did not disable it, and
  * it is a registered home session. A client that draws the modv2 menu also needs the
- * `modv2-launcher` flag on. A late registration (the daemon was down at start) has
+ * Headless mode flag on. A late registration (the daemon was down at start) has
  * `beforeFirstPrompt: false`, so it fails safe.
  */
 export function shouldOfferLauncher(facts: LauncherFacts): boolean {

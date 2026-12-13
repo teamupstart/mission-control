@@ -7,6 +7,7 @@ import { repoAllowlisted } from "@shared/allowlist.ts";
 import type { HomeSessionTrust } from "@shared/home-dispatch.ts";
 import { REPO_ALLOWLIST_MAX, type WorkflowPolicyPatch } from "@shared/protocol.ts";
 import type { WorkflowPolicy } from "@shared/workflow.ts";
+import { existingWriterBroadEntryRefusal } from "../trust/folder-validation.ts";
 import { getWorkflowPolicy, patchWorkflowPolicy } from "../workflows/config.ts";
 
 export interface TrustPolicyStore {
@@ -37,6 +38,14 @@ export function autoTrustRepository(
   const covered = repoAllowlisted(repoRoot, repoRoot, policy.repoAllowlist);
   if (covered || !grant || !policy.autoTrustRepos) {
     return { repoTrusted: covered, autoTrusted: false, liveEnabled: policy.liveEnabled };
+  }
+  // A repository at the home directory (a dotfiles checkout) or around Mission Control's own
+  // state would trust every repository beneath it, so auto-trust never writes one while the
+  // `trusted-folders` preview is on.
+  const broad = existingWriterBroadEntryRefusal(repoRoot);
+  if (broad) {
+    console.error(`[trust] not trusting ${repoRoot}: ${broad}`);
+    return { repoTrusted: false, autoTrusted: false, liveEnabled: policy.liveEnabled };
   }
   // Registration must go on whatever the policy's state: a full list would be refused (and a read
   // of an over-long one resets the whole policy), and a policy that needs repair makes the patch
@@ -92,6 +101,8 @@ export function changeRepositoryTrust(change: WorkflowTrustChange, store: TrustP
       liveChanged = true;
     }
     if (!repoAllowlisted(change.repo, change.repo, current.repoAllowlist)) {
+      const broad = existingWriterBroadEntryRefusal(change.repo);
+      if (broad) throw new Error(broad);
       if (current.repoAllowlist.length >= REPO_ALLOWLIST_MAX) {
         throw new Error(`the Workflows allowlist already holds ${REPO_ALLOWLIST_MAX} repositories`);
       }

@@ -57,7 +57,7 @@ export const HomeSessionRegistrationSchema = z.object({
   launcherDisabled: z.boolean(),
   /**
    * The client draws the modv2 launcher (one menu) instead of v1's Start dialog, so the daemon
-   * offers it only while the `modv2-launcher` flag is on. Optional so an older mod still parses.
+   * offers it only while the Headless mode flag is on. Optional so an older mod still parses.
    */
   launcherMenu: z.boolean().optional(),
 });
@@ -102,12 +102,12 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
   minModApi: Count,
   dashboardUrl: z.string(),
   /**
-   * Whether the `modv2-launcher` flag is on: the modv2 plugin registers `start_dispatch` only then.
+   * Whether the Headless mode flag is on: the modv2 plugin registers `start_dispatch` only then.
    * Optional so an older daemon's answer still parses; absent means off.
    */
   launcherMenu: z.boolean().optional(),
   /**
-   * Whether the `modv2-keys` flag is on: the modv2 plugin's keyboard shortcuts answer, and the pane
+   * Whether the Headless mode flag is on: the modv2 plugin's keyboard shortcuts answer, and the pane
    * numbers its cards, only then. Optional so an older daemon's answer still parses; absent means off.
    */
   keyboardShortcuts: z.boolean().optional(),
@@ -311,9 +311,11 @@ export const HomeDispatchInboxSchema = z.object({
   /** The person's own settings the mod follows, sent with the inbox it already polls. Optional so an older daemon's answer still parses. */
   prefs: z.object({ idleBandHidden: z.boolean() }).optional(),
   /**
-   * Whether the `modv2-keys` flag is on, as the registration answer's `keyboardShortcuts` says, sent
+   * Whether the Headless mode flag is on, as the registration answer's `keyboardShortcuts` says, sent
    * with every inbox so the pane's keycaps and order follow the flag at the next poll. Optional so an
-   * older daemon's answer still parses; absent leaves the registration's answer standing.
+   * older daemon's answer still parses; absent leaves the registration's answer standing. Turning
+   * Headless mode off does not send `false`: every `/dispatch/*` route answers 404 instead, and the
+   * pane treats that 404 as the shortcuts being off, clearing its keycaps, launch order and sheet.
    */
   keyboardShortcuts: z.boolean().optional(),
   /** Foreman's presence, sent with the inbox the mod already polls. Optional so an older daemon's answer still parses. */

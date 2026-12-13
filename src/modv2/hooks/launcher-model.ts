@@ -38,7 +38,7 @@ export interface TaskProposal {
   context?: string;
   /**
    * Opened by `/mission-control-dispatch`, which is behind Headless mode alone: filing skips the
-   * `modv2-launcher` check as opening did. Rides on the task through the menu, the chip, filing and a
+   * Headless mode check as opening did. Rides on the task through the menu, the chip, filing and a
    * refusal, so it lives and dies with this launcher and no entry point has to clear it.
    */
   skipsLauncherFlag?: boolean;

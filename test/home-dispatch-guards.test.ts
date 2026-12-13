@@ -200,10 +200,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/ui/config adds operatorName and the one-time upgrade marker namePromptSeen.
   // PUT /api/ui/name-prompt accepts an answer only while onboarding is pending.
   // POST /api/whats-new/:id/ack refuses unknown cards.
+  // Trusted folders adds GET, POST and DELETE /api/trust/folders, which answer 404 with
+  // `trusted-folders` off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 597);
+  assert.equal(others.length, 600);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "07be161eca52e36d5320370a9855e96606c6f51284a27a1949c4d2b25cdb9077");
+    "7bbcacd471465588dba417ac64f93d203829f88fa4b71b6f3235b0411217ca26");
 });
 
 function sourceFiles(dir: string): string[] {

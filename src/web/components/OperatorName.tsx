@@ -41,10 +41,12 @@ function useNameEditor(prompt: boolean) {
       aria-describedby={id + "-hint"} aria-invalid={invalid} disabled={saving || !hydrated}
       placeholder={UI_CONFIG_DEFAULTS.operatorName} maxLength={OPERATOR_NAME_MAX} value={value}
       onChange={event => { setDraft(event.target.value); setFailed(false); }} />,
-    button: <button type="submit" className="btn btn-primary"
-      disabled={!hydrated || saving || !name || (!prompt && name === operatorName)}>
-      {saving ? "Saving…" : "Save"}
-    </button>,
+    button: <Tooltip label="Save the name sessions use in conversation mode">
+      <button type="submit" className="btn btn-primary"
+        disabled={!hydrated || saving || !name || (!prompt && name === operatorName)}>
+        {saving ? "Saving…" : "Save"}
+      </button>
+    </Tooltip>,
     error: (invalid || failed) && <p role="alert" className="settings-error">
       {invalid ? parsed.error.issues[0]?.message : "Could not save your choice. Try again."}
     </p>,
@@ -111,9 +113,11 @@ export function OperatorNamePrompt({ pending }: { pending: boolean }): React.JSX
         {editor.error}
       </div>
       <footer className="modal-foot">
-        <button type="button" className="btn btn-ghost" disabled={editor.saving} onClick={editor.close}>
-          Keep {UI_CONFIG_DEFAULTS.operatorName}
-        </button>
+        <Tooltip label="Discard any typed name and keep the default">
+          <button type="button" className="btn btn-ghost" disabled={editor.saving} onClick={editor.close}>
+            Keep {UI_CONFIG_DEFAULTS.operatorName}
+          </button>
+        </Tooltip>
         {editor.button}
       </footer>
     </form>

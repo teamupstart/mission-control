@@ -23,11 +23,11 @@ async function config(daemon: DaemonHandle) {
   return (await response.json()).config;
 }
 
-async function capture(page: Page, name: string) {
+async function capture(page: Page, name: string, keepHover = false) {
   if (!process.env.MC_E2E_EVIDENCE) return;
   const dir = artifactsDir("operator-name");
   mkdirSync(dir, { recursive: true });
-  await page.mouse.move(0, 0);
+  if (!keepHover) await page.mouse.move(0, 0);
   await page.screenshot({ path: dir + name + ".png", animations: "disabled" });
 }
 
@@ -80,9 +80,14 @@ test("upgrade asks before tours, retries a refused save and remembers the trimme
   await nameField(page).fill("<spoken>");
   await expect(dialog.getByRole("alert")).toContainText("without angle brackets");
   await nameField(page).fill("  Zoë  ");
+  const save = dialog.getByRole("button", { name: "Save" });
+  await expect(save).toHaveAccessibleDescription("Save the name sessions use in conversation mode");
+  await save.hover();
+  await expect(page.locator(".tooltip")).toHaveText("Save the name sessions use in conversation mode");
+  await capture(page, "save-tooltip", true);
   await page.route("**/api/ui/name-prompt", route => route.request().method() === "PUT"
     ? route.fulfill({ status: 503, json: { error: "unavailable" } }) : route.continue());
-  await dialog.getByRole("button", { name: "Save" }).click();
+  await save.click();
   await expect(dialog.getByRole("alert")).toContainText("Try again");
   await expect(nameField(page)).toHaveValue("  Zoë  ");
   expect(await config(daemon)).toMatchObject({ namePromptSeen: false, operatorName: "Commander" });
@@ -108,6 +113,10 @@ test("a refused dismissal leaves the prompt due and retrying keeps Commander aft
   await expectContentClearsBorder(dialog);
   await nameField(page).fill("Unsaved");
   const keep = dialog.getByRole("button", { name: "Keep Commander" });
+  await expect(keep).toHaveAccessibleDescription("Discard any typed name and keep the default");
+  await keep.hover();
+  await expect(page.locator(".tooltip")).toHaveText("Discard any typed name and keep the default");
+  await capture(page, "keep-tooltip", true);
   const attempts: unknown[] = [];
   await page.route("**/api/ui/name-prompt", route => {
     const request = route.request();

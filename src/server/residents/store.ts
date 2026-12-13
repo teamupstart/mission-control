@@ -142,14 +142,38 @@ function inTransaction<T>(d: DatabaseSync, fn: () => T): T {
   }
 }
 
-/** A stored revision, or null when this build cannot read it. One bad row costs one profile. */
-function parseSettings(raw: string): ResidentProfileRevision | null {
+function isSettingsObject(value: unknown): value is StoredResidentSettings {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * A missing fallback can be inherited by an older client or snapshot. If the primary now uses
+ * that same harness, clear the inherited fallback. Apply the same repair when reading revisions
+ * an earlier build already wrote this way, so their primary and history remain accessible.
+ */
+function clearConflictingFallback(settings: StoredResidentSettings): StoredResidentSettings {
+  const execution = settings.execution;
+  if (!isSettingsObject(execution)) return settings;
+  const fallback = execution.fallback;
+  if (!isSettingsObject(fallback) || typeof execution.agent !== "string" || fallback.agent !== execution.agent) {
+    return settings;
+  }
+  return { ...settings, execution: { ...execution, fallback: null } };
+}
+
+function readStoredSettings(raw: string): StoredResidentSettings | null {
   try {
-    const parsed = ResidentProfileRevisionSchema.safeParse(JSON.parse(raw));
-    return parsed.success ? parsed.data : null;
+    const settings: unknown = JSON.parse(raw);
+    return isSettingsObject(settings) ? clearConflictingFallback(settings) : null;
   } catch {
     return null;
   }
+}
+
+/** A stored revision, or null when this build cannot read it. One bad row costs one profile. */
+function parseSettings(raw: string): ResidentProfileRevision | null {
+  const parsed = ResidentProfileRevisionSchema.safeParse(readStoredSettings(raw));
+  return parsed.success ? parsed.data : null;
 }
 
 function rowToProfile(row: ProfileRow): ResidentProfile | null {
@@ -245,22 +269,14 @@ export function listBackupResidentProfiles(archivedLimit: number): ResidentProfi
 }
 
 /**
- * A revision exactly as stored - every section and field, including ones a newer build wrote and
- * this build does not know - or null. What the store merges into and what a backup carries.
+ * A revision with every section and field a newer build wrote and any conflicting fallback
+ * repaired, or null. What the store merges into and what a backup carries.
  */
 export function storedResidentSettings(profileId: string, revision: number): StoredResidentSettings | null {
   const row = openDb()
     .prepare(`SELECT settings_json FROM resident_profile_revisions WHERE profile_id = ? AND revision = ?`)
     .get(profileId, revision) as { settings_json: string } | undefined;
-  if (!row) return null;
-  try {
-    const parsed = JSON.parse(row.settings_json) as unknown;
-    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-      ? parsed as StoredResidentSettings
-      : null;
-  } catch {
-    return null;
-  }
+  return row ? readStoredSettings(row.settings_json) : null;
 }
 
 /**
@@ -367,10 +383,12 @@ export function updateResidentProfile(input: {
     const revision = current.revision + 1;
     // The request was validated against this build's schema; anything the stored revision holds
     // that this build does not know (a newer build's section or field) is carried forward.
-    const settings = preserveUnknownResidentSettings(
+    const settings = clearConflictingFallback(preserveUnknownResidentSettings(
       storedResidentSettings(input.id, current.revision),
       input.settings,
-    );
+    ));
+    // A carried field can invalidate the merged revision even when the request was valid.
+    ResidentProfileRevisionSchema.parse(settings);
     insertRevision(d, input.id, revision, settings, input.at);
     d.prepare(
       `UPDATE resident_profiles SET name = ?, normalized_name = ?, revision = ?, updated_at = ?
@@ -463,7 +481,7 @@ export function restoreResidentProfilesInTransaction(
       // The snapshot's settings win; a key only the current revision holds (written by a build
       // newer than the snapshot) is carried forward rather than dropped.
       const currentStored = storedResidentSettings(row.id, current.revision);
-      const settings = preserveUnknownResidentSettings(currentStored, row.settings);
+      const settings = clearConflictingFallback(preserveUnknownResidentSettings(currentStored, row.settings));
       const sameSettings = canonicalResidentJson(currentStored) === canonicalResidentJson(settings);
       const unchanged = sameSettings && current.archivedAt === row.archivedAt && current.name === row.name;
       const revision = sameSettings ? current.revision : current.revision + 1;

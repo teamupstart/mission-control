@@ -386,8 +386,8 @@ test("unavailable Preflight blocks review and retries the same capture with the 
     pullRequest: true, checkout, publicationEvidence: true,
     assessPullRequestDraft: async prompt => {
       prompts.push(prompt);
-      return available ? { kind: "ok", value: { verdict: "pass", summary: "The restaged draft is ready." } }
-        : { kind: "failed", cause: "transport", reason: "Fixture assessor unavailable." };
+      if (!available) throw new Error("Fixture assessor unavailable.");
+      return { kind: "ok", value: { verdict: "pass", summary: "The restaged draft is ready." } };
     },
   });
   t.after(() => h.stop());
@@ -817,12 +817,15 @@ for (const kind of ["stacked", "non-stacked"] as const) {
     assert.equal(await checkEdit(edit), null);
     assert.partialDeepStrictEqual(await checkEdit(edit.replace(url, wrongBaseUrl)), { permissionDecision: "deny" });
     if (kind === "stacked") {
+      const lineage = getInspectorPr(`owner/repo#${correctNumber}`)!.stack;
+      assert.partialDeepStrictEqual(lineage, { taskId: task.id, parentPrUrl: task.stackPrUrl });
       assert.equal(adoptPr(task.stackPrUrl!, { sessionId: null, repoRoot: checkout, cwd: checkout }, "hook", now), true);
       updateInspectorPr("owner/repo#2212", { observedState: "MERGED" }, now);
       readback.write({ ...target, baseRefName: "main" });
       const retargeted = await verify();
       assert.notEqual(retargeted.isError, true, JSON.stringify(retargeted));
       assert.equal(getInspectorPr(`owner/repo#${correctNumber}`)?.baseRefName, "main");
+      assert.deepEqual(getInspectorPr(`owner/repo#${correctNumber}`)?.stack, lineage);
       assert.equal(await checkEdit(edit), null);
     }
   });
@@ -1414,6 +1417,7 @@ for (const [outcome, failure, taskIntent, explicitBase] of [
   ["blocks a newly created stacked PR targeting the wrong base", "base"],
   ["blocks a PR from a different source repository with the reviewed branch and commit", "source"],
   ["settles a non-stacked PR on the requested base before a comma-separated follow-up", "requested-base"],
+  ["settles a PR on the explicitly named base inside a task sentence", "requested-base-within-task", "Fix the crash and open a PR against release/2.x"],
   ["settles a non-stacked PR on the requested base introduced by into", "requested-base-into", "Open the PR into release/2.x"],
   ["settles a non-stacked PR on the requested base introduced by to", "requested-base-to", "Open the pull request to release/2.x."],
   ["settles a non-stacked PR on a single-segment release base introduced by to", "requested-base-single", "Open the pull request to release-2.x.", "release-2.x"],

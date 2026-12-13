@@ -837,7 +837,8 @@ base argument in a GitHub PR creation example selects the primary repository's b
 destination that cannot be resolved requires clarification. The repository default applies when
 the task has no named base. Capture records the base selection for each reviewed repository.
 Changing that selection requires a fresh review, even when the checkout is unchanged. Stacked
-reviews keep their parent identity and follow the parent's live state. A no-change proof for a
+reviews keep their parent identity and follow the parent's live state. An explicit base that
+conflicts with the stack requires confirmation before publication. A no-change proof for a
 named base uses the current tip advertised by `origin`. If Git cannot verify that tip, the workflow
 has no proof that publication can be skipped. Legacy Inspector workflows check the proof again
 after review. If the checkout or intended base no longer supports it, stage a draft and submit a

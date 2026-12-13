@@ -849,6 +849,31 @@ test("Codex SDK rejects a stale PR edit before approval and sends the normal app
   edit.assertRequests("codex", THREAD.id, "/work/repo");
 });
 
+test("Codex SDK discards a PR edit approval already resolved by the server", { timeout: 5_000 }, async t => {
+  const checking = deferred();
+  const allowEdit = deferred();
+  const edit = prEditHookFixture(t, () => {
+    checking.resolve();
+    return allowEdit.promise;
+  });
+  const server = new FakeServer(defaultReplies());
+  const { handle, events, drained } = await launch(server);
+  t.after(async () => { allowEdit.resolve(); await handle.stop(); await drained; });
+  const id = 203;
+  server.push({
+    id, method: "item/commandExecution/requestApproval",
+    params: { threadId: THREAD.id, turnId: "turn-1", itemId: "pr-edit-auto-review",
+      cwd: "/work/repo", command: edit.currentCommand },
+  });
+  await checking.promise;
+  server.push({ method: "serverRequest/resolved", params: { threadId: THREAD.id, requestId: id } });
+  await settle();
+  allowEdit.resolve();
+  await settle();
+  assert.equal(server.responseTo(id), undefined);
+  assert.equal(events.some(event => event.kind === "request"), false);
+});
+
 test("Codex SDK cancels a pending PR edit check when its thread is retired", { timeout: 5_000 }, async t => {
   const checking = deferred();
   const allowEdit = deferred();

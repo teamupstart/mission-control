@@ -9,7 +9,7 @@ import { HARNESS_CAPABILITIES } from "../src/shared/harness-capabilities.ts";
 import { AGENT_TYPES } from "../src/shared/types.ts";
 import type { SkillCatalogEntry } from "../src/shared/types.ts";
 import type { Catalog } from "../src/server/skills/catalog.ts";
-import type { SkillsConfig } from "../src/shared/protocol.ts";
+import type { SkillsConfig } from "../src/shared/skills-config.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: a harness can DECLARE skills and still never receive one.

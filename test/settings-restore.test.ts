@@ -1,3 +1,4 @@
+import { SkillsConfigSchema } from "../src/shared/skills-config.ts";
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -16,7 +17,6 @@ import {
 import {
   AwayConfigSchema,
   CostConfigSchema,
-  SkillsConfigSchema,
 } from "../src/shared/protocol.ts";
 import {
   canonicalSettingsBackupJson,

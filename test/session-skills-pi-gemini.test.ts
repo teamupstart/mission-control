@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import type { SkillsConfig } from "../src/shared/protocol.ts";
+import type { SkillsConfig } from "../src/shared/skills-config.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Session-scoped skills for Pi (terminal `--skill`, SDK `additionalSkillPaths`) and Gemini

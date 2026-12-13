@@ -1,7 +1,9 @@
+import { SkillsConfigPatchSchema } from "@shared/skills-config.ts";
 import {
   PULL_REQUEST_WRITING_MAX_BYTES, PullRequestRepoSlotSchema,
-  PullRequestWritingReadSchema, PullRequestWritingUpdateSchema, StagePullRequestDraftSchema,
+  PullRequestWritingReadSchema, StagePullRequestDraftSchema,
 } from "@shared/pull-request-writing.ts";
+import { PullRequestWritingUpdateSchema } from "@shared/pull-request-writing-source.ts";
 import { pullRequestRefreshProblem, pullRequestWritingEnabled, resolvePullRequestWriting } from "./skills/pull-request-policy.ts";
 import { admitWorkStart } from "./voice/direct-answer-playback.ts";
 import { deliveredAnswerLevel, operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
@@ -335,7 +337,6 @@ import {
   PipelineRepoRegistrationSchema,
   PipelineRuntimePatchSchema,
   PipelinesConfigPatchSchema,
-  SkillsConfigPatchSchema,
   TaskSourcesUpdateSchema,
   type TaskSourcesConfigPatch,
   TaskSourceWritebackRetrySchema,
@@ -8904,7 +8905,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json(setting, "error" in setting ? 409 : 200);
   });
 
-  app.post("/mcp/pull-request-writing", async (c) => {
+  app.post("/mcp/pull-request-writing", bodyLimit({ maxSize: 4 * 1024 }), async (c) => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
     const id = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
     const session = id && registry.getSession(id);

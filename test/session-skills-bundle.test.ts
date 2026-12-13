@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Catalog } from "../src/server/skills/catalog.ts";
-import type { SkillsConfig } from "../src/shared/protocol.ts";
+import type { SkillsConfig } from "../src/shared/skills-config.ts";
 import { tempDir } from "./temp-root.mjs";
 import { mkSession } from "./helpers/session-fixture.ts";
 

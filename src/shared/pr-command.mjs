@@ -122,7 +122,7 @@ export function pullRequestCommandBase(command) {
   return base !== undefined && args.replace(SHELL_WORD_RE, "").trim() ? null : base;
 }
 
-const PR_EDIT_TEXT_FLAG_RE = /^(?:--(?:title|body|body-file)|-[tbF])(?:=|$)/;
+const PR_EDIT_TEXT_FLAG_RE = /^(?:--(?:title|body|body-file|attach)|-[tbF])(?:=|$)/;
 const PR_EDIT_REPO_FLAG_RE = /^(?:--repo(?:=|$)|-R)/;
 const PR_EDIT_TARGET_RE = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?$/i;
 const LITERAL_ABSOLUTE_CD_RE = /^\s*cd\s+(?:--\s+)?(?:"(\/[^"$`\\\r\n]*)"|'(\/[^'\r\n]*)'|(\/[\w./-]*))\s*&&\s*$/;
@@ -178,9 +178,10 @@ export const originRepositoryShell =
 
 /** The command every Mission Control instruction gives for opening a pull request on `base`. */
 export function openPullRequestCommand(base) {
+  const baseArg = /^[\w./+-]+$/.test(base) ? base : "'" + base.replaceAll("'", "'\\''") + "'";
   return (
     `${originRepositoryShell} && ` +
-    `gh api "repos/$repo/pulls" -f head="$(git branch --show-current)" -f base=${base} ` +
+    `gh api "repos/$repo/pulls" -f head="$(git branch --show-current)" -f base=${baseArg} ` +
     `-f title="<title>" -F body=@<body-file> --jq .html_url`
   );
 }

@@ -412,11 +412,19 @@ test("a command that is not a string is never a match", () => {
   }
 });
 
+test("the REST create command quotes a literal base with shell metacharacters", () => {
+  const branch = "release/owner's+hotfix;candidate";
+  assert.ok(openPullRequestCommand(branch).includes(" -f base='release/owner'\\''s+hotfix;candidate' "));
+});
+
 test("the PR edit hook reports the digest of each direct edit and ignores read commands and quoted prose", () => {
   const digest = "a".repeat(64);
   const edit = "gh pr edit https://github.com/owner/repo/pull/1 --body-file body.md";
   assert.equal(pullRequestEdit("gh pr view https://github.com/owner/repo/pull/1"), undefined);
   assert.equal(pullRequestEdit("gh pr edit https://github.com/owner/repo/pull/1 --add-label verified"), undefined);
+  assert.deepEqual(pullRequestEdit("gh pr edit https://github.com/owner/repo/pull/1 --attach=proof.png"), {
+    writingDigest: null, targetPullRequest: { repository: "owner/repo", number: 1 },
+  });
   assert.equal(pullRequestEdit("gh pr edit https://github.com/owner/repo/pull/1 --add-label 'example --body flag'"), undefined);
   assert.deepEqual(pullRequestEdit('gh pr edit "https://github.com/Owner/Repo/pull/1" "--title" "Fixed title"'), {
     writingDigest: null, targetPullRequest: { repository: "owner/repo", number: 1 },

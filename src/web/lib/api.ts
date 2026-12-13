@@ -1,3 +1,4 @@
+import type { SkillsConfigPatch } from "@shared/skills-config.ts";
 import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
 import { markReportRead, type ReportItem } from "@shared/reports.ts";
 import type { IntentChangesRead, IntentNoticeStatus, IntentStopAsking, SessionIntentChange, SessionIntentRead } from "@shared/intent.ts";
@@ -105,7 +106,6 @@ import type {
   ShippingConfig,
   ShippingConfigPatch,
   SetNote,
-  SkillsConfigPatch,
   UiConfig,
   UiConfigPatch,
   UiConfigView,

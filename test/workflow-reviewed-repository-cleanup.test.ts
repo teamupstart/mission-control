@@ -20,6 +20,7 @@ const { seed, capture, repository, localExecutor, enableLocalInspector, audit, c
   await import("./helpers/local-inspector-accounting-fixture.ts");
 const { recoveryFromFrozenEvidence } = await import("../src/server/workflows/evidence-recovery.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
+const { WorkflowEngine } = await import("../src/server/workflows/engine.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { getWorkflowPolicy, setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 const { WorkflowRepositoryArtifactService } = await import("../src/server/workflows/repository-artifact/service.ts");
@@ -1292,6 +1293,29 @@ for (const [state, gate] of [["queued", false], ["queued", true], ["retry_wait",
   assert.equal(service.activeSnapshot(id), null);
   await until(() => !existsSync(join(home, "workflow-repositories", "digests", digest)) && service.status().bytes === baseline);
   assert.equal(store.getRun(`run-${name}`)?.status, gate ? "waiting_for_pr" : "completed");
+});
+
+test("an Inspector claim that declines still reports a failed End settlement", async t => {
+  const source = repository();
+  t.after(() => rmSync(source.repo, { recursive: true, force: true }));
+  const name = "failed-async-end-settlement";
+  const store = seed(name, source.repo, { ...graph, edges: [...graph.edges,
+    { id: "parallel-end", source: "session", sourcePort: "submitted", target: "end", targetPort: "terminal" }] });
+  store.transact(db => db.prepare("UPDATE workflow_versions SET completion_policy_json=? WHERE id=?")
+    .run(JSON.stringify({ kind: "inspector", onFindings: "restart_workflow", missingPrAction: "wait" }), `version-${name}`));
+  const id = `submission-${name}`, runId = `run-${name}`;
+  await capture(store, id, source);
+  const writeState = store.setRunState.bind(store);
+  t.mock.method(store, "setRunState", (...args: Parameters<typeof store.setRunState>) => {
+    if (args[1] === "completed") throw new Error("Fixture completion write failed");
+    return writeState(...args);
+  });
+  const engine = new WorkflowEngine(store, () => {}, { onSubmissionSucceeded: async () => false });
+  t.after(() => engine.stop());
+  engine.activateSubmission(id);
+  await until(() => store.getRun(runId)?.status === "blocked");
+  assert.equal(store.getRun(runId)?.currentPhase, "inspector_gate_context_invalid");
+  assert.equal(store.getSubmission(id)?.status, "running", "the completion transaction rolled back");
 });
 
 for (const terminal of ["completed", "failed"] as const) test(`a ${terminal} run cancels the older last reader in retry_wait and reclaims its snapshot and charge`, async t => {

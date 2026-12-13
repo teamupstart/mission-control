@@ -1021,8 +1021,11 @@ export class WorkflowEngine {
   private settleEnd(submission: WorkflowSubmission, version: WorkflowVersion, endOutcome: "pass" | "fail", output: WorkflowJson): void {
     const { id, runId } = submission;
     if (this.settlingEnds.has(id)) return;
+    // Structural activation can reach End before the scheduler starts. Only shutdown
+    // invalidates work already in flight, alongside a replaced submission or stopped run.
+    const shutdown = this.checkShutdown.signal;
     const isCurrent = () => {
-      if (this.stopped || this.store.getRun(runId)?.status !== "running") return false;
+      if (shutdown.aborted || this.store.getRun(runId)?.status !== "running") return false;
       const latest = this.store.latestSubmissionMetadata(runId);
       return latest?.id === id && latest.status === "running";
     };
@@ -1047,10 +1050,14 @@ export class WorkflowEngine {
     }
     // End is already durable. Recovery takes the same path if the final check was interrupted.
     this.settlingEnds.add(id);
-    const pending = claimed.then(settle, error => {
-      if (!isCurrent()) return;
-      this.store.setRunState(runId, "blocked", "inspector_gate_context_invalid", { error: String(error) }, this.now());
-      this.onRunChanged(runId);
+    const pending = claimed.then(settle).catch(error => {
+      try {
+        if (!isCurrent()) return;
+        this.store.setRunState(runId, "blocked", "inspector_gate_context_invalid", { error: String(error) }, this.now());
+        this.onRunChanged(runId);
+      } catch (blockError) {
+        console.error(`[workflow] could not record Inspector settlement failure for ${runId}:`, error, blockError);
+      }
     }).finally(() => {
       this.settlingEnds.delete(id);
       this.inFlight.delete(pending);

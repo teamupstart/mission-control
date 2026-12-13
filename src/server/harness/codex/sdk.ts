@@ -472,6 +472,7 @@ class CodexSdkSession implements SdkSessionHandle {
   private readonly subagents = new CodexSubagents();
   private readonly subagentEvents = new SubagentEmitter((summary) => this.out.emit({ kind: "subagents", subagents: summary }));
   private readonly pending = new Map<string, Pending>();
+  private readonly checkingEditRequests = new Set<RequestId>();
   private readonly fileChanges = new Map<
     string,
     { threadId: string | null; changes: readonly FileUpdateChange[] }
@@ -982,7 +983,10 @@ class CodexSdkSession implements SdkSessionHandle {
           this.client.respond(id, cancelResponse("commandExecution"));
           return;
         }
+        this.checkingEditRequests.add(id);
         const refusal = await checkPullRequestEdit(edit, "codex", this.threadId, approval?.cwd ?? this.config.cwd);
+        // Auto-review can settle the request before it has an approval card.
+        if (!this.checkingEditRequests.delete(id)) return;
         if (this.stopped || this.isRetired(threadId) || this.activeTurnId !== originatingTurn) {
           this.client.respond(id, cancelResponse("commandExecution"));
           return;
@@ -1214,6 +1218,7 @@ class CodexSdkSession implements SdkSessionHandle {
         // The server settled a request without us - an auto-review approved it, or the turn
         // that raised it was interrupted. The card has to lose the ask either way.
         const resolved = params as { requestId?: RequestId };
+        if (resolved.requestId !== undefined) this.checkingEditRequests.delete(resolved.requestId);
         for (const [key, held] of this.pending) {
           if (held.id !== resolved.requestId) continue;
           this.forgetPending(key, held);

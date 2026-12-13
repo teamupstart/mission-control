@@ -321,12 +321,15 @@ export async function advertisedRemoteBranchSha(root: string, branch: string, ex
   const remoteRef = `refs/heads/${branch}`;
   const listed = await execute("git", ["-C", root, "ls-remote", remote, remoteRef], { timeoutMs: NETWORK_TIMEOUT_MS });
   if (failed(listed)) return failure(`git ls-remote ${remote} ${branch}`, listed, NETWORK_TIMEOUT_MS);
-  if (listed.stdout.trim() === "") {
-    return { ok: false, reason: `${remote} has no branch ${branch}`, outcomeUnknown: false, code: "branch_missing" };
-  }
+  let exactRefListed = false;
   for (const line of listed.stdout.split("\n")) {
     const [oid, name] = line.split("\t");
-    if (oid && name?.trim() === remoteRef && FULL_SHA.test(oid.trim())) return { ok: true, value: oid.trim() };
+    if (name?.trim() !== remoteRef) continue;
+    exactRefListed = true;
+    if (oid && FULL_SHA.test(oid.trim())) return { ok: true, value: oid.trim() };
+  }
+  if (!exactRefListed) {
+    return { ok: false, reason: `${remote} has no branch ${branch}`, outcomeUnknown: false, code: "branch_missing" };
   }
   return { ok: false, reason: `${remote} did not advertise a verifiable tip for ${branch}`, outcomeUnknown: false };
 }

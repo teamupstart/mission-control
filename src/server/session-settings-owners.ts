@@ -1,3 +1,4 @@
+import { SkillsConfigPatchSchema } from "@shared/skills-config.ts";
 import { advisorOverrideKey } from "@shared/advisor.ts";
 import { modelChoicesFor } from "@shared/model.ts";
 import { skillEnabled } from "@shared/skills.ts";
@@ -18,7 +19,7 @@ import {
   BackgroundAgentsStyleSchema, BlockedPlacementSchema, CallSignCardStyleSchema, ConversationViewSchema, CostConfigPatchSchema,
   ForemanConfigPatchSchema, ForemanConfigSchema, HarnessesConfigPatchSchema, InspectorConfigPatchSchema, LayoutModeSchema,
   LineDensitySchema, LlmConfigPatchSchema, RESIDENT_CARD_NAME_STYLES, ResidentPlacementSchema,
-  ShippingConfigPatchSchema, ShippingConfigSchema, SkillsConfigPatchSchema, TaskKindCardStyleSchema, TaskKindHeaderStyleSchema,
+  ShippingConfigPatchSchema, ShippingConfigSchema, TaskKindCardStyleSchema, TaskKindHeaderStyleSchema,
   TerminalsConfigPatchSchema, UiConfigPatchSchema, WorkflowPolicyPatchSchema, WorktreesConfigPatchSchema,
   type UiConfig,
 } from "@shared/protocol.ts";

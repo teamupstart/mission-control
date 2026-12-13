@@ -10,7 +10,7 @@ import {
   SETTINGS_BACKUP_DOMAINS,
   SETTINGS_BACKUP_DOMAIN_IDS,
 } from "../src/shared/settings-backup-domains.ts";
-import { SkillsConfigSchema } from "../src/shared/protocol.ts";
+import { SkillsConfigSchema } from "../src/shared/skills-config.ts";
 import { getAppConfig } from "../src/server/db.ts";
 import { SETTINGS_BACKUP_CATALOGS } from "../src/server/settings-backups/catalogs.ts";
 import {

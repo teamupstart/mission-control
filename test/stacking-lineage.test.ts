@@ -200,6 +200,19 @@ test("inheritance ignores another repository's rows and never crosses an episode
   assert.match(taskPullRequestInstruction(rescheduled, "ep2") ?? "", /pull\/8/);
 });
 
+test("an explicitly requested base for a stacked task must agree with its parent", () => {
+  const task = stackedTask({ intent: "PR base: feat/parent" });
+  assert.deepEqual(taskPublicationTarget(task, undefined, "/repo").base, { kind: "branch", name: "feat/parent" });
+  for (const intent of ["PR base: default", "Open the PR against release/2.x."]) {
+    const conflicting = { ...task, intent };
+    assert.deepEqual(taskPublicationTarget(conflicting, undefined, "/repo").base, { kind: "unknown" });
+    assert.match(taskPullRequestInstruction(conflicting, undefined) ?? "", /Confirm the intended pull request base/);
+  }
+  const key = adopt(PARENT);
+  updateInspectorPr(key, { observedState: "MERGED", headRefName: "feat/parent" }, 2_000);
+  assert.deepEqual(taskPublicationTarget(task, undefined, "/repo").base, { kind: "default" });
+});
+
 test("an unstacked dispatch's pull request gets no lineage, even after an earlier stacked episode", async () => {
   const first = adopt(childUrl());
   adoptStackLineage(first, { task: stackedTask(), episodeId: "ep1" }, 2_000);
@@ -306,11 +319,17 @@ test("task publication uses only an explicit base for its primary repository", (
   assert.equal(taskPullRequestInstruction({ ...task, intent: "Open the pull request to verify the results after CI passes." }, undefined), null);
   assert.equal(taskPullRequestInstruction({ ...task, intent: "Open the pull request to verify the results and report the URL." }, undefined), null);
   assert.equal(taskPullRequestInstruction({ ...task, intent: "Open the pull request to verify the results and send me the link." }, undefined), null);
+  assert.equal(taskPullRequestInstruction({ ...task, intent: "Fix the crash and open a PR to verify the result." }, undefined), null);
+  const ambiguousPurpose = { ...task, intent: "Open the pull request to verify and report the URL." };
+  assert.deepEqual(taskPublicationTarget(ambiguousPurpose, undefined, "/repo").base, { kind: "unknown" });
+  assert.equal(taskPullRequestInstruction({ ...task, intent: "Fix the crash and do not open a PR against release/2.x." }, undefined), null);
   assert.equal(taskPullRequestInstruction({ ...task, intent: "Open a draft PR on GitHub with a concise summary." }, undefined), null);
   assert.equal(taskPullRequestInstruction({ ...task, intent: "Open the pull request on GitHub." }, undefined), null);
   assert.equal(taskPullRequestInstruction({ ...task, intent: "Open a PR against the correct base." }, undefined), null);
   for (const intent of [
     "PR base: release/2.x",
+    "Fix the crash and open a PR against release/2.x",
+    "Fix the crash. Please open a PR against release/2.x.",
     "Open a PR against release/2.x after tests pass.",
     "Open a draft PR against release/2.x",
     "Open a draft PR against release/2.x before running CI",
@@ -360,6 +379,8 @@ test("task publication uses only an explicit base for its primary repository", (
   }
   const conflicting = { ...task, intent: "PR base: release/2.x\nOpen the PR against release/3.x." };
   assert.deepEqual(taskPublicationTarget(conflicting, undefined, "/repo").base, { kind: "unknown" });
+  const conflictingClauses = { ...task, intent: "Open the PR against release/2.x and then open a PR against release/3.x." };
+  assert.deepEqual(taskPublicationTarget(conflictingClauses, undefined, "/repo").base, { kind: "unknown" });
   for (const explicitDefault of ["PR base: default", "Open a draft PR against the repository's default branch."]) {
     const ambiguous = { ...task, intent: `PR base: release/2.x\n${explicitDefault}` };
     assert.deepEqual(taskPublicationTarget(ambiguous, undefined, "/repo").base, { kind: "unknown" });

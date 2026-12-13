@@ -3,7 +3,7 @@ import {
   HARNESS_CAPABILITIES,
   skillCommand,
 } from "@shared/harness-capabilities.ts";
-import type { SkillsConfig } from "@shared/protocol.ts";
+import type { SkillsConfig } from "@shared/skills-config.ts";
 import { PULL_REQUEST_SKILL, skillEnabled } from "@shared/skills.ts";
 import type { AgentType, Session } from "@shared/types.ts";
 import { getSkillsAcks } from "../db.ts";

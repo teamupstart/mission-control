@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ReviewedPullRequest } from "./pull-request-writing.ts";
-import { pullRequestPolicyContract, pullRequestWritingDraftInstructions, pullRequestWritingForAction, pullRequestWritingPublication } from "../skills/pull-request-policy.ts";
+import { pullRequestPolicyContract, pullRequestWritingForAction, pullRequestWritingPublication } from "../skills/pull-request-policy.ts";
+import { pullRequestWritingDraftInstructions } from "./agent-contract.ts";
 import { acknowledgesUnchangedCheckout } from "./session-action-adapters.ts";
 import { PersonaVerdictSchema, WorkflowContextSnapshotSchema } from "@shared/protocol.ts";
 import { repositoryCitationLabel, type RepositoryEvidenceHandle } from "@shared/repository-access.ts";

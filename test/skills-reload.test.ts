@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Session } from "../src/shared/types.ts";
-import type { SkillsConfig } from "../src/shared/protocol.ts";
+import type { SkillsConfig } from "../src/shared/skills-config.ts";
 import { pendingReloads, reloadTargets } from "../src/server/skills/reload.ts";
 import { HARNESSES } from "../src/server/harness/index.ts";
 import { mkMuxHandle } from "./helpers/session-fixture.ts";

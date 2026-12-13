@@ -5,7 +5,7 @@ import test from "node:test";
 
 import { PLAN_PAGE_FILENAME, PLAN_SOURCE_PATH_SHAPE } from "../src/shared/plans.ts";
 import { skillCommand } from "../src/shared/harness-capabilities.ts";
-import type { SkillsConfig } from "../src/shared/protocol.ts";
+import type { SkillsConfig } from "../src/shared/skills-config.ts";
 import type { AgentType, Task } from "../src/shared/types.ts";
 import { MISSION_MCP_TOOLS, kindMissionMcpRequirement } from "../src/server/mission-mcp.ts";
 import {

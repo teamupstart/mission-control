@@ -588,7 +588,8 @@ export function sessionBundleFor(session: { id: string }): SessionBundleManifest
 export function sessionSkillCopyIsCurrent(session: { id: string }, id: string): boolean {
   const bundle = sessionBundleFor(session);
   if (!bundle?.skills.includes(id)) return true;
-  return bundle.digests[id] === digestTree(skillSourceDir(id));
+  try { return bundle.digests[id] === digestTree(skillSourceDir(id)); }
+  catch { return false; }
 }
 
 /**

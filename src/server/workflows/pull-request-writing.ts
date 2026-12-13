@@ -359,6 +359,12 @@ export class WorkflowPullRequestWriting {
     ]);
     if (origin !== target.repository || checkoutHead?.branch !== branch || !checkoutHead.headOid
       || !await checkoutMatchesReviewedHead(issuedCheckout, reviewed.data.evidence, checkoutHead.headOid)) return null;
+    // The tree proof belongs to an immutable commit. Re-read checkout identity after
+    // proving that commit and keep the exemption only while the checkout still names it.
+    const [latestOrigin, latestHead] = await Promise.all([
+      checkoutGitHubOrigin(issuedCheckout), readWorkflowRepositoryHead(issuedCheckout),
+    ]);
+    if (latestOrigin !== origin || latestHead?.branch !== branch || latestHead.headOid !== checkoutHead.headOid) return null;
     const liveSession = this.registry.getSession(session.id);
     const current = liveSession && this.currentPublicationHandoff(liveSession, slot);
     if (!liveSession || current?.deliveryId !== handoff.deliveryId || current.scope.checkout !== handoff.scope.checkout
@@ -425,15 +431,19 @@ export class WorkflowPullRequestWriting {
     const current = liveSession && this.currentPublicationHandoff(liveSession, repoSlot);
     if (latestHead?.headOid !== checkoutHead.headOid || latestHead.branch !== branch
       || latestOrigin !== origin || !liveSession || current?.deliveryId !== handoff.deliveryId || current.scope.episode !== scope.episode
-      || current.scope.checkout !== scope.checkout
-      || !isDeepStrictEqual(this.publicationForScope(current.binding, current.scope, reviewedBase).target.base, intendedBase)) throw refuse();
+      || current.scope.checkout !== scope.checkout) throw refuse();
+    const publication = this.publicationForScope(current.binding, current.scope, reviewedBase);
+    if (!isDeepStrictEqual(publication.target.base, intendedBase)) throw refuse();
     const latestTarget = this.knownPublicationTarget(liveSession, current, branch);
     if (latestTarget && latestTarget.key !== targetKey) throw refuse();
 
+    const task = this.registry.taskForSession(liveSession.id, liveSession.cwd);
+    const lineage = task?.stackPrUrl && publication.target.stackParentTaskId
+      ? { task, episodeId: scope.episode } : null;
     if (!adoptVerifiedPr(`https://github.com/${repository}/pull/${target.number}`, {
       sessionId: session.id, noteKey: binding.noteKey,
       cwd: binding.sessionCwd ?? scope.checkout, repoRoot: binding.sessionRepoRoot ?? scope.repoRoot,
-    }, pr, Date.now())) throw refuse();
+    }, pr, Date.now(), lineage)) throw refuse();
     return current;
   }
 

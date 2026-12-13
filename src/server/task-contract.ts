@@ -1,6 +1,5 @@
-import { pullRequestWritingDraftInstructions, pullRequestWritingEnabled } from "./skills/pull-request-policy.ts";
-import { taskGrillsFirst, taskHasRepository } from "@shared/task.ts";
-import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { isImplementationTaskKind, taskGrillsFirst, taskHasRepository } from "@shared/task.ts";
+import { EDITABLE_INTENT_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { INTENT_PROPOSAL_GUIDANCE } from "@shared/intent.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { KIND_CAN_BE_JUDGED } from "./mission-mcp.ts";
@@ -17,7 +16,7 @@ import { executionAuthorizationContract } from "./execution-authorization.ts";
 import { documentTaskAppendix } from "./documentation/prompt.ts";
 import { grillFirstAppendix, type GrillFirstDelivery } from "./grill-first.ts";
 import {
-  workflowEvidenceContractAppendix,
+  pullRequestWritingDraftInstructions, workflowEvidenceContractAppendix,
 } from "./workflows/agent-contract.ts";
 
 /**
@@ -193,7 +192,7 @@ export function withTaskKindContract(
     // order: handing over the report is what its kind means, and registering proof is what
     // the workflow waiting behind it needs.
     inputs.workflowEvidence ? workflowEvidenceContractAppendix() : null,
-    task.workflowId && (task.kind === "ship" || task.kind === "bugfix") && pullRequestWritingEnabled()
+    task.workflowId && isImplementationTaskKind(task.kind) && featureEnabled(PULL_REQUEST_WRITING_FLAG_ID)
       ? pullRequestWritingDraftInstructions() : null,
     // A session something can judge is told when to propose an intent change itself, only while
     // `editable-intent` is on at launch, so every prompt is unchanged with the preview off.

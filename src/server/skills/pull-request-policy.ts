@@ -2,9 +2,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PULL_REQUEST_WRITING_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import {
-  parsePullRequestWriting, PULL_REQUEST_WRITING_VERSION,
+  PULL_REQUEST_WRITING_VERSION,
   type PullRequestDraft, type PullRequestDraftScope, type PullRequestWriting,
 } from "@shared/pull-request-writing.ts";
+import { parsePullRequestWriting } from "@shared/pull-request-writing-source.ts";
 import { PULL_REQUEST_SKILL, skillEnabled } from "@shared/skills.ts";
 import type { Session } from "@shared/types.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
@@ -64,15 +65,6 @@ function writingFromOverride(override: string | null): PullRequestWriting {
     markdown: parsed.markdown,
     digest: writingDigest(parsed.markdown),
   };
-}
-
-export function pullRequestWritingDraftInstructions(): string {
-  return [
-    "## Prepare the pull request draft for review",
-    "For each issued repository with changes, call get_pull_request_writing with version 1, operation draft, and its repoSlot. Draft the title, body, any required comment, and the placement of required screenshot attachments using those instructions and the repository and task requirements.",
-    "If the reader returns workflow=true, call stage_pull_request_draft with version 1, the same repoSlot and writing digest, and that exact candidate before completing this turn. After changing the checkout, stage the corrected candidate or reaffirm the same candidate under its pinned instructions. A draft registration does not authorize publication.",
-    "If the scoped tools or version 1 Pull Request skill are unavailable, refresh the session through the harness's supported skill and MCP reload or restart.",
-  ].join("\n");
 }
 
 export function pullRequestDraftReviewData(draft: PullRequestDraft): string {

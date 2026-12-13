@@ -55,7 +55,7 @@ import { configuredGitHubRepositories } from "../github/repository.ts";
 import { maybeMerge } from "../shipping/merge.ts";
 import { reviewBaseChanged } from "@shared/shipping.ts";
 import { activeStackGitHub, replaceStackGitHub, type StackGitHub } from "../stacking/github.ts";
-import { adoptStackLineage, correctStackBase, refreshStackRelease, reviewedStackBase } from "../stacking/lineage.ts";
+import { adoptStackLineage, correctStackBase, refreshStackRelease, reviewedStackBase, type LineageSource } from "../stacking/lineage.ts";
 import { observeClosedStackChildren, observeStackLifecycle, type StackLifecycleContext } from "../stacking/state.ts";
 import { InspectorReplySchema, planReview } from "./verdict.ts";
 import type { InspectorReply, InspectorVerdict, OurThread } from "./verdict.ts";
@@ -600,7 +600,8 @@ function prObservationPatch(s: PrSnapshot, now: number) {
 }
 
 /** Persist an already verified workflow target and its GitHub observation together. */
-export function adoptVerifiedPr(url: string, ctx: PrAdoptionContext, snapshot: PrSnapshot, now: number): boolean {
+export function adoptVerifiedPr(url: string, ctx: PrAdoptionContext, snapshot: PrSnapshot, now: number,
+  lineage: LineageSource | null): boolean {
   const target = parsePrUrl(url);
   if (!target || snapshot.state !== "OPEN") return false;
   const repository = `${target.owner}/${target.repo}`.toLowerCase();
@@ -612,6 +613,9 @@ export function adoptVerifiedPr(url: string, ctx: PrAdoptionContext, snapshot: P
         if (!adoptPr(url, ctx, "workflow", now)) return false;
         adopted = getInspectorPrForTarget(repository, target.number);
         if (!adopted) throw new Error("Verified pull request adoption is ambiguous in the Inspector ledger.");
+      }
+      if (lineage && !adopted.stack && !adoptStackLineage(adopted.key, lineage, now)) {
+        throw new Error("Could not record lineage for the verified stacked pull request.");
       }
       updateInspectorPr(adopted.key, prObservationPatch(snapshot, now), now);
       return true;

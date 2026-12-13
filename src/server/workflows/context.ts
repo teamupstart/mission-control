@@ -677,7 +677,7 @@ function compactPrompt(raw: RawWorkflowContext): string {
   ].join("\n\n");
 }
 
-const PullRequestDraftAssessmentSchema = z.object({
+export const PullRequestDraftAssessmentSchema = z.object({
   verdict: z.enum(["pass", "needs_changes"]),
   summary: z.string().trim().min(1).max(1_000),
 });
@@ -711,14 +711,15 @@ export async function assessWorkflowPullRequestDraft(
     }),
     ...untrustedBlock("reviewed-pull-request-draft", pullRequestDraftReviewData(draft), Infinity, true),
   ].join("\n\n");
-  const result = deps.execute ? await deps.execute(prompt) : await runJobStructured<typeof PullRequestDraftAssessmentSchema>(
+  const execute = deps.execute;
+  const result = execute ? await execute(prompt).catch(() => null) : await runJobStructured<typeof PullRequestDraftAssessmentSchema>(
     "workflow-context", prompt, (text) => parseModelReply(text, PullRequestDraftAssessmentSchema),
     "Workflow pull request draft Preflight", {
       timeoutMs: WORKFLOW_CONTEXT_TIMEOUT_MS, observer: deps.observer, onExecution: deps.onExecution,
       schema: PULL_REQUEST_DRAFT_ASSESSMENT_JSON_SCHEMA, shapeGuaranteed: true,
     },
   );
-  if (result.kind !== "ok") return null;
+  if (result?.kind !== "ok") return null;
   const parsed = PullRequestDraftAssessmentSchema.safeParse(result.value);
   return parsed.success ? parsed.data : null;
 }

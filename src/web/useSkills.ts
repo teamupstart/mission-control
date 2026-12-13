@@ -1,6 +1,6 @@
 import { useSettingsConfigRevision } from "./lib/settings-config-refresh.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { SkillsConfigPatch } from "@shared/protocol.ts";
+import type { SkillsConfigPatch } from "@shared/skills-config.ts";
 import type { SkillsView } from "@shared/types.ts";
 import { api, fetchSkills } from "./lib/api.ts";
 

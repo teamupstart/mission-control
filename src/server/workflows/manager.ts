@@ -6746,7 +6746,10 @@ export class WorkflowManager {
       }
       if (this.store.latestSubmissionIdentity(run.id)?.id !== submission.id) return;
       if (problem) {
-        this.transitionInspectorGate(run, state, state, "waiting_for_inspector", "inspector_awaiting_fresh_observation",
+        const waitingForRepair = run.status === "waiting_for_new_head";
+        this.transitionInspectorGate(run, state, state,
+          waitingForRepair ? "waiting_for_new_head" : "waiting_for_inspector",
+          waitingForRepair ? "inspector_findings" : "inspector_awaiting_fresh_observation",
           "pull_request_readback_unverified", { error: problem }, Date.now());
         return;
       }

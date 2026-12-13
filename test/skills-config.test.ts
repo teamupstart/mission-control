@@ -143,7 +143,7 @@ test("Grill me first is a live preference: toggling it never reconciles skill li
 
 test("migration's daemon request passes the real patch schema and preserves disabled skill configuration", async () => {
   const {createMigrationIntegrationPorts} = await import('../src/main/migration-integration-ports.ts');
-  const {SkillsConfigPatchSchema} = await import('../src/shared/protocol.ts');
+  const {SkillsConfigPatchSchema} = await import('../src/shared/skills-config.ts');
   setSkillsConfigForTest();
   const before = getSkillsConfig();
   let requests = 0;

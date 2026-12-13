@@ -1223,13 +1223,14 @@ class GeminiSdkSession implements SdkSessionHandle {
     const cwd = typeof raw?.Cwd === "string" ? resolve(this.config.cwd, raw.Cwd) : this.config.cwd;
     const edit = p.toolCall.kind === "execute" ? pullRequestEditRefusal(command, "gemini", p.sessionId, cwd) : null;
     if (edit) {
+      const client = this.client;
       const refusal = await edit;
-      if (p.sessionId !== this.sessionId || this.stopped || this.turn !== turn || turn?.cancelling) {
-        this.client.respond(id, cancelled);
+      if (client !== this.client || p.sessionId !== this.sessionId || this.stopped || this.turn !== turn || turn?.cancelling) {
+        client.respond(id, cancelled);
         return;
       }
       if (refusal) {
-        this.client.respondError(id, -32000, refusal);
+        client.respondError(id, -32000, refusal);
         return;
       }
     }

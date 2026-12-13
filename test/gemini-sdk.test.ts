@@ -1531,6 +1531,31 @@ test("Gemini SDK cancels a pending PR edit check when its turn is interrupted", 
   assert.equal(kinds(events, "request").length, 0);
 });
 
+test("Antigravity never answers a pending PR edit on a replacement connection", { timeout: 5_000 }, async t => {
+  const checking = deferred();
+  const allowEdit = deferred();
+  const edit = prEditHookFixture(t, () => {
+    checking.resolve();
+    return allowEdit.promise;
+  });
+  const original = new FakeAcp(replies({ initialize: REMOTE_INIT }));
+  const replacement = new FakeAcp(replies({ initialize: REMOTE_INIT, "session/new": { sessionId: SECOND } }));
+  const { handle, events, drained } = await launchOn([original, replacement], { residentMcp: pinned() });
+  t.after(async () => { allowEdit.resolve(); await handle.stop(); await drained; });
+  const id = original.request("session/request_permission", {
+    sessionId: SESSION, options: AGY_OPTIONS,
+    toolCall: { toolCallId: "pending-on-old-connection", name: "run_command", kind: "execute",
+      status: "pending", rawInput: { CommandLine: edit.currentCommand, Cwd: "/work/repo" } },
+  });
+  await checking.promise;
+  assert.ok(handle.clearContext);
+  await handle.clearContext();
+  allowEdit.resolve();
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(replacement.responseTo(id), undefined);
+  assert.equal(kinds(events, "request").length, 0);
+});
+
 function ask(server: FakeAcp, sessionId = SESSION, options: unknown[] = AGY_OPTIONS): string {
   return server.request("session/request_permission", {
     sessionId,

@@ -101,7 +101,8 @@ test("cached standalone creation and edits require a refresh, and REST creation 
   const { sessionScoutCredentialPath } = await import("../src/shared/harness-runtime.mjs");
   const { applySkillsConfig } = await import("../src/server/skills/config.ts");
   const { mergeSettingPayload, settingPayloadForEntry } = await import("../src/server/settings-backups/config-registry.ts");
-  const { parsePullRequestWriting, PullRequestWritingReadResultSchema, PullRequestWritingSettingsErrorSchema, PULL_REQUEST_WRITING_MAX_BYTES } =
+  const { parsePullRequestWriting } = await import("../src/shared/pull-request-writing-source.ts");
+  const { PullRequestWritingReadResultSchema, PullRequestWritingSettingsErrorSchema, PULL_REQUEST_WRITING_MAX_BYTES } =
     await import("../src/shared/pull-request-writing.ts");
   const registry = new Registry();
   const tasks = new TaskManager(registry);
@@ -116,6 +117,9 @@ test("cached standalone creation and edits require a refresh, and REST creation 
   try {
     setAppConfig(APP_CONFIG_ENTRIES.skills, { enabled: true, defaultSkillEnabled: true, alwaysDraftPr: true, generation: 4, skills: { retro: false } });
     assert.equal((await read()).status, 404);
+    assert.equal((await app.request("/mcp/pull-request-writing", {
+      method: "POST", headers, body: JSON.stringify({ pullRequestUrl: "x".repeat(8 * 1024) }),
+    })).status, 413);
     flag(true);
     const initial = await (await read()).json();
     assert.equal(initial.override, null);

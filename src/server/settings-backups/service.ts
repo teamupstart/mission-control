@@ -3,7 +3,8 @@ import { reloadShaping } from "../shaping/index.ts";
 import { reloadVoiceConfig } from "../voice/config.ts";
 import { syncWindowBackground } from "../ui-config.ts";
 import { randomBytes } from "node:crypto";
-import type { CostConfig, SkillsConfig } from "@shared/protocol.ts";
+import type { CostConfig } from "@shared/protocol.ts";
+import type { SkillsConfig } from "@shared/skills-config.ts";
 import {
   dailySettingsBackupId,
   preRestoreSettingsBackupId,

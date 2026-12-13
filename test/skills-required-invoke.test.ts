@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { skillCommand } from "../src/shared/harness-capabilities.ts";
-import type { SkillsConfig } from "../src/shared/protocol.ts";
+import type { SkillsConfig } from "../src/shared/skills-config.ts";
 import type { AgentType } from "../src/shared/types.ts";
 import {
   requiredSkillCommand,

@@ -1,6 +1,7 @@
 import { workflowGraphFingerprint } from "../workflows/graph-fingerprint.ts";
 import { emptyWorkflowCommandView } from "@shared/workflow.ts";
-import type { CostConfig, SkillsConfig } from "@shared/protocol.ts";
+import type { CostConfig } from "@shared/protocol.ts";
+import type { SkillsConfig } from "@shared/skills-config.ts";
 import type { SettingsBackupDomainId } from "@shared/settings-backup-domains.ts";
 import {
   canonicalSettingsBackupJson,

@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Catalog } from "../src/server/skills/catalog.ts";
-import type { SkillsConfig } from "../src/shared/protocol.ts";
+import type { SkillsConfig } from "../src/shared/skills-config.ts";
 import { tempDir } from "./temp-root.mjs";
 import { mkSession } from "./helpers/session-fixture.ts";
 
@@ -72,7 +72,7 @@ function catalog(): Catalog {
 
 function cfg(over: Partial<SkillsConfig> = {}): SkillsConfig {
   return {
-    enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository", grillFirstKinds: [],
+    enabled: true, alwaysDraftPr: false, pullRequestSkillMarkdown: null, commitPlanHtml: false, planStorage: "repository", grillFirstKinds: [],
     defaultSkillEnabled: true, globalInstall: false, skills: {}, generation: 4, generationAt: 0, ...over,
   };
 }
@@ -127,6 +127,21 @@ test("a bundle holds copies of the enabled skills in Claude's layout, with a man
   const manifest = JSON.parse(readFileSync(join(made.dir, "manifest.json"), "utf8"));
   assert.deepEqual(manifest.skills, ["alpha", "pull-request"]);
   assert.equal(manifest.generation, 4);
+});
+
+test("personal pull request writing refuses an old native copy until the bundle refreshes", () => {
+  setSkillsConfig({ enabled: true, skills: { "pull-request": true } });
+  const session = mkSession({ id: "sdk:writing-copy", agent: "claude" });
+  const input = {
+    agent: session.agent, owner: { kind: "session" as const, sessionId: session.id },
+    config: cfg(), catalog: catalog(),
+  };
+  assert.ok(bundle.materializeSessionBundle(input));
+  assert.equal(invoke.pullRequestWrapperProblem(session), null);
+  writeSkill("pull-request", "Use the version 1 scoped reader.");
+  assert.match(invoke.pullRequestWrapperProblem(session)!, /Refresh or restart/);
+  assert.ok(bundle.materializeSessionBundle(input));
+  assert.equal(invoke.pullRequestWrapperProblem(session), null);
 });
 
 test("the duplicate rule leaves out a skill one of our live global links already delivers", () => {

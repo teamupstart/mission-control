@@ -1,6 +1,6 @@
 import { SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { HARNESS_CAPABILITIES } from "@shared/harness-capabilities.ts";
-import type { SkillsConfig } from "@shared/protocol.ts";
+import type { SkillsConfig } from "@shared/skills-config.ts";
 import { AGENT_TYPES, type AgentType } from "@shared/types.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { skillsDirFor, skillsDirs } from "./reconcile.ts";

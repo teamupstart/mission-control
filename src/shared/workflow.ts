@@ -1,3 +1,4 @@
+import type { PullRequestDraft, PullRequestReviewBase } from "./pull-request-writing.ts";
 import type { LlmSpendModelUsage } from "./llm-spend.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, type LocalInspectorReview } from "./inspector-review.ts";
 import type { WorkflowFindingReason } from "./workflow-reasons.ts";
@@ -2997,6 +2998,7 @@ export const WORKFLOW_LLM_PURPOSES = [
   "context_reconciliation",
   "criterion_fulfillment",
   "inspector_review",
+  "pull_request_draft_preflight",
 ] as const;
 export type WorkflowLlmPurpose = (typeof WORKFLOW_LLM_PURPOSES)[number];
 
@@ -5091,6 +5093,10 @@ export interface WorkflowCheckEvidence {
 }
 
 export type WorkflowContextSnapshot = WorkflowSteeringContext & {
+  /** Operator's publication destination at capture. Stacked parent state is resolved live. */
+  pullRequestBase?: PullRequestReviewBase;
+  /** Null records a positively verified no-change review. Absence is the legacy format. */
+  pullRequestDraft?: PullRequestDraft | null;
   primaryGoal: {
     rawPrompt: string;
     openingAsk?: string | null;

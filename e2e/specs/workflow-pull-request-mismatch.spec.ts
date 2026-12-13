@@ -313,7 +313,9 @@ for (const scenario of ["unobserved", "merged", "operator", "no_change", "missin
       .find(session => session.id === sessionId)?.state, { timeout: 60_000 }).toBe("working");
     if (scenario === "missing_base" || scenario === "retry_adoption") {
       const session = (await api<Array<{ id: string; cwd: string }>>(daemon, "/api/sessions")).find(s => s.id === sessionId)!;
-      // Remove only base refs in this disposable fixture; HEAD remains a real detached commit.
+      // Hide the default at origin as well as locally. The detached HEAD still names a real commit.
+      const origin = join(daemon.repo, "..", "..", "origins", "demo-repo.git");
+      execFileSync("git", ["-C", origin, "symbolic-ref", "HEAD", "refs/heads/unavailable-for-proof"]);
       for (const ref of ["refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/heads/main"]) {
         execFileSync("git", ["-C", session.cwd, "update-ref", "--no-deref", "-d", ref]);
       }

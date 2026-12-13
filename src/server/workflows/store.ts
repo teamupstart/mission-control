@@ -1,3 +1,5 @@
+import { PullRequestDraftScopeSchema, PullRequestDraftCandidateSchema, PullRequestWritingSchema } from "@shared/pull-request-writing.ts";
+import { writingDigest } from "../pull-request-writing-digest.ts";
 import { externalOwnsReview } from "./external-binding.ts";
 import { repositoryProbeEvidence, readRepositoryProbeEvidence } from "./repository-probe-evidence.ts";
 import { PREPARATION_GATE_SQL, RESUMPTION_INDEX } from "./resumption-query.ts";
@@ -3393,6 +3395,22 @@ export const WorkflowResumptionFailureStreakSchema = z.object({
 export type WorkflowResumptionFailureStreak = z.infer<typeof WorkflowResumptionFailureStreakSchema>;
 
 type FinishedRunCursor = { completedAt: number; id: string };
+
+const PullRequestCandidateCheckoutSchema = z.object({ headOid: z.string().min(1).nullable(), treeOid: z.string().min(1) });
+const StagedPullRequestCandidateSchema = z.object({
+  candidate: PullRequestDraftCandidateSchema,
+  candidateCheckout: PullRequestCandidateCheckoutSchema,
+});
+const StoredPullRequestWritingPinSchema = PullRequestDraftScopeSchema.extend({
+  episode: z.string(),
+  writing: PullRequestWritingSchema,
+});
+const StoredPullRequestDraftSchema = z.union([
+  StoredPullRequestWritingPinSchema.extend({ candidate: z.undefined().optional(), candidateCheckout: z.undefined().optional() }),
+  StoredPullRequestWritingPinSchema.extend(StagedPullRequestCandidateSchema.shape),
+]);
+type StoredPullRequestDraft = z.infer<typeof StoredPullRequestDraftSchema>;
+export type PullRequestCandidateCheckout = z.infer<typeof PullRequestCandidateCheckoutSchema>;
 
 export class WorkflowStore {
   private compactionCursor?: FinishedRunCursor;
@@ -7958,6 +7976,70 @@ export class WorkflowStore {
       `SELECT * FROM workflow_submissions WHERE trigger_key = ?`,
     ).get(triggerKey);
     return row ? parseWorkflowSubmissionRow(row) : null;
+  }
+
+  private readPullRequestDraft(key: string, bindingId: string, runId: string | null): StoredPullRequestDraft | null {
+    const row = this.db.prepare("SELECT binding_id, run_id, draft_json FROM workflow_pull_request_drafts WHERE owner_key = ?").get(key);
+    if (!row) return null;
+    if (row.binding_id !== bindingId || row.run_id !== runId) {
+      throw new Error("The pull request writing pin does not belong to this workflow binding.");
+    }
+    const draft = StoredPullRequestDraftSchema.parse(JSON.parse(String(row.draft_json)));
+    if (draft.writing.digest !== writingDigest(draft.writing.markdown)) {
+      throw new Error("The pull request writing pin is corrupt. Start a fresh review.");
+    }
+    return draft;
+  }
+
+  readStagedPullRequestDraft(bindingId: string, repoSlot: string): StoredPullRequestDraft | null {
+    const draft = this.readPullRequestDraft(JSON.stringify([bindingId, repoSlot]), bindingId, null);
+    if (draft && draft.repoSlot !== repoSlot) throw new Error("The staged draft belongs to a different repository slot.");
+    return draft;
+  }
+
+  readRunPullRequestDraft(bindingId: string, runId: string): StoredPullRequestDraft | null {
+    return this.readPullRequestDraft(JSON.stringify([runId]), bindingId, runId);
+  }
+
+  writeStagedPullRequestDraft(bindingId: string, draft: StoredPullRequestDraft): void {
+    const key = JSON.stringify([bindingId, draft.repoSlot]);
+    this.db.prepare(`INSERT INTO workflow_pull_request_drafts (owner_key, binding_id, run_id, draft_json)
+      VALUES (?, ?, NULL, ?) ON CONFLICT(owner_key) DO UPDATE SET draft_json = excluded.draft_json`)
+      .run(key, bindingId, JSON.stringify(StoredPullRequestDraftSchema.parse(draft)));
+  }
+
+  claimPullRequestDraft(anchorId: string, bindingId: string, runId: string, repoSlot: string): void {
+    const stagedKey = JSON.stringify([anchorId, repoSlot]);
+    transaction(this.db, () => {
+      if (!this.readStagedPullRequestDraft(anchorId, repoSlot)?.candidate) {
+        throw new Error("The staged pull request draft could not be claimed. Stage a fresh draft.");
+      }
+      const inserted = this.db.prepare(`INSERT INTO workflow_pull_request_drafts (owner_key, binding_id, run_id, draft_json)
+        SELECT ?, ?, ?, draft_json FROM workflow_pull_request_drafts
+        WHERE owner_key = ? AND binding_id = ? AND run_id IS NULL`)
+        .run(JSON.stringify([runId]), bindingId, runId, stagedKey, anchorId);
+      if (Number(inserted.changes) !== 1) throw new Error("The staged pull request draft could not be claimed. Stage a fresh draft.");
+      this.db.prepare("DELETE FROM workflow_pull_request_drafts WHERE owner_key = ?").run(stagedKey);
+    });
+  }
+
+  updateRunPullRequestCandidate(bindingId: string, runId: string, staged: z.infer<typeof StagedPullRequestCandidateSchema>): void {
+    const { candidate, candidateCheckout } = StagedPullRequestCandidateSchema.parse(staged);
+    const result = this.db.prepare(`UPDATE workflow_pull_request_drafts
+      SET draft_json = json_set(draft_json, '$.candidate', json(?), '$.candidateCheckout', json(?))
+      WHERE owner_key = ? AND binding_id = ? AND run_id = ?`)
+      .run(JSON.stringify(candidate), JSON.stringify(candidateCheckout), JSON.stringify([runId]), bindingId, runId);
+    if (Number(result.changes) !== 1) throw new Error("The reviewed pull request writing pin is missing. Start a fresh review.");
+  }
+
+  /** Used only when no live pin exists. A reviewed legacy submission keeps its original contract. */
+  pullRequestReviewHistory(runId: string): "pinned" | "legacy" | "unchanged" | null {
+    const row = this.db.prepare(`SELECT json_type(context_json, '$.pullRequestDraft') AS pin
+      FROM workflow_submissions WHERE run_id = ?
+      AND (evidence_fingerprint NOT LIKE 'capturing:%' OR json_type(context_json, '$.pullRequestDraft') IS NOT NULL)
+      ORDER BY CASE WHEN json_type(context_json, '$.pullRequestDraft') NOT IN ('null') THEN 0 ELSE 1 END,
+        round, segment LIMIT 1`).get(runId);
+    return row ? (row.pin === "null" ? "unchanged" : row.pin ? "pinned" : "legacy") : null;
   }
 
   /** Capture precedes acceptance. Require durable graph entry or a Workflow-owned

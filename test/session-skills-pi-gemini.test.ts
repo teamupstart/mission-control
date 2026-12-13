@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import type { SkillsConfig } from "../src/shared/protocol.ts";
+import type { SkillsConfig } from "../src/shared/skills-config.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Session-scoped skills for Pi (terminal `--skill`, SDK `additionalSkillPaths`) and Gemini
@@ -272,7 +272,7 @@ test("an embedded Gemini session's private dir is not refreshed: it reads its fo
   prepareAgyGeminiDir({ stateHome, isolateMcp: false, sessionSkills: launch.directory, baseEnv: AGY_ENV });
   const skills = join(stateHome, AGY_GEMINI_DIR, "skills");
   const config: SkillsConfig = {
-    enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository", grillFirstKinds: [],
+    enabled: true, alwaysDraftPr: false, pullRequestSkillMarkdown: null, commitPlanHtml: false, planStorage: "repository", grillFirstKinds: [],
     defaultSkillEnabled: true, globalInstall: false, skills: { alpha: false }, generation: 9, generationAt: 0,
   };
   const catalog = {

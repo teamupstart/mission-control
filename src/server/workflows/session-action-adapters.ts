@@ -1,5 +1,6 @@
 import { workflowHasUnpublishedChanges, workflowPublicationTree } from "@shared/workflow-publication.ts";
 import type { UnchangedRepositoryProof } from "./unchanged-repository.ts";
+import type { ReviewedPullRequest } from "./pull-request-writing.ts";
 import { realpathSync } from "node:fs";
 import {
   SESSION_ACTION_COMPLETION_CAPABILITIES,
@@ -245,6 +246,10 @@ const sessionTurn: SessionActionAdapter = {
  */
 export function completionWatchesPullRequests(kind: SessionActionCompletionKind): boolean {
   return kind === "pull_request";
+}
+
+export function acknowledgesUnchangedCheckout(kind: SessionActionCompletionKind | undefined, review?: ReviewedPullRequest): boolean {
+  return kind === "pull_request" && review?.kind === "unchanged";
 }
 
 /**

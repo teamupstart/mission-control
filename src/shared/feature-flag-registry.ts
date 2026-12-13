@@ -35,6 +35,7 @@ export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
  * it on again by hand. See `docs/feature-flags.md#opt-in-flags`.
  */
 export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector-opt-in" as const;
+export const PULL_REQUEST_WRITING_FLAG_ID = "pull-request-writing" as const;
 export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as const;
 
 /**
@@ -276,6 +277,15 @@ export const FEATURE_FLAGS = [
     optIn: true,
     sessionSetting: "Only the operator can enable recovery of an exhausted GitHub Inspector allowance.",
     keywords: ["github", "inspector", "review", "allowance", "recovery"],
+  },
+  {
+    id: PULL_REQUEST_WRITING_FLAG_ID,
+    label: "Pull request writing instructions",
+    description: "Use personal pull request writing instructions and preserve the draft reviewed by a workflow.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can enable personal pull request writing instructions.",
+    keywords: ["skills", "github", "markdown", "pull request"],
   },
   {
     id: LOCAL_INSPECTOR_FLAG_ID,

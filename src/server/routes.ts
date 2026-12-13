@@ -1,3 +1,10 @@
+import { SkillsConfigPatchSchema } from "@shared/skills-config.ts";
+import {
+  PULL_REQUEST_WRITING_MAX_BYTES, PullRequestRepoSlotSchema,
+  PullRequestWritingReadSchema, StagePullRequestDraftSchema,
+} from "@shared/pull-request-writing.ts";
+import { PullRequestWritingUpdateSchema } from "@shared/pull-request-writing-source.ts";
+import { pullRequestRefreshProblem, pullRequestWritingEnabled, resolvePullRequestWriting } from "./skills/pull-request-policy.ts";
 import { admitWorkStart } from "./voice/direct-answer-playback.ts";
 import { deliveredAnswerLevel, operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
 import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
@@ -31,7 +38,7 @@ import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
 import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
 import { registerCopilotDocsRoutes, registerCopilotMemoryRoutes, registerCopilotSettingsRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
 import { copilotToolGate } from "./copilot/tool-gate.ts";
-import { copilotCaller } from "./copilot/caller.ts";
+import { copilotCaller, missionMcpCredential } from "./copilot/caller.ts";
 import { reportRetroOutcome } from "./outcome-ledger/report.ts";
 import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
@@ -89,6 +96,7 @@ import type { FollowUpTaskPort } from "./follow-ups.ts";
 import type { ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
+import { PullRequestDraftError } from "./workflows/pull-request-writing.ts";
 import { amendmentDeliveryCurrent, fileAmendment, proposeGoalAmendment } from "./goal/relayed-amendment.ts";
 import { sessionControlAuthorization, workflowDecisionAuthorization, type AuthorizeSessionControl, type AuthorizeSessionSettings, type AuthorizeWorkflowDecision } from "./session-control-authorization.ts";
 import { WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
@@ -329,7 +337,6 @@ import {
   PipelineRepoRegistrationSchema,
   PipelineRuntimePatchSchema,
   PipelinesConfigPatchSchema,
-  SkillsConfigPatchSchema,
   TaskSourcesUpdateSchema,
   type TaskSourcesConfigPatch,
   TaskSourceWritebackRetrySchema,
@@ -711,7 +718,7 @@ import { publishSettingsStatus } from "./settings-status.ts";
 import { operatorPathFromCodexSessionHome } from "./harness/codex/session-home.ts";
 import { readCatalog } from "./skills/catalog.ts";
 import { skillEnabled } from "@shared/skills.ts";
-import { applySkillsConfig, getSkillsConfig, installedSkillsDirs, skillsConfigProblem } from "./skills/config.ts";
+import { applySkillsConfig, getSkillsDeliveryConfig, installedSkillsDirs, pullRequestWritingSetting, readLivePullRequestPolicy, readSkillsDeliveryConfig, skillsConfigProblem, updatePullRequestWriting } from "./skills/config.ts";
 import { skillDeliveryRows } from "./skills/delivery.ts";
 import { PlanContextInputSchema, SavePlanInputSchema, ReadPlanInputSchema, PlanCatalogCursorSchema, PLAN_CONTENT_LIMITS } from "@shared/managed-plans.ts";
 import { planAuthority, sessionPlanAuthorities } from "./plans/authority.ts";
@@ -5507,11 +5514,32 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // work cycle for a generation that is about to be refused, which is a lie the board would
     // then have to be corrected out of.
     //
-    // 204 stays the answer for every other event and every ordinary prompt, so nothing that
-    // exists today reads a body it did not before. See `promptRefusalForHook` for how narrow
-    // the refusing case is.
+    // Ordinary events still return 204. An explicit refusal also stops a recognized PR edit
+    // before it reaches GitHub.
     const refusal = registry.promptRefusalForHook(parsed.data);
     if (refusal) return c.json({ decision: "block", reason: refusal });
+    const edit = parsed.data.pullRequestEdit;
+    if (edit && (parsed.data.event === "PreToolUse" || parsed.data.event === "BeforeTool")) {
+      const { env, sessionId, agent, cwd } = parsed.data;
+      const session = registry.findSessionByEnv(env, sessionId);
+      if (session?.agent === agent && registry.sessionControlIdentity(session.id)) {
+        const writing = workflowManager()?.pullRequestWriting;
+        const checkout = edit.checkout === undefined ? cwd : edit.checkout;
+        let handoff;
+        try {
+          handoff = checkout && edit.targetPullRequest
+            ? await writing?.currentEditPublicationHandoff(session, checkout, edit.targetPullRequest) : null;
+        } catch (error) {
+          if (!(error instanceof PullRequestDraftError)) throw error;
+          return c.json({ decision: "block", reason: error.message });
+        }
+        const problem = pullRequestRefreshProblem(session, handoff ?? null, {
+          kind: "edit", digest: edit.writingDigest, checkoutKnown: !!checkout,
+        });
+        if (problem) return c.json({ decision: "block", reason: problem });
+      }
+      if (edit.checkOnly) return c.body(null, 204);
+    }
     registry.applyHook(parsed.data);
     return c.body(null, 204);
   });
@@ -8784,14 +8812,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
    * only ever rendered together. A split would be two polls to draw one panel.
    */
   const skillsView = (): SkillsView => {
-    const cfg = getSkillsConfig();
+    const { config: cfg, problem } = readSkillsDeliveryConfig();
+    const policy = readLivePullRequestPolicy();
     const catalog = readCatalog();
     return {
       enabled: cfg.enabled,
       globalInstall: cfg.globalInstall,
       delivery: skillDeliveryRows(),
       commitPlanHtml: cfg.commitPlanHtml,
-      alwaysDraftPr: cfg.alwaysDraftPr,
+      alwaysDraftPr: "alwaysDraftPr" in policy ? policy.alwaysDraftPr : false,
       planStorage: cfg.planStorage,
       grillFirstKinds: cfg.grillFirstKinds,
       skills: catalog.skills.map((s) => ({ ...s, enabled: skillEnabled(cfg, s.id) })),
@@ -8800,7 +8829,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       // failed STARTUP reconcile from being invisible: its problems had no PUT to answer,
       // so they went to a console nobody reads, and every toggle would render on while
       // the sessions had none of them.
-      problems: [skillsConfigProblem(), ...catalog.problems, ...skillDrift(cfg, catalog, installedSkillsDirs(cfg))].filter((p): p is string => p !== null),
+      problems: [...new Set([problem, "error" in policy ? policy.error : null, ...catalog.problems,
+        ...skillDrift(cfg, catalog, installedSkillsDirs(cfg))].filter((p): p is string => p !== null))],
     };
   };
 
@@ -8816,7 +8846,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   /** The catalog skills sessions receive right now: the master switch and each skill's own. */
   const effectivelyEnabledSkills = (): Set<string> => {
-    const cfg = getSkillsConfig();
+    const cfg = getSkillsDeliveryConfig();
     if (!cfg.enabled) return new Set();
     return new Set(readCatalog().skills.filter((skill) => skillEnabled(cfg, skill.id)).map((skill) => skill.id));
   };
@@ -8824,9 +8854,100 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Read the live preference, including for sessions launched outside Mission Control.
   // Corrupt stored settings must never be interpreted as permission to create a ready PR.
   app.get("/api/skills/pull-request-policy", (c) => {
-    const problem = skillsConfigProblem();
+    const id = authed(c) && !copilotCaller(c, registry) ? sessionControlCaller(registry, missionMcpCredential(c)) : null;
+    const session = id ? registry.getSession(id) : null;
+    const requestedSlot = c.req.query("repoSlot");
+    const slot = PullRequestRepoSlotSchema.safeParse(requestedSlot ?? "repo-01");
+    if (!slot.success) return c.json({ error: "Use an issued repository slot." }, 400);
+    if (session && requestedSlot !== undefined) {
+      try { planAuthority(registry, session, slot.data); }
+      catch (error) {
+        if (error instanceof PlanStoreError) return c.json({ error: error.message }, error.status);
+        throw error;
+      }
+    }
+    const writing = session ? workflowManager()?.pullRequestWriting : null;
+    const handoff = session && writing ? writing.currentPublicationHandoff(session, slot.data) : null;
+    const problem = (handoff && writing?.publicationBaseProblem(handoff))
+      ?? pullRequestRefreshProblem(session ?? null, handoff ?? null, { kind: "create", version: c.req.query("writingVersion") });
     if (problem) return c.json({ error: problem }, 409);
-    return c.json({ alwaysDraftPr: getSkillsConfig().alwaysDraftPr });
+    const policy = readLivePullRequestPolicy();
+    return "error" in policy ? c.json(policy, 409) : c.json(policy);
+  });
+
+  const readPullRequestWritingSettings = () => {
+    const setting = pullRequestWritingSetting();
+    if ("error" in setting) return setting;
+    try { return { ...setting, active: resolvePullRequestWriting() }; }
+    catch (error) { return { revision: setting.revision, error: String(error) }; }
+  };
+  app.get("/api/skills/pull-request-writing", (c) => {
+    if (!achievementOperatorRequest(c)) return c.json({ error: "Use the scoped pull request writing reader." }, 403);
+    if (!pullRequestWritingEnabled()) return c.json({ error: "Pull request writing preview is off." }, 404);
+    const setting = readPullRequestWritingSettings();
+    return c.json(setting, "error" in setting ? 409 : 200);
+  });
+  app.put("/api/skills/pull-request-writing", bodyLimit({
+    maxSize: PULL_REQUEST_WRITING_MAX_BYTES * 6 + 1024,
+  }), async (c) => {
+    if (!trustedLoopbackJsonRequest(c) || !achievementOperatorRequest(c)) {
+      return c.json({ error: "Only the operator can change pull request writing instructions." }, 403);
+    }
+    if (!pullRequestWritingEnabled()) return c.json({ error: "Pull request writing preview is off." }, 404);
+    const parsed = await parseBody(c, PullRequestWritingUpdateSchema, { utf8: true });
+    if (!parsed.ok) return c.json({ error: parsed.issues?.[0]?.message ?? parsed.error, issues: parsed.issues }, 400);
+    if (!updatePullRequestWriting(parsed.data)) {
+      const { revision } = pullRequestWritingSetting();
+      return c.json({ revision, error: revision === parsed.data.expectedRevision
+        ? skillsConfigProblem() ?? "Pull request writing settings could not be saved."
+        : "Pull request writing settings changed. Reload before saving." }, 409);
+    }
+    registry.emitSettingsConfigChanged("skills");
+    const setting = readPullRequestWritingSettings();
+    return c.json(setting, "error" in setting ? 409 : 200);
+  });
+
+  app.post("/mcp/pull-request-writing", bodyLimit({ maxSize: 4 * 1024 }), async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const id = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
+    const session = id && registry.getSession(id);
+    if (!session) return c.json({ error: "A signed, registered Mission Control session is required." }, 403);
+    const parsed = await parseBody(c, PullRequestWritingReadSchema);
+    if (!parsed.ok) return c.json({ error: "Use the version 1 Pull Request skill with an issued repository slot and draft or publish operation." }, 400);
+    if (parsed.data.pullRequestUrl && parsed.data.operation !== "publish") {
+      return c.json({ error: "An existing pull request can only be verified during publication." }, 400);
+    }
+    try {
+      const manager = workflowManager();
+      if (manager) return c.json(await manager.pullRequestWriting.read(session, parsed.data));
+      planAuthority(registry, session, parsed.data.repoSlot);
+      if (parsed.data.operation === "publish") {
+        return c.json({ error: "No current reviewed pull request handoff was delivered for this repository." }, 409);
+      }
+      const problem = pullRequestRefreshProblem(session, null, { kind: "writing" });
+      if (problem) return c.json({ error: problem }, 409);
+      return c.json({ repoSlot: parsed.data.repoSlot, workflow: false, writing: resolvePullRequestWriting() });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : "Pull request writing is unavailable." },
+        error instanceof PlanStoreError ? error.status : 409);
+    }
+  });
+  app.post("/mcp/pull-request-draft", bodyLimit({ maxSize: 200 * 1024 }), async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const id = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
+    const session = id && registry.getSession(id);
+    if (!session) return c.json({ error: "A signed, registered Mission Control session is required." }, 403);
+    const parsed = await parseBody(c, StagePullRequestDraftSchema, { utf8: true });
+    if (!parsed.ok) return parsed.res;
+    const manager = workflowManager();
+    if (!manager) return c.json({ error: "Workflow manager unavailable." }, 503);
+    try {
+      await manager.pullRequestWriting.stage(session, parsed.data);
+      return c.json({ staged: true });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : "Pull request draft is unavailable." },
+        error instanceof PlanStoreError ? error.status : 409);
+    }
   });
 
   /**

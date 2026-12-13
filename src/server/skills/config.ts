@@ -1,11 +1,13 @@
 import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import type { z } from "zod";
 import { persistConfigPatch } from "../config-patch-storage.ts";
-import { SkillsConfigSchema } from "@shared/protocol.ts";
-import type { SkillsConfig, SkillsConfigPatch } from "@shared/protocol.ts";
+import { SkillsConfigSchema } from "@shared/skills-config.ts";
+import type { SkillsConfig, SkillsConfigPatch } from "@shared/skills-config.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { SKILL_DIR_PREFIXES, skillEnabled } from "@shared/skills.ts";
-import { openDb, setAppConfig } from "../db.ts";
+import type { PullRequestWritingUpdate } from "@shared/pull-request-writing-source.ts";
+import { appConfigRevision, openDb, setAppConfig } from "../db.ts";
 import { readCatalog, type Catalog } from "./catalog.ts";
 import { heldSkillsDirs, reconcileSkillLinks, retireSkillLinks, skillBlockers, uninstallSkillLinks } from "./reconcile.ts";
 import type { ReconcileResult } from "./reconcile.ts";
@@ -33,22 +35,66 @@ const CONFIG_ENTRY = APP_CONFIG_ENTRIES.skills;
 const UNCONFIGURED = SkillsConfigSchema.parse({ enabled: true, defaultSkillEnabled: true });
 const INVALID = SkillsConfigSchema.parse({});
 const INVALID_PROBLEM = "Stored Skills settings are invalid; skill links were left unchanged.";
+const SkillsDeliveryConfigSchema = SkillsConfigSchema.omit({ pullRequestSkillMarkdown: true, alwaysDraftPr: true });
+const LivePullRequestPolicySchema = SkillsConfigSchema.pick({ alwaysDraftPr: true });
+const INVALID_DELIVERY = SkillsDeliveryConfigSchema.parse({});
+export type SkillsDeliveryConfig = z.infer<typeof SkillsDeliveryConfigSchema>;
+const SkillEligibilityConfigSchema = SkillsConfigSchema.pick({
+  enabled: true, defaultSkillEnabled: true, skills: true,
+  generation: true, generationAt: true,
+});
+const PullRequestWritingConfigSchema = SkillEligibilityConfigSchema.extend({
+  pullRequestSkillMarkdown: SkillsConfigSchema.shape.pullRequestSkillMarkdown,
+});
+export type SkillEligibilityConfig = z.infer<typeof SkillEligibilityConfigSchema>;
+export type PullRequestWritingConfig = z.infer<typeof PullRequestWritingConfigSchema>;
 
-function readSkillsConfig(): { config: SkillsConfig; missing: boolean; problem: string | null } {
+function readSkillsConfigValue(): { value: unknown; missing: boolean } {
   const row = openDb().prepare("SELECT value FROM app_config WHERE key = ?").get(CONFIG_ENTRY.key) as
     | { value: string }
     | undefined;
-  if (!row) return { config: UNCONFIGURED, missing: true, problem: null };
+  if (!row) return { value: UNCONFIGURED, missing: true };
   try {
-    const parsed = SkillsConfigSchema.safeParse(JSON.parse(row.value));
-    if (parsed.success) return { config: parsed.data, missing: false, problem: null };
+    return { value: JSON.parse(row.value), missing: false };
   } catch {
-    // A present but corrupt record is never a new installation.
+    return { value: null, missing: false };
   }
-  return { config: INVALID, missing: false, problem: INVALID_PROBLEM };
 }
 
-/** The effective config; a corrupt stored record fails closed. */
+function readSkillsConfig(): { config: SkillsConfig; missing: boolean; problem: string | null } {
+  const { value, missing } = readSkillsConfigValue();
+  const parsed = SkillsConfigSchema.safeParse(value);
+  return parsed.success ? { config: parsed.data, missing, problem: null }
+    : { config: INVALID, missing, problem: INVALID_PROBLEM };
+}
+
+/** Creation only needs the current draft preference. */
+export function readLivePullRequestPolicy(): { alwaysDraftPr: boolean } | { error: string } {
+  const parsed = LivePullRequestPolicySchema.safeParse(readSkillsConfigValue().value);
+  return parsed.success ? parsed.data : { error: INVALID_PROBLEM };
+}
+
+export function readPullRequestWritingConfig(): { config: PullRequestWritingConfig } | { error: string } {
+  const parsed = PullRequestWritingConfigSchema.safeParse(readSkillsConfigValue().value);
+  return parsed.success ? { config: parsed.data } : { error: INVALID_PROBLEM };
+}
+
+export function readSkillEligibilityConfig(): { config: SkillEligibilityConfig } | { error: string } {
+  const parsed = SkillEligibilityConfigSchema.safeParse(readSkillsConfigValue().value);
+  return parsed.success ? { config: parsed.data } : { error: INVALID_PROBLEM };
+}
+
+/** Keep generic skill delivery usable when only the personal writing override is invalid. */
+export function readSkillsDeliveryConfig(): { config: SkillsDeliveryConfig; problem: string | null } {
+  const parsed = SkillsDeliveryConfigSchema.safeParse(readSkillsConfigValue().value);
+  return parsed.success ? { config: parsed.data, problem: null }
+    : { config: INVALID_DELIVERY, problem: INVALID_PROBLEM };
+}
+
+export function getSkillsDeliveryConfig(): SkillsDeliveryConfig {
+  return readSkillsDeliveryConfig().config;
+}
+
 export function getSkillsConfig(): SkillsConfig {
   return readSkillsConfig().config;
 }
@@ -83,7 +129,7 @@ function merge(before: SkillsConfig, patch: SkillsConfigPatch): SkillsConfig {
  * without a filesystem in the way.
  */
 export function setSkillsConfig(patch: SkillsConfigPatch): SkillsConfig {
-  const next = merge(getSkillsConfig(), patch);
+  const next = merge(readSkillsConfig().config, patch);
   setAppConfig(CONFIG_ENTRY, next);
   return next;
 }
@@ -174,7 +220,7 @@ export function preflightSkillsReconcile(config: SkillsConfig): string[] {
  * and the Setup read ask only about these, because a folder being retired holds none of our
  * links on purpose.
  */
-export function installedSkillsDirs(config: SkillsConfig = getSkillsConfig()): string[] {
+export function installedSkillsDirs(config: SkillsDeliveryConfig = getSkillsDeliveryConfig()): string[] {
   return globalSkillFolders(config).write;
 }
 
@@ -378,4 +424,26 @@ function syncLiveBundles(
     result.problems = [...result.problems, `couldn't update session skill folders: ${err instanceof Error ? err.message : String(err)}`];
     return { changed: false, complete: false };
   }
+}
+
+/** The operator compare-and-save token is independent of the durable writing digest. */
+export function updatePullRequestWriting(update: PullRequestWritingUpdate): boolean {
+  if (appConfigRevision(CONFIG_ENTRY) !== update.expectedRevision) return false;
+  const { value } = readSkillsConfigValue();
+  const other = SkillsConfigSchema.omit({ pullRequestSkillMarkdown: true }).safeParse(value);
+  if (!other.success) return false;
+  const { markdown, format } = update;
+  const patch = { pullRequestSkillMarkdown: markdown !== null && format === "body" ? { format, markdown } : markdown };
+  const next = SkillsConfigSchema.safeParse({ ...other.data, ...patch });
+  if (!next.success) return false;
+  persistConfigPatch(CONFIG_ENTRY, other.data, next.data, patch);
+  return true;
+}
+
+export function pullRequestWritingSetting() {
+  const writing = readPullRequestWritingConfig();
+  const revision = appConfigRevision(CONFIG_ENTRY);
+  if ("error" in writing) return { revision, error: writing.error };
+  const override = writing.config.pullRequestSkillMarkdown;
+  return { revision, override: override && typeof override === "object" ? override.markdown : override };
 }

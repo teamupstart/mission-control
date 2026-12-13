@@ -81,6 +81,7 @@ follow the dashboard's feature and build gates.
 | `skills-plan-html` | 2 | Read/write | Skills config `commitPlanHtml` |
 | `skills-catalog` | 3 | Read/write | One boolean per shipped catalog entry using the link reconciler. The stored default supplies legacy inheritance. Reload is an action. |
 | `skills-always-draft-pr` | 2 | Read/write | Skills config `alwaysDraftPr` |
+| `skills-pull-request-writing` | 2 | Protected | `skills.pullRequestSkillMarkdown` is offered while the `pull-request-writing` flag is on. Only the operator edits it in Settings > Skills so an author session cannot change the writing requirements for its own review. |
 | `standing-instructions-default` | 3 | Protected | Standing-instructions owner, operator-authored instructions injected into launches |
 | `standing-instructions-repositories` | 3 | Protected | Standing-instructions owner, repository-scoped launch instructions and removal |
 | `reports-guidance` | 2 | Protected | Free-form report guidance supplies tool instructions to future sessions across repositories. Edit it in Settings > Reports. |

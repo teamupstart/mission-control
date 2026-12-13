@@ -25,6 +25,7 @@ export const OUTCOME_LEDGER_FLAG_ID = "outcome-ledger" as const;
 export const GEMINI_INTEGRATION_FLAG_ID = "gemini-integration" as const;
 export const SESSION_SCOPED_SKILLS_FLAG_ID = "session-scoped-skills" as const;
 export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
+export const PULL_REQUEST_WRITING_FLAG_ID = "pull-request-writing" as const;
 export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
 export const COPILOT_FLAG_ID = "copilot" as const;

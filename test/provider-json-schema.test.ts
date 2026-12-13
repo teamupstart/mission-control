@@ -42,7 +42,7 @@ const { ShipRecoveryReviewWireSchema } = await import(
   "../src/server/foreman/ship-recovery-review.ts"
 );
 const { TriageReportSchema } = await import("../src/server/foreman/triage.ts");
-const { CompactionSchema, CriterionReconciliationSchema, CriterionFulfillmentSchema } = await import(
+const { CompactionSchema, CriterionReconciliationSchema, CriterionFulfillmentSchema, PullRequestDraftAssessmentSchema } = await import(
   "../src/server/workflows/context.ts"
 );
 const { ConsensusResultSchema } = await import("../src/shared/ensemble-strategies/consensus.ts");
@@ -78,6 +78,7 @@ const SCHEMAS = [
   { identifier: "CompactionSchema", schema: CompactionSchema },
   { identifier: "CriterionFulfillmentSchema", schema: CriterionFulfillmentSchema },
   { identifier: "CriterionReconciliationSchema", schema: CriterionReconciliationSchema },
+  { identifier: "PullRequestDraftAssessmentSchema", schema: PullRequestDraftAssessmentSchema },
   { identifier: "ConsensusResultSchema", schema: ConsensusResultSchema },
   { identifier: "BestOfNComparisonResultSchema", schema: BestOfNComparisonResultSchema },
   { identifier: "PanelBallotSchema", schema: PanelBallotSchema },

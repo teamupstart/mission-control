@@ -1,3 +1,4 @@
+import { SkillsConfigSchema, type SkillsConfig } from "./skills-config.ts";
 import { SESSION_SETTINGS_ACCESS } from "./session-settings-metadata.ts";
 import { FeatureFlagsConfigSchema } from "./feature-flags.ts";
 import { ShapingConfigSchema, ShapingSignInConfigSchema } from "./shaping.ts";
@@ -17,7 +18,6 @@ import {
   InspectorConfigSchema,
   LlmConfigSchema,
   ShippingConfigSchema,
-  SkillsConfigSchema,
   StandingInstructionsConfigSchema,
   StoredPauseStateSchema,
   StoredWorkflowPolicySchema,
@@ -34,7 +34,6 @@ import type {
   LlmConfig,
   ReportsSettings,
   ShippingConfig,
-  SkillsConfig,
   TerminalsConfig,
   UiConfig,
   WorktreesConfig,
@@ -176,6 +175,7 @@ const worktreesFields = {
 
 const skillsFields = {
   alwaysDraftPr: "setting",
+  pullRequestSkillMarkdown: "setting",
   commitPlanHtml: "setting",
   planStorage: "setting",
   grillFirstKinds: "setting",

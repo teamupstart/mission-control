@@ -17,6 +17,7 @@ import type {
   ThinkingLevel,
 } from "@shared/types.ts";
 import { opensPullRequest, pullRequestUrlsIn } from "@shared/pr-command.mjs";
+import { pullRequestEditRefusal } from "@shared/hook-bridge.mjs";
 import type {
   SdkEvent,
   ResidentMcpEntry,
@@ -1111,6 +1112,12 @@ class ClaudeSdkSession implements SdkSessionHandle {
         return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: refusal } };
       }
       const toolInput = (input.tool_input ?? {}) as Record<string, unknown>;
+      const editRefusal = input.tool_name === "Bash"
+        ? await pullRequestEditRefusal(toolInput.command, "claude", input.session_id ?? this.agentSessionId, this.cwd)
+        : null;
+      if (editRefusal) {
+        return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: editRefusal } };
+      }
       const toolUseId = typeof input.tool_use_id === "string" ? input.tool_use_id : null;
       if (input.tool_name === "Bash" && toolUseId && opensPullRequest(toolInput.command)) {
         this.prPending.add(toolUseId);

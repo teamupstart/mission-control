@@ -695,6 +695,18 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     assert.equal(saved.showTranscript, initial.showTranscript);
   });
 
+  await t.test("the session settings tool reads Speech speed and saves 1% and 99% without changing neighboring Voice preferences", async t => {
+    const key = "voice.speech.speedIncrease";
+    const before = getVoiceConfig();
+    t.after(() => setVoiceConfig({ speech: { speedIncrease: before.speech.speedIncrease } }));
+    await assertPreference(key, 25);
+    for (const speedIncrease of [1, 99]) {
+      await setPreference(key, speedIncrease);
+      await assertPreference(key, speedIncrease);
+      assert.deepEqual(getVoiceConfig(), { ...before, speech: { ...before.speech, speedIncrease } });
+    }
+  });
+
   await t.test("Away and shaping limits validate each leaf and preserve neighboring settings", async t => {
     setAwayConfig({ away: true }, 1_800_000_000_000);
     const awayCases = [

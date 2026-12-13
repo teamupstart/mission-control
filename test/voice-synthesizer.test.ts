@@ -7,7 +7,7 @@ import { VoiceStateStore } from "../src/server/voice/state.ts";
 import { VOICE_SPEECH_DEFAULT_NEURAL, type VoiceSpeechVoice } from "../src/shared/voice-speech.ts";
 import { VOICE_CONFIG_DEFAULTS, VOICE_MODEL_STATE_NONE, voiceStateOff } from "../src/shared/voice.ts";
 
-type Message = { type: string; id: number; text?: string };
+type Message = { type: string; id: number; text?: string; speed?: number };
 type Behavior = "ok" | "hang" | "crash" | Record<string, unknown>;
 class Helper extends EventEmitter {
   alive = true;
@@ -136,7 +136,7 @@ test("stopping a preparing audition immediately releases its helper for the next
   const { synth, children } = fixture("hang", "ok");
   t.after(() => synth.stop());
   const audition = new AbortController();
-  const discarded = assert.rejects(synth.synthesize("First audition", voice, audition.signal), { name: "AbortError" });
+  const discarded = assert.rejects(synth.synthesize("First audition", voice, { signal: audition.signal }), { name: "AbortError" });
   audition.abort();
   const replacement = synth.synthesize("Next audition", voice);
   assert.equal((await replacement).durationMs, 10);
@@ -155,15 +155,19 @@ test("shutdown cancels outstanding work without restarting the child", async () 
   assert.equal(children[0]?.alive, false);
 });
 
-test("the cache keeps the 32 most recently used (sentence, voice) pairs", async () => {
+test("the cache keeps the 32 most recently used sentence, voice and speed combinations", async () => {
   const { synth, children } = fixture();
   for (let i = 0; i < 32; i++) await synth.synthesize(String(i), voice);
   await synth.synthesize("0", voice);
   await synth.synthesize("0", { ...voice, id: "supertonic-3/M1" });
   await synth.synthesize("0", voice);
   assert.equal(children[0]?.messages.length, 33);
+  await synth.synthesize("0", voice, { speed: 2 });
+  await synth.synthesize("0", voice, { speed: 2 });
+  await synth.synthesize("0", voice);
+  assert.deepEqual(children[0]?.messages.slice(-2).map(message => message.speed), [1, 2]);
   await synth.synthesize("1", voice);
-  assert.equal(children[0]?.messages.length, 34);
+  assert.equal(children[0]?.messages.length, 35);
   synth.stop();
 });
 

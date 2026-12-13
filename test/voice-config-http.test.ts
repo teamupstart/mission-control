@@ -250,12 +250,36 @@ test("Speak replies aloud off survives a daemon restart and a later voice choice
   // The daemon's own startup path: the config is reloaded from storage and the state store starts over.
   reloadVoiceConfig();
   voiceStateStore.reset();
-  assert.deepEqual(await saved(), { voice: null, playback: false });
+  assert.deepEqual(await saved(), { voice: null, playback: false, speedIncrease: 25 });
   assert.equal(voiceStateStore.state().capabilities["speech-output"]?.code, "speech_playback_off");
 
   const voice = { engine: "system", id: "fixture" };
   assert.equal((await json("/api/voice/config", "PUT", { speech: { voice } })).status, 200);
-  assert.deepEqual(await saved(), { voice, playback: false }, "choosing a voice keeps spoken replies off");
+  assert.deepEqual(await saved(), { voice, playback: false, speedIncrease: 25 }, "choosing a voice keeps spoken replies off");
+});
+
+test("speech speed defaults to 25 for older settings and persists the valid range", async () => {
+  const voice = { engine: "system", id: "fixture" } as const;
+  setAppConfig(APP_CONFIG_ENTRIES.voice, { speech: { voice, playback: false } });
+  reloadVoiceConfig();
+  const saved = async () => (await (await json("/api/voice/config")).json()).config.speech;
+  const changeSpeed = (speedIncrease: number) => json("/api/voice/config", "PUT", { speech: { speedIncrease } });
+  assert.deepEqual(await saved(), { voice, playback: false, speedIncrease: 25 });
+
+  assert.equal((await changeSpeed(100)).status, 200);
+  for (const invalid of [-1, 25.5, 101]) assert.equal((await changeSpeed(invalid)).status, 400);
+  assert.deepEqual(await saved(), { voice, playback: false, speedIncrease: 100 });
+
+  assert.equal((await changeSpeed(0)).status, 200);
+  const reopened = new DatabaseSync(join(home, "harness.db"), { readOnly: true });
+  try {
+    const row = reopened.prepare("SELECT value FROM app_config WHERE key = ?").get(APP_CONFIG_ENTRIES.voice.key);
+    assert.equal(VoiceConfigSchema.parse(JSON.parse(String(row?.value))).speech.speedIncrease, 0);
+  } finally { reopened.close(); }
+  reloadVoiceConfig();
+  assert.deepEqual(await saved(), { voice, playback: false, speedIncrease: 0 });
+  assert.equal((await json("/api/voice/config", "PUT", { speech: { playback: true } })).status, 200);
+  assert.deepEqual(await saved(), { voice, playback: true, speedIncrease: 0 });
 });
 
 test("the schema upgrade replaces only the stored legacy default and preserves later explicit selections", t => {

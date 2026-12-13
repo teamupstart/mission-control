@@ -188,6 +188,17 @@ const KEYBOARD_CONTROLS: SettingsControl[] = ACTIONS.map((a) => ({
   ...(a.featureFlag ? { featureFlag: a.featureFlag } : {}),
 }));
 
+export const VOICE_SPEECH_SPEED_CONTROL = {
+  id: "voice-speech-speed",
+  label: "Speech speed",
+  description: "Applies to Mission Control voices. Apple voices use their usual speed.",
+  category: "voice",
+  anchor: "voice/speech-speed",
+  keywords: ["spoken replies", "rate", "playback", "pace", "faster", "Supertonic"],
+  kind: "jump",
+  backup: backupDomains("voice"),
+} satisfies SettingsControl;
+
 /**
  * Every settings control worth searching for, in a stable order (the empty-query preview
  * shows the first few). One entry per control except where a dynamic set collapses to one:
@@ -852,6 +863,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     kind: "jump",
     backup: backupDomains("voice"),
   },
+  VOICE_SPEECH_SPEED_CONTROL,
   {
     id: "voice-plan-forms",
     label: "Plan forms by voice",

@@ -98,7 +98,7 @@ export interface InboxController {
   /** Runs, pauses or resumes a resident, when its state as last read still allows the action. */
   residentAction: (run: ResidentTarget, action: ResidentAction) => Promise<void>;
   /**
-   * Whether the `modv2-keys` flag is on, as a registration just answered. The pane numbers its cards
+   * Whether the Headless mode flag is on, as a registration just answered. The pane numbers its cards
    * and orders Running by launch only while it is. Each list read also carries the flag, so turning it
    * on or off shows at the next poll.
    */
@@ -189,7 +189,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
   const changeDrafts = new Map<string, string>();
   /** The resident (`runId`) whose action is on its way. One at a time, as v1's pane sends them. */
   let acting: string | null = null;
-  /** The `modv2-keys` flag as the last registration answered it. */
+  /** The Headless mode flag as the last registration answered it. */
   let shortcuts = false;
   let chords: ReadonlyMap<string, string> = new Map();
   let sheet = false;
@@ -293,6 +293,10 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
   function failed(failure: Failure): void {
     // Any answer other than ok may mean the daemon restarted and forgot this session.
     registered = false;
+    // Headless mode off answers every /dispatch route 404, which the client reports as kind "off", so no
+    // inbox read can carry the flag. Treat that answer, and a bare 404, as the shortcuts being off: the
+    // keycaps, the launch order and the sheet go at the next poll.
+    if ((failure.kind === "off" || (failure.kind === "error" && failure.status === 404)) && applyShortcuts(false)) regroup();
     failures += 1;
     health = healthOf(failure);
     if (failure.kind === "error" && !isModApiRefusal(failure)) deps.log(`mission-controller inbox: the daemon answered ${failure.status}${failure.message ? `: ${failure.message}` : ""}`);
@@ -354,7 +358,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     return sections;
   }
 
-  /** The `modv2-keys` flag as a registration or a list read reports it. The caller regroups and redraws. */
+  /** The Headless mode flag as a registration or a list read reports it. The caller regroups and redraws. */
   function applyShortcuts(on: boolean): boolean {
     if (shortcuts === on) return false;
     shortcuts = on;

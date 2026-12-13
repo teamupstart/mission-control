@@ -308,11 +308,12 @@ A small, independent fix, decided as phase 1, with no flag since it is a defect:
 Three options, each drawn in its empty, populated, newly-cloned-repository-appears and revoke
 states, in the app's own styles:
 
-- [Option A: Trusted folders band at the top of Trust](docs/mockups/folder-trust/a-trusted-folders-band.html)
-- [Option B: per-folder toggle inside Add repositories](docs/mockups/folder-trust/b-folder-toggle-in-add.html)
-- [Option C: prompt at first run and at dispatch time](docs/mockups/folder-trust/c-prompt-at-setup-and-dispatch.html)
+- Option A, Trusted folders band at the top of Trust: `docs/mockups/folder-trust/a-trusted-folders-band.html`
+- Option B, per-folder toggle inside Add repositories: `docs/mockups/folder-trust/b-folder-toggle-in-add.html`
+- Option C, prompt at first run and at dispatch time: `docs/mockups/folder-trust/c-prompt-at-setup-and-dispatch.html`
 
-The mock-ups are git-ignored and live in this planning checkout. Jordan chose **B + C**, described
+The mock-ups are git-ignored and live only in the planning checkout, so they are named here as paths
+rather than linked. Jordan chose **B + C**, described
 in prose under "The Trust pane design" so no phase depends on an uncommitted file. The mock-ups
 draw an earlier Foreman and Workflows base set; the decided set adds GitHub Inspector.
 

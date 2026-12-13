@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 import { deferred } from "./helpers/deferred.ts";
 import { prEditHookFixture } from "./helpers/pr-edit-hook-fixture.ts";
+import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 
 // agy keeps everything under `$HOME/.gemini` (`agyGeminiDir`): its conversation store, its
 // transcripts, its skills and its MCP config. Point HOME at a fixture before anything resolves
@@ -25,6 +26,7 @@ const {
   usageFrom,
 } = await import("../src/server/harness/gemini/sdk.ts");
 const { HARNESSES } = await import("../src/server/harness/index.ts");
+const { EventStream } = await import("../src/server/sdk/event-stream.ts");
 const { GEMINI_PRICE_VERSION, estimateGeminiCostUsd } = await import("../src/shared/gemini-pricing.ts");
 const { agyContextWindowSize } = await import("../src/server/harness/gemini/meta.ts");
 const { agyTranscriptPath } = await import("../src/server/harness/gemini/transcript.ts");
@@ -76,6 +78,7 @@ type Reply = unknown | ((params: Record<string, unknown>, id: number) => unknown
 
 /** A hand-driven `agy acp`: every frame we send is recorded; the test decides the rest. */
 class FakeAcp implements AppServerTransport {
+  readLoginBilling?: () => Promise<"api" | "unknown">;
   readonly sent: Array<Record<string, unknown>> = [];
   pid = 5151;
   closed = false;
@@ -318,6 +321,11 @@ async function launch(
   return { handle, events, drained, connected };
 }
 
+function changeModel(handle: LaunchedSdkSession, model: string) {
+  assert.equal(handle.setModel, null, "Gemini only offers scoped model changes");
+  return handle.withModelChange!(select => select(model));
+}
+
 /** Let the pump and listeners run until `ready` holds. */
 async function until(ready: () => boolean, what: string): Promise<void> {
   for (let i = 0; i < 500; i++) {
@@ -380,6 +388,61 @@ test("with no model chosen, the card names the model agy opened the session on",
   assert.equal(server.calls("session/set_model").length, 0);
   assert.equal((kinds(events, "bound")[0] as Extract<SdkEvent, { kind: "bound" }>).modelId, RECORDED_MODEL);
 });
+
+test("reselecting Neon on resume discards the pre-selection effort even without an options update", async () => {
+  const model = "gemini-4-neon-high";
+  const server = new FakeAcp(replies({
+    "session/resume": {
+      sessionId: SESSION, models: { currentModelId: model },
+      configOptions: [{ id: "thought_level", currentValue: "low" }],
+    },
+    "session/set_config_option": ({ value }: Record<string, unknown>) => ({
+      configOptions: [{ id: "thought_level", currentValue: value === "medium" ? "low" : value }],
+    }),
+  }));
+  const { handle, events } = await launch(server, { model, resume: SESSION });
+  try {
+    await until(() => kinds(events, "bound").length === 1, "bound");
+    assert.equal(events.find(e => e.kind === "bound")?.effort, "high");
+    await assert.rejects(handle.setEffort!("medium"), /did not confirm medium effort/);
+    assert.deepEqual(server.calls("session/set_config_option").map(m => m.params),
+      ["medium", "high"].map(value => ({ sessionId: SESSION, configId: "thought_level", value })));
+  } finally {
+    await handle.stop();
+  }
+});
+
+for (const explicit of [false, true]) {
+  test(`suffixless Neon keeps the ACP-reported effort when ${explicit ? "explicitly selected" : "chosen by agy"}`, async () => {
+    const server = new FakeAcp(replies({
+      "session/new": {
+        ...NEW_SESSION,
+        sessionId: SESSION,
+        models: { currentModelId: "gemini-4-neon" },
+        configOptions: [{ id: "thought_level", currentValue: "medium" }],
+      },
+    }));
+    server.replies["session/set_model"] = { configOptions: [{ id: "thought_level", currentValue: "medium" }] };
+    const { handle, events } = await launch(server, { model: explicit ? "gemini-4-neon" : null });
+    try {
+      await until(() => kinds(events, "bound").length === 1, "bound");
+      const bound = events.find(e => e.kind === "bound");
+      assert.equal(bound?.modelId, "gemini-4-neon");
+      assert.equal(bound?.effort, "medium");
+      assert.equal(server.calls("session/set_model").length, explicit ? 1 : 0);
+      assert.equal(server.calls("session/set_config_option").length, 0);
+      // A clamped first write must restore the reported level even without a model suffix.
+      server.replies["session/set_config_option"] = ({ value }: Record<string, unknown>) => ({
+        configOptions: [{ id: "thought_level", currentValue: value === "high" ? "low" : value }],
+      });
+      await assert.rejects(handle.setEffort!("high"), /did not confirm high effort/);
+      assert.deepEqual(server.calls("session/set_config_option").map(m => m.params),
+        ["high", "medium"].map(value => ({ sessionId: SESSION, configId: "thought_level", value })));
+    } finally {
+      await handle.stop();
+    }
+  });
+}
 
 test("turn one is awaited to acceptance and fingerprinted", async () => {
   let server!: FakeAcp;
@@ -700,26 +763,59 @@ test("a resident on all native sources, or with a remote server this agy cannot 
 });
 
 /** A prompt reply that streams `text` and ends the turn. */
-const answerWith = (server: () => FakeAcp, text: string, usage?: Record<string, number>) => (p: Record<string, unknown>) => {
-  server().update(p.sessionId as string, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+const answerWith = (server: () => FakeAcp, text: string, usage?: Record<string, number>, messageId?: string) => (p: Record<string, unknown>) => {
+  server().update(p.sessionId as string, { sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text } });
   return { stopReason: "end_turn", usage };
 };
 
-test("compact asks for a summary, continues in a new process seeded with it, and closes the old one", async () => {
+test("compaction keeps confirmed effort and switches from a Google quota-only summary to a paid seed and follow-up", async () => {
   let first!: FakeAcp;
   let second!: FakeAcp;
-  first = new FakeAcp(replies({ initialize: REMOTE_INIT, "session/prompt": answerWith(() => first, "SUMMARY: ship the parser.", { inputTokens: 90_000, outputTokens: 400 }) }));
+  first = new FakeAcp(replies({
+    initialize: REMOTE_INIT,
+    "session/set_config_option": ({ value }: Record<string, unknown>) => ({
+      configOptions: [{ id: "thought_level", currentValue: value }],
+    }),
+    "session/prompt": answerWith(() => first, "SUMMARY: ship the parser.", { inputTokens: 90_000, outputTokens: 400 }, "step-1"),
+  }));
   const seedUsage = { inputTokens: 1_200, outputTokens: 30, cachedReadTokens: 200, cachedWriteTokens: 50 };
+  let effort = "";
+  const promptEfforts: string[] = [];
   second = new FakeAcp(replies({
     initialize: REMOTE_INIT,
-    "session/new": { ...NEW_SESSION, sessionId: SECOND },
-    "session/prompt": answerWith(() => second, "Understood.", seedUsage),
+    "session/new": { ...NEW_SESSION, sessionId: SECOND, _meta: undefined },
+    "session/set_model": () => {
+      effort = "high";
+      return {};
+    },
+    "session/set_config_option": HOLD,
+    "session/prompt": (params: Record<string, unknown>) => {
+      promptEfforts.push(effort);
+      // Step IDs start over in the new conversation.
+      return promptEfforts.length === 1
+        ? answerWith(() => second, "Understood.", seedUsage, "step-1")(params)
+        : answerWith(() => second, "Done.", { inputTokens: 400, outputTokens: 10 }, "step-2")(params);
+    },
   }));
   second.pid = 6262;
+  let paidChecks = 0;
+  second.readLoginBilling = async () => {
+    paidChecks++;
+    return "api";
+  };
   const residentMcp = pinned();
   const { handle, events, starts } = await launchOn([first, second], { residentMcp });
 
-  const result = await handle.compact!("Keep the release plan.");
+  await handle.setEffort!("low");
+  const compacted = handle.compact!("Keep the release plan.");
+  await until(() => second.calls("session/set_config_option").length === 1, "replacement effort request");
+  const request = second.calls("session/set_config_option")[0]!;
+  assert.deepEqual(request.params, { sessionId: SECOND, configId: "thought_level", value: "low" });
+  assert.equal(second.calls("session/prompt").length, 0, "the seed waits for effort confirmation");
+  effort = (request.params as { value: string }).value;
+  second.answer(request.id as number, { configOptions: [{ id: "thought_level", currentValue: effort }] });
+  const result = await compacted;
+  assert.equal(paidChecks, 1, "the tierless replacement checks its own login");
   assert.deepEqual(result, {
     contextTokens: 1_200 + 200 + 50 + 30,
     contextWindow: agyContextWindowSize("gemini-4-neon-high"),
@@ -730,6 +826,7 @@ test("compact asks for a summary, continues in a new process seeded with it, and
   assert.match(asked, /Focus: Keep the release plan\./);
   const seeded = (second.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> }).prompt[0]!.text;
   assert.match(seeded, /SUMMARY: ship the parser\./);
+  assert.deepEqual(promptEfforts, ["low"]);
   // A second process with the same argv, and fresh credentials for it.
   assert.equal(starts.length, 2);
   assert.deepEqual(starts[1], starts[0]);
@@ -740,14 +837,33 @@ test("compact asks for a summary, continues in a new process seeded with it, and
   await until(() => kinds(events, "compacted").length === 1, "compacted");
   const rebound = kinds(events, "bound").at(-1) as Extract<SdkEvent, { kind: "bound" }>;
   assert.equal(rebound.agentSessionId, SECOND);
+  assert.equal(rebound.effort, "low");
   assert.equal(rebound.cleared, undefined, "a compaction keeps the card's note, queue and goal");
   await until(() => kinds(events, "turn_done").length === 2, "the summary's and the seed's turn ends");
   assert.equal(kinds(events, "exited").length, 0);
   assert.equal(handle.recoveryProcessId, 6262);
   // Work continues on the new process.
   await handle.send({ text: "next iteration" });
-  assert.equal(second.calls("session/prompt").length, 2);
+  assert.deepEqual(second.calls("session/prompt")[1]!.params, {
+    sessionId: SECOND, prompt: [{ type: "text", text: "next iteration" }],
+  });
+  assert.deepEqual(promptEfforts, ["low", "low"]);
   assert.equal(first.calls("session/prompt").length, 1);
+  await until(() => kinds(events, "turn_done").length === 3, "the replacement's follow-up turn");
+  const [summary, seed, followUp] = events.filter(e => e.kind === "turn_done").map(e => e.usage);
+  assert.equal(summary?.turnId, `${SESSION}:step-1`);
+  assert.equal(summary?.quotaOnly, true);
+  assert.equal(summary?.costUsd, null);
+  assert.equal(summary?.models?.[0]?.apiEquivalent, undefined);
+  // Neon bills cache writes as input and cache reads at the discounted rate.
+  const seedCost = ((1_200 + 50) * 3 + 200 * 0.15 + 30 * 15) / 1_000_000;
+  const followUpCost = (400 * 3 + 10 * 15) / 1_000_000;
+  for (const [usage, step, costUsd] of [[seed, "step-1", seedCost], [followUp, "step-2", followUpCost]] as const) {
+    assert.equal(usage?.turnId, `${SECOND}:${step}`);
+    assert.equal(usage?.quotaOnly, undefined);
+    assert.equal(usage?.costUsd, costUsd);
+    assert.deepEqual(usage?.models?.[0]?.apiEquivalent, { costUsd, pricingVersion: GEMINI_PRICE_VERSION });
+  }
   await handle.stop();
 });
 
@@ -870,26 +986,104 @@ test("a summary turn's capacity failure fails the compaction and arms no ordinar
   await handle.stop();
 });
 
-test("a seed the new session refuses keeps the original conversation open and bound", async () => {
+test("compaction skips the seed and keeps the original conversation when the replacement process rejects effort", async () => {
   let first!: FakeAcp;
+  let effort = "";
+  const promptEfforts: string[] = [];
   first = new FakeAcp(replies({
     initialize: REMOTE_INIT,
-    "session/prompt": answerWith(() => first, "SUMMARY: ship the parser.", { inputTokens: 90_000, outputTokens: 400 }),
+    "session/set_model": () => {
+      effort = "high";
+      return {};
+    },
+    "session/set_config_option": ({ value }: Record<string, unknown>) => {
+      effort = String(value);
+      return { configOptions: [{ id: "thought_level", currentValue: effort }] };
+    },
+    "session/prompt": (params: Record<string, unknown>) => {
+      promptEfforts.push(effort);
+      const text = promptEfforts.length === 1 ? "SUMMARY: ship the parser." : "Continuing the release.";
+      return answerWith(() => first, text, { inputTokens: 10, outputTokens: 3 })(params);
+    },
   }));
   const second = new FakeAcp(replies({
     initialize: REMOTE_INIT,
     "session/new": { ...NEW_SESSION, sessionId: SECOND },
-    "session/prompt": new Fail(-32603, "Internal error", { details: "seed refused" }),
+    "session/set_config_option": new Fail(-32602, "Replacement effort unavailable"),
+    "session/prompt": new Fail(-32603, "Unexpected seed prompt"),
   }));
+  const { handle, events } = await launchOn([first, second], { residentMcp: pinned(), effort: "low" });
+  try {
+    await assert.rejects(handle.compact!("focus"), /agy could not set low effort: Replacement effort unavailable/);
+    assert.deepEqual(second.calls("session/set_config_option").map(m => m.params), [
+      { sessionId: SECOND, configId: "thought_level", value: "low" },
+    ]);
+    assert.equal(second.calls("session/prompt").length, 0);
+    assert.equal(second.closed, true);
+    assert.equal(first.closed, false);
+
+    await handle.send({ text: "carry on" });
+    await until(() => kinds(events, "turn_done").length === 2, "summary and follow-up on the original process");
+    assert.deepEqual(first.calls("session/prompt")[1]!.params, {
+      sessionId: SESSION, prompt: [{ type: "text", text: "carry on" }],
+    });
+    assert.deepEqual(promptEfforts, ["low", "low"]);
+    const followUp = events.filter(e => e.kind === "turn_done")[1]!;
+    assert.equal(followUp.failure, undefined);
+    assert.equal(followUp.usage?.output, 3);
+    assert.equal(kinds(events, "compacted").length, 0);
+    assert.deepEqual(events.filter(e => e.kind === "bound").map(e => [e.agentSessionId, e.effort]), [[SESSION, "low"]]);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("compaction restores the original Google conversation and quota-only billing when the paid replacement refuses its seed", async () => {
+  let first!: FakeAcp;
+  first = new FakeAcp(replies({
+    initialize: REMOTE_INIT,
+    "session/prompt": answerWith(() => first, "SUMMARY: ship the parser.", { inputTokens: 90_000, outputTokens: 400 }, "step-1"),
+  }));
+  const steps: string[] = [];
+  const second = new FakeAcp(replies({
+    initialize: REMOTE_INIT,
+    "session/new": { ...NEW_SESSION, sessionId: SECOND, _meta: undefined },
+    "session/prompt": () => {
+      steps.push("reject seed");
+      return new Fail(-32603, "Internal error", { details: "seed refused" });
+    },
+  }));
+  second.readLoginBilling = async () => {
+    steps.push("paid login");
+    return "api";
+  };
   const { handle, events } = await launchOn([first, second], { residentMcp: pinned() });
-  await assert.rejects(handle.compact!("focus"), /seed refused/);
-  assert.equal(first.closed, false, "the original process is still the session's");
-  assert.equal(second.closed, true, "the refused candidate and its servers are gone");
-  assert.equal(kinds(events, "compacted").length, 0);
-  assert.equal(kinds(events, "bound").length, 1, "the card still names the original conversation");
-  await handle.send({ text: "carry on" });
-  assert.equal(first.calls("session/prompt").length, 2);
-  await handle.stop();
+  try {
+    await assert.rejects(handle.compact!("focus"), /seed refused/);
+    assert.deepEqual(steps, ["paid login", "reject seed"]);
+    assert.equal(first.closed, false, "the original process is still the session's");
+    assert.equal(second.closed, true, "the refused candidate and its servers are gone");
+    assert.equal(kinds(events, "compacted").length, 0);
+    assert.deepEqual(events.filter(e => e.kind === "bound").map(e => e.agentSessionId), [SESSION]);
+
+    first.replies["session/prompt"] = answerWith(() => first, "Continuing.", { inputTokens: 400, outputTokens: 10 }, "step-2");
+    await handle.send({ text: "carry on" });
+    await until(() => kinds(events, "turn_done").length === 2, "summary and follow-up after seed refusal");
+    assert.equal(first.calls("session/prompt").length, 2);
+    assert.deepEqual(first.calls("session/prompt")[1]!.params, {
+      sessionId: SESSION, prompt: [{ type: "text", text: "carry on" }],
+    });
+    const [summary, followUp] = events.filter(e => e.kind === "turn_done").map(e => e.usage);
+    assert.equal(summary?.turnId, `${SESSION}:step-1`);
+    assert.equal(summary?.quotaOnly, true);
+    assert.equal(followUp?.turnId, `${SESSION}:step-2`);
+    assert.equal(followUp?.quotaOnly, true);
+    assert.equal(followUp?.costUsd, null);
+    assert.equal(followUp?.models?.[0]?.modelId, "gemini-4-neon-high");
+    assert.equal(followUp?.models?.[0]?.apiEquivalent, undefined);
+  } finally {
+    await handle.stop();
+  }
 });
 
 test("a compaction whose new process never answers is closed when it stalls, and queued work runs", async () => {
@@ -1213,8 +1407,9 @@ test("chunks, thoughts and tool calls become the card's activity, and the turn's
     cacheWrite: 10,
     reasoningOutput: 50,
     modelId: RECORDED_MODEL,
-    // Valued at Google's published rate for the model; the provider reported no cost of its own.
-    costUsd: estimateGeminiCostUsd(RECORDED_MODEL, { input: 1210, cacheRead: 200, output: 300 }),
+    // The recording's Google AI Pro tier spends quota, even on a model with a known price.
+    costUsd: null,
+    quotaOnly: true,
     turnId: `${SESSION}:step-3`,
     models: [{
       modelId: RECORDED_MODEL,
@@ -1224,22 +1419,52 @@ test("chunks, thoughts and tool calls become the card's activity, and the turn's
       cacheRead: 200,
       cacheWrite: 10,
       reportedCostUsd: null,
-      apiEquivalent: { costUsd: done.usage!.costUsd!, pricingVersion: GEMINI_PRICE_VERSION },
     }],
   });
-  assert.ok(done.usage!.costUsd! > 0);
   assert.equal(done.failure, undefined);
   await until(() => events.at(-1)?.kind === "state" && (events.at(-1) as { state: string }).state === "idle", "idle");
 });
 
+test("Vertex pricing on resume does not carry over when the next login check fails", async () => {
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({
+    "session/resume": { ...NEW_SESSION, sessionId: SESSION, _meta: undefined },
+    "session/new": { ...NEW_SESSION, sessionId: SECOND, _meta: undefined },
+    "session/prompt": answerWith(() => server, "ok", { inputTokens: 400, outputTokens: 10 }),
+  }));
+  let checks = 0;
+  server.readLoginBilling = async () => {
+    if (++checks === 1) return "api";
+    throw new Error("login status unavailable");
+  };
+  const model = "gemini-4-neon-high";
+  const { handle, events } = await launch(server, { resume: SESSION, model });
+  await handle.send({ text: "resumed" });
+  await until(() => kinds(events, "turn_done").length === 1, "resumed turn");
+  await handle.clearContext!();
+  await handle.send({ text: "fresh" });
+  await until(() => kinds(events, "turn_done").length === 2, "fresh turn");
+  const [paid, unknown] = kinds(events, "turn_done").map(e => (e as Extract<SdkEvent, { kind: "turn_done" }>).usage);
+  assert.equal(paid?.costUsd, estimateGeminiCostUsd(model, { input: 400, cacheRead: 0, output: 10 }));
+  assert.equal(unknown?.input, 400);
+  assert.equal(unknown?.costUsd, null);
+  assert.equal(unknown?.quotaOnly, undefined);
+  assert.equal(checks, 2);
+  await handle.stop();
+});
+
 test("a live model change prices each prompt at the model selected when it started", async () => {
   let server!: FakeAcp;
-  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  server = new FakeAcp(replies({
+    "session/new": { ...NEW_SESSION, sessionId: SESSION, _meta: undefined },
+    "session/prompt": acceptAndHold(() => server),
+  }));
+  server.readLoginBilling = async () => "api";
   const firstModel = "gemini-4-neon-high";
   const nextModel = "gemini-4-carbon-medium";
   const { handle, events } = await launch(server, { model: firstModel });
   assert.equal(await handle.send({ text: "first" }), "started");
-  await handle.setModel!(nextModel);
+  await changeModel(handle, nextModel);
   assert.equal(await handle.send({ text: "next" }), "queued");
   const response = { stopReason: "end_turn", usage: { inputTokens: 400_000, outputTokens: 100 } };
   server.finishPrompt(response);
@@ -1751,6 +1976,85 @@ test("a clear whose replacement refuses the launch mode leaves the old conversat
   assert.equal(events.length, before);
 });
 
+test("Clear Context switches from Google quota-only billing to the paid replacement's first turn", async () => {
+  const server = new FakeAcp(replies());
+  // Both conversations start at step-1, so only the conversation ID distinguishes their turns.
+  server.replies["session/prompt"] = answerWith(() => server, "ok", { inputTokens: 400, outputTokens: 10 }, "step-1");
+  let paidChecks = 0;
+  server.readLoginBilling = async () => {
+    paidChecks++;
+    return "api";
+  };
+  const { handle, events } = await launch(server, { model: "gemini-4-neon-high" });
+  try {
+    await handle.send({ text: "before clear" });
+    await until(() => kinds(events, "turn_done").length === 1, "original Google turn");
+    assert.equal(paidChecks, 0);
+
+    server.replies["session/new"] = { ...NEW_SESSION, sessionId: SECOND, _meta: undefined };
+    await handle.clearContext!();
+    assert.equal(paidChecks, 1);
+    await handle.send({ text: "after clear" });
+    await until(() => kinds(events, "turn_done").length === 2, "first paid replacement turn");
+    assert.deepEqual(server.calls("session/prompt")[1]!.params, {
+      sessionId: SECOND, prompt: [{ type: "text", text: "after clear" }],
+    });
+    const [original, paid] = events.filter(e => e.kind === "turn_done").map(e => e.usage);
+    assert.equal(original?.turnId, `${SESSION}:step-1`);
+    assert.equal(original?.quotaOnly, true);
+    assert.equal(original?.costUsd, null);
+    assert.equal(original?.models?.[0]?.apiEquivalent, undefined);
+    const costUsd = (400 * 3 + 10 * 15) / 1_000_000;
+    assert.equal(paid?.turnId, `${SECOND}:step-1`);
+    assert.equal(paid?.quotaOnly, undefined);
+    assert.equal(paid?.costUsd, costUsd);
+    assert.deepEqual(paid?.models?.[0]?.apiEquivalent, { costUsd, pricingVersion: GEMINI_PRICE_VERSION });
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("Clear Context preserves Google quota-only billing when the paid replacement rejects Plan approvals", async () => {
+  const server = new FakeAcp(replies({
+    "session/prompt": { stopReason: "end_turn", usage: { inputTokens: 400, outputTokens: 10 } },
+  }));
+  // Only the replacement lacks the recorded Google tier and needs a login check.
+  const steps: string[] = [];
+  server.readLoginBilling = async () => {
+    steps.push("paid login");
+    return "api";
+  };
+  const { handle, events } = await launch(server, { model: "gemini-4-neon-high", permissionMode: "plan" });
+  try {
+    await handle.send({ text: "before clear" });
+    await until(() => kinds(events, "turn_done").length === 1, "original Google turn");
+    assert.equal(steps.length, 0);
+    server.replies["session/new"] = { ...NEW_SESSION, sessionId: SECOND, _meta: undefined };
+    server.replies["session/set_mode"] = () => {
+      steps.push("reject mode");
+      return new Fail(-32602, "Replacement plan mode unavailable");
+    };
+    await assert.rejects(handle.clearContext!(), /Plan approvals: Replacement plan mode unavailable/);
+    assert.deepEqual(steps, ["paid login", "reject mode"]);
+    assert.deepEqual(server.calls("session/set_mode").at(-1)!.params, { sessionId: SECOND, modeId: "plan" });
+
+    await handle.send({ text: "after failed clear" });
+    await until(() => kinds(events, "turn_done").length === 2, "original conversation after failed clear");
+    assert.deepEqual(events.filter(e => e.kind === "bound").map(e => e.agentSessionId), [SESSION]);
+    assert.deepEqual(server.calls("session/prompt").map(m => m.params), ["before clear", "after failed clear"].map(text =>
+      ({ sessionId: SESSION, prompt: [{ type: "text", text }] })));
+    for (const { usage } of events.filter(e => e.kind === "turn_done")) {
+      assert.ok(usage);
+      assert.ok(usage.turnId?.startsWith(`${SESSION}:`));
+      assert.equal(usage.quotaOnly, true);
+      assert.equal(usage.costUsd, null);
+      assert.equal(usage.models?.[0]?.apiEquivalent, undefined);
+    }
+  } finally {
+    await handle.stop();
+  }
+});
+
 test("a clear that fails after the running turn ended still runs what was queued behind it", async () => {
   let server!: FakeAcp;
   let opened = 0;
@@ -1860,7 +2164,7 @@ test("usage is taken as agy reports it, non-overlapping, and a turn without usag
   assert.equal(chip.models, undefined);
   // The recorded turn: input excludes the cache, and the parts sum to agy's own total.
   const recorded = RECORDED.find((r) => r.step === "prompt-stream" && r.dir === "in" && "result" in r.frame)!.frame.result as never;
-  const usage = usageFrom(recorded, RECORDED_MODEL, "s:step-3")!;
+  const usage = usageFrom(recorded, RECORDED_MODEL, "s:step-3", "api")!;
   const total = ((recorded as { usage: { totalTokens: number } }).usage).totalTokens;
   assert.equal(usage.input + usage.cacheRead + usage.cacheWrite + usage.output, total);
   assert.equal(usage.turnId, "s:step-3");
@@ -1921,4 +2225,940 @@ test("the embedded runtime, its interrupt, its Work Queue and its default land t
   assert.equal(DEFAULT_HARNESSES_SESSION_RUNTIMES.gemini, "sdk");
   // Still a preview harness: nothing above is offered while the flag is off.
   assert.equal(caps.previewFlag, "gemini-integration");
+});
+
+test("agy applies effort after model selection on launch, resume, live changes and clear", async () => {
+  for (const resume of [null, SESSION]) {
+    const server = new FakeAcp(replies({
+      ...(resume ? { "session/new": { ...NEW_SESSION, sessionId: SECOND } } : {}),
+      "session/set_config_option": ({ value }: Record<string, unknown>) => ({
+        configOptions: [{ id: "thought_level", currentValue: value }],
+      }),
+    }));
+    const { handle, connected } = await launch(server, { resume, model: "gemini-4-neon-high", effort: "medium" });
+    assert.ok(!connected.args.includes("--effort"), "agy acp has no effort flag");
+    await handle.setEffort!("low");
+    await changeModel(handle, "gemini-4-carbon-medium");
+    await handle.clearContext!();
+    const writes = server.sent.filter(m => m.method === "session/set_model" || m.method === "session/set_config_option");
+    assert.deepEqual(writes.map(m => (m.params as { value?: string }).value ?? "model"),
+      ["model", "medium", "low", "model", "low", "model", "low"]);
+    assert.deepEqual(writes[1]!.params, { sessionId: SESSION, configId: "thought_level", value: "medium" });
+    assert.deepEqual(writes.at(-1)!.params, { sessionId: SECOND, configId: "thought_level", value: "low" });
+    await handle.stop();
+  }
+});
+
+for (const { startup, resume, initialize } of [
+  { startup: "session/new", resume: null, initialize: INIT },
+  { startup: "session/resume", resume: SECOND, initialize: INIT },
+  { startup: "session/load", resume: SECOND, initialize: LOAD_ONLY },
+]) {
+  test(`${startup} reports rejected effort after model selection without binding or prompting`, async (t) => {
+    // A rejected launch returns no handle, so observe the driver's events before launch.
+    const emit = t.mock.method(EventStream.prototype, "emit");
+    const server = new FakeAcp(replies({
+      initialize,
+      "session/set_config_option": new Fail(-32602, "Low effort unavailable"),
+      "session/prompt": new Fail(-32603, "Unexpected startup prompt"),
+    }));
+    const model = "gemini-4-neon-high";
+    await assert.rejects(
+      launch(server, { resume, model, effort: "low", prompt: "start work" }),
+      /agy could not set low effort: Low effort unavailable/,
+    );
+    const sessionId = resume ?? SESSION;
+    const calls = server.sent.filter(m => typeof m.method === "string" && m.method.startsWith("session/"));
+    assert.deepEqual(calls.map(m => m.method), [startup, "session/set_model", "session/set_config_option"]);
+    assert.deepEqual(calls[1]!.params, { sessionId, modelId: model });
+    assert.deepEqual(calls[2]!.params, { sessionId, configId: "thought_level", value: "low" });
+    assert.equal(server.calls("session/prompt").length, 0);
+    assert.equal(server.closed, true);
+    const events = emit.mock.calls.map(call => call.arguments[0]);
+    assert.equal(kinds(events, "bound").length, 0);
+    assert.equal(kinds(events, "exited").length, 1);
+  });
+}
+
+test("Clear Context keeps the original conversation and effort when agy rejects effort on the replacement", async () => {
+  const levels = new Map<string, string>();
+  const prompts: Array<{ sessionId: string; effort: string | undefined }> = [];
+  const server = new FakeAcp(replies({
+    "session/set_model": ({ sessionId }: Record<string, unknown>) => {
+      levels.set(String(sessionId), "high");
+      return {};
+    },
+    "session/set_config_option": ({ sessionId, value }: Record<string, unknown>) => {
+      if (sessionId === SECOND) return new Fail(-32602, "Replacement effort unavailable");
+      levels.set(String(sessionId), String(value));
+      return { configOptions: [{ id: "thought_level", currentValue: value }] };
+    },
+    "session/prompt": ({ sessionId }: Record<string, unknown>) => {
+      prompts.push({ sessionId: String(sessionId), effort: levels.get(String(sessionId)) });
+      return { stopReason: "end_turn" };
+    },
+  }));
+  const { handle, events } = await launch(server, { model: "gemini-4-neon-high", effort: "low" });
+  try {
+    await assert.rejects(handle.clearContext!(), /agy could not set low effort: Replacement effort unavailable/);
+    assert.deepEqual(server.calls("session/set_config_option").map(m => m.params),
+      [SESSION, SECOND].map(sessionId => ({ sessionId, configId: "thought_level", value: "low" })));
+    assert.equal(await handle.send({ text: "continue after failed clear" }), "started");
+    await until(() => kinds(events, "turn_done").length === 1, "prompt after rejected clear");
+    assert.deepEqual(prompts, [{ sessionId: SESSION, effort: "low" }]);
+    assert.deepEqual(events.filter(e => e.kind === "bound").map(e => [e.agentSessionId, e.effort]), [[SESSION, "low"]]);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("Neon xhigh rejects Carbon before sending a model switch to agy", async () => {
+  const server = new FakeAcp(replies({
+    "session/set_config_option": { configOptions: [{ id: "thought_level", currentValue: "xhigh" }] },
+  }));
+  const { handle } = await launch(server, { model: "gemini-4-neon-high", effort: "xhigh" });
+  try {
+    await assert.rejects(changeModel(handle, "gemini-4-carbon-medium"), /does not offer xhigh/);
+    assert.deepEqual(server.calls("session/set_model").map(m => m.params), [
+      { sessionId: SESSION, modelId: "gemini-4-neon-high" },
+    ]);
+    assert.equal(server.calls("session/set_config_option").length, 1);
+  } finally {
+    await handle.stop();
+  }
+});
+
+async function launchForModelSwitch(effort: "low" | null = "low") {
+  const neon = "gemini-4-neon-high";
+  const carbon = "gemini-4-carbon-medium";
+  const active = { model: "", effort: "" };
+  const prompts: Array<{ model: string; effort: string }> = [];
+  const server = new FakeAcp(replies({
+    "session/set_model": ({ modelId }: Record<string, unknown>) => {
+      active.model = String(modelId);
+      active.effort = active.model === neon ? "high" : "medium";
+      return {};
+    },
+    "session/set_config_option": ({ value }: Record<string, unknown>) => {
+      // Carbon silently keeps its default. Re-selecting Neon also resets the level.
+      if (active.model === neon) active.effort = String(value);
+      return { configOptions: [{ id: "thought_level", currentValue: active.effort }] };
+    },
+    "session/prompt": () => {
+      prompts.push({ ...active });
+      return { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 2 } };
+    },
+  }));
+  const { handle, events } = await launch(server, { model: neon, effort });
+  return { handle, events, server, active, prompts, neon, carbon };
+}
+
+test("a late Neon Medium update cannot settle Neon High or change the effort restored after a clamp", async () => {
+  const high = "gemini-4-neon-high";
+  const server = new FakeAcp(replies({ "session/prompt": { stopReason: "end_turn" } }));
+  // The first selection gets only the empty RPC reply. Its notification arrives during the next one.
+  const { handle, events } = await launch(server, { model: "gemini-4-neon-medium" });
+  const notify = (level: string) => server.update(SESSION, {
+    sessionUpdate: "config_option_update",
+    configOptions: [{ id: "model", currentValue: "gemini-4-neon" }, { id: "thought_level", currentValue: level }],
+  });
+  try {
+    server.replies["session/set_model"] = HOLD;
+    const selection = changeModel(handle, high);
+    await until(() => server.calls("session/set_model").length === 2, "select Neon High");
+    assert.equal(await handle.send({ text: "waiting for high" }), "queued");
+    notify("medium");
+    server.answer(server.calls("session/set_model")[1]!.id as number, {});
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(server.calls("session/prompt").length, 0, "the late Medium update must not release work");
+    notify("high");
+    assert.deepEqual(await selection, { modelId: high, effort: "high" });
+    await until(() => kinds(events, "turn_done").length === 1, "queued prompt on Neon High");
+    assert.equal(server.calls("session/prompt").length, 1);
+
+    server.replies["session/set_config_option"] = ({ value }: Record<string, unknown>) => ({
+      configOptions: [{ id: "thought_level", currentValue: value === "low" ? "medium" : value }],
+    });
+    await assert.rejects(handle.setEffort!("low"), /did not confirm low effort/);
+    assert.deepEqual(server.calls("session/set_config_option").map(m => m.params),
+      ["low", "high"].map(value => ({ sessionId: SESSION, configId: "thought_level", value })));
+  } finally {
+    await handle.stop();
+  }
+});
+
+for (const reselect of [false, true]) {
+  test(reselect
+    ? "returning to suffixless Neon ignores a delayed Medium update and restores the newly confirmed High"
+    : "switching from Neon High to suffixless Neon confirms Medium and restores it after a clamp", async () => {
+    const neon = "gemini-4-neon";
+    const current = reselect ? "high" : "medium";
+    const options = (level: string) => [
+      { id: "model", currentValue: neon }, { id: "thought_level", currentValue: level },
+    ];
+    const prompts: string[] = [];
+    let active = current;
+    const server = new FakeAcp(replies({
+      "session/set_config_option": HOLD,
+      "session/prompt": () => {
+        prompts.push(active);
+        return { stopReason: "end_turn" };
+      },
+    }));
+    // No notification for the initial selection until we are selecting Neon again.
+    const { handle, events } = await launch(server, { model: reselect ? neon : "gemini-4-neon-high" });
+    try {
+      if (reselect) {
+        server.replies["session/set_model"] = { configOptions: [{ id: "thought_level", currentValue: "medium" }] };
+        await changeModel(handle, "gemini-4-carbon-medium");
+      }
+      server.replies["session/set_model"] = HOLD;
+      const selection = changeModel(handle, neon);
+      await until(() => server.calls("session/set_model").length === (reselect ? 3 : 2), "select suffixless Neon");
+      const request = server.calls("session/set_model").at(-1)!;
+      assert.equal(await handle.send({ text: "waiting" }), "queued");
+      server.update(SESSION, { sessionUpdate: "config_option_update", configOptions: options(reselect ? "medium" : "high") });
+      server.answer(request.id as number, {});
+      server.update(SESSION, { sessionUpdate: "config_option_update", configOptions: options(current) });
+      await until(() => server.calls("session/set_config_option").length === 1, "request-specific model confirmation");
+      const confirmation = server.calls("session/set_config_option")[0]!;
+      assert.deepEqual(confirmation.params, { sessionId: SESSION, configId: "model", value: neon });
+      assert.equal(server.calls("session/prompt").length, 0);
+      server.answer(confirmation.id as number, { configOptions: options(current) });
+      assert.deepEqual(await selection, { modelId: neon, effort: current });
+      await until(() => kinds(events, "turn_done").length === 1, "queued turn on confirmed Neon");
+
+      server.replies["session/set_config_option"] = ({ value }: Record<string, unknown>) => {
+        active = value === "xhigh" ? "low" : String(value);
+        return { configOptions: options(active) };
+      };
+      await assert.rejects(handle.setEffort!("xhigh"), /did not confirm xhigh effort/);
+      assert.deepEqual(server.calls("session/set_config_option").slice(1).map(m => m.params),
+        ["xhigh", current].map(value => ({ sessionId: SESSION, configId: "thought_level", value })));
+      await handle.send({ text: "after clamp" });
+      await until(() => kinds(events, "turn_done").length === 2, "turn at restored effort");
+      assert.deepEqual(prompts, [current, current]);
+    } finally {
+      await handle.stop();
+    }
+  });
+}
+
+test("a model selector cannot change agy outside its delivery scope", async () => {
+  const server = new FakeAcp(replies());
+  const { handle } = await launch(server);
+  try {
+    const expired = await handle.withModelChange!(async select => {
+      await assert.rejects(handle.withModelChange!(async () => {}), /already in progress/);
+      return select;
+    });
+    await handle.withModelChange!(async () => {
+      await assert.rejects(expired("gemini-4-neon-high"), /already finished/);
+    });
+    assert.equal(server.calls("session/set_model").length, 0);
+  } finally {
+    await handle.stop();
+  }
+});
+
+for (const exit of ["returns", "throws"] as const) {
+  test(`a model scope waits for an outstanding selection when its callback ${exit} early`, async () => {
+    const server = new FakeAcp(replies({ "session/set_model": HOLD, "session/prompt": { stopReason: "end_turn" } }));
+    const { handle, events } = await launch(server);
+    const carbon = "gemini-4-carbon-medium";
+    try {
+      let settled = false;
+      const scope = handle.withModelChange!(async select => {
+        void select(carbon);
+        if (exit === "throws") throw new Error("callback failed");
+        return "done";
+      }).catch((err: Error) => err.message).finally(() => { settled = true; });
+      await until(() => server.calls("session/set_model").length === 1, "outstanding selection");
+      assert.equal(await handle.send({ text: "queued" }), "queued");
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(settled, false);
+      await assert.rejects(handle.withModelChange!(async () => {}), /already in progress/);
+      assert.equal(server.calls("session/prompt").length, 0);
+      server.answer(server.calls("session/set_model")[0]!.id as number, {
+        configOptions: [{ id: "thought_level", currentValue: "medium" }],
+      });
+      assert.equal(await scope, exit === "throws" ? "callback failed" : "done");
+      await until(() => kinds(events, "turn_done").length === 1, "delivery after the scope settles");
+      assert.equal(server.calls("session/prompt").length, 1);
+    } finally {
+      await handle.stop();
+    }
+  });
+}
+
+test("a model scope retains a detached rejection that settles before its callback returns", async () => {
+  const server = new FakeAcp(replies({ "session/set_model": new Fail(-32602, "Carbon unavailable") }));
+  const { handle } = await launch(server);
+  try {
+    await assert.rejects(handle.withModelChange!(async select => {
+      void select("gemini-4-carbon-medium");
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }), /Carbon unavailable/);
+
+    const neon = "gemini-4-neon-high";
+    const result = await handle.withModelChange!(async select => {
+      await assert.rejects(select("gemini-4-carbon-medium"), /Carbon unavailable/);
+      server.replies["session/set_model"] = { configOptions: [{ id: "thought_level", currentValue: "high" }] };
+      return select(neon);
+    });
+    assert.deepEqual(result, { modelId: neon, effort: "high" });
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("a model scope rejects overlapping selections and reports a detached selection failure", async () => {
+  const server = new FakeAcp(replies({ "session/set_model": HOLD }));
+  const { handle } = await launch(server);
+  try {
+    const scope = handle.withModelChange!(async select => {
+      void select("gemini-4-carbon-medium");
+      await assert.rejects(select("gemini-4-neon-high"), /selection is already in progress/);
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const requests = server.calls("session/set_model");
+    assert.equal(requests.length, 1);
+    server.answer(requests[0]!.id as number, new Fail(-32602, "Carbon unavailable"));
+    await assert.rejects(scope, /Carbon unavailable/);
+    await handle.withModelChange!(async () => {});
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("unconfirmed suffixless reselection leaves effort unknown even with a delayed level", async () => {
+  const neon = "gemini-4-neon";
+  const server = new FakeAcp(replies({
+    "session/set_model": { configOptions: [{ id: "thought_level", currentValue: "medium" }] },
+  }));
+  const { handle } = await launch(server, { model: neon });
+  try {
+    server.replies["session/set_model"] = {};
+    for (const reply of [new Fail(-32602, "unsupported"), { configOptions: [
+      { id: "thought_level", currentValue: "high" },
+    ] }]) {
+      server.replies["session/set_config_option"] = () => {
+        server.update(SESSION, { sessionUpdate: "config_option_update", configOptions: [
+          { id: "model", currentValue: neon }, { id: "thought_level", currentValue: "medium" },
+        ] });
+        return reply;
+      };
+      assert.deepEqual(await changeModel(handle, neon), { modelId: neon, effort: null });
+    }
+    assert.equal(server.calls("session/set_config_option").length, 2);
+  } finally {
+    await handle.stop();
+  }
+});
+
+for (const restore of [true, false]) {
+  test(`a conflicting Carbon reply never publishes or saves suffixless Neon and holds delivery until ${restore ? "restoration" : "recovery"}`, async t => {
+    const { Registry } = await import("../src/server/registry.ts");
+    const { SdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
+    const { getSdkSession } = await import("../src/server/sdk/store.ts");
+    const high = "gemini-4-neon-high";
+    const neon = "gemini-4-neon";
+    const hydrogen = "gemini-4-hydrogen-low";
+    const registry = new Registry();
+    const driverEvents = t.mock.method(registry, "applyDriverEvent");
+    const published: (string | null)[] = [];
+    registry.subscribe(event => {
+      if (event.type === "session_upsert") published.push(event.session.meta?.modelId ?? null);
+    });
+    const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+    const options = (model: string, level: string) => ({ configOptions: [
+      { id: "model", currentValue: model }, { id: "thought_level", currentValue: level },
+    ] });
+    const server = new FakeAcp(replies({
+      "session/set_model": options(neon, "high"),
+      "session/set_config_option": HOLD,
+    }));
+    t.mock.method(HARNESSES.gemini.sdk!, "launch", geminiSdkSpec({ connect: async () => server }).launch);
+    t.after(() => supervisor.stopAll());
+    const { id } = await supervisor.start({
+      agent: "gemini", name: "Conflicting model", cwd: HOME, prompt: "", taskId: null,
+      model: high, effort: null, permissionMode: null, mcp: null,
+    });
+    await until(() => registry.getSession(id)?.meta?.modelId === high, "initial Neon High");
+    server.replies["session/prompt"] = acceptAndHold(() => server);
+    assert.equal(await supervisor.send(id, { text: "first" }), "started");
+    assert.equal(await supervisor.send(id, { text: "queued" }), "queued");
+    let active = "gemini-4-carbon";
+    const delivered: string[] = [];
+    server.replies["session/prompt"] = () => {
+      delivered.push(active);
+      return { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 2 } };
+    };
+    server.replies["session/set_model"] = {};
+    const selection = supervisor.setModel(id, neon).then(() => "accepted", (err: Error) => err.message);
+    await until(() => server.calls("session/set_config_option").length === 1, "confirm suffixless Neon");
+    server.finishPrompt();
+    server.replies["session/set_model"] = HOLD;
+    server.answer(server.calls("session/set_config_option")[0]!.id as number, options(active, "medium"));
+    await until(() => server.calls("session/set_model").length === 3, "restore after conflicting model confirmation");
+    const rollback = server.calls("session/set_model")[2]!;
+    assert.deepEqual(rollback.params, { sessionId: SESSION, modelId: high });
+    assert.deepEqual(delivered, []);
+    if (restore) active = high;
+    server.answer(rollback.id as number, restore ? options(neon, "high") : new Fail(-32602, "Neon unavailable"));
+    assert.match(await selection, restore ? /gemini-4-carbon.*gemini-4-neon/i : /could not restore.*select a model again/i);
+    assert.equal(getSdkSession(id)?.model, high);
+    assert.equal(registry.getSession(id)?.meta?.modelId, high);
+    assert.ok(!published.includes(neon));
+    if (!restore) {
+      await assert.rejects(supervisor.send(id, { text: "blocked" }), /select a model again/i);
+      assert.deepEqual(delivered, []);
+      server.replies["session/set_model"] = () => {
+        active = hydrogen;
+        return options("gemini-4-hydrogen", "low");
+      };
+      await supervisor.setModel(id, hydrogen);
+    }
+    await until(() => !getSdkSession(id)?.turnInProgress, "queued turn settled");
+    const expected = restore ? high : hydrogen;
+    assert.deepEqual(delivered, [expected]);
+    assert.deepEqual(server.calls("session/prompt").at(-1)?.params, { sessionId: SESSION, prompt: [{ type: "text", text: "queued" }] });
+    const turns = driverEvents.mock.calls.map(call => call.arguments[1]).filter(event => event.kind === "turn_done");
+    assert.equal(turns.at(-1)?.usage?.modelId, expected);
+    assert.equal(getSdkSession(id)?.model, expected);
+    assert.equal(registry.getSession(id)?.meta?.modelId, expected);
+  });
+}
+
+for (const outcome of ["saved", "restored", "restoration refused"] as const) {
+  test(`Gemini waits for the supervisor to settle the model before delivering queued work: ${outcome}`, async (t) => {
+    const { openDb } = await import("../src/server/db.ts");
+    const { Registry } = await import("../src/server/registry.ts");
+    const { SdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
+    const { getSdkSession } = await import("../src/server/sdk/store.ts");
+    const neon = "gemini-4-neon";
+    const carbon = "gemini-4-carbon-medium";
+    const registry = new Registry();
+    const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+    const server = new FakeAcp(replies());
+    const sdk = geminiSdkSpec({ connect: async () => server });
+    t.mock.method(HARNESSES.gemini.sdk!, "launch", sdk.launch);
+    t.after(() => supervisor.stopAll());
+    const options = (model: string, level: string) => [
+      { id: "model", currentValue: model }, { id: "thought_level", currentValue: level },
+    ];
+    server.replies["session/set_model"] = { configOptions: options(neon, "medium") };
+    const { id } = await supervisor.start({
+      agent: "gemini", name: "Model change", cwd: HOME, prompt: "", taskId: null,
+      model: neon, effort: null, permissionMode: null, mcp: null,
+    });
+    await until(() => registry.getSession(id)?.meta?.thinkingLevel === "medium", "initial Neon effort");
+    if (outcome !== "saved") {
+      openDb().exec(`CREATE TEMP TRIGGER refuse_carbon BEFORE UPDATE OF model ON sdk_sessions
+        WHEN NEW.model = 'gemini-4-carbon-medium' BEGIN SELECT RAISE(FAIL, 'disk full'); END;`);
+      t.after(() => { openDb().exec("DROP TRIGGER IF EXISTS refuse_carbon"); });
+    }
+
+    // The first turn finishes while the model is changing. The second is already in the driver's FIFO.
+    server.replies["session/prompt"] = acceptAndHold(() => server);
+    assert.equal(await supervisor.send(id, { text: "first" }), "started");
+    assert.equal(await supervisor.send(id, { text: "queued" }), "queued");
+    const delivered: unknown[] = [];
+    server.replies["session/prompt"] = (params: Record<string, unknown>) => {
+      const meta = registry.getSession(id)?.meta;
+      delivered.push({ params, saved: getSdkSession(id)?.model, model: meta?.modelId, effort: meta?.thinkingLevel });
+      return { stopReason: "end_turn" };
+    };
+    server.replies["session/set_model"] = HOLD;
+    const change = supervisor.setModel(id, carbon);
+    const settled = outcome === "saved" ? change : assert.rejects(change, outcome === "restored"
+      ? /could not be saved.*previous model was restored/i
+      : /could not be saved.*previous model could not be restored/i);
+    const selections = () => server.calls("session/set_model");
+    await until(() => selections().length === 2, "select Carbon");
+    assert.deepEqual(selections()[1]!.params, { sessionId: SESSION, modelId: carbon });
+    server.finishPrompt();
+    server.answer(selections()[1]!.id as number, {});
+    // Ignore a stale Neon update. Carbon's reported level takes precedence over its suffix.
+    server.update(SESSION, { sessionUpdate: "config_option_update", configOptions: options(neon, "medium") });
+    server.update(SESSION, { sessionUpdate: "config_option_update", configOptions: options("gemini-4-carbon", "low") });
+    if (outcome !== "saved") {
+      await until(() => selections().length === 3, "restore Neon");
+      assert.deepEqual(selections()[2]!.params, { sessionId: SESSION, modelId: neon });
+      assert.deepEqual(delivered, []);
+      if (outcome === "restored") {
+        server.replies["session/set_config_option"] = { configOptions: options(neon, "high") };
+        server.update(SESSION, { sessionUpdate: "config_option_update", configOptions: options(neon, "high") });
+        server.answer(selections()[2]!.id as number, {});
+      } else {
+        server.answer(selections()[2]!.id as number, new Fail(-32602, "Neon unavailable"));
+      }
+    }
+    await settled;
+    await until(() => !getSdkSession(id)?.turnInProgress, "queued turn settled");
+    assert.deepEqual(delivered, [{
+      params: { sessionId: SESSION, prompt: [{ type: "text", text: "queued" }] },
+      saved: outcome === "saved" ? carbon : neon,
+      model: outcome === "restored" ? neon : carbon,
+      effort: outcome === "restored" ? "high" : "low",
+    }]);
+    assert.equal(getSdkSession(id)?.effort, null, "a reported default is not a restart override");
+  });
+}
+
+for (const control of ["model switch", "live effort change"] as const) {
+  test(`a matching effort on the wrong model during a ${control} holds queued work until Neon and low are restored`, async () => {
+    const { handle, events, server, active, prompts, neon, carbon } = await launchForModelSwitch();
+    try {
+      server.replies["session/set_config_option"] = HOLD;
+      const switching = control === "model switch";
+      const change = switching ? changeModel(handle, carbon) : handle.setEffort!("medium");
+      const result = change.then(() => "accepted", (err: Error) => err.message);
+      const writes = () => server.calls("session/set_config_option");
+      await until(() => writes().length === 2, "effort write");
+      const requested = switching ? "low" : "medium";
+      assert.deepEqual(writes()[1]!.params, { sessionId: SESSION, configId: "thought_level", value: requested });
+      assert.equal(await handle.send({ text: "waiting for the correct model" }), "queued");
+      active.model = switching ? neon : carbon;
+      active.effort = requested;
+      server.answer(writes()[1]!.id as number, { configOptions: [
+        { id: "model", currentValue: switching ? "gemini-4-neon" : "gemini-4-carbon" },
+        { id: "thought_level", currentValue: requested },
+      ] });
+      await until(() => writes().length === 3, "restore low on Neon");
+      assert.deepEqual(server.calls("session/set_model").at(-1)!.params, { sessionId: SESSION, modelId: neon });
+      assert.deepEqual(writes()[2]!.params, { sessionId: SESSION, configId: "thought_level", value: "low" });
+      assert.deepEqual(prompts, []);
+      active.effort = "low";
+      server.answer(writes()[2]!.id as number, { configOptions: [
+        { id: "model", currentValue: "gemini-4-neon" }, { id: "thought_level", currentValue: "low" },
+      ] });
+      assert.match(await result, /previous model was restored/i);
+      await until(() => kinds(events, "turn_done").length === 1, "queued turn on Neon");
+      assert.deepEqual(prompts, [{ model: neon, effort: "low" }]);
+      assert.equal(events.find(e => e.kind === "turn_done")?.usage?.modelId, neon);
+    } finally {
+      await handle.stop();
+    }
+  });
+}
+
+test("a successful model switch declines idle-only delivery and runs queued work once after effort confirmation", async () => {
+  const { handle, events, server, active, prompts, carbon } = await launchForModelSwitch();
+  try {
+    server.replies["session/set_config_option"] = HOLD;
+    const switched = changeModel(handle, carbon);
+    await until(() => server.calls("session/set_config_option").length === 2, "Carbon effort request");
+    const request = server.calls("session/set_config_option")[1]!;
+    assert.deepEqual(request.params, { sessionId: SESSION, configId: "thought_level", value: "low" });
+    assert.deepEqual(active, { model: carbon, effort: "medium" });
+    await assert.rejects(handle.setEffort!("high"), /already in progress/);
+    assert.equal(server.calls("session/set_config_option").length, 2);
+    assert.equal(await handle.sendIfIdle!({ text: "idle-only during the switch" }), null);
+    const text = "queued while Carbon confirms effort";
+    assert.equal(await handle.send({ text }), "queued");
+    assert.equal(server.calls("session/prompt").length, 0);
+
+    active.effort = "low";
+    server.answer(request.id as number, { configOptions: [{ id: "thought_level", currentValue: active.effort }] });
+    await switched;
+    await until(() => kinds(events, "turn_done").length === 1, "queued prompt after Carbon confirms low effort");
+    assert.deepEqual(server.calls("session/prompt").map(m => m.params), [
+      { sessionId: SESSION, prompt: [{ type: "text", text }] },
+    ]);
+    assert.deepEqual(prompts, [{ model: carbon, effort: "low" }]);
+    assert.equal(events.find(e => e.kind === "turn_done")?.usage?.modelId, carbon);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("a rejected model switch releases queued work exactly once on the original model and effort", async () => {
+  const { handle, events, server, prompts, neon, carbon } = await launchForModelSwitch();
+  try {
+    const selectModel = server.replies["session/set_model"];
+    server.replies["session/set_model"] = HOLD;
+    const rejected = assert.rejects(changeModel(handle, carbon), /agy could not select gemini-4-carbon-medium: Carbon unavailable/);
+    await until(() => server.calls("session/set_model").length === 2, "pending Carbon selection");
+    const selection = server.calls("session/set_model")[1]!;
+    assert.deepEqual(selection.params, { sessionId: SESSION, modelId: carbon });
+    const text = "queued during selection";
+    assert.equal(await handle.send({ text }), "queued");
+    assert.equal(server.calls("session/prompt").length, 0);
+
+    server.replies["session/set_model"] = selectModel;
+    server.answer(selection.id as number, new Fail(-32602, "Carbon unavailable"));
+    await rejected;
+    await until(() => kinds(events, "turn_done").length === 1, "queued prompt after rejected selection");
+    assert.deepEqual(server.calls("session/set_model").map(m => m.params), [neon, carbon].map(modelId =>
+      ({ sessionId: SESSION, modelId })));
+    assert.deepEqual(server.calls("session/prompt").map(m => m.params), [
+      { sessionId: SESSION, prompt: [{ type: "text", text }] },
+    ]);
+    assert.deepEqual(prompts, [{ model: neon, effort: "low" }]);
+    assert.equal(events.find(e => e.kind === "turn_done")?.usage?.modelId, neon);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("failed effort confirmation on a model switch releases queued work only after rollback confirms the original effort", async () => {
+  const { handle, events, server, active, prompts, neon, carbon } = await launchForModelSwitch();
+  try {
+    server.replies["session/set_config_option"] = () => active.model === carbon
+      ? { configOptions: [{ id: "thought_level", currentValue: active.effort }] }
+      : HOLD;
+    const rejected = assert.rejects(changeModel(handle, carbon), /agy did not confirm low effort for this model/);
+    await until(() => server.calls("session/set_config_option").length === 3, "Neon rollback effort request");
+    const restoration = server.calls("session/set_config_option")[2]!;
+    assert.deepEqual(server.calls("session/set_model").map(m => m.params), [neon, carbon, neon].map(modelId =>
+      ({ sessionId: SESSION, modelId })));
+    assert.deepEqual(active, { model: neon, effort: "high" });
+    assert.deepEqual(restoration.params, { sessionId: SESSION, configId: "thought_level", value: "low" });
+    const text = "queued during rollback";
+    assert.equal(await handle.send({ text }), "queued");
+    assert.equal(server.calls("session/prompt").length, 0);
+
+    active.effort = "low";
+    server.answer(restoration.id as number, { configOptions: [{ id: "thought_level", currentValue: active.effort }] });
+    await rejected;
+    await until(() => kinds(events, "turn_done").length === 1, "queued prompt after rollback");
+    assert.deepEqual(server.calls("session/prompt").map(m => m.params), [
+      { sessionId: SESSION, prompt: [{ type: "text", text }] },
+    ]);
+    assert.deepEqual(prompts, [{ model: neon, effort: "low" }]);
+    const done = events.find(e => e.kind === "turn_done");
+    assert.equal(done?.usage?.modelId, neon);
+
+    assert.equal(await handle.send({ text: "continue" }), "started");
+    await until(() => kinds(events, "turn_done").length === 2, "fresh prompt after rollback");
+    assert.deepEqual(prompts, [{ model: neon, effort: "low" }, { model: neon, effort: "low" }]);
+  } finally {
+    await handle.stop();
+  }
+});
+
+async function checkRejectedRestoration(reject: "model" | "effort" | "conflicting model") {
+  const neon = "gemini-4-neon-high";
+  const carbon = "gemini-4-carbon-medium";
+  const hydrogen = "gemini-4-hydrogen-high";
+  let model = "";
+  let effort = "";
+  const prompts: string[] = [];
+  const server = new FakeAcp(replies({
+    "session/set_model": ({ modelId }: Record<string, unknown>) => {
+      if (reject === "model" && model === carbon && modelId === neon) return HOLD;
+      if (modelId === "gemini-4-neon-medium") return new Fail(-32602, "Neon still unavailable");
+      model = String(modelId);
+      effort = model === carbon ? "medium" : "high";
+      return {};
+    },
+    "session/set_config_option": ({ value }: Record<string, unknown>) => {
+      effort = String(value);
+      return { configOptions: [{ id: "thought_level", currentValue: effort }] };
+    },
+    "session/prompt": () => {
+      prompts.push(`${model} ${effort}`);
+      return { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 2 } };
+    },
+  }));
+  const { handle, events } = await launch(server, { model: neon, effort: "low" });
+  try {
+    assert.equal(effort, "low");
+    // Carbon keeps its default. Hold subsequent effort writes until the test answers them.
+    server.replies["session/set_config_option"] = () => model === carbon
+      ? { configOptions: [{ id: "thought_level", currentValue: effort }] }
+      : HOLD;
+    const low = { sessionId: SESSION, configId: "thought_level", value: "low" };
+    const rejected = assert.rejects(changeModel(handle, carbon), /could not restore.*select a model again/i);
+    const method = reject === "model" ? "session/set_model" : "session/set_config_option";
+    await until(() => server.calls(method).length === 3, "restoration request");
+    const restoration = server.calls(method)[2]!;
+    if (reject !== "model") {
+      assert.equal(model, neon);
+      assert.equal(effort, "high", "restoring Neon reset effort to its default");
+      assert.deepEqual(restoration.params, low);
+    }
+    assert.equal(await handle.send({ text: "queued during restoration" }), "queued");
+    if (reject === "conflicting model") {
+      model = carbon;
+      effort = low.value;
+      server.answer(restoration.id as number, { configOptions: [
+        { id: "model", currentValue: "gemini-4-carbon" }, { id: "thought_level", currentValue: effort },
+      ] });
+    } else {
+      server.answer(restoration.id as number, new Fail(-32602, reject === "model" ? "Neon unavailable" : "Low effort unavailable"));
+    }
+    await rejected;
+    assert.deepEqual(server.calls("session/set_model").map(m => m.params), [neon, carbon, neon].map(modelId =>
+      ({ sessionId: SESSION, modelId })));
+    const remainingModel = reject === "effort" ? neon : carbon;
+    assert.equal(model, remainingModel);
+    await assert.rejects(handle.send({ text: "blocked" }), /select a model again/i);
+    await assert.rejects(handle.sendIfIdle!({ text: "also blocked" }), /select a model again/i);
+    assert.deepEqual(prompts, []);
+    assert.equal(kinds(events, "turn_done").length, 0);
+
+    // A rejected retry must preserve the previous recovery error through setModel's drain.
+    await assert.rejects(changeModel(handle, "gemini-4-neon-medium"), /could not select gemini-4-neon-medium/);
+    assert.equal(model, remainingModel);
+    await assert.rejects(handle.send({ text: "still blocked" }), /could not restore.*select a model again/i);
+    await assert.rejects(handle.sendIfIdle({ text: "still blocked when idle" }), /could not restore.*select a model again/i);
+    assert.equal(server.calls("session/prompt").length, 0);
+    assert.equal(kinds(events, "turn_done").length, 0);
+
+    const writes = server.calls("session/set_config_option").length;
+    const recovery = changeModel(handle, hydrogen);
+    await until(() => server.calls("session/set_config_option").length === writes + 1, "recovery effort request");
+    const request = server.calls("session/set_config_option")[writes]!;
+    assert.equal(model, hydrogen);
+    assert.equal(effort, "high");
+    assert.deepEqual(request.params, low);
+    assert.equal(server.calls("session/prompt").length, 0, "model selection alone cannot release queued work");
+    effort = low.value;
+    server.answer(request.id as number, { configOptions: [{ id: "thought_level", currentValue: effort }] });
+    await recovery;
+    await until(() => kinds(events, "turn_done").length === 1, "queued prompt after model recovery");
+    assert.deepEqual(server.calls("session/prompt").map(m => m.params), [
+      { sessionId: SESSION, prompt: [{ type: "text", text: "queued during restoration" }] },
+    ]);
+    assert.deepEqual(prompts, [`${hydrogen} low`]);
+    assert.equal(events.find(e => e.kind === "turn_done")?.usage?.modelId, hydrogen);
+  } finally {
+    await handle.stop();
+  }
+}
+
+test("when agy rejects model restoration and a recovery selection, queued work runs once on the confirmed model",
+  () => checkRejectedRestoration("model"));
+
+test("when agy restores the model but rejects its effort, queued work waits for confirmed model and effort",
+  () => checkRejectedRestoration("effort"));
+
+test("a matching effort on the wrong model during restoration blocks queued work until recovery",
+  () => checkRejectedRestoration("conflicting model"));
+
+test("a successful live effort change runs the queued prompt once at the newly confirmed effort", async () => {
+  const { handle, events, server, active, prompts, neon } = await launchForModelSwitch();
+  try {
+    server.replies["session/set_config_option"] = HOLD;
+    const change = handle.setEffort!("medium");
+    await until(() => server.calls("session/set_config_option").length === 2, "live effort request");
+    const request = server.calls("session/set_config_option")[1]!;
+    assert.deepEqual(request.params, { sessionId: SESSION, configId: "thought_level", value: "medium" });
+    assert.equal(active.effort, "low");
+    await assert.rejects(changeModel(handle, "gemini-4-carbon-medium"), /already in progress/);
+    await assert.rejects(handle.setEffort!("high"), /already in progress/);
+    assert.equal(server.calls("session/set_model").length, 1);
+    assert.equal(server.calls("session/set_config_option").length, 2);
+    assert.equal(await handle.sendIfIdle!({ text: "idle only" }), null);
+    const text = "queued while agy confirms medium effort";
+    assert.equal(await handle.send({ text }), "queued");
+    assert.equal(server.calls("session/prompt").length, 0);
+
+    active.effort = "medium";
+    server.answer(request.id as number, { configOptions: [{ id: "thought_level", currentValue: active.effort }] });
+    await change;
+    await until(() => kinds(events, "turn_done").length === 1, "queued prompt after live effort confirmation");
+    assert.deepEqual(server.calls("session/prompt").map(m => m.params), [
+      { sessionId: SESSION, prompt: [{ type: "text", text }] },
+    ]);
+    assert.deepEqual(prompts, [{ model: neon, effort: "medium" }]);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("an ACP rejection of a live effort change surfaces the reason and releases the queued prompt once at low effort", async () => {
+  let effort = "";
+  const prompts: string[] = [];
+  const server = new FakeAcp(replies({
+    "session/set_model": () => {
+      effort = "high";
+      return {};
+    },
+    "session/set_config_option": ({ value }: Record<string, unknown>) => {
+      if (value === "high") return HOLD;
+      effort = String(value);
+      return { configOptions: [{ id: "thought_level", currentValue: effort }] };
+    },
+    "session/prompt": () => {
+      prompts.push(effort);
+      return { stopReason: "end_turn" };
+    },
+  }));
+  const { handle, events } = await launch(server, { model: "gemini-4-neon-high", effort: "low" });
+  try {
+    const rejected = assert.rejects(handle.setEffort!("high"), /agy could not set high effort: High effort unavailable/);
+    await until(() => server.calls("session/set_config_option").length === 2, "live high effort request");
+    const request = server.calls("session/set_config_option")[1]!;
+    assert.deepEqual(request.params, { sessionId: SESSION, configId: "thought_level", value: "high" });
+    const text = "queued while high effort is pending";
+    assert.equal(await handle.send({ text }), "queued");
+    assert.equal(server.calls("session/prompt").length, 0);
+
+    server.answer(request.id as number, new Fail(-32602, "High effort unavailable"));
+    await rejected;
+    await until(() => kinds(events, "turn_done").length === 1, "queued prompt after effort rejection");
+    assert.deepEqual(server.calls("session/prompt").map(m => m.params), [
+      { sessionId: SESSION, prompt: [{ type: "text", text }] },
+    ]);
+    assert.deepEqual(prompts, ["low"]);
+    await handle.send({ text: "after rejection" });
+    assert.deepEqual(prompts, ["low", "low"]);
+    // A model selection forces the driver to reapply its saved choice.
+    await changeModel(handle, "gemini-4-carbon-high");
+    await handle.send({ text: "after reapplication" });
+    assert.deepEqual(prompts, ["low", "low", "low"]);
+    assert.deepEqual(server.calls("session/set_config_option").map(m => m.params),
+      ["low", "high", "low"].map(value => ({ sessionId: SESSION, configId: "thought_level", value })));
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("agy cannot silently clamp live effort: the next prompt waits for confirmed low effort", async () => {
+  const { handle, events, server, active, prompts, neon } = await launchForModelSwitch();
+  try {
+    assert.equal(active.effort, "low");
+    server.replies["session/set_config_option"] = ({ value }: Record<string, unknown>) => {
+      if (value !== "high") return HOLD;
+      active.effort = "medium";
+      return { configOptions: [{ id: "thought_level", currentValue: active.effort }] };
+    };
+    const rejected = assert.rejects(handle.setEffort!("high"), /did not confirm high effort/);
+    await until(() => server.calls("session/set_config_option").length === 3, "restore low after clamp");
+    const restore = server.calls("session/set_config_option")[2]!;
+    assert.deepEqual(restore.params, { sessionId: SESSION, configId: "thought_level", value: "low" });
+    assert.equal(active.effort, "medium");
+    assert.equal(await handle.sendIfIdle!({ text: "idle only" }), null);
+    assert.equal(await handle.send({ text: "during restoration" }), "queued");
+    assert.deepEqual(prompts, []);
+
+    active.effort = "low";
+    server.answer(restore.id as number, { configOptions: [{ id: "thought_level", currentValue: active.effort }] });
+    await rejected;
+    await until(() => kinds(events, "turn_done").length === 1, "queued prompt after effort restoration");
+    assert.deepEqual(prompts, [{ model: neon, effort: "low" }]);
+    await handle.send({ text: "after the clamp" });
+    assert.deepEqual(prompts, [{ model: neon, effort: "low" }, { model: neon, effort: "low" }]);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("a clamped first effort change restores the current model's default after a switch", async () => {
+  const { handle, server, active, prompts, carbon } = await launchForModelSwitch(null);
+  try {
+    await changeModel(handle, carbon);
+    assert.equal(active.effort, "medium");
+    server.replies["session/set_config_option"] = ({ value }: Record<string, unknown>) => {
+      active.effort = value === "high" ? "low" : String(value);
+      return { configOptions: [{ id: "thought_level", currentValue: active.effort }] };
+    };
+    await assert.rejects(handle.setEffort!("high"), /did not confirm high effort/);
+    await handle.send({ text: "after the clamp" });
+    assert.deepEqual(prompts, [{ model: carbon, effort: "medium" }]);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("a live effort clamp with no known previous level holds queued work until a model supplies its default", async () => {
+  const carbon = "gemini-4-carbon-medium";
+  const active = { model: "gemini-4-neon", effort: null as string | null };
+  const prompts: Array<typeof active> = [];
+  const server = new FakeAcp(replies({
+    "session/new": { ...NEW_SESSION, sessionId: SESSION, models: { currentModelId: active.model }, configOptions: [] },
+    "session/set_config_option": HOLD,
+    "session/set_model": HOLD,
+    "session/prompt": () => {
+      prompts.push({ ...active });
+      return { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 2 } };
+    },
+  }));
+  const { handle, events } = await launch(server);
+  try {
+    await until(() => kinds(events, "bound").length === 1, "bound without a reported effort");
+    assert.equal(events.find(e => e.kind === "bound")?.effort, null);
+    const rejected = assert.rejects(handle.setEffort!("high"), /did not confirm high effort.*select a model again/i);
+    await until(() => server.calls("session/set_config_option").length === 1, "first effort request");
+    const request = server.calls("session/set_config_option")[0]!;
+    assert.deepEqual(request.params, { sessionId: SESSION, configId: "thought_level", value: "high" });
+    const text = "queued before the clamp";
+    assert.equal(await handle.send({ text }), "queued");
+    assert.equal(server.calls("session/prompt").length, 0);
+
+    active.effort = "low";
+    server.replies["session/set_config_option"] = new Fail(-32602, "No override expected");
+    server.answer(request.id as number, { configOptions: [{ id: "thought_level", currentValue: active.effort }] });
+    await rejected;
+    await assert.rejects(handle.send({ text: "blocked" }), /select a model again/i);
+    assert.equal(server.calls("session/set_config_option").length, 1, "no previous level to restore");
+    assert.equal(server.calls("session/prompt").length, 0);
+
+    const recovery = changeModel(handle, carbon);
+    await until(() => server.calls("session/set_model").length === 1, "recovery model request");
+    const selection = server.calls("session/set_model")[0]!;
+    assert.deepEqual(selection.params, { sessionId: SESSION, modelId: carbon });
+    assert.equal(server.calls("session/prompt").length, 0);
+    active.model = carbon;
+    active.effort = "medium";
+    server.answer(selection.id as number, {});
+    await recovery;
+    await until(() => kinds(events, "turn_done").length === 1, "queued prompt at Carbon's default");
+    assert.equal(server.calls("session/set_config_option").length, 1, "the clamped request was never saved");
+    assert.deepEqual(server.calls("session/prompt").map(m => m.params), [
+      { sessionId: SESSION, prompt: [{ type: "text", text }] },
+    ]);
+    assert.deepEqual(prompts, [{ model: carbon, effort: "medium" }]);
+    assert.equal(events.find(e => e.kind === "turn_done")?.usage?.modelId, carbon);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("failed live effort restoration preserves queued work until model reselection confirms the saved effort", async () => {
+  const { handle, events, server, active, prompts, neon } = await launchForModelSwitch();
+  try {
+    server.replies["session/set_config_option"] = ({ value }: Record<string, unknown>) => {
+      if (value !== "high") return HOLD;
+      active.effort = "medium";
+      return { configOptions: [{ id: "thought_level", currentValue: active.effort }] };
+    };
+    const low = { sessionId: SESSION, configId: "thought_level", value: "low" };
+    const rejected = assert.rejects(handle.setEffort!("high"), /did not confirm high effort.*select a model again/i);
+    await until(() => server.calls("session/set_config_option").length === 3, "live effort restoration");
+    const restore = server.calls("session/set_config_option")[2]!;
+    assert.deepEqual(restore.params, low);
+    assert.equal(active.effort, "medium");
+    const text = "queued during failed live effort restoration";
+    assert.equal(await handle.send({ text }), "queued");
+    assert.equal(server.calls("session/prompt").length, 0);
+
+    server.answer(restore.id as number, { configOptions: [{ id: "thought_level", currentValue: active.effort }] });
+    await rejected;
+    await assert.rejects(handle.send({ text: "blocked" }), /select a model again/i);
+    await assert.rejects(handle.sendIfIdle!({ text: "also blocked" }), /select a model again/i);
+    assert.equal(server.calls("session/prompt").length, 0);
+
+    const recovery = changeModel(handle, neon);
+    await until(() => server.calls("session/set_config_option").length === 4, "reapply low after reselection");
+    const retry = server.calls("session/set_config_option")[3]!;
+    assert.deepEqual(retry.params, low);
+    assert.equal(active.effort, "high");
+    assert.equal(server.calls("session/prompt").length, 0, "the model default must not release queued work");
+    active.effort = "low";
+    server.answer(retry.id as number, { configOptions: [{ id: "thought_level", currentValue: active.effort }] });
+    await recovery;
+    await until(() => kinds(events, "turn_done").length === 1, "original queued prompt after recovery");
+    assert.deepEqual(server.calls("session/prompt").map(m => m.params), [
+      { sessionId: SESSION, prompt: [{ type: "text", text }] },
+    ]);
+    assert.deepEqual(prompts, [{ model: neon, effort: "low" }]);
+    await handle.send({ text: "after recovery" });
+    assert.deepEqual(prompts, [{ model: neon, effort: "low" }, { model: neon, effort: "low" }]);
+  } finally {
+    await handle.stop();
+  }
 });

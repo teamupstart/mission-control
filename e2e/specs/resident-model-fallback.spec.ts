@@ -1,11 +1,15 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { APP_CONFIG_ENTRIES } from "../../src/shared/app-config-entries.ts";
+import { RESIDENT_CARD_NAMES_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID } from "../../src/shared/feature-flag-registry.ts";
+import { FEATURE_FLAGS_DEFAULTS, type FeatureFlagId, type FeatureFlagsConfig } from "../../src/shared/feature-flags.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
+import type { Task } from "../../src/shared/types.ts";
 
 // Resident model fallback (`resident-model-fallback`, docs/residents.md#model-fallback-preview).
 // A Claude resident whose turn ends at its usage limit moves to its Codex fallback: a new run on
@@ -14,8 +18,13 @@ import type { ResidentProfile } from "../../src/shared/residents.ts";
 
 const EVIDENCE = artifactsDir("resident-model-fallback");
 const NAME = "Fallback Groomer";
+const SIDEKICK_ID = "builtin:sidekick";
 const CHIP = "On fallback: GPT-5.6 Terra, Claude Code usage limit";
 const USAGE_LIMIT_TURN = "E2E_CLAUDE_USAGE_LIMIT";
+const SIDEKICK_PREVIEW_SETTINGS = {
+  mcp: { nativeSources: "pinned" },
+  execution: { fallback: { agent: "codex", model: "gpt-6.1-terra", effort: "xhigh" } },
+};
 
 type Run = { id: string; task_id: string; execution_slot: string; fallback_reason: string | null; ended_at: number | null };
 
@@ -29,36 +38,103 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   return await response.json() as T;
 }
 
+const residentProfiles = (daemon: DaemonHandle) => api<ResidentProfile[]>(daemon, "/api/residents/profiles");
+const setFlag = (daemon: DaemonHandle, id: FeatureFlagId, enabled: boolean) =>
+  api<{ config: FeatureFlagsConfig }>(daemon, "/api/feature-flags", { kind: "flag", id, enabled }, "PUT");
+
 function runs(daemon: DaemonHandle): Run[] {
   return withDaemonDb(daemon, (db) => db.prepare(
     "SELECT id, task_id, execution_slot, fallback_reason, ended_at FROM resident_runs WHERE launch_state = 'launched' ORDER BY created_at",
   ).all() as Run[]);
 }
 
-async function capture(page: Page, name: string): Promise<void> {
+function seedCodexContextWindow(daemon: DaemonHandle, model: string): void {
+  mkdirSync(join(daemon.home, ".codex"), { recursive: true });
+  writeFileSync(join(daemon.home, ".codex/models_cache.json"), JSON.stringify({ models: [
+    { slug: model, context_window: 272_000, effective_context_window_percent: 95 },
+  ] }));
+}
+
+async function capture(target: Locator | Page, name: string): Promise<void> {
   if (process.env.MC_E2E_EVIDENCE !== "1") return;
   mkdirSync(EVIDENCE, { recursive: true });
-  await page.screenshot({ path: join(EVIDENCE, `${name}.png`) });
+  await target.screenshot({ path: join(EVIDENCE, `${name}.png`) });
   console.log(`CAPTURED ${join(EVIDENCE, `${name}.png`)}`);
 }
 
-async function openResident(page: Page): Promise<void> {
+async function openResident(page: Page, name = NAME): Promise<void> {
   await page.getByRole("button", { name: "Residents - 1 live", exact: true }).click();
   const dock = page.getByRole("dialog", { name: "Residents", exact: true });
-  await expect(dock.getByRole("button", { name: `Open ${NAME}`, exact: true })).toBeEnabled({ timeout: 30_000 });
-  await dock.getByRole("button", { name: `Open ${NAME}`, exact: true }).click();
+  const open = dock.getByRole("button", { name: `Open ${name}`, exact: true });
+  await expect(open).toBeEnabled({ timeout: 30_000 });
+  await open.click();
 }
 
 // Model a native Claude workspace sandbox compatible with the Codex fallback.
 test.use({ daemonEnv: { MC_E2E_RESIDENT_WORKSPACE: "1" } });
 
+test("startup publishes the pinned Terra Sidekick when the fallback preview was already enabled", async ({ daemon }) => {
+  const before = (await residentProfiles(daemon)).find(({ id }) => id === SIDEKICK_ID)!;
+  expect(before.settings.mcp.nativeSources).toBe("all");
+
+  // Persist the preview with the daemon down so its live flag listener cannot reconcile it.
+  await daemon.shutdown();
+  withDaemonDb(daemon, (db) => {
+    const config: FeatureFlagsConfig = { ...FEATURE_FLAGS_DEFAULTS, overrides: { [RESIDENT_MODEL_FALLBACK_FLAG_ID]: true } };
+    db.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES (?, ?)")
+      .run(APP_CONFIG_ENTRIES.featureFlags.key, JSON.stringify(config));
+  });
+  await daemon.restart();
+
+  // This first read is from the new Registry and precedes any live flag changes.
+  const firstPublished = await residentProfiles(daemon);
+  expect(firstPublished.find(({ id }) => id === SIDEKICK_ID)).toMatchObject({
+    revision: before.revision + 1,
+    settings: SIDEKICK_PREVIEW_SETTINGS,
+  });
+});
+
+test("a failed Sidekick preview reconciliation keeps the catalog and retries on the next flag change", async ({ daemon, dashboard: page }) => {
+  const before = await residentProfiles(daemon);
+  const sidekick = before.find(({ id }) => id === SIDEKICK_ID)!;
+  await page.goto(`${daemon.baseURL}/#/residents/${encodeURIComponent(SIDEKICK_ID)}`);
+  const profile = page.getByRole("region", { name: "Resident profile Sidekick" });
+  const sources = profile.getByRole("region", { name: "MCP servers" });
+  const allNative = sources.getByRole("radio", { name: "All native sources (not pinned)" });
+  await expect(allNative).toBeChecked();
+
+  withDaemonDb(daemon, (db) => db.exec(`
+    CREATE TRIGGER refuse_sidekick_preview_revision
+    BEFORE INSERT ON resident_profile_revisions
+    WHEN NEW.profile_id = 'builtin:sidekick'
+    BEGIN SELECT RAISE(ABORT, 'fixture rejected the Sidekick preview revision'); END
+  `));
+  try {
+    const { config } = await setFlag(daemon, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+    expect(config.overrides[RESIDENT_MODEL_FALLBACK_FLAG_ID]).toBe(true);
+    await expect.poll(() => daemon.readLog()).toContain("fixture rejected the Sidekick preview revision");
+    expect(await residentProfiles(daemon)).toEqual(before);
+    await expect(allNative).toBeChecked();
+  } finally {
+    withDaemonDb(daemon, (db) => db.exec("DROP TRIGGER refuse_sidekick_preview_revision"));
+  }
+
+  // A different flag delivers another notification with the original preview value still on.
+  const { config } = await setFlag(daemon, RESIDENT_CARD_NAMES_FLAG_ID, true);
+  expect(config.overrides[RESIDENT_MODEL_FALLBACK_FLAG_ID]).toBe(true);
+  const recovered = await residentProfiles(daemon);
+  expect(recovered.find(({ id }) => id === SIDEKICK_ID)).toMatchObject({
+    revision: sidekick.revision + 1,
+    settings: SIDEKICK_PREVIEW_SETTINGS,
+  });
+  expect(recovered.filter(({ id }) => id !== SIDEKICK_ID)).toEqual(before.filter(({ id }) => id !== SIDEKICK_ID));
+  await expect(sources.getByRole("radio", { name: "Pinned at launch" })).toBeChecked();
+});
+
 test("a Claude resident with a weekly limit reported only in the assistant error continues on Codex and answers the message", async ({ daemon, dashboard: page }) => {
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "resident-model-fallback", enabled: true }, "PUT");
   // A resident Codex launch reads its model's context window from the native catalog.
-  mkdirSync(join(daemon.home, ".codex"), { recursive: true });
-  writeFileSync(join(daemon.home, ".codex/models_cache.json"), JSON.stringify({ models: [
-    { slug: "gpt-5.6-terra", context_window: 272_000, effective_context_window_percent: 95 },
-  ] }));
+  seedCodexContextWindow(daemon, "gpt-5.6-terra");
   // The editor's collapsed Advanced row (layout B) names the fallback.
   await page.goto(`${daemon.baseURL}/#/residents`);
   await page.getByRole("complementary", { name: "Resident profiles" }).getByRole("button", { name: "New" }).click();
@@ -130,4 +206,57 @@ test("a Claude resident with a weekly limit reported only in the assistant error
   const primaryRun = runs(daemon).find((run) => run.execution_slot === "primary")!;
   await expect.poll(() => withDaemonDb(daemon, (db) => (db.prepare("SELECT status FROM tasks WHERE id = ?").get(primaryRun.task_id) as { status: string }).status), { timeout: 30_000 })
     .toBe("done");
+});
+
+test("the shipped Sidekick answers on GPT-6.1 Terra after Claude runs out of usage", async ({ daemon, dashboard: page }) => {
+  seedCodexContextWindow(daemon, "gpt-6.1-terra");
+  await page.setViewportSize({ width: 1500, height: 1000 });
+  await page.goto(`${daemon.baseURL}/#/residents/builtin%3Asidekick`);
+  const profile = page.getByRole("region", { name: "Resident profile Sidekick" });
+  const sources = profile.getByRole("region", { name: "MCP servers" });
+  const allNative = sources.getByRole("radio", { name: "All native sources (not pinned)" });
+  await expect(allNative).toBeChecked();
+  await capture(sources, "sidekick-native-sources-preview-off");
+
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "resident-model-fallback", enabled: true }, "PUT");
+  await expect(sources.getByRole("radio", { name: "Pinned at launch" })).toBeChecked();
+  await capture(sources, "sidekick-pinned-sources-preview-on");
+  const execution = profile.getByRole("region", { name: "Harness, model and effort", exact: true });
+  const advanced = execution.locator("summary").filter({ hasText: "Advanced: model fallback" });
+  await expect(advanced).toContainText("· Codex · GPT-6.1 Terra");
+  await advanced.click();
+  const model = execution.getByRole("combobox", { name: "Fallback model" });
+  await expect(model).toHaveValue("gpt-6.1-terra");
+  await expect(model).toBeDisabled();
+  await expect(execution.getByRole("combobox", { name: "Fallback effort" })).toHaveValue("xhigh");
+  await expect(execution.getByRole("checkbox", { name: /^Claude Code reports its usage limit during a run/ })).toBeChecked();
+  await page.mouse.move(0, 0);
+  await capture(execution, "sidekick-fallback-default");
+
+  await api(daemon, "/api/residents/profiles/builtin%3Asidekick/launch", { repoRoot: daemon.repo, requestId: "sidekick-fallback-e2e" });
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await openResident(page, "Sidekick");
+  const reply = page.locator(".console-detail").getByPlaceholder(/^Reply to this session/);
+  await expect(reply).toBeEnabled({ timeout: 30_000 });
+  await reply.fill(USAGE_LIMIT_TURN);
+  await reply.press("Enter");
+  await expect.poll(() => runs(daemon).map((run) => [run.execution_slot, run.ended_at !== null]), { timeout: 60_000 })
+    .toEqual([["primary", true], ["fallback", false]]);
+
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await openResident(page, "Sidekick");
+  const band = page.getByRole("group", { name: "Resident Sidekick" });
+  await expect(band.getByText("On fallback: GPT-6.1 Terra, Claude Code usage limit", { exact: true })).toBeVisible();
+  await expect(band.getByLabel("Mode: Wakes only when I talk to it")).toHaveText("on call");
+  await expect(page.locator(".console-detail .turn").getByText(`Mock reply to: ${USAGE_LIMIT_TURN}`)).toBeVisible({ timeout: 60_000 });
+  const fallbackRun = runs(daemon).find((run) => run.execution_slot === "fallback")!;
+  const tasks = await api<Task[]>(daemon, "/api/tasks");
+  expect(tasks.find(({ id }) => id === fallbackRun.task_id))
+    .toMatchObject({ agent: "codex", model: "gpt-6.1-terra", effort: "xhigh" });
+  await page.mouse.move(0, 0);
+  await capture(band, "sidekick-fallback-run");
+
+  await page.goto(`${daemon.baseURL}/#/residents/builtin%3Asidekick`);
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "resident-model-fallback", enabled: false }, "PUT");
+  await expect(allNative).toBeChecked();
 });

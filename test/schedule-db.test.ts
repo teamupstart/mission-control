@@ -100,7 +100,10 @@ const { SCHEDULE_STALE_CLAIM_MS, scheduleIsRunnable, revisionIsRunnable } = awai
   "../src/shared/schedules.ts"
 );
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 db.openDb();
 

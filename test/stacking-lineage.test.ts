@@ -13,14 +13,17 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-stacking-lineage-");
 process.env.HARNESS_HOME = home;
-const { openDb, adoptInspectorPr, getInspectorPr, loadInspectorInspections, recordInspectorPrLineage, updateInspectorPr } = await import("../src/server/db.ts");
+const { closeDb, openDb, adoptInspectorPr, getInspectorPr, loadInspectorInspections, recordInspectorPrLineage, updateInspectorPr } = await import("../src/server/db.ts");
 const { adoptStackLineage, correctStackBase, refreshStackRelease, reviewedStackBase, taskPublicationTarget, taskPullRequestInstruction } = await import(
   "../src/server/stacking/lineage.ts"
 );
 const { maybeMerge } = await import("../src/server/shipping/merge.ts");
 const { adoptOpenedPr } = await import("../src/server/inspector/worker.ts");
 const { setShippingConfig } = await import("../src/server/shipping/config.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const PARENT = "https://github.com/acme/repo/pull/7";
 const REPLACEMENT_PARENT = "https://github.com/acme/repo/pull/8";

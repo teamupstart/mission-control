@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import type { FleetCost, RateLimitWindow } from "@shared/types.ts";
+import type { FleetCost, AccountRateLimitWindow, Session } from "@shared/types.ts";
 import { FIVE_HOUR_MS, SEVEN_DAY_MS, costPerPrToday, projectRunway } from "@shared/cost.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { spendRoleLabel } from "@shared/llm-spend.ts";
+import { costChipText } from "../lib/session-text.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import {
   compactTokens,
@@ -162,11 +163,11 @@ export function spendChipTone(fleet: FleetCost): ContextTone {
  */
 function worstWindow(
   fleet: FleetCost,
-): { label: string; window: RateLimitWindow; tone: ContextTone } | null {
+): { label: string; window: AccountRateLimitWindow; tone: ContextTone } | null {
   const ranked = { ok: 0, warn: 1, high: 2 } as const;
-  let worst: { label: string; window: RateLimitWindow; tone: ContextTone } | null = null;
+  let worst: { label: string; window: AccountRateLimitWindow; tone: ContextTone } | null = null;
   for (const { label, window, windowMs } of rateLimitWindows(fleet)) {
-    if (window.resetsAt * 1000 <= Date.now()) continue;
+    if (window.resetsAt !== null && window.resetsAt * 1000 <= Date.now()) continue;
     const tone = runwayTone(window, windowMs);
     if (!worst || ranked[tone] > ranked[worst.tone]) worst = { label, window, tone };
   }
@@ -174,8 +175,8 @@ function worstWindow(
 }
 
 /** One meter's tone. A window the current pace does not exhaust is calm at any percentage. */
-function runwayTone(window: RateLimitWindow, windowMs: number): ContextTone {
-  if (window.resetsAt * 1000 <= Date.now()) return "ok";
+function runwayTone(window: AccountRateLimitWindow, windowMs: number): ContextTone {
+  if (window.resetsAt !== null && window.resetsAt * 1000 <= Date.now()) return "ok";
   const runway = projectRunway(window, windowMs, Date.now());
   // `contextTone` rather than a private set of rate-limit thresholds: the amber/red
   // escalation is already defined for the card's context meter, and a second copy of
@@ -190,8 +191,8 @@ function runwayTone(window: RateLimitWindow, windowMs: number): ContextTone {
  */
 function rateLimitWindows(
   fleet: FleetCost,
-): { key: string; label: string; window: RateLimitWindow; windowMs: number }[] {
-  const out: { key: string; label: string; window: RateLimitWindow; windowMs: number }[] = [];
+): { key: string; label: string; window: AccountRateLimitWindow; windowMs: number }[] {
+  const out: { key: string; label: string; window: AccountRateLimitWindow; windowMs: number }[] = [];
   const limits = {
     fiveHour: fleet.rateLimits?.fiveHour ?? fleet.lastKnownRateLimits?.fiveHour,
     sevenDay: fleet.rateLimits?.sevenDay ?? fleet.lastKnownRateLimits?.sevenDay,
@@ -226,10 +227,12 @@ function rateLimitWindows(
  */
 export function SpendChip({
   fleet,
+  selectedUsage,
   view,
   onOpenCostSettings,
 }: {
   fleet: FleetCost | null;
+  selectedUsage?: Pick<Session, "agent" | "cost"> | null;
   view: "usd" | "plan";
   onOpenCostSettings: () => void;
 }): React.JSX.Element | null {
@@ -294,6 +297,7 @@ export function SpendChip({
       {open && (
         <SpendPanel
           fleet={fleet}
+          selectedUsage={selectedUsage}
           view={view}
           onOpenCostSettings={onOpenCostSettings}
           onDismiss={() => setOpen(false)}
@@ -315,11 +319,13 @@ export function SpendChip({
  */
 export function SpendPanel({
   fleet,
+  selectedUsage,
   view,
   onOpenCostSettings,
   onDismiss,
 }: {
   fleet: FleetCost | null;
+  selectedUsage?: Pick<Session, "agent" | "cost"> | null;
   view: "usd" | "plan";
   onOpenCostSettings: () => void;
   /** Close the popover. Optional so the panel can be rendered on its own in a test. */
@@ -338,6 +344,14 @@ export function SpendPanel({
     <div className="spend-pop" role="dialog" aria-label="Spend today">
       <h2 className="spend-pop-head">Spend · today</h2>
       {view === "plan" ? [windows, stats] : [stats, windows]}
+      {selectedUsage?.cost?.basis === "quota-only" && (
+        <div className="spend-rows">
+          <span className="spend-sec">Selected session</span>
+          <SpendRow k={AGENT_IDENTITY[selectedUsage.agent].label}
+            v={costChipText(selectedUsage.cost) ?? "Quota only"}
+            tip="Selected session across all turns. Plan quota has no dollar estimate." />
+        </div>
+      )}
       <div className="spend-foot">
         {/* The disclaimer the strip kept in five separate tooltips. It is one sentence
             and it applies to every figure above, so it is said once, in the open. */}
@@ -383,7 +397,7 @@ function SpendStats({ fleet }: { fleet: FleetCost }): React.JSX.Element | null {
         <SpendRow
           k="Fleet today"
           v="partial"
-          tip="At least one usage row has no verified model price, so Mission Control will not present the known subtotal as a complete fleet estimate. Tokens remain complete."
+          tip="At least one usage row has no dollar estimate, so Mission Control will not present the known subtotal as a complete fleet estimate. Tokens remain complete."
         />
       )}
       {/* `> 0`, matching the daily estimate above rather than merely being non-null. The
@@ -401,7 +415,7 @@ function SpendStats({ fleet }: { fleet: FleetCost }): React.JSX.Element | null {
         <SpendRow
           k="Rate now"
           v="partial"
-          tip="At least one usage row in the last hour has no verified model price, so Mission Control will not present the known subtotal as a complete recent rate."
+          tip="At least one usage row in the last hour has no dollar estimate, so Mission Control will not present the known subtotal as a complete recent rate."
         />
       )}
       {fleet.tokensToday > 0 && (
@@ -519,13 +533,13 @@ function Runway({
   windowMs,
   label,
 }: {
-  window: RateLimitWindow;
+  window: AccountRateLimitWindow;
   windowMs: number;
   label: string;
 }): React.JSX.Element {
   const pct = Math.min(100, Math.max(0, window.usedPercentage));
   const now = Date.now();
-  const expired = window.resetsAt * 1000 <= now;
+  const expired = window.resetsAt !== null && window.resetsAt * 1000 <= now;
   const runway = projectRunway(window, windowMs, now);
   const headline = expired
     ? `${Math.round(pct)}% last reported`
@@ -533,6 +547,7 @@ function Runway({
   const recorded = window.recordedAt === undefined ? null : new Date(window.recordedAt).toLocaleString();
   const tip = expired
     ? "This saved reading is from a window whose reset time has passed. Current utilization is unknown until Claude reports again."
+    : window.resetsAt === null ? `${Math.round(pct)}% used. No reset time reported.`
     : `${Math.round(window.usedPercentage)}% used, resets ${untilReset(window.resetsAt)}.\n` +
     (!runway
       ? `Not enough of the window has been spent to project a runway.`
@@ -555,7 +570,7 @@ function Runway({
             style={{ width: `${pct}%`, ["--pct" as string]: Math.max(1, pct) }}
           />
         </div>
-        {(recorded || expired) && (
+        {window.resetsAt !== null && (recorded || expired) && (
           <div className="runway-note">
             {expired ? "Reset passed · awaiting update" : `Resets ${untilReset(window.resetsAt)}`}
             {recorded && <span>Recorded {recorded}</span>}

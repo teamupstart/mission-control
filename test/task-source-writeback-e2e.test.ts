@@ -34,7 +34,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-writeback-e2e-");
 process.env.HARNESS_HOME = home;
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
 const { buildApp } = await import("../src/server/routes.ts");
@@ -59,6 +59,7 @@ const bin = tempDir("mission-writeback-bin-");
 const record = join(bin, "gh-argv.txt");
 
 after(() => {
+  closeDb();
   for (const dir of [home, repo, bin]) rmSync(dir, { recursive: true, force: true });
 });
 

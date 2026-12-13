@@ -16,7 +16,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-ensemble-delete-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { EnsembleManager } = await import("../src/server/ensembles/manager.ts");
 const { EnsembleStore, clearEnsembleTables } = await import("../src/server/ensembles/store.ts");
@@ -24,7 +24,10 @@ const { ensembleSnapshotRef, resolveEnsembleRef } = await import("../src/server/
 const { gitRepo, decidePlan, runInsert } = await import("./ensemble-fixture.ts");
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearEnsembleTables(db));
 
 /** Seed a completed run in a real repo, with one ready artifact pointing at a real private ref. */

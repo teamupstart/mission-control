@@ -21,9 +21,12 @@ import { tempDir } from "./temp-root.mjs";
 
 const stateHome = tempDir("mission-storage-retention-");
 process.env.MISSION_HOME = stateHome;
-after(() => rmSync(stateHome, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(stateHome, { recursive: true, force: true });
+});
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
 const { DatabaseBackupService } = await import("../src/server/database-backups/service.ts");
 const { getDatabaseBackupsConfig, setDatabaseBackupsConfig, StaleBackupPreviewError } = await import("../src/server/database-backups/config.ts");

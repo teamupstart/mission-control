@@ -10,6 +10,7 @@ const home = tempDir("mission-review-answer-db-");
 process.env.MISSION_HOME = home;
 
 const {
+  closeDb,
   openDb,
   insertReview,
   updateReviewStatus,
@@ -17,7 +18,10 @@ const {
   hasHumanResolvedReview,
 } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 openDb();
 

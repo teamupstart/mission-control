@@ -24,7 +24,7 @@ const generatedPath = join(
   root, "src", "server", "workflows", "builtin-session-actions.generated.ts",
 );
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { WorkflowStore, clearWorkflowTables } = await import("../src/server/workflows/store.ts");
 const {
   BUILTIN_SESSION_ACTIONS,
@@ -35,7 +35,10 @@ const { BUILTIN_SESSION_ACTION_SOURCES } =
   await import("../src/server/workflows/builtin-session-actions.generated.ts");
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("the committed module is exactly what regenerating produces", async () => {
   // The GENERATOR is imported rather than re-implemented. A drift check that rendered the

@@ -21,7 +21,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-panel-review-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { EnsembleStore, clearEnsembleTables } = await import("../src/server/ensembles/store.ts");
 const { EnsembleEngine } = await import("../src/server/ensembles/engine.ts");
 const { panelVoteStrategy } = await import("../src/server/ensembles/strategies/panel-vote.ts");
@@ -41,7 +41,10 @@ type Gateway = InstanceType<typeof FakeGateway>;
 type Store = InstanceType<typeof EnsembleStore>;
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearEnsembleTables(db));
 
 function panelPlan(members = 3, judges = 3, over: Record<string, unknown> = {}): CompiledEnsemblePlan {

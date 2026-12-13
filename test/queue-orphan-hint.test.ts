@@ -15,10 +15,13 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-orphan-");
 process.env.MISSION_HOME = home;
 
-const { openDb, upsertQueue, upsertQueueItem } = await import("../src/server/db.ts");
+const { closeDb, openDb, upsertQueue, upsertQueueItem } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 openDb();
 

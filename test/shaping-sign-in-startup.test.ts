@@ -12,9 +12,12 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-sign-in-startup-");
 process.env.MISSION_HOME = home;
 process.env.MISSION_SHAPER_SIGN_IN_STORE = "memory";
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
-const { setAppConfig } = await import("../src/server/db.ts");
+const { closeDb, setAppConfig } = await import("../src/server/db.ts");
 const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
 const { SHAPER_SIGN_IN_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { reloadFeatureFlags } = await import("../src/server/feature-flags/index.ts");

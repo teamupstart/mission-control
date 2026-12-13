@@ -22,7 +22,11 @@ const home = tempDir("mission-event-order-");
 process.env.HARNESS_HOME = home;
 const { Registry } = await import("../src/server/registry.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("a change announced from inside a delivery is sent AFTER the one that caused it", () => {
   const registry = new Registry();

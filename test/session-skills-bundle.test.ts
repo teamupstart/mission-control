@@ -45,7 +45,11 @@ const { AGENT_TYPES } = await import("../src/shared/types.ts");
 // is held to the no-slot rules below without editing these tests.
 const UNSLOTTED = AGENT_TYPES.filter((agent) => HARNESS_CAPABILITIES[agent].sessionSkills === null);
 
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const IDS = ["alpha", "beta", "pull-request"];
 

@@ -37,11 +37,14 @@ const { dependencyInputOf } = await import("../src/shared/task-dependency.ts");
 const { blockersFor, deadSourceBlockersFor, backlogIndex, readyBacklog } = await import(
   "../src/shared/backlog.ts"
 );
-const { openDb, getTask, upsertTask, serializeTaskDependencies } = await import(
+const { closeDb, openDb, getTask, upsertTask, serializeTaskDependencies } = await import(
   "../src/server/db.ts"
 );
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function source(kind: TaskSourceInstance["kind"] = "github-issues"): TaskSourceInstance {
   return {

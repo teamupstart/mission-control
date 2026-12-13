@@ -22,9 +22,12 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-review-deliveries-");
 process.env.HARNESS_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
-const { openDb, createReviewContinuationPendingTurn, createSnoozeInstructionPendingTurn } = await import("../src/server/db.ts");
+const { closeDb, openDb, createReviewContinuationPendingTurn, createSnoozeInstructionPendingTurn } = await import("../src/server/db.ts");
 const {
   claimReviewDeliveryEcho, confirmReviewDelivery, expireReviewDeliveryEchoes, pruneReviewDeliveries, releaseReviewDelivery,
   reserveReviewDelivery, reviewDeliveryBookkeeping, stampReviewDeliveryHandoff, followNativeConversationKey,

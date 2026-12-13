@@ -28,6 +28,7 @@ const { pollAndReconcilePrs, PrUrlPollState } = await import("../src/server/pr.t
 const { StackMergeWatch } = await import("../src/server/stacking/merges.ts");
 const { replaceStackGitHub } = await import("../src/server/stacking/github.ts");
 const {
+  closeDb,
   getTask: getDurableTask, bindTaskWorkEpisode, workEpisodeSiblingPrsForTask, unresolvedSiblingPrsForTask,
   recordWorkEpisodeRepoPr, openDb, openStackCreationsForEpisode, pullRequestKey, gitHubRepoKeys,
   inTransaction, rebindWorkEpisodeSession,
@@ -35,6 +36,7 @@ const {
 
 const checkouts = tempDir("mission-stacked-session-checkouts-");
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   rmSync(checkouts, { recursive: true, force: true });
 });

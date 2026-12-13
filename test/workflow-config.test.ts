@@ -14,11 +14,14 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-workflow-config-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { getWorkflowPolicy, getWorkflowRetentionForSweep, legacyCheckCommandsToImport, patchWorkflowPolicy, setWorkflowPolicy } =
   await import("../src/server/workflows/config.ts");
-const { deleteAppConfig, getAppConfig, setAppConfig, upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
+const { closeDb, deleteAppConfig, getAppConfig, setAppConfig, upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
 const { resolveRepoRoot } = await import("../src/server/repos.ts");
 
 test("workflow live consent defaults ON with an empty allowlist, which authorises nothing", () => {

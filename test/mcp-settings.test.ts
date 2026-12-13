@@ -40,19 +40,22 @@ await new Promise<void>(resolve => server.listening ? resolve() : server.once("l
 const address = server.address();
 assert.ok(address && typeof address !== "string");
 process.env.MISSION_PORT = String(address.port);
-after(() => rmSync(home, { force: true, recursive: true }));
 const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
 const { sessionScoutCredentialDirectory, sessionScoutCredentialPath } = await import("../src/shared/harness-runtime.mjs");
 after(() => {
   rmSync(sessionScoutCredentialDirectory(), { force: true, recursive: true });
   server.close();
 });
+after(() => {
+  closeDb();
+  rmSync(home, { force: true, recursive: true });
+});
 const { managedMissionExtension } = await import("../src/pi/extension.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
-const { getAppConfig, openDb, setAppConfig } = await import("../src/server/db.ts");
+const { closeDb, getAppConfig, openDb, setAppConfig } = await import("../src/server/db.ts");
 const { DatabaseBackupService } = await import("../src/server/database-backups/service.ts");
 const { getDatabaseBackupsConfig } = await import("../src/server/database-backups/config.ts");
 const { getWorktreesConfig, setWorktreesConfig, resolveWorktreePolicy } = await import("../src/server/worktrees/config.ts");

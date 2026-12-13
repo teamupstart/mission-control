@@ -27,7 +27,7 @@ const { WorktreeManager } = await import("../src/server/worktrees/manager.ts");
 const { ClaimRegistry } = await import("../src/server/worktrees/claim.ts");
 const { WorktreeClaimSchema } = await import("../src/shared/protocol.ts");
 const { activeAgentCount } = await import("../src/server/foreman/backlog-machine.ts");
-const { getTask: getDurableTask, openDb } = await import("../src/server/db.ts");
+const { closeDb, getTask: getDurableTask, openDb } = await import("../src/server/db.ts");
 
 type SdkSupervisor = import("../src/server/sdk/supervisor.ts").SdkSupervisor;
 type Session = import("../src/shared/types.ts").Session;
@@ -37,6 +37,7 @@ type WorktreeManagerT = InstanceType<typeof WorktreeManager>;
 type Dispatcher = import("../src/server/dispatcher.ts").Dispatcher;
 
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   delete process.env.MISSION_CLAUDE_BIN;
   delete process.env.MISSION_MCP_SERVER;

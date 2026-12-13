@@ -12,7 +12,7 @@ const home = tempDir("mission-residents-backup-");
 process.env.HARNESS_HOME = join(home, "state");
 process.env.CLAUDE_SETTINGS_PATH = join(home, "claude-settings.json");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { WorkflowStore } = await import("../src/server/workflows/store.ts");
 const { SettingsBackupService } = await import("../src/server/settings-backups/service.ts");
@@ -26,7 +26,10 @@ const { SETTINGS_BACKUP_LIMITS } = await import("../src/shared/settings-backups.
 const db = openDb();
 const workflowStore = new WorkflowStore(db);
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => {
   db.exec("DELETE FROM resident_runs; DELETE FROM resident_profile_revisions; DELETE FROM resident_profiles;");
 });

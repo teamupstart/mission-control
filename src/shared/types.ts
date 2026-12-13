@@ -340,7 +340,7 @@ export interface SessionMeta {
 }
 
 /** Which estimator produced the API-equivalent dollar figure. */
-export type CostBasis = "reported" | "api-equivalent" | "unpriced";
+export type CostBasis = "reported" | "api-equivalent" | "quota-only" | "unpriced";
 
 /**
  * One session's estimated API-equivalent cost, summed out of the `usage_ledger`.
@@ -374,11 +374,11 @@ export interface SessionCost {
 }
 
 /** One subscription rate-limit window, normalized from a harness's live usage source. */
-export interface RateLimitWindow {
+export interface AccountRateLimitWindow {
   /** 0-100. The harness's own number; we never derive it. */
   usedPercentage: number;
-  /** When the window rolls over, in epoch SECONDS. */
-  resetsAt: number;
+  /** Epoch seconds. An unused bucket can have no reset scheduled yet. */
+  resetsAt: number | null;
   id?: string;
   label?: string;
   durationMinutes?: number;
@@ -386,9 +386,13 @@ export interface RateLimitWindow {
   recordedAt?: number;
 }
 
+export interface RateLimitWindow extends AccountRateLimitWindow {
+  resetsAt: number;
+}
+
 export interface RateLimitSource {
   source: AgentType;
-  windows: RateLimitWindow[];
+  windows: AccountRateLimitWindow[];
   updatedAt: number;
 }
 
@@ -993,7 +997,7 @@ export interface Session {
   meta: SessionMeta | null;
   /** SDK launch/accepted model, projected from sdk_sessions.model. Observed turn metadata stays separate. */
   configuredModel?: string | null;
-  /** A passive read has established the effort baseline for this exact live identity. */
+  /** A passive read or the owning SDK driver has established the effort baseline for this live identity. */
   effortBaselineReady: boolean;
   /**
    * An effort the operator chose, the harness ACCEPTED, and the conversation has not run

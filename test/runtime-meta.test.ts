@@ -108,6 +108,61 @@ test("applyRuntimeMeta populates meta from a passive transcript read", () => {
   assert.equal(m?.source, "transcript");
 });
 
+test("a stale agy transcript updates context without replacing the confirmed Gemini model and effort", () => {
+  const r = new Registry();
+  const id = "sdk:gemini-live-controls";
+  const neon = "gemini-4-neon-high";
+  const carbon = "gemini-4-carbon-medium";
+  r.registerSdkSession({ id, agent: "gemini", name: "Gemini", cwd: "/repo" });
+  r.applyDriverEvent(id, {
+    kind: "bound", agentSessionId: "agy-live-controls", transcriptPath: null, pid: null, modelId: neon, effort: "high",
+  });
+  r.recordConfiguredModel(id, carbon, "low");
+  assert.equal(metaOf(r, id)?.modelId, carbon);
+  assert.equal(metaOf(r, id)?.thinkingLevel, "low");
+
+  const published: Session[] = [];
+  r.subscribe((e) => {
+    if (e.type === "session_upsert" && e.session.id === id) published.push(e.session);
+  });
+  // The last answer predates the switch. Its context use still belongs on the card.
+  r.applyRuntimeMeta(id, {
+    modelId: neon, thinkingLevel: "high", effortRevision: "previous-turn",
+    contextTokens: 262_144, contextWindow: 1_048_576, contextPct: 25, longContext: true,
+  }, "transcript");
+  const session = published.at(-1);
+  assert.ok(session?.meta);
+  assert.equal(session.meta.contextPct, 25);
+  assert.equal(session.configuredModel, carbon);
+  assert.equal(session.meta.modelId, carbon);
+  assert.equal(session.meta.model, "Gemini 4 Carbon Medium");
+  assert.equal(session.meta.thinkingLevel, "low");
+  assert.deepEqual(metaOf(r, id), session.meta);
+});
+
+for (const effort of [null, "high"] as const) {
+  test(`switching from Neon at ${effort ?? "unknown"} effort to Carbon keeps unknown effort selectable despite a stale transcript`, async () => {
+    const { readRuntimeEffortBaseline } = await import("../src/server/runtime-meta.ts");
+    const r = new Registry();
+    const id = "sdk:gemini-unknown-effort";
+    r.registerSdkSession({ id, agent: "gemini", name: "Gemini", cwd: "/repo" });
+    r.applyDriverEvent(id, {
+      kind: "bound", agentSessionId: "agy-unknown", transcriptPath: null, pid: null, modelId: "gemini-4-neon", effort,
+    });
+    const bound = r.getSession(id)!;
+    assert.equal(bound.meta?.thinkingLevel, effort);
+    assert.equal(bound.effortBaselineReady, true);
+    assert.equal(readRuntimeEffortBaseline(bound), null);
+    r.recordConfiguredModel(id, "gemini-4-carbon", null);
+    assert.equal(metaOf(r, id)?.thinkingLevel, null);
+    r.applyRuntimeMeta(id, { ...transcriptRead, modelId: "gemini-4-neon", thinkingLevel: "high" }, "transcript");
+    const session = r.getSession(id)!;
+    assert.equal(session.meta?.modelId, "gemini-4-carbon");
+    assert.equal(session.meta?.thinkingLevel, null);
+    assert.equal(session.effortBaselineReady, true);
+  });
+}
+
 test("a fresh statusLine reading outranks a passive transcript read", () => {
   const r = seeded();
   r.applyStatusLine(statusIngest());
@@ -631,6 +686,21 @@ test("passive Codex quota is source-scoped in the fleet snapshot", () => {
   });
   assert.deepEqual(r.snapshot().fleetCost?.rateLimitSources?.map((s) => s.source), ["codex"]);
   assert.equal(r.snapshot().fleetCost?.rateLimitSources?.[0]?.windows[0]?.usedPercentage, 9);
+});
+
+test("Gemini quota retires exactly at reset while a window without a reset stays visible", (t) => {
+  const reset = Date.parse("2026-12-13T20:07:43Z");
+  t.mock.timers.enable({ apis: ["Date"], now: reset - 1 });
+  const r = new Registry();
+  const weekly = { id: "gemini-weekly", usedPercentage: 80, resetsAt: reset / 1000 };
+  const undated = { id: "gemini-5h", usedPercentage: 35, resetsAt: null };
+  r.applyPassiveRateLimits({ source: "gemini", updatedAt: Date.now(), windows: [weekly, undated] });
+  const windows = () => r.snapshot().fleetCost?.rateLimitSources?.find(s => s.source === "gemini")?.windows;
+  assert.deepEqual(windows(), [weekly, undated], "one millisecond before reset");
+  t.mock.timers.tick(1);
+  assert.deepEqual(windows(), [undated], "at reset");
+  t.mock.timers.tick(1);
+  assert.deepEqual(windows(), [undated], "one millisecond after reset");
 });
 
 test("a transcript's advisor model reaches meta and stays through statusLine readings", () => {

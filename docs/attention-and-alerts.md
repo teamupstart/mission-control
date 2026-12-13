@@ -9,10 +9,14 @@ obligation:
    **Open dossier**. Nothing else in that run moves until it is answered.
 2. **Questions from agents** - every pending [review](sessions.md#review-channel-mcp), grouped by the
    session that raised it and **answered right here**: the same card the per-session review
-   modal draws, diff/plan/question and option menus included. A checkout path in a question, or a
-   link to a mock-up in a plan or decisions form, links here exactly as it does in that modal:
-   clicking it closes the inbox and opens the file in the session's Files tab, previewed when it is
-   an HTML page or an image, and the question stays pending. A member of an ensemble carries
+   modal draws, diff/plan/question and option menus included.
+   **Settings > Feature flags > Inbox file previews** controls how checkout links open in
+   inbox questions, plans and decision forms, including links to mock-ups.
+   With previews **off**, clicking a link closes the inbox and opens the file in the session's
+   **Files** tab. The question stays pending. With previews **on**, the file opens in a
+   full-window preview over the inbox. **Back to inbox** or **Escape** returns you to the link
+   with your answer and scroll position intact. Web links open separately in either case.
+   A member of an ensemble carries
    its run context on the header line - *Best of N "Fix the parser" - candidate 3 of 5* - so
    whoever answers can tell they are steering one competitor of a comparison.
 3. **Session control requests** - each request shows who asked and why.
@@ -81,19 +85,19 @@ A plan the agent [revised](sessions.md#revising-a-filed-plan) replaces its earli
 than joining it: the inbox holds one card, tagged **Revision 2** (then 3, and so on), and
 **Earlier version** beside the tag shows the form it replaced, read-only.
 
-With the `editable-intent` preview on, an [intent card](sessions.md#intent-cards-preview) is filed
-by Mission Control, not by the agent: **Change this session's intent?** when the classifier reads
-your message in a judged session as replacing the intent or cannot tell, **The session proposes
-a new intent** when the session asked, or **Foreman thinks this session's intent is out of date**
-when Foreman found the work and the intent do not match. Foreman's card shows its reason and the
-gaps it found above the two intents, and its second button is **Keep intent and send the gaps to
-the session**; the stop-asking setting never suppresses it. It is listed among that session's questions and counts in
-**to answer**. The card holds the session's completion like an open question (prompted
-completion, workflow resumption and evidence preparation wait, and a manual workflow submission
-and Foreman's completion claim are refused) while the session keeps working. Foreman never
-answers it, and neither does a session acting through session control; only you, or `mctl`,
-decide it. It offers no **Remind me later**. A card that went stale, or one closed by your edit in
-the Intent tab, leaves the inbox as superseded.
+With the `editable-intent` preview on, Mission Control lists intent cards among the session's
+questions and counts them in **to answer**. A card can appear when your message may replace
+a judged session's intent, when the session proposes a change, or when Foreman finds that the
+work and the intent no longer match. See [Intent cards](sessions.md#intent-cards-preview) for
+how to review and answer each kind of proposal.
+
+The session keeps working, but the card pauses prompted completion, workflow resumption and
+evidence preparation. Mission Control refuses manual workflow submissions and Foreman's
+completion claim. Only you can answer, including through `mctl`. Foreman and sessions using
+session control cannot answer for you. The card offers no **Remind me later**.
+
+A stale card stops holding completion and leaves the inbox as superseded the next time it
+is read or answered. Saving an edit in the Intent tab also closes the card as superseded.
 
 ### One name for an agent
 

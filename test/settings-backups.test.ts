@@ -26,7 +26,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-settings-backups-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { deleteAppConfig, openDb, setAppConfig } = await import("../src/server/db.ts");
+const { closeDb, deleteAppConfig, openDb, setAppConfig } = await import("../src/server/db.ts");
 const { WorkflowStore, clearWorkflowTables } = await import("../src/server/workflows/store.ts");
 const { emptyWorkflowCommandView, normalizePersonaName, normalizeSessionActionName, normalizeWorkflowName, WORKFLOW_CHECK_SLOTS } =
   await import("../src/shared/workflow.ts");
@@ -45,7 +45,10 @@ const { WorktreesConfigSchema } = await import("../src/shared/protocol.ts");
 const db = openDb();
 const workflowStore = new WorkflowStore(db);
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => {
   clearWorkflowTables(db);
   db.exec("DELETE FROM app_config WHERE key <> 'inspector'");

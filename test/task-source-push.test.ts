@@ -35,14 +35,17 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-task-push-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb, countTaskSourceSeen, getTask, recordTaskSourceSeen, inTransaction } =
+const { closeDb, openDb, countTaskSourceSeen, getTask, recordTaskSourceSeen, inTransaction } =
   await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
 const { pushTask } = await import("../src/server/task-sources/push.ts");
 const { getSourceSync } = await import("../src/server/task-sources/sync-store.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   openDb().exec("DELETE FROM tasks; DELETE FROM task_source_seen;");

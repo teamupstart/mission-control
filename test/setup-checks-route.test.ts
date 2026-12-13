@@ -24,7 +24,11 @@ type SetupDeps = import("../src/server/setup/types.ts").SetupDeps;
 type SetupBannerDismissal = import("../src/shared/setup-catalog.ts").SetupBannerDismissal;
 const LOOPBACK = { host: "127.0.0.1:7317" };
 
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 interface BannerStore {
   value: SetupBannerDismissal;

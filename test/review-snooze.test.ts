@@ -7,7 +7,10 @@ import { DatabaseSync } from "node:sqlite";
 
 const home = tempDir("mission-review-snooze-");
 process.env.HARNESS_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 // The reviews table as it shipped before "Remind me later": the migration has to widen an
 // operator's existing table, which a fresh database alone cannot prove.
@@ -28,6 +31,7 @@ legacy.exec(`
 legacy.close();
 
 const {
+  closeDb,
   inTransaction, openDb, loadPendingReviews, listPendingTurns, createPendingTurn,
   claimNextPendingTurn, markPendingTurnUncertain,
 } = await import("../src/server/db.ts");

@@ -31,7 +31,10 @@ const db = await import("../src/server/db.ts");
 const { observeClosedStackChildren, observeStackLifecycle } = await import("../src/server/stacking/state.ts");
 const { stackPromptCandidate, readStackStanding: stackStandingFor } = await import("../src/server/stacking/delivery.ts");
 const { adoptStackLineage, refreshStackRelease } = await import("../src/server/stacking/lineage.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const PARENT = "https://github.com/acme/repo/pull/1416";
 const CHILD = "https://github.com/acme/repo/pull/1417";

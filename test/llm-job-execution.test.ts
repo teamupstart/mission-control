@@ -22,7 +22,7 @@ const home = tempDir("mission-llm-exec-");
 // Set before importing anything that resolves the state dir.
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { setLlmConfig } = await import("../src/server/llm/config.ts");
 const { LLM_RUNNERS } = await import("../src/server/llm/index.ts");
 const { runJob, runJobStructured } = await import("../src/server/llm/jobs.ts");
@@ -34,7 +34,6 @@ import type { LlmRunnerId } from "../src/shared/llm.ts";
 import type { RawWorkflowContext } from "../src/server/workflows/context.ts";
 import { tempDir } from "./temp-root.mjs";
 
-after(() => rmSync(home, { recursive: true, force: true }));
 
 /** What each runner was actually asked to spawn, in call order. */
 let spawned: { runner: LlmRunnerId; model: string | undefined }[] = [];
@@ -67,6 +66,10 @@ beforeEach(() => {
 
 after(() => {
   for (const [id, run] of originals) LLM_RUNNERS[id].run = run;
+});
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
 });
 
 test("runJob spawns on the job's own provider and reports the pair it used", async () => {

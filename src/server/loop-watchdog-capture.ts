@@ -61,6 +61,7 @@ import {
   loopStallProfileName,
   loopStallReportName,
   reportsToPrune,
+  type ClockReading,
   type CpuProfile,
   type HotStack,
   type StackFrame,
@@ -112,12 +113,21 @@ export interface LoopWatchdogWorkerData {
  * when the main thread is inside a long native call; or `resume_fail`, where the snapshot really
  * pauses the main thread and then its `Debugger.resume` fails; or `profile_start_slow`, where
  * `Profiler.start` is sent only after three seconds, as when a long native call delays it; or
- * `clock_offset`, where the profiler clock's offset from `process.hrtime` cannot be measured.
+ * `profile_stop_late`, where `Profiler.stop` is sent `LATE_STOP_FAULT_MS` after it is due, as when
+ * the main thread takes the stop's interrupt only well after the stall ended, so work that ran
+ * after the stall is certain to be in the profile; or `clock_offset`, where the profiler clock's
+ * offset from `process.hrtime` cannot be measured.
  */
 export type InspectorFault = "session" | "snapshot" | "snapshot_slow" | "profile_stop" | "resume_fail" | "profile_start_slow"
-  | "clock_offset";
+  | "profile_stop_late" | "clock_offset";
 
 const SLOW_SNAPSHOT_FAULT_MS = 3_000;
+/**
+ * How late `profile_stop_late` sends the stop. Without it the stop follows the worker's first
+ * poll after the stall, anywhere from 0 to `LOOP_WATCHDOG_POLL_MS` later, so whether the profile
+ * caught any later work was the luck of the poll's phase and of a loaded sampler thread.
+ */
+const LATE_STOP_FAULT_MS = 300;
 
 /** What the worker could get. `unavailable` is the main thread's own, when this worker is not running. */
 export type LoopStallCapture = "captured" | "rate_limited" | "failed";
@@ -228,6 +238,9 @@ export function couldBeRequestedPause(params: { reason?: string; hitBreakpoints?
 
 const hrNowUs = (): number => Number(process.hrtime.bigint() / 1000n);
 
+/** The most start-and-stop rounds `measureProfileClockOffsetUs` takes; each costs one `Profiler.start`. */
+export const CLOCK_OFFSET_ROUNDS = 5;
+
 /**
  * How far the profiler's clock runs ahead of `process.hrtime`'s right now, in microseconds, or
  * `null` when it cannot be measured (see `profileClockOffsetUs` for why the two differ on a Mac
@@ -235,8 +248,20 @@ const hrNowUs = (): number => Number(process.hrtime.bigint() / 1000n);
  * two `process.hrtime` reads: V8's clock is one per process, so the main isolate's profile reads
  * the same one. A session connected to its own thread answers inside `post`, so this is
  * synchronous and each bracket is as tight as its call.
+ *
+ * A bracket is only as tight as the thread is left running: preempted inside both calls of a
+ * round, on a machine busy enough to stall the daemon in the first place, a round's readings stay
+ * wider than `CLOCK_OFFSET_MAX_BRACKET_US`, and one round left that stall's profile unbounded.
+ * So it takes up to `CLOCK_OFFSET_ROUNDS` rounds and answers from all their readings together.
+ * The offset is one constant across them, so every reading confines it and each round can only
+ * narrow the overlap. Readings that contradict each other, as when the machine slept between
+ * rounds, still answer `null`.
  */
-export function measureProfileClockOffsetUs(fault: InspectorFault | null = null, readHrUs: () => number = hrNowUs): number | null {
+export function measureProfileClockOffsetUs(
+  fault: InspectorFault | null = null,
+  readHrUs: () => number = hrNowUs,
+  rounds = CLOCK_OFFSET_ROUNDS,
+): number | null {
   if (fault === "clock_offset") return null;
   const session = new Session();
   const post = (method: string): unknown => {
@@ -255,16 +280,22 @@ export function measureProfileClockOffsetUs(fault: InspectorFault | null = null,
   try {
     session.connect();
     post("Profiler.enable");
-    const beforeStartUs = readHrUs();
-    post("Profiler.start");
-    const afterStartUs = readHrUs();
-    const beforeStopUs = readHrUs();
-    const { profile } = post("Profiler.stop") as { profile: CpuProfile };
-    const afterStopUs = readHrUs();
-    return profileClockOffsetUs([
-      { profileUs: profile.startTime, hrBeforeUs: beforeStartUs, hrAfterUs: afterStartUs },
-      { profileUs: profile.endTime, hrBeforeUs: beforeStopUs, hrAfterUs: afterStopUs },
-    ]);
+    const readings: ClockReading[] = [];
+    for (let round = 0; round < rounds; round += 1) {
+      const beforeStartUs = readHrUs();
+      post("Profiler.start");
+      const afterStartUs = readHrUs();
+      const beforeStopUs = readHrUs();
+      const { profile } = post("Profiler.stop") as { profile: CpuProfile };
+      const afterStopUs = readHrUs();
+      readings.push(
+        { profileUs: profile.startTime, hrBeforeUs: beforeStartUs, hrAfterUs: afterStartUs },
+        { profileUs: profile.endTime, hrBeforeUs: beforeStopUs, hrAfterUs: afterStopUs },
+      );
+      const offset = profileClockOffsetUs(readings);
+      if (offset !== null) return offset;
+    }
+    return null;
   } catch {
     return null;
   } finally {
@@ -362,6 +393,7 @@ export class MainThreadSampler {
   async stopProfile(): Promise<CpuProfile> {
     // Left running on purpose: `close()` disables the Profiler domain, which stops it.
     if (this.fault === "profile_stop") throw new Error("Profiler.stop failed (test fault)");
+    if (this.fault === "profile_stop_late") await new Promise((resolve) => setTimeout(resolve, LATE_STOP_FAULT_MS));
     const result = await withTimeout(this.post("Profiler.stop"), this.protocolTimeoutMs, "Profiler.stop");
     return (result as { profile: CpuProfile }).profile;
   }

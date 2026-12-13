@@ -22,8 +22,10 @@ process.env.MISSION_HOME = home;
 // The Foreman worker reads its settle window at import. Its own decision still requires a
 // settled idle; this file states that idle through hooks rather than waiting ten seconds.
 process.env.FOREMAN_QUEUE_SETTLE_MS = "0";
+const { closeDb } = await import("../../src/server/db.ts");
 after(async () => {
   await settleRepositoryArtifacts();
+  closeDb();
   rmSync(home, { recursive: true, force: true });
 });
 

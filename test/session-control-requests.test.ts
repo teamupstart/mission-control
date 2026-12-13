@@ -22,8 +22,10 @@ const { SESSION_CONTROL_REQUEST_EXPIRED, SessionControlRequests } = await import
 const { SESSION_CONTROL_REQUEST_REASON_MAX } = await import("../src/shared/protocol.ts");
 
 const cleanups: Array<() => void> = [];
+const { closeDb } = await import("../src/server/db.ts");
 after(() => {
   for (const cleanup of cleanups) cleanup();
+  closeDb();
   rmSync(home, { recursive: true, force: true });
 });
 let serial = 0;

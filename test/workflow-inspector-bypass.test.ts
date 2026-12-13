@@ -13,7 +13,10 @@ import { tempDir } from "./temp-root.mjs";
 // to prove exactly which failed head and findings were bypassed.
 const home = tempDir("mission-workflow-inspector-bypass-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { DB_PATH } = await import("../src/server/config.ts");
 assert.equal(
@@ -22,7 +25,7 @@ assert.equal(
   "refusing to seed the Inspector bypass fixture outside its disposable home",
 );
 
-const { adoptInspectorPr, openDb } = await import("../src/server/db.ts");
+const { closeDb, adoptInspectorPr, openDb } = await import("../src/server/db.ts");
 const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { fallbackWorkflowContext } = await import("../src/server/workflows/context.ts");

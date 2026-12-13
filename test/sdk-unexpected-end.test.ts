@@ -12,7 +12,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("sdk-unexpected-end-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb, replaceSessionWorkEpisode } = await import("../src/server/db.ts");
+const { closeDb, openDb, replaceSessionWorkEpisode } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { SdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
 const { getSdkSession, upsertSdkSession, setSdkSessionStatus } = await import("../src/server/sdk/store.ts");
@@ -25,7 +25,10 @@ const { mkSession } = await import("./helpers/session-fixture.ts");
 
 type LaunchOptions = import("../src/server/harness/types.ts").SdkLaunchOptions;
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   openDb().exec("DELETE FROM sdk_sessions; DELETE FROM tasks; DELETE FROM managed_episodes;");

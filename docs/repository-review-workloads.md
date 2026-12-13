@@ -625,11 +625,20 @@ run record or the daemon log.
 
 Claude has no built-in tools or settings sources, uses strict launch-only MCP configuration,
 and permits only the eight repository names. Its initialization inventory is checked.
-Codex disables native action features and agents, uses read-only/never-approval settings, and
-excludes `functions`, `clock`, and `collaboration` from the Code Mode callable registry.
+Codex disables native action features and agents, uses read-only/never-approval settings,
+disables image viewing through `features.view_image`, and excludes `functions`, `clock`,
+`collaboration`, and `message_user` from the Code Mode callable registry.
 Code Mode's transport wrappers remain, but their callable registry contains only the eight
 repository tools. MCP annotations declare closed, non-destructive reads. A preflight rejects
-any extra enabled MCP server.
+any extra enabled MCP server. Codex 0.177.4 rejects the older `tools.view_image` override
+and exposes an operator-input tool under `message_user` by default. The same configuration
+passed the isolation and cancellation probe on 0.172.0, 0.174.0 and 0.177.4.
+
+If Codex rejects an inventory configuration option, the startup diagnostic names the field.
+Malformed TOML and unreadable configuration files get specific repair guidance without
+disclosing the file path or contents.
+Run `node --import tsx scripts/probe-repository-providers.mjs --codex-only` after
+`npm run build:repository-mcp` to check the installed CLI against the localhost fixture.
 
 Native inventories are not a stable SDK API. These adapters therefore fail closed unless
 `<cli> --version` names a build at or above the oldest verified build for its provider:

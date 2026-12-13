@@ -23,7 +23,10 @@ const { isWorkUnitId } = await import("../src/shared/work-unit.ts");
 const { FakeGateway, FakeFinalize, stubAdapters, singleWavePlan, decidePlan, runInsert } = await import("./ensemble-fixture.ts");
 
 const sqlite = db.openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearEnsembleTables(sqlite));
 
 /** Real Task rows behind the engine's fakes: every member and replacement is a stored Task. */

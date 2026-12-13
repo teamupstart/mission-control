@@ -633,6 +633,17 @@ test("Each list read carries the shortcuts flag, so turning it on or off shows a
   assert.deepEqual(ctl.snapshot().sections?.sessions.map((s) => s.taskId), ["late", "early"]);
 });
 
+test("Headless mode turned off answers 404, which clears the shortcuts like an explicit off", async () => {
+  let off = false;
+  const { ctl, fire } = harness({ inbox: async () => (off ? { kind: "error", status: 404 } : ok({ ...inbox([item({ taskId: "a" })]), keyboardShortcuts: true })) as DaemonResult<never> });
+  ctl.setShown(true);
+  await settle();
+  assert.ok(ctl.snapshot().shortcuts, "on while the flag is on");
+  off = true;
+  await fire();
+  assert.equal(ctl.snapshot().shortcuts, null, "the 404 clears keycaps and the sheet");
+});
+
 test("A shortcut while the daemon has never answered says so instead of opening nothing", async () => {
   const { ctl } = harness({ inbox: async () => ({ kind: "down" }) as DaemonResult<never> });
   ctl.setShortcuts(true);

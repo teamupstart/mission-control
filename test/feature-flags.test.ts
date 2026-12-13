@@ -210,7 +210,7 @@ test("shipped registry is data-only, well formed, and disjoint from append-only 
   });
   // Retired features are unconditional: their ids are tombstones, never definitions.
   assert.deepEqual(registry.RETIRED_FEATURE_FLAG_IDS, [
-    "codex-resident-native-mcp", "local-inspector", "headless-pane-extras", "modv2-launcher", "modv2-keys", ...RETIRED_ALWAYS_ON,
+    "codex-resident-native-mcp", "local-inspector", "headless-pane-extras", ...RETIRED_ALWAYS_ON, "modv2-launcher", "modv2-keys",
   ]);
   const flags: readonly FeatureFlagDefinition[] = registry.FEATURE_FLAGS;
   const ids = flags.map((flag) => flag.id);

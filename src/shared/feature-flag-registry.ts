@@ -492,8 +492,6 @@ export const RETIRED_FEATURE_FLAG_IDS = [
   "codex-resident-native-mcp",
   "local-inspector",
   "headless-pane-extras",
-  "modv2-launcher",
-  "modv2-keys",
   "session-settings-mcp",
   "agent-environment",
   "pinned-plan-change",
@@ -518,4 +516,6 @@ export const RETIRED_FEATURE_FLAG_IDS = [
   "orphaned-worktree-reclaim",
   "native-lease-auto-return",
   "terminal-task-quarantine-cleanup",
+  "modv2-launcher",
+  "modv2-keys",
 ] as const;

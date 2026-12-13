@@ -74,7 +74,7 @@ export function parseLauncherCommand(args: string): LauncherCommand {
  * The flag is off: said plainly, never bypassed, with where to turn it on. The retry names no one way
  * in, because `/mission-dispatch` and the `ctrl+x d` shortcut both answer with it.
  */
-export const LAUNCHER_FLAG_OFF = "The Mission Control launcher is a preview that is turned off. Turn on Headless mode in Mission Control under Settings > Feature flags, then try again.";
+export const LAUNCHER_FLAG_OFF = "The Mission Control launcher is a preview that is turned off. Turn on Headless mode in Mission Control under Settings > Feature flags (or, if it is already on, this daemon is older than the mod, so use `/mission-control-dispatch`), then try again.";
 /** A chip or a filing already holds the keys. Worded for the command and the shortcut alike. */
 export const LAUNCHER_BUSY = "A Mission Control task is already open above the prompt. Press Enter to send it or Esc to drop it, then try again.";
 /** No launcher is wired in this session (not interactive, or the session ended under the command). */

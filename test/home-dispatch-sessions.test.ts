@@ -519,3 +519,11 @@ test("registration tells the mod the launcher menu and shortcuts follow headless
   assert.equal(answer.launcherMenu, true);
   assert.equal(answer.keyboardShortcuts, true);
 });
+
+test("a fresh interactive v2 session is offered the startup menu with only headless-mode on", async () => {
+  const answer = shared.HomeSessionRegistrationAnswerSchema.parse(
+    await (await register(registration({ sessionId: "v2-startup", launcherMenu: true }))).json(),
+  );
+  assert.equal(answer.offerLauncher, true);
+  assert.equal(answer.launcherMenu, true);
+});

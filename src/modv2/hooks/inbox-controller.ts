@@ -293,6 +293,9 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
   function failed(failure: Failure): void {
     // Any answer other than ok may mean the daemon restarted and forgot this session.
     registered = false;
+    // Headless mode off answers every /dispatch route 404, so no inbox read can carry the flag. Treat that
+    // answer as the shortcuts being off: the keycaps, the launch order and the sheet go at the next poll.
+    if (failure.kind === "error" && failure.status === 404 && applyShortcuts(false)) regroup();
     failures += 1;
     health = healthOf(failure);
     if (failure.kind === "error" && !isModApiRefusal(failure)) deps.log(`mission-controller inbox: the daemon answered ${failure.status}${failure.message ? `: ${failure.message}` : ""}`);

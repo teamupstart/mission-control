@@ -5000,7 +5000,10 @@ export function App(): React.JSX.Element {
         return;
       }
       if ((chord === "Tab" || chord === "shift+Tab") && (
-        target?.closest(".line-dock, .voice-card, .voice-card-surface, .unlock-ribbon, .whats-new") || (inIdleSections && !target?.closest(".rail-row"))
+        target?.closest(".line-dock, .voice-card, .voice-card-surface, .unlock-ribbon, .whats-new") ||
+        // Let focus reach the first card through the top bar and any intervening banners.
+        target?.closest(":is(.topbar, .app-banner):has(~ .whats-new)") ||
+        (inIdleSections && !target?.closest(".rail-row"))
       )) return;
 
       if (readerSession && !typing) {

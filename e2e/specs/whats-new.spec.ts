@@ -244,17 +244,31 @@ test("Tab and Shift+Tab move between card actions with a session selected", asyn
     data: { kind: "flag", id: "setup-tours", enabled: true },
   })).toBeOK();
   await page.goto(daemon.baseURL);
-  await page.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: "Keyboard navigation" }).click();
-  await expect(page.locator(".cdetail .detail-body")).toBeVisible();
+  const session = page.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: "Keyboard navigation" });
+  await session.click();
+  const reader = page.locator(".cdetail .detail-body");
+  await expect(reader).toBeVisible();
+  const above = page.getByRole("banner").getByRole("button", { name: /Alerts & away mode/ });
+  const first = page.getByRole("article", { name: "Follow work on the Board" }).getByRole("button", { name: "Dismiss" });
   const tours = page.getByRole("article", { name: "Explore guided tours" });
   const dismiss = tours.getByRole("button", { name: "Dismiss" });
   const open = tours.getByRole("button", { name: "Open Setup" });
   await expect(open).toBeEnabled();
-  await dismiss.focus();
+  await above.focus();
+  await page.keyboard.press("Tab");
+  await expect(first).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(above).toBeFocused();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(dismiss).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(open).toBeFocused();
   await page.keyboard.press("Shift+Tab");
   await expect(dismiss).toBeFocused();
+  await session.focus();
+  await page.keyboard.press("Tab");
+  await expect(reader).toBeFocused();
 });
 
 test("a stalled card acknowledgment times out and can be retried", async ({ daemon, page }) => {

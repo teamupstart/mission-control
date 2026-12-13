@@ -130,7 +130,8 @@ export async function actionFetch(path: string, init: RequestInit = {}, operatio
     if (response.status >= 500 && !response.headers.has(ERROR_ID_HEADER)) reportBrowserError(null, "rejection", op);
     return response;
   } catch (error) {
-    if (!(error instanceof DOMException && error.name === "AbortError")) reportBrowserError(error, "disconnected", op);
+    const cancelled = error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError");
+    if (!cancelled) reportBrowserError(error, "disconnected", op);
     throw error;
   }
 }

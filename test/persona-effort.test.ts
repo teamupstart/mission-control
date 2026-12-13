@@ -100,7 +100,9 @@ test("an effort the resolved model cannot run is flagged, never silently dropped
 test("an inherited provider is offered only the levels every provider supports", () => {
   assert.equal(personaEffortLevels("claude", null).includes("max"), true);
   assert.equal(personaEffortLevels(null, null).includes("max"), false);
-  assert.deepEqual([...personaEffortLevels(null, null)], ["low", "medium", "high", "xhigh"]);
+  assert.equal(personaEffortLevels("gemini", "gemini-4-neon-high").includes("xhigh"), true);
+  assert.equal(personaEffortLevels("gemini", "gemini-4-carbon-medium").includes("xhigh"), false);
+  assert.deepEqual([...personaEffortLevels(null, null)], ["low", "medium", "high"]);
 });
 
 test("a Persona with no effort, and a pre-effort version, snapshot and parse exactly as before", () => {

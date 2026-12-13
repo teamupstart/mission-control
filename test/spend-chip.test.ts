@@ -100,6 +100,10 @@ test("a window nobody has touched projects nothing rather than an infinite runwa
   assert.equal(projectRunway(win(0, 4 * HOUR), FIVE_HOUR_MS, NOW), null);
 });
 
+test("a partially used quota window without a reset time has no runway projection", () => {
+  assert.equal(projectRunway({ usedPercentage: 35, resetsAt: null }, FIVE_HOUR_MS, NOW), null);
+});
+
 test("an already-exhausted window reads as spent, not as a fresh projection", () => {
   const r = projectRunway(win(100, 1 * HOUR), FIVE_HOUR_MS, NOW);
   assert.deepEqual(r, { ms: 0, clears: false });

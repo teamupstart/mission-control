@@ -79,11 +79,12 @@ is off.
 
 A Gemini resident runs on Google's Antigravity CLI (`agy acp`), the only Gemini runtime. It has
 a [pinned MCP set](#what-a-run-starts) only, with no all-native-sources mode, and compaction
-before wakes (agy has no native backstop Mission Control can set). Its spend cap needs a priced
-model: each agy turn is valued at Google's published Standard rate for its model (Gemini 4 Neon,
-Carbon and Hydrogen at every thinking level), and a model with no such rate, such as Claude
-through Antigravity, records tokens with no price, so a profile with a cap on one is refused.
-Choose a Gemini 4 model or clear the cap.
+before wakes (agy has no native backstop Mission Control can set). A dollar cap requires a model
+with a published Google Standard rate and a confirmed API-key or Vertex login. A model without
+a rate, such as Claude through Antigravity, cannot be saved with a cap. On a Google login,
+[turns use quota](sessions.md#what-a-managed-gemini-session-does-differently) and have no
+dollar estimate. Use an iteration cap instead. A primary loop with a dollar cap pauses when
+its spend cannot be measured.
 
 ## Built-in residents
 

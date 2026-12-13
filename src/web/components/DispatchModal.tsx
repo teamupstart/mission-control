@@ -23,6 +23,7 @@ import {
 } from "@shared/kind-defaults.ts";
 import {
   capabilitiesFor,
+  effortPickerLevels,
   harnessAvailable,
   pickableAgentTypes,
   visibleAgentTypes,
@@ -449,7 +450,7 @@ export function defaultEffortOptionLabel(
   if (!defaults) return "Default";
   const fromKind = taskKindEffort(defaults, agent, kind, model);
   if (fromKind) return `Default for ${TASK_KIND_INFO[kind].label} - ${fromKind}`;
-  const level = defaults.defaultEffort[agent];
+  const level = launchEffortFor(defaults, agent, kind, null, model);
   return level ? `Default - ${level}` : "Default - whatever the harness is set to";
 }
 
@@ -1735,6 +1736,9 @@ function DispatchModal({
   const usesHarness = kindBehavior.launch === "harness";
   const managedPipeline = draft.kind === "pipeline" && pipelineLaunchRuntime === "agent-sdk";
   const advisorSpec = capabilitiesFor(draft.agent).advisor;
+  const launchModel = defaults
+    ? launchModelFor(defaults, draft.agent, draft.kind, draft.model || null, null)
+    : draft.model || null;
   const baseSelectableAgents = editing
     ? pickableAgentTypes(geminiEnabled, draft.agent)
     : visibleAgentTypes(geminiEnabled);
@@ -3404,16 +3408,11 @@ function DispatchModal({
                   {defaultEffortOptionLabel(
                     draft.agent,
                     draft.kind,
-                    // The model this task will actually launch on, resolved through the same
-                    // ladder the daemon uses - not `draft.model`, which is empty on the common
-                    // path where the kind or the harness default supplies it.
-                    defaults
-                      ? launchModelFor(defaults, draft.agent, draft.kind, draft.model || null, null)
-                      : draft.model || null,
+                    launchModel,
                     defaults,
                   )}
                 </option>
-                  {capabilitiesFor(draft.agent).effort?.levels.map((level) => (
+                  {effortPickerLevels(draft.agent, launchModel).map((level) => (
                     <option key={level} value={level}>
                       {level}
                     </option>

@@ -741,13 +741,31 @@ stay on disk. Mission Control omits their historical messages and model metadata
 - **An older `mission-control` entry is yours to remove.** Earlier builds registered Mission's
   server in `~/.gemini/settings.json` for terminal Gemini sessions. agy does not read that
   file's servers, and Mission Control leaves the entry untouched; delete it if you like.
-- **Spend comes from the driver.** agy reports each model turn's tokens in its prompt
-  response, as counts that do not overlap. The driver records one `usage_ledger` row per turn
-  with those tokens, valued at Google's published Standard rate for the turn's model
-  (`cost_basis` `api-equivalent`, with the Gemini price version) as Gemini sessions were before
-  Antigravity. A model with no published Google rate, such as Claude through Antigravity, records
-  its tokens with no price (`unpriced`). A turn without usage, such as a quota refusal, records
-  nothing.
+- **Usage and quota.** Open **Spend** in the top bar to see the weekly and five-hour limits
+  reported by `agy usage --json` for each model group. Meters show the percentage used.
+  Disabled limits are hidden. A limit without a reset time has no projected runway.
+  The driver records the non-overlapping tokens from each prompt response once. A refusal
+  without usage records nothing. A recognized Google or Enterprise login shows **quota only**
+  for the selected session. agy 1.5.30 omits the session tier for both paid methods. When
+  the tier is absent, Mission Control checks `agy login --status` at session start.
+  A confirmed Google OAuth login still counts as quota only. Only a
+  confirmed Gemini API key or Application Default Credentials (Vertex) and a verified
+  Google Standard rate produce an API-equivalent estimate. An unknown tier or inconclusive
+  status leaves the price unknown. Fleet estimates show **partial** when any row lacks a
+  dollar estimate.
+- **Reasoning effort.** Choose an effort at dispatch or change it on the session header.
+  Mission Control applies it through agy's `thought_level` after selecting the model, including
+  on resume. Without an override, the header uses the level agy reports for the selected
+  model and falls back to the level in its name. When switching back to a model without
+  a level in its name, Mission Control asks agy to confirm the active settings so a late
+  update cannot supply the previous selection's effort. If the level is unknown, choose
+  **Set effort** in the header. The menu leaves every level unchecked until agy confirms
+  your choice. Gemini 4 Neon and Hydrogen offer extra high (`xhigh`) alongside low,
+  medium and high. Queued prompts wait for Mission Control to save the new model.
+  Mission Control checks the model named in each effort confirmation, even when the
+  level matches. If agy reports a different model or rejects the effort during a switch,
+  Mission Control restores the previous model and effort. If restoration fails, select a model again. Queued
+  messages wait and new prompts are refused until agy confirms the selection.
 - **Resume, fork and close.** A daemon restart reopens the same conversation with
   `session/resume` (or `session/load` when resume is not offered), then selects the model
   again, because agy resets it on reopening. Fork opens a new conversation from the current

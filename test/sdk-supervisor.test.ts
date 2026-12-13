@@ -3577,6 +3577,55 @@ for (const scenario of ["restored", "rollback refused", "previous unknown"] as c
   });
 }
 
+test("Gemini publishes low effort on Carbon after failed restoration and on Neon after successful restoration when saving fails", async (t) => {
+  const neon = "gemini-4-neon-high";
+  const carbon = "gemini-4-carbon-medium";
+  const changes: string[] = [];
+  let neonAvailable = false;
+  const handle = fakeHandle();
+  handle.setModel = async (model) => {
+    changes.push(model);
+    if (model === neon && !neonAvailable) throw new Error("Neon unavailable");
+    return { modelId: model, effort: "low" };
+  };
+  t.mock.method(HARNESSES.gemini.sdk!, "launch", async () => handle);
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+  const { id } = await supervisor.start({ ...START, agent: "gemini", model: neon, effort: "low" });
+  handle.push({ kind: "bound", agentSessionId: "agy-model-write", transcriptPath: null, modelId: neon, effort: "low", pid: null });
+  await waitFor(() => registry.getSession(id)?.meta?.thinkingLevel === "low");
+
+  const published: ServerEvent[] = [];
+  registry.subscribe((event) => {
+    if (event.type === "session_upsert" && event.session.id === id) published.push(event);
+  });
+  openDb().exec(`CREATE TEMP TRIGGER reject_carbon_write BEFORE UPDATE OF model ON sdk_sessions
+    WHEN NEW.model = 'gemini-4-carbon-medium' BEGIN SELECT RAISE(FAIL, 'disk full'); END;`);
+  t.after(() => { openDb().exec("DROP TRIGGER IF EXISTS reject_carbon_write"); });
+  await assert.rejects(supervisor.setModel(id, carbon), /could not be saved.*previous model could not be restored/i);
+  assert.deepEqual(changes, [carbon, neon]);
+  assert.equal(getSdkSession(id)?.model, neon, "restart still uses the saved model");
+
+  const update = published.at(-1);
+  assert.ok(update?.type === "session_upsert");
+  assert.equal(update.session.configuredModel, carbon);
+  assert.equal(update.session.meta?.modelId, carbon);
+  assert.equal(update.session.meta?.thinkingLevel, "low", "the confirmed override survives Carbon's medium default");
+
+  // Retry while Carbon is published so restoring Neon must emit a fresh session update.
+  neonAvailable = true;
+  published.length = 0;
+  await assert.rejects(supervisor.setModel(id, carbon), /could not be saved.*previous model was restored/i);
+  assert.deepEqual(changes, [carbon, neon, carbon, neon]);
+  assert.equal(getSdkSession(id)?.model, neon);
+  const restored = published.at(-1);
+  assert.ok(restored?.type === "session_upsert");
+  assert.equal(restored.session.configuredModel, neon);
+  assert.equal(restored.session.meta?.modelId, neon);
+  assert.equal(restored.session.meta?.thinkingLevel, "low", "the confirmed override survives Neon's high default");
+});
+
 test("a matching nonterminal hook cannot revive an SDK card while stop is in progress", async (t) => {
   const handle = fakeHandle();
   const normalStop = handle.stop;

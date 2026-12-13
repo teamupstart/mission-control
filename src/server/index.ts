@@ -62,7 +62,8 @@ import { RecoveryDiffWorker } from "./recovery/worker.ts";
 import { ManagedReturnCoordinator } from "./recovery/return.ts";
 import { acquireStateOwnership } from "./state-ownership.ts";
 import { ensureToken } from "./auth.ts";
-import { Registry } from "./registry.ts";
+import { Registry, FLEET_COST_IDLE_INTERVAL_MS } from "./registry.ts";
+import { startAgyQuota } from "./harness/gemini/quota.ts";
 import { observeInjections, onAutomatedDelivery, onPersonDelivery } from "./injections.ts";
 import { journalScoutPrompt } from "./scouts/prompt-journal.ts";
 import { allLlmRunners, killLiveLlmRuns, llmRunner } from "./llm/index.ts";
@@ -977,6 +978,7 @@ const stopRuntimeMeta = startRuntimeMetaPoller(registry);
 // never looked at again. See `retro-worthiness.ts` for why the steady-state cost is a stat.
 const stopRetroWorthiness = startRetroWorthinessPoller(registry);
 const stopUsage = startUsagePoller(registry);
+const stopAgyQuota = startAgyQuota(registry, FLEET_COST_IDLE_INTERVAL_MS);
 // The refiner files intent cards for judged sessions while `editable-intent` is on.
 const stopGoalRefiner = startGoalRefiner(registry, { intent: refinerIntentHooks(registry, reviews) });
 const stopIntentSummaries = startIntentSummaries(registry);
@@ -1575,6 +1577,7 @@ async function shutdown(): Promise<void> {
   stopInspector();
   stopRuntimeMeta();
   stopRetroWorthiness();
+  stopAgyQuota();
   stopUsage();
   stopGoalRefiner();
   stopIntentSummaries();

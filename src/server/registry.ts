@@ -63,6 +63,7 @@ import type {
   RateLimits,
   RateLimitWindow,
   RateLimitSource,
+  AccountRateLimitWindow,
   PrChecks,
   PrState,
   FileCommentReview,
@@ -720,7 +721,7 @@ const QUEUE_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
  * exists only so a QUIET fleet still rolls "today" over at midnight and lets the recent
  * rate decay instead of freezing at the last export's value.
  */
-const FLEET_COST_IDLE_INTERVAL_MS = 30 * 1000;
+export const FLEET_COST_IDLE_INTERVAL_MS = 30 * 1000;
 // How long the fleet strip reuses ledger figures between commits.
 const FLEET_LEDGER_CACHE_MS = 15 * 1000;
 /**
@@ -4480,8 +4481,7 @@ export class Registry extends EventEmitter {
       agentSessionId,
       transcriptPath,
       // A bound driver knows the actual model before the passive file reader does. Seed
-      // only that fact: context and effort still come from the transcript/rollout and can
-      // replace this driver-sourced placeholder on their next ordinary poll.
+      // the confirmed level too when the driver owns the live effort setting.
       meta: modelId
         ? metaFromRead(
             {
@@ -4505,6 +4505,10 @@ export class Registry extends EventEmitter {
     };
     if (this.clearEffortTrackingOnRebind(s, next) && next.meta) {
       next.meta = { ...next.meta, thinkingLevel: null };
+    }
+    if (evt.effort !== undefined && next.meta) {
+      next.meta = { ...next.meta, thinkingLevel: evt.effort };
+      next.effortBaselineReady = evt.effort !== null || !!capabilitiesFor(s.agent).effort?.driverOwnsEffort;
     }
     if (noteKeyFor(next) !== noteKeyFor(s)) {
       next.workCycle = workCycleForBoundSession(next.id, noteKeyFor(next)) ?? undefined;
@@ -8035,6 +8039,7 @@ export class Registry extends EventEmitter {
       turnId: usage.turnId,
       ts: now,
       models: usage.models,
+      quotaOnly: usage.quotaOnly,
       snapshot,
     });
     // The third canonical writer, observed on the same terms as the other two: AFTER the
@@ -8212,7 +8217,7 @@ export class Registry extends EventEmitter {
       rateLimits: unexpiredRateLimits(this.latestRateLimits, now),
       lastKnownRateLimits: this.latestRateLimits,
       rateLimitSources: [...this.latestRateLimitSources.values()]
-        .map((source) => ({ ...source, windows: source.windows.filter((w) => w.resetsAt * 1000 > now) }))
+        .map((source) => ({ ...source, windows: source.windows.filter((w) => w.resetsAt === null || w.resetsAt * 1000 > now) }))
         .filter((source) => source.windows.length > 0),
       updatedAt,
     };
@@ -8363,6 +8368,10 @@ export class Registry extends EventEmitter {
       }
       return;
     }
+    // An ACP transcript records the last answer, not the session's current controls.
+    if (s.runtime === "sdk" && s.meta && capabilitiesFor(s.agent).effort?.driverOwnsEffort) {
+      read = { ...read, modelId: s.meta.modelId ?? read.modelId, thinkingLevel: s.meta.thinkingLevel };
+    }
     const guarded = this.guardEffortFreshness(
       sessionId,
       s.meta?.thinkingLevel ?? null,
@@ -8401,11 +8410,17 @@ export class Registry extends EventEmitter {
     if (changed) this.emitSession(next);
   }
 
-  /** Publish only after the supervisor's driver and durable model write have succeeded. */
-  recordConfiguredModel(sessionId: string, model: string): void {
+  /** Publish the settled selection. Only drivers reporting live effort update the running header. */
+  recordConfiguredModel(sessionId: string, model: string, effort?: ThinkingLevel | null): void {
     const session = this.sessions.get(sessionId);
-    if (!session || session.runtime !== "sdk" || session.configuredModel === model) return;
+    if (!session || session.runtime !== "sdk") return;
+    if (session.configuredModel === model && (effort === undefined ||
+      (session.meta?.modelId === model && session.meta.thinkingLevel === effort))) return;
     const next = { ...session, configuredModel: model };
+    if (effort !== undefined && session.meta) {
+      next.meta = { ...session.meta, modelId: model, model: modelLabel(model), thinkingLevel: effort };
+      next.effortBaselineReady = effort !== null || !!capabilitiesFor(session.agent).effort?.driverOwnsEffort;
+    }
     this.sessions.set(sessionId, next);
     this.emitSession(next);
   }
@@ -14107,7 +14122,7 @@ function rateLimitSourcesEqual(a: RateLimitSource[] | undefined, b: RateLimitSou
 }
 
 /** Two rate-limit windows compared on what a human can see, ignoring when we read them. */
-export function rateWindowEqual(a: RateLimitWindow | null, b: RateLimitWindow | null): boolean {
+export function rateWindowEqual(a: AccountRateLimitWindow | null, b: AccountRateLimitWindow | null): boolean {
   if (!a || !b) return a === b;
   return a.usedPercentage === b.usedPercentage && a.resetsAt === b.resetsAt;
 }

@@ -907,9 +907,10 @@ Two things move a resident to its fallback, and the profile can turn off either:
   Claude Code, `claude auth status` reports it signed out. The launch starts on the fallback
   instead and says why.
 - **The primary runs out of usage mid-run.** A turn that ends because the account hit its usage
-  or spend limit (Claude's usage limit, including a `blocking_limit` turn whatever its wording,
-  and Codex's `usageLimitExceeded` and spend limits) ends the run and launches the same profile
-  revision on the fallback. A prompt that outgrew the model's context window is not a usage
+  or spend limit ends the run and launches the same profile revision on the fallback. This includes
+  Claude's weekly limit when only its tagged assistant error carries the details, Claude's
+  `blocking_limit` for account usage, and Codex's `usageLimitExceeded` and spend limits.
+  A prompt that outgrew the model's context window is not a usage
   limit and moves nothing, even when Claude Code closes it as `blocking_limit`. The message you
   sent that the exhausted turn never answered is sent again, once, to the new conversation,
   including when that turn ended before the message's delivery was recorded. If the new

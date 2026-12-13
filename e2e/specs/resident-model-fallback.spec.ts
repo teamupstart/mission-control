@@ -49,7 +49,7 @@ async function openResident(page: Page): Promise<void> {
   await dock.getByRole("button", { name: `Open ${NAME}`, exact: true }).click();
 }
 
-test("a Claude resident at its usage limit continues on its Codex fallback and answers the message again", async ({ daemon, dashboard: page }) => {
+test("a Claude resident with a weekly limit reported only in the assistant error continues on Codex and answers the message", async ({ daemon, dashboard: page }) => {
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "resident-model-fallback", enabled: true }, "PUT");
   // A resident Codex launch reads its model's context window from the native catalog.
   mkdirSync(join(daemon.home, ".codex"), { recursive: true });

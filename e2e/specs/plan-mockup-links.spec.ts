@@ -268,9 +268,15 @@ test("Markdown preview wraps bold prose and keeps the draft on missing links whi
   await expectContentClearsBorder(preview);
   const article = preview.locator("article");
   await expect(article.getByRole("heading", { name: "Release checklist" })).toBeVisible();
-  await article.getByRole("link", { name: "Missing guide" }).click();
-  await expect(page).toHaveURL(dashboardUrl);
-  await expect(article.getByRole("heading", { name: "Release checklist" })).toBeVisible();
+  const newPages: Page[] = [];
+  const recordPage = (opened: Page) => { newPages.push(opened); };
+  page.context().on("page", recordPage);
+  await test.step("The missing Markdown link opens no tab and keeps the preview in place", async () => {
+    await article.getByRole("link", { name: "Missing guide" }).click();
+    await expect(page).toHaveURL(dashboardUrl);
+    await expect(article.getByRole("heading", { name: "Release checklist" })).toBeVisible();
+    expect(newPages).toHaveLength(0);
+  });
   expect(await article.locator("strong").evaluate(el => el.getClientRects().length)).toBeGreaterThan(1);
   expect(await article.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await capture(preview, "markdown-unresolved", page);
@@ -290,6 +296,10 @@ test("Markdown preview wraps bold prose and keeps the draft on missing links whi
   await back.click();
   await expect(index).toBeFocused();
   await expect(draft).toHaveValue("Retain my feedback");
+  // Keep observing through the rest of the flow to catch a delayed or short-lived tab.
+  page.context().off("page", recordPage);
+  expect(newPages).toHaveLength(1);
+  expect(newPages[0]).toBe(popup);
 });
 
 test("inbox web links open separately and preview navigation accepts only listed checkout files", async ({ dashboard: page, daemon }) => {

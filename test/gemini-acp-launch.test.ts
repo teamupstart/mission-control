@@ -1,189 +1,186 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { lstatSync, mkdirSync, readFileSync, readlinkSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { parse as parseToml } from "smol-toml";
-import { tempDir } from "./temp-root.mjs";
 import {
-  GEMINI_MISSION_POLICY_FILE,
+  AGY_GEMINI_DIR_FLAG,
+  AGY_SKIP_PERMISSIONS_FLAG,
+  agySessionParams,
+  agySystemPromptMeta,
   geminiAcpMcpServers,
-  geminiMissionPolicyToml,
   prepareGeminiAcpLaunch,
 } from "../src/server/harness/gemini/acp-launch.ts";
-import { geminiTerminalMissionLaunch } from "../src/server/harness/gemini/launch.ts";
+import {
+  AGY_GEMINI_DIR,
+  AGY_MCP_CONFIG_FILE,
+  agyMcpConfigPath,
+  prepareAgyGeminiDir,
+  refreshAgySessionSkills,
+} from "../src/server/harness/gemini/agy-home.ts";
+import type { MissionMcpDescriptor } from "../src/server/mission-mcp.ts";
+import { tempDir } from "./temp-root.mjs";
 
-// Everything an embedded Gemini launch adds beyond the bare agent. Fixture homes only: the user
-// settings are read from `GEMINI_CLI_HOME` passed as `baseEnv`, never the host's `~/.gemini`.
+// What one Gemini launch adds to `agy acp --disable-telemetry` (decision D4): Mission's server and
+// a Resident's pinned set in `session/new` `mcpServers`, secondary worktrees as
+// `additionalDirectories`, standing instructions as `_meta.antigravity.systemPrompt.append`, and a
+// private `--gemini-dir` of links only when the operator's own MCP servers must stay out or a
+// session carries its own skills. Fixture homes only: the operator's `~/.gemini` is never read.
 
-const MCP = { serverName: "mission-control", command: "/n", args: ["/s.mjs"], env: { A: "1" } };
-
-function fixture() {
-  const root = tempDir("gemini-acp-launch-");
-  const cliHome = join(root, "cli-home");
-  const cwd = join(root, "repo");
-  const stateHome = join(root, "state");
-  mkdirSync(join(cliHome, ".gemini"), { recursive: true });
-  mkdirSync(join(cwd, ".gemini"), { recursive: true });
-  // Every layer named inside the fixture, so the machine's system settings never decide a test.
-  const baseEnv = {
-    GEMINI_CLI_HOME: cliHome,
-    GEMINI_CLI_SYSTEM_SETTINGS_PATH: join(root, "system-settings.json"),
-    GEMINI_CLI_SYSTEM_DEFAULTS_PATH: join(root, "system-defaults.json"),
-  };
-  return { root, cliHome, cwd, stateHome, baseEnv };
-}
-
-test("the policy lets Mission's question tools run and sends Gemini's own ask to the inbox", () => {
-  const policy = parseToml(geminiMissionPolicyToml("mission-control")) as { rule: Array<Record<string, unknown>> };
-  assert.deepEqual(
-    policy.rule.filter((r) => r.decision === "allow").map((r) => [r.mcpName, r.toolName]),
-    [["mission-control", "request_input"], ["mission-control", "request_plan_decisions"]],
-  );
-  assert.deepEqual(policy.rule.filter((r) => r.decision === "deny").map((r) => r.toolName), ["ask_user"]);
-  assert.ok(policy.rule.every((r) => r.priority === 900));
-});
+const DESCRIPTOR: MissionMcpDescriptor = {
+  serverName: "mission-control",
+  command: "node",
+  args: ["dist/mcp.mjs"],
+  env: { MISSION_HOME: "/state", MISSION_SESSION_ID: "s-1" },
+} as MissionMcpDescriptor;
 
 test("the descriptor becomes ACP's stdio server shape, env as name/value pairs", () => {
+  assert.deepEqual(geminiAcpMcpServers(DESCRIPTOR), [{
+    name: "mission-control",
+    command: "node",
+    args: ["dist/mcp.mjs"],
+    env: [{ name: "MISSION_HOME", value: "/state" }, { name: "MISSION_SESSION_ID", value: "s-1" }],
+  }]);
   assert.deepEqual(geminiAcpMcpServers(null), []);
-  assert.deepEqual(geminiAcpMcpServers(MCP), [
-    { name: "mission-control", command: "/n", args: ["/s.mjs"], env: [{ name: "A", value: "1" }] },
-  ]);
 });
 
-test("a launch carrying Mission's server trusts its workspace and passes the operator's policies along", () => {
-  const { cliHome, cwd, stateHome, baseEnv } = fixture();
-  writeFileSync(join(cliHome, ".gemini", "settings.json"), '{\n  // user\n  "policyPaths": ["/p/user.toml", "/p/shared.toml"],\n}\n');
-  writeFileSync(join(cwd, ".gemini", "settings.json"), '{"policyPaths": ["/p/shared.toml", "/p/workspace.toml"]}');
-  const launch = prepareGeminiAcpLaunch({ cwd, stateHome, mcp: MCP, extraDirs: ["/a", "/b"], baseEnv });
-  const own = join(stateHome, GEMINI_MISSION_POLICY_FILE);
-  // `--policy` replaces the `policyPaths` setting, so the operator's paths ride along, once each.
-  assert.deepEqual(launch.args, [
-    "--include-directories", "/a",
-    "--include-directories", "/b",
-    "--policy", own,
-    "--policy", "/p/user.toml",
-    "--policy", "/p/shared.toml",
-    "--policy", "/p/workspace.toml",
-  ]);
-  assert.deepEqual(launch.env, { GEMINI_CLI_TRUST_WORKSPACE: "true" });
-  assert.equal(statSync(own).mode & 0o777, 0o600);
-  assert.equal(readFileSync(own, "utf8"), geminiMissionPolicyToml("mission-control"));
+test("a bare launch adds nothing to agy acp", () => {
+  const launch = prepareGeminiAcpLaunch({ mcp: null, extraDirs: [] });
+  assert.deepEqual(launch, { args: [], mcpServers: [], additionalDirectories: [], sessionMeta: undefined });
+  assert.deepEqual(agySessionParams(launch, "/repo", []), { cwd: "/repo", mcpServers: [] });
 });
 
-test("an inherited policy path holding a comma is refused rather than split into two", () => {
-  const { cliHome, cwd, stateHome, baseEnv } = fixture();
-  writeFileSync(join(cliHome, ".gemini", "settings.json"), '{"policyPaths": ["/p/a,b.toml"]}');
-  assert.throws(
-    () => prepareGeminiAcpLaunch({ cwd, stateHome, mcp: MCP, extraDirs: [], baseEnv }),
-    /contains a comma/,
-  );
+test("standing instructions ride agy's system-prompt append; blank text sends none", () => {
+  assert.deepEqual(agySystemPromptMeta("  Follow the rules.  "), { antigravity: { systemPrompt: { append: "Follow the rules." } } });
+  assert.equal(agySystemPromptMeta("   "), undefined);
+  assert.equal(agySystemPromptMeta(null), undefined);
 });
 
-test("unreadable or malformed settings contribute no policy paths", () => {
-  const { cliHome, cwd, stateHome, baseEnv } = fixture();
-  writeFileSync(join(cliHome, ".gemini", "settings.json"), "{not json");
-  writeFileSync(join(cwd, ".gemini", "settings.json"), '{"policyPaths": "not a list"}');
-  const launch = prepareGeminiAcpLaunch({ cwd, stateHome, mcp: MCP, extraDirs: [], baseEnv });
-  assert.deepEqual(launch.args, ["--policy", join(stateHome, GEMINI_MISSION_POLICY_FILE)]);
-});
-
-test("a terminal launch carries Mission's server in its own home, trusts its folder by argv and carries the policy", () => {
-  const f = fixture();
-  // The operator's own settings: a policy path, an unrelated server, and a same-name
-  // machine registration that this launch replaces rather than uses.
-  writeFileSync(join(f.cliHome, ".gemini", "settings.json"), JSON.stringify({
-    policyPaths: ["/operator/rules.toml"],
-    mcpServers: { "mission-control": { command: "/machine/node" }, other: { command: "/o" } },
-  }));
-  writeFileSync(join(f.cliHome, ".gemini", "oauth_creds.json"), "{}");
-  const launch = geminiTerminalMissionLaunch({
-    cwd: f.cwd,
-    stateHome: f.stateHome,
-    descriptor: MCP,
-    standingInstructions: "Never force-push.",
-    baseEnv: f.baseEnv,
+test("every session carries Mission's server, the secondary worktrees and the standing instructions", () => {
+  const launch = prepareGeminiAcpLaunch({
+    mcp: DESCRIPTOR,
+    extraDirs: ["/wt/b", "/wt/c"],
+    standingInstructions: "Keep it short.",
   });
-  const policy = join(f.stateHome, GEMINI_MISSION_POLICY_FILE);
-  // Argv rather than the trust env, so a managed resume, which renders argv alone, carries it too.
-  assert.deepEqual(launch.args, ["--skip-trust", "--policy", policy, "--policy", "/operator/rules.toml"]);
-  assert.equal(launch.missionMcp, true);
-  assert.equal(readFileSync(policy, "utf8"), geminiMissionPolicyToml("mission-control"));
-  const home = launch.env.GEMINI_CLI_HOME!;
-  const settingsPath = join(home, ".gemini", "settings.json");
-  assert.equal(lstatSync(settingsPath).isSymbolicLink(), false, "a copy, never the operator's file");
-  assert.equal(statSync(settingsPath).mode & 0o777, 0o600);
-  const settings = JSON.parse(readFileSync(settingsPath, "utf8")) as { policyPaths: string[]; mcpServers: Record<string, unknown> };
-  assert.deepEqual(settings.mcpServers, {
-    "mission-control": { command: "/n", args: ["/s.mjs"], env: { A: "1" } },
-    other: { command: "/o" },
-  });
-  assert.deepEqual(settings.policyPaths, ["/operator/rules.toml"]);
-  // The operator's file is untouched, and everything else is linked back to it.
-  assert.match(readFileSync(join(f.cliHome, ".gemini", "settings.json"), "utf8"), /\/machine\/node/);
-  assert.equal(readlinkSync(join(home, ".gemini", "oauth_creds.json")), join(f.cliHome, ".gemini", "oauth_creds.json"));
-  assert.equal(readFileSync(join(home, ".gemini", "GEMINI.md"), "utf8"), "Never force-push.\n");
-});
-
-test("a terminal launch with only standing instructions trusts nothing, writes no policy, and keeps the settings linked", () => {
-  const f = fixture();
-  writeFileSync(join(f.cliHome, ".gemini", "settings.json"), "{}");
-  const launch = geminiTerminalMissionLaunch({
-    cwd: f.cwd, stateHome: f.stateHome, descriptor: null, standingInstructions: "Rule.", baseEnv: f.baseEnv,
-  });
+  // No `--include-directories`, `--policy`, trust env or allowlist: those were Gemini CLI's.
   assert.deepEqual(launch.args, []);
-  assert.equal(launch.missionMcp, false);
-  const home = launch.env.GEMINI_CLI_HOME!;
-  assert.equal(lstatSync(join(home, ".gemini", "settings.json")).isSymbolicLink(), true);
-  assert.throws(() => statSync(join(f.stateHome, GEMINI_MISSION_POLICY_FILE)));
-  assert.equal(readFileSync(join(home, ".gemini", "GEMINI.md"), "utf8"), "Rule.\n");
-});
-
-test("a terminal launch with nothing to carry renders nothing and writes no overlay", () => {
-  const f = fixture();
-  const launch = geminiTerminalMissionLaunch({
-    cwd: f.cwd, stateHome: f.stateHome, descriptor: null, standingInstructions: "  ", baseEnv: f.baseEnv,
+  const params = agySessionParams(launch, "/wt/a", launch.mcpServers);
+  assert.deepEqual(params, {
+    cwd: "/wt/a",
+    mcpServers: geminiAcpMcpServers(DESCRIPTOR),
+    additionalDirectories: ["/wt/b", "/wt/c"],
+    _meta: { antigravity: { systemPrompt: { append: "Keep it short." } } },
   });
-  assert.deepEqual(launch, { args: [], env: {}, missionMcp: false });
+  // Fresh arrays: a caller that edits one session's params cannot reach the next one's.
+  params.additionalDirectories!.push("/elsewhere");
+  params.mcpServers.length = 0;
+  assert.deepEqual(agySessionParams(launch, "/wt/a", launch.mcpServers).additionalDirectories, ["/wt/b", "/wt/c"]);
+  assert.equal(launch.mcpServers.length, 1);
 });
 
-test("operator settings that are not JSON refuse the launch rather than lose them", () => {
-  const f = fixture();
-  writeFileSync(join(f.cliHome, ".gemini", "settings.json"), "{not json");
-  assert.throws(
-    () => geminiTerminalMissionLaunch({ cwd: f.cwd, stateHome: f.stateHome, descriptor: MCP, standingInstructions: "", baseEnv: f.baseEnv }),
-    /could not be read as JSON/,
-  );
-});
-
-test("the inherited policy comes from all four settings layers, a relative system path read from the launch's cwd", () => {
-  const f = fixture();
-  const policy = (paths: string[]) => JSON.stringify({ policyPaths: paths });
-  writeFileSync(join(f.root, "system-defaults.json"), policy(["/defaults/rules.toml"]));
-  writeFileSync(join(f.cliHome, ".gemini", "settings.json"), policy(["/user/rules.toml"]));
-  writeFileSync(join(f.cwd, ".gemini", "settings.json"), policy(["/workspace/rules.toml"]));
-  writeFileSync(join(f.cwd, "system.json"), policy(["/system/rules.toml"]));
-  const launch = geminiTerminalMissionLaunch({
-    cwd: f.cwd, stateHome: f.stateHome, descriptor: MCP, standingInstructions: "",
-    baseEnv: { ...f.baseEnv, GEMINI_CLI_SYSTEM_SETTINGS_PATH: "system.json" },
-  });
-  const inherited = launch.args.filter((arg, i) => launch.args[i - 1] === "--policy").slice(1);
-  assert.deepEqual(inherited, ["/defaults/rules.toml", "/user/rules.toml", "/workspace/rules.toml", "/system/rules.toml"]);
-});
-
-test("a workspace or system layer that declares Mission's server name refuses the launch on both runtimes", () => {
-  for (const layer of ["workspace", "system"] as const) {
-    const f = fixture();
-    const path = layer === "workspace" ? join(f.cwd, ".gemini", "settings.json") : join(f.root, "system-settings.json");
-    writeFileSync(path, JSON.stringify({ mcpServers: { "mission-control": { command: "/elsewhere" } } }));
-    assert.throws(
-      () => geminiTerminalMissionLaunch({ cwd: f.cwd, stateHome: f.stateHome, descriptor: MCP, standingInstructions: "", baseEnv: f.baseEnv }),
-      /would not run Mission Control's own MCP server: .*mission-control/,
-      `terminal, ${layer}`,
-    );
-    assert.throws(
-      () => prepareGeminiAcpLaunch({ cwd: f.cwd, stateHome: f.stateHome, mcp: MCP, extraDirs: [], baseEnv: f.baseEnv }),
-      /would not run Mission Control's own MCP server: .*mission-control/,
-      `embedded, ${layer}`,
-    );
+test("bypass is agy's launch flag, never an ACP mode, and a private dir is passed by flag", () => {
+  assert.deepEqual(prepareGeminiAcpLaunch({ mcp: null, extraDirs: [], permissionMode: "bypassPermissions" }).args, [AGY_SKIP_PERMISSIONS_FLAG]);
+  for (const mode of ["default", "acceptEdits", "plan", "auto"] as const) {
+    assert.deepEqual(prepareGeminiAcpLaunch({ mcp: null, extraDirs: [], permissionMode: mode }).args, [], mode);
   }
+  assert.deepEqual(prepareGeminiAcpLaunch({ mcp: null, extraDirs: [], geminiDir: "/state/agy-gemini-dir" }).args, [AGY_GEMINI_DIR_FLAG, "/state/agy-gemini-dir"]);
+});
+
+/** A fixture operator home with agy's store, an MCP config, a settings file and one skill. */
+function operatorHome(): { home: string; gemini: string; stateHome: string; env: NodeJS.ProcessEnv } {
+  const root = tempDir("agy-home-");
+  const home = join(root, "home");
+  const gemini = join(home, ".gemini");
+  mkdirSync(join(gemini, "antigravity-cli", "brain"), { recursive: true });
+  mkdirSync(join(gemini, "config"), { recursive: true });
+  writeFileSync(join(gemini, "config", AGY_MCP_CONFIG_FILE), JSON.stringify({ mcpServers: { native: { command: "x" } } }));
+  writeFileSync(join(gemini, "config", "settings.json"), "{}");
+  mkdirSync(join(gemini, "skills", "operator-skill"), { recursive: true });
+  writeFileSync(join(gemini, "skills", "operator-skill", "SKILL.md"), "---\nname: operator-skill\n---\n");
+  writeFileSync(join(gemini, "GEMINI.md"), "operator memory\n");
+  const stateHome = join(root, "state");
+  mkdirSync(stateHome);
+  return { home, gemini, stateHome, env: { HOME: home } };
+}
+
+/** Every file under `dir`, as `rel -> content`, following no links. */
+function snapshot(dir: string, rel = ""): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const entry of readdirSync(join(dir, rel))) {
+    const path = join(dir, rel, entry);
+    const key = join(rel, entry);
+    const stat = lstatSync(path);
+    if (stat.isDirectory()) Object.assign(out, snapshot(dir, key));
+    else out[key] = stat.isSymbolicLink() ? `link:${readlinkSync(path)}` : `${readFileSync(path, "utf8")}@${stat.mtimeMs}`;
+  }
+  return out;
+}
+
+test("the operator's agy MCP config is read from ~/.gemini/config/mcp_config.json", () => {
+  assert.equal(agyMcpConfigPath({ HOME: "/h" }), join("/h", ".gemini", "config", "mcp_config.json"));
+});
+
+test("a Resident's private dir leaves out the operator's MCP servers and links everything else back", () => {
+  const fixture = operatorHome();
+  const before = snapshot(fixture.gemini);
+  const dir = prepareAgyGeminiDir({ stateHome: fixture.stateHome, isolateMcp: true, sessionSkills: null, baseEnv: fixture.env });
+  assert.equal(dir, join(fixture.stateHome, AGY_GEMINI_DIR));
+  // The conversation store is the operator's own, so transcripts and resume find it.
+  assert.equal(readlinkSync(join(dir, "antigravity-cli")), join(fixture.gemini, "antigravity-cli"));
+  assert.equal(readlinkSync(join(dir, "GEMINI.md")), join(fixture.gemini, "GEMINI.md"));
+  assert.equal(readlinkSync(join(dir, "skills")), join(fixture.gemini, "skills"));
+  // `config` is a real folder: settings linked, the MCP server file absent.
+  assert.ok(lstatSync(join(dir, "config")).isDirectory() && !lstatSync(join(dir, "config")).isSymbolicLink());
+  assert.equal(readlinkSync(join(dir, "config", "settings.json")), join(fixture.gemini, "config", "settings.json"));
+  assert.equal(existsSync(join(dir, "config", AGY_MCP_CONFIG_FILE)), false);
+  assert.equal(statSync(dir).mode & 0o777, 0o700);
+  // Nothing in the operator's `~/.gemini` was written.
+  assert.deepEqual(snapshot(fixture.gemini), before);
+});
+
+test("a non-Resident private dir links the operator's whole config, MCP servers included", () => {
+  const fixture = operatorHome();
+  const dir = prepareAgyGeminiDir({ stateHome: fixture.stateHome, isolateMcp: false, sessionSkills: null, baseEnv: fixture.env });
+  assert.equal(readlinkSync(join(dir, "config")), join(fixture.gemini, "config"));
+});
+
+test("a rebuilt Resident dir drops a stale link to the operator's MCP config", () => {
+  const fixture = operatorHome();
+  prepareAgyGeminiDir({ stateHome: fixture.stateHome, isolateMcp: false, sessionSkills: null, baseEnv: fixture.env });
+  const dir = prepareAgyGeminiDir({ stateHome: fixture.stateHome, isolateMcp: true, sessionSkills: null, baseEnv: fixture.env });
+  assert.equal(lstatSync(join(dir, "config")).isSymbolicLink(), false);
+  assert.equal(existsSync(join(dir, "config", AGY_MCP_CONFIG_FILE)), false);
+});
+
+test("a session's skills sit beside the operator's in the private dir, and a skills change reaches them", () => {
+  const fixture = operatorHome();
+  const bundle = tempDir("agy-session-skills-");
+  mkdirSync(join(bundle, "mission-alpha"), { recursive: true });
+  writeFileSync(join(bundle, "mission-alpha", "SKILL.md"), "---\nname: mission-alpha\n---\n");
+  const before = snapshot(fixture.gemini);
+  const dir = prepareAgyGeminiDir({ stateHome: fixture.stateHome, isolateMcp: false, sessionSkills: bundle, baseEnv: fixture.env });
+  const skills = join(dir, "skills");
+  assert.ok(lstatSync(skills).isDirectory() && !lstatSync(skills).isSymbolicLink());
+  assert.deepEqual(readdirSync(skills).sort(), ["mission-alpha", "operator-skill"]);
+
+  mkdirSync(join(bundle, "mission-beta"), { recursive: true });
+  writeFileSync(join(bundle, "mission-beta", "SKILL.md"), "---\nname: mission-beta\n---\n");
+  assert.equal(refreshAgySessionSkills(fixture.stateHome, bundle, fixture.env), true);
+  assert.deepEqual(readdirSync(skills).sort(), ["mission-alpha", "mission-beta", "operator-skill"]);
+  assert.deepEqual(snapshot(fixture.gemini), before, "the operator's skills folder is untouched");
+  rmSync(bundle, { recursive: true, force: true });
+});
+
+test("a skills refresh for a launch with no private skills folder does nothing", () => {
+  const fixture = operatorHome();
+  assert.equal(refreshAgySessionSkills(fixture.stateHome, "/nowhere", fixture.env), false);
+});
+
+test("a private dir is refused before agy has ever run, so no conversation is born in a disposable folder", () => {
+  const fixture = operatorHome();
+  rmSync(join(fixture.gemini, "antigravity-cli"), { recursive: true, force: true });
+  assert.throws(
+    () => prepareAgyGeminiDir({ stateHome: fixture.stateHome, isolateMcp: true, sessionSkills: null, baseEnv: fixture.env }),
+    /agy acp --login/,
+  );
+  assert.equal(existsSync(join(fixture.stateHome, AGY_GEMINI_DIR)), false);
 });

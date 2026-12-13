@@ -8028,17 +8028,18 @@ export class Registry extends EventEmitter {
     // instance's local estimate. The basis is `reported` because Claude Code priced this itself, from rates the
     // account has and this repository does not.
     for (const model of models) {
+      const estimated = model.reportedCostUsd === null ? model.apiEquivalent ?? null : null;
       observeUsageRecorded({
         identity: `${noteKey}|${usage.turnId}|${model.modelId}`,
         usageOrigin: "authoring",
-        costBasis: model.reportedCostUsd === null ? "unpriced" : "reported",
+        costBasis: model.reportedCostUsd !== null ? "reported" : estimated ? "api-equivalent" : "unpriced",
         modelId: model.modelId,
         input: model.input,
         output: model.output,
         reasoningOutput: model.reasoningOutput,
         cacheRead: model.cacheRead,
         cacheWrite: model.cacheWrite,
-        costUsd: model.reportedCostUsd,
+        costUsd: model.reportedCostUsd ?? estimated?.costUsd ?? null,
         agent: s.agent,
         sessionId: s.id,
         conversationId: s.agentSessionId,

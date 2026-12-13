@@ -1,7 +1,7 @@
 import { isActiveTask } from "./task-status.ts";
 import { z } from "zod";
 
-import { capabilitiesFor, supportsSdkSkillInvocation } from "./harness-capabilities.ts";
+import { carriesMissionMcp, supportsSdkSkillInvocation } from "./harness-capabilities.ts";
 import type { LlmSpendRole } from "./llm-spend.ts";
 import type { AgentType, TaskStatus } from "./types.ts";
 import { TERMINAL_BACKEND_IDS } from "./terminal.ts";
@@ -1240,7 +1240,7 @@ export const PIPELINE_ENGINEER_SKILL = "engineer";
 export function supportsManagedPipelineHost(agent: AgentType): boolean {
   return (
     supportsSdkSkillInvocation(agent, PIPELINE_ENGINEER_SKILL) &&
-    capabilitiesFor(agent).mcp !== null
+    carriesMissionMcp(agent)
   );
 }
 

@@ -73,14 +73,17 @@ Messages are still delivered and inbox items are still filed while muted. For el
 [Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview).
 
 Pi is not offered: residents run on Claude Code, Codex and, while the `gemini-integration`
-[preview feature flag](feature-flags.md) is on, Gemini CLI. A profile can only be saved for a
+[preview feature flag](feature-flags.md) is on, Gemini (Antigravity). A profile can only be saved for a
 harness with an Agent SDK driver, and a Gemini profile cannot be saved or launched while the flag
 is off.
 
-A Gemini CLI resident runs on the embedded `gemini --acp` runtime. It has a
-[pinned MCP set](#what-a-run-starts) only, with no all-native-sources mode, and both compaction
-layers below. Its spend cap needs a priced model: Gemini's default is its `auto` router, whose
-model is unknown until it answers, so choose a model such as `gemini-2.5-pro` or clear the cap.
+A Gemini resident runs on Google's Antigravity CLI (`agy acp`), the only Gemini runtime. It has
+a [pinned MCP set](#what-a-run-starts) only, with no all-native-sources mode, and compaction
+before wakes (agy has no native backstop Mission Control can set). Its spend cap needs a priced
+model: each agy turn is valued at Google's published Standard rate for its model (Gemini 4 Neon,
+Carbon and Hydrogen at every thinking level), and a model with no such rate, such as Claude
+through Antigravity, records tokens with no price, so a profile with a cap on one is refused.
+Choose a Gemini 4 model or clear the cap.
 
 ## Built-in residents
 
@@ -813,14 +816,13 @@ The editor and every live-run surface name the active compaction layers:
   and replayed on resume, so a later catalog refresh cannot remove the configured backstop.
   Older sessions without a saved limit must resolve it from the catalog once.
   Codex's compact operation does not accept a focus instruction;
-  the focus field is used by Claude and Gemini CLI.
-- **Gemini CLI:** compaction before wakes and the native backstop are active. Gemini CLI's
-  Agent Client Protocol has no compaction request, so before a wake the resident is asked for a
-  summary (with the focus field), a new `gemini --acp` process opens a new conversation seeded
-  with that summary, and the old process stops with every MCP server it started. The
-  conversation id changes, and the resident's note, queue, goal and spend follow it. The native
-  backstop is Gemini CLI's own chat compression at the profile's threshold
-  (`model.compressionThreshold` in the run's private settings).
+  the focus field is used by Claude and Gemini.
+- **Gemini (Antigravity):** compaction before wakes is active; there is no native backstop,
+  because agy offers no threshold setting Mission Control may write. The Agent Client Protocol
+  has no compaction request, so before a wake the resident is asked for a summary (with the
+  focus field), a new `agy acp` process opens a new conversation seeded with that summary, and
+  the old process stops with every MCP server it started. The conversation id changes, and the
+  resident's note, queue, goal and spend follow it.
 
 #### Keeping the mission through compaction
 
@@ -1034,17 +1036,17 @@ resident's card does not offer the memory retro.
 Mission Control's own, which every resident always has.
 
 - **Server set** defaults to [All native sources (not pinned)](#all-native-sources) for new
-  Claude Code and Codex profiles, and to **Pinned at launch** for Gemini CLI, which offers only
+  Claude Code and Codex profiles, and to **Pinned at launch** for Gemini, which offers only
   the pinned set. Choose **Pinned at launch** to fix the server set across
   starts and resumes. Saved profiles keep their source mode, including older revisions that
   predate this choice and use the pinned set.
 - In pinned mode, **Inherit harness defaults** (on by default) adds every global server the harness configures
   when the resident launches: the user-scope `mcpServers` in Claude Code's `~/.claude.json` (or
   `$CLAUDE_CONFIG_DIR/.claude.json`), the `mcp_servers` in Codex's own `config.toml`, or the
-  `mcpServers` in Gemini CLI's `~/.gemini/settings.json` (or `$GEMINI_CLI_HOME/.gemini`). A Gemini
-  server that filters its tools, signs in through Google, sets its own `cwd`, skips approvals
-  (`trust`) or reads a `$VAR` from the environment is listed as unavailable to residents, naming
-  the field.
+  `mcpServers` in agy's `~/.gemini/config/mcp_config.json` (`serverUrl`, like `httpUrl`, is
+  streamable HTTP). A Gemini server that filters its tools, signs in through Google, sets its own
+  `cwd`, skips approvals (`trust`), sets more than one URL field or reads a `$VAR` from the
+  environment is listed as unavailable to residents, naming the field.
 - **Add an MCP server** adds one of those global servers, or a [custom server](#custom-mcp-servers)
   that applies to the profile's harness. With inheritance off, the resident starts with only the
   selection. A selected server that is also inherited starts once.
@@ -1122,19 +1124,14 @@ below apply to them and to Mission Control's server:
   cannot reintroduce the global configuration that the run's overlay replaced. This applies
   with and without a repository, at launch and on resume. A server that only the workspace's
   trusted `.codex/config.toml` (or a system or managed configuration) defines is switched off
-  for the run. On Gemini CLI the run's private `GEMINI_CLI_HOME` has a copy of your settings
-  without `mcpServers` or `mcp` and no extensions, the set arrives in the Agent Client Protocol
-  session, and `--allowed-mcp-server-names` names exactly Mission's server and the set, so a
-  workspace, system or extension server under any other name does not start. Every process start
+  for the run. On Gemini the run starts from a private `--gemini-dir` whose `config` folder leaves
+  out your `mcp_config.json`, and the set arrives in the Agent Client Protocol session, so none of
+  your own agy servers start beside it. Every process start
   mints its own credentials, including the new process a compaction or a clear starts.
 - A launch is refused, with the reason, when the set cannot be pinned: an inherited or selected
   global server residents cannot use, a custom server named like a global server of that harness,
   a selected server that no longer exists, a custom secret that is not set, or, on Codex, another
   configuration layer that changes one of the run's servers or forces a server on itself. On
-  Gemini CLI a start is refused when the workspace's `.gemini/settings.json`, Gemini's system
-  settings or its system defaults declare a server under one of the run's names, which Gemini
-  CLI would start beside the pinned copy, or when a remote server's transport is one the
-  installed Gemini CLI does not accept. On
   Claude Code a start is also refused when a server in the set does not connect, is switched off or
   waits on a login once Claude has started it, or when Claude cannot confirm the set within 60
   seconds; this applies equally to the relaunch Claude makes to recover from a lost login.

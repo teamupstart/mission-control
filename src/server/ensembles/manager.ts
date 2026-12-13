@@ -31,12 +31,11 @@ import {
 } from "@shared/protocol.ts";
 import type { Registry } from "../registry.ts";
 import { AGENT_TYPES, type AgentType, type Session } from "@shared/types.ts";
-import { harnessUnavailableWhy, supportsEffort } from "@shared/harness-capabilities.ts";
+import { carriesMissionMcp, harnessUnavailableWhy, supportsEffort } from "@shared/harness-capabilities.ts";
 import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { agentBinPresent } from "../dispatcher.ts";
 import { resolveDispatchEffort } from "../harnesses.ts";
-import { harnessFor } from "../harness/index.ts";
 import { missionMcpDescriptor } from "../mission-mcp.ts";
 import { cleanupAgentSubprocessEnv } from "../agent-subprocess-env.ts";
 import { resolveTaskRepoRoot } from "../repos.ts";
@@ -1016,7 +1015,7 @@ export class EnsembleManager {
           };
         }
       }
-      if (harnessFor(agent).mcp === null) {
+      if (!carriesMissionMcp(agent)) {
         return {
           ok: false,
           issues: [{ path: `roles.${index}.agent`, message: `${agent} cannot carry the required submission tool` }],

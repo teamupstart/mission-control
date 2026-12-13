@@ -9,7 +9,7 @@ import {
 } from "react";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { HARNESS_CAPABILITIES } from "@shared/harness-capabilities.ts";
-import { MODEL_CATALOG, modelLabel } from "@shared/model.ts";
+import { HARNESS_MODEL_CATALOG, modelLabel } from "@shared/model.ts";
 import { AGENT_TYPES, type AgentType } from "@shared/types.ts";
 import type {
   HarnessModelCatalog,
@@ -41,7 +41,7 @@ export function shippedModelCatalogs(): HarnessModelCatalogs {
     AGENT_TYPES.map((agent) => [
       agent,
       {
-        choices: [...MODEL_CATALOG[agent]],
+        choices: [...HARNESS_MODEL_CATALOG[agent]],
         source: "shipped",
         refreshedAt: null,
         problem: null,

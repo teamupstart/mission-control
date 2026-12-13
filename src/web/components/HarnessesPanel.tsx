@@ -102,6 +102,13 @@ function harnessPanelMeta(geminiEnabled: boolean): {
  *    `autoModeUnsupportedWhy` as its title - the sentence saying which of the two
  *    absences this is - so the reason is on the card, not just in the master row.
  */
+/** The clause about terminal dispatches, for a harness that has a terminal runtime at all. */
+function terminalTreatment(agent: AgentType): string {
+  return capabilitiesFor(agent).runtimes.includes("terminal")
+    ? "; terminal dispatches use the harness's own launch treatment instead"
+    : "";
+}
+
 function CardBadge({
   agent,
   label,
@@ -126,7 +133,7 @@ function CardBadge({
   if (!autoMode) return null;
   const tooltip = capabilities.permissionModes?.launchArgs
     ? `Dispatched ${label} sessions launch in ${modeLabel} permission mode via a launch flag, even while a folder-trust dialog hides the mode footer.`
-    : `Embedded ${label} dispatches start in ${modeLabel} through their driver; terminal dispatches use the harness's own launch treatment instead.`;
+    : `Embedded ${label} dispatches start in ${modeLabel} through their driver${terminalTreatment(agent)}.`;
   return (
     <Tooltip label={tooltip}>
       <span className="skill-badge skill-badge-always-on">auto mode on</span>
@@ -466,7 +473,8 @@ function HarnessCard({
         {/* Rendered only for a harness that DECLARES the runtime, never for one we hope
             will get a driver later: the row would be a toggle that changes nothing. The
             absence is stated in the card's note below, composed from the capability. */}
-        {!sdkWhy && resolved && (
+        {/* A harness with one runtime (Gemini runs on agy acp only) has nothing to choose. */}
+        {!sdkWhy && resolved && capabilitiesFor(agent).runtimes.length > 1 && (
           <>
             <label className="harness-card-field-label" htmlFor={runtimeId}>
               Runtime
@@ -651,7 +659,7 @@ export function HarnessesPanel({
             {autoSdkOnly.map((agent) => (
               <span key={agent}>
                 For {AGENT_IDENTITY[agent].label}, embedded dispatches apply that posture through
-                the driver; terminal dispatches use the harness's own launch treatment instead.{" "}
+                the driver{terminalTreatment(agent)}.{" "}
               </span>
             ))}
           </span>

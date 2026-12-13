@@ -8,7 +8,7 @@ import {
   normalizeGeminiTokenUsage,
 } from "../src/shared/gemini-pricing.ts";
 import { estimateGeminiApiUsage } from "../src/server/harness/gemini/pricing.ts";
-import { MODEL_CATALOG } from "../src/shared/model.ts";
+import { AGY_MODEL_CATALOG, MODEL_CATALOG } from "../src/shared/model.ts";
 import type { HarnessUsageEvent } from "../src/server/harness/types.ts";
 
 function usage(modelId: string | null, patch: Partial<HarnessUsageEvent> = {}): HarnessUsageEvent {
@@ -182,4 +182,26 @@ test("normalizeGeminiTokenUsage converts both GenAI API and CLI transcript envel
   assert.equal(normalizeGeminiTokenUsage({ input: 100, thoughts: -1 }), null);
   assert.equal(normalizeGeminiTokenUsage({ input: 100, thoughts: null }), null);
   assert.equal(normalizeGeminiTokenUsage({ output: 10 }), null);
+});
+
+test("every Gemini model in the agy catalog is priced at its base model's published rate", () => {
+  for (const { id } of AGY_MODEL_CATALOG) {
+    if (id.startsWith("claude-")) {
+      // Claude through Antigravity has no Google API rate: unpriced, never guessed.
+      assert.equal(geminiTokenPrice(id), null, id);
+      continue;
+    }
+    const base = id.replace(/-(low|medium|high)$/, "");
+    assert.ok(Object.hasOwn(GEMINI_STANDARD_PRICES, base), `missing base price for ${id}`);
+    assert.deepEqual(geminiTokenPrice(id), GEMINI_STANDARD_PRICES[base], id);
+  }
+  // Rates from Google's Standard paid tier, per 1M tokens: input, cached input, output.
+  const neon = (1_000_000 * 3 + 500_000 * 0.15 + 100_000 * 15) / 1_000_000;
+  const cost = estimateGeminiCostUsd("gemini-4-neon-high", { input: 1_000_000, cacheRead: 500_000, output: 100_000 });
+  assert.ok(Math.abs(cost! - neon) < 1e-12);
+  // No prompt-size tier: a 900k prompt is billed at the same rate.
+  const big = estimateGeminiCostUsd("gemini-4-hydrogen-low", { input: 900_000, cacheRead: 0, output: 0 });
+  assert.ok(Math.abs(big! - 900_000 * 1.5 / 1_000_000) < 1e-12);
+  // A suffix the catalog never lists is not stripped by pattern.
+  assert.equal(geminiTokenPrice("gemini-4-neon-xhigh"), null);
 });

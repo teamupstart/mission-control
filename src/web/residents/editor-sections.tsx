@@ -387,10 +387,7 @@ function ExecutionSection({ draft, update, changeHarness, useMcpDefault, disable
     {/* A system resident has no fallback: one must run on another harness, and only a harness
         that can withhold its built-in tools may run a system resident. */}
     {draft.identity.system !== true && <ResidentFallbackFields draft={draft} disabled={disabled}
-      onChange={(fallback) => {
-        const { fallback: _previous, ...execution } = draft.execution;
-        update("execution", fallback ? { ...execution, fallback } : execution);
-      }} />}
+      onChange={(fallback) => update("execution", { ...draft.execution, fallback })} />}
   </>);
 }
 

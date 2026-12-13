@@ -458,7 +458,7 @@ test("a harness with no skills is never owed a reload, however healthy the sessi
 test("a harness with skills but NO reload command is owed nothing either", () => {
   const cfg = { enabled: true, alwaysDraftPr: false, pullRequestSkillMarkdown: null, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, globalInstall: false, skills: {}, generation: 3, generationAt: 0 };
   const owed = AGENT_TYPES.filter((a) => capabilitiesFor(a).skills && !capabilitiesFor(a).skills!.reloadCommand);
-  assert.deepEqual(owed, ["codex"]);
+  assert.deepEqual(owed, ["codex", "gemini"], "Codex watches its directory; agy acp reads it when a session opens");
   for (const agent of owed) {
     const s = mkSession({ id: `sk-${agent}`, agent, state: "idle", hooksSeen: true, startedAt: null });
     assert.equal(reloadOwed(s, new Map(), cfg), false);
@@ -470,7 +470,7 @@ test("a harness with skills but NO reload command is owed nothing either", () =>
 test("the reload command comes from the harness, not from a shared constant", () => {
   // It is typed into a live pane, so it has exactly one definition - and that definition
   // is per-harness, which is what stops a second one inheriting Claude's slash vocabulary.
-  assert.deepEqual(skillsAgents(), ["claude", "pi", "gemini"]);
+  assert.deepEqual(skillsAgents(), ["claude", "pi"]);
   for (const agent of skillsAgents()) {
     const cmd = capabilitiesFor(agent).skills?.reloadCommand;
     assert.ok(cmd, `${agent} is in skillsAgents() so it must carry a reload command`);
@@ -685,15 +685,15 @@ test("resident MCP pinning is recorded only where scripts/probe-resident-mcp.ts 
     },
   });
   assert.equal(HARNESS_CAPABILITIES.pi.mcpSelection, null);
-  // Measured by scripts/probe-resident-mcp.ts: a private home without the operator's servers or
-  // extensions, the set in `session/new`, an allowlist of exactly those names, and a refusal
-  // when a workspace or system layer declares one of them. Pinned only.
+  // Measured by scripts/probe-antigravity.ts (spike answer 18): a private `--gemini-dir` whose
+  // `config` folder leaves out the operator's mcp_config.json, with the pinned set in
+  // `session/new`. Pinned only. agy has no compaction of its own to fall back on.
   assert.deepEqual(HARNESS_CAPABILITIES.gemini.mcpSelection, {
-    mechanism: "gemini-home-overlay",
+    mechanism: "agy-gemini-dir",
     secrets: "scoped-launcher",
     allNativeSources: null,
   });
-  assert.deepEqual(HARNESS_CAPABILITIES.gemini.residentCompaction, { betweenIterations: true, nativeBackstop: true });
+  assert.deepEqual(HARNESS_CAPABILITIES.gemini.residentCompaction, { betweenIterations: true, nativeBackstop: false });
 });
 
 test("resident skill isolation is explicitly unsupported until a full exact-set probe passes", () => {

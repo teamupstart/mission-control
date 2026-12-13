@@ -194,10 +194,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // With Phase 5 the default response lists per-session delivery for Claude, Codex and Pi.
   // GET /api/task-sources/config's default body gains `repositories: []`, what each source's blank
   // Repository field resolves to, for the editor's hint (no new route).
+  // Antigravity retires the Gemini MCP trust service from POST /api/setup/service.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   assert.equal(others.length, 590);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "436f8fd9aa025aa5ed6f2cce9c73fff18fcde1a8ac47f26d26d6d3e3e23e01b4");
+    "3425b645827a0091b7a0ff2efdc872f2c24ae2911cfa9f212529fb1d24353b9f");
 });
 
 function sourceFiles(dir: string): string[] {

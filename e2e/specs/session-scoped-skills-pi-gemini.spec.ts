@@ -7,13 +7,14 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import { recordsIn } from "../fixtures/records.ts";
 import { disableSessionScopedSkills, keepGlobalSkillLinks } from "../fixtures/skills-global-install.ts";
 
-// Session-scoped skills, Pi and Gemini CLI.
+// Session-scoped skills, Pi and Gemini (Antigravity).
 //
-// Each dispatched session gets a private skill folder through its harness's mechanism: Pi's
-// `--skill` on the terminal and `additionalSkillPaths` in the SDK, Gemini's private
-// `GEMINI_CLI_HOME` on both runtimes. No model tokens: the fake Pi SDK and fake Gemini record
-// what they were given, and a terminal launch is read off the wrapper the scripted terminal
-// boundary was handed.
+// The operator turns the preview on in Settings and dispatches a Pi or Gemini task; the
+// launched agent is handed its own skill folder by the mechanism its harness declares: Pi's
+// `--skill` on the terminal and `additionalSkillPaths` in the SDK, and for Gemini, which runs
+// on `agy acp` only, a private `--gemini-dir` whose `skills` folder is a real folder. No model
+// tokens: the fake Pi SDK and fake agy record what they were given, and a terminal launch is
+// read off the wrapper the scripted terminal boundary was handed.
 //
 // These cases keep the machine-wide links by turning the global install switch on first, so the
 // duplicate rule leaves every skill they deliver out of a folder. Each case removes one skill's
@@ -178,35 +179,27 @@ test.describe("Pi", () => {
   });
 });
 
-test.describe("Gemini CLI", () => {
-  test.use({
-    daemonEnv: {
-      MC_E2E_TERMINAL_BOUNDARY: "1",
-      MC_E2E_TERMINAL_AGENT: "gemini",
-      GEMINI_API_KEY: "e2e-mock-key",
-      MISSION_POLL_MS: "100",
-      MISSION_DISPATCH_HOOK_READY_MS: "50",
-      MISSION_DISPATCH_SETTLE_MS: "0",
-    },
-  });
+test.describe("Gemini (Antigravity)", () => {
+  test.use({ daemonEnv: { MISSION_POLL_MS: "100" } });
 
-  type Invocation = { argv: string[]; envHome: string | null; skills: { gemini: string[]; agents: string[] } };
   const acpLaunches = (daemon: DaemonHandle) =>
-    recordsIn<Invocation>(join(daemon.recordDir, "gemini")).filter((r) => r.argv.includes("--acp"));
+    recordsIn<{ argv: string[] }>(join(daemon.recordDir, "agy")).filter((r) => r.argv[0] === "acp");
+  const geminiDirOf = (argv: readonly string[]): string | null =>
+    argv.includes("--gemini-dir") ? argv[argv.indexOf("--gemini-dir") + 1]! : null;
 
-  /** A skill of the operator's own, in the operator's Gemini home: it must still load. */
+  /** A skill of the operator's own, in the operator's agy skills folder: it must still load. */
   function operatorSkill(daemon: DaemonHandle): string {
-    const dir = join(daemon.home, "gemini-home", ".gemini", "skills", "operator-own");
+    const dir = join(daemon.home, ".gemini", "skills", "operator-own");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "SKILL.md"), "---\nname: operator-own\ndescription: The operator's own skill.\n---\nSay hi.\n");
     return dirname(dir);
   }
 
   async function turnOnGemini(page: Page, daemon: DaemonHandle): Promise<void> {
-    await turnOn(page, daemon, "gemini", /^Gemini CLI and SDK:/, "Gemini CLI and SDK: on");
+    await turnOn(page, daemon, "gemini", /^Gemini via Antigravity CLI:/, "Gemini via Antigravity CLI: on");
   }
 
-  test("a dispatched Gemini ACP session loads its own skills beside the operator's", async ({ dashboard, daemon }) => {
+  test("a Gemini session loads its own skills beside the operator's from a private --gemini-dir, and a toggle reaches its folder", async ({ dashboard, daemon }) => {
     const operatorSkills = operatorSkill(daemon);
     await turnOnGemini(dashboard, daemon);
     const skill = await firstSkill(daemon);
@@ -214,75 +207,54 @@ test.describe("Gemini CLI", () => {
     await dropLinks(daemon, skill, ["gemini-skills", "codex-skills"]);
     await dispatch(dashboard, daemon, "gemini", "Summarize the readme");
 
-    await expect.poll(() => acpLaunches(daemon).length, { message: "the fake Gemini started over ACP" }).toBeGreaterThan(0);
+    await expect.poll(() => acpLaunches(daemon).length, { message: "the fake agy started over ACP" }).toBeGreaterThan(0);
     const launched = acpLaunches(daemon)[0]!;
-    // The private home, with the session's copy and the operator's own skill both loadable.
-    expect(launched.envHome).toMatch(/gemini-home$/);
-    expect(launched.envHome).not.toBe(join(daemon.home, "gemini-home"));
-    expect(launched.skills.gemini).toEqual([`mission-${skill.id}`, "operator-own"].sort());
-    const overlaySkills = join(launched.envHome!, ".gemini", "skills");
-    const folder = dirname(realpathSync(join(overlaySkills, `mission-${skill.id}`, "SKILL.md")));
+    // A private agy dir of the launch's own, never the operator's `~/.gemini`.
+    const geminiDir = geminiDirOf(launched.argv);
+    expect(geminiDir).toMatch(/agy-gemini-dir$/);
+    expect(geminiDir).not.toBe(join(daemon.home, ".gemini"));
+    // Its `skills` is a real folder: the session's copy and a link to the operator's own skill.
+    const skills = join(geminiDir!, "skills");
+    const stat = lstatSync(skills);
+    expect(stat.isDirectory() && !stat.isSymbolicLink()).toBe(true);
+    expect(listed(skills)).toEqual([`mission-${skill.id}`, "operator-own"].sort());
+    expect(readlinkSync(join(skills, "operator-own"))).toBe(join(operatorSkills, "operator-own"));
+    const folder = dirname(realpathSync(join(skills, `mission-${skill.id}`, "SKILL.md")));
     expect(dirname(folder).startsWith(sessionSkillsRoot(daemon))).toBe(true);
     const manifest = manifestOf(dirname(folder));
     expect([manifest.agent, manifest.owner.kind, manifest.skills]).toEqual(["gemini", "session", [skill.id]]);
+    // agy's conversation store is the operator's, so a later resume finds the conversation.
+    expect(readlinkSync(join(geminiDir!, "antigravity-cli"))).toBe(join(daemon.home, ".gemini", "antigravity-cli"));
     // The operator's own folder is untouched: no copy, no link of ours.
     expect(listed(operatorSkills)).toEqual(["operator-own"]);
-    await evidence("gemini-acp", { launched, manifest });
-  });
+    await evidence("gemini-acp", { argv: launched.argv, skills: listed(skills), manifest });
 
-  test("a Gemini terminal session's private home carries its folder, and a toggle reaches it", async ({ dashboard, daemon }) => {
-    const operatorSkills = operatorSkill(daemon);
-    await turnOnGemini(dashboard, daemon);
-    await useRuntime(daemon, "gemini", "terminal");
-    const skill = await firstSkill(daemon);
-    await keepGlobalSkillLinks(daemon);
-    await dropLinks(daemon, skill, ["gemini-skills", "codex-skills"]);
-    await dispatch(dashboard, daemon, "gemini", "Draft release notes");
-
-    await expect.poll(() => terminalWrapper(daemon)?.text.length ?? 0).toBeGreaterThan(0);
-    const wrapper = terminalWrapper(daemon)!;
-    const home = join(dirname(wrapper.path), "gemini-home");
-    expect(wrapper.text).toContain("GEMINI_CLI_HOME");
-    expect(wrapper.text).toContain(home);
-    // Skills alone ask for no trust: no Mission server rides a ship task without a Workflow.
-    const skills = join(home, ".gemini", "skills");
-    const stat = lstatSync(skills);
-    expect(stat.isDirectory() && !stat.isSymbolicLink()).toBe(true);
-    expect(listed(skills)).toContain(`mission-${skill.id}`);
-    expect(listed(skills)).toContain("operator-own");
-    expect(readlinkSync(join(skills, "operator-own"))).toBe(join(operatorSkills, "operator-own"));
-    const folder = dirname(readlinkSync(join(skills, `mission-${skill.id}`)));
-    expect(manifestOf(folder).owner.kind).toBe("launch-home");
-    expect(listed(operatorSkills)).toEqual(["operator-own"]);
-
-    // The operator turns the skill off in Settings > Skills: the copy and its link both go.
+    // The operator turns the skill off in Settings > Skills. The panel says when a Gemini session
+    // sees it: agy acp has no reload command, so the session's folder drops the skill now and agy
+    // reads the change when the session next launches or resumes.
     await dashboard.goto(`${daemon.baseURL}/#/settings/skills`);
+    await expect(dashboard.getByText(/Gemini \(Antigravity\) sessions load changes when they next launch or resume\./)).toBeVisible();
     const row = dashboard.getByRole("checkbox", { name: new RegExp(`^Enable /${skill.name} in every`) });
     await expect(row).toBeChecked();
     await row.uncheck();
-    await expect.poll(() => listed(skills).includes(`mission-${skill.id}`), { message: "the toggle reached the session's home" }).toBe(false);
-    expect(listed(folder)).not.toContain(`mission-${skill.id}`);
+    await expect.poll(() => manifestOf(dirname(folder)).skills.includes(skill.id), { message: "the toggle reached the session's folder" }).toBe(false);
     expect(listed(skills)).toContain("operator-own");
-    await evidence("gemini-terminal", { home, skills: listed(skills), folder, manifest: manifestOf(folder) });
-    // Back on: the reconciler links it machine-wide again, and the duplicate rule keeps it out of
-    // the folder. (This daemon's link folders are its own, apart from the operator's Gemini
-    // home; on a real machine they are the same folder, which the private home mirrors.)
-    await row.check();
-    await expect.poll(() => existsSync(join(daemon.home, "gemini-skills", `mission-${skill.id}`))).toBe(true);
-    await expect.poll(() => manifestOf(folder).skills.includes(skill.id)).toBe(false);
-    expect(listed(folder)).not.toContain(`mission-${skill.id}`);
+    expect(listed(operatorSkills)).toEqual(["operator-own"]);
+    if (process.env.MC_E2E_EVIDENCE) {
+      mkdirSync(EVIDENCE, { recursive: true });
+      await dashboard.screenshot({ path: join(EVIDENCE, "gemini-skills-panel.png") });
+    }
   });
 
-  test("with the flag explicitly off, a Gemini ACP session loads the operator's skills as before and no folder is made", async ({ dashboard, daemon }) => {
+  test("with session-scoped skills explicitly off, a Gemini session runs on the operator's own agy dir and no folder is made", async ({ dashboard, daemon }) => {
     await disableSessionScopedSkills(daemon);
     operatorSkill(daemon);
     await turnOnGemini(dashboard, daemon);
     await dispatch(dashboard, daemon, "gemini", "Count the files");
     await expect.poll(() => acpLaunches(daemon).length).toBeGreaterThan(0);
     const launched = acpLaunches(daemon)[0]!;
-    // No standing instructions and no folder: no private home at all, the operator's own applies.
-    expect(launched.envHome).toBe(join(daemon.home, "gemini-home"));
-    expect(launched.skills.gemini).toEqual(["operator-own"]);
+    // No skill folder and no Resident: no private dir at all, so agy reads the operator's own.
+    expect(geminiDirOf(launched.argv)).toBeNull();
     expect(existsSync(join(daemon.home, "session-skills"))).toBe(false);
   });
 });

@@ -1,5 +1,3 @@
-import { resolveOwnedRuntime } from "@shared/owned-runtime.mjs";
-import { currentOwnedRuntime } from "./owned-runtime.ts";
 import { markOperatorRequest, operatorAnswerLevel, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
 import { injectionFingerprint } from "./injections.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
@@ -50,6 +48,7 @@ import type {
 } from "@shared/types.ts";
 import {
   capabilitiesFor,
+  carriesMissionMcp,
   harnessUnavailableWhy,
   skillCommand,
 } from "@shared/harness-capabilities.ts";
@@ -157,7 +156,6 @@ import type { LaunchTurnMarker } from "./launch-presentation.ts";
 import { hasBin, resolveBinPath, run, type RunResult } from "./util/exec.ts";
 import { sleep } from "./util/timers.ts";
 import { prepareCodexLaunch, readCodexTerminalConfig } from "./harness/codex/launch.ts";
-import { prepareGeminiLaunch } from "./harness/gemini/launch.ts";
 import { preparePiLaunch } from "./harness/pi/launch.ts";
 import {
   checkPipelineCommissionReadiness,
@@ -1056,25 +1054,7 @@ export class Dispatcher {
         });
         const undeliveredSkills = undeliveredSkillProblem(task.agent, sessionSkills, requiredSkillIds);
         if (undeliveredSkills) throw new Error(undeliveredSkills);
-        // oxlint-disable-next-line repository/agent-comparison -- This dispatch adapter assembles Gemini launch hooks.
-        const geminiLaunch = task.agent === "gemini"
-          ? prepareGeminiLaunch(
-              stateHome,
-              process.env,
-              resolveOwnedRuntime(currentOwnedRuntime()),
-              {
-                cwd: wt.path,
-                // Mission's server for this launch alone, in its private Gemini home; the
-                // operator's own registration is replaced for this launch, not used.
-                descriptor: missionMcp ? await (this.deps.missionMcpDescriptor ?? missionMcpDescriptor)(wt.path, stateHome) : null,
-                // Out of band, beside every GEMINI.md it loads: the same channel the embedded
-                // runtime uses, so the block is not also in turn one (`standingPrefix`).
-                standingInstructions: standing.mechanism === "gemini-home-memory" ? standing.text : "",
-                sessionSkills: sessionSkills.directory,
-              },
-            )
-          : { args: [] as string[], env: {} as Record<string, string>, instrumented: true, missionMcp: false };
-        const launchEnv = { ...advisorEnv, ...geminiLaunch.env };
+        const launchEnv = { ...advisorEnv };
         const askChannel = await askChannelContribution(task.agent, missionMcp, wt.path, stateHome);
         // Refuse incomplete ask-channel setup before the session can start.
         if (askChannel.unavailable) throw new Error(askChannel.unavailable);
@@ -1105,7 +1085,7 @@ export class Dispatcher {
         const sessionSkillArgs = sessionSkills.args;
         // A harness delivering through its own private home (Codex's `CODEX_HOME`) is handed it
         // here, on the same channel as every other launch-scoped variable.
-        return { stateHome, advisorEnv: { ...launchEnv, ...sessionSkills.env }, codexLaunch, geminiLaunch, askChannel, leadingArgs: [
+        return { stateHome, advisorEnv: { ...launchEnv, ...sessionSkills.env }, codexLaunch, askChannel, leadingArgs: [
           ...(model ? ["--model", model] : []),
           ...effortArgs,
           ...advisorArgs,
@@ -1114,7 +1094,6 @@ export class Dispatcher {
           ...extraDirArgs,
           ...sessionSkillArgs,
           ...codexLaunch.args,
-          ...geminiLaunch.args,
           ...(terminalGuidance?.args ?? []),
         ] };
       })();
@@ -1217,7 +1196,7 @@ export class Dispatcher {
         noteLaunchedFromBacklog();
         return;
       }
-      const { stateHome, advisorEnv, codexLaunch, geminiLaunch, askChannel, leadingArgs } = terminal!;
+      const { stateHome, advisorEnv, codexLaunch, askChannel, leadingArgs } = terminal!;
       // Pi is the one harness with no file channel: Claude and Codex load the worktree's
       // root doc themselves, and the committed `.agents/memory` reference line rides in
       // on it, but Pi's only channel is turn one. So the pointer is composed INTO the
@@ -1258,7 +1237,7 @@ export class Dispatcher {
       // A launch registration is reported by the builders that actually produced it.
       // A machine install rides no argv: reuse the pre-worktree probe's answer.
       const missionMcpRegistered = missionTools?.mechanism === "mcp-client"
-        ? codexLaunch.missionMcp || askChannel.missionMcp || geminiLaunch.missionMcp
+        ? codexLaunch.missionMcp || askChannel.missionMcp
         : toolsAvailability?.available === true;
       if (missionMcp && !missionMcpRegistered) {
         throw new Error(
@@ -1417,7 +1396,7 @@ export class Dispatcher {
       const ready = await this.awaitReady(
         wt.path,
         discovered,
-        codexLaunch.instrumented && geminiLaunch.instrumented,
+        codexLaunch.instrumented,
       );
       // Before anything reads or writes the task's terminal fields: a replacement that took the
       // task during the wait owns them.
@@ -2453,8 +2432,9 @@ export class Dispatcher {
     // DESCRIPTOR. Only a harness with an MCP client can register one, and Pi's driver refuses
     // a descriptor rather than dropping it, so handing it one would be a launch option
     // nothing could honour.
-    const harnessMcp = capabilitiesFor(task.agent).mcp;
-    const mcp = harnessMcp
+    // `missionTools`, not the machine-wide `mcp` registration: Gemini on agy has no such
+    // registration and still takes Mission's server per session (`carriesMissionMcp`).
+    const mcp = carriesMissionMcp(task.agent)
       ? await (this.deps.missionMcpDescriptor ?? missionMcpDescriptor)(wt.path, stateHome)
       : null;
     // Installed-extension harnesses already passed missionToolsAvailability before

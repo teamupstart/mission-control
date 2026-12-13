@@ -1627,7 +1627,8 @@ them and never edits another phase's entry:
   An older build never drops what a newer one wrote: request bodies stay strictly validated, the
   store carries every stored section or field the request does not know forward on edit
   (`preserveUnknownResidentSettings`), and settings snapshots carry and restore each revision as
-  stored.
+  stored. The store clears a fallback that uses the primary harness when reading a revision
+  written by the earlier buggy save or when merging an omitted fallback.
 - `RESIDENT_EDITOR_SECTIONS` (`src/web/residents/editor-sections.tsx`) - how each section is
   edited on `#/residents`, keyed by the same section id. The editor and create API use the
   section registry and share the MCP creation default. A new profile defaults to all native

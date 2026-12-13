@@ -4,11 +4,11 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } 
 import { join, resolve } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 
-// The session launch path an operator reaches when they dispatch an embedded Gemini CLI session
-// with session-scoped skills on: the real `SdkSupervisor`, the real registry, the shipped Gemini
-// ACP driver, and the browser suite's fake `gemini` binary in place of the CLI (no model, no
-// tokens). The launch's private Gemini home cannot be written. The session's skill folder rides
-// only in that home, so the launch has to fail instead of starting a session without it.
+// The session launch path an operator reaches when they dispatch a Gemini session on agy acp
+// with session-scoped skills on: the real `SdkSupervisor`, the real registry, the shipped agy
+// ACP driver, and the browser suite's fake `agy` binary in place of the CLI (no model, no
+// tokens). The launch's private `--gemini-dir` cannot be written. The session's skill folder
+// rides only in that dir, so the launch has to fail instead of starting a session without it.
 
 const home = tempDir("gemini-acp-skill-folder-launch-");
 const catalogDir = join(home, "catalog");
@@ -20,14 +20,16 @@ process.env.CLAUDE_SKILLS_DIR = join(home, "claude-skills");
 process.env.CODEX_SKILLS_DIR = join(operatorGemini, ".agents", "skills");
 process.env.GEMINI_SKILLS_DIR = join(operatorGemini, ".gemini", "skills");
 process.env.PI_SKILLS_DIR = join(home, "pi-skills");
-process.env.GEMINI_CLI_HOME = operatorGemini;
+// The operator's agy has run here, so only the unwritable private dir can refuse the launch.
+process.env.HOME = operatorGemini;
+mkdirSync(join(operatorGemini, ".gemini", "antigravity-cli"), { recursive: true });
 process.env.MC_E2E_RECORD_DIR = recordDir;
-// The browser suite's fake `gemini`, behind a wrapper so the locator finds an executable.
-const fakeGemini = join(home, "bin", "gemini");
+// The browser suite's fake `agy`, behind a wrapper so the locator finds an executable.
+const fakeAgy = join(home, "bin", "agy");
 mkdirSync(join(home, "bin"), { recursive: true });
-writeFileSync(fakeGemini, `#!/bin/sh\nexec "${process.execPath}" "${resolve("e2e/fixtures/fake-gemini.mjs")}" "$@"\n`);
-chmodSync(fakeGemini, 0o755);
-process.env.MISSION_GEMINI_BIN = fakeGemini;
+writeFileSync(fakeAgy, `#!/bin/sh\nexec "${process.execPath}" "${resolve("e2e/fixtures/fake-agy.mjs")}" "$@"\n`);
+chmodSync(fakeAgy, 0o755);
+process.env.MISSION_AGY_BIN = fakeAgy;
 
 const { Registry } = await import("../src/server/registry.ts");
 const { SdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
@@ -53,16 +55,16 @@ setSkillsConfig({ enabled: true, defaultSkillEnabled: true, skills: { alpha: tru
 assert.equal(applyFeatureFlagIntent({ kind: "flag", id: SESSION_SCOPED_SKILLS_FLAG_ID, enabled: true }).ok, true);
 
 function acpRequests(): string[] {
-  const dir = join(recordDir, "gemini-acp");
+  const dir = join(recordDir, "agy-acp");
   return existsSync(dir) ? readdirSync(dir) : [];
 }
 
-test("an embedded Gemini launch whose private home cannot be written fails, and no session starts without its skill folder", async () => {
-  // A state home the launch can write its policy into, holding a FILE where the private
-  // `GEMINI_CLI_HOME` belongs: the overlay, and so the session's skill folder, cannot be made.
+test("a Gemini launch whose private --gemini-dir cannot be written fails, and no session starts without its skill folder", async () => {
+  // A state home holding a FILE where the private `--gemini-dir` belongs: the dir, and so the
+  // session's skill folder, cannot be made.
   const stateHome = join(home, "agent-state");
   mkdirSync(stateHome, { recursive: true });
-  writeFileSync(join(stateHome, "gemini-home"), "");
+  writeFileSync(join(stateHome, "agy-gemini-dir"), "");
   const cwd = tempDir("gemini-acp-skill-folder-cwd-");
   const registry = new Registry();
   const supervisor = new SdkSupervisor(registry);
@@ -84,9 +86,9 @@ test("an embedded Gemini launch whose private home cannot be written fails, and 
     } catch (err) {
       outcome = `rejected: ${err instanceof Error ? err.message : String(err)}`;
     }
-    assert.match(outcome, /^rejected: Gemini CLI's private home could not be written, so this session's skill folder cannot reach it/);
+    assert.match(outcome, /^rejected: agy's private configuration could not be written, so this session's skill folder cannot reach it/);
     assert.deepEqual(registry.sessionList().filter((s) => s.agent === "gemini").map((s) => s.id), [], "no Gemini session is registered");
-    assert.deepEqual(acpRequests(), [], "the Gemini CLI was never asked to start a session");
+    assert.deepEqual(acpRequests(), [], "agy was never asked to start a session");
   } finally {
     await supervisor.stopAll(50);
   }

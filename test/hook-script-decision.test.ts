@@ -101,57 +101,47 @@ test("Claude ignores block replies for unrelated events and pre-tool payloads", 
 
 const refreshReason = "Refresh the Pull Request skill and prepare the edit again.";
 const staleEditReply = { status: 200, body: JSON.stringify({ decision: "block", reason: refreshReason }) };
-for (const fixture of [
-  {
-    name: "Codex", agent: "codex", hook: "../hooks/codex-hook.mjs", before: "PreToolUse", after: "PostToolUse",
-    tool: "Bash", ordinary: "",
-    denied: { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: refreshReason } },
-  },
-  {
-    name: "Gemini", agent: "gemini", hook: "../hooks/gemini-hook.mjs", before: "BeforeTool", after: "AfterTool",
-    tool: "run_shell_command", ordinary: "{}\n",
-    denied: { decision: "deny", reason: refreshReason },
-  },
-]) {
-  test(`${fixture.name} terminal hook forwards PR edit digests and refuses stale edits in its native format`, async () => {
-    const hook = fileURLToPath(new URL(fixture.hook, import.meta.url));
-    const stale = "a".repeat(64);
-    const current = "b".repeat(64);
-    const send = (event: string, digest: string | null, reply: { status: number; body?: string }) => runHook(event, reply, {
-      hook,
-      payload: {
-        tool_name: fixture.tool,
-        tool_input: {
-          command: digest === null
-            ? "gh pr view https://github.com/owner/repo/pull/12"
-            : `MISSION_PR_WRITING_DIGEST=${digest} gh pr edit https://github.com/owner/repo/pull/12 --body-file description.md`,
-        },
+test("Codex terminal hook forwards PR edit digests and refuses stale edits in its native format", async () => {
+  const hook = fileURLToPath(new URL("../hooks/codex-hook.mjs", import.meta.url));
+  const stale = "a".repeat(64);
+  const current = "b".repeat(64);
+  const denied = { hookSpecificOutput: {
+    hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: refreshReason,
+  } };
+  const send = (event: string, digest: string | null, reply: { status: number; body?: string }) => runHook(event, reply, {
+    hook,
+    payload: {
+      tool_name: "Bash",
+      tool_input: {
+        command: digest === null
+          ? "gh pr view https://github.com/owner/repo/pull/12"
+          : `MISSION_PR_WRITING_DIGEST=${digest} gh pr edit https://github.com/owner/repo/pull/12 --body-file description.md`,
       },
-    });
-    for (const [event, digest, reply, stdout] of [
-      [fixture.before, stale, staleEditReply, `${JSON.stringify(fixture.denied)}\n`],
-      [fixture.before, current, { status: 204 }, fixture.ordinary],
-      [fixture.after, stale, staleEditReply, fixture.ordinary],
-      [fixture.before, null, staleEditReply, fixture.ordinary],
-    ] as const) {
-      const result = await send(event, digest, reply);
-      assert.equal(result.code, 0);
-      assert.equal(result.stderr, "");
-      assert.equal(result.stdout, stdout);
-      assert.equal(result.received.length, 1);
-      const { method, path, body } = result.received[0]!;
-      assert.equal(method, "POST");
-      assert.equal(path, `/hooks/${event}`);
-      const isEdit = event === fixture.before && digest !== null;
-      assert.partialDeepStrictEqual(body, {
-        agent: fixture.agent, event, sessionId: "agent-1", cwd: "/repo", toolName: fixture.tool,
-        ...(isEdit ? { pullRequestEdit: { writingDigest: digest, targetPullRequest: { repository: "owner/repo", number: 12 } } } : {}),
-      });
-      assert.equal("pullRequestEdit" in (body as Record<string, unknown>), isEdit);
-      assert.equal(JSON.stringify(body).includes("description.md"), false);
-    }
+    },
   });
-}
+  for (const [event, digest, reply, stdout] of [
+    ["PreToolUse", stale, staleEditReply, `${JSON.stringify(denied)}\n`],
+    ["PreToolUse", current, { status: 204 }, ""],
+    ["PostToolUse", stale, staleEditReply, ""],
+    ["PreToolUse", null, staleEditReply, ""],
+  ] as const) {
+    const result = await send(event, digest, reply);
+    assert.equal(result.code, 0);
+    assert.equal(result.stderr, "");
+    assert.equal(result.stdout, stdout);
+    assert.equal(result.received.length, 1);
+    const { method, path, body } = result.received[0]!;
+    assert.equal(method, "POST");
+    assert.equal(path, `/hooks/${event}`);
+    const isEdit = event === "PreToolUse" && digest !== null;
+    assert.partialDeepStrictEqual(body, {
+      agent: "codex", event, sessionId: "agent-1", cwd: "/repo", toolName: "Bash",
+      ...(isEdit ? { pullRequestEdit: { writingDigest: digest, targetPullRequest: { repository: "owner/repo", number: 12 } } } : {}),
+    });
+    assert.equal("pullRequestEdit" in (body as Record<string, unknown>), isEdit);
+    assert.equal(JSON.stringify(body).includes("description.md"), false);
+  }
+});
 
 test("a daemon that is down neither blocks the prompt nor fails the hook", async () => {
   // Nothing is listening on this port: the script must still print nothing and exit 0.

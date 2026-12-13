@@ -156,3 +156,14 @@ test("effectiveContextWindow floors the window up to the tier the observed token
   // Beyond every known tier: fall back to the raw count so % pegs at 100, not more.
   assert.equal(effectiveContextWindow(200_000, 1_200_000), 1_200_000);
 });
+
+test("a Gemini Resident can hold a spend cap on a priced agy model and not on an unpriced one", () => {
+  // agy's per-turn ledger rows are valued at Google's published rate when the model has one.
+  for (const model of ["gemini-4-neon-high", "gemini-4-carbon-medium", "gemini-4-hydrogen-low", "gemini-2.5-pro"]) {
+    assert.equal(residentModelSpendAvailable("gemini", model), true, model);
+  }
+  // Claude through agy and unknown ids have no Google rate, so a cap could never be measured.
+  for (const model of [null, "claude-opus-5-5-high", "claude-sonnet-5-5-medium", "gemini-9-unknown"]) {
+    assert.equal(residentModelSpendAvailable("gemini", model), false, String(model));
+  }
+});

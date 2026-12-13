@@ -1971,7 +1971,14 @@ refusal. The daemon retries the same frozen input after progressive delays of 1,
 then at most 60 seconds, without consuming the correction budget. A restart preserves the window
 and pending retry. When the window ends, the run pauses in `infrastructure_error`; an explicit
 infrastructure retry starts a new bounded operation. Provider token or quota exhaustion instead
-pauses immediately in `provider_token_exhausted` and shows the error to the operator. Local CLI
+pauses immediately in `provider_token_exhausted` and shows the error to the operator. With **Workflow Persona model fallback** enabled in
+**Settings > Feature flags**, a Claude account usage limit starts a fresh Codex Persona review
+with the same submission evidence. Codex uses its configured Persona model resolution and
+provider-default effort. Each attempt records its actual provider and model. A context limit
+still pauses the review, as does a usage limit on Codex. Enabling the preview or starting
+the daemon with it enabled also resumes submissions blocked by a confirmed Claude quota
+failure, including older runs whose provider retry window expired. **Enable all feature flags**
+includes this preview. An explicit off choice for Workflow Persona model fallback takes precedence. Local CLI
 timeouts, process failures, parse errors, and contract violations keep their existing bounded
 policy. Rejected responses remain inspectable on the attempt. When the 64,000-byte
 retention limit clips a first rejected reply, the engine saves its fitted correction with

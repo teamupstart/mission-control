@@ -1,6 +1,6 @@
 import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
 import { isRepositoryReviewProvider, PERSONA_WORKLOAD_PROMPT_CHARS } from "@shared/repository-access.ts";
-import { ProviderFailure, type ProviderFailureKind } from "../llm/provider-failure.ts";
+import { usageFallbackRunner, isUsageExhaustion, ProviderFailure, type ProviderFailureKind } from "../llm/provider-failure.ts";
 import { LOCAL_INSPECTOR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { LocalInspectorReviewSchema, type LocalInspectorReview } from "@shared/inspector-review.ts";
 import { getInspectorConfig, liveInspectorExecution } from "../inspector/config.ts";
@@ -10,7 +10,7 @@ import type { WorkflowCommandArtifactService } from "./command-artifacts.ts";
 import { RepositoryReview } from "./repository-review.ts";
 import type { PersonaWorkloadExecutor } from "./persona-workload/contracts.ts";
 import { PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { featureEnabled } from "../feature-flags/index.ts";
+import { featureEnabled, onFeatureFlagsChanged } from "../feature-flags/index.ts";
 import { workflowPublicationTree } from "@shared/workflow-publication.ts";
 import { CodeRabbitReviewSummarySchema } from "@shared/protocol.ts";
 import { resolveCodeRabbitComparison } from "./coderabbit.ts";
@@ -580,16 +580,29 @@ export class WorkflowEngine {
     this.stackDiffBase = options.stackDiffBase ?? (async () => null);
   }
 
+  private stopWatchingFallback?: () => void;
+
   start(): void {
     if (!this.stopped) return;
     this.stopped = false;
     this.checkShutdown = new AbortController();
+    let enabled = featureEnabled("workflow-persona-model-fallback");
+    this.stopWatchingFallback = onFeatureFlagsChanged(() => {
+      const next = featureEnabled("workflow-persona-model-fallback");
+      const newlyEnabled = next && !enabled;
+      enabled = next;
+      if (newlyEnabled) {
+        for (const run of this.store.listOpenRunMetadata()) this.recoverBlockedQuota(run);
+        this.wake();
+      }
+    });
     this.recover();
     this.wake();
   }
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.stopWatchingFallback?.();
     this.checkShutdown.abort();
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
     this.wakeTimer = null;
@@ -1224,7 +1237,10 @@ export class WorkflowEngine {
     }
     // Finalize execution before the claim and reuse it for the record, the launch and
     // every call this attempt bills. A skipped judge never probes a catalog.
-    let execution = resolveWorkflowNodeExecution(node, this.resolveExecution);
+    const resolveReview = () => initial.reviewInput?.fallbackRunner
+      ? resolvePersonaExecution({ runner: initial.reviewInput.fallbackRunner, model: null })
+      : resolveWorkflowNodeExecution(node, this.resolveExecution);
+    let execution = resolveReview();
     const catalog = execution.model.source === "default"
       ? ensureProviderModelCatalog(execution.runner.id)
       : undefined;
@@ -1236,7 +1252,7 @@ export class WorkflowEngine {
       run = fresh.run;
       if (this.settleOperatorDecisionHold(fresh.submission) || this.holdForOperatorDecisions(run, fresh.submission)) return;
       if (skipDisabled(run)) return;
-      execution = resolveWorkflowNodeExecution(node, this.resolveExecution);
+      execution = resolveReview();
     }
     const effort = execution.effort?.level ?? null;
     // Still run at the provider default - a CLI would reject the level - but never silently:
@@ -1393,7 +1409,7 @@ export class WorkflowEngine {
               ? null
               : "persona_parse",
           this.now(),
-          callResult.providerFailure === "turn_limit" ? callResult.error ?? undefined : undefined,
+          (callResult.providerFailure === "turn_limit" || callResult.providerFailure === "token_exhausted") ? callResult.error ?? undefined : undefined,
         );
       },
     };
@@ -2267,7 +2283,13 @@ export class WorkflowEngine {
       this.onRunChanged(runId);
       return;
     }
-    this.store.finishAttempt(attempt.id, { state: "error", error: reason }, this.now());
+    const failed = this.store.finishAttempt(attempt.id, { state: "error", error: reason }, this.now());
+    if (featureEnabled("workflow-persona-model-fallback") && this.canFallBack(failed)) {
+      this.store.queuePersonaFallback(runId, [failed], null, this.now());
+      this.onRunChanged(runId);
+      this.wake();
+      return;
+    }
     this.store.setSubmissionState(submission.id, "failed", this.now());
     this.store.setRunState(runId, "blocked", "provider_token_exhausted", {
       nodeId: attempt.nodeId, error: reason,
@@ -2735,10 +2757,36 @@ export class WorkflowEngine {
     this.onRunChanged(submission.runId);
   }
 
+  private canFallBack(attempt: WorkflowNodeAttempt): boolean {
+    return usageFallbackRunner(attempt.runner) !== null && !!attempt.reviewInput && !attempt.reviewInput.fallbackRunner
+      && isUsageExhaustion(attempt.error ?? "");
+  }
+
+  private recoverBlockedQuota(run: WorkflowRunMetadata): void {
+    if (run.status !== "blocked"
+      || (run.currentPhase !== "infrastructure_error" && run.currentPhase !== "provider_token_exhausted")
+      || !run.gateState || typeof run.gateState !== "object" || Array.isArray(run.gateState)
+      || typeof run.gateState.error !== "string" || !isUsageExhaustion(run.gateState.error)) return;
+    const submission = this.store.latestSubmission(run.id);
+    if (submission?.status !== "failed") return;
+    const latest = new Map<string, WorkflowNodeAttempt>();
+    for (const attempt of this.store.listAttempts(submission.id)) {
+      if ((latest.get(attempt.nodeId)?.attempt ?? 0) < attempt.attempt) latest.set(attempt.nodeId, attempt);
+    }
+    const failed = [...latest.values()].filter(a => a.state === "error" || a.state === "cancelled");
+    const gateNode = run.gateState.nodeId;
+    if (!failed.some(a => a.state === "error" && a.nodeId === gateNode)
+      || !failed.every(a => this.canFallBack(a) &&
+        ["persona_provider_retryable", "persona_token_exhausted"].includes(this.store.lastPersonaCallErrorCode(a.id) ?? ""))) return;
+    this.store.queuePersonaFallback(run.id, failed, run.currentPhase, this.now());
+    this.onRunChanged(run.id);
+  }
+
   private recover(): void {
     this.repositoryReview.interrupt();
     for (const run of this.store.listOpenRunMetadata()) {
       this.store.interruptRunningLlmCalls(run.id, this.now());
+      if (featureEnabled("workflow-persona-model-fallback")) this.recoverBlockedQuota(run);
       if (run.status === "capturing") {
         const submission = this.store.latestSubmission(run.id);
         if (submission?.status === "capturing") {
@@ -2772,7 +2820,7 @@ export class WorkflowEngine {
           const callError = this.store.lastPersonaCallErrorCode(attempt.id);
           this.store.finishAttempt(attempt.id, {
             state: "error",
-            error: callError === PERSONA_TURN_LIMIT ? attempt.error : "Interrupted by daemon restart",
+            error: callError === PERSONA_TURN_LIMIT || callError === "persona_token_exhausted" ? attempt.error : "Interrupted by daemon restart",
           }, this.now());
           // The same gate as the live path, and this is where it matters most: a daemon that
           // died mid-check leaves a lease its startup reconciliation could not prove empty,

@@ -20,7 +20,7 @@ await managedResumeFixture(home);
 const { prepareTerminalResume, managedResumeRoot, RESUME_GUARD_CHECK_TIMEOUT_MS } = await import("../src/server/harness/resume.ts");
 const { resumeContext } = await import("../src/server/resume-context.ts");
 const { setHarnessesConfig } = await import("../src/server/harnesses.ts");
-const { openDb, insertStandingInstructions } = await import("../src/server/db.ts");
+const { openDb } = await import("../src/server/db.ts");
 const { MISSION_MCP_TOOLS, missionMcpVocabulary, verifyMissionMcpTools } = await import("../src/server/mission-mcp.ts");
 // With editable-intent off, as here, a resume pre-approves the vocabulary without the intent tools.
 const PREVIEW_OFF_TOOLS = missionMcpVocabulary(false);
@@ -182,19 +182,15 @@ test("a resumed Claude terminal whose trust record cannot be written gets no fol
   } finally { resumed.dispose(); }
 });
 
-test("resumed Pi and Gemini terminals carry their own skill folder with session-scoped-skills on", async (t) => {
+test("a resumed Pi terminal carries its own skill folder with session-scoped-skills on", async (t) => {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { SESSION_SCOPED_SKILLS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
   const setFlag = (enabled: boolean) =>
     assert.equal(applyFeatureFlagIntent({ kind: "flag", id: SESSION_SCOPED_SKILLS_FLAG_ID, enabled }).ok, true);
-  const names = ["PI_SKILLS_DIR", "CODEX_SKILLS_DIR", "GEMINI_SKILLS_DIR", "GEMINI_CLI_HOME", "MISSION_GEMINI_BIN"] as const;
+  const names = ["PI_SKILLS_DIR", "CODEX_SKILLS_DIR", "GEMINI_SKILLS_DIR"] as const;
   const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
-  // The duplicate rule reads these and the overlay mirrors the Gemini home: all inside the fixture.
-  for (const name of ["PI_SKILLS_DIR", "CODEX_SKILLS_DIR", "GEMINI_SKILLS_DIR"] as const) process.env[name] = tempDir("resume-skills-links-");
-  process.env.GEMINI_CLI_HOME = tempDir("resume-gemini-home-");
-  const bin = join(home, "fake-gemini-bin-skills");
-  writeFileSync(bin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  process.env.MISSION_GEMINI_BIN = bin;
+  // The duplicate rule reads these: all inside the fixture.
+  for (const name of names) process.env[name] = tempDir("resume-skills-links-");
   t.after(() => {
     setFlag(false);
     for (const name of names) {
@@ -203,16 +199,10 @@ test("resumed Pi and Gemini terminals carry their own skill folder with session-
   });
   const unmanaged = { ...context, managed: false };
   const pi = { ...session("pi-skills-resume"), agent: "pi" as const, runtime: "terminal" as const };
-  const gemini = { ...session("gemini-skills-resume"), agent: "gemini" as const, runtime: "terminal" as const };
 
   setFlag(false);
   const piOff = await prepareTerminalResume(pi, unmanaged);
   try { assert.equal(piOff.argv.includes("--skill"), false); } finally { piOff.dispose(); }
-  const geminiOff = await prepareTerminalResume(gemini, unmanaged);
-  try {
-    const record = JSON.parse(readFileSync(join(geminiOff.stateHome, "launch.json"), "utf8")) as { env: Record<string, string> };
-    assert.equal(record.env.GEMINI_CLI_HOME, undefined, "flag off: no private home, as before");
-  } finally { geminiOff.dispose(); }
 
   setFlag(true);
   const piOn = await prepareTerminalResume(pi, unmanaged);
@@ -224,17 +214,6 @@ test("resumed Pi and Gemini terminals carry their own skill folder with session-
     const manifest = JSON.parse(readFileSync(join(dirname(root), "manifest.json"), "utf8"));
     assert.deepEqual([manifest.agent, manifest.owner], ["pi", { kind: "launch-home", path: piOn.lease.home }]);
   } finally { piOn.dispose(); }
-
-  // Nothing else to carry, yet the private home is built for the folder, and no trust is asked.
-  const geminiOn = await prepareTerminalResume(gemini, unmanaged);
-  try {
-    assert.ok(!geminiOn.argv.includes("--skip-trust"));
-    const record = JSON.parse(readFileSync(join(geminiOn.stateHome, "launch.json"), "utf8")) as { env: Record<string, string> };
-    const cliHome = record.env.GEMINI_CLI_HOME!;
-    assert.ok(cliHome?.startsWith(geminiOn.stateHome), String(cliHome));
-    const skills = join(cliHome, ".gemini", "skills");
-    assert.equal(lstatSync(skills).isSymbolicLink(), false, "a real skills folder, not the operator's");
-  } finally { geminiOn.dispose(); }
 });
 
 test("Codex resumes retain each permission posture, exact scope and coupled hooks", async () => {
@@ -296,64 +275,9 @@ test("Pi prepares a native resume through a verified installed extension", async
   } finally { process.env = previous; }
 });
 
-test("an embedded Gemini session resumed in a terminal keeps its tools in its own launch home", async () => {
-  const previous = process.env.MISSION_GEMINI_BIN;
-  const bin = join(home, "fake-gemini-bin");
-  writeFileSync(bin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  process.env.MISSION_GEMINI_BIN = bin;
-  try {
-    const gemini = { ...session("gemini-acp-conversation"), agent: "gemini" as const, permissionMode: "acceptEdits" as const };
-    const prepared = await prepareTerminalResume(gemini, context);
-    try {
-      assert.deepEqual(prepared.argv.slice(1, 5), ["--resume", "gemini-acp-conversation", "--approval-mode", "auto_edit"]);
-      assert.deepEqual(prepared.requiredTools, [...PREVIEW_OFF_TOOLS], "a managed embedded session keeps its whole vocabulary");
-      assert.ok(prepared.descriptor, "the resume registers the server for itself");
-      // The server starts only in a trusted folder; the policy lets the operator-input tools run.
-      const policy = join(prepared.stateHome, "gemini-mission-policy.toml");
-      assert.ok(prepared.argv.includes("--skip-trust"));
-      assert.equal(prepared.argv[prepared.argv.indexOf("--policy") + 1], policy);
-      assert.match(readFileSync(policy, "utf8"), /mcpName = "mission-control"\ntoolName = "request_input"\ndecision = "allow"/);
-      // Gemini CLI has no flag for a server: the launch record points it at a private home whose
-      // settings carry the resume's own descriptor.
-      const record = JSON.parse(readFileSync(join(prepared.stateHome, "launch.json"), "utf8")) as { env: Record<string, string> };
-      const cliHome = record.env.GEMINI_CLI_HOME!;
-      assert.ok(cliHome.startsWith(prepared.stateHome), cliHome);
-      const settings = JSON.parse(readFileSync(join(cliHome, ".gemini", "settings.json"), "utf8")) as {
-        mcpServers: Record<string, { command: string; env: Record<string, string> }>;
-      };
-      assert.equal(settings.mcpServers["mission-control"]?.command, prepared.descriptor.command);
-      assert.equal(settings.mcpServers["mission-control"]?.env.MISSION_AGENT_SESSION_ID, "gemini-acp-conversation");
-      assert.equal(prepared.instrumented, false);
-    } finally { prepared.dispose(); }
-
-    // An unmanaged terminal conversation that requires nothing carries nothing.
-    const plain = await prepareTerminalResume({ ...gemini, id: "gemini-plain", agentSessionId: "gemini-plain", runtime: "terminal" },
-      { ...context, managed: false });
-    try {
-      assert.deepEqual(plain.requiredTools, []);
-      assert.equal(plain.descriptor, null);
-      assert.ok(!plain.argv.includes("--skip-trust"));
-      const record = JSON.parse(readFileSync(join(plain.stateHome, "launch.json"), "utf8")) as { env: Record<string, string> };
-      assert.equal(record.env.GEMINI_CLI_HOME, undefined, "no private home: the operator's own applies");
-    } finally { plain.dispose(); }
-
-    // An unmanaged resume (its task is gone) still gets back the standing instructions it
-    // launched with, in a private home that carries no server.
-    insertStandingInstructions({ noteKey: "gemini-orphan", text: "Never force-push.", mechanism: "gemini-home-memory", sources: [], createdAt: Date.now() });
-    const orphan = await prepareTerminalResume({ ...gemini, id: "gemini-orphan", agentSessionId: "gemini-orphan", runtime: "terminal" },
-      { ...context, managed: false });
-    try {
-      assert.equal(orphan.descriptor, null);
-      assert.ok(!orphan.argv.includes("--skip-trust"), "no server, so nothing to trust");
-      const record = JSON.parse(readFileSync(join(orphan.stateHome, "launch.json"), "utf8")) as { env: Record<string, string> };
-      const cliHome = record.env.GEMINI_CLI_HOME!;
-      assert.ok(cliHome?.startsWith(orphan.stateHome), String(cliHome));
-      assert.match(readFileSync(join(cliHome, ".gemini", "GEMINI.md"), "utf8"), /Never force-push\./);
-    } finally { orphan.dispose(); }
-  } finally {
-    if (previous === undefined) delete process.env.MISSION_GEMINI_BIN;
-    else process.env.MISSION_GEMINI_BIN = previous;
-  }
+test("a Gemini session has no terminal resume: agy acp is its only runtime", async () => {
+  const gemini = { ...session("gemini-acp-conversation"), agent: "gemini" as const, permissionMode: "acceptEdits" as const };
+  await assert.rejects(prepareTerminalResume(gemini, context));
 });
 
 test("requirements union live Persona and ensemble obligations with task kind and attached scopes", () => {

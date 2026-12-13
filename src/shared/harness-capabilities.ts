@@ -13,7 +13,6 @@ import type {
 // Phase 0 collapsed.
 import { AGENT_IDENTITY } from "./agent.ts";
 import { GEMINI_INTEGRATION_FLAG_ID } from "./feature-flag-registry.ts";
-import { GEMINI_UNSUPPORTED_ACCOUNT_REMEDY } from "./gemini-sign-in.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
 import type { StandingInstructionsMechanism } from "./standing-instructions.ts";
 
@@ -119,16 +118,15 @@ export interface SkillSelectionSpec {
  *   user, local, project or plugin configuration is read for the run.
  * - `codex-home-overlay`: a per-run `CODEX_HOME` whose generated `config.toml` holds only the
  *   snapshot, verified before every thread start against every other configuration layer.
- * - `gemini-home-overlay`: a launch-private `GEMINI_CLI_HOME` whose settings copy declares no
- *   MCP server and links no extension, the snapshot in ACP `session/new`, and
- *   `--allowed-mcp-server-names` naming exactly Mission's server and the snapshot. A launch
- *   where the workspace or system settings declare one of those names is refused.
+ * - `agy-gemini-dir`: a launch-private `--gemini-dir` for `agy acp` whose `config` folder holds
+ *   no `mcp_config.json`, so none of the operator's own agy servers start, and the snapshot in
+ *   ACP `session/new` `mcpServers` beside Mission's server (`spike-findings.md` answer 18).
  *
  * `secrets` is how a secret-bearing or global server reaches only its own process: Mission's
  * scoped launcher, which redeems a single-use ticket for that one server's definition.
  */
 export interface McpSelectionSpec {
-  mechanism: "strict-mcp-config" | "codex-home-overlay" | "gemini-home-overlay";
+  mechanism: "strict-mcp-config" | "codex-home-overlay" | "agy-gemini-dir";
   secrets: "scoped-launcher";
   /**
    * Whether a profile may give the pinned set up for everything the harness loads natively
@@ -187,6 +185,12 @@ export interface SkillsSpec {
    * runtime that does not know it, would arrive as a prompt for the model to read.
    */
   reloadRuntimes?: readonly SessionRuntime[];
+  /**
+   * Set when the harness neither takes a reload command nor watches its directory: a change
+   * reaches a running session only when it next launches or resumes. The skills panel says
+   * so rather than counting the harness among those that pick changes up by themselves.
+   */
+  loadsAtLaunchOnly?: true;
   /**
    * How a skill's NAME becomes the ONE line typed into this harness's composer to run
    * it, or null when the harness loads skills but offers no typed invocation at all.
@@ -301,11 +305,11 @@ export type SessionSkillsDelivery =
        * folder: a link to each of the operator's own entries plus the bundle's skills. `overlay`
        * names the home (`src/server/skills/delivery.ts` resolves it). `codex-home` is the bundle
        * root itself, linking back to every entry of the operator's Codex home and holding the
-       * copies in its skills folder; `gemini-cli-home` is refreshed by a skills change for every
-       * running session it can reach.
+       * copies in its skills folder; `agy-gemini-dir` is the private `--gemini-dir` an `agy acp`
+       * launch runs from, whose `skills` folder links the operator's own and the bundle's skills.
        */
       kind: "home-overlay";
-      overlay: "codex-home" | "gemini-cli-home";
+      overlay: "codex-home" | "agy-gemini-dir";
       liveReload: boolean;
     };
 
@@ -569,6 +573,16 @@ export type MultiRepoDispatchSpec =
       /** Measured reason no directory grant is needed. */
       why: string;
       sdk: boolean;
+    }
+  | {
+      /**
+       * The embedded driver grants every directory through a protocol field when it opens the
+       * session (ACP `session/new` `additionalDirectories`), with no launch argv. Only an
+       * embedded runtime carries it, so `sdk` is always true.
+       */
+      kind: "session-field";
+      field: "additionalDirectories";
+      sdk: true;
     };
 
 /**
@@ -756,10 +770,10 @@ interface HarnessCapabilitiesBase {
    * `sdk` gets: `harness-resume.test.ts` fails until they agree, so a capability cannot
    * advertise a resume that does not exist and a spec cannot ship unreachable.
    *
-   * Every harness shipped today answers `true`, each measured against a real install
-   * rather than assumed. That is not a reason to drop the flag: it is the difference
-   * between "no harness needs this yet" and "no harness will", and only the second would
-   * justify a boolean nobody can set.
+   * Gemini answers `false`: agy reopens a conversation only through its own ACP
+   * `session/resume`, which the embedded driver uses on restart and on a hibernated task's
+   * Resume, and has no command line to hand one to. The others answer `true`, each measured
+   * against a real install rather than assumed.
    */
   resumes: boolean;
   permissionModes: PermissionModeSpec | null;
@@ -1356,145 +1370,97 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
   gemini: {
     id: "gemini",
     previewFlag: GEMINI_INTEGRATION_FLAG_ID,
-    // The embedded driver is `gemini --acp`, a daemon-owned child process.
+    // The embedded driver is `agy acp --disable-telemetry`, a daemon-owned child process.
     sdkDriverStoppable: true,
     // ACP has no compaction request, so between iterations the driver asks for a summary and
-    // continues in a new process seeded with it (`GeminiSdkSession.compact`). The backstop is
-    // Gemini CLI's own compression, `model.compressionThreshold` in the launch's private home.
-    residentCompaction: { betweenIterations: true, nativeBackstop: true },
+    // continues in a new session seeded with it (`GeminiSdkSession.compact`). No native backstop:
+    // agy's own threshold lives in its settings, which Mission Control never writes (D4).
+    residentCompaction: { betweenIterations: true, nativeBackstop: false },
     builtinToolAllowlist: null,
     systemResidentSandbox: null,
-    // `sdk` is `geminiSdk` (`HARNESSES.gemini.sdk`), the Agent Client Protocol over stdio.
-    runtimes: ["terminal", "sdk"],
-    // `gemini --resume <sessionId>` reopens a saved conversation in a terminal.
-    resumes: true,
+    // SDK only (D5, D12): `geminiSdk` (`HARNESSES.gemini.sdk`), the Agent Client Protocol over
+    // stdio. A saved `terminal` runtime choice is read as `sdk` (`resolveSessionRuntime`).
+    runtimes: ["sdk"],
+    // No command-line resume (`HARNESSES.gemini.resume` is null): agy acp reopens a saved
+    // conversation itself (`session/resume`, or `session/load`) on a restart, but there is no
+    // terminal to hand one to, so Continue in terminal is unavailable.
+    resumes: false,
     discoversModels: true,
-    // Never "run gemini to sign in": Google refuses every personal account in the Gemini CLI,
-    // so that advice cannot work (`unsupported-account` in `auth-diagnosis.ts`).
+    // Never "run gemini to sign in": Google refuses every personal account in the Gemini CLI.
+    // agy accepts one, through its own login.
     modelProviderSignIn:
-      `Gemini CLI only lists models available to your Gemini API key or Vertex AI environment. Set GEMINI_API_KEY and try again. ${GEMINI_UNSUPPORTED_ACCOUNT_REMEDY}.`,
+      `The Antigravity CLI lists the models your agy sign-in can use. Run ${"`agy acp --login`"} in a terminal, then try again.`,
     permissionModes: {
-      pickable: ["default", "acceptEdits", "plan", "bypassPermissions"],
-      // No verified live terminal TUI mode control (`geminiTui` is null): a terminal session
-      // keeps its launch-time `--approval-mode`. An embedded session changes mode live through
-      // ACP's `session/set_mode`, which the picker reaches through the driver, not this field.
+      // agy 1.5.28 advertises default, accept-edits, plan and auto (`spike-findings.md`).
+      // Bypass is the launch-time `--dangerously-skip-permissions` flag, not an ACP mode.
+      pickable: ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
+      // An embedded session changes mode live through ACP's `session/set_mode`, which the
+      // picker reaches through the driver, not this field.
       liveControl: null,
       onDispatch: "acceptEdits",
-      launchArgs: (mode) => {
-        switch (mode) {
-          case "acceptEdits":
-            return ["--approval-mode", "auto_edit"];
-          case "plan":
-            return ["--approval-mode", "plan"];
-          case "bypassPermissions":
-            return ["--approval-mode", "yolo"];
-          default:
-            return ["--approval-mode", "default"];
-        }
-      },
+      // No terminal launch: the driver renders the mode itself.
+      launchArgs: null,
     },
-    // Measured against Gemini CLI 0.72.1 (`scripts/probe-gemini-harness.ts --phase3`): a
-    // directory symlinked into `~/.gemini/skills` is listed by `gemini skills list` and loaded
-    // at startup, and `/skills reload` re-reads it in a running terminal session. Gemini has no
-    // typed command that runs a skill - the model activates one with its `activate_skill` tool
-    // from the names and descriptions already in its prompt - so `invoke` is a plain sentence
-    // naming the skill, and `reference` the bare name. Gemini also reads `~/.agents/skills`,
-    // Codex's directory, and lets that alias win a name clash, so a skill installed for both
-    // loads once.
+    // agy's user skills directory is `~/.gemini/skills` (`spike-findings.md` answer 20), the same
+    // folder Gemini CLI read, and agy lists the owned links there. Gemini has no typed command
+    // that runs a skill - the model activates one from the names and descriptions already in its
+    // prompt - so `invoke` is a plain sentence naming the skill, and `reference` the bare name.
     //
-    // Session skills ride the launch's private `GEMINI_CLI_HOME` (`home-overlay.ts`), which both
-    // runtimes already run from when they carry anything else of Mission's. Gemini reads skills
-    // one level deep (`SKILL.md` and `*/SKILL.md`) from `<home>/.gemini/skills` and
-    // `<home>/.agents/skills`, so the overlay's `.gemini/skills` becomes a real folder: a link to
-    // each of the operator's entries and one to each of the bundle's skills, refreshed on every
-    // skills change. `.agents` stays linked to the operator's own. The terminal re-reads it on
-    // `/skills reload`; ACP has no such command and reads it at its next launch.
+    // Session skills ride the launch's private `--gemini-dir` (`agy-home.ts`), whose `skills`
+    // folder is a real folder: a link to each of the operator's entries and one to each of the
+    // bundle's skills. ACP has no reload command, so a session reads it at its next launch.
     sessionSkills: {
       delivery: {
-        terminal: { kind: "home-overlay", overlay: "gemini-cli-home", liveReload: true },
-        sdk: { kind: "home-overlay", overlay: "gemini-cli-home", liveReload: false },
+        sdk: { kind: "home-overlay", overlay: "agy-gemini-dir", liveReload: false },
       },
       layout: { root: ["gemini"], skills: [] },
       readsGlobalSkillsOf: ["gemini", "codex"],
     },
     skills: {
-      reloadCommand: "/skills reload",
-      // Terminal only: `gemini --acp` 0.72.1 advertises no `/skills` command (its
-      // `available_commands_update` lists about, extensions, help, init, memory and restore), so
-      // an embedded session would receive the line as a prompt. It reads the directory at launch.
-      reloadRuntimes: ["terminal"],
-      // The transcript, not hooks: Gemini CLI 0.72.1 ignores the launch-scoped settings file
-      // the hook bridge is written into unless root owns its directory, so `hooksSeen` is not
-      // evidence a Gemini terminal session can be relied on to produce.
-      reloadIdleSource: "transcript",
+      // No reload command: agy acp has none, and reads the directory only when a session
+      // opens, so a change reaches a running session at its next launch or resume.
+      reloadCommand: null,
+      reloadIdleSource: null,
+      loadsAtLaunchOnly: true,
       invoke: (name) => `Activate the ${name} skill and follow it now.`,
       reference: (name) => name,
       dirEnvVar: "GEMINI_SKILLS_DIR",
       homeDir: [".gemini", "skills"],
-      // Gemini CLI reads `.gemini` under `GEMINI_CLI_HOME` when it is set (`geminiCliHome`).
       homeVariable: "GEMINI_CLI_HOME",
       isolatedDirName: "gemini-skills",
     },
     skillSelection: null,
-    // Measured against 0.72.1 (`scripts/probe-resident-mcp.ts`): `--allowed-mcp-server-names`
-    // filters by NAME, so a settings server sharing a pinned name would start beside the pinned
-    // copy. The private home removes the user layer and extensions, and every start refuses a
-    // workspace or system layer that declares an allowed name. Pinned only: no measured
-    // all-native-sources form.
-    mcpSelection: { mechanism: "gemini-home-overlay", secrets: "scoped-launcher", allNativeSources: null },
+    // agy loads the operator's own `~/.gemini/config/mcp_config.json` servers into every ACP
+    // session, and only a private `--gemini-dir` keeps them out (`spike-findings.md` answer 18):
+    // a Resident launch runs from one whose `config` holds no server file. Pinned only.
+    mcpSelection: { mechanism: "agy-gemini-dir", secrets: "scoped-launcher", allNativeSources: null },
     extensions: null,
-    // Both runtimes: an embedded session reports turn ends and approvals through its driver,
-    // and a terminal one through the launch-scoped hooks Mission Control attaches.
+    // The embedded driver reports turn ends and approvals itself.
     workQueue: {
       uninstrumentedWhy:
-        "This Gemini CLI session has not reported any hooks, so Foreman cannot tell when work starts or finishes. Start Gemini CLI through Mission Control so its launch-scoped hooks are attached, then queue work here.",
+        "This Gemini session has not reported its turns, so Foreman cannot tell when work starts or finishes. Start Gemini through Mission Control, then queue work here.",
     },
     clearContext: { command: "/clear" },
-    // `gemini mcp add -s user mission-control -e K=V <command> -- <args>` writes
-    // `mcpServers["mission-control"]` into `~/.gemini/settings.json` (measured, 0.72.1).
-    mcp: {
-      cli: "gemini",
-      scope: "user",
-      envFlag: "-e",
-      serverName: "mission-control",
-      migration: { kind: "jsonc", homeFile: ".gemini/settings.json", key: "mcpServers", homeVariable: "GEMINI_CLI_HOME" },
-      commandSeparator: "after-command",
-    },
-    // Per launch on both runtimes (measured, 0.72.1, `probe-gemini-harness.ts --phase3`).
-    // EMBEDDED: ACP `session/new` and `session/load` take `mcpServers`, merged over the settings
-    // servers, so the driver registers Mission's server for that one session. TERMINAL: there is
-    // no CLI flag for a server, and a launch-scoped system settings file is skipped unless root
-    // owns its directory, so the server is written into a copy of the operator's settings in the
-    // launch's private `GEMINI_CLI_HOME` (`gemini/home-overlay.ts`), replacing a same-name machine
-    // registration for that launch only. It starts under the launch's `--skip-trust`, receives
-    // the explicit environment it is declared with (which a machine registration loses to
-    // Gemini's redaction of credential-named variables), and the launch's `--policy` lets the
-    // operator-input tools run without a confirmation.
+    // No machine-wide registration: agy takes Mission's server per session in `session/new`,
+    // and Mission Control never writes agy's config (D4). An existing `mission-control` entry
+    // in `~/.gemini/settings.json`, from the Gemini CLI era, is left untouched.
+    mcp: null,
+    // Per session: ACP `session/new` and `session/resume` take `mcpServers`, so the driver
+    // registers Mission's server for that one session, beside a Resident's pinned servers.
     missionTools: { mechanism: "mcp-client", scope: "launch" },
     effort: null,
     advisor: null,
-    // `--include-directories` adds each directory to Gemini CLI's workspace, the set its file
-    // tools are allowed to write. ACP has no per-session field for it, but `gemini --acp` builds
-    // every session's workspace from its own argv, so the embedded driver passes the same flags
-    // to the agent process it starts.
-    multiRepoDispatch: {
-      kind: "flags",
-      launchArgs: (dirs) => dirs.flatMap((dir) => ["--include-directories", dir]),
-      sdk: true,
-    },
-    // Terminal: Escape in the pane. Embedded: ACP's `session/cancel`.
-    interrupt: { runtimes: ["terminal", "sdk"] },
+    // ACP `session/new` `additionalDirectories`, advertised by agy 1.5.28's session capabilities.
+    multiRepoDispatch: { kind: "session-field", field: "additionalDirectories", sdk: true },
+    // ACP's `session/cancel`.
+    interrupt: { runtimes: ["sdk"] },
     steering: null,
-    // Both runtimes. Neither ACP nor the CLI has a field for system text, so the launch runs
-    // under a private `GEMINI_CLI_HOME` overlay whose global `GEMINI.md` is the operator's own
-    // followed by the block (`gemini/home-overlay.ts`); a repository's `GEMINI.md` is read from
-    // the workspace and is untouched. Measured against 0.72.1 with a loopback model stub: the
-    // request carried both, and the chat was written under the operator's own `~/.gemini/tmp`,
-    // where a later resume finds it.
-    standingInstructions: { outOfBand: { sdk: "gemini-home-memory", terminal: "gemini-home-memory" } },
+    // `_meta.antigravity.systemPrompt.append` on `session/new`, which agy 1.5.28 advertises in
+    // `initialize`. A build that stops advertising it falls back to the prompt prefix.
+    standingInstructions: { outOfBand: { sdk: "agy-system-prompt-append" } },
     artifactPublishing: {
       publishes: false,
-      unavailable: "Gemini CLI has no tool for publishing a file as a shareable page.",
+      unavailable: "Gemini has no tool for publishing a file as a shareable page.",
     },
   },
 };
@@ -1709,24 +1675,29 @@ export function interruptUnsupportedWhy(
  *
  * The ONE narrowing gate for the persisted choice, shared by the dispatcher and the
  * settings panel so the daemon and the card cannot disagree about which runtime is in
- * force. Falls back to `"terminal"` in both failure cases, which is the safe direction by
- * construction: it is the runtime every harness declares and the path this app shipped on.
+ * force. Falls back to `"terminal"` in both failure cases when the harness offers it, the path
+ * this app shipped on, and otherwise to the harness's own first runtime: Gemini runs on
+ * `agy acp` alone, so a saved `terminal` choice from the Gemini CLI era reads as `sdk`.
  *
  * The unsupported case is not hypothetical bookkeeping. A toggle stored while a harness had
  * a driver, read back by a build where that driver was removed, must dispatch into a
  * terminal and SAY it did - silently launching the other runtime is a session that behaves
- * nothing like the operator's last instruction.
+ * nothing like the operator's last instruction. `unsupported` carries the stored choice so
+ * every surface can say so.
  */
 export function resolveSessionRuntime(
   agent: AgentType,
   stored: string | null | undefined,
 ): ResolvedSessionRuntime {
+  const fallback: SessionRuntime = harnessOffersRuntime(agent, "terminal")
+    ? "terminal"
+    : HARNESS_CAPABILITIES[agent].runtimes[0] ?? "terminal";
   const known = SESSION_RUNTIMES.find((r) => r === stored);
   if (!known) {
-    return { runtime: "terminal", unknown: stored ? stored : null, unsupported: null };
+    return { runtime: fallback, unknown: stored ? stored : null, unsupported: null };
   }
   if (!harnessOffersRuntime(agent, known)) {
-    return { runtime: "terminal", unknown: null, unsupported: known };
+    return { runtime: fallback, unknown: null, unsupported: known };
   }
   return { runtime: known, unknown: null, unsupported: null };
 }
@@ -1834,6 +1805,18 @@ export function skillReference(agent: AgentType, name: string): string | null {
  * A non-null command alone is not enough for a managed launch: the host must also offer
  * the SDK runtime that delivers the invocation.
  */
+/**
+ * Whether a session of this harness can call Mission Control's MCP tools as an MCP client, which
+ * is what an Ensemble member's submission tool and a Pipeline host's adoption tools need.
+ *
+ * Read from `missionTools`, never from `mcp`: `mcp` is the machine-wide registration Setup
+ * installs, and a harness can carry Mission's server per launch with no such registration at all
+ * (Gemini on `agy acp` passes it in `session/new`, decision D4).
+ */
+export function carriesMissionMcp(agent: AgentType): boolean {
+  return capabilitiesFor(agent).missionTools?.mechanism === "mcp-client";
+}
+
 export function supportsSdkSkillInvocation(agent: AgentType, name: string): boolean {
   return capabilitiesFor(agent).runtimes.includes("sdk") && skillCommand(agent, name) !== null;
 }

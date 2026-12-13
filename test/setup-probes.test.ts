@@ -41,7 +41,7 @@ const AGY_USAGE_SIGNED_OUT = "Error: Please sign in to view account usage. Launc
 
 /** The fixture `agy`: a version, and a signed-in account. */
 function agyAnswer(argv: readonly string[]): string {
-  return argv[0] === "--version" ? "1.5.25\n" : AGY_USAGE_SIGNED_IN;
+  return argv[0] === "--version" ? "1.5.28\n" : AGY_USAGE_SIGNED_IN;
 }
 
 /** What `acli jira auth status` prints when signed in, with the account address it carries. */
@@ -785,7 +785,7 @@ test("the Antigravity CLI rows report its path, its version and its sign-in, and
     calls.push({ argv, timeoutMs });
     return stubRun({ stdout: agyAnswer(argv), stderr: "", code: 0 });
   };
-  assert.deepEqual(await probe("agy-cli", { runCommand }), { state: "satisfied", evidence: "/tools/agy (Antigravity CLI 1.5.25)" });
+  assert.deepEqual(await probe("agy-cli", { runCommand }), { state: "satisfied", evidence: "/tools/agy (Antigravity CLI 1.5.28)" });
   const auth = await probe("agy-auth", { runCommand });
   assert.deepEqual(auth, { state: "satisfied", evidence: "Signed in to Antigravity" });
   assert.doesNotMatch(JSON.stringify(auth), /Weekly|42/);
@@ -830,6 +830,16 @@ test("the Antigravity sign-in row names a signed-out account, a missing install,
   });
   assert.equal(noVersion.state, "unknown");
   assert.equal("evidence" in noVersion ? noVersion.evidence : "", "/tools/agy");
+
+  // Below the version Gemini sessions were measured against (D16): installed, but needs `agy update`.
+  const tooOld = await probe("agy-cli", {
+    runCommand: async () => stubRun({ stdout: "1.5.25\n", stderr: "", code: 0 }),
+  });
+  assert.deepEqual(tooOld, {
+    state: "needs-setup",
+    why: "The installed Antigravity CLI 1.5.25 is older than 1.5.28, which Gemini sessions need. Run `agy update` in a terminal, then press Re-check.",
+    evidence: "/tools/agy (Antigravity CLI 1.5.25)",
+  });
 });
 
 test("the Antigravity CLI rows are neither probed nor listed while gemini-integration is off", async () => {

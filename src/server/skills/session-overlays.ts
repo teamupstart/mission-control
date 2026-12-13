@@ -1,7 +1,7 @@
 import { realpathSync } from "node:fs";
 import { HARNESS_CAPABILITIES } from "@shared/harness-capabilities.ts";
 import type { SessionSkillsDelivery } from "@shared/harness-capabilities.ts";
-import { refreshGeminiOverlaySkills } from "../harness/gemini/home-overlay.ts";
+import { refreshAgySessionSkills } from "../harness/gemini/agy-home.ts";
 import { liveSessionBundles } from "./session-bundle.ts";
 
 // Session skill folders that reach their session through a private copy of the harness's home
@@ -14,8 +14,8 @@ type HomeOverlay = Extract<SessionSkillsDelivery, { kind: "home-overlay" }>["ove
 function refreshOverlay(overlay: HomeOverlay, launchHome: string, root: string): void {
   // Named by the harness's capability; a new overlay becomes a case here.
   switch (overlay) {
-    case "gemini-cli-home":
-      refreshGeminiOverlaySkills(launchHome, root);
+    case "agy-gemini-dir":
+      refreshAgySessionSkills(launchHome, root);
       return;
     case "codex-home":
       // The private `CODEX_HOME` is the bundle root itself, and its `skills` folder holds the

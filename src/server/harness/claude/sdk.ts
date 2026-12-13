@@ -1248,7 +1248,7 @@ class ClaudeSdkSession implements SdkSessionHandle {
       // to dequeue after a `result` we had already read as the end of the work - re-arms the
       // flag here, on its own first frame, without the driver having to predict it.
       this.turnActive = true;
-      const failure = claudeCapacityFailure(message);
+      const failure = claudeAssistantExhaustion(message) ?? claudeCapacityFailure(message);
       if (failure) this.turnFailure = failure;
       this.out.emit({ kind: "state", state: "working", activity: assistantActivity(message) });
       return;
@@ -1264,7 +1264,8 @@ class ClaudeSdkSession implements SdkSessionHandle {
         return;
       }
       this.turnActive = false;
-      const failure = this.turnFailure ?? claudeResultCapacityFailure(message) ?? claudeResultExhaustion(message);
+      const capacity = this.turnFailure?.kind === "capacity" ? this.turnFailure : null;
+      const failure = claudeResultExhaustion(message, this.turnFailure) ?? capacity ?? claudeResultCapacityFailure(message);
       this.turnFailure = null;
       const cumulative = claudeTurnUsage(message, this.modelId);
       const usage = cumulative ? claudeUsageDelta(cumulative, this.cumulativeUsage) : null;
@@ -1445,24 +1446,25 @@ function claudeResultCapacityFailure(message: ClaudeSdkMessage): SdkTurnFailure 
   return isProviderCapacityMessage(text) ? { kind: "capacity", message: text } : null;
 }
 
-/**
- * The usage exhaustion an error `result` reports, or null. `blocking_limit` is Claude Code's own
- * close of a turn whose plan window is spent, so it is exhaustion whatever its words say (they
- * vary: "You've hit your limit", "5-hour limit reached", "Weekly limit reached"). Any other
- * provider close is exhaustion when its code or words say the account is out of usage
- * (`budget_exhausted`, a spend limit). An overlong prompt (`prompt_too_long`) never is: the
- * fallback's model would refuse the same prompt.
- */
-export function claudeResultExhaustion(message: ClaudeSdkMessage): SdkTurnFailure | null {
+/** Some Claude Code versions put the only usage diagnostic in a tagged assistant error. */
+function claudeAssistantExhaustion(message: ClaudeSdkMessage): SdkTurnFailure | null {
+  if (message.error !== "rate_limit" && message.error !== "billing_error") return null;
+  const text = assistantText(message);
+  return isUsageExhaustion(text) && !isContextExhaustion(text) ? { kind: "exhausted", message: text } : null;
+}
+
+/** An account limit can be reported on the close itself or on its preceding assistant error. */
+function claudeResultExhaustion(message: ClaudeSdkMessage, assistantFailure: SdkTurnFailure | null): SdkTurnFailure | null {
+  if (message.is_error !== true) return null;
   const failure = claudeProviderFailure(message as Record<string, unknown>);
-  if (!failure) return null;
   const reason = typeof message.terminal_reason === "string" ? message.terminal_reason : null;
-  // Checked before `blocking_limit`: Claude Code has ended an over-context turn with that reason
-  // and the text "Prompt is too long", which no other harness would answer either.
-  if (isContextExhaustion(failure.message, reason)) return null;
-  return reason === "blocking_limit" || isUsageExhaustion(failure.message, reason)
-    ? { kind: "exhausted", message: failure.message }
-    : null;
+  const text = failure?.message ?? (typeof message.result === "string" ? message.result : "");
+  // Claude Code can close an over-context turn on `blocking_limit` too.
+  if (isContextExhaustion(text, reason)) return null;
+  if (failure && (reason === "blocking_limit" || isUsageExhaustion(text, reason))) {
+    return { kind: "exhausted", message: text };
+  }
+  return assistantFailure?.kind === "exhausted" ? assistantFailure : null;
 }
 
 /**

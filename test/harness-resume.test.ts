@@ -50,7 +50,13 @@ test("resume is independent of having an embedded driver", () => {
   // nothing composes one from the other.
   for (const agent of AGENT_TYPES) {
     const resume = HARNESSES[agent].resume;
-    assert.notEqual(resume, null, `${agent}: every shipped harness can reopen a conversation`);
+    // Gemini runs on agy acp only: its driver reopens a conversation on a restart, and there is
+    // no command line to hand one to.
+    if (HARNESS_CAPABILITIES[agent].runtimes.includes("terminal")) {
+      assert.notEqual(resume, null, `${agent}: every harness with a terminal can reopen a conversation`);
+    } else {
+      assert.equal(resume, null, `${agent}: no terminal, so no command-line resume`);
+    }
     // `resumeFor` reads the record's own slot rather than reaching through `sdk`, which is
     // the arrangement that let Pi answer this question while `sdk` was null.
     assert.equal(resumeFor(agent), resume);

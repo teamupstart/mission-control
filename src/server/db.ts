@@ -18054,6 +18054,7 @@ export function recordDriverSessionUsage(input: {
     cacheRead: number;
     cacheWrite: number;
     reportedCostUsd: number | null;
+    apiEquivalent?: { costUsd: number; pricingVersion: string };
   }[];
 }): readonly import("@shared/llm-spend.ts").LlmSpendModelUsage[] {
   if (input.models.length === 0) return [];
@@ -18063,7 +18064,7 @@ export function recordDriverSessionUsage(input: {
        (note_key, session_id, agent, model_id, query_source, window_end_ns, ts,
         cost_usd, cost_basis, cost_known, pricing_version, input, output,
         reasoning_output, cache_read, cache_write, spend_kind, writer)
-     VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, 'session', 'driver')
+     VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'session', 'driver')
      ON CONFLICT(note_key, model_id, query_source, window_end_ns) DO NOTHING`,
   );
   try {
@@ -18106,9 +18107,11 @@ export function recordDriverSessionUsage(input: {
       // If the initial legacy snapshot had no price, the first later price is also
       // a baseline, not new spend. Preserve token deltas while marking price unknown.
       models = models.map(m => unpricedBaselineModels.includes(m.modelId)
-        ? { ...m, reportedCostUsd: null } : m);
+        ? { ...m, reportedCostUsd: null, apiEquivalent: undefined } : m);
     }
     for (const m of models) {
+      // A provider's own figure wins; otherwise a driver's own valuation is api-equivalent.
+      const estimated = m.reportedCostUsd === null ? m.apiEquivalent ?? null : null;
       insert.run(
         input.noteKey,
         input.sessionId,
@@ -18116,9 +18119,10 @@ export function recordDriverSessionUsage(input: {
         m.modelId,
         input.turnId,
         input.ts,
-        m.reportedCostUsd ?? 0,
-        m.reportedCostUsd === null ? "unpriced" : "reported",
-        m.reportedCostUsd === null ? 0 : 1,
+        m.reportedCostUsd ?? estimated?.costUsd ?? 0,
+        m.reportedCostUsd !== null ? "reported" : estimated ? "api-equivalent" : "unpriced",
+        m.reportedCostUsd !== null || estimated ? 1 : 0,
+        estimated?.pricingVersion ?? "",
         m.input,
         m.output,
         m.reasoningOutput,

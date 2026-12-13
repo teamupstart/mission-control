@@ -5,6 +5,7 @@ import type { Locator } from "@playwright/test";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { settled } from "../fixtures/settle.ts";
 import { say } from "../fixtures/voice.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
@@ -164,6 +165,68 @@ test("Sidekick ships out of the box, read-only, answering to Sidekick, and its c
   expect(stored?.settings.instructions.markdown).toBe("Also watch the release branch.");
   await capture(copyIdentity, "04b-copy-saved-with-warning");
   await expect(builtinRow).toHaveCount(1);
+});
+
+test("a Sidekick copy saves Terra as its primary model when Codex was its fallback", async ({ dashboard: page, daemon }) => {
+  await setFlag(daemon, "resident-model-fallback", true);
+  await page.setViewportSize({ width: 1500, height: 1100 });
+  await page.goto(`${daemon.baseURL}/#/residents/builtin%3Asidekick`);
+  await page.getByRole("region", { name: "Resident profile Sidekick", exact: true })
+    .getByRole("button", { name: "Duplicate to edit" }).click();
+  const draft = page.getByRole("region", { name: "New resident profile" });
+  await draft.getByText("Advanced: model fallback", { exact: true }).click();
+  await draft.getByRole("checkbox", { name: "Use a fallback" }).check();
+  await expect(draft.getByRole("combobox", { name: "Fallback harness" })).toHaveValue("codex");
+  await draft.getByRole("combobox", { name: "Fallback model" }).selectOption("gpt-5.6-terra");
+  await draft.getByRole("button", { name: "Save", exact: true }).click();
+
+  const copy = page.getByRole("region", { name: `Resident profile ${COPY}`, exact: true });
+  await expect(copy).toContainText("Revision 1");
+  const execution = copy.getByRole("region", { name: "Harness, model and effort" });
+  await expect(execution).toContainText("Codex · GPT-5.6 Terra");
+  const harness = execution.getByRole("combobox", { name: "Harness", exact: true });
+  const model = execution.getByRole("combobox", { name: "Model", exact: true });
+  await harness.selectOption("codex");
+  const confirm = page.getByRole("dialog", { name: "Import all native MCP sources" });
+  await expectContentClearsBorder(confirm);
+  await confirm.getByRole("button", { name: "Import all sources" }).click();
+  await model.selectOption("gpt-5.6-terra");
+  const save = copy.getByRole("button", { name: "Save", exact: true });
+  await save.click();
+  await expect(copy).toContainText("Revision 2");
+  await expect(copy.getByRole("alert")).toHaveCount(0);
+  await expect(save).toBeDisabled();
+
+  await page.reload();
+  await expect(copy).toContainText("Revision 2");
+  await expect(harness).toHaveValue("codex");
+  await expect(model).toHaveValue("gpt-5.6-terra");
+  await expect(execution).toContainText("· Off");
+  await execution.scrollIntoViewIfNeeded();
+  await capture(execution, "terra-primary-after-reload");
+});
+
+test("turning off a Sidekick copy's fallback stays off after saving and reloading", async ({ dashboard: page, daemon }) => {
+  await setFlag(daemon, "resident-model-fallback", true);
+  const profile = await api<{ id: string }>(daemon, "/api/residents/profiles", {
+    settings: {
+      identity: { name: COPY },
+      persona: { personaId: PERSONA_ID },
+      execution: { agent: "claude", fallback: { agent: "codex", model: "gpt-5.6-terra" } },
+    },
+  });
+  await page.goto(`${daemon.baseURL}/#/residents/${profile.id}`);
+  const copy = page.getByRole("region", { name: `Resident profile ${COPY}`, exact: true });
+  const advanced = copy.getByText("Advanced: model fallback", { exact: true });
+  const useFallback = copy.getByRole("checkbox", { name: "Use a fallback" });
+  await advanced.click();
+  await expect(useFallback).toBeChecked();
+  await useFallback.uncheck();
+  await copy.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(copy).toContainText("Revision 2");
+  await page.reload();
+  await advanced.click();
+  await expect(useFallback).not.toBeChecked();
 });
 
 test("an operator Persona that already held the name Sidekick leaves the built-in Sidekick on its Persona", async ({

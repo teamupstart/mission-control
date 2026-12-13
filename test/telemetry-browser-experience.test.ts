@@ -14,6 +14,30 @@ import { workflowRequest } from "../src/web/workflows/workflowApi.ts";
 
 const operationId = (init?: RequestInit) => new Headers(init?.headers).get("x-mission-operation-id");
 
+test("action requests rethrow every failure but only report transport disconnects", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const reports: string[] = [];
+  let failure: Error;
+  t.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
+    if (path !== "/api/telemetry/ingress") throw failure;
+    reports.push(String(init.body));
+    return new Response("{}");
+  });
+  const write = () => actionFetch("/api/whats-new/board/ack", { method: "POST" });
+  for (const name of ["AbortError", "TimeoutError"]) {
+    failure = new DOMException("request cancelled", name);
+    await assert.rejects(write(), error => error === failure);
+    await flushExperience();
+    assert.deepEqual(reports, []);
+  }
+  failure = new TypeError("offline");
+  await assert.rejects(write(), error => error === failure);
+  await flushExperience();
+  assert.equal(reports.length, 1);
+  assert.equal(JSON.parse(reports[0]!).records[0].facts.code, "disconnected");
+  t.mock.timers.tick(60_001);
+});
+
 test("persona and workflow transport errors keep the operation sent to the server", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const requests: Array<{ path: string; init?: RequestInit }> = [];

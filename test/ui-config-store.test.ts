@@ -79,10 +79,17 @@ test("an upgrade without UI preferences owes the name prompt across restarts unt
   assert.equal(view.configured, false, "legacy preferences must still be eligible for adoption");
   assert.equal(view.config.namePromptSeen, false);
   assert.equal(getAppConfig(APP_CONFIG_ENTRIES.ui), undefined);
+  setUiConfig({ whatsNewSeen: ["board"] });
+  closeDb();
+  assert.equal(uiConfigView().configured, false);
+  assert.equal(getUiConfig().namePromptSeen, false);
   assert.equal(setUiConfig({ richText: false }).namePromptSeen, false);
+  assert.equal(uiConfigView().configured, true);
+  assert.deepEqual(getUiConfig().whatsNewSeen, ["board"]);
   assert.equal(answerNamePrompt({ namePromptSeen: true }), true);
   closeDb();
   assert.equal(getUiConfig().namePromptSeen, true);
+  assert.deepEqual(getUiConfig().whatsNewSeen, ["board"]);
   assert.equal(getUiConfig().operatorName, "Commander");
 });
 

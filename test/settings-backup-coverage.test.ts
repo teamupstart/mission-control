@@ -196,11 +196,12 @@ test("the initial app_config key and value-class partition is pinned", () => {
       assert.ok(Object.values(entry.classification.fields).every((value) => value === "setting"));
     }
   }
-  // Keep the prompt acknowledgement local across restores, along with achievement state.
+  // Keep name prompt, card and achievement history local across restores.
   assert.equal(APP_CONFIG_ENTRIES.ui.classification.kind, "fields");
   if (APP_CONFIG_ENTRIES.ui.classification.kind === "fields") {
-    const { achievementsEnabled, achievementsChime, namePromptSeen, ...uiSettings } = APP_CONFIG_ENTRIES.ui.classification.fields;
+    const { achievementsEnabled, achievementsChime, namePromptSeen, whatsNewSeen, ...uiSettings } = APP_CONFIG_ENTRIES.ui.classification.fields;
     assert.equal(namePromptSeen, "operational");
+    assert.equal(whatsNewSeen, "operational");
     assert.deepEqual({ achievementsEnabled, achievementsChime }, { achievementsEnabled: "operational", achievementsChime: "operational" });
     assert.ok(Object.values(uiSettings).every((value) => value === "setting"));
   }

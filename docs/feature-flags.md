@@ -45,6 +45,11 @@ See [Pull Request workflow phases](workflows.md#pull-request-actions).
 **Enterprise package recommendations** (`enterprise-packages`) lists packages under each coding
 agent in Setup. Organizations can deploy their own [JSON catalog](enterprise-packages.md).
 
+## What's new cards
+
+See [when cards appear](ui.md#whats-new-cards) and
+[how card acknowledgments work](event-stream.md#card-acknowledgments).
+
 ## Guided tours in Setup
 
 Turn on **Guided tours in Setup** (`setup-tours`) to replace the sidebar links with an
@@ -229,6 +234,13 @@ restoring one without it leaves current choices alone. Its surface is `settings`
 Do not skip the default-on release: it gives operators a way to disable a problem before the
 feature becomes permanent. Removing a flag makes the feature unconditional by deleting its
 gates, not by resolving an unknown id as on.
+
+### Preview exception for What's new cards
+
+The operator approved a one-time exception to the preview policy for the
+[What's new card stack](ui.md#whats-new-cards). A separate preview switch would
+hide announcements for released features that need no opt-in. The exception
+covers only the stack. Each announced feature keeps its own rollout rules.
 
 ### Workflow history retention starts at default-on
 

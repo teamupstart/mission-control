@@ -8,6 +8,7 @@ import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
 import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import type { WhatsNewAcknowledgment } from "@shared/whats-new.ts";
 import type { TrustedFolderWriteResult, TrustedFoldersView } from "@shared/trusted-folders.ts";
 import { HEADLESS_SETUP_ROUTES, type HeadlessSetupRead, type HeadlessSetupLine, type SetupStepId } from "@shared/headless-setup.ts";
 import type { HeardEntry, VoiceCard } from "@shared/voice-routing.ts";
@@ -1605,6 +1606,8 @@ export const VOICE_PRACTICE_REQUEST_MS = 60_000;
  */
 export const PRACTICE_CALL_SIGN_REQUEST_MS = 30_000;
 
+const WHATS_NEW_ACK_TIMEOUT_MS = 5_000;
+
 function voiceSpeechRequestOptions(cancel?: AbortSignal): { signal: AbortSignal } {
   const deadline = AbortSignal.timeout(5000);
   return { signal: cancel ? AbortSignal.any([cancel, deadline]) : deadline };
@@ -3125,6 +3128,10 @@ export const api = {
   answerNamePrompt: (answer: NamePromptAnswer, signal: AbortSignal) =>
     put<ActionResult & Partial<UiConfigView>>("/api/ui/name-prompt", answer, { signal }),
   setCostConfig: (cfg: CostConfigPatch) => put(`/api/cost/config`, cfg),
+
+  acknowledgeWhatsNew: (id: string) =>
+    post<ActionResult & Partial<WhatsNewAcknowledgment>>(`/api/whats-new/${encodeURIComponent(id)}/ack`,
+      undefined, { signal: AbortSignal.timeout(WHATS_NEW_ACK_TIMEOUT_MS) }),
 
   // --- First-run setup reminder ---
   dismissSetupBanner: (snapshotToken: string, acknowledged: SetupRowId[]) =>

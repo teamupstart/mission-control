@@ -31,6 +31,8 @@ import { createHash } from "node:crypto";
 import { mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { WORKFLOW_STEERING_LIMITS, type WorkflowOperatorAnswer, type WorkflowSteeringNote } from "@shared/workflow.ts";
+import { RELEASED_CARDS } from "./whats-new-release.ts";
+import { freshUiConfigSeed } from "./ui-config-seed.ts";
 import {
   APP_CONFIG_ENTRIES,
   type AppConfigEntry,
@@ -636,6 +638,12 @@ function createAppConfig(d: DatabaseSync): void {
   // this runs first inside, so it opens none of its own.
   d.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
     .run(APP_CONFIG_ENTRIES.inspector.key, JSON.stringify({ enabled: true, mode: "live" }));
+  // Even hidden features predate this install. Leave future releases unseen.
+  const seen = RELEASED_CARDS.map(card => card.id);
+  if (seen.length) {
+    d.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
+      .run(APP_CONFIG_ENTRIES.ui.key, JSON.stringify(freshUiConfigSeed(seen)));
+  }
   // A fresh install has no allowlist anyone curated, so it starts with auto-trust on and says so
   // in the row. An existing database has no such row until its operator saves a Workflows policy,
   // and reads auto-trust as off (`keepPreFieldCommandConsent`): this write is the only thing that

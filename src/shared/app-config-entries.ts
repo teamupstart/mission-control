@@ -316,6 +316,7 @@ const uiFields = {
   namePromptSeen: "operational",
   showToursOnStartup: "setting",
   announcedTours: "setting",
+  whatsNewSeen: "operational",
   trustStaged: "setting",
   hiddenDisplayItems: "setting",
   hiddenDisplayItemsSeed: "setting",

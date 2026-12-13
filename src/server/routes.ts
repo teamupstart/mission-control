@@ -9915,9 +9915,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ error: "This feature is disabled.", feature: VOICE_FLAG }, 404);
     }
     setUiConfig(parsed.data);
-    if (parsed.data.operatorName !== undefined || parsed.data.namePromptSeen !== undefined) {
-      registry.emitSettingsConfigChanged("ui");
-    }
+    if (parsed.data.operatorName !== undefined) registry.emitSettingsConfigChanged("ui");
     return c.json(uiConfigView());
   });
 

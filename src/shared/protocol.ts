@@ -5303,8 +5303,16 @@ function bridgeLineDensityPatch(raw: unknown): unknown {
 }
 
 export const UiConfigPatchSchema = z.preprocess(
-  bridgeLineDensityPatch,
-  partialPatch(UiConfigSchema).extend({
+  (raw, ctx) => {
+    // Reject a copied snapshot as a whole. Stripping the marker alone would leave
+    // its default operatorName looking like a deliberate Settings edit.
+    if (raw && typeof raw === "object" && "namePromptSeen" in raw) {
+      ctx.addIssue({ code: "custom", path: ["namePromptSeen"], message: "Use the name prompt to acknowledge onboarding." });
+      return z.NEVER;
+    }
+    return bridgeLineDensityPatch(raw);
+  },
+  partialPatch(UiConfigSchema.omit({ namePromptSeen: true })).extend({
     // Strict, unlike the stored field's `.catch`: a `.partial()` of that would quietly turn
     // `{ skin: "nope" }` into a successful write of Default.
     skin: SkinIdSchema.optional(),

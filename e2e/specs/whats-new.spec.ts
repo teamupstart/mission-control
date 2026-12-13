@@ -121,6 +121,9 @@ test("an upgrade shows unflagged cards immediately and follows feature and short
   await expect(tours).toContainText("Choose a walkthrough");
   await expect(board.getByText("v1.9.0", { exact: true })).toBeVisible();
   await expect(tours.getByText("v2.0.0", { exact: true })).toBeVisible();
+  // Board defaults to three work cards with status dots. Tours requests the Setup checklist.
+  await expect(board.locator("svg g:has(circle.card-art-accent) rect.card-art-tile:visible")).toHaveCount(3);
+  await expect(tours.locator("svg g:has(rect.card-art-accent) path.card-art-check:visible")).toHaveCount(3);
   for (const card of [board, tours]) {
     const art = card.locator("svg");
     await expect(art).toBeVisible();

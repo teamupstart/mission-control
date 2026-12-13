@@ -1,4 +1,4 @@
-import type { CardIllustration } from "@shared/whats-new.ts";
+import type { CardIllustration } from "@shared/card-illustration.ts";
 import type { MissionRoute } from "../workflows/useWorkflowRoute.ts";
 import { tourContent } from "./content.ts";
 import type { TourId } from "./contracts.ts";

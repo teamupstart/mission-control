@@ -31,10 +31,11 @@ You can still choose **Dismiss**. Closing the app leaves unread cards for next t
 cards already released, even for features you enable later.
 
 The [registry](../src/server/whats-new-registry.ts) sets display order. Use the release
-version for `introducedIn` and the feature's registered id for `featureFlag`. Set
-`illustration` to a tour illustration such as `setup` or `voice`, or omit it for
-the default work board. An optional
-`action` pairs a label with a target such as `settings/voice`. The shortcut appears only
+version for `introducedIn` and the feature's registered id for `featureFlag`.
+For `illustration`, choose a shared card illustration such as `setup` or `voice`.
+[`CardIllustration`](../src/shared/card-illustration.ts) lists the supported values.
+Omit `illustration` to use the default work board.
+An optional `action` pairs a label with a target such as `settings/voice`. The shortcut appears only
 when the Settings category is available.
 
 # The Line (the pipeline strip above the fleet)

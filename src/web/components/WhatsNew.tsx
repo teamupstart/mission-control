@@ -3,8 +3,8 @@ import type { SettingsCategoryId } from "@shared/settings-registry.ts";
 import { availableCardCategory, type WhatsNewCard } from "@shared/whats-new.ts";
 import { api } from "../lib/api.ts";
 import { FeatureFlagsContext } from "../useFeatureFlag.ts";
+import { CardArt } from "./CardArt.tsx";
 import { Tooltip } from "./Tooltip.tsx";
-import { TourCardArt } from "./TourPicker.tsx";
 
 interface CardControls {
   shortcutsReady: boolean;
@@ -46,7 +46,7 @@ function Announcement({ card, shortcutsReady, canOpenShortcut, onAcknowledged }:
 
   return (
     <article className="whats-new-card" aria-label={card.title}>
-      <TourCardArt kind={card.illustration} />
+      <CardArt kind={card.illustration} />
       <div className="whats-new-copy">
         <h3>{card.title}</h3>
         <p>{card.body}</p>

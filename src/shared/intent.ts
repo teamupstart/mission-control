@@ -284,6 +284,10 @@ export function distinctIntentAlternatives(proposed: string, alternatives: reado
 
 /** What an intent card shows (`ReviewItem.intentProposal`), hydrated from its stored proposal. */
 export interface IntentProposalDetails {
+  /** One sentence about the original proposal, or null if the model could not summarize it. */
+  summary?: string | null;
+  /** Only queued or running comparisons are loading. Stale comparisons have no result. */
+  summaryState?: "loading" | "stale";
   source: IntentProposalSource;
   /** The task the conversation belongs to, or null for a session with no task. */
   taskId: string | null;

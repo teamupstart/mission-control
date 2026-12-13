@@ -37,7 +37,10 @@ const {
   openDb,
 } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function add(noteKey: string, id: string, text = id, now = 10) {
   return createPendingTurn({ id, noteKey, text, now });

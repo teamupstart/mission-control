@@ -10,9 +10,12 @@ import { tempDir } from "./temp-root.mjs";
 // response schema, so this file drives the route and then each client against it.
 const home = tempDir("mission-inspector-findings-route-");
 process.env.HARNESS_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
-const { adoptInspectorPr, openDb, upsertInspectorComment } = await import("../src/server/db.ts");
+const { closeDb, adoptInspectorPr, openDb, upsertInspectorComment } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");

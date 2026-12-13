@@ -53,11 +53,12 @@ const { buildApp } = await import("../src/server/routes.ts");
 // those routes answer while the integration is hidden.
 const { overrideConductorIntegrationForTests } = await import("../src/server/pipelines/availability.ts");
 overrideConductorIntegrationForTests(true);
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { reconcileSkills } = await import("../src/server/skills/config.ts");
 const { stubRun } = await import("../src/server/util/exec.ts");
 
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   rmSync(repos, { recursive: true, force: true });
 });

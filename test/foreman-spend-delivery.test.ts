@@ -143,12 +143,13 @@ const client = new ForemanClient();
 const { claudeRunner, configureClaudeRunnerTransport } = await import("../src/server/llm/claude.ts");
 const { setLlmSpendSink } = await import("../src/server/llm/spend.ts");
 const { recordSpendReport } = await import("../src/server/spend-ledger.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const SPOOL = spendOutboxTest.path();
 const DEAD_OWNER_PID = 2_147_483_647;
 
 after(async () => {
   await stop();
+  closeDb();
   rmSync(home, { recursive: true, force: true });
 });
 

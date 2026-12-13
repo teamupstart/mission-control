@@ -12,6 +12,7 @@ const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { setShippingConfig } = await import("../src/server/shipping/config.ts");
 const {
+  closeDb,
   openDb,
   markWorkEpisodeMerged,
   historicalTaskWorkEpisodeBindingsForTask,
@@ -19,7 +20,10 @@ const {
   taskWorkEpisodeForTask,
 } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 /**
  * What is at stake: a merged pull request is the durable proof a task's work landed, and it

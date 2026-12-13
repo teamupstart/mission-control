@@ -12,7 +12,11 @@ const home = tempDir("mission-registry-subagents-");
 process.env.MISSION_HOME = home;
 const { Registry, SESSION_FIELD_COMPARATORS } = await import("../src/server/registry.ts");
 const { HookIngestSchema } = await import("../src/shared/protocol.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const running: SubagentSummary = {
   agents: [{

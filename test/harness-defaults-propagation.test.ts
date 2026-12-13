@@ -29,14 +29,17 @@ const home = tempDir("mission-harness-propagation-");
 // Set before importing anything that resolves the state dir.
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
 const { resolveDispatchModel, setHarnessesConfig } = await import("../src/server/harnesses.ts");
 const { mergeHarnessesPatch, readIsCurrent } = await import("../src/web/harnesses-reconcile.ts");
 const { HarnessesConfigSchema } = await import("@shared/protocol.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   openDb().exec("DELETE FROM app_config");

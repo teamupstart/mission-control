@@ -54,13 +54,16 @@ function seedPreFeatureDb(): void {
 
 seedPreFeatureDb();
 
-const { openDb, deleteTask, getTask } = await import("../src/server/db.ts");
+const { closeDb, openDb, deleteTask, getTask } = await import("../src/server/db.ts");
 const { ArchiveStore, clearArchiveTables } = await import("../src/server/archives/store.ts");
 const { verifyArchiveBundle } = await import("../src/server/archives/bundle.ts");
 
 const db = openDb();
 const library = realpathSync(mkdirp(join(home, "scouts")));
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearArchiveTables(db));
 
 function mkdirp(dir: string): string {

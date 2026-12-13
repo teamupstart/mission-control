@@ -17,7 +17,9 @@ const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 
 const repos = tempDir("mission-task-edit-repos-");
+const { closeDb } = await import("../src/server/db.ts");
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   rmSync(repos, { recursive: true, force: true });
 });

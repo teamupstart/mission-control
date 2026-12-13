@@ -42,7 +42,10 @@ import { seedGoal } from "./helpers/goal-seed.ts";
 
 const home = tempDir("workflow-repair-cycle-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { Registry } = await import("../src/server/registry.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
@@ -52,7 +55,7 @@ const { fallbackWorkflowContext } = await import("../src/server/workflows/contex
 const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 const { WorkflowStore: CommandStore } = await import("../src/server/workflows/store.ts");
 const { setForemanConfig } = await import("../src/server/foreman/config.ts");
-const { getQueueRow } = await import("../src/server/db.ts");
+const { closeDb, getQueueRow } = await import("../src/server/db.ts");
 const { drainCompletionClaim, promptedCompletionClaim } =
   await import("../src/server/foreman/workflow-claim.ts");
 const { runSupervisedCheck } = await import("../src/server/workflows/check-supervisor.ts");

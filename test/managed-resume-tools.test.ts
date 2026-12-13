@@ -20,7 +20,7 @@ await managedResumeFixture(home);
 const { prepareTerminalResume, managedResumeRoot, RESUME_GUARD_CHECK_TIMEOUT_MS } = await import("../src/server/harness/resume.ts");
 const { resumeContext } = await import("../src/server/resume-context.ts");
 const { setHarnessesConfig } = await import("../src/server/harnesses.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { MISSION_MCP_TOOLS, missionMcpVocabulary, verifyMissionMcpTools } = await import("../src/server/mission-mcp.ts");
 // With editable-intent off, as here, a resume pre-approves the vocabulary without the intent tools.
 const PREVIEW_OFF_TOOLS = missionMcpVocabulary(false);
@@ -30,7 +30,10 @@ const { claimResumeLease, completeResumeLease, createResumeLease, beginResumeLau
 const { launchManagedAgentTerminal } = await import("../src/server/terminal/targets.ts");
 const { spawnManagedResume } = await import("../src/server/dispatcher.ts");
 const { TerminalLaunchError } = await import("../src/server/terminal/launch-error.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const session = (id: string) => mkSession({ id, runtime: "sdk", agentSessionId: id, cwd: home, terminals: [] });
 const context = { managed: true, requiredTools: [], extraDirs: [] } as const;

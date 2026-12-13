@@ -25,6 +25,7 @@ raw.exec(`
 raw.close();
 
 const {
+  closeDb,
   completeWorkCycle,
   hooksEverSeen,
   markWorkCycleActive,
@@ -33,7 +34,10 @@ const {
 } = await import("../src/server/db.ts");
 const db = openDb();
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("an upgraded database gains the dedicated current-state table", () => {
   const columns = db.prepare(`PRAGMA table_info(session_work_cycles)`).all() as unknown as Array<{

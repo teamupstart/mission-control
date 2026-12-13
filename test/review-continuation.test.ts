@@ -8,7 +8,10 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-review-continuation-");
 process.env.HARNESS_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 // Seed the exact pre-feature shape before `openDb` runs. The migration must widen this
 // existing table; a fresh database alone cannot prove an operator's database still opens.
@@ -28,7 +31,7 @@ legacy.exec(`
 `);
 legacy.close();
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");

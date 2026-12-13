@@ -29,9 +29,12 @@ import { tempDir } from "./temp-root.mjs";
 // like, and `openDb` refuses it.
 const home = tempDir("mission-task-kind-");
 process.env.HARNESS_HOME = home;
-const { getTask, openDb, upsertTask } = await import("../src/server/db.ts");
+const { closeDb, getTask, openDb, upsertTask } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("every kind survives a write and a read", () => {
   for (const kind of TASK_KINDS) {

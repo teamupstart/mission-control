@@ -32,6 +32,7 @@ const home = tempDir("mission-workflow-inspector-gate-");
 process.env.MISSION_HOME = home;
 after(async () => {
   await settleRepositoryArtifacts();
+  closeDb();
   rmSync(home, { recursive: true, force: true });
 });
 
@@ -101,6 +102,7 @@ chmodSync(fakeGh, 0o755);
 process.env.MISSION_GH_BIN = fakeGh;
 
 const {
+  closeDb,
   adoptInspectorPr,
   getInspectorPr,
   markWorkEpisodeMerged,

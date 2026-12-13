@@ -61,11 +61,14 @@ function seedPreFeatureDb(): void {
 
 seedPreFeatureDb();
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { ENSEMBLE_TABLES, EnsembleStore } = await import("../src/server/ensembles/store.ts");
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function uniqueIndexes(table: string): string[][] {
   return (db.prepare(`PRAGMA index_list(${table})`).all() as Array<{ name: string; unique: number }>)

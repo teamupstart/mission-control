@@ -13,7 +13,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-goal-accept-");
 process.env.MISSION_HOME = home;
 
-const { openDb, readSessionGoalSteering } = await import("../src/server/db.ts");
+const { closeDb, openDb, readSessionGoalSteering } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 
@@ -21,7 +21,10 @@ type ReviewManager = import("../src/server/reviews.ts").ReviewManager;
 type TaskManager = import("../src/server/tasks.ts").TaskManager;
 type QueueManager = import("../src/server/queue.ts").QueueManager;
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 openDb();
 

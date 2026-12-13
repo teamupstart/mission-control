@@ -11,9 +11,12 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-delivery-ledgers-");
 process.env.HARNESS_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
-const { insertReviewDelivery, loadReviewDeliveries } = await import("../src/server/db.ts");
+const { closeDb, insertReviewDelivery, loadReviewDeliveries } = await import("../src/server/db.ts");
 const { injectionFingerprint } = await import("../src/server/injections.ts");
 const { delegatedTurnSources, reserveDelegatedTurn } = await import("../src/server/delegated-turns.ts");
 const { forgetDeliveryBindingState } = await import("../src/server/delivery-binding.ts");

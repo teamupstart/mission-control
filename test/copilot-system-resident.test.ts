@@ -834,12 +834,12 @@ test("a self-edit restart waits for the turn that asked to end, then completes t
   assert.equal(s.supervisor.status().waitingForIdle, null);
 });
 
-test("Copilot ships GPT Terra at medium effort as its fallback, which parses and is ignored with the preview off", async () => {
+test("Copilot ships GPT-6.1 Terra at extra-high effort and ignores it with the preview off", async () => {
   const { ResidentProfileRevisionSchema } = await import("../src/shared/residents.ts");
   const { residentLaunchExecution } = await import("../src/server/residents/fallback.ts");
   const copilot = BUILTIN_RESIDENTS.find((builtin) => builtin.id === COPILOT_PROFILE_ID)!;
   assert.deepEqual(copilot.settings.execution.fallback, {
-    agent: "codex", model: "gpt-5.6-terra", effort: "medium",
+    agent: "codex", model: "gpt-6.1-terra", effort: "xhigh",
     triggers: ["harness-unavailable", "provider-exhausted"], returnPolicy: "next-wake",
   });
   assert.equal(ResidentProfileRevisionSchema.safeParse(copilot.settings).success, true);

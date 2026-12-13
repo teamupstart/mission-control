@@ -46,7 +46,7 @@ process.env.MISSION_GH_BIN = fakeGh;
 // operator's installed Conductor cannot flip the status this test promises is absent.
 process.env.MISSION_CONDUCTOR_BIN = join(bin, "no-such-conductor");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
 const { buildApp } = await import("../src/server/routes.ts");
@@ -57,6 +57,7 @@ const { setTaskSourcesConfig } = await import("../src/server/task-sources/config
 const { sweepOnce } = await import("../src/server/task-sources/sweeper.ts");
 
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   if (previousGhBin === undefined) delete process.env.MISSION_GH_BIN;
   else process.env.MISSION_GH_BIN = previousGhBin;

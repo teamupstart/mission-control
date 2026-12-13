@@ -38,12 +38,13 @@ const {
   Dispatcher,
 } = await import("../src/server/dispatcher.ts");
 const { Registry } = await import("../src/server/registry.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { mkTask } = await import("./helpers/session-fixture.ts");
 
 openDb();
 
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   delete process.env.MISSION_CLAUDE_BIN;
 });
@@ -59,6 +60,11 @@ function mkRepo(name: string): string {
 }
 
 // ---- the slot, which is what makes the loop possible -----------------------------------
+
+const { resolveTaskRepoSet } = await import("../src/server/repos.ts");
+const { DispatchSchema, UpdateTaskSchema, isAnnotationOnlyUpdate } = await import(
+  "@shared/protocol.ts"
+);
 
 test("slot 0 is exactly the path single-repo dispatch has always used", () => {
   // Character for character, not merely "under WORKTREES_DIR". Every task dispatched
@@ -306,10 +312,6 @@ test("a repo with no worktree is left out of the manifest", () => {
 
 // ---- resolving the repo set ------------------------------------------------------------
 
-const { resolveTaskRepoSet } = await import("../src/server/repos.ts");
-const { DispatchSchema, UpdateTaskSchema, isAnnotationOnlyUpdate } = await import(
-  "@shared/protocol.ts"
-);
 
 test("the whole repo set is resolved through one door", async () => {
   const api = mkRepo("resolve-api");

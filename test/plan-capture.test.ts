@@ -39,14 +39,17 @@ const { ArchiveManager } = await import("../src/server/archives/manager.ts");
 const { RegistryArchiveTaskGateway } = await import("../src/server/archives/task-gateway.ts");
 const { clearArchiveCaptureJobs } = await import("../src/server/archives/capture-store.ts");
 const { clearArchiveTables } = await import("../src/server/archives/store.ts");
-const { getTask, openDb, upsertTask } = await import("../src/server/db.ts");
+const { closeDb, getTask, openDb, upsertTask } = await import("../src/server/db.ts");
 const { planDirectoryOf } = await import("../src/server/plans/capture-scopes.ts");
 const { changedPathsSince } = await import("../src/server/diff.ts");
 const { savePlan } = await import("../src/server/plans/store.ts");
 const { randomUUID } = await import("node:crypto");
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => {
   clearArchiveCaptureJobs(db);
   clearArchiveTables(db);

@@ -36,7 +36,11 @@ const { maintainScoutSessionCredentials } = await import("../src/server/scouts/s
 const { sessionScoutCredentialLocator } = await import("../src/server/scouts/submission-auth.ts");
 const { SCOUT_SESSION_LOCATOR_ENV } = await import("../src/shared/harness-runtime.mjs");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 let serial = 0;
 
 async function fixture(t: TestContext) {

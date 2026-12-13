@@ -11,9 +11,12 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-review-wait-shutdown-");
 process.env.HARNESS_HOME = home;
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 

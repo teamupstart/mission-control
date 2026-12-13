@@ -67,8 +67,20 @@ export const COPILOT_WAKE_PROMPT = [
   "4. Reply with one short line saying the suggestion is ready, and end the turn.",
 ].join("\n");
 
-/** Copilot's fallback model: GPT Terra, as the shipped Codex catalog names it (`src/shared/model.ts`). */
-export const COPILOT_FALLBACK_MODEL = "gpt-5.6-terra";
+const TERRA_EXTRA_HIGH_FALLBACK = {
+  agent: "codex",
+  model: "gpt-6.1-terra",
+  effort: "xhigh",
+  triggers: ["provider-exhausted"],
+  returnPolicy: "next-wake",
+} satisfies NonNullable<ResidentProfileRevision["execution"]["fallback"]>;
+
+const SONNET_EXTRA_HIGH_EXECUTION: ResidentProfileRevision["execution"] = {
+  agent: "claude",
+  model: "claude-sonnet-5-5",
+  effort: "xhigh",
+  fallback: TERRA_EXTRA_HIGH_FALLBACK,
+};
 
 const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
   copilot: {
@@ -77,7 +89,7 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
     persona: "copilot",
     identity: { referenceName: "Copilot" },
     system: true,
-    // Sonnet 5.5 at medium effort, falling back to GPT Terra at medium effort when Claude Code is
+    // Sonnet 5.5 at medium effort, falling back to GPT-6.1 Terra at extra-high effort when Claude Code is
     // missing, signed out or out of usage (R1.3). The fallback is read only while the
     // `resident-model-fallback` preview is on (`docs/residents.md#model-fallback-preview`).
     execution: {
@@ -85,11 +97,8 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
       model: "claude-sonnet-5-5",
       effort: "medium",
       fallback: {
-        agent: "codex",
-        model: COPILOT_FALLBACK_MODEL,
-        effort: "medium",
+        ...TERRA_EXTRA_HIGH_FALLBACK,
         triggers: ["harness-unavailable", "provider-exhausted"],
-        returnPolicy: "next-wake",
       },
     },
     // No connectors and no other MCP servers by default (R2.11): only Mission Control's own,
@@ -113,7 +122,7 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
   "bug-fix-inspector": {
     identity: { referenceName: "Bugfix" },
     mcp: { nativeSources: "pinned" },
-    execution: { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" },
+    execution: SONNET_EXTRA_HIGH_EXECUTION,
     loop: { enabled: true, delaySeconds: 2700, minDelaySeconds: 2700, maxDelaySeconds: 2700, spendCapUsd: 20 },
     authority: { inspectOtherSessions: true },
   },
@@ -121,7 +130,7 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
     identity: { referenceName: "Shepherd" },
     // Preserve this shipped profile’s existing server set when reconciling an upgrade.
     mcp: { nativeSources: "pinned" },
-    execution: { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" },
+    execution: SONNET_EXTRA_HIGH_EXECUTION,
     board: { colorId: "amber", label: null, pin: true },
     loop: { enabled: true, spendCapUsd: 40 },
     // Its role is controlling other sessions. The grant is still only ever given by an
@@ -129,15 +138,13 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
     authority: { controlOtherSessions: true },
   },
   sidekick: {
-    // The project manager on call. Settings follow Agent Shepherd, the closest built-in, except its MCP sources. Its
-    // role is the Sidekick Persona (`personas/sidekick.md`), so a duplicate starts from that Persona with
-    // instructions of its own to write.
+    // The project manager on call. A duplicate starts with the Sidekick Persona and
+    // can add its own instructions.
     persona: "sidekick",
     identity: { referenceName: "Sidekick" },
-    // The operator chose all native sources: the Persona tells Sidekick to use the MCP servers it has,
-    // claude.ai connectors included, and Claude Code handles their sign-in itself.
+    // Claude loads the operator's native plugins and account connectors in normal use.
     mcp: { nativeSources: "all" },
-    execution: { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" },
+    execution: SONNET_EXTRA_HIGH_EXECUTION,
     board: { colorId: "teal", label: null, pin: true },
     // On call: it runs its opening turn and then acts only when the operator talks to it. A
     // running Sidekick that launched on a loop keeps looping until Restart on new profile.
@@ -207,3 +214,11 @@ export const BUILTIN_RESIDENTS: readonly BuiltinResident[] = builtinResidentsFro
   BUILTIN_RESIDENT_SOURCES,
   BUILTIN_RESIDENT_SETTINGS,
 );
+
+export function builtinResidentsForFallbackPreview(enabled: boolean): readonly BuiltinResident[] {
+  if (!enabled) return BUILTIN_RESIDENTS;
+  // Automatic handoffs require a pinned set so both harnesses can verify the same servers.
+  return BUILTIN_RESIDENTS.map((profile) => profile.id === builtinResidentProfileId("sidekick")
+    ? { ...profile, settings: { ...profile.settings, mcp: { ...profile.settings.mcp, nativeSources: "pinned" } } }
+    : profile);
+}

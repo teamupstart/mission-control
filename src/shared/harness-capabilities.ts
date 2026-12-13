@@ -459,6 +459,8 @@ export interface EffortSpec {
    * projection" is a fact about the harness rather than a branch on an agent name.
    */
   driverApplies: "now" | "next-turn" | null;
+  /** The SDK driver owns the live level and accepts an absolute choice even before reporting one. */
+  driverOwnsEffort?: boolean;
   /** The harness's own session-scoped effort control, or null when it has none. */
   sessionPicker:
     | {
@@ -811,7 +813,7 @@ interface HarnessCapabilitiesBase {
   artifactPublishing: ArtifactPublishingSpec;
 }
 
-const CODEX_EFFORT_LEVELS = THINKING_LEVELS.filter((level) => level !== "max");
+const EFFORT_LEVELS_THROUGH_XHIGH = THINKING_LEVELS.filter((level) => level !== "max");
 
 /**
  * Claude Code's skills capability, named so `claudeSkillsDir` can reach it without a
@@ -1148,7 +1150,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     mcp: { cli: "codex", scope: null, envFlag: "--env", serverName: "mission-control", migration: { kind: "cli-json", homeFile: ".codex/config.toml", homeVariable: "CODEX_HOME" } },
     missionTools: { mechanism: "mcp-client", scope: "launch" },
     effort: {
-      levels: CODEX_EFFORT_LEVELS,
+      levels: EFFORT_LEVELS_THROUGH_XHIGH,
       levelsFor: (modelId) => {
         const id = modelId?.toLowerCase() ?? "";
         return id.startsWith("gpt-6.2-astra") ||
@@ -1159,7 +1161,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
           id.startsWith("gpt-5.6-sol") ||
           id.startsWith("gpt-5.6-terra")
           ? THINKING_LEVELS
-          : CODEX_EFFORT_LEVELS;
+          : EFFORT_LEVELS_THROUGH_XHIGH;
       },
       // `-c` parses its value as TOML, falling back to a raw string. The level is a
       // closed enum, so every value rendered here is valid for that parser.
@@ -1453,7 +1455,16 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // Per session: ACP `session/new` and `session/resume` take `mcpServers`, so the driver
     // registers Mission's server for that one session, beside a Resident's pinned servers.
     missionTools: { mechanism: "mcp-client", scope: "launch" },
-    effort: null,
+    // agy acp has no --effort flag. Select the model first, then set thought_level over ACP.
+    effort: {
+      levels: EFFORT_LEVELS_THROUGH_XHIGH,
+      levelsFor: (model) => /^gemini-4-(?:neon|hydrogen)(?:-|$)/.test(model ?? "")
+        ? EFFORT_LEVELS_THROUGH_XHIGH : ["low", "medium", "high"],
+      launchArgs: () => [],
+      driverApplies: "now",
+      driverOwnsEffort: true,
+      sessionPicker: null,
+    },
     advisor: null,
     // ACP `session/new` `additionalDirectories`, advertised by agy 1.5.28's session capabilities.
     multiRepoDispatch: { kind: "session-field", field: "additionalDirectories", sdk: true },
@@ -1533,6 +1544,12 @@ export function launchEffortLevels(
   return HARNESS_CAPABILITIES[agent].effort?.levelsFor(modelId) ?? [];
 }
 
+/** A driver with model-specific effort controls can only confirm a level offered by that model. */
+export function effortPickerLevels(agent: AgentType, model: string | null): readonly ThinkingLevel[] {
+  const effort = HARNESS_CAPABILITIES[agent].effort;
+  return effort?.driverOwnsEffort ? effort.levelsFor(model) : effort?.levels ?? [];
+}
+
 /**
  * The effort levels EVERY harness offers at launch, for a caller that does not yet know
  * which one it will get.
@@ -1579,6 +1596,7 @@ export function sessionEffortLevels(
 ): readonly ThinkingLevel[] {
   const effort = HARNESS_CAPABILITIES[agent].effort;
   const picker = effort?.sessionPicker;
+  if (effort?.driverOwnsEffort) return effort.levelsFor(modelId);
   if (!effort || !picker || !current) return [];
   const levels = effort.levelsFor(modelId);
   const currentIndex = levels.indexOf(current);

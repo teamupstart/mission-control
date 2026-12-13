@@ -31,7 +31,10 @@ old.exec(`${SNOOZE_COLUMNS.map((column) => `ALTER TABLE reviews DROP COLUMN ${co
   PRAGMA user_version = 33`);
 old.close();
 const db = await import("../src/server/db.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("version 33 upgrade captures recovery before adding the snooze columns, and old questions read as never snoozed", () => {
   const d = db.openDb();

@@ -29,6 +29,7 @@ const { isWorkUnitId } = await import("../src/shared/work-unit.ts");
 const { mintWorkUnitId } = await import("../src/server/work-unit.ts");
 
 after(() => {
+  db.closeDb();
   rmSync(home, { recursive: true, force: true });
   rmSync(repos, { recursive: true, force: true });
 });

@@ -17,14 +17,17 @@ const home = tempDir("mission-session-actions-store-");
 process.env.HARNESS_HOME = join(home, "state");
 
 const { DB_PATH } = await import("../src/server/config.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { WorkflowStore, WorkflowRowError, clearWorkflowTables, parseSessionActionRow } =
   await import("../src/server/workflows/store.ts");
 
 const db = openDb();
 /** No shipped catalog: the merge rules are provable on a fabricated one. */
 const store = new WorkflowStore(db, [], [], []);
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearWorkflowTables(db));
 
 const create = (patch: Partial<Parameters<typeof store.insertSessionAction>[0]> = {}) =>

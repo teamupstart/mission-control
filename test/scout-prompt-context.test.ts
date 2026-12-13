@@ -73,7 +73,7 @@ function seedPreFeatureDb(): void {
 
 seedPreFeatureDb();
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const {
   SCOUT_PROMPT_LIMITS,
   appendScoutPromptTurn,
@@ -98,6 +98,7 @@ const { forgetInjections, observeInjections, originOf, recordInjection } = await
 
 after(() => {
   observeInjections(null);
+  closeDb();
   rmSync(home, { recursive: true, force: true });
 });
 

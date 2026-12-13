@@ -13,11 +13,14 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-queue-manager-");
 process.env.MISSION_HOME = home;
 
-const { openDb, getQueueItem } = await import("../src/server/db.ts");
+const { closeDb, openDb, getQueueItem } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 openDb();
 

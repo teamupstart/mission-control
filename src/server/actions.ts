@@ -2777,6 +2777,7 @@ export async function resetToCommit(
   deps: InjectDeps = defaultInjectDeps,
   lockOwner?: PaneLockToken,
   driverClear?: DriverClear,
+  beforeReset?: () => string | null,
 ): Promise<ResetResult> {
   if (!taskHasRepository(session.task ?? {})) {
     return { ok: false, error: "the session has no repository to reset", root: null, cleared: false, detached: false };
@@ -2793,6 +2794,9 @@ export async function resetToCommit(
   }
   const root = top.stdout.trim();
 
+  // The Git lookup yielded. Recheck ownership and checkout state immediately before the write.
+  const refusal = beforeReset?.();
+  if (refusal) return { ok: false, error: refusal, root, cleared: false, detached: false };
   try {
     await resetWorktreeToCommit(root, commit);
   } catch (err) {

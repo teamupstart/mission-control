@@ -562,6 +562,7 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
     "headMatches",
     "workingTreeDirty",
     "requireCleanWorktree",
+    "restoreCheckpoint",
   ],
   failed_outcome: [...PERSONA_VERDICT_KEYS, "label", "completionPolicy"],
   // Allowed, never required, so a row written before the identity existed keeps decoding.

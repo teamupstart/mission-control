@@ -478,7 +478,10 @@ let checkpointer: WalCheckpointer | undefined;
 // 138: unanswered message returned to a resident when its replacement cannot take over.
 // 139: historical unanswered messages from earlier resident work episodes, never queued.
 // 140: bind a resident exhaustion to the specific outbox claim awaiting confirmation.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 140;
+// 141: reviewed pull request drafts (`workflow_pull_request_drafts`) and the nullable
+//      Inspector observations `observed_default_branch` and `observed_head_repository`.
+//      The draft table starts empty and existing Inspector rows need a fresh GitHub observation.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 141;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -6155,12 +6158,13 @@ function migrate(d: DatabaseSync): void {
   // if one is ever wanted it belongs here, beside the ALTER, never in the CREATE block.
   addColumn(d, "inspector_prs", "title", "TEXT");
   addColumn(d, "inspector_prs", "code_rabbit_state", "TEXT");
+  // Reviewed pull request publication (schema 141). Only a GitHub observation can fill these.
+  addColumn(d, "inspector_prs", "observed_default_branch", "TEXT");
+  addColumn(d, "inspector_prs", "observed_head_repository", "TEXT");
   // Stacked pull requests. All nullable with no default. A row written before these existed
   // has no recorded base (its review counts only while the base is the default branch), no
   // merge commit, and no stack lineage - so neither stacking gate ever evaluates it.
   addColumn(d, "inspector_prs", "base_ref_name", "TEXT");
-  addColumn(d, "inspector_prs", "observed_default_branch", "TEXT");
-  addColumn(d, "inspector_prs", "observed_head_repository", "TEXT");
   addColumn(d, "inspector_prs", "reviewed_base_ref", "TEXT");
   addColumn(d, "inspector_prs", "reviewed_base_sha", "TEXT");
   addColumn(d, "inspector_prs", "merge_commit_sha", "TEXT");

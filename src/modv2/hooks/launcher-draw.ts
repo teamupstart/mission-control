@@ -28,7 +28,7 @@ export const MENU_HINT = "↑↓ choose · ⏎ select · or just start typing";
 /**
  * The chip's key hint. Esc goes back to the menu when the chip was picked from it, and cancels otherwise.
  * From the prompt it names Tab, which walks the slots; on a slot it names the arrows. `chords` is the
- * chord line (with `modv2-keys` on), which the prompt's hint ends with.
+ * chord line (with Headless mode on), which the prompt's hint ends with.
  */
 export function chipKeys(when: "now" | "backlog", fromMenu: boolean, focus?: ChipFocus, listOpen = false, chords: string | null = null): string {
   const enter = when === "backlog" ? "⏎ save to backlog" : "⏎ start now";
@@ -146,7 +146,7 @@ function drawSlot(ui: LauncherElements, view: SlotView, focused: boolean, onFocu
 
 /** What the chip's slot row and its key hint need beyond the task: where the keyboard is, and what to press. */
 export interface ChipControls {
-  /** The chord line of the hint, or `null` when `modv2-keys` is off. */
+  /** The chord line of the hint, or `null` when Headless mode is off. */
   chords: string | null;
   /** A slot was pressed with the mouse. */
   onFocus: (target: ChipSlot) => void;
@@ -161,7 +161,7 @@ const CHORD_WORD: Readonly<Record<ChipSlot, string>> = { agent: "agent", model: 
 /**
  * The hint's chord line, from the chords the person has bound (`boundChords`): `⌃x a agent · ⌃x m model
  * · ⌃x w after work`. A chord bound nowhere is left out, so the hint never names a key that does nothing.
- * `null` when none is bound, and with `modv2-keys` off the caller never asks.
+ * `null` when none is bound, and with Headless mode off the caller never asks.
  */
 export function chordHint(bound: ReadonlyMap<string, string>): string | null {
   const parts = HEADLESS_SHORTCUTS.flatMap((shortcut) => {

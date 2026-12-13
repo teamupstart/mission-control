@@ -98,7 +98,7 @@ export interface InboxController {
   /** Runs, pauses or resumes a resident, when its state as last read still allows the action. */
   residentAction: (run: ResidentTarget, action: ResidentAction) => Promise<void>;
   /**
-   * Whether the `modv2-keys` flag is on, as a registration just answered. The pane numbers its cards
+   * Whether the Headless mode flag is on, as a registration just answered. The pane numbers its cards
    * and orders Running by launch only while it is. Each list read also carries the flag, so turning it
    * on or off shows at the next poll.
    */
@@ -189,7 +189,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
   const changeDrafts = new Map<string, string>();
   /** The resident (`runId`) whose action is on its way. One at a time, as v1's pane sends them. */
   let acting: string | null = null;
-  /** The `modv2-keys` flag as the last registration answered it. */
+  /** The Headless mode flag as the last registration answered it. */
   let shortcuts = false;
   let chords: ReadonlyMap<string, string> = new Map();
   let sheet = false;
@@ -354,7 +354,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     return sections;
   }
 
-  /** The `modv2-keys` flag as a registration or a list read reports it. The caller regroups and redraws. */
+  /** The Headless mode flag as a registration or a list read reports it. The caller regroups and redraws. */
   function applyShortcuts(on: boolean): boolean {
     if (shortcuts === on) return false;
     shortcuts = on;

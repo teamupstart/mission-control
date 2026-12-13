@@ -19,7 +19,7 @@ import { kindFor } from "./launcher-tool.ts";
  * | any other text         | A brief: the recommended kind's chip, with the text in the prompt |
  *
  * A pane word counts only when it is the whole argument, so `check the flaky logs` is a brief.
- * The menu and the chip belong to the `modv2-launcher` preview flag; the inbox words do not.
+ * The menu and the chip belong to the Headless mode preview flag; the inbox words do not.
  */
 
 export const LAUNCHER_COMMAND = {
@@ -32,9 +32,8 @@ export const LAUNCHER_COMMAND = {
 
 /**
  * `/mission-control-dispatch`: the same launcher, named like the other `/mission-control-*` commands.
- * It is behind Headless mode alone: the daemon refuses the registration with that flag off, and
- * unlike `/mission-dispatch` it does not also need `modv2-launcher`, so it works as soon as setup
- * has installed the mod. It takes the same arguments.
+ * Both names ride on Headless mode alone: the daemon refuses the registration with that flag off,
+ * so either works as soon as setup has installed the mod. It takes the same arguments.
  */
 export const CONTROL_DISPATCH_COMMAND = {
   name: "mission-control-dispatch",
@@ -75,7 +74,7 @@ export function parseLauncherCommand(args: string): LauncherCommand {
  * The flag is off: said plainly, never bypassed, with where to turn it on. The retry names no one way
  * in, because `/mission-dispatch` and the `ctrl+x d` shortcut both answer with it.
  */
-export const LAUNCHER_FLAG_OFF = "The Mission Control launcher is a preview that is turned off. Turn on Claude Code launcher in Mission Control under Settings > Feature flags, then try again.";
+export const LAUNCHER_FLAG_OFF = "The Mission Control launcher is a preview that is turned off. Turn on Headless mode in Mission Control under Settings > Feature flags, then try again.";
 /** A chip or a filing already holds the keys. Worded for the command and the shortcut alike. */
 export const LAUNCHER_BUSY = "A Mission Control task is already open above the prompt. Press Enter to send it or Esc to drop it, then try again.";
 /** No launcher is wired in this session (not interactive, or the session ended under the command). */

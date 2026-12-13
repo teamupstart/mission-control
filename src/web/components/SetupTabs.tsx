@@ -49,7 +49,8 @@ function TourGallery({ tours, onBrowseTours, onStartTour }: TourActions): React.
 const TABS = ["checks", "tours"] as const;
 type Tab = typeof TABS[number];
 
-export function SetupTabs({ children, jump, ...actions }: TourActions & {
+export function SetupTabs({ enabled, children, jump, ...actions }: TourActions & {
+  enabled: boolean;
   children: ReactNode;
   jump: { anchor: string; id: number } | null;
 }): React.JSX.Element {
@@ -60,12 +61,14 @@ export function SetupTabs({ children, jump, ...actions }: TourActions & {
   // jump to the same anchor is a new request, even after a manual tab change.
   if (jump && jump.id !== seen && jump.anchor.startsWith("setup/")) {
     setSeen(jump.id);
-    setActive(jump.anchor === SETUP_TOURS_ANCHOR ? "tours" : "checks");
+    setActive(enabled && jump.anchor === SETUP_TOURS_ANCHOR ? "tours" : "checks");
+  } else if (!enabled && active === "tours") {
+    setActive("checks");
   }
 
   return (
     <>
-      <div className="settings-tabs setup-tabs" role="tablist" aria-label="Setup views">
+      {enabled && <div className="settings-tabs setup-tabs" role="tablist" aria-label="Setup views">
         {TABS.map((tab) => (
           <Tooltip key={tab} label={tab === "checks"
             ? "Check installed tools and resolve setup issues"
@@ -89,15 +92,16 @@ export function SetupTabs({ children, jump, ...actions }: TourActions & {
             </button>
           </Tooltip>
         ))}
-      </div>
-      {/* Preserve the selected family, in-flight repairs and desktop update state. */}
-      <div role="tabpanel" id="setup-view-checks" aria-labelledby="setup-tab-checks" hidden={active !== "checks"}>
+      </div>}
+      {/* Keep the same parent across live flag changes so in-flight repairs and the selected family survive. */}
+      <div id="setup-view-checks" role={enabled ? "tabpanel" : undefined}
+        aria-labelledby={enabled ? "setup-tab-checks" : undefined} hidden={active !== "checks"}>
         {children}
       </div>
-      <div role="tabpanel" id="setup-view-tours" aria-labelledby="setup-tab-tours"
+      {enabled && <div role="tabpanel" id="setup-view-tours" aria-labelledby="setup-tab-tours"
         data-anchor={SETUP_TOURS_ANCHOR} hidden={active !== "tours"}>
         {active === "tours" && <TourGallery {...actions} />}
-      </div>
+      </div>}
     </>
   );
 }

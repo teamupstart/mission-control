@@ -679,9 +679,8 @@ export function SettingsPage({
             />
           </UpdateSettingsPanel>
         );
-        if (!setupTours) return checks;
         return (
-          <SetupTabs tours={tours} onStartTour={onStartTour} onBrowseTours={onBrowseTours} jump={unhandledJump}>
+          <SetupTabs enabled={setupTours} tours={tours} onStartTour={onStartTour} onBrowseTours={onBrowseTours} jump={unhandledJump}>
             {checks}
           </SetupTabs>
         );

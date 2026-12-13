@@ -7,6 +7,44 @@ import { expectSpotlight } from "../fixtures/tour-spotlight.ts";
 import { tourCatalog } from "../../src/web/tour/catalog.ts";
 import { availableTourEntries } from "../../src/web/tour/entries.ts";
 
+test("a live tours preview change preserves the selected family and an in-flight repair", async ({
+  page, daemon, context,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "missionDesktop", { value: {
+      isDesktop: true,
+      onOpenSettings: () => () => {},
+      installIntegrations: () => new Promise(resolve => {
+        window.addEventListener("finish-repair", () => resolve({ ok: true, message: "Repair completed." }), { once: true });
+      }),
+    } });
+  });
+  await page.goto(`${daemon.baseURL}/#/settings/setup`);
+  const flags = await context.newPage();
+  await flags.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  const toggle = flags.getByRole("button", { name: /^Guided tours in Setup:/ });
+  const tours = page.getByRole("tab", { name: "Guided tours" });
+  await openSetupFamily(page, "extensions");
+  const panel = page.getByLabel("Mission-owned integrations");
+  const repair = panel.getByRole("button");
+  await expect(repair).toBeVisible();
+  await repair.click();
+  await expect(repair).toHaveText("Repairing...");
+  await toggle.click();
+  await expect(tours).toBeVisible();
+  await expect(repair).toHaveText("Repairing...");
+  await expect(repair).toBeDisabled();
+  await tours.click();
+  await toggle.click();
+  await expect(tours).toHaveCount(0);
+  await expect(repair).toBeVisible();
+  await expect(repair).toHaveText("Repairing...");
+  await page.evaluate(() => window.dispatchEvent(new Event("finish-repair")));
+  await expect(panel.getByRole("status")).toHaveText("Repair completed.");
+  await expect(repair).toBeEnabled();
+  await flags.close();
+});
+
 test("Setup moves the footer to a live, keyboard-accessible tour gallery and launches tours", async ({
   dashboard: page, daemon, context,
 }) => {

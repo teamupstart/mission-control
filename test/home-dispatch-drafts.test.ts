@@ -355,7 +355,7 @@ test("a confirm sent again while the start is still running waits for it and get
   assert.equal(dispatched.length, 1, "one start is in flight");
   // The pending record is made in the same tick the start begins, so this retry reaches it. Held
   // start: the retry must still be waiting (an unknown-draft refusal would have answered at once).
-  const retry = confirm(draft.draftId, "start");
+  const retry = Promise.resolve(confirm(draft.draftId, "start"));
   const waiting = await Promise.race([retry.then(() => "answered"), new Promise((resolve) => setTimeout(() => resolve("waiting"), 150))]);
   assert.equal(waiting, "waiting", "the retry waits for the start in flight instead of being answered or refused");
   assert.equal(dispatched.length, 1, "and does not start a second one");

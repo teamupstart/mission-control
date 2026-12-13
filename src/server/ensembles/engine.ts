@@ -2909,6 +2909,15 @@ export class EnsembleEngine {
       const result = await this.runWorkflowHandoff(state, handoff!, ready.sessionId, snapshotSha, ref, plan.winnerArtifactId);
       if (!result.ok) return this.parkFinalize(run.id, stageAttempt.id, progress, result.detail ?? "the workflow handoff is blocked");
     } else if (!handoffActive) {
+      // Skip preserves any edits made during a Live handoff. Recheck the selected
+      // commit just before delivery, leaving the checkout untouched if HEAD moved.
+      if (handoff?.deliveryMode === "live" && !progress.continuationDelivered && !progress.continuationInIntent) {
+        const head = ready.worktreePath && await deps.worktreeHead({ worktreePath: ready.worktreePath });
+        if (!head || head.headSha !== snapshotSha) {
+          return this.parkFinalize(run.id, stageAttempt.id, progress,
+            `Save your work and return the winner to ${snapshotSha} before retrying finalization.`);
+        }
+      }
       const delivered = await this.deliverWinnerContinuation(
         state,
         winnerMember,
@@ -2988,7 +2997,8 @@ export class EnsembleEngine {
       // Once the winner has been handed its continuation or bound to a Workflow it may be WORKING,
       // and re-touching its checkout would erase that work - so honor the receipt as-is. This is the
       // post-delivery window.
-      if (progress.continuationDelivered || handoffBound) {
+      const skippedLive = run.workflowHandoff?.state === "skipped" && run.workflowHandoff.deliveryMode === "live";
+      if (progress.continuationDelivered || handoffBound || (skippedLive && sessionId && worktreePath)) {
         return {
           ok: true,
           winner: { mode: "restored", ready: true },

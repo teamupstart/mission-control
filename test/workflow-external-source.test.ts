@@ -1,5 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
@@ -1014,6 +1015,86 @@ for (const change of ["exits", "changes conversation"] as const) {
   });
 }
 
+test("Live compaction rechecks the grant after the scheduler wait before sending any evidence", async t => {
+  const { LLM_RUNNERS } = await import("../src/server/llm/index.ts");
+  const providers = Object.values(LLM_RUNNERS).map(runner => t.mock.method(runner, "run", async () => ""));
+  const id = "queued-compaction";
+  seedVersion(id, "manual");
+  const registry = new Registry();
+  registry.applyDiscovery([discovered(id)]);
+  const manager = new WorkflowManager(registry, new PersonaManager(registry).store, {
+    readContextRaw: capture({ headSha: EXPECTED_HEAD, dirty: false, reads: 0 }), boundaryChanged: async () => false,
+    reviewScheduler: async (start, priority) => {
+      if (priority === "capture") setWorkflowPolicy({ repoAllowlist: [] });
+      return start();
+    },
+  });
+  try {
+    setLiveReview(true);
+    setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] });
+    const source = { kind: "ensemble" as const, sourceId: id, resultId: "winner" };
+    const bound = manager.ensureExternalBinding({ source, workflowVersionId: "v-" + id, sessionId: id });
+    assert.ok(bound.ok);
+    const { binding } = bound.value;
+    const denied = await manager.submitExternal(binding.id, { source, expectation });
+    assert.ok(!denied.ok && denied.reason === "unsupported_mode", JSON.stringify(denied));
+    assert.match(denied.message, /Settings → Trust/);
+    assert.equal(manager.store.activeRunForBinding(binding.id)?.currentPhase, "capture_error");
+    for (const provider of providers) assert.equal(provider.mock.callCount(), 0);
+  } finally {
+    setLiveReview(false);
+    await manager.stop();
+  }
+});
+
+test("a manual evidence preflight child cannot move the first Live review off the clean winner", async () => {
+  const id = "live-preflight";
+  seedVersion(id, "manual");
+  const registry = new Registry();
+  registry.applyDiscovery([discovered(id)]);
+  const store = new PersonaManager(registry).store;
+  const state = { headSha: EXPECTED_HEAD, dirty: false, reads: 0 };
+  const manager = new WorkflowManager(registry, store, {
+    readContextRaw: capture(state), boundaryChanged: async () => false,
+    compactContext: async raw => fallbackWorkflowContext(raw, null),
+  });
+  try {
+    setLiveReview(true);
+    setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] });
+    const source = { kind: "ensemble" as const, sourceId: id, resultId: "winner" };
+    const bound = manager.ensureExternalBinding({ source, workflowVersionId: "v-" + id, sessionId: id });
+    assert.ok(bound.ok);
+    const { binding, claim } = bound.value;
+    const { context } = await capture(state)(registry, binding);
+    const now = Date.now();
+    const { run, submission } = store.createInitialSubmission(
+      { id: id + "-run", binding, intent: FIXTURE_RUN_INTENT, triggerSource: source.kind,
+        triggerKey: claim.sourceKey, now, externalExpectation: expectation },
+      { id: id + "-parent", triggerSource: source.kind, triggerKey: claim.sourceKey,
+        context: context as unknown as WorkflowJson, evidence: {}, now },
+    );
+    store.setSubmissionState(submission.id, "waiting_for_evidence_readiness");
+    store.setRunState(run.id, "waiting_for_evidence_readiness", "evidence_readiness", { submissionId: submission.id, gapCodes: ["missing_coverage"] });
+    store.stageWorkflowEvidence(binding.noteKey, [{
+      id: id + "-proof", clientItemId: "check", sourceKind: "command", evidenceKind: "text",
+      sourceRoot: "/repo", sourceLocator: "check", inlineContent: "pass", commandExitCode: 0,
+      displayName: "check.txt", caption: "Check", repositoryScope: "all", mimeType: "text/plain",
+      bytes: 4, sha256: createHash("sha256").update("pass").digest("hex"),
+    }]);
+    state.headSha = OTHER_HEAD;
+    const child = await manager.retryEvidenceReadiness(run.id, submission.id, "new-proof");
+    assert.ok(!child.ok && child.reason === "artifact_mismatch", JSON.stringify(child));
+    assert.equal(store.getRun(run.id)?.currentPhase, "external_artifact_mismatch");
+    const latest = store.latestSubmission(run.id)!;
+    assert.equal(latest.round, 1);
+    assert.equal(latest.refinementReason, "evidence_preflight");
+    assert.equal(latest.status, "failed");
+  } finally {
+    setLiveReview(false);
+    await manager.stop();
+  }
+});
+
 test("Live handoff rechecks trust on claim and restarted capture, then replays one clean receipt", async () => {
   const { resolveEnsembleWorkflowVersion } = await import("../src/server/ensembles/finalize-deps.ts");
   seedVersion("live", "foreman_complete");
@@ -1079,8 +1160,14 @@ test("Live handoff rechecks trust on claim and restarted capture, then replays o
     assert.ok(!dirty.ok && dirty.reason === "artifact_mismatch");
     const first = store.latestRunForBinding(id)!;
     const reserved = store.latestSubmission(first.id)!;
+    registry.applyDiscovery([discovered("live-session"), discovered("live-replacement")]);
+    const reattached = workflows.reattach(id, "live-replacement");
+    assert.ok(!reattached.ok && reattached.reason === "conflict");
+    assert.match(reattached.message, /retry or skip/i);
+    assert.equal(store.getBinding(id)?.sessionId, "live-session");
     const bypass = await workflows.resubmit(first.id, { requestId: "bypass-winner" });
     assert.ok(!bypass.ok && bypass.reason === "unsupported_mode");
+    assert.deepEqual(counts(id), { claims: 1, runs: 1, submissions: 1 });
     await workflows.stop();
     workflows = manager();
     state.dirty = false;

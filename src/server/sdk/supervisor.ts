@@ -1052,6 +1052,14 @@ export class SdkSupervisor {
     });
   }
 
+  /** Wait behind earlier sends and exclude new turns until the checkout is stable. */
+  withIdleCheckout<T>(id: string, restore: () => Promise<T>): Promise<T> {
+    return this.serialize(id, async () => {
+      if (this.unfinishedTurns.get(id)) throw new Error("Wait for the winning SDK turn to finish before retrying.");
+      return restore();
+    });
+  }
+
   /** Maintenance stays inside the same serialized driver boundary as human and loop input. */
   compact(id: string, focus: string, beforeSend?: () => string | null): Promise<number> {
     return this.serialize(id, async (handle) => {

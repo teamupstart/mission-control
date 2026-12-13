@@ -4,6 +4,8 @@ import type { Registry } from "../registry.ts";
 import type { PauseRelease } from "../pause/release.ts";
 import { TaskIdCollisionError, type TaskManager } from "../tasks.ts";
 import type { WorkflowManager } from "../workflows/manager.ts";
+import type { SdkSupervisor } from "../sdk/supervisor.ts";
+import type { PendingTurnManager } from "../pending-turns.ts";
 import { injectPrompt, paneAcceptsPrompt, resetToCommit, withPaneLockWait } from "../actions.ts";
 import {
   driverClearFor,
@@ -14,7 +16,7 @@ import {
 import { resolveEnsembleRef } from "../git/ensemble-snapshot.ts";
 import { run } from "../util/exec.ts";
 import { SUBMIT_ENSEMBLE_RESULT_TOOL } from "./submission-tool.ts";
-import type { EnsembleFinalizeDeps, EnsembleWorkflowHandoffDeps, TaskGatewayStatus } from "./engine.ts";
+import type { EnsembleFinalizeDeps, EnsembleWorkflowHandoffDeps, FinalizeStepResult, TaskGatewayStatus } from "./engine.ts";
 import type { ResolvedWorkflowVersion } from "./manager.ts";
 import type { EnsembleJson } from "@shared/ensemble.ts";
 
@@ -38,9 +40,9 @@ export function createFinalizeDeps(deps: {
   tasks: TaskManager;
   workflows: WorkflowManager;
   /** Present so an embedded winner's context can be cleared - see `restoreWinner`. */
-  sdk?: SdkClearer;
+  sdk?: SdkClearer & Pick<SdkSupervisor, "withIdleCheckout">;
   /** Coordinates pending delivery with the winner reset boundary. */
-  pendingTurns?: PendingTurnResetBoundary;
+  pendingTurns?: PendingTurnResetBoundary & Pick<PendingTurnManager, "pauseForInterrupt">;
   /** Thaws a paused winner before its reset types into it. */
   pause?: PauseRelease;
 }): EnsembleFinalizeDeps {
@@ -113,17 +115,30 @@ export function createFinalizeDeps(deps: {
       if (retryBindingId) {
         // Promotion already reconciled this conversation. A second session reset would
         // delete the Workflow claim along with the very submission we must resume.
-        return withPaneLockWait(session, async (owner) => {
+        const runtime = session.runtime;
+        const restore = () => withPaneLockWait<FinalizeStepResult>(session, async (owner) => {
           const current = registry.getSession(sessionId);
-          if (!current) return { ok: false, detail: "Reconnect the winning session or skip the workflow handoff." };
+          if (!current || current.runtime !== runtime) return { ok: false, detail: "Reconnect the winning session or skip the workflow handoff." };
           const checkout = current.cwd;
           const restored = await resetToCommit(current, snapshotSha, false, undefined, owner, undefined, () => {
             const winner = registry.getSession(sessionId);
-            if (!winner || winner.cwd !== checkout) return "Reconnect the winning session in its original checkout.";
+            if (!winner || winner.cwd !== checkout || winner.runtime !== runtime) return "Reconnect the winning session in its original checkout.";
             return workflows.externalRestoreIssue(retryBindingId, winner, snapshotSha);
           });
           return restored.ok ? { ok: true } : { ok: false, detail: restored.error ?? "Checkout restore failed." };
         });
+        if (runtime !== "sdk") return restore();
+        if (!deps.sdk) return { ok: false, detail: "Reconnect the winning SDK session before retrying." };
+        // Keep the queue and session grants. Stop its drain while the supervisor
+        // serializes the Git write with all SDK sends, including direct prompts.
+        const resume = deps.pendingTurns?.pauseForInterrupt(sessionId);
+        try {
+          return await deps.sdk.withIdleCheckout(sessionId, restore);
+        } catch (error) {
+          return { ok: false, detail: error instanceof Error ? error.message : "Checkout restore failed." };
+        } finally {
+          resume?.();
+        }
       }
       // Through `resetSession`, so every registered session-scoped family (queue, drafts, message
       // log, observed effort, work episode) is cleared once, and through

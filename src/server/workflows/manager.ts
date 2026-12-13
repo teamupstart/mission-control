@@ -3017,6 +3017,9 @@ export class WorkflowManager {
     if (!run) return { ok: false, reason: "not_found", message: "No such workflow run" };
     const binding = this.store.getBinding(run.bindingId);
     if (!binding) return { ok: false, reason: "not_found", message: "The run binding is missing" };
+    if (this.pendingLiveHandoff(binding)) {
+      return { ok: false, reason: "unsupported_mode", message: EXTERNAL_MANUAL_ROUND_REFUSAL };
+    }
     const external = externallySourced(run) && externalOwnsReview(
       binding.deliveryMode, run.currentPhase, this.store.latestSubmissionMetadata(run.id)?.triggerSource === run.triggerSource,
     );
@@ -3389,6 +3392,9 @@ export class WorkflowManager {
   ): WorkflowRuntimeMutation<WorkflowBinding> {
     const binding = this.store.getBinding(bindingId);
     if (!binding) return { ok: false, reason: "not_found", message: "No such workflow binding" };
+    if (this.pendingLiveHandoff(binding)) {
+      return { ok: false, reason: "conflict", message: "Retry or skip the pending workflow handoff before reattaching." };
+    }
     const version = this.store.getWorkflowVersionById(binding.workflowVersionId);
     if (!version) {
       return { ok: false, reason: "not_found", message: "No such immutable workflow version" };
@@ -9295,9 +9301,9 @@ export class WorkflowManager {
     allowUnchanged = false,
     expectation?: WorkflowCaptureExpectation,
   ): Promise<WorkflowRuntimeMutation<WorkflowSubmitResult>> {
-    // A Live source owns the initial submission and retries of that same reservation.
-    // Its provenance remains on the run, even when a repair or action changes HEAD.
-    if (externallySourced(run) && (binding.deliveryMode !== "live" || submission.triggerSource === run.triggerSource)) {
+    // Preflight can replace the evidence before the first review without opening a repair round.
+    const firstPreflight = submission.round === 1 && submission.refinementReason === "evidence_preflight";
+    if (externallySourced(run) && (binding.deliveryMode !== "live" || submission.triggerSource === run.triggerSource || firstPreflight)) {
       expectation ??= this.store.externalExpectationFor(run.id) ?? undefined;
       if (!expectation) return { ok: false, reason: "conflict", message: "The external run has no pinned artifact." };
     }
@@ -9674,9 +9680,13 @@ export class WorkflowManager {
       }, Date.now());
       const contextExecutions = new Map<WorkflowLlmPurpose, JobExecution>();
       const contextCallIds = new Map<string, string>();
+      let attemptDenied: WorkflowRuntimeRefusal | null = null;
       const observerFor = (purpose: WorkflowLlmPurpose): StructuredAttemptObserver => ({
         start: (attempt, prompt) => {
           if (!this.captureIsActive(run.id, submission.id)) return false;
+          // A queued attempt can outlive the grant checked after Git capture.
+          attemptDenied = recheckLiveCapture();
+          if (attemptDenied) return false;
           // `onExecution` fires ahead of the first attempt, so this is populated by now. If
           // it somehow is not, skip the row rather than labelling it with a guess - `finish`
           // finds no id and does nothing, and a missing ledger row is far easier to read
@@ -9974,6 +9984,7 @@ export class WorkflowManager {
           },
         }), "capture");
       }
+      if (attemptDenied) return attemptDenied;
       const currentRun = this.store.getRun(run.id);
       const currentSubmission = this.store.getSubmission(submission.id);
       if (

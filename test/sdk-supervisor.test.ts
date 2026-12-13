@@ -1,4 +1,6 @@
 import { writeMcpFixture } from "./helpers/mcp-fixture.ts";
+import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
+import { deferred } from "./helpers/deferred.ts";
 import { reserveWorktreeCleanup } from "../src/server/worktrees/use-reservation.ts";
 import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
@@ -3181,6 +3183,60 @@ test("an interrupt that arrives after the turn ended reports finding nothing", a
   } finally {
     fake.restore();
   }
+});
+
+test("bound winner restore waits for an SDK send and keeps later turns out of the Git reset", async t => {
+  const { createFinalizeDeps } = await import("../src/server/ensembles/finalize-deps.ts");
+  const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
+  const cwd = tempDir("sdk-winner-");
+  const snapshotSha = seedGitRepo(cwd);
+  writeFileSync(join(cwd, "drift.txt"), "mismatch");
+  const handle = fakeHandle();
+  t.after(withFakeDriver(async () => handle).restore);
+  const registry = new Registry();
+  const sdk = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  const { id } = await sdk.start({ ...START, cwd });
+  const pendingTurns = new PendingTurnManager(registry, sdk);
+  t.after(() => pendingTurns.stop());
+  const finishTurn = async () => {
+    handle.push({ kind: "turn_done", usage: null });
+    await waitFor(() => getSdkSession(id)?.turnInProgress === false);
+  };
+  await finishTurn();
+  const release = deferred();
+  const started = deferred();
+  let nextTurn: Promise<unknown> | undefined;
+  handle.send = async turn => {
+    if (turn.text === "first") {
+      started.resolve();
+      await release.promise;
+    } else {
+      assert.equal(gitIn(cwd, "status", "--porcelain"), "");
+    }
+    return "started";
+  };
+  const deps = createFinalizeDeps({
+    registry, sdk, pendingTurns, tasks: new TaskManager(registry, undefined, sdk),
+    workflows: { externalRestoreIssue: () => {
+      nextTurn = sdk.send(id, { text: "next" });
+      return null;
+    } } as never,
+  });
+  const restore = () => deps.restoreWinner({ sessionId: id, retryBindingId: "winner", snapshotSha, ref: "HEAD" });
+  const first = sdk.send(id, { text: "first" });
+  await started.promise;
+  const attempt = restore();
+  release.resolve();
+  await first;
+  const busy = await attempt;
+  assert.ok(!busy.ok && /turn to finish/.test(busy.detail));
+  assert.equal(nextTurn, undefined);
+  assert.match(gitIn(cwd, "status", "--porcelain"), /drift.txt/);
+  await finishTurn();
+  const restored = await restore();
+  assert.ok(restored.ok, JSON.stringify(restored));
+  assert.ok(nextTurn);
+  await nextTurn;
 });
 
 test("an interrupt is not queued behind the send it exists to cancel", async () => {

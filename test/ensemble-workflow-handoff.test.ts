@@ -645,11 +645,26 @@ test("an interrupted first Live capture protects a draft across restart and wake
   h.assertCompleted();
 });
 
-test("explicit skip cancels an interrupted first Live capture without resuming the reservation", async t => {
+test("Live Skip preserves edits, waits for the pinned HEAD and continues once without a reset", async t => {
   const h = await interruptedCaptureFixture(t, "initial-skip");
   assert.equal(h.parked.workflowHandoff?.restoreRetryRequired, true);
-  renameSync(h.draft, join(home, "saved-before-skip.txt"));
+  h.finalize.worktreeHead = async () => ({
+    headSha: gitIn(h.cwd, "rev-parse", "HEAD"),
+    clean: gitIn(h.cwd, "status", "--porcelain") === "",
+  });
+  gitIn(h.cwd, "commit", "--allow-empty", "-qm", "new head");
+  writeFileSync(join(h.cwd, "keep.txt"), "tracked edits");
+  const moved = gitIn(h.cwd, "rev-parse", "HEAD");
   await h.engine.resolveFinalization(h.runId, true);
+  await h.engine.recover(h.runId);
+  assert.equal(h.store.getRun(h.runId)?.status, "finalizing");
+  assert.equal(h.finalize.continuations.length, 0);
+  assert.equal(gitIn(h.cwd, "rev-parse", "HEAD"), moved);
+  assert.equal(h.restore.mock.callCount(), 0);
+  gitIn(h.cwd, "switch", "--detach", h.snapshotSha);
+  await h.engine.resolveFinalization(h.runId, false);
+  assert.equal(readFileSync(h.draft, "utf8"), "new work during downtime");
+  assert.equal(readFileSync(join(h.cwd, "keep.txt"), "utf8"), "tracked edits");
   const completed = h.store.getRun(h.runId)!;
   assert.equal(completed.status, "completed");
   assert.equal(completed.workflowHandoff?.state, "skipped");

@@ -295,6 +295,34 @@ test("create, compare-and-set update, and archive write immutable revisions and 
   }
 });
 
+test("Inbox is reserved when creating or editing a resident reference name", async () => {
+  const name = "Release Captain";
+  const settings = body(name, { identity: { name, referenceName: " InBox " } });
+  const refusal = { status: 400, json: { error: "InBox is reserved for the voice command that opens the Inbox. Choose another reference name." } };
+  assert.deepEqual(await request("POST", "/api/residents/profiles", { settings }), refusal);
+  const created = await request("POST", "/api/residents/profiles", { settings: body(name) });
+  assert.equal(created.status, 201);
+  const profile = created.json as unknown as ResidentProfile;
+  assert.deepEqual(await request("PATCH", `/api/residents/profiles/${profile.id}`, { expectedRevision: 1, settings }), refusal);
+});
+
+test("an unrelated resident edit preserves a legacy Inbox reference name", async () => {
+  const name = "Release Captain";
+  const identity = { name, referenceName: "Inbox" };
+  const legacy = store.createResidentProfile({
+    id: "legacy-inbox", at: 1,
+    settings: ResidentProfileRevisionSchema.parse(body(name, { identity })),
+  });
+  registry.upsertResidentProfile(legacy);
+  const saved = await request("PATCH", `/api/residents/profiles/${legacy.id}`, {
+    expectedRevision: 1, settings: body(name, { identity, instructions: { markdown: "Watch the release." } }),
+  });
+  assert.equal(saved.status, 200);
+  const revision = store.residentProfileRevision(legacy.id, 2);
+  assert.equal(revision?.instructions.markdown, "Watch the release.");
+  assert.equal(revision?.identity.referenceName, "Inbox");
+});
+
 test("a voice practice call sign is refused as a reference name, but one saved before the reservation still saves", async () => {
   const refusal = (name: string) => `${name} is reserved for the voice practice agents, so no other agent can take it. Choose another reference name.`;
   const created = await request("POST", "/api/residents/profiles", { settings: body("Release Captain", { identity: { name: "Release Captain", referenceName: " echo " } }) });

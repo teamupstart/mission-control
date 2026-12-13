@@ -1,6 +1,8 @@
-import { applyCustomWords, applyCustomWordsToTranscript, VOICE_CUSTOM_WORDS_FLAG, type CustomWordTiming, type VoiceCustomWord } from "@shared/voice-custom-words.ts";
+import { applyCustomWords, applyCustomWordsToTranscript, VOICE_CUSTOM_WORDS_FLAG, type VoiceCustomWord } from "@shared/voice-custom-words.ts";
+import { isUnaddressedInboxCommand, type VoiceListenerUtterance, type VoiceRouteContext, type VoiceUtterance } from "@shared/voice-routing.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { getVoiceConfig } from "./config.ts";
+import type { VoiceStateStore } from "./state.ts";
 
 // Where the daemon applies custom words: every listener transcript before anything reads it.
 //
@@ -20,10 +22,20 @@ export function activeCustomWords(): readonly VoiceCustomWord[] {
   return featureEnabled(VOICE_CUSTOM_WORDS_FLAG) ? getVoiceConfig().customWords : [];
 }
 
-export function correctHeardText(text: string): string {
-  return applyCustomWords(text, activeCustomWords());
+export function correctHeardText(text: string, store: VoiceStateStore): string {
+  const words = activeCustomWords();
+  if (!words.length) return text;
+  const state = store.routingState();
+  return applyCustomWords(text, words, value => isUnaddressedInboxCommand(value, state));
 }
 
-export function correctHeardTranscript<T extends { text: string; words: readonly CustomWordTiming[] }>(transcript: T): T {
-  return applyCustomWordsToTranscript(transcript, activeCustomWords());
+export function correctHeardTranscript(
+  { beforeInboxRewrite, ...transcript }: VoiceListenerUtterance, state: Pick<VoiceRouteContext, "roster" | "prefixRecovery">,
+): VoiceUtterance {
+  const isInboxCommand = (text: string) => isUnaddressedInboxCommand(text, state);
+  // A native approval can precede a roster change. Restore both text and timings if its
+  // correction would now create or erase the command.
+  const accepted = beforeInboxRewrite && isInboxCommand(beforeInboxRewrite.text) !== isInboxCommand(transcript.text)
+    ? { ...transcript, ...beforeInboxRewrite } : transcript;
+  return applyCustomWordsToTranscript(accepted, activeCustomWords(), isInboxCommand);
 }

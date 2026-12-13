@@ -82,9 +82,7 @@ import { isAnnotationOnlyUpdate, TASK_ANNOTATION_FIELDS } from "@shared/protocol
 import {
   callSignReservationRefusal,
   heldPracticeCallSign,
-  isReservedCallSign,
   isVoicePracticeTask,
-  reservedCallSignRefusal,
   VOICE_PRACTICE_IDENTITY_REFUSAL,
 } from "@shared/voice-practice.ts";
 import { bulkTaskPatch } from "@shared/task-bulk.ts";
@@ -5069,13 +5067,15 @@ export class TaskManager {
     // (`createVoicePracticeAgent`), and a practice agent itself is refused any edit above.
     // Judged on the values the row will store, as `create` judges them, so padding cannot hide it.
     const storedTitle = title === undefined ? t.title : title || deriveTitle(intent);
-    if (isVoicePracticeTask({ labels: patch.labels ?? t.labels, title: storedTitle, intent })) {
+    const identity = { labels: patch.labels ?? t.labels, title: storedTitle, intent };
+    if (isVoicePracticeTask(identity)) {
       return { ok: false, error: VOICE_PRACTICE_IDENTITY_REFUSAL };
     }
-    // So giving any task a practice call sign is refused; a task that already held one from before
+    // Giving a task a reserved call sign is refused; a task that already held one from before
     // the names were kept may still be saved with it, so an unrelated edit never forces a rename.
-    if (patch.callSign && normalizeSpokenName(patch.callSign) !== normalizeSpokenName(t.callSign ?? "") && isReservedCallSign(patch.callSign)) {
-      return { ok: false, error: reservedCallSignRefusal(patch.callSign) };
+    if (patch.callSign && normalizeSpokenName(patch.callSign) !== normalizeSpokenName(t.callSign ?? "")) {
+      const refusal = callSignReservationRefusal(identity, patch.callSign);
+      if (refusal) return { ok: false, error: refusal };
     }
     const agent = patch.agent ?? t.agent;
     const agentChanged = agent !== t.agent;

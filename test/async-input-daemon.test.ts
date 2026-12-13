@@ -16,6 +16,7 @@ const home = tempDir("mission-async-input-daemon-");
 process.env.MISSION_HOME = home;
 
 const {
+  closeDb,
   openDb, markWorkCycleActive, completeWorkCycle, workCycleFor, getQueueRow, createReviewContinuationPendingTurn, MESSAGE_ANSWER_TURN_PREFIX,
   insertReview, updateReviewStatus, markReviewWaitDetached, loadReviewContinuationCandidates,
 } = await import("../src/server/db.ts");
@@ -30,7 +31,10 @@ const { TaskManager } = await import("../src/server/tasks.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 openDb();
 const TOKEN = ensureToken();
 

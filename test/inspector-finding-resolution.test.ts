@@ -825,6 +825,7 @@ test("an unreviewable live diff reports a bounded recovery wait instead of pendi
 
 after(() => {
   restoreTransport();
+  closeDb();
   rmSync(temp, { recursive: true, force: true });
 });
 

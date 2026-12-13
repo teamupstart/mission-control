@@ -25,9 +25,12 @@ import { PNG_IMAGE } from "./helpers/llm-image-fixtures.ts";
 const home = tempDir("mission-per-repo-runs-");
 process.env.MISSION_HOME = home;
 process.env.HARNESS_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
-const { openDb, adoptInspectorPr } = await import("../src/server/db.ts");
+const { closeDb, openDb, adoptInspectorPr } = await import("../src/server/db.ts");
 const { saveImageUpload } = await import("../src/server/uploads.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { setInspectorConfig } = await import("../src/server/inspector/config.ts");

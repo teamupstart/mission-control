@@ -21,7 +21,10 @@ const { TaskManager } = await import("../src/server/tasks.ts");
 const { editIntent, INTENT_EDIT_ERRORS } = await import("../src/server/intent/edit.ts");
 const { bindIntentNoticeOutbox } = await import("../src/server/intent/notice.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 afterEach(() => bindIntentNoticeOutbox(null));
 
 db.openDb();

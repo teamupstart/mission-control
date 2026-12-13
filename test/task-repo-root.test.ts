@@ -32,7 +32,9 @@ const { resolveRepoRoot, resolveTaskRepoRoot } = await import("../src/server/rep
 
 const scratch = tempDir("mission-task-repo-root-");
 
+const { closeDb } = await import("../src/server/db.ts");
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   rmSync(scratch, { recursive: true, force: true });
 });

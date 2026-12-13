@@ -12,7 +12,7 @@ const home = tempDir("voice-inbox-announcements-");
 // Set before importing anything that resolves the state dir.
 process.env.MISSION_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { VOICE_SPEECH_NEURAL_VOICES } = await import("../src/shared/voice-models.ts");
 const { VOICE_CONFIG_DEFAULTS, applyVoiceConfigPatch, VoiceConfigPatchSchema, VoiceConfigSchema } = await import("../src/shared/voice.ts");
 const {
@@ -30,7 +30,10 @@ type ReportItem = import("../src/shared/reports.ts").ReportItem;
 type VoiceConfig = import("../src/shared/voice.ts").VoiceConfig;
 
 before(() => ensureNativeStateLockAddon());
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => openDb().exec("DELETE FROM voice_speakers; DELETE FROM voice_announcements;"));
 
 // ---- wording and budget ----

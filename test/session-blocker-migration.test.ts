@@ -23,9 +23,13 @@ raw.exec(`
 raw.close();
 
 const {
+  closeDb,
   openDb, upgradeDatabaseToCurrentSchema, loadSessionBlockers, upsertSessionBlocker, CURRENT_DATABASE_SCHEMA_VERSION,
 } = await import("../src/server/db.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("a schema 24 database gains an empty session_blockers table and is stamped current", () => {
   assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 25);

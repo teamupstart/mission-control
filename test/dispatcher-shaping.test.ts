@@ -38,7 +38,7 @@ writeFileSync(process.env.MISSION_MCP_SERVER, "// not executed by this test\n");
 const { Registry } = await import("../src/server/registry.ts");
 const { Dispatcher, dispatchLaunchArgv } = await import("../src/server/dispatcher.ts");
 const { TURN_ONE_FALLBACK_REASON, TURN_ONE_UNCONFIRMED_REASON } = await import("../src/server/shaping/launch.ts");
-const { openDb, getTaskShapingText, getTask: getDurableTask } = await import("../src/server/db.ts");
+const { closeDb, openDb, getTaskShapingText, getTask: getDurableTask } = await import("../src/server/db.ts");
 const { withTaskKindContract } = await import("../src/server/task-contract.ts");
 const { taskPlanDiscovery } = await import("../src/server/plans/inputs.ts");
 const { setHarnessesConfig } = await import("../src/server/harnesses.ts");
@@ -67,6 +67,7 @@ const MISSION_DESCRIPTOR = { serverName: "mission-control", command: "/usr/bin/n
 const clones: string[] = [];
 
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   for (const root of clones) rmSync(root, { recursive: true, force: true });
 });

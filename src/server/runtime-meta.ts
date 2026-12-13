@@ -1,6 +1,6 @@
 import { envVar } from "./config.ts";
 import { unref } from "./util/timers.ts";
-import { allHarnesses, transcriptFor } from "./harness/index.ts";
+import { allHarnesses, harnessFor, transcriptFor } from "./harness/index.ts";
 import type { Registry } from "./registry.ts";
 import type { Session } from "@shared/types.ts";
 
@@ -21,6 +21,7 @@ import type { Session } from "@shared/types.ts";
 const RUNTIME_META_POLL_MS = Number(envVar("RUNTIME_META_POLL_MS") ?? 4000);
 
 export function readRuntimeEffortBaseline(session: Session): string | null | undefined {
+  if (session.runtime === "sdk" && harnessFor(session.agent).effort?.driverOwnsEffort) return null;
   try {
     const spec = transcriptFor(session);
     if (!spec) return undefined;

@@ -53,7 +53,7 @@ process.env.MISSION_PIPELINE_INGEST_LIVE_MS = String(6 * 60 * 60 * 1000);
 // long an undrained one would sit. Small, so nothing is left pending at exit.
 process.env.MISSION_PIPELINE_INGEST_REFRESH_MS = "5";
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { countPipelineEvents, pipelineEvents } = await import("../src/server/db.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const { Registry } = await import("../src/server/registry.ts");
@@ -77,7 +77,10 @@ const { overrideConductorIntegrationForTests } = await import("../src/server/pip
 overrideConductorIntegrationForTests(true);
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 /** A real git repository, because consent resolves a git root and refuses anything else. */
 function gitRepo(name: string): string {

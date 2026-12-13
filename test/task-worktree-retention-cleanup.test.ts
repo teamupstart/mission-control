@@ -10,6 +10,7 @@ const home = tempDir("mission-retention-cleanup-");
 process.env.HARNESS_HOME = home;
 
 const {
+  closeDb,
   getTaskWorktreeRetention,
   recordTaskWorktreeObservation,
   deleteTaskWorktreeRetention,
@@ -40,7 +41,10 @@ const {
   nextRetryDelayMs,
 } = await import("../src/server/task-worktree-retention.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = 1_900_000_000_000;

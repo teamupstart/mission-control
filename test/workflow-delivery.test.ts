@@ -11,7 +11,11 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-workflow-delivery-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { WorkflowStore } = await import("../src/server/workflows/store.ts");
 

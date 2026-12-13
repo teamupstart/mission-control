@@ -11,7 +11,7 @@ import { seedGoal } from "./helpers/goal-seed.ts";
 const home = tempDir("mission-sdk-hook-isolation-");
 process.env.MISSION_HOME = home;
 const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
-const { lastAgentBinding, taskWorkEpisodeForTask, openDb } = await import("../src/server/db.ts");
+const { closeDb, lastAgentBinding, taskWorkEpisodeForTask, openDb } = await import("../src/server/db.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { PersonaManager } = await import("../src/server/workflows/personas.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
@@ -19,6 +19,7 @@ const { fallbackWorkflowContext } = await import("../src/server/workflows/contex
 
 const repo = mkOriginAndClone("mission-sdk-hook-repo-");
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   rmSync(repo.root, { recursive: true, force: true });
 });

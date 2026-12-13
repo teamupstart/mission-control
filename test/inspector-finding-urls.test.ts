@@ -190,7 +190,7 @@ if (args[0] === "api" && args[1] === "user") {
 );
 chmodSync(ghPath, 0o755);
 
-const { openDb, loadInspectorComments, updateInspectorPr, upsertInspectorComment } = await import(
+const { closeDb, openDb, loadInspectorComments, updateInspectorPr, upsertInspectorComment } = await import(
   "../src/server/db.ts"
 );
 const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
@@ -333,6 +333,7 @@ beforeEach(() => {
 
 after(() => {
   restoreTransport();
+  closeDb();
   rmSync(temp, { recursive: true, force: true });
 });
 

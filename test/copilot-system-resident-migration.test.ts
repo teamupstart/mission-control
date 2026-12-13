@@ -14,7 +14,10 @@ const db = await import("../src/server/db.ts");
 const store = await import("../src/server/residents/store.ts");
 const { residentLaunchInput } = await import("../src/shared/residents.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const tables = (): string[] =>
   (db.openDb().prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((t) => t.name);

@@ -23,7 +23,10 @@ const { editIntent } = await import("../src/server/intent/edit.ts");
 const { bindIntentNoticeOutbox } = await import("../src/server/intent/notice.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 afterEach(() => {
   bindIntentNoticeOutbox(null);
   setFlag(true);

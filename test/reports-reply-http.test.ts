@@ -28,7 +28,11 @@ type TaskManager = import("../src/server/tasks.ts").TaskManager;
 type QueueManager = import("../src/server/queue.ts").QueueManager;
 type SdkSupervisor = import("../src/server/sdk/supervisor.ts").SdkSupervisor;
 
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const LOOPBACK = { host: "127.0.0.1:7317", "content-type": "application/json" };
 

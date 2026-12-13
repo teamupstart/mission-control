@@ -26,13 +26,16 @@ const {
   sessionActionSnapshotOf,
   WORKFLOW_LIMITS,
 } = await import("../src/shared/workflow.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { WorkflowStore, clearWorkflowTables } =
   await import("../src/server/workflows/store.ts");
 
 const db = openDb();
 const store = new WorkflowStore(db);
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearWorkflowTables(db));
 
 function seedAssets(): void {

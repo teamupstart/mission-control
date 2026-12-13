@@ -33,13 +33,16 @@ const raw = new DatabaseSync(join(home, "harness.db"));
 raw.exec("PRAGMA user_version = 22;");
 raw.close();
 
-const { openDb, CURRENT_DATABASE_SCHEMA_VERSION } = await import("../src/server/db.ts");
+const { closeDb, openDb, CURRENT_DATABASE_SCHEMA_VERSION } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const store = await import("../src/server/attention-dismissals.ts");
 const { ATTENTION_DISMISSAL_LIMITS, DismissAttentionItemsSchema } = await import("../src/shared/protocol.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function setup() {
   const registry = new Registry();

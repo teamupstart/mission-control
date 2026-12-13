@@ -52,8 +52,11 @@ raw.exec(`
 `);
 raw.close();
 
-const { openDb, sdkOwnedNoteKey } = await import("../src/server/db.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb, openDb, sdkOwnedNoteKey } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 /** Every row's writer, keyed by note key, after migrate() ran on open. */
 function writers(): Record<string, string> {

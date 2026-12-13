@@ -13,12 +13,15 @@ import { tempDir } from "./temp-root.mjs";
 // unparseable JSON, so reading any of them fails the test instead of only costing time.
 const home = tempDir("mission-workflow-restart-recovery-scope-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { DB_PATH } = await import("../src/server/config.ts");
 assert.equal(DB_PATH, join(home, "harness.db"), "refusing to seed outside the disposable home");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { fallbackWorkflowContext } = await import("../src/server/workflows/context.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");

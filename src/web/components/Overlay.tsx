@@ -41,6 +41,7 @@ import { DIALOG_DEFAULT_SELECTOR, fieldDefaultButton } from "../lib/dialog-defau
  */
 export const OVERLAY_IDS = {
   attention: "attention",
+  inboxFile: "inbox-file",
   reviews: "reviews",
   dispatch: "dispatch",
   sitrep: "sitrep",

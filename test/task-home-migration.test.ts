@@ -76,9 +76,12 @@ function seedLegacyDb(): void {
 
 seedLegacyDb();
 
-const { openDb, getTask, upsertTask } = await import("../src/server/db.ts");
+const { closeDb, openDb, getTask, upsertTask } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("openDb backfills a live task's home name from the old tmux_session column", () => {
   openDb();

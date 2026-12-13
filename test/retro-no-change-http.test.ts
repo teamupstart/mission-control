@@ -14,7 +14,11 @@ const { buildApp } = await import("../src/server/routes.ts");
 const { RETRO_NO_CHANGE_OUTCOME, TaskManager } = await import("../src/server/tasks.ts");
 const { mkTask } = await import("./helpers/session-fixture.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("the authenticated no-change route settles only its calling retro task", async () => {
   const registry = new Registry();

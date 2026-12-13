@@ -20,8 +20,11 @@ const { mkTask } = await import("./helpers/session-fixture.ts");
 const { transferFixture } = await import("./helpers/session-transfer-fixture.ts");
 const { getSessionTransfer, updateSessionTransfer, transferForSource } = await import("../src/server/session-transfers/store.ts");
 const { SessionTransferCoordinator } = await import("../src/server/session-transfers/coordinator.ts");
-const { openDb } = await import("../src/server/db.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb, openDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 for (const stopStarted of [false, true]) for (const leaseState of ["revoked", "completed"] as const) {
   test(`resolution refuses future transfer states despite canEnd: stop ${stopStarted}, lease ${leaseState}`, async (t) => {

@@ -58,7 +58,10 @@ const { backoffFor, drainWritebacks, makeWritebackEnqueuer, startWritebackWorker
   await import("../src/server/task-sources/writeback.ts");
 const { TASK_SOURCES } = await import("../src/server/task-sources/index.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => {
   openDb().exec("DELETE FROM tasks; DELETE FROM task_source_writeback;");
 });

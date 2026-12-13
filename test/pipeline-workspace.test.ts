@@ -17,7 +17,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-pipeline-workspace-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const {
   applyEngineerEvent,
@@ -29,7 +29,10 @@ const { projectPipelineWorkspace, resolvePipelineWorkspace } = await import(
 );
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 const gitBin = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
 
 function git(repo: string, ...args: string[]): string {

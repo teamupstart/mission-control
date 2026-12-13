@@ -27,7 +27,10 @@ assert.equal(
 old.close();
 const db = await import("../src/server/db.ts");
 const { reserveReviewDelivery, confirmReviewDelivery } = await import("../src/server/review-deliveries.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("version 40 upgrade creates session_review_deliveries and its indexes, and a delivery can be recorded", () => {
   const d = db.openDb();

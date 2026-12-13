@@ -350,13 +350,21 @@ test("a slow first read that lands after Back up now's re-read never replaces th
       throw new Error(`The held first read never reached the page: ${request.failure()?.errorText}`);
     }),
   ]);
+  // Every read the page started before the stale answer is let go: the mount read, the re-reads
+  // the stream's opening causes, and Back up now's, whose newer copies are on the page above. The
+  // opening causes one re-read or two (`storageConfigRevision` on open, then the tracking mode the
+  // first message carries), as the browser delivers the two in one render or in two, so this
+  // counts them instead of stating how many there are.
+  const readsBeforeRelease = reads;
+  expect(readsBeforeRelease).toBeGreaterThanOrEqual(3);
   released.resolve();
   await staleLanded;
   await dashboard.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await expect(manualRows).toHaveCount(1);
   await expect(dashboard.getByText("No copies are kept yet.", { exact: false })).toHaveCount(0);
-  // The mount read, the re-read when the stream opens (`storageConfigRevision`), and Back up now's.
-  expect(reads).toBe(3);
+  // No read started after the stale answer landed, so the page above is what it left: a later read
+  // could otherwise have put the newer copies back and hidden a stale answer that replaced them.
+  expect(reads).toBe(readsBeforeRelease);
 });
 
 // ---- disk use, limits and warnings, and the idle-cache budget ----

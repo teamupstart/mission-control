@@ -11,7 +11,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-outcome-ledger-http-");
 process.env.HARNESS_HOME = home;
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { insertTaskOutcome, publishLesson } = await import("../src/server/outcome-ledger/store.ts");
@@ -19,7 +19,10 @@ const { listTaskOutcomes, getTaskOutcome, listLessons, outcomeLedgerEnabled } = 
 const contract = await import("../src/shared/outcome-ledger.ts");
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 afterEach(() => {
   // Lessons first: their foreign key names the outcome rows.
   openDb().exec("DELETE FROM task_outcome_lessons");

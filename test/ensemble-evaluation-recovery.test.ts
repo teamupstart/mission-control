@@ -17,7 +17,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-ensemble-eval-recovery-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { EnsembleStore, clearEnsembleTables } = await import("../src/server/ensembles/store.ts");
 const { EnsembleEngine, MAX_REVIEW_INFRA_ATTEMPTS } = await import("../src/server/ensembles/engine.ts");
 const { bestOfNStrategy } = await import("../src/server/ensembles/strategies/best-of-n.ts");
@@ -30,7 +30,10 @@ type Gateway = InstanceType<typeof FakeGateway>;
 type Store = InstanceType<typeof EnsembleStore>;
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearEnsembleTables(db));
 
 function bestOfNPlan(count: number): CompiledEnsemblePlan {

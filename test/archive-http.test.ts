@@ -22,7 +22,7 @@ const JSON_HEADERS = { ...LOOPBACK, "content-type": "application/json" };
 const home = tempDir("mission-scout-http-");
 process.env.MISSION_HOME = home;
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ArchiveStore, clearArchiveTables } = await import("../src/server/archives/store.ts");
@@ -42,7 +42,10 @@ import type { QueueManager } from "../src/server/queue.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 let libraries = 0;
 function newLibrary(): string {

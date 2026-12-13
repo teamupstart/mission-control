@@ -298,6 +298,18 @@ export function memoryTempParent({
 }
 
 /**
+ * Sweep dead roots off the memory mount, on Linux, whether or not it is usable right now. Run it
+ * before `memoryTempParent`: roots a killed run left there count against the mount's free space,
+ * and sweeping only a mount that already qualified would let them keep it below
+ * `MEMORY_TEMP_MIN_FREE_BYTES` for good, sending every later run back to the disk. Removes only
+ * what `sweepTempRoots` removes anywhere: dead owners' roots on this host, for this user.
+ * `null` off Linux, where nothing places a root there.
+ */
+export function sweepMemoryTempRoots({ platform = process.platform, dir = MEMORY_TEMP_DIR, ...options } = {}) {
+  return platform === "linux" ? sweepTempRoots({ ...options, tmp: dir }) : null;
+}
+
+/**
  * The options of the mount `dir` sits on, from a `/proc/self/mounts` listing: the entry with
  * the longest mount point that contains it, which is the one the kernel resolves it through.
  * `null` when no entry contains it. Mount points with spaces are written `\040` there.

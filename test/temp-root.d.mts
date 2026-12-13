@@ -39,6 +39,14 @@ export function memoryTempParent(options?: {
   mounts?: () => string;
   minFreeBytes?: number;
 }): string | null;
+export function sweepMemoryTempRoots(options?: {
+  platform?: NodeJS.Platform;
+  dir?: string;
+  minAgeMs?: number;
+  now?: number;
+  dryRun?: boolean;
+  processes?: ListedProcess[] | null;
+}): SweepResult | null;
 
 export function listProcesses(): ListedProcess[] | null;
 export function ownerState(marker: TempRootMarker, processes: ListedProcess[] | null | undefined): "alive" | "dead" | "unknown";

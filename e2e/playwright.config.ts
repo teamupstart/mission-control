@@ -1,6 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_SWEEP_MIN_AGE_MS, installTempRoot, memoryTempParent, pruneStaleFiles, ROOT_ENV, sweepTempRoots } from "../test/temp-root.mjs";
+import { DEFAULT_SWEEP_MIN_AGE_MS, installTempRoot, memoryTempParent, pruneStaleFiles, ROOT_ENV, sweepMemoryTempRoots, sweepTempRoots } from "../test/temp-root.mjs";
 
 // The runner evaluates this file first and its workers evaluate it again. Only the runner,
 // which has no inherited root, sweeps dead runs and makes this run's private temp root; the
@@ -12,9 +12,10 @@ import { DEFAULT_SWEEP_MIN_AGE_MS, installTempRoot, memoryTempParent, pruneStale
 // and a runner with throttled disk writes once kept a whole shard of daemons from answering
 // `/api/health` in time. None of that state outlives its test, so it does not need the disk.
 if (!process.env[ROOT_ENV]) {
-  const memory = memoryTempParent();
   sweepTempRoots({ minAgeMs: DEFAULT_SWEEP_MIN_AGE_MS });
-  if (memory) sweepTempRoots({ tmp: memory, minAgeMs: DEFAULT_SWEEP_MIN_AGE_MS });
+  // Before the memory mount is judged: dead roots on it count against its free space.
+  sweepMemoryTempRoots({ minAgeMs: DEFAULT_SWEEP_MIN_AGE_MS });
+  const memory = memoryTempParent();
   installTempRoot({ kind: "playwright", ...(memory ? { parent: memory } : {}) });
   // `npm run test:e2e` relocates Playwright's transform cache into this checkout so it no
   // longer accumulates in the shared temp dir. Entries are recreated on demand, so a week

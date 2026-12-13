@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -11,6 +11,7 @@ import {
   MEMORY_TEMP_MIN_FREE_BYTES,
   ROOT_ENV,
   ROOT_PREFIX,
+  SYSTEM_TMP_ENV,
   listProcesses,
   memoryTempParent,
   ownerState,
@@ -19,6 +20,7 @@ import {
   pruneStaleFiles,
   reapProcessesUnder,
   releaseNpmCompileCache,
+  sweepMemoryTempRoots,
   sweepTempRoots,
   systemTempDir,
   tempDir,
@@ -296,9 +298,13 @@ test("a noexec memory mount, as a container's /dev/shm is, is passed over: fixtu
 });
 
 test("a root installed under another parent keeps the machine temp dir for shared state", () => {
-  const parent = tempDir("memory-parent-");
-  const env: Record<string, string | undefined> = { ...process.env };
+  // As the Playwright runner starts: no inherited root and no recorded machine temp dir, so the
+  // child's own temp dir is what `systemTempDir` must keep naming, wherever its root goes.
+  const machineTmp = realpathSync(tempDir("machine-tmp-"));
+  const parent = realpathSync(tempDir("memory-parent-"));
+  const env: Record<string, string | undefined> = { ...process.env, TMPDIR: machineTmp, PARENT: parent };
   delete env[ROOT_ENV];
+  delete env[SYSTEM_TMP_ENV];
   const child = spawnSync(
     process.execPath,
     [
@@ -307,16 +313,31 @@ test("a root installed under another parent keeps the machine temp dir for share
       `import { installTempRoot, systemTempDir } from ${JSON.stringify(new URL("./temp-root.mjs", import.meta.url).href)};
        import { tmpdir } from "node:os";
        const root = installTempRoot({ kind: "fixture", parent: process.env.PARENT });
-       process.stdout.write(JSON.stringify({ root, tmp: tmpdir(), system: systemTempDir() }));`,
+       process.stdout.write(JSON.stringify({ root, tmp: tmpdir(), system: systemTempDir(), recorded: process.env.${SYSTEM_TMP_ENV} }));`,
     ],
-    { encoding: "utf8", env: { ...env, PARENT: parent } },
+    { encoding: "utf8", env },
   );
   assert.equal(child.status, 0, child.stderr);
-  const { root, tmp, system } = JSON.parse(child.stdout) as { root: string; tmp: string; system: string };
+  const { root, tmp, system, recorded } = JSON.parse(child.stdout) as { root: string; tmp: string; system: string; recorded: string };
   assert.ok(root.startsWith(join(parent, ROOT_PREFIX)), root);
   assert.equal(tmp, root);
-  assert.equal(system, systemTempDir(), "a host-wide lease or model cache must not move with the root");
+  assert.equal(system, machineTmp, "a host-wide lease or model cache must not move with the root");
+  assert.equal(recorded, machineTmp, "children inherit the machine temp dir, not the root's parent");
   assert.equal(existsSync(root), false, "the child removed its root on exit");
+});
+
+test("the memory mount is swept of dead roots on Linux, whatever its free space, and left alone elsewhere", () => {
+  const mount = tempDir("memory-mount-");
+  const dead = fakeRoot(mount, { pid: deadPid(), startedAt: Date.now() - 3 * HOUR });
+  const live = fakeRoot(mount, { pid: process.pid, startedAt: processStartedAt() });
+  assert.equal(sweepMemoryTempRoots({ platform: "darwin", dir: mount, minAgeMs: HOUR }), null);
+  assert.ok(existsSync(dead), "nothing places a root there off Linux, so nothing is swept");
+  const result = sweepMemoryTempRoots({ platform: "linux", dir: mount, minAgeMs: HOUR })!;
+  assert.deepEqual(result.removed, [dead]);
+  assert.equal(reason(result, live), "owner is alive");
+  assert.ok(existsSync(live));
+  // A missing mount is not an error: there is nothing to sweep.
+  assert.deepEqual(sweepMemoryTempRoots({ platform: "linux", dir: join(mount, "absent"), minAgeMs: HOUR }), { removed: [], kept: [] });
 });
 
 // ---- whole test processes -----------------------------------------------------

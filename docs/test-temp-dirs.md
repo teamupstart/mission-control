@@ -65,7 +65,9 @@ on the work it states.
 
 `MISSION_TEST_SYSTEM_TMPDIR` still names the machine temp dir. The host-wide e2e lease and the
 downloaded voice model cache stay there, where every other run looks for them. The runner
-sweeps dead roots in both places. A memory mount is sized from RAM, usually below the
+sweeps dead roots in both places. On Linux it sweeps `/dev/shm` before checking it
+(`sweepMemoryTempRoots`), so roots a killed run left there cannot keep the mount below its 2 GiB
+minimum and send every later run back to the disk. A memory mount is sized from RAM, usually below the
 dashboard's 10 GiB free-space floor, so the e2e `daemon` fixture switches that floor off. Specs
 about the low-space warning set a floor of their own.
 

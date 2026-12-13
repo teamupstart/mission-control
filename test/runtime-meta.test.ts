@@ -140,24 +140,28 @@ test("a stale agy transcript updates context without replacing the confirmed Gem
   assert.deepEqual(metaOf(r, id), session.meta);
 });
 
-test("an unknown driver-owned effort stays selectable without adopting a stale transcript level", async () => {
-  const { readRuntimeEffortBaseline } = await import("../src/server/runtime-meta.ts");
-  const r = new Registry();
-  const id = "sdk:gemini-unknown-effort";
-  r.registerSdkSession({ id, agent: "gemini", name: "Gemini", cwd: "/repo" });
-  r.applyDriverEvent(id, {
-    kind: "bound", agentSessionId: "agy-unknown", transcriptPath: null, pid: null, modelId: "gemini-4-neon", effort: null,
+for (const effort of [null, "high"] as const) {
+  test(`switching from Neon at ${effort ?? "unknown"} effort to Carbon keeps unknown effort selectable despite a stale transcript`, async () => {
+    const { readRuntimeEffortBaseline } = await import("../src/server/runtime-meta.ts");
+    const r = new Registry();
+    const id = "sdk:gemini-unknown-effort";
+    r.registerSdkSession({ id, agent: "gemini", name: "Gemini", cwd: "/repo" });
+    r.applyDriverEvent(id, {
+      kind: "bound", agentSessionId: "agy-unknown", transcriptPath: null, pid: null, modelId: "gemini-4-neon", effort,
+    });
+    const bound = r.getSession(id)!;
+    assert.equal(bound.meta?.thinkingLevel, effort);
+    assert.equal(bound.effortBaselineReady, true);
+    assert.equal(readRuntimeEffortBaseline(bound), null);
+    r.recordConfiguredModel(id, "gemini-4-carbon", null);
+    assert.equal(metaOf(r, id)?.thinkingLevel, null);
+    r.applyRuntimeMeta(id, { ...transcriptRead, modelId: "gemini-4-neon", thinkingLevel: "high" }, "transcript");
+    const session = r.getSession(id)!;
+    assert.equal(session.meta?.modelId, "gemini-4-carbon");
+    assert.equal(session.meta?.thinkingLevel, null);
+    assert.equal(session.effortBaselineReady, true);
   });
-  const bound = r.getSession(id)!;
-  assert.equal(bound.effortBaselineReady, true);
-  assert.equal(readRuntimeEffortBaseline(bound), null);
-  r.recordConfiguredModel(id, "gemini-4-carbon", null);
-  r.applyRuntimeMeta(id, { ...transcriptRead, modelId: "gemini-4-neon", thinkingLevel: "high" }, "transcript");
-  const session = r.getSession(id)!;
-  assert.equal(session.meta?.modelId, "gemini-4-carbon");
-  assert.equal(session.meta?.thinkingLevel, null);
-  assert.equal(session.effortBaselineReady, true);
-});
+}
 
 test("a fresh statusLine reading outranks a passive transcript read", () => {
   const r = seeded();

@@ -927,7 +927,7 @@ test("a stale external reservation rejects automatic replay and rechecks Live tr
   }
 });
 
-test("Live handoff with a Manual trigger starts round one with Foreman disabled", async () => {
+test("Live handoff with a Manual trigger starts round one with Foreman disabled and stays accepted after retention", async () => {
   seedVersion("live-manual", "manual");
   const registry = new Registry();
   const sessionId = "manual-winner";
@@ -956,6 +956,22 @@ test("Live handoff with a Manual trigger starts round one with Foreman disabled"
     assert.equal(started.value.submission.round, 1);
     assert.equal(WorkflowContextSnapshotSchema.parse(started.value.submission.context).evidence.headOid, EXPECTED_HEAD);
     assert.deepEqual(counts(binding.id), { claims: 1, runs: 1, submissions: 1 });
+    const { sourceKey } = bound.value.claim;
+    const { run, submission } = started.value;
+    const expired = workflows.store.runRetention({
+      mode: "age-only", completedRunsBefore: Date.now(), rawEvidenceBefore: 0, maxCompletedRuns: 1000, now: Date.now(),
+    });
+    assert.ok(expired.deletedRunIds.includes(run.id));
+    assert.deepEqual(counts(binding.id), { claims: 1, runs: 0, submissions: 0 });
+    assert.deepEqual(workflows.acceptedExternalReceipt(binding.id, sourceKey, EXPECTED_HEAD), {
+      runId: run.id, submissionId: submission.id,
+    });
+    assert.equal(workflows.acceptedExternalReceipt(binding.id, sourceKey, OTHER_HEAD), null);
+    assert.equal(workflows.skipExternalHandoff(binding.id, sourceKey).ok, false);
+    const manual = await workflows.submit(binding.id, { requestId: "manual-after-retention" });
+    assert.ok(manual.ok, JSON.stringify(manual));
+    assert.notEqual(manual.value.run.id, run.id);
+    assert.equal(manual.value.submission.triggerSource, "manual");
   } finally {
     setForemanConfig({ enabled: foremanEnabled });
     setLiveReview(false);
@@ -1435,6 +1451,11 @@ for (const afterReservation of [false, true]) {
         assert.equal(store.activeRunForBinding(binding.id), null);
         assert.deepEqual(counts(binding.id), { claims: 1, runs: 1, submissions: 1 });
         assert.equal(state.reads, 1);
+        const expired = store.runRetention({
+          mode: "age-only", completedRunsBefore: Date.now(), rawEvidenceBefore: 0, maxCompletedRuns: 1000, now: Date.now(),
+        });
+        assert.ok(expired.deletedRunIds.includes(run.id));
+        assert.equal(store.acceptedExternalSubmission(binding.id, claim.sourceKey), null);
       }
     } finally {
       setLiveReview(false);

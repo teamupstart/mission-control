@@ -5539,8 +5539,9 @@ export class WorkflowManager {
    * The capture event can precede activation. An interrupted first round still needs a retry. */
   acceptedExternalReceipt(bindingId: string, sourceKey: string, expectedHeadSha: string) {
     const receipt = this.store.acceptedExternalSubmission(bindingId, sourceKey);
-    if (!receipt || this.store.externalExpectationFor(receipt.runId)?.expectedHeadSha !== expectedHeadSha) return null;
-    return receipt;
+    if (!receipt) return null;
+    const pin = this.store.externalExpectationFor(receipt.runId) ?? this.store.expiredSubmissionReceipt(sourceKey);
+    return pin?.expectedHeadSha === expectedHeadSha ? receipt : null;
   }
 
   /** Only the source's own failed reservation is eligible for handoff recovery. */

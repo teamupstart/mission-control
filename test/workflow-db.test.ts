@@ -213,6 +213,23 @@ test("upgrade preserves external claims and keeps new Live refusals across reope
   } finally { reopened.close(); }
 });
 
+test("upgrading an expired trigger key preserves the pin without inventing Live acceptance", () => {
+  const old = new DatabaseSync(":memory:");
+  try {
+    old.exec(`
+      CREATE TABLE workflow_expired_submission_receipts (
+        trigger_key TEXT PRIMARY KEY NOT NULL, binding_id TEXT NOT NULL, expected_head_sha TEXT
+      );
+      INSERT INTO workflow_expired_submission_receipts VALUES ('original', 'b1', 'pin');
+      PRAGMA user_version = 141;
+    `);
+    upgradeDatabaseToCurrentSchema(old);
+    const store = new WorkflowStore(old);
+    assert.equal(store.expiredSubmissionReceipt("original")?.expectedHeadSha, "pin");
+    assert.equal(store.acceptedExternalSubmission("b1", "original"), null);
+  } finally { old.close(); }
+});
+
 test("an external claim is unique by source key and owns at most one binding", () => {
   const insert = db.prepare(
     `INSERT INTO workflow_binding_claims (source_key, source_kind, source_id, binding_id, created_at)

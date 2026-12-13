@@ -7978,7 +7978,12 @@ export class WorkflowStore {
             AND gate.event_kind IN ('external_submission_activated', 'evidence_readiness_waiting',
               'evidence_reconciliation_error', 'submission_operator_decisions_stale')
             AND json_extract(gate.payload_json, '$.submissionId') = s.id)
-        )`).get(bindingId, sourceKey);
+        )
+      UNION ALL
+      SELECT accepted_run_id, accepted_submission_id FROM workflow_expired_submission_receipts
+      WHERE binding_id = ? AND trigger_key = ?
+        AND accepted_run_id IS NOT NULL AND accepted_submission_id IS NOT NULL`)
+      .get(bindingId, sourceKey, bindingId, sourceKey);
     return row ? { runId: String(row.runId), submissionId: String(row.submissionId) } : null;
   }
 
@@ -13128,6 +13133,10 @@ export class WorkflowStore {
           if (!this.db.prepare(`SELECT 1 ${retentionEligibleRuns} AND r.id = ? AND r.completed_at <= ?`)
             .get(runId, input.completedRunsBefore)) return false;
           this.recordExpiredReviewOwner(run);
+          // Read acceptance before removing node attempts, which are the only
+          // activation record for older runs. A cancelled reservation may have none.
+          const accepted = run.triggerSource === "ensemble"
+            ? this.acceptedExternalSubmission(run.bindingId, run.triggerKey) : null;
           this.db.prepare(`DELETE FROM workflow_llm_calls WHERE run_id = ?`).run(runId);
           this.db.prepare(`DELETE FROM workflow_deliveries WHERE run_id = ?`).run(runId);
           this.db.prepare(
@@ -13156,12 +13165,16 @@ export class WorkflowStore {
           ).run(runId);
           // The binding can still receive a replay after the review and its event ledger expire.
           // Save only keys accepted from manual callers or the binding's external source.
-          this.db.prepare(`INSERT INTO workflow_expired_submission_receipts (trigger_key, binding_id, expected_head_sha)
-            SELECT s.trigger_key, b.id, CASE WHEN s.trigger_key = claim.source_key THEN ? END
+          this.db.prepare(`INSERT INTO workflow_expired_submission_receipts
+            (trigger_key, binding_id, expected_head_sha, accepted_run_id, accepted_submission_id)
+            SELECT s.trigger_key, b.id, CASE WHEN s.trigger_key = claim.source_key THEN ? END,
+              CASE WHEN s.id = ? THEN s.run_id END, CASE WHEN s.id = ? THEN s.id END
             FROM workflow_submissions s JOIN workflow_bindings b ON b.id = ?
             LEFT JOIN workflow_binding_claims claim ON claim.binding_id = b.id
             WHERE s.run_id = ? AND ((s.trigger_source = 'manual' AND instr(s.trigger_key, ?) = 1) OR s.trigger_key = claim.source_key)`)
-            .run(this.externalExpectationFor(runId)?.expectedHeadSha ?? null, run.bindingId, runId, manualWorkflowTriggerKey(run.bindingId, ""));
+            .run(this.externalExpectationFor(runId)?.expectedHeadSha ?? null,
+              accepted?.submissionId ?? null, accepted?.submissionId ?? null,
+              run.bindingId, runId, manualWorkflowTriggerKey(run.bindingId, ""));
           this.db.prepare(`DELETE FROM workflow_submissions WHERE run_id = ?`).run(runId);
           this.db.prepare(`DELETE FROM workflow_events WHERE run_id = ?`).run(runId);
           this.db.prepare(`DELETE FROM workflow_runs WHERE id = ?`).run(runId);

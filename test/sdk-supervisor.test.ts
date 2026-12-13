@@ -3815,6 +3815,25 @@ test("a capacity failure holds the turn open and retries with progressive backof
   );
 });
 
+test("a queued capacity retry still blocks checkout restore after the timer fires", async t => {
+  const { handle, supervisor, session, continuations } = await startWorking(t);
+  handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+  await drain();
+  const release = deferred();
+  handle.setEffort = () => release.promise;
+  const control = supervisor.setEffort(session.id, "xhigh");
+  const restore = t.mock.fn(async () => {});
+  const refused = assert.rejects(supervisor.withIdleCheckout(session.id, restore), /turn to finish/);
+  t.mock.timers.tick(capacityRetryPlan(1)!.delayMs);
+  await drain();
+  assert.equal(continuations(), 0);
+  release.resolve();
+  await Promise.all([control, refused]);
+  await drain();
+  assert.equal(restore.mock.callCount(), 0);
+  assert.equal(continuations(), 1);
+});
+
 test("a pause that lands while the capacity retry waits its turn keeps the retry instead of settling the turn", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const handle = fakeHandle();

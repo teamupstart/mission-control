@@ -129,6 +129,23 @@ test("mctl setup --service --yes installs and starts the service, then goes on t
   }
 });
 
+test("mctl setup --service --yes from a shell that names no port still configures the daemon the installed service runs on", async () => {
+  const m = machine();
+  const daemon = createFakeDaemon();
+  const claude = createFakeClaude();
+  const { port } = await daemon.listen();
+  try {
+    // The service was installed earlier with a custom port; this shell does not name one.
+    assert.equal((await m.run({ MISSION_PORT: String(port) }, "service", "install", "--yes")).code, 0);
+    const result = await m.run({ MISSION_CLAUDE_BIN: claude.path, PATH: "", MISSION_API_TOKEN: "fake-token" }, "setup", "--service", "--yes");
+    assert.match(result.out, /ok {4}service: installed and started/);
+    assert.match(result.out, new RegExp("ok {4}daemon: Mission Control answers at http://127\\.0\\.0\\.1:" + port + "/"), "the setup steps reached the installed service's port, not the default one");
+  } finally {
+    await daemon.close();
+    claude.cleanup();
+  }
+});
+
 test("install failures reach the CLI, the route and the panel: bootstrap failure, foreign plist, and an app that is not packaged", async () => {
   const m = machine();
   // launchctl refuses to load a job.

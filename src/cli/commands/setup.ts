@@ -1,6 +1,6 @@
 import { runSetup } from "../setup-steps/run.ts";
 import type { DoctorCheck, SetupStepOptions } from "../setup-steps/types.ts";
-import { SERVICE_CONSENT, daemonAnswers, installBackgroundService, withServiceEndpoint } from "../../main/background-service.ts";
+import { SERVICE_CONSENT, daemonAnswers, installBackgroundService, withInstalledEndpoint } from "../../main/background-service.ts";
 import type { CommandSpec } from "./types.ts";
 
 // Owner: P14. Runs the setup steps in order; a failed step does not stop the rest.
@@ -41,6 +41,7 @@ export const command: CommandSpec = {
       io.stderr("mctl setup: --yes and --replace-legacy only go with --service\nusage: " + command.usage + "\n");
       return 2;
     }
+    let stepEnv: Readonly<Record<string, string | undefined>> = io.env;
     if (service) {
       if (off) {
         io.stderr("mctl setup: --off and --service cannot be combined\nusage: " + command.usage + "\n");
@@ -59,10 +60,12 @@ export const command: CommandSpec = {
       }
       io.stdout("ok    service: installed and started the background service\n");
       // Setup reads the daemon next, so give the service a moment to answer.
-      for (let i = 0; i < 40 && !(await daemonAnswers(500, withServiceEndpoint(io.env, io.env.HOME ?? ""))); i += 1) await new Promise((r) => setTimeout(r, 500));
+      // The endpoint is resolved once, from the plist that was just written, and the steps below use it too.
+      stepEnv = withInstalledEndpoint(io.env, io.env.HOME ?? "");
+      for (let i = 0; i < 40 && !(await daemonAnswers(500, stepEnv)); i += 1) await new Promise((r) => setTimeout(r, 500));
     }
     // The environment comes from the caller, so the steps see what `mctl` was started with.
-    const options: SetupStepOptions = { live: false, off, cwd: io.cwd, deps: { env: io.env, runCache: {} } };
+    const options: SetupStepOptions = { live: false, off, cwd: io.cwd, deps: { env: stepEnv, runCache: {} } };
     const { failed } = await runSetup(options, (line) => {
       if (line.status === "unavailable") {
         io.stdout("- " + line.id + ": " + line.message + "\n");

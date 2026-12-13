@@ -200,6 +200,20 @@ test("a Gemini session on agy acp streams, asks in the inbox, stops, switches mo
   await expect(detail.locator("span.badge").first()).toHaveText("idle");
   expect(acp(daemon, "permission_answer")).toHaveLength(1);
 
+  // A write that still asks in Auto mode shows ordinary tool activity after the operator approves.
+  await composer.fill("AGY_ASK_HOLD edit the notes");
+  await composer.press("Enter");
+  const approvalInbox = await openInbox(page);
+  await approvalInbox.getByRole("option", { name: /Gemini wants to edit a file/ }).click();
+  await approvalInbox.getByRole("button", { name: "1 Yes" }).click();
+  await page.keyboard.press("Escape");
+  await expect(detail.getByText("Editing: File NOTES.md", { exact: true }).first()).toBeVisible();
+  await expect(detail.getByText("Auto-approved: Editing: File NOTES.md", { exact: true })).toHaveCount(0);
+  await shoot(page, "operator-approved-in-auto-mode");
+  const stoppedAfterApproval = await fetch(`${daemon.baseURL}/api/sessions/${session.id}/interrupt`, { method: "POST" });
+  expect(stoppedAfterApproval.ok, await stoppedAfterApproval.text()).toBe(true);
+  await expect(detail.locator("span.badge").first()).toHaveText("idle");
+
   // The model chip lists agy's models and switches the running conversation.
   const chip = detail.getByRole("button", { name: /^Model:/ });
   await chip.click();

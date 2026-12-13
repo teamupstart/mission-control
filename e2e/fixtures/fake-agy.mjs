@@ -23,6 +23,7 @@
  *
  * In `acp` mode the prompt text picks the script:
  *   - `AGY_ASK`: asks permission to write NOTES.md, then reports which option was chosen.
+ *   - `AGY_ASK_HOLD`: stops after the approved write begins until the turn is interrupted.
  *   - `SLOWLY`: streams one chunk and holds the turn open until `session/cancel`.
  *   - `AGY_MCP`: starts the Mission Control MCP server `session/new` passed, asks through its
  *     real `request_input` tool, writes `AGY_SECONDARY.md` into every `additionalDirectories`
@@ -554,6 +555,14 @@ function serveAcp() {
       recordAcp("permission_answer", { outcome });
       if (outcome === "cancelled") return { stopReason: "cancelled", usage: usage() };
       const allowed = outcome === "allow";
+      if (allowed && text.includes("AGY_ASK_HOLD")) {
+        update(sessionId, { sessionUpdate: "tool_call_update", ...toolCall, status: "in_progress" });
+        await new Promise((resolve) => {
+          session.cancel = resolve;
+        });
+        session.cancel = null;
+        return { stopReason: "cancelled", usage: usage() };
+      }
       if (allowed) writeFileSync(path, "notes\n");
       update(sessionId, {
         sessionUpdate: "tool_call_update",

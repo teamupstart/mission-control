@@ -1311,20 +1311,21 @@ class GeminiSdkSession implements SdkSessionHandle {
     // Auto-approved: agy's own auto review said so (documented, not yet seen - spike answer 6),
     // or the call ran in `auto` mode without asking (what 1.5.28 actually does).
     const reviewed = autoReviewApproved(call) || known?.autoApproved === true;
+    const autoApproved = reviewed
+      || (this.currentModeId === "auto" && call.status !== "pending" && !turn.asked.has(call.toolCallId));
     if (!known && this.tools.size >= TOOL_CALL_CAP) this.tools.delete(this.tools.keys().next().value!);
     this.tools.set(call.toolCallId, { title, kind, autoApproved: reviewed });
     if (call.status === "completed" || call.status === "failed") {
       if (call.status === "completed") {
         this.notePullRequest(title, kind, call);
-        const unasked = this.currentModeId === "auto" && !turn.asked.has(call.toolCallId);
-        if ((reviewed || unasked) && turn.autoApproved.length < TOOL_CALL_CAP) turn.autoApproved.push(title || "a tool");
+        if (autoApproved && turn.autoApproved.length < TOOL_CALL_CAP) turn.autoApproved.push(title || "a tool");
       }
       this.tools.delete(call.toolCallId);
       this.activity = null;
       return;
     }
     const doing = toolActivity({ title, kind });
-    this.activity = reviewed || this.currentModeId === "auto" ? clip(`Auto-approved: ${doing ?? "a tool"}`) : doing;
+    this.activity = autoApproved ? clip(`Auto-approved: ${doing ?? "a tool"}`) : doing;
   }
 
   /**

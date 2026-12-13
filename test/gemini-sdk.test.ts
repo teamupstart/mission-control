@@ -1345,6 +1345,9 @@ test("a call auto mode runs without asking is marked Auto-approved, and the sett
   await until(() => kinds(events, "request").length === 1, "the ask");
   const request = (kinds(events, "request")[0] as Extract<SdkEvent, { kind: "request" }>).request;
   await handle.answer(request.id, { kind: "option", number: 1, label: "Yes" });
+  server.update(SESSION, { sessionUpdate: "tool_call_update", toolCallId: "r2", title: "git push", kind: "execute", status: "in_progress" });
+  await until(() => states(events).some((e) => e.activity === "Running: git push"), "the operator-approved activity");
+  assert.ok(!states(events).some((e) => e.activity === "Auto-approved: Running: git push"));
   server.update(SESSION, { sessionUpdate: "tool_call_update", toolCallId: "r2", title: "git push", kind: "execute", status: "completed" });
   server.finishPrompt();
   await until(() => settledWith(events, /./), "the settled turn");

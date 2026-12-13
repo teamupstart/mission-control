@@ -30,6 +30,7 @@ const home = tempDir("mission-sdk-cost-");
 process.env.MISSION_HOME = home;
 
 const {
+  closeDb,
   fleetEstimatedCostSince,
   openDb,
   recordAutomationUsage,
@@ -42,7 +43,10 @@ const { recordSdkSessionBinding, upsertSdkSession } = await import("../src/serve
 import type { SdkEvent } from "../src/server/harness/types.ts";
 import { tempDir } from "./temp-root.mjs";
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 openDb();
 

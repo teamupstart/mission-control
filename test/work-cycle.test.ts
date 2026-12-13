@@ -9,11 +9,14 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-work-cycle-");
 process.env.MISSION_HOME = home;
 
-const { completeWorkCycle, hooksEverSeen, markWorkCycleActive, openDb, workCycleFor } = await import("../src/server/db.ts");
+const { closeDb, completeWorkCycle, hooksEverSeen, markWorkCycleActive, openDb, workCycleFor } = await import("../src/server/db.ts");
 const { reserveSpokenHandoff } = await import("../src/server/delivery-ledgers.ts");
 const { Registry, SDK_SESSION_ID_PREFIX } = await import("../src/server/registry.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 openDb();
 

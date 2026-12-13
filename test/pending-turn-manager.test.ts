@@ -16,6 +16,7 @@ const home = tempDir("mission-pending-turn-manager-");
 process.env.MISSION_HOME = home;
 
 const {
+  closeDb,
   claimNextPendingTurn,
   createPendingTurn,
   listPendingTurns,
@@ -42,7 +43,10 @@ const { journalScoutPrompt } = await import("../src/server/scouts/prompt-journal
 const { SNOOZE_INSTRUCTION_TURN_PREFIX, MESSAGE_ANSWER_TURN_PREFIX, insertReview, updateReviewStatus, markReviewWaitDetached } = await import("../src/server/db.ts");
 const { noteKeyFor } = await import("../src/server/registry.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const tick = (ms = 8) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -204,6 +208,9 @@ function terminalFixture(
     injected,
   };
 }
+
+const { openDb } = await import("../src/server/db.ts");
+const { parseReviewEnvelope } = await import("../src/shared/review-message-envelope.ts");
 
 test("busy SDK sessions retain editable text until confirmed idle", async () => {
   const f = sdkFixture("busy", async () => "started");
@@ -3572,8 +3579,6 @@ test("answers to reviews whose ids the marker grammar refuses still fold into on
 
 // ---- async-input answer cards: a marked row records its own delivery -----------------------
 
-const { openDb } = await import("../src/server/db.ts");
-const { parseReviewEnvelope } = await import("../src/shared/review-message-envelope.ts");
 const deliveriesFor = (key: string) => openDb().prepare(
   "SELECT id, review_ids AS reviewIds, confirmed_at AS confirmedAt FROM session_review_deliveries WHERE note_key = ?",
 ).all(key) as Array<{ id: string; reviewIds: string; confirmedAt: number | null }>;

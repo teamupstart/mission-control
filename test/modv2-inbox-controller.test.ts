@@ -644,6 +644,19 @@ test("Headless mode turned off answers 404, which clears the shortcuts like an e
   assert.equal(ctl.snapshot().shortcuts, null, "the 404 clears keycaps and the sheet");
 });
 
+test("The daemon's flag-off answer (kind off) clears the shortcuts and the sheet", async () => {
+  let off = false;
+  const { ctl, fire } = harness({ inbox: async () => (off ? { kind: "off" } : ok({ ...inbox([item({ taskId: "a" })]), keyboardShortcuts: true })) as DaemonResult<never> });
+  ctl.setShown(true);
+  await settle();
+  ctl.toggleSheet();
+  assert.ok(ctl.snapshot().shortcuts?.sheet, "the sheet is up while the flag is on");
+  off = true;
+  await fire();
+  assert.equal(ctl.snapshot().shortcuts, null, "keycaps and sheet are gone");
+  assert.equal(ctl.snapshot().health, "off");
+});
+
 test("A shortcut while the daemon has never answered says so instead of opening nothing", async () => {
   const { ctl } = harness({ inbox: async () => ({ kind: "down" }) as DaemonResult<never> });
   ctl.setShortcuts(true);

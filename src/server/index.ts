@@ -920,9 +920,8 @@ ensembles = new EnsembleManager(registry, undefined, {
     pendingTurns,
     pause: pauses,
   }),
-  // Resolve an operator's Workflow placement to an immutable version at creation; a Live/Foreman
-  // selection is a typed refusal here, never a Preview downgrade.
-  resolveWorkflowVersion: (workflowId, version) => resolveEnsembleWorkflowVersion(workflows, workflowId, version),
+  // Pin the selected Workflow version at creation and report any eligibility issue.
+  resolveWorkflowVersion: (...args) => resolveEnsembleWorkflowVersion(workflows, ...args),
   // Pause all with launches held, or a priority session: later member launches and the winner's
   // replacement Task wait it out.
   launchHold: () => pauses.launchHoldReason(),

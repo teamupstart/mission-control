@@ -29,7 +29,7 @@ export interface ResolvedWorkflowVersion {
   maxRepairRounds: number;
   completionPolicy: string;
   supported: boolean;
-  /** One sentence when unsupported (a Live/Foreman mode on this baseline), else null. */
+  /** One sentence when unsupported, else null. */
   unsupportedReason: string | null;
 }
 

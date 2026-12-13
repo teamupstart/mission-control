@@ -177,16 +177,16 @@ export class FakeGateway implements EnsembleTaskGateway {
 /**
  * A stub artifact adapter that captures a deterministic fake commit without touching Git.
  *
- * The snapshot sha is derived from the artifact id, so a parent-wave member's snapshot is a stable,
- * assertable value a second wave can be checked to have started from. The real registry's other
- * kinds are kept, so only `commit` is faked.
+ * By default the snapshot SHA is derived from the artifact id so a second wave can verify its
+ * starting point. Handoff tests can supply a real checkout SHA for Workflow capture to verify.
+ * The real registry's other kinds are kept, so only `commit` is faked.
  */
-export function stubAdapters(): ArtifactAdapterRegistry {
+export function stubAdapters(checkoutSha?: string): ArtifactAdapterRegistry {
   const commit: ArtifactAdapter = {
     kind: "commit",
     formatVersion: 1,
     async capture(input: ArtifactCaptureInput) {
-      const snapshotSha = fakeSha(`snapshot:${input.artifactId}`);
+      const snapshotSha = checkoutSha ?? fakeSha(`snapshot:${input.artifactId}`);
       return {
         locator: {
           kind: "git_snapshot",
@@ -248,6 +248,12 @@ export function locatorSnapshotSha(locator: EnsembleJson): string | null {
 
 /** A fake Workflow handoff boundary a test drives and inspects. Defaults make a handoff succeed. */
 export class FakeWorkflow implements EnsembleWorkflowHandoffDeps {
+  acceptedReceipt() { return null; }
+  readonly skipped: Array<string | null> = [];
+  skipPending(bindingId: string | null) {
+    this.skipped.push(bindingId);
+    return { ok: true as const };
+  }
   readonly bindings: Array<{ sessionId: string; workflowVersionId: string; sourceId: string; resultId: string }> = [];
   readonly submits: Array<{ bindingId: string; expectedHeadSha: string }> = [];
   bindResult: { ok: true; bindingId: string; created: boolean } | { ok: false; reason: "conflict" | "unavailable" | "ineligible" | "other"; detail: string } = {
@@ -255,7 +261,7 @@ export class FakeWorkflow implements EnsembleWorkflowHandoffDeps {
     bindingId: "binding-1",
     created: true,
   };
-  submitResult: { ok: true; runId: string; submissionId: string } | { ok: false; reason: "mismatch" | "conflict" | "unavailable" | "other"; detail: string } = {
+  submitResult: Awaited<ReturnType<EnsembleWorkflowHandoffDeps["submit"]>> = {
     ok: true,
     runId: "wfrun-1",
     submissionId: "wfsub-1",
@@ -275,7 +281,7 @@ export class FakeWorkflow implements EnsembleWorkflowHandoffDeps {
  * set `safeIdle = false` for the replacement path, and attach a `FakeWorkflow` for the handoff.
  */
 export class FakeFinalize implements EnsembleFinalizeDeps {
-  readonly restored: Array<{ sessionId: string; snapshotSha: string }> = [];
+  readonly restored: Array<Parameters<EnsembleFinalizeDeps["restoreWinner"]>[0]> = [];
   readonly continuations: Array<{ sessionId: string; text: string }> = [];
   readonly materialized: ReplacementTaskRequest[] = [];
   verify: (locator: EnsembleJson) => string | null = locatorSnapshotSha;
@@ -299,8 +305,8 @@ export class FakeFinalize implements EnsembleFinalizeDeps {
   async sessionSafeToRebind() {
     return this.safeIdle;
   }
-  async restoreWinner(input: { sessionId: string; snapshotSha: string; ref: string }) {
-    this.restored.push({ sessionId: input.sessionId, snapshotSha: input.snapshotSha });
+  async restoreWinner(input: Parameters<EnsembleFinalizeDeps["restoreWinner"]>[0]) {
+    this.restored.push(input);
     this.lastRestoredSha = input.snapshotSha;
     this.driftPending = false; // a successful restore returns the checkout to its snapshot
     return this.restoreOk ? { ok: true as const } : { ok: false as const, detail: "restore failed" };

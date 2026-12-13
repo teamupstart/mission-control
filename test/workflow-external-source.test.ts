@@ -1,6 +1,10 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
+import { mkMuxHandle } from "./helpers/session-fixture.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { WorkflowBinding, WorkflowCaptureExpectation, WorkflowJson } from "../src/shared/workflow.ts";
@@ -10,7 +14,7 @@ import type { WorkflowRawCaptureRead } from "../src/server/workflows/context.ts"
 import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: this is the ONLY way work that Mission Control itself selected can enter
-// the shipped Preview engine, and it has no route in front of it to reject a bad request.
+// the workflow engine, and it has no route in front of it to reject a bad request.
 //
 // Three things have to hold or a server-owned handoff is worse than no handoff at all. The
 // claim has to be idempotent, because a lost response or a restart must not start a second
@@ -28,12 +32,20 @@ after(() => {
 });
 
 const { closeDb, openDb } = await import("../src/server/db.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { ENSEMBLE_LIVE_REVIEW_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+const { getForemanConfig, setForemanConfig } = await import("../src/server/foreman/config.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { PersonaManager } = await import("../src/server/workflows/personas.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
-const { fallbackWorkflowContext } = await import("../src/server/workflows/context.ts");
+const { fallbackWorkflowContext, readWorkflowContextRaw } = await import("../src/server/workflows/context.ts");
 const { externalSourceKey } = await import("../src/server/workflows/external-binding.ts");
 const { resetSession } = await import("../src/server/reset.ts");
+
+function setLiveReview(enabled: boolean) {
+  applyFeatureFlagIntent({ kind: "flag", id: ENSEMBLE_LIVE_REVIEW_FLAG_ID, enabled });
+}
 
 const EXPECTED_HEAD = "a".repeat(40);
 const OTHER_HEAD = "b".repeat(40);
@@ -59,7 +71,7 @@ function discovered(id: string): DiscoveredSession {
   } as DiscoveredSession;
 }
 
-function seedVersion(id: string): void {
+function seedVersion(id: string, liveTrigger?: "manual" | "foreman_complete"): void {
   const db = openDb();
   const graph = {
     nodes: [
@@ -68,7 +80,9 @@ function seedVersion(id: string): void {
     ],
     edges: [{ id: "end", source: "session", sourcePort: "submitted", target: "end", targetPort: "terminal" }],
   };
-  const defaults = JSON.stringify({ triggerMode: "manual", deliveryMode: "preview", maxRepairRounds: 5 });
+  const defaults = JSON.stringify(liveTrigger
+    ? { triggerMode: liveTrigger, deliveryMode: "live", maxRepairRounds: 5 }
+    : { triggerMode: "manual", deliveryMode: "preview", maxRepairRounds: 5 });
   db.prepare(
     `INSERT INTO workflow_definitions (
        id, name, normalized_name, description, draft_graph_json, completion_policy_json,
@@ -96,7 +110,8 @@ function capture(state: { headSha: string; dirty: boolean; reads: number }) {
       priorPersonaFeedback: [],
       session: { agent: "claude", name: "work", cwd: "/repo", branch: "feature" },
       evidence: {
-        headSha: state.headSha,
+        headSha: state.headSha.slice(0, 7),
+        headOid: state.headSha,
         diffFingerprint: `diff-${state.headSha}-${state.dirty}`,
         diff: "patch",
         diffTruncated: false,
@@ -143,7 +158,11 @@ function counts(bindingId: string): { runs: number; submissions: number; claims:
 test("the source key is opaque, derived from bounded parts, and refuses ambiguous ids", () => {
   const source = { kind: "ensemble" as const, sourceId: "ens-1", resultId: "member-2" };
   assert.equal(externalSourceKey(source, "version-3"), "ensemble:ens-1:result:member-2:workflow:version-3");
-  // Two different references must never spell one key, so no segment may carry the separator.
+  assert.equal(externalSourceKey(source, "builtin-workflow:general-review@4"),
+    "ensemble:ens-1:result:member-2:workflow:builtin-workflow:general-review@4");
+  assert.throws(() => externalSourceKey(source, "builtin-workflow:general:review@4"));
+  assert.throws(() => externalSourceKey(source, "builtin-workflow:general-review@04"));
+  // Two different references must never spell one key.
   assert.throws(() => externalSourceKey({ ...source, sourceId: "ens:1" }, "version-3"));
   assert.throws(() => externalSourceKey({ ...source, resultId: "member:2" }, "version-3"));
   assert.throws(() => externalSourceKey(source, "version:3"));
@@ -265,7 +284,7 @@ for (const [phase, entry] of [
       assert.equal(fresh.value.submission.round, 2);
       assert.equal(fresh.value.run.id, run.id);
       const context = WorkflowContextSnapshotSchema.parse(fresh.value.submission.context);
-      assert.equal(context.evidence.headSha, EXPECTED_HEAD);
+      assert.equal(context.evidence.headOid, EXPECTED_HEAD);
       assert.deepEqual(context.operatorAnswers, [recorded.value]);
     } finally {
       await manager.stop();
@@ -406,12 +425,12 @@ test("an injected eligibility guard refuses the claim before any durable write",
   await workflows.stop();
 });
 
-test("a wrong commit and a dirty tree each block before evidence and compaction, then resume", async () => {
+test("Preview Manual rejects wrong HEAD and dirty work, then accepts the original request after clean restoration", async () => {
   seedVersion("exact");
   const registry = new Registry();
   registry.applyDiscovery([discovered("exact-session")]);
   const personas = new PersonaManager(registry);
-  const state = { headSha: OTHER_HEAD, dirty: false, reads: 0 };
+  const state = { headSha: EXPECTED_HEAD.slice(0, -1) + "b", dirty: false, reads: 0 };
   let compactions = 0;
   const workflows = new WorkflowManager(registry, personas.store, {
     readContextRaw: capture(state),
@@ -442,7 +461,10 @@ test("a wrong commit and a dirty tree each block before evidence and compaction,
   assert.match(malformed.message, /complete lowercase commit id/);
   assert.deepEqual(counts(bindingId), { runs: 0, submissions: 0, claims: 1 });
 
-  const wrongHead = await workflows.submitExternal(bindingId, { source, expectation });
+  assert.equal(bound.value.binding.deliveryMode, "preview");
+  assert.equal(bound.value.binding.triggerMode, "manual");
+  const request = { source, expectation };
+  const wrongHead = await workflows.submitExternal(bindingId, request);
   assert.equal(wrongHead.ok, false);
   if (wrongHead.ok) return;
   assert.equal(wrongHead.reason, "artifact_mismatch");
@@ -459,7 +481,11 @@ test("a wrong commit and a dirty tree each block before evidence and compaction,
   // The right commit with uncommitted work beside it is still not the selected artifact.
   state.headSha = EXPECTED_HEAD;
   state.dirty = true;
-  const dirty = await workflows.submitExternal(bindingId, { source, expectation });
+  const replay = await workflows.submitExternal(bindingId, { ...request, retryFailedCapture: false });
+  assert.ok(!replay.ok && replay.reason === "artifact_mismatch");
+  assert.equal(state.reads, 1, "replaying a mismatch must not recapture the checkout");
+  const dirty = await workflows.submitExternal(bindingId, request);
+  assert.equal(state.reads, 2);
   assert.equal(dirty.ok, false);
   if (dirty.ok) return;
   assert.equal(dirty.reason, "artifact_mismatch");
@@ -468,9 +494,10 @@ test("a wrong commit and a dirty tree each block before evidence and compaction,
 
   // Restored exactly: the SAME submission resumes rather than a second family starting.
   state.dirty = false;
-  const restored = await workflows.submitExternal(bindingId, { source, expectation });
+  const restored = await workflows.submitExternal(bindingId, request);
   assert.equal(restored.ok, true);
   if (!restored.ok) return;
+  assert.equal(state.reads, 3);
   assert.equal(restored.value.run.id, blockedRun.id);
   assert.equal(restored.value.submission.id, firstSubmission.id);
   assert.equal(restored.value.submission.round, 1);
@@ -806,67 +833,639 @@ test("the manual re-capture paths refuse a run whose evidence is an external art
   await workflows.stop();
 });
 
-test("an external binding refuses Live or Foreman defaults rather than downgrading them", async () => {
-  const db = openDb();
-  const graph = {
-    nodes: [
-      { id: "session", kind: "session", position: { x: 0, y: 0 } },
-      { id: "end", kind: "end", outcome: "Complete", position: { x: 100, y: 0 } },
-    ],
-    edges: [{ id: "end", source: "session", sourcePort: "submitted", target: "end", targetPort: "terminal" }],
-  };
-  // A published version whose own defaults ask for Live delivery: the mode arrives without
-  // anyone requesting it here, which is exactly how a terminal write could reach this path.
-  const liveDefaults = JSON.stringify({
-    triggerMode: "manual",
-    deliveryMode: "live",
-    maxRepairRounds: 5,
+test("Preview Manual holds stale background replay but a direct retry captures the clean pin on the same submission", async t => {
+  seedVersion("preview-stale");
+  const registry = new Registry();
+  const sessionId = "preview-stale-winner";
+  registry.applyDiscovery([discovered(sessionId)]);
+  const state = { headSha: EXPECTED_HEAD, dirty: false, reads: 0 };
+  let changing = true;
+  const workflows = new WorkflowManager(registry, new PersonaManager(registry).store, {
+    readContextRaw: capture(state),
+    boundaryChanged: async () => {
+      if (!changing) return false;
+      state.headSha = OTHER_HEAD;
+      state.dirty = true;
+      return "repository evidence fingerprint";
+    },
+    compactContext: async raw => fallbackWorkflowContext(raw, null),
   });
-  db.prepare(
-    `INSERT INTO workflow_definitions (
-       id, name, normalized_name, description, draft_graph_json, completion_policy_json,
-       binding_defaults_json, draft_revision, current_version_id, archived_at, created_at, updated_at
-     ) VALUES ('w-live', 'W live', 'w live', '', ?, '{"kind":"none"}', ?, 1, 'v-live', NULL, 1, 1)`,
-  ).run(JSON.stringify(graph), liveDefaults);
-  db.prepare(
-    `INSERT INTO workflow_versions (
-       id, workflow_id, version, source_draft_revision, graph_json,
-       completion_policy_json, binding_defaults_json, published_at
-     ) VALUES ('v-live', 'w-live', 1, 1, ?, '{"kind":"none"}', ?, 1)`,
-  ).run(JSON.stringify(graph), liveDefaults);
+  t.after(() => workflows.stop());
+  const source = { kind: "ensemble" as const, sourceId: "ens-preview-stale", resultId: "winner" };
+  const bound = workflows.ensureExternalBinding({ source, workflowVersionId: "v-preview-stale", sessionId });
+  assert.ok(bound.ok);
+  const { id } = bound.value.binding;
+  const request = { source, expectation };
+  const stale = await workflows.submitExternal(id, request);
+  assert.ok(!stale.ok && stale.reason === "stale_capture");
+  const run = workflows.store.activeRunForBinding(id)!;
+  assert.equal(run.currentPhase, "stale_capture");
+  const reserved = workflows.store.latestSubmission(run.id)!;
+  const reads = state.reads;
 
+  changing = false;
+  state.headSha = EXPECTED_HEAD;
+  state.dirty = false;
+  const replay = await workflows.submitExternal(id, { ...request, retryFailedCapture: false });
+  assert.ok(!replay.ok && replay.reason === "stale_capture");
+  assert.equal(state.reads, reads);
+  const accepted = await workflows.submitExternal(id, request);
+  assert.ok(accepted.ok);
+  assert.ok(state.reads > reads);
+  assert.equal(accepted.value.run.id, run.id);
+  assert.equal(accepted.value.submission.id, reserved.id);
+  const { evidence } = WorkflowContextSnapshotSchema.parse(accepted.value.submission.context);
+  assert.equal(evidence.headOid, EXPECTED_HEAD);
+  assert.equal(evidence.workingTreeDirty, false);
+  assert.deepEqual(counts(id), { claims: 1, runs: 1, submissions: 1 });
+});
+
+test("a stale external reservation rejects automatic replay and rechecks Live trust on each explicit retry", async () => {
+  seedVersion("stale", "manual");
+  const registry = new Registry();
+  const sessionId = "stale-winner";
+  registry.applyDiscovery([discovered(sessionId)]);
+  const state = { headSha: EXPECTED_HEAD, dirty: false, reads: 0 };
+  let changing = true;
+  const workflows = new WorkflowManager(registry, new PersonaManager(registry).store, {
+    readContextRaw: capture(state), boundaryChanged: async () => changing ? "repository evidence fingerprint" : false,
+    compactContext: async raw => fallbackWorkflowContext(raw, null),
+  });
+  const source = { kind: "ensemble" as const, sourceId: "ens-stale", resultId: "winner" };
+  try {
+    setLiveReview(true);
+    setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] });
+    const bound = workflows.ensureExternalBinding({ source, workflowVersionId: "v-stale", sessionId });
+    assert.ok(bound.ok);
+    const { id } = bound.value.binding;
+    const submit = () => workflows.submitExternal(id, { source, expectation });
+    const retry = () => workflows.submitExternal(id, { source, expectation, retryFailedCapture: true });
+    const stale = await submit();
+    assert.ok(!stale.ok && stale.reason === "stale_capture");
+    const run = workflows.store.activeRunForBinding(id)!;
+    const reserved = workflows.store.latestSubmission(run.id)!;
+    const reads = state.reads;
+    setWorkflowPolicy({ repoAllowlist: [] });
+    const denied = await retry();
+    assert.ok(!denied.ok && denied.reason === "unsupported_mode");
+    assert.equal(state.reads, reads);
+    setWorkflowPolicy({ repoAllowlist: ["/repo"] });
+    const again = await retry();
+    assert.ok(!again.ok && again.reason === "stale_capture");
+    assert.ok(state.reads > reads);
+    const retriedReads = state.reads;
+    changing = false;
+    const replay = await submit();
+    assert.ok(!replay.ok && replay.reason === "stale_capture");
+    assert.equal(replay.message, again.message);
+    assert.equal(state.reads, retriedReads, "an earlier explicit retry cannot authorize a later replay");
+    const accepted = await retry();
+    assert.ok(accepted.ok);
+    assert.equal(accepted.value.run.id, run.id);
+    assert.equal(accepted.value.submission.id, reserved.id);
+    assert.deepEqual(counts(id), { claims: 1, runs: 1, submissions: 1 });
+  } finally {
+    setLiveReview(false);
+    await workflows.stop();
+  }
+});
+
+test("Live handoff with a Manual trigger starts round one with Foreman disabled and stays accepted after retention", async () => {
+  seedVersion("live-manual", "manual");
+  const registry = new Registry();
+  const sessionId = "manual-winner";
+  registry.applyDiscovery([discovered(sessionId)]);
+  const state = { headSha: EXPECTED_HEAD, dirty: false, reads: 0 };
+  const workflows = new WorkflowManager(registry, new PersonaManager(registry).store, {
+    readContextRaw: capture(state), boundaryChanged: async () => false,
+    compactContext: async raw => fallbackWorkflowContext(raw, null),
+  });
+  const source = { kind: "ensemble" as const, sourceId: "ens-manual", resultId: "winner" };
+  const foremanEnabled = getForemanConfig().enabled;
+  try {
+    setLiveReview(true);
+    setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] });
+    setForemanConfig({ enabled: false });
+    assert.equal(getForemanConfig().enabled, false);
+    const bound = workflows.ensureExternalBinding({ source, workflowVersionId: "v-live-manual", sessionId });
+    assert.ok(bound.ok);
+    const { binding } = bound.value;
+    assert.equal(binding.deliveryMode, "live");
+    assert.equal(binding.triggerMode, "manual");
+    const started = await workflows.submitExternal(binding.id, { source, expectation });
+    assert.ok(started.ok);
+    assert.equal(started.value.run.bindingId, binding.id);
+    assert.equal(started.value.submission.triggerSource, "ensemble");
+    assert.equal(started.value.submission.round, 1);
+    assert.equal(WorkflowContextSnapshotSchema.parse(started.value.submission.context).evidence.headOid, EXPECTED_HEAD);
+    assert.deepEqual(counts(binding.id), { claims: 1, runs: 1, submissions: 1 });
+    const { sourceKey } = bound.value.claim;
+    const { run, submission } = started.value;
+    const expired = workflows.store.runRetention({
+      mode: "age-only", completedRunsBefore: Date.now(), rawEvidenceBefore: 0, maxCompletedRuns: 1000, now: Date.now(),
+    });
+    assert.ok(expired.deletedRunIds.includes(run.id));
+    assert.deepEqual(counts(binding.id), { claims: 1, runs: 0, submissions: 0 });
+    assert.deepEqual(workflows.acceptedExternalReceipt(binding.id, sourceKey, EXPECTED_HEAD), {
+      runId: run.id, submissionId: submission.id,
+    });
+    assert.equal(workflows.acceptedExternalReceipt(binding.id, sourceKey, OTHER_HEAD), null);
+    assert.equal(workflows.skipExternalHandoff(binding.id, sourceKey).ok, false);
+    const manual = await workflows.submit(binding.id, { requestId: "manual-after-retention" });
+    assert.ok(manual.ok, JSON.stringify(manual));
+    assert.notEqual(manual.value.run.id, run.id);
+    assert.equal(manual.value.submission.triggerSource, "manual");
+  } finally {
+    setForemanConfig({ enabled: foremanEnabled });
+    setLiveReview(false);
+    await workflows.stop();
+  }
+});
+
+for (const change of ["exits", "changes conversation"] as const) {
+  test(`Live capture refuses a claimed winner that ${change} before submission`, async () => {
+    const sessionId = change === "exits" ? "exited-winner" : "reused-winner";
+    seedVersion(sessionId, "foreman_complete");
+    const registry = new Registry();
+    const conversation = `original-${sessionId}`;
+    registry.applyDiscovery([{ ...discovered(sessionId), agentSessionId: conversation }]);
+    const state = { headSha: EXPECTED_HEAD, dirty: false, reads: 0 };
+    const workflows = new WorkflowManager(registry, new PersonaManager(registry).store, {
+      readContextRaw: capture(state), boundaryChanged: async () => false,
+      compactContext: async raw => fallbackWorkflowContext(raw, null),
+    });
+    const source = { kind: "ensemble" as const, sourceId: sessionId, resultId: "winner" };
+    const foremanEnabled = getForemanConfig().enabled;
+    try {
+      setLiveReview(true);
+      setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] });
+      setForemanConfig({ enabled: true });
+      const bound = workflows.ensureExternalBinding({ source, workflowVersionId: `v-${sessionId}`, sessionId });
+      assert.ok(bound.ok);
+      const { binding } = bound.value;
+      assert.equal(binding.noteKey, conversation);
+      const submit = () => workflows.submitExternal(binding.id, { source, expectation });
+      const winner = registry.getSession(sessionId)!;
+      if (change === "exits") winner.state = "exited";
+      else winner.agentSessionId = "different-conversation";
+
+      const refused = await submit();
+      assert.ok(!refused.ok);
+      assert.equal(refused.reason, "session_unavailable");
+      assert.match(refused.message, /reconnect the winning session.*retry/i);
+      assert.equal(state.reads, 0);
+      assert.deepEqual(counts(binding.id), { claims: 1, runs: 0, submissions: 0 });
+
+      winner.agentSessionId = conversation;
+      winner.state = "idle";
+      assert.deepEqual(await submit(), refused, "reconnecting alone must not authorize capture");
+      assert.equal(state.reads, 0);
+      assert.deepEqual(counts(binding.id), { claims: 1, runs: 0, submissions: 0 });
+      const retry = await workflows.submitExternal(binding.id, { source, expectation, retryFailedCapture: true });
+      assert.ok(retry.ok);
+      assert.equal(retry.value.run.bindingId, binding.id);
+      assert.equal(workflows.store.externalClaimRefusal(binding.id), null);
+      assert.deepEqual(counts(binding.id), { claims: 1, runs: 1, submissions: 1 });
+    } finally {
+      setForemanConfig({ enabled: foremanEnabled });
+      setLiveReview(false);
+      await workflows.stop();
+    }
+  });
+}
+
+test("Live compaction rechecks the grant after the scheduler wait before sending any evidence", async t => {
+  const { LLM_RUNNERS } = await import("../src/server/llm/index.ts");
+  const providers = Object.values(LLM_RUNNERS).map(runner => t.mock.method(runner, "run", async () => ""));
+  const id = "queued-compaction";
+  seedVersion(id, "manual");
+  const registry = new Registry();
+  registry.applyDiscovery([discovered(id)]);
+  const manager = new WorkflowManager(registry, new PersonaManager(registry).store, {
+    readContextRaw: capture({ headSha: EXPECTED_HEAD, dirty: false, reads: 0 }), boundaryChanged: async () => false,
+    reviewScheduler: async (start, priority) => {
+      if (priority === "capture") setWorkflowPolicy({ repoAllowlist: [] });
+      return start();
+    },
+  });
+  try {
+    setLiveReview(true);
+    setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] });
+    const source = { kind: "ensemble" as const, sourceId: id, resultId: "winner" };
+    const bound = manager.ensureExternalBinding({ source, workflowVersionId: "v-" + id, sessionId: id });
+    assert.ok(bound.ok);
+    const { binding } = bound.value;
+    const denied = await manager.submitExternal(binding.id, { source, expectation });
+    assert.ok(!denied.ok && denied.reason === "unsupported_mode", JSON.stringify(denied));
+    assert.match(denied.message, /Settings → Trust/);
+    assert.equal(manager.store.activeRunForBinding(binding.id)?.currentPhase, "capture_error");
+    for (const provider of providers) assert.equal(provider.mock.callCount(), 0);
+  } finally {
+    setLiveReview(false);
+    await manager.stop();
+  }
+});
+
+test("a manual evidence preflight child cannot move the first Live review off the clean winner", async () => {
+  const id = "live-preflight";
+  seedVersion(id, "manual");
+  const registry = new Registry();
+  registry.applyDiscovery([discovered(id)]);
+  const store = new PersonaManager(registry).store;
+  const state = { headSha: EXPECTED_HEAD, dirty: false, reads: 0 };
+  const manager = new WorkflowManager(registry, store, {
+    readContextRaw: capture(state), boundaryChanged: async () => false,
+    compactContext: async raw => fallbackWorkflowContext(raw, null),
+  });
+  try {
+    setLiveReview(true);
+    setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] });
+    const source = { kind: "ensemble" as const, sourceId: id, resultId: "winner" };
+    const bound = manager.ensureExternalBinding({ source, workflowVersionId: "v-" + id, sessionId: id });
+    assert.ok(bound.ok);
+    const { binding, claim } = bound.value;
+    const { context } = await capture(state)(registry, binding);
+    const now = Date.now();
+    const { run, submission } = store.createInitialSubmission(
+      { id: id + "-run", binding, intent: FIXTURE_RUN_INTENT, triggerSource: source.kind,
+        triggerKey: claim.sourceKey, now, externalExpectation: expectation },
+      { id: id + "-parent", triggerSource: source.kind, triggerKey: claim.sourceKey,
+        context: context as unknown as WorkflowJson, evidence: {}, now },
+    );
+    store.setSubmissionState(submission.id, "waiting_for_evidence_readiness");
+    store.setRunState(run.id, "waiting_for_evidence_readiness", "evidence_readiness", { submissionId: submission.id, gapCodes: ["missing_coverage"] });
+    store.stageWorkflowEvidence(binding.noteKey, [{
+      id: id + "-proof", clientItemId: "check", sourceKind: "command", evidenceKind: "text",
+      sourceRoot: "/repo", sourceLocator: "check", inlineContent: "pass", commandExitCode: 0,
+      displayName: "check.txt", caption: "Check", repositoryScope: "all", mimeType: "text/plain",
+      bytes: 4, sha256: createHash("sha256").update("pass").digest("hex"),
+    }]);
+    state.headSha = OTHER_HEAD;
+    const child = await manager.retryEvidenceReadiness(run.id, submission.id, "new-proof");
+    assert.ok(!child.ok && child.reason === "artifact_mismatch", JSON.stringify(child));
+    assert.equal(store.getRun(run.id)?.currentPhase, "external_artifact_mismatch");
+    const latest = store.latestSubmission(run.id)!;
+    assert.equal(latest.round, 1);
+    assert.equal(latest.refinementReason, "evidence_preflight");
+    assert.equal(latest.status, "failed");
+  } finally {
+    setLiveReview(false);
+    await manager.stop();
+  }
+});
+
+test("Live handoff rechecks trust on claim and restarted capture, then replays one clean receipt", async () => {
+  const { resolveEnsembleWorkflowVersion } = await import("../src/server/ensembles/finalize-deps.ts");
+  seedVersion("live", "foreman_complete");
   const registry = new Registry();
   registry.applyDiscovery([discovered("live-session")]);
-  const personas = new PersonaManager(registry);
-  const workflows = new WorkflowManager(registry, personas.store);
-  const refused = workflows.ensureExternalBinding({
-    source: { kind: "ensemble", sourceId: "ens-live", resultId: "member-1" },
-    workflowVersionId: "v-live",
-    sessionId: "live-session",
+  const store = new PersonaManager(registry).store;
+  const state = { headSha: EXPECTED_HEAD, dirty: true, reads: 0 };
+  let revokeDuringCapture = false;
+  const manager = () => new WorkflowManager(registry, store, {
+    readContextRaw: capture(state), boundaryChanged: async () => false,
+    compactContext: async raw => {
+      if (revokeDuringCapture) setWorkflowPolicy({ repoAllowlist: [] });
+      return fallbackWorkflowContext(raw, null);
+    },
   });
-  assert.equal(refused.ok, false);
-  if (refused.ok) return;
-  assert.equal(refused.reason, "unsupported_mode");
-  assert.match(refused.message, /Preview and Manual only/);
-  // Refused, not quietly downgraded: no binding was created under a mode the caller did not
-  // choose, and nothing was written.
-  assert.equal(
-    (db.prepare(`SELECT COUNT(*) AS n FROM workflow_binding_claims WHERE source_id = 'ens-live'`)
-      .get() as { n: number }).n,
-    0,
-  );
-  const foreman = workflows.ensureExternalBinding({
-    source: { kind: "ensemble", sourceId: "ens-live", resultId: "member-2" },
-    workflowVersionId: "v-live",
-    sessionId: "live-session",
-    deliveryMode: "preview",
-    triggerMode: "foreman_complete",
-  });
-  assert.equal(foreman.ok, false);
-  if (foreman.ok) return;
-  assert.equal(foreman.reason, "unsupported_mode");
-  await workflows.stop();
+  let workflows = manager();
+  const source = { kind: "ensemble" as const, sourceId: "ens-live", resultId: "member-1" };
+  const request = { source, workflowVersionId: "v-live", sessionId: "live-session" };
+  const preview = () => resolveEnsembleWorkflowVersion(workflows, "w-live", 1, "/repo", ["claude"])!;
+  const refused = (pattern: RegExp) => {
+    assert.match(preview().unsupportedReason ?? "", pattern);
+    const result = workflows.ensureExternalBinding(request);
+    assert.ok(!result.ok);
+    assert.equal(result.reason, "unsupported_mode");
+    assert.match(result.message, pattern);
+    assert.equal(store.claimBySourceKey(externalSourceKey(source, request.workflowVersionId)), null);
+  };
+  try {
+    refused(/Feature flags/);
+    setLiveReview(true);
+    setWorkflowPolicy({ liveEnabled: false, repoAllowlist: ["/repo"] });
+    refused(/Settings → Workflows/);
+    setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo-other"] });
+    refused(/Settings → Trust/);
+    setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] });
+    setForemanConfig({ enabled: false });
+    refused(/Enable Foreman/);
+    setForemanConfig({ enabled: true });
+    assert.equal(preview().supported, true);
+    const unsupportedAgent = resolveEnsembleWorkflowVersion(workflows, "w-live", 1, "/repo", ["claude", "gemini"]);
+    assert.match(unsupportedAgent?.unsupportedReason ?? "", /hooks and a work queue/);
+    const unsupported = workflows.ensureExternalBinding({ ...request, deliveryMode: "preview" });
+    assert.ok(!unsupported.ok && unsupported.reason === "unsupported_mode");
+    const bound = workflows.ensureExternalBinding(request);
+    assert.ok(bound.ok);
+    const { id } = bound.value.binding;
+    const submit = () => workflows.submitExternal(id, { source, expectation });
+    const premature = await workflows.submit(id, { requestId: "manual-before-handoff" });
+    assert.ok(!premature.ok && premature.reason === "conflict");
+    assert.equal(workflows.updateBinding(id, { deliveryMode: "preview" }).ok, false);
+    setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [] });
+    const revoked = await submit();
+    assert.ok(!revoked.ok && revoked.reason === "unsupported_mode");
+    assert.deepEqual(await workflows.submitExternal(id, { source, expectation, retryFailedCapture: true }), revoked);
+    assert.deepEqual(counts(id), { runs: 0, submissions: 0, claims: 1 });
+    setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] });
+    await workflows.stop();
+    workflows = manager();
+    assert.deepEqual(await submit(), revoked);
+    assert.equal(state.reads, 0);
+    assert.deepEqual(counts(id), { runs: 0, submissions: 0, claims: 1 });
+    const dirty = await workflows.submitExternal(id, { source, expectation, retryFailedCapture: true });
+    assert.ok(!dirty.ok && dirty.reason === "artifact_mismatch");
+    const first = store.latestRunForBinding(id)!;
+    const reserved = store.latestSubmission(first.id)!;
+    registry.applyDiscovery([discovered("live-session"), discovered("live-replacement")]);
+    const reattached = workflows.reattach(id, "live-replacement");
+    assert.ok(!reattached.ok && reattached.reason === "conflict");
+    assert.match(reattached.message, /retry or skip/i);
+    assert.equal(store.getBinding(id)?.sessionId, "live-session");
+    const bypass = await workflows.resubmit(first.id, { requestId: "bypass-winner" });
+    assert.ok(!bypass.ok && bypass.reason === "unsupported_mode");
+    assert.deepEqual(counts(id), { claims: 1, runs: 1, submissions: 1 });
+    await workflows.stop();
+    workflows = manager();
+    state.dirty = false;
+    setLiveReview(false);
+    const disabled = await submit();
+    assert.ok(!disabled.ok && disabled.reason === "unsupported_mode");
+    assert.equal(store.getRun(first.id)?.currentPhase, "capture_error");
+    setLiveReview(true);
+    const replayDenied = await submit();
+    assert.ok(!replayDenied.ok && replayDenied.reason === "stale_capture");
+    assert.equal(replayDenied.message, disabled.message);
+    assert.equal(store.latestSubmission(first.id)?.id, reserved.id);
+    setWorkflowPolicy({ liveEnabled: false, repoAllowlist: ["/repo"] });
+    const denied = await workflows.submitExternal(id, { source, expectation, retryFailedCapture: true });
+    assert.ok(!denied.ok && denied.reason === "unsupported_mode");
+    assert.equal(state.reads, 1);
+    setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] });
+    revokeDuringCapture = true;
+    const interrupted = await workflows.submitExternal(id, { source, expectation, retryFailedCapture: true });
+    assert.ok(!interrupted.ok && interrupted.reason === "unsupported_mode");
+    assert.equal(store.getRun(first.id)?.currentPhase, "capture_error");
+    assert.equal(workflows.acceptedExternalReceipt(id, bound.value.claim.sourceKey, EXPECTED_HEAD), null);
+    revokeDuringCapture = false;
+    setWorkflowPolicy({ repoAllowlist: ["/repo"] });
+    const reads = state.reads;
+    const held = await submit();
+    assert.ok(!held.ok);
+    assert.match(held.message, /Settings → Trust/);
+    assert.equal(state.reads, reads);
+    const accepted = await workflows.submitExternal(id, { source, expectation, retryFailedCapture: true });
+    assert.ok(accepted.ok);
+    assert.equal(accepted.value.submission.id, reserved.id);
+    await workflows.stop();
+    workflows = manager();
+    setLiveReview(false);
+    const key = bound.value.claim.sourceKey;
+    assert.deepEqual(workflows.acceptedExternalReceipt(id, key, EXPECTED_HEAD), { runId: first.id, submissionId: reserved.id });
+    assert.equal(workflows.acceptedExternalReceipt(id, key, "wrong-head"), null);
+    assert.equal(workflows.acceptedExternalReceipt(id, "wrong-source", EXPECTED_HEAD), null);
+    const replay = await submit();
+    assert.ok(replay.ok && replay.idempotent);
+    assert.equal(replay.value.run.id, first.id);
+    assert.equal(workflows.skipExternalHandoff(id, bound.value.claim.sourceKey).ok, false);
+    assert.deepEqual(counts(id), { runs: 1, submissions: 1, claims: 1 });
+  } finally {
+    setLiveReview(false);
+    await workflows.stop();
+  }
 });
+
+test("a bound Live winner rechecks the conversation, checkout and grant before restoring the same reservation", async t => {
+  const { withPaneLockWait } = await import("../src/server/actions.ts");
+  const { createFinalizeDeps } = await import("../src/server/ensembles/finalize-deps.ts");
+  const { TaskManager } = await import("../src/server/tasks.ts");
+  const cwd = tempDir("winner-checkout-");
+  const snapshotSha = seedGitRepo(cwd, { branch: "feature" });
+  const ref = "refs/mission-control/ensembles/ens-restore/selected";
+  gitIn(cwd, "update-ref", ref, snapshotSha);
+  const sessionId = "restore-live";
+  seedVersion(sessionId, "foreman_complete");
+  const registry = new Registry();
+  registry.applyDiscovery([{ ...discovered(sessionId), cwd, repoRoot: cwd, gitRoot: cwd, agentSessionId: "winner-note" }]);
+  registry.upsertGoal(sessionId, { prompt: "Keep the winner", text: "Keep the winner", source: "heuristic" });
+  const goal = registry.getGoal(sessionId);
+  assert.ok(goal);
+  const store = new PersonaManager(registry).store;
+  let revokeDuringCapture = false;
+  const workflows = new WorkflowManager(registry, store, {
+    readContextRaw: async (...args) => {
+      const captured = await readWorkflowContextRaw(...args);
+      if (revokeDuringCapture) setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [] });
+      return captured;
+    },
+    compactContext: async raw => fallbackWorkflowContext(raw, null),
+  });
+  const deps = createFinalizeDeps({ registry, tasks: new TaskManager(registry), workflows });
+  const source = { sourceId: "ens-restore", resultId: "selected" };
+  try {
+    setForemanConfig({ enabled: true });
+    setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [cwd] });
+    setLiveReview(true);
+    const bound = deps.workflow!.ensureBinding({ ...source, sessionId, workflowVersionId: "v-restore-live" });
+    assert.ok(bound.ok);
+    const { bindingId } = bound;
+    const binding = store.getBinding(bindingId)!;
+    const claim = store.claimForBinding(bindingId)!;
+    const submit = () => deps.workflow!.submit({ ...source, bindingId, winnerSessionId: sessionId, expectedHeadSha: snapshotSha });
+    const retryCapture = () => deps.workflow!.submit({ ...source, bindingId, winnerSessionId: sessionId, expectedHeadSha: snapshotSha, retryFailedCapture: true });
+    const restore = () => deps.restoreWinner({ sessionId, snapshotSha, ref, retryBindingId: bindingId });
+
+    // The winner advances HEAD and leaves untracked work after binding but before capture.
+    writeFileSync(join(cwd, "keep.txt"), "drift");
+    gitIn(cwd, "commit", "-am", "drift");
+    writeFileSync(join(cwd, "untracked.txt"), "dirty");
+    const drift = gitIn(cwd, "rev-parse", "HEAD");
+    assert.notEqual(drift, snapshotSha);
+    const mismatch = await submit();
+    assert.ok(!mismatch.ok && mismatch.reason === "mismatch", JSON.stringify(mismatch));
+    const run = store.activeRunForBinding(bindingId)!;
+    const reserved = store.latestSubmission(run.id)!;
+    assert.equal(run.currentPhase, "external_artifact_mismatch");
+    assert.equal(reserved.status, "failed");
+
+    const winner = registry.getSession(sessionId)!;
+    winner.state = "working";
+    const refused = await restore();
+    assert.ok(!refused.ok);
+    assert.match(refused.detail, /wait.*idle/i);
+    assert.equal(gitIn(cwd, "rev-parse", "HEAD"), drift);
+    assert.match(gitIn(cwd, "status", "--porcelain"), /untracked.txt/);
+    // Queue the restore while the original conversation still owns this idle pane.
+    // A different conversation takes over the same session and checkout before it runs.
+    winner.state = "idle";
+    winner.terminals = [mkMuxHandle()];
+    const restoreAfter = async (change: () => void) => {
+      let pending!: ReturnType<typeof restore>;
+      await withPaneLockWait(winner, async owner => {
+        assert.ok(owner);
+        pending = restore();
+        change();
+      });
+      return pending;
+    };
+    const moved = await restoreAfter(() => {
+      winner.terminals = [mkMuxHandle({ paneId: "%2" })];
+    });
+    assert.ok(!moved.ok);
+    assert.match(moved.detail, /winning pane.*retry/i);
+    assert.equal(gitIn(cwd, "rev-parse", "HEAD"), drift);
+    assert.equal(readFileSync(join(cwd, "untracked.txt"), "utf8"), "dirty");
+    const changed = await restoreAfter(() => {
+      winner.agentSessionId = "replacement-note";
+      writeFileSync(join(cwd, "keep.txt"), "replacement work");
+    });
+    assert.ok(!changed.ok);
+    assert.match(changed.detail, /reconnect.*winning conversation.*retry.*skip/i);
+    assert.equal(gitIn(cwd, "rev-parse", "HEAD"), drift);
+    assert.equal(readFileSync(join(cwd, "keep.txt"), "utf8"), "replacement work");
+    assert.equal(readFileSync(join(cwd, "untracked.txt"), "utf8"), "dirty");
+    assert.equal(store.latestSubmission(run.id)?.id, reserved.id);
+
+    winner.agentSessionId = binding.noteKey;
+    const wrongPin = await deps.restoreWinner({ sessionId, snapshotSha: drift, ref, retryBindingId: bindingId });
+    assert.ok(!wrongPin.ok);
+    assert.match(wrongPin.detail, /snapshot/i);
+    assert.equal(readFileSync(join(cwd, "keep.txt"), "utf8"), "replacement work");
+
+    const retryMismatch = async () => {
+      const retry = await retryCapture();
+      assert.ok(!retry.ok && retry.reason === "mismatch", JSON.stringify(retry));
+      assert.equal(store.latestSubmission(run.id)?.id, reserved.id);
+    };
+    await t.test("same conversation edits a dirty file while restore waits for the pane lock", async () => {
+      await retryMismatch();
+      const edited = await restoreAfter(() => writeFileSync(join(cwd, "untracked.txt"), "newer"));
+      assert.ok(!edited.ok);
+      assert.match(edited.detail, /checkout changed.*retry.*skip/i);
+      assert.equal(gitIn(cwd, "rev-parse", "HEAD"), drift);
+      assert.equal(readFileSync(join(cwd, "keep.txt"), "utf8"), "replacement work");
+      assert.equal(readFileSync(join(cwd, "untracked.txt"), "utf8"), "newer");
+    });
+    await t.test("same conversation advances HEAD without changing the tree while restore waits", async () => {
+      await retryMismatch();
+      const advanced = await restoreAfter(() => gitIn(cwd, "commit", "--allow-empty", "-qm", "new work"));
+      assert.ok(!advanced.ok);
+      assert.match(advanced.detail, /checkout changed.*retry.*skip/i);
+      assert.equal(gitIn(cwd, "rev-parse", "HEAD^"), drift);
+      assert.equal(readFileSync(join(cwd, "untracked.txt"), "utf8"), "newer");
+    });
+    await t.test("revoking Live trust while restoration waits for the pane lock prevents reset", async () => {
+      await retryMismatch();
+      const denied = await restoreAfter(() => setWorkflowPolicy({ repoAllowlist: [] }));
+      assert.ok(!denied.ok);
+      assert.match(denied.detail, /Settings → Trust/);
+      assert.equal(readFileSync(join(cwd, "untracked.txt"), "utf8"), "newer");
+      setWorkflowPolicy({ repoAllowlist: [cwd] });
+    });
+    await t.test("revoking Live trust during mismatching capture prevents reset and preserves local work", async () => {
+      const head = gitIn(cwd, "rev-parse", "HEAD");
+      revokeDuringCapture = true;
+      const denied = await retryCapture();
+      assert.ok(!denied.ok && denied.reason === "unavailable");
+      assert.match(denied.detail, /Settings → Trust/);
+      assert.equal(store.latestSubmission(run.id)?.id, reserved.id);
+      assert.equal(store.activeRunForBinding(bindingId)?.currentPhase, "capture_error");
+      setWorkflowPolicy({ repoAllowlist: [cwd] });
+      assert.equal((await restore()).ok, false);
+      assert.equal(gitIn(cwd, "rev-parse", "HEAD"), head);
+      assert.equal(readFileSync(join(cwd, "keep.txt"), "utf8"), "replacement work");
+      assert.equal(readFileSync(join(cwd, "untracked.txt"), "utf8"), "newer");
+    });
+    revokeDuringCapture = false;
+    setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [cwd] });
+    await retryMismatch();
+    const restored = await restore();
+    assert.ok(restored.ok, JSON.stringify(restored));
+    assert.equal(gitIn(cwd, "rev-parse", "HEAD"), snapshotSha);
+    assert.equal(gitIn(cwd, "status", "--porcelain"), "");
+    assert.equal(registry.getSession(sessionId)?.agentSessionId, "winner-note");
+    assert.deepEqual(registry.getGoal(sessionId), goal);
+    assert.equal(store.activeBindingForNote(binding.noteKey)?.id, bindingId);
+    assert.deepEqual(store.claimForBinding(bindingId), claim);
+    const accepted = await retryCapture();
+    assert.deepEqual(accepted, { ok: true, runId: run.id, submissionId: reserved.id });
+    const evidence = WorkflowContextSnapshotSchema.parse(store.latestSubmission(run.id)!.context).evidence;
+    assert.equal(evidence.headOid, snapshotSha);
+    assert.equal(evidence.headSha, gitIn(cwd, "rev-parse", "--short", "HEAD"));
+    assert.equal(evidence.workingTreeDirty, false);
+    assert.deepEqual(counts(bindingId), { claims: 1, runs: 1, submissions: 1 });
+  } finally {
+    setLiveReview(false);
+    await workflows.stop();
+  }
+});
+
+for (const afterReservation of [false, true]) {
+  const scenario = afterReservation ? "after failed capture cancels the reservation" : "after revocation disarms the unstarted binding";
+  test(`skipping a Live claim ${scenario}`, async () => {
+    const id = afterReservation ? "skip-reserved" : "skip-live";
+    seedVersion(id, "foreman_complete");
+    const registry = new Registry();
+    registry.applyDiscovery([discovered(id)]);
+    const state = { headSha: EXPECTED_HEAD, dirty: true, reads: 0 };
+    const store = new PersonaManager(registry).store;
+    const manager = new WorkflowManager(registry, store, {
+      readContextRaw: capture(state), boundaryChanged: async () => false,
+      compactContext: async raw => fallbackWorkflowContext(raw, null),
+    });
+    try {
+      setForemanConfig({ enabled: true });
+      setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] });
+      setLiveReview(true);
+      const source = { kind: "ensemble" as const, sourceId: id, resultId: "member-1" };
+      const bound = manager.ensureExternalBinding({ source, workflowVersionId: `v-${id}`, sessionId: id });
+      assert.ok(bound.ok);
+      const { binding, claim } = bound.value;
+      if (!afterReservation) setWorkflowPolicy({ repoAllowlist: [] });
+      const submit = () => manager.submitExternal(binding.id, { source, expectation });
+      const failed = await submit();
+      assert.ok(!failed.ok);
+      assert.equal(failed.reason, afterReservation ? "artifact_mismatch" : "unsupported_mode");
+      const run = store.activeRunForBinding(binding.id);
+      if (afterReservation) {
+        assert.ok(run);
+        assert.equal(run.status, "blocked");
+        assert.equal(store.latestSubmission(run.id)?.status, "failed");
+      } else {
+        assert.equal(run, null);
+      }
+      assert.equal(manager.skipExternalHandoff(binding.id, "unrelated").ok, false);
+      assert.equal(store.activeBindingForNote(binding.noteKey)?.id, binding.id);
+      // A crash before the ensemble records the binding id leaves only the claim key.
+      assert.equal(manager.skipExternalHandoff(afterReservation ? binding.id : null, claim.sourceKey).ok, true);
+      assert.equal(store.activeBindingForNote(binding.noteKey), null);
+      assert.equal(store.getBinding(binding.id)?.state, "archived");
+      assert.equal(manager.skipExternalHandoff(binding.id, "unrelated").ok, false);
+      assert.equal(manager.skipExternalHandoff(binding.id, claim.sourceKey).ok, true);
+      assert.equal(manager.skipExternalHandoff(null, claim.sourceKey).ok, true);
+      state.dirty = false;
+      setWorkflowPolicy({ repoAllowlist: ["/repo"] });
+      const replay = await submit();
+      assert.ok(!replay.ok && replay.reason === "inactive_binding");
+      if (run) {
+        assert.equal(store.getRun(run.id)?.status, "cancelled");
+        assert.equal(store.activeRunForBinding(binding.id), null);
+        assert.deepEqual(counts(binding.id), { claims: 1, runs: 1, submissions: 1 });
+        assert.equal(state.reads, 1);
+        const expired = store.runRetention({
+          mode: "age-only", completedRunsBefore: Date.now(), rawEvidenceBefore: 0, maxCompletedRuns: 1000, now: Date.now(),
+        });
+        assert.ok(expired.deletedRunIds.includes(run.id));
+        assert.equal(store.acceptedExternalSubmission(binding.id, claim.sourceKey), null);
+      }
+    } finally {
+      setLiveReview(false);
+      await manager.stop();
+    }
+  });
+}
 
 test("run detail carries display provenance and never the opaque idempotency key", async () => {
   seedVersion("detail");

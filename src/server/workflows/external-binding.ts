@@ -1,3 +1,4 @@
+import { BUILTIN_WORKFLOW_ID_PREFIX, builtinWorkflowVersionId, parseBuiltinWorkflowVersionId } from "@shared/builtin-workflow.ts";
 import { WORKFLOW_LIMITS } from "@shared/workflow.ts";
 import type {
   WorkflowBinding,
@@ -51,6 +52,11 @@ export interface ExternalBindingResult {
 export interface SubmitExternalInput {
   source: WorkflowExternalSourceRef;
   expectation: WorkflowCaptureExpectation;
+  /** Current winner verified by Ensemble, required to reconnect a detached claim. */
+  winnerSessionId?: string;
+  /** True requests recapture. False replays a saved stale capture or mismatch.
+   * Only direct Preview + Manual callers default to recapture. */
+  retryFailedCapture?: boolean;
 }
 
 /** Why a session may not be claimed right now, in one sentence, or null when it may. */
@@ -58,6 +64,27 @@ export type ExternalBindingEligibility = (input: {
   sessionId: string;
   source: WorkflowExternalSourceRef;
 }) => string | null;
+
+/**
+ * The blocked phases an externally sourced submission may resume capture from.
+ *
+ * Every one of them is produced by the capture path itself and leaves the round's evidence
+ * unwritten, which is what makes resuming the SAME submission correct rather than a way to
+ * paper over a run that failed for some other reason.
+ */
+export const CAPTURE_RESUMABLE_PHASES = [
+  "external_artifact_mismatch",
+  "capture_interrupted",
+  "capture_error",
+  "stale_capture",
+  "image_evidence_capture",
+] as const;
+
+/** Preview stays pinned. Live owns just the initial capture, including incomplete retries. */
+export function externalOwnsReview(delivery: WorkflowDeliveryMode, phase: string, initial: boolean): boolean {
+  return delivery !== "live" || (initial && (phase === "capturing"
+    || CAPTURE_RESUMABLE_PHASES.some(candidate => candidate === phase)));
+}
 
 const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
@@ -68,10 +95,21 @@ function segment(label: string, value: string): string {
   return value;
 }
 
+// Only the final field can be a built-in id. Its fixed prefix contains a colon,
+// but the three preceding fields and the slug still cannot contain a separator.
+function versionSegment(id: string): string {
+  const builtin = parseBuiltinWorkflowVersionId(id);
+  if (builtin && id.length <= WORKFLOW_LIMITS.externalSourceSegment) {
+    const slug = segment("workflow slug", builtin.workflowId.slice(BUILTIN_WORKFLOW_ID_PREFIX.length));
+    if (builtinWorkflowVersionId(slug, builtin.version) === id) return id;
+  }
+  return segment("workflow version id", id);
+}
+
 /**
  * Derive the opaque, stable idempotency key for one external result.
  *
- * Every segment is validated to exclude the separator, so two different references cannot
+ * Every variable segment is validated to exclude the separator, so two different references cannot
  * spell the same key by putting a colon inside an id. The daemon derives this itself and no
  * reader parses it back: the ids a UI needs are stored beside it in their own columns.
  */
@@ -85,7 +123,7 @@ export function externalSourceKey(
     "result",
     segment("result id", source.resultId),
     "workflow",
-    segment("workflow version id", workflowVersionId),
+    versionSegment(workflowVersionId),
   ].join(":");
   if (key.length > WORKFLOW_LIMITS.externalSourceKey) {
     throw new Error("External workflow source key exceeds its durable bound");

@@ -143,7 +143,7 @@ follow the dashboard's feature and build gates.
 | `merge-method` | 2 | Read/write | Shipping `method` |
 | `stacked-pull-requests` | 2 | Read/write | Shipping `stacking` and `maxStackDepth` |
 | `session-settings-access` | 1 | Protected | Installation consent `sessionSettings.access`, off until enabled in the desktop app's Settings > Trust. |
-| `trust-grants` | 3 | Protected | Foreman, Workflow, Inspector and Shipping `repoAllowlist` grants and effective Check execution. UI `trustStaged` is local matrix staging. |
+| `trust-grants` | 3 | Protected | Foreman, Workflow, Inspector and Shipping `repoAllowlist` grants and effective Check execution. UI `trustStaged` is local matrix staging. `trust.folders` (Trusted folders) names the folder entries in the Foreman, Workflow and Inspector lists; it is refused for reads and writes because a folder grant covers every repository that lands in it, including ones an agent clones. |
 
 ## Controls without individual search entries
 

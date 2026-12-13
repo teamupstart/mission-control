@@ -1,0 +1,105 @@
+// Trusted folders: a folder such as ~/code trusted once, so every repository inside it, at any
+// depth, is covered by the Foreman, Workflows and GitHub Inspector allowlists. The folder is one
+// ordinary entry in each of those lists; the shared prefix matcher (`allowlist.ts`) already
+// honours it, so nothing here changes a gate. Browser-safe: the daemon validates and writes, the
+// dashboard reads the view and calls the routes. See `docs/configuration.md#trusted-folders-preview`.
+import { z } from "zod";
+import { cwdAllowlisted } from "./allowlist.ts";
+
+/**
+ * The grants a trusted folder gives, by the allowlist each one is written to. The same set
+ * **Add repositories** gives a repository (`DEFAULT_ADD_GRANTS` in `src/web/lib/trust.ts` is an
+ * alias of this), so the two can never drift. Never YOLO merges: that stays a per-repository cell.
+ */
+export const TRUSTED_FOLDER_GRANTS = ["foreman", "workflows", "inspector"] as const;
+export type TrustedFolderGrant = (typeof TRUSTED_FOLDER_GRANTS)[number];
+
+const FolderPathSchema = z.string().trim().min(1, "Name a folder.").max(4096);
+
+/** `POST /api/trust/folders`: the folder as typed; the daemon expands `~` and resolves it. */
+export const TrustedFolderAddSchema = z.strictObject({ path: FolderPathSchema });
+export type TrustedFolderAdd = z.infer<typeof TrustedFolderAddSchema>;
+
+/**
+ * `DELETE /api/trust/folders`. `path` is the stored entry (`TrustedFolderView.path`).
+ * `keepRepositories` first gives every covered repository its own entry in each list the folder
+ * was in, so the folder's repositories keep trust as ordinary grants.
+ */
+export const TrustedFolderRemoveSchema = z.strictObject({
+  path: FolderPathSchema,
+  keepRepositories: z.boolean().optional(),
+});
+export type TrustedFolderRemove = z.infer<typeof TrustedFolderRemoveSchema>;
+
+/** One indexed repository a trusted folder covers. `firstSeenAt` stays null until phase 5. */
+export interface TrustedFolderCoveredRepo {
+  path: string;
+  firstSeenAt: number | null;
+}
+
+/** One folder entry found in the Foreman, Workflows or GitHub Inspector allowlist. */
+export interface TrustedFolderView {
+  /** The stored entry: the folder's resolved path when it was trusted. */
+  path: string;
+  /** `path` as the operator reads it: `~/...` under the home directory. */
+  displayPath: string;
+  /** Where `path` resolves today, or null when it no longer exists. */
+  resolvedNow: string | null;
+  /**
+   * `path` now resolves somewhere else, so trust stays on a path the repositories no longer sit
+   * under: the gates compare a repository's real path, which is beneath `resolvedNow` instead.
+   */
+  drift: boolean;
+  /** Which of the three lists hold the entry. A folder trusted here holds all three. */
+  grants: Record<TrustedFolderGrant, boolean>;
+  /** An indexed directory covers the folder, so its repositories are listed. */
+  indexed: boolean;
+  /** Indexed repositories under the folder, at any depth, sorted. */
+  coveredRepos: TrustedFolderCoveredRepo[];
+  /** The entry fails the broad-entry refusal (written before it existed); offer only removal. */
+  unsafe: boolean;
+}
+
+/** Who decides the indexed directories: Settings, or the launch environment (read-only). */
+export type TrustedFoldersIndexOwner = "settings" | "environment";
+
+/** `GET /api/trust/folders`. */
+export interface TrustedFoldersView {
+  folders: TrustedFolderView[];
+  indexManagedBy: TrustedFoldersIndexOwner;
+}
+
+/**
+ * What `POST` and `DELETE /api/trust/folders` answer: the view after the write. `indexWarning` is
+ * kept in the shape for clients and is always null: a folder that cannot be indexed (a full index,
+ * or one `MISSION_WORKSPACE_DIRS` sets without it) is refused with 409 and nothing is written.
+ */
+export interface TrustedFolderWriteResult extends TrustedFoldersView {
+  indexWarning: string | null;
+  /**
+   * Null when every `coveredRepos` comes from a repository scan that answered. Otherwise the
+   * write still committed, but the scan behind the view could not answer, and this says why:
+   * `coveredRepos` is then empty because it is unknown, not because the folder covers nothing.
+   * Re-read `GET /api/trust/folders` before acting on coverage, such as choosing whether to keep
+   * each repository when removing the folder.
+   */
+  repositoryScanError: string | null;
+}
+
+function stripTrailingSlash(p: string): string {
+  return p.length > 1 && p.endsWith("/") ? p.slice(0, -1) : p;
+}
+
+/**
+ * The deepest root in `roots` that covers `repo`, by the shared matcher, or null when none
+ * does. Deepest because nested indexed directories are allowed, and the folder a repository is
+ * grouped under is the most specific one that holds it.
+ */
+export function indexedRootFor(repo: string, roots: readonly string[]): string | null {
+  let best: string | null = null;
+  for (const root of roots) {
+    if (!cwdAllowlisted(repo, [root])) continue;
+    if (best === null || stripTrailingSlash(root).length > stripTrailingSlash(best).length) best = root;
+  }
+  return best;
+}

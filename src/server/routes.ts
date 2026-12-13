@@ -29,6 +29,8 @@ import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./r
 import { decideWaitMode } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
 import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
+import { registerTrustedFolderRoutes } from "./trust/folder-routes.ts";
+import { newBroadAllowlistEntryRefusal } from "./trust/folder-validation.ts";
 import { registerCopilotDocsRoutes, registerCopilotMemoryRoutes, registerCopilotSettingsRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
 import { copilotToolGate } from "./copilot/tool-gate.ts";
 import { copilotCaller } from "./copilot/caller.ts";
@@ -75,7 +77,7 @@ import { recheckStackParent, stackParentDiffers, stackPromptCandidate, readStack
 import type { PrRefs } from "./inspector/github.ts";
 import { activeStackGitHub } from "./stacking/github.ts";
 import { isStackPromptKind } from "@shared/stacking.ts";
-import { StackAwaitReplacementSchema } from "@shared/protocol.ts";
+import { StackAwaitReplacementSchema, type ForemanConfig } from "@shared/protocol.ts";
 import { isTerminalState as codeRabbitTerminalItem } from "@shared/queue.ts";
 import {
   registerSessionControlRoutes, sessionControlActor, sessionControlCaller, sessionControlCallerRefusal,
@@ -3078,6 +3080,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, WorkflowSettingsPatchSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
     const { retentionConfirmation, retentionRepairFrom, ...patch } = parsed.data;
+    const broad = newBroadAllowlistEntryRefusal(getWorkflowPolicy().repoAllowlist, patch.repoAllowlist);
+    if (broad) return c.json({ error: broad }, 400);
     if (retentionRepairFrom && (getWorkflowRetentionForSweep() !== null || retentionRepairFrom.mode !== workflowHistoryMode()
       || !isDeepStrictEqual(retentionRepairFrom.limits, getWorkflowPolicy().retention))) {
       return c.json({ error: "Retention settings changed. Reload Workflow settings before repairing them." }, 409);
@@ -3127,6 +3131,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.put("/api/workflows/config", async (c) => {
     const parsed = await parseBody(c, WorkflowConfigWriteSchema);
     if (!parsed.ok) return parsed.res;
+    const broad = newBroadAllowlistEntryRefusal(getWorkflowPolicy().repoAllowlist, parsed.data.repoAllowlist);
+    if (broad) return c.json({ error: broad }, 400);
     let retention;
     try { retention = legacyWorkflowRetention(parsed.data.retention); }
     catch (error) {
@@ -8546,9 +8552,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   // --- Foreman config + status (localhost only) ---
-  const applyForemanSettings: SettingsOwners["foreman"] = patch => {
-    const before = getForemanConfig();
-    const config = setForemanConfig(patch);
+  // The effects of a committed Foreman write, shared with the trusted-folder routes, which write
+  // the Foreman allowlist on their own.
+  const foremanSettingsSaved = (before: ForemanConfig, config: ForemanConfig): void => {
     // Stacked pull requests: every cached stack standing says whether Foreman will send its
     // prompt, so a change to Foreman's switches has to reach them now rather than at the next
     // Inspector sweep - or Foreman reads "pending" on a session it may no longer drive, and the
@@ -8556,12 +8562,19 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (before.enabled !== config.enabled || before.mode !== config.mode
       || !isDeepStrictEqual(before.repoAllowlist, config.repoAllowlist)) registry.refreshInspections();
     if (config.enabled) workflowManager()?.reconcileDispatchedTaskWorkflows();
+  };
+  const applyForemanSettings: SettingsOwners["foreman"] = patch => {
+    const before = getForemanConfig();
+    const config = setForemanConfig(patch);
+    foremanSettingsSaved(before, config);
     return config;
   };
   app.get("/api/foreman/config", (c) => c.json(getForemanConfig()));
   app.put("/api/foreman/config", async (c) => {
     const parsed = await parseBody(c, ForemanConfigPatchSchema);
     if (!parsed.ok) return parsed.res;
+    const broad = newBroadAllowlistEntryRefusal(getForemanConfig().repoAllowlist, parsed.data.repoAllowlist);
+    if (broad) return c.json({ error: broad }, 400);
     return c.json(applyForemanSettings(parsed.data));
   });
   app.get("/api/foreman/status", async (c) => {
@@ -8862,8 +8875,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
     // --- Inspector: automated review of the PRs Mission Control opened ---
-  const applyInspectorSettings: SettingsOwners["inspector"] = patch => {
-    const next = setInspectorConfig(patch);
+  // The effects of a committed Inspector write, shared with the trusted-folder routes.
+  const inspectorSettingsSaved = (): void => {
     // The per-session chip bakes `mode` in when the summary is resolved, and the tick
     // that would otherwise re-resolve it only runs while the feature is ENABLED. Without
     // this, flipping live -> dry-run leaves every card claiming the last review was
@@ -8873,6 +8886,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // The rail dots and gear read Inspector enabled+mode off the live channel, so a write
     // that could move either has to push the new tuple (dropped downstream if unchanged).
     publishSettingsStatus(registry);
+  };
+  const applyInspectorSettings: SettingsOwners["inspector"] = patch => {
+    const next = setInspectorConfig(patch);
+    inspectorSettingsSaved();
     return next;
   };
   app.get("/api/inspector/config", (c) => c.json(getInspectorConfig()));
@@ -8882,6 +8899,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (parsed.data.localReview !== undefined && !featureEnabled(LOCAL_INSPECTOR_FLAG_ID)) {
       return c.json({ error: "This feature is disabled.", feature: LOCAL_INSPECTOR_FLAG_ID }, 404);
     }
+    const broad = newBroadAllowlistEntryRefusal(getInspectorConfig().repoAllowlist, parsed.data.repoAllowlist);
+    if (broad) return c.json({ error: broad }, 400);
     return c.json(applyInspectorSettings(parsed.data));
   });
   // The ledger. This is what makes dry-run legible: without somewhere to read what it
@@ -9143,6 +9162,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.put("/api/shipping/config", async (c) => {
     const parsed = await parseBody(c, ShippingConfigPatchSchema);
     if (!parsed.ok) return parsed.res;
+    const broad = newBroadAllowlistEntryRefusal(getShippingConfig().repoAllowlist, parsed.data.repoAllowlist);
+    if (broad) return c.json({ error: broad }, 400);
     return c.json(applyShippingSettings(parsed.data));
   });
 
@@ -10660,6 +10681,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   // FR-06: read-only outcome and lesson routes, behind the `outcome-ledger` preview.
   registerOutcomeLedgerRoutes(app);
+  registerTrustedFolderRoutes(app, {
+    emitSettingsConfigChanged: domain => registry.emitSettingsConfigChanged(domain),
+    foremanSaved: foremanSettingsSaved,
+    inspectorSaved: inspectorSettingsSaved,
+    repoIndexSaved: () => announceRepoIndexChanged(registry),
+  });
 
   // ---- Copilot ----
 

@@ -5,6 +5,7 @@ import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
 import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import type { TrustedFolderWriteResult, TrustedFoldersView } from "@shared/trusted-folders.ts";
 import { HEADLESS_SETUP_ROUTES, type HeadlessSetupRead, type HeadlessSetupLine, type SetupStepId } from "@shared/headless-setup.ts";
 import type { HeardEntry, VoiceCard } from "@shared/voice-routing.ts";
 import type { HeardLogPage, HeardLogStatus } from "@shared/voice-heard-log.ts";
@@ -1175,6 +1176,37 @@ export async function resolveRepo(
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
+
+/** A trusted-folder route's answer: the view, or the daemon's refusal sentence and status. */
+export type TrustedFoldersResult<T> = { ok: true; view: T } | { ok: false; error: string; status?: number };
+
+async function trustedFoldersRequest<T>(method: "GET" | "POST" | "DELETE", body?: unknown): Promise<TrustedFoldersResult<T>> {
+  try {
+    const res = await actionFetch("/api/trust/folders", body === undefined ? { method } : {
+      method,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+    if (!res.ok) return { ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
+    return { ok: true, view: data };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** Every trusted folder and the repositories it covers (`trusted-folders` preview). */
+export const fetchTrustedFolders = () => trustedFoldersRequest<TrustedFoldersView>("GET");
+
+/**
+ * Trust a folder for Foreman, Workflows and GitHub Inspector, and index it when nothing indexed
+ * covers it. A folder that cannot be indexed is refused, with nothing written.
+ */
+export const trustFolder = (path: string) => trustedFoldersRequest<TrustedFolderWriteResult>("POST", { path });
+
+/** Stop trusting a folder; `keepRepositories` first gives each covered repository its own grants. */
+export const untrustFolder = (path: string, options: { keepRepositories?: boolean } = {}) =>
+  trustedFoldersRequest<TrustedFolderWriteResult>("DELETE", { path, ...options });
 
 /** What accepting a goal's objective answered: the full record, or the refusal. */
 export type AcceptGoalResult =

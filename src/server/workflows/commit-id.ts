@@ -30,6 +30,22 @@ import { run } from "../util/exec.ts";
  * producer narrower than the schema it feeds is a contract that lies about what it can carry.
  */
 export const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+type CapturedHead = { headSha: string | null; headOid?: string | null };
+
+/** Historical captures only recorded headSha, sometimes already a full commit ID. */
+export function capturedHead(evidence: CapturedHead): string | null {
+  return evidence.headOid === undefined ? evidence.headSha : evidence.headOid;
+}
+
+/** Only legacy evidence without a full ID needs the display abbreviation for comparison. */
+export function matchesCapturedHead(previous: CapturedHead, current: CapturedHead): boolean {
+  if (previous.headOid === undefined && previous.headSha && !FULL_SHA.test(previous.headSha)) {
+    return previous.headSha === current.headSha;
+  }
+  return capturedHead(previous) === capturedHead(current);
+}
+
 /**
  * An abbreviated object id and nothing else. Four is git's own floor for an abbreviation, and
  * lowercase-only keeps ONE spelling rule across this file and `verifyPinnedBase`. The ceiling

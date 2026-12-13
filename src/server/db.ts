@@ -478,7 +478,9 @@ let checkpointer: WalCheckpointer | undefined;
 // 138: unanswered message returned to a resident when its replacement cannot take over.
 // 139: historical unanswered messages from earlier resident work episodes, never queued.
 // 140: bind a resident exhaustion to the specific outbox claim awaiting confirmation.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 140;
+// 141: remember a Live capture refusal on an external claim until round one is reserved.
+// 142: retain accepted external handoff identities when Workflow history expires.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 142;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1882,7 +1884,9 @@ function createSchemaObjects(d: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS workflow_expired_submission_receipts (
       trigger_key TEXT PRIMARY KEY NOT NULL,
       binding_id TEXT NOT NULL REFERENCES workflow_bindings(id) ON DELETE CASCADE,
-      expected_head_sha TEXT
+      expected_head_sha TEXT,
+      accepted_run_id TEXT,
+      accepted_submission_id TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_workflow_expired_receipts_binding
       ON workflow_expired_submission_receipts(binding_id);
@@ -2343,6 +2347,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       source_kind TEXT NOT NULL,
       source_id   TEXT NOT NULL,
       binding_id  TEXT NOT NULL,
+      pre_reservation_refusal TEXT NOT NULL DEFAULT '',
       created_at  INTEGER NOT NULL
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_binding_claims_binding
@@ -4890,6 +4895,10 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_bindings", "session_cwd", "TEXT");
   addColumn(d, "workflow_bindings", "session_repo_root", "TEXT");
   addColumn(d, "workflow_bindings", "has_run", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "workflow_binding_claims", "pre_reservation_refusal", "TEXT NOT NULL DEFAULT ''");
+  // Older receipts also cover cancelled captures. A key alone cannot prove acceptance.
+  addColumn(d, "workflow_expired_submission_receipts", "accepted_run_id", "TEXT");
+  addColumn(d, "workflow_expired_submission_receipts", "accepted_submission_id", "TEXT");
   // The cleanup preview also used version 91, before it had this marker or trigger.
   // The trigger is installed after the backfill, so an interrupted upgrade can retry.
   const bindingsVersion = databaseSchemaVersion(d);

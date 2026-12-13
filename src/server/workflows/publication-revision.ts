@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CaptureCheckoutGuard, WorkflowCaptureRead } from "./context.ts";
 import { Worker } from "node:worker_threads";
+import { z } from "zod";
 import { confirmReceivedTranscript, type TranscriptHandoff } from "../transcript-boundary.ts";
 import type { WorkflowContextSnapshot } from "@shared/workflow.ts";
 import { openCheckoutWatch } from "./checkout-watch.ts";
@@ -29,12 +30,36 @@ export function publicationCheckoutRevision(checkout: string, retained: readonly
 type CaptureEvidence = Pick<WorkflowContextSnapshot["evidence"], "standards" | "publication" | "coderabbit" | "transcriptAnchor" | "transcriptSeal">;
 type CaptureRevision = { revision: string | null; head?: string | null; inventory?: string; partialWatch?: boolean; version?: string; changed?: string };
 
+function captureRevisionPaths(evidence: CaptureEvidence) {
+  const retained: { path: string }[] = [...evidence.standards, ...(evidence.publication?.localArtifacts ?? [])];
+  if (evidence.coderabbit?.source) retained.push({ path: evidence.coderabbit.source });
+  return retained.map(({ path }) => ({ path }));
+}
+
+/** Preserve the accepted capture guard, including paths outside Git's ordinary inventory. */
+export function restoreCheckpoint(revision: string, evidence: CaptureEvidence) {
+  return { revision, retained: captureRevisionPaths(evidence) };
+}
+
+const RestoreCheckpointSchema = z.object({
+  revision: z.string().regex(/^[0-9a-f]{64}$/),
+  retained: z.array(z.object({ path: z.string().min(1).refine(path => !path.startsWith("/") && !path.split("/").includes("..")) })),
+});
+
+/** A bounded final check after acquiring the pane lock. Missing or unverifiable proof blocks reset. */
+export function restoreCheckoutUnchanged(checkout: string, checkpoint: unknown): boolean {
+  const parsed = RestoreCheckpointSchema.safeParse(checkpoint);
+  const git = locateExecutableSync("git");
+  if (!parsed.success || !git) return false;
+  const revision = readCheckoutRevision(checkout, parsed.data.retained, performance.now() + PUBLICATION_REVISION_BUDGET_MS,
+    git.path, isolatedGitEnvironment({ PATH: git.env.PATH, GIT_OPTIONAL_LOCKS: "0" }), "capture");
+  return revision === parsed.data.revision;
+}
+
 function captureRevisionInputs(checkout: string | null | undefined, evidence: CaptureEvidence) {
   const git = checkout && locateExecutableSync("git");
   if (!git) return null;
-  const retained: { path: string }[] = [...evidence.standards, ...(evidence.publication?.localArtifacts ?? [])];
-  if (evidence.coderabbit?.source) retained.push({ path: evidence.coderabbit.source });
-  return { gitPath: git.path, retained: retained.map(({ path }) => ({ path })),
+  return { gitPath: git.path, retained: captureRevisionPaths(evidence),
     env: isolatedGitEnvironment({ PATH: git.env.PATH, GIT_OPTIONAL_LOCKS: "0" }) };
 }
 

@@ -226,6 +226,20 @@ test("unchanged wording explains how to edit the proposal with Advanced closed",
   await capture(dashboard, inbox, "unchanged");
 });
 
+test("the AI summary emphasizes bold text and shows Markdown links, images and HTML as literal text", async ({ dashboard, daemon }) => {
+  const id = await startInboxSession(dashboard, daemon, "Publish the release guide");
+  const proposed = "Publish the release guide with diagrams";
+  await sendReplace(dashboard, daemon, id, proposed);
+  const { card, inbox } = await openCollapsedProposal(dashboard, daemon, id, proposed);
+  const summary = card.getByRole("group", { name: "AI summary" });
+  const sentence = summary.getByRole("paragraph");
+  await expect(sentence).toBeVisible();
+  await expect(sentence.locator("strong")).toHaveText("diagrams");
+  await expect(sentence).toHaveText("Add diagrams to [the guide](/guide) with ![overview](/overview.png) and <em>captions</em>.");
+  await expect(summary.locator("a, img, em")).toHaveCount(0);
+  await capture(dashboard, inbox, "literal-summary");
+});
+
 async function openDigestProposal(dashboard: Page, daemon: DaemonHandle) {
   await dashboard.setViewportSize({ width: 1280, height: 720 });
   const current = "Email the sales digest to team leads every Friday at 9 am Eastern. Attach a CSV. Skip company holidays.";

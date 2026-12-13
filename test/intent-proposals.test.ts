@@ -285,6 +285,45 @@ test("one comparison of the original intents updates the pending review and pres
   assert.deepEqual(history(s).filter(row => row.clicked), []);
 });
 
+test("replacing the proposed wording on the same review aborts the old comparison and publishes only the replacement", async (t) => {
+  const registry = new Registry();
+  const s = opened(registry, "replace-active-comparison");
+  const started = deferred();
+  const release = deferred();
+  const attempts: Array<{ proposed: string; signal: AbortSignal }> = [];
+  const published: Array<string | null> = [];
+  const replacement = "Test the parser instead of shipping it.";
+  t.after(startIntentSummaries(registry, async (_current, proposed, signal) => {
+    attempts.push({ proposed, signal });
+    if (attempts.length === 1) {
+      started.resolve();
+      await release.promise;
+      return "Write documentation instead.";
+    }
+    return replacement;
+  }));
+  classifierCard(registry, new ReviewManager(registry), s, "write the docs");
+  await started.promise;
+  const original = card(registry, s);
+  t.after(registry.subscribe(event => {
+    if (event.type === "review_upsert" && event.review.id === original.id && event.review.intentProposal?.summary !== undefined) {
+      published.push(event.review.intentProposal.summary);
+    }
+  }));
+  assert.equal(attempts[0]?.signal.aborted, false);
+  registry.upsertReview({ ...original, intentProposal: { ...original.intentProposal!, proposed: "Test the parser" } });
+  assert.equal(attempts[0]?.signal.aborted, true);
+  await new Promise<void>(done => setImmediate(done));
+  assert.deepEqual(attempts.map(a => a.proposed), ["Write the docs", "Test the parser"]);
+  assert.equal(registry.getReview(original.id)?.intentProposal?.summary, replacement);
+
+  // The cancelled provider ignores its signal and returns after the new summary is visible.
+  release.resolve();
+  await new Promise<void>(done => setImmediate(done));
+  assert.deepEqual(published, [replacement]);
+  assert.equal(registry.getReview(original.id)?.intentProposal?.summary, replacement);
+});
+
 test("registry reloads preserve summaries only for matching intent pairs without re-filing summary updates", (t) => {
   const registry = new Registry();
   const s = opened(registry, "summary-reload");

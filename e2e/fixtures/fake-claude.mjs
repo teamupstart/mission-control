@@ -742,6 +742,9 @@ function backlogPlannerCitingIds(prompt) {
 function headlessAnswer(prompt) {
   if (prompt.includes("intent-change-untrusted")) {
     const { current, proposed } = untrustedJsonInput(prompt, "intent-change");
+    if (proposed === "Publish the release guide with diagrams") {
+      return JSON.stringify({ summary: "Add **diagrams** to [the guide](/guide) with ![overview](/overview.png) and <em>captions</em>." });
+    }
     if (current.includes("every Friday") && proposed.includes("every weekday")) {
       return JSON.stringify({ summary: "Send the sales digest **every weekday** instead of only on Fridays, and **link to the dashboard** instead of attaching a CSV." });
     }

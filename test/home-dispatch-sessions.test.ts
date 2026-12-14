@@ -99,6 +99,8 @@ test("dispatchIntentFor ignores work that is only about Mission Control", () => 
   assert.equal(f("Start Mission Control locally and check the logs"), null);
   assert.equal(f("Fix the Mission Control backlog view"), null);
   assert.equal(f("Run the redesign as a task in Mission Control"), "now", "an explicit hand-off still matches");
+  assert.equal(f("Put this on the Mission Control backlog"), "backlog", "on, as the backlog's destination");
+  assert.equal(f("Work on the Mission Control backlog view"), null, "on without a filing verb is app work");
   // Periods inside file names and versions stay inside the sentence.
   assert.equal(f("Run the dispatch.test.ts suite in Mission Control"), "now");
   // Fences close only on a full closing line of the same marker, at least as long.

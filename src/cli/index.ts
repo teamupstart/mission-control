@@ -1,9 +1,14 @@
 import { COMMANDS, findCommand, type CliIo } from "./commands/index.ts";
 
-/** The help text: one line per registered command. */
+/**
+ * The help text: one line per implemented command. A stub is registered but not listed, so a
+ * command appears here the moment its owner replaces the stub (`implemented: true`) and there is
+ * no second list to keep. Column width covers the listed commands only.
+ */
 export function usageText(): string {
-  const width = Math.max(...COMMANDS.map((c) => c.name.length));
-  const rows = COMMANDS.map((c) => `  ${c.name.padEnd(width)}  ${c.summary}`);
+  const listed = COMMANDS.filter((c) => c.implemented);
+  const width = Math.max(0, ...listed.map((c) => c.name.length));
+  const rows = listed.map((c) => `  ${c.name.padEnd(width)}  ${c.summary}`);
   return `usage: mctl <command> [args]\n\ncommands:\n${rows.join("\n")}\n`;
 }
 
@@ -27,9 +32,10 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     io.stderr(`mctl: unknown command ${name}\n${usageText()}`);
     return 2;
   }
-  // `mctl <command> --help` answers for every command here, so no command has to parse it. Only a
-  // lone help argument counts: anything after the command name otherwise belongs to the command.
-  if (rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")) {
+  // `mctl <command> --help` answers for every implemented command here, so none has to parse it.
+  // A stub is not advertised: it falls through and reports not implemented. Only a lone help
+  // argument counts: anything after the command name otherwise belongs to the command.
+  if (command.implemented && rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")) {
     io.stdout(`usage: ${command.usage}\n\n${command.summary}\n`);
     return 0;
   }

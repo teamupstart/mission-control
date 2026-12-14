@@ -761,8 +761,8 @@ test("Check in on my tasks, at the end of the kind list inside Dispatch, opens t
 });
 
 test("the intent nudge is a hint Claude can ignore, and the tool description keeps its promises", () => {
-  assert.equal(intentNudge("now"), "This prompt may ask to run this now in Mission Control. Call start_dispatch with intent now only if it does. Ignore this line if the prompt is about Mission Control itself or its code. Then return to the work.");
-  assert.equal(intentNudge("backlog"), "This prompt may ask to save this to the backlog in Mission Control. Call start_dispatch with intent backlog only if it does. Ignore this line if the prompt is about Mission Control itself or its code. Then return to the work.");
+  assert.equal(intentNudge("now"), "This prompt may ask to run this now in Mission Control. Call start_dispatch with intent now only if it does. Ignore this line if Mission Control is only the subject of the work. Then return to the work.");
+  assert.equal(intentNudge("backlog"), "This prompt may ask to save this to the backlog in Mission Control. Call start_dispatch with intent backlog only if it does. Ignore this line if Mission Control is only the subject of the work. Then return to the work.");
   assert.match(START_DISPATCH_DESCRIPTION, /Do not call it when Mission Control is only the subject of the work, such as designing, changing or discussing Mission Control itself\./);
   for (const promise of ["unchanged as `brief`", "as `context`", "Never put secrets in `context`", "never change the session's files, branch or working folder"]) {
     assert.ok(START_DISPATCH_DESCRIPTION.includes(promise), promise);

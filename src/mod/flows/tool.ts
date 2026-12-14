@@ -51,7 +51,7 @@ export const START_DISPATCH_SCHEMA = {
 /** The one line the intent nudge attaches to a matching prompt (7.20). */
 export function intentNudge(intent: DispatchIntent): string {
   const what = intent === "now" ? "run this now" : "save this to the backlog";
-  return `This prompt may ask to ${what} in Mission Control. Call start_dispatch with intent ${intent} only if it does. Ignore this line if the prompt is about Mission Control itself or its code. Then return to the work.`;
+  return `This prompt may ask to ${what} in Mission Control. Call start_dispatch with intent ${intent} only if it does. Ignore this line if Mission Control is only the subject of the work. Then return to the work.`;
 }
 
 const text = (value: unknown): string | undefined => (typeof value === "string" && value.trim() !== "" ? value : undefined);

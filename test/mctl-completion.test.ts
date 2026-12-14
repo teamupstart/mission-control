@@ -166,7 +166,7 @@ test("the documented bash install loads the script and completes through the rea
   const script = 'eval "$(mctl completion bash)"; COMP_WORDS=(mctl run --kind sc); COMP_CWORD=3; _mctl_complete; printf "%s\\n" "${COMPREPLY[@]}"';
   const result = spawnSync("bash", ["-c", script], { encoding: "utf8", env, cwd: dir });
   assert.equal(result.stderr, "");
-  assert.equal(result.stdout, "scout\n");
+  assert.equal(result.stdout, "scout \n");
 });
 
 /** A stand-in `mctl` that records the words it is asked about and answers a fixed list, so a script is tested without node. */
@@ -195,7 +195,7 @@ test("bash gives the engine unquoted, re-joined words, and quotes what it insert
   // No quote: the same word is escaped on the way in, and the engine sees it plain.
   const plain = run(["mctl", "open", "pi\\ 2"], 2);
   assert.deepEqual(fake.read(), ["open", "pi 2"]);
-  assert.equal(plain.stdout, "pi\\ 200\n");
+  assert.equal(plain.stdout, "pi\\ 200 \n");
   // Bash splits at '=': the pieces are put back together for the engine.
   run(["mctl", "run", "--repo", "=", "mis"], 4);
   assert.deepEqual(fake.read(), ["run", "--repo=mis"]);
@@ -228,8 +228,8 @@ test("bash keeps a leading ~ bare in file matches so the shell still expands it"
     return spawnSync("bash", ["-c", script], { encoding: "utf8", cwd: home, env: { PATH: `${fake.dir}:${process.env.PATH}`, HOME: home } }).stdout.split("\n").filter(Boolean);
   };
   // The inserted text keeps ~/, and what the shell reads back is the real path under HOME.
-  assert.deepEqual(read("~/br"), ["~/brief.md", `=> ${join(home, "brief.md")}`]);
-  assert.deepEqual(read("~/my"), ["~/my\\ notes.md", `=> ${join(home, "my notes.md")}`]);
+  assert.deepEqual(read("~/br"), ["~/brief.md ", `=> ${join(home, "brief.md")}`]);
+  assert.deepEqual(read("~/my"), ["~/my\\ notes.md ", `=> ${join(home, "my notes.md")}`]);
 });
 
 test("bash completes the path after --flag= on its own", { skip: !hasShell("bash") }, () => {
@@ -238,21 +238,20 @@ test("bash completes the path after --flag= on its own", { skip: !hasShell("bash
   mkdirSync(join(work, "projects", "child"), { recursive: true });
   mkdirSync(join(work, "Client Projects"));
   const env = { PATH: `${fake.dir}:${process.env.PATH}`, HOME: fake.dir };
-  // `compopt` stands in for bash 4's, so the test sees whether the lone directory keeps the argument open.
   const run = (words: string[], cword: number) => {
-    const script = `eval ${quoteForBash(completionScript("bash"))}; compopt() { echo "compopt $*"; }; COMP_WORDS=(${words.map((w) => quoteForBash(w)).join(" ")}); COMP_CWORD=${cword}; _mctl_complete; printf '%s\\n' "\${COMPREPLY[@]}"`;
+    const script = `eval ${quoteForBash(completionScript("bash"))}; COMP_WORDS=(${words.map((w) => quoteForBash(w)).join(" ")}); COMP_CWORD=${cword}; _mctl_complete; printf '%s\\n' "\${COMPREPLY[@]}"`;
     return spawnSync("bash", ["-c", script], { encoding: "utf8", cwd: work, env }).stdout;
   };
-  // One match, a directory: it ends in a slash and no space follows it.
-  assert.equal(run(["mctl", "run", "--repo", "=", "./pro"], 4), "compopt -o nospace\n./projects/\n");
+  // One match, a directory: it ends in a slash and no space follows it (the command is registered with -o nospace).
+  assert.equal(run(["mctl", "run", "--repo", "=", "./pro"], 4), "./projects/\n");
   // A second Tab goes on into it.
-  assert.equal(run(["mctl", "run", "--repo", "=", "./projects/"], 4), "compopt -o nospace\n./projects/child/\n");
-  assert.equal(run(["mctl", "run", "--repo", "./pro"], 3), "compopt -o nospace\n./projects/\n");
+  assert.equal(run(["mctl", "run", "--repo", "=", "./projects/"], 4), "./projects/child/\n");
+  assert.equal(run(["mctl", "run", "--repo", "./pro"], 3), "./projects/\n");
   // Inside a double quote after --flag=, the space stays unescaped and the quote context is the value's.
-  assert.equal(run(["mctl", "run", "--repo", "=", '"./Client Pro'], 4), 'compopt -o nospace\n./Client Projects/\n');
+  assert.equal(run(["mctl", "run", "--repo", "=", '"./Client Pro'], 4), './Client Projects/\n');
   assert.deepEqual(fake.read(), ["run", "--repo=./Client Pro"]);
   // Outside a quote the same match is escaped.
-  assert.equal(run(["mctl", "run", "--repo", "=", "./Client\\ Pro"], 4), "compopt -o nospace\n./Client\\ Projects/\n");
+  assert.equal(run(["mctl", "run", "--repo", "=", "./Client\\ Pro"], 4), "./Client\\ Projects/\n");
 });
 
 test("zsh gives the engine unquoted words and completes a path after --flag= on its own", { skip: !hasShell("zsh") }, () => {
@@ -295,6 +294,12 @@ test("fish gives the engine unquoted words and keeps --flag= in front of path ma
   const spaced = complete("mctl run --repo ./Client\\ Projects/mi", work);
   assert.deepEqual(fake.read(), ["run", "--repo", "./Client Projects/mi"]);
   assert.match(spaced.stdout, /Client\\? Projects\/mission/);
+
+  // A home-relative path keeps its leading tilde unquoted so the shell can expand it.
+  mkdirSync(join(fake.dir, "Documents"));
+  const home = complete("mctl run -f ~/Doc", work);
+  assert.deepEqual(fake.read(), ["run", "-f", "~/Doc"]);
+  assert.match(home.stdout, /~\/Documents\/?/);
 });
 
 test("completionDeadline clamps MCTL_COMPLETION_TIMEOUT_MS to 20..10000 ms and defaults to one second", () => {

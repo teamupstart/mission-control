@@ -61,7 +61,7 @@ _mctl_quote() {
   _mctl_quoted="$v"
 }
 _mctl_complete() {
-  local i w pre head out entry value cur raw lead="" quote="" joined=0 dirs=0 matches=0
+  local i w pre head out entry value cur raw lead="" quote="" joined=0
   local -a words=()
   # Bash splits a word at '=' and ':', so put --flag=value back together.
   for ((i = 0; i <= COMP_CWORD; i++)); do
@@ -113,9 +113,7 @@ _mctl_complete() {
         # A directory ends in a slash, so the next Tab can go on into it.
         if [[ -d "$value" ]]; then
           value+="/"
-          dirs=$((dirs + 1))
         fi
-        matches=$((matches + 1))
         if [[ -z "$quote" && "$value" == "~"?* ]]; then
           # Leave a leading ~ or ~user bare so the shell still expands it, and escape the rest.
           head="\${value%%/*}"
@@ -135,12 +133,13 @@ _mctl_complete() {
     value="$_mctl_quoted"
     COMPREPLY+=("$value")
   done <<< "$out"
-  # A lone directory keeps the argument open: no space after it. (compopt needs bash 4 or newer.)
-  if (( matches == 1 && dirs == 1 && \${#COMPREPLY[@]} == 1 )); then
-    compopt -o nospace 2>/dev/null
+  # The command is registered with -o nospace so a directory can keep the argument open (bash 3.2 has no
+  # compopt). A lone match that finishes the word gets its trailing space here instead.
+  if (( \${#COMPREPLY[@]} == 1 )) && [[ -z "$quote" && "\${COMPREPLY[0]}" != */ ]]; then
+    COMPREPLY[0]+=" "
   fi
 }
-complete -F _mctl_complete mctl
+complete -o nospace -F _mctl_complete mctl
 `;
 
 const FISH = `# fish completion for mctl. Print it with: mctl completion fish
@@ -159,7 +158,12 @@ function __mctl_candidates
     set -l typed (string sub -s (math (string length -- "$lead") + 1) -- $current)
     for line in (command mctl completion candidates -- $tokens "$current" 2>/dev/null)
         if test "$line" = "@files"
-            for path in (__fish_complete_path (string escape -- "$typed"))
+            # Escape the prefix for the helper, which reparses it, but leave a leading ~/ bare so it still expands.
+            set -l escaped (string escape -- "$typed")
+            if string match -q -- '~/*' "$typed"
+                set escaped "~"(string escape -- (string sub -s 2 -- "$typed"))
+            end
+            for path in (__fish_complete_path $escaped)
                 echo "$lead$path"
             end
         else

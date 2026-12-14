@@ -193,7 +193,7 @@ test("the draft reads only the operator's own recent messages, fenced as evidenc
   assert.doesNotMatch(prompt, /drop the tests/, "nor is a turn with an unresolved sender");
 });
 
-test("the draft call has its own persisted spend role, appended to both tables", () => {
-  assert.equal(LLM_SPEND_ROLES.at(-1), "foreman:intent-draft");
+test("the draft call keeps its persisted spend role and label", () => {
+  assert.equal(LLM_SPEND_ROLES[9], "foreman:intent-draft");
   assert.equal(LLM_SPEND_ROLE_LABELS["foreman:intent-draft"], "Foreman intent draft");
 });

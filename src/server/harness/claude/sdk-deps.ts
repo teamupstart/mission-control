@@ -1,3 +1,4 @@
+import { processLifetime } from "../../platform/process-lifetime.ts";
 import type { NamedAgentEnvironment } from "../../executables/named-variable.ts";
 import type { spawn } from "node:child_process";
 import { spawnSdkChild } from "../../sdk/spawn-child.ts";
@@ -154,7 +155,8 @@ export async function startClaudeQuery(
   }
   let recoveryProcessId: number | null = null;
   const children: { child: ReturnType<typeof spawn>; closed: Promise<void> }[] = [];
-  if ("canUseTool" in params.options) {
+  const privateTurn = "persistSession" in params.options && params.options.persistSession === false;
+  if ("canUseTool" in params.options || privateTurn) {
     // The vendor query deliberately exposes no PID. Its supported local-spawn seam
     // lets the owning driver supply exact lifetime evidence without guessing by cwd
     // or replacing the SDK's stdin, abort, or process-cleanup protocol.
@@ -162,7 +164,16 @@ export async function startClaudeQuery(
     const script = params.options.pathToClaudeCodeExecutable;
     options.spawnClaudeCodeProcess = ({ command: executable, args, cwd, env, signal }) => {
       const launch = sdkSpawnCommand({ command: executable, args, env }, scripted && { script, runtime: scripted });
-      const child = spawnSdkChild(launch.command, launch.args, { cwd, env: launch.env, signal, windowsHide: true }, "childOwner" in params ? params.childOwner : undefined);
+      const child = spawnSdkChild(launch.command, launch.args, privateTurn
+        ? { ...processLifetime.treeRootOptions, cwd, env: launch.env, windowsHide: true }
+        : { cwd, env: launch.env, signal, windowsHide: true }, "childOwner" in params ? params.childOwner : undefined);
+      if (privateTurn) {
+        const owner = params.options.abortController!.signal;
+        const stop = () => processLifetime.killTree(child);
+        owner.addEventListener("abort", stop, { once: true });
+        child.once("exit", () => owner.removeEventListener("abort", stop));
+        if (owner.aborted) stop();
+      }
       recoveryProcessId = child.pid ?? null;
       children.push({ child, closed: new Promise<void>(resolve => child.once("close", () => resolve())) });
       child.stderr.setEncoding("utf8");

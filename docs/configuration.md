@@ -554,18 +554,23 @@ repository matches. YOLO on a covered repository whose folder grants GitHub Insp
 flagged as a blind spot, and the ‡ Commands note names each trusted folder once.
 
 A folder entry can hold fewer than the three grants, for example one saved through Foreman's own
-allowlist. Its group's switch then reads off and its repositories stay pickable for the grants
-they lack; switching it on completes the entry. A repository counts as trusted by folder only
-when the folders covering it give it all three.
+allowlist. Grants from overlapping folders add up: a repository counts as trusted by folder only
+when the folders covering it give it all three between them, and a group's switch reads on only
+when they do. So a partial folder under a folder that gives the rest reads on. Otherwise its
+switch reads off, and switching it on completes the entry. Its repositories stay pickable for
+the grants they lack, except one that already has its own row in the matrix: the group lists it
+as in the matrix, and it takes the missing grants from its own row's cells instead.
 
 While the preview is on, every Trust write to the Foreman, Workflows or GitHub Inspector allowlist
 (an add, a cell click, removing a row, Grant the review) is sent to `POST /api/trust/grants` as
 entries to add and entries to remove, never as a replacement list. The daemon applies them to
 the lists as it holds them, all in one transaction, under the same broad-entry refusal and
-500-entry cap as every other writer. So no write from this page, another tab or another client
-can drop an entry saved meanwhile, such as a folder's. A refused change writes nothing, and the
-pane shows the daemon's sentence; the write can be tried again. With the preview off, Trust
-writes each list whole, as before.
+500-entry cap as every other writer. So a change sent this way never drops an entry another
+change saved meanwhile, such as a folder's. That protection covers only the changes this route
+applies. A writer that still replaces a whole list can overwrite an entry saved after it read
+the list: Trust with the preview off, which writes each list whole as before, or a client that
+sends a subsystem its whole configuration. A refused change writes nothing, and the pane shows
+the daemon's sentence; the write can be tried again.
 
 Until the pane has a folder view read against each of the three allowlists as it currently holds
 them, it cannot tell a folder entry from a repository or say which grants a folder gives. That

@@ -1308,3 +1308,44 @@ test("a repository cloned after the last scan is counted when the folder button 
     removeIndexedRepo(epsilon);
   }
 });
+
+test("a fresh read that answers with an unknown count cannot confirm a shown count, and trusts nothing", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await turnOnTrustedFolders(dashboard, daemon);
+  // The press-time read succeeds, but the daemon's fresh scan could not count the folder: the
+  // offer comes back with `repoCount: null`, which cannot confirm the two the card shows.
+  let freshReads = 0;
+  await dashboard.route(
+    (url) => url.pathname === "/api/trust/repositories" && url.searchParams.get("fresh") === "1",
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      freshReads += 1;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          repoRoot: beta,
+          grants: { foreman: false, workflows: false, inspector: false },
+          folder: { path: code, displayPath: code, repoCount: null },
+        }),
+      });
+    },
+  );
+
+  const dialog = await fillDispatch(dashboard, beta, "Add a changelog entry for the new flag.");
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  const shown = card.getByRole("button", { name: FOLDER_BUTTON });
+  await expect(shown).toBeVisible();
+
+  await shown.click();
+
+  await expect(card.getByRole("alert")).toContainText(`Could not confirm what ${code} covers right now, so nothing was trusted`);
+  expect(freshReads).toBe(1);
+  expect(await allowlists(daemon)).toEqual({ foreman: [], workflows: [], inspector: [] });
+  // The card keeps the count it can stand behind rather than adopting an unknown one.
+  await expect(shown).toBeVisible();
+  await expect(card.getByRole("button", { name: `Trust ${code}`, exact: true })).toHaveCount(0);
+});

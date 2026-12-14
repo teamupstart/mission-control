@@ -37,10 +37,10 @@ Not here: any server or shared contract change (phases 1 and 2 own them), the re
    - It rereads a repository's view on each `repo_setup_changed` for it: phase 1 emits it for choices, and phase 2 for every status change of a setup task, by its `repo_setup_tasks` row and never by label. Each read carries a generation; an event bumps it, and a read that returns with an older generation is dropped. So a launch refusal that arrives before or after the read that first names the task still leaves every other open form showing what the refreshed view says: the note returns when the failed task was the only reason it was hidden, and stays hidden (`task-open`) while another setup task is open.
    - Every visit shows it again until a choice is made (D2), so it keeps no per-window "already shown" state.
 3. **Choices.**
-   - Start posts `start` and replaces the row with the answer's shared `receipt`, plus an Open link whenever the answer carries `task`. That covers a started task, a task filed but held in the backlog (the receipt names the hold), an existing setup task, and a task refused after filing.
+   - Start posts `start` and replaces the row with the answer's shared `receipt`, plus an Open link whenever the answer carries `task` (started, held with its reason, existing, or refused after filing).
    - Not now and Never post their choice, and the row leaves.
    - A refusal (409, 503) shows its receipt in the row, with the pull request link for `open-pr`.
-   - After a refused launch, the form that pressed Start keeps the refusal receipt, with its links, in place of the controls until the form closes or the repository leaves it; it does not show the controls again until a new form is opened.
+   - After a refused launch, the form that pressed Start keeps the refusal receipt, with its links, in place of the controls until the form closes or the repository leaves it.
    - A receipt with no link hides on click or through its Dismiss button. A receipt with an Open or pull request link does not hide on click; its link opens its target, and it stays until the form closes or its repository leaves the form.
    - Buttons are disabled while a request is in flight.
    - Nothing touches the form's own fields or its Submit.

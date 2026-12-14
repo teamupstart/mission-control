@@ -774,6 +774,8 @@ export const HOME_DISPATCH_ROUTES = [
   // (`src/shared/home-dispatch-run.ts`).
   { method: "POST", path: "/dispatch/run", owner: "P13" },
   { method: "GET", path: "/dispatch/runs/:taskId", owner: "P13" },
+  // `mctl run --watch`: the task's timeline as server-sent events (`src/shared/home-dispatch-run-watch.ts`).
+  { method: "GET", path: "/dispatch/runs/:taskId/events", owner: "P13" },
   { method: "GET", path: "/dispatch/inbox", owner: "P4" },
   { method: "POST", path: "/dispatch/answers", owner: "P4" },
   { method: "GET", path: "/dispatch/config", owner: "P4" },

@@ -24,6 +24,7 @@ const { ensureToken } = await import("../src/server/auth.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
 const { patchWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 const shared = await import("../src/shared/home-dispatch-run.ts");
+const watch = await import("../src/shared/home-dispatch-run-watch.ts");
 const { CONDUCTOR_UNAVAILABLE_DETAIL } = await import("../src/shared/conductor-integration.ts");
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
@@ -142,4 +143,93 @@ test("a catalog read in flight keeps the slugs another request issued while it s
   const stored = getAppConfig(APP_CONFIG_ENTRIES.dispatchCatalogSlugs) ?? {};
   assert.equal(stored.personas?.["p-1"], "reviewer", "the slug issued meanwhile is not overwritten");
   for (const row of shown.repos) assert.equal(stored.repos?.[row.path], row.slug, "a repository slug that was shown is stored");
+});
+
+test("the events route streams a task's timeline and closes after the ending", async () => {
+  const missing = await app.request("/dispatch/runs/no-such-task/events", { headers });
+  assert.equal(missing.status, 404);
+  const task = tasks.create({ repoRoot: repo, intent: "a task that failed", kind: "scout", backlog: true, enabled: false, workflowId: null });
+  registry.upsertTask({ ...registry.getTask(task.id)!, status: "failed", error: "worktree is dirty", updatedAt: Date.now(), completedAt: Date.now() });
+  const res = await app.request("/dispatch/runs/" + task.id + "/events", { headers });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type") ?? "", /text\/event-stream/);
+  // The stream ends on its own once the ending is sent, so reading the whole body terminates.
+  const events = (await res.text()).split("\n").filter((l) => l.startsWith("data:")).map((l) => watch.RunWatchEventSchema.parse(JSON.parse(l.slice(5))));
+  assert.deepEqual(events.map((e) => e.kind), ["state", "end"]);
+  const last = events.at(-1)!;
+  assert.deepEqual(last.kind === "end" && [last.outcome, last.reason], ["failed", "worktree is dirty"]);
+});
+
+test("the events route is behind the headless-mode flag and the token", async () => {
+  const noToken = await app.request("/dispatch/runs/x/events", { headers: { host: headers.host } });
+  assert.equal(noToken.status, 401);
+  assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "headless-mode", enabled: false }).ok, true);
+  const off = await app.request("/dispatch/runs/x/events", { headers });
+  assert.equal(off.status, 404);
+  assert.equal(((await off.json()) as { feature?: string }).feature, "headless-mode");
+});
+
+test("the live facts keep only this task's reports, runs and questions, and the stream sends each event once", async () => {
+  const { liveRunWatchFacts } = await import("../src/server/home-dispatch/run-watch.ts");
+  const dispatchedAt = Date.now() - 10_000;
+  const task = tasks.create({ repoRoot: repo, intent: "a watched task", kind: "scout", backlog: true, enabled: false, workflowId: null });
+  const base = { ...registry.getTask(task.id)!, status: "running" as const, sessionId: "sess-mine", dispatchedAt, updatedAt: Date.now() };
+  registry.upsertTask(base);
+  const report = (id: string, createdAt: number) => ({ id, title: id, body: id, createdAt });
+  const run = (id: string, sessionId: string, startedAt?: number) =>
+    ({ id, sessionId, startedAt, workflowId: "wf", workflowName: "Flow", status: "running", updatedAt: dispatchedAt + 1 });
+  const reviews = [{ id: "q-old", title: "old", createdAt: dispatchedAt - 1 }, { id: "q-new", title: "new", createdAt: dispatchedAt + 1 }];
+  const sessions = new Map([["sess-mine", { state: "running", prUrl: "https://github.com/acme/app/pull/7", prNumber: 7 }]]);
+  const deps = {
+    registry: {
+      getTask: (id: string) => (id === task.id ? registry.getTask(id) : undefined),
+      getSession: (id: string) => sessions.get(id),
+      actionablePendingReviews: (sessionId: string) => (sessionId === "sess-mine" ? reviews : []),
+      subscribe: () => () => {},
+    },
+    reports: { listForSession: (sessionId: string) => (sessionId === "sess-mine" ? [report("before", dispatchedAt - 1), report("after", dispatchedAt + 1)] : [report("other", dispatchedAt + 1)]) },
+    workflows: { runs: () => [run("mine", "sess-mine", dispatchedAt + 2), run("stale", "sess-mine", dispatchedAt - 5), run("theirs", "sess-other", dispatchedAt + 2), run("unstamped", "sess-mine")] },
+  } as unknown as Parameters<typeof liveRunWatchFacts>[0];
+
+  const facts = liveRunWatchFacts(deps, task.id)!;
+  assert.deepEqual(facts.reports.map((r) => r.id), ["after"], "a report from before the dispatch is not this run's");
+  assert.deepEqual(facts.runs.map((r) => r.id).sort(), ["mine", "unstamped"], "another session's run and one that began before the dispatch are left out");
+  assert.deepEqual(facts.pending.map((r) => r.id), ["q-new"], "a question from before the dispatch is not this run's");
+  assert.deepEqual(facts.session, { state: "running", prUrl: "https://github.com/acme/app/pull/7", prNumber: 7 });
+  assert.equal(liveRunWatchFacts(deps, "no-such-task"), null);
+});
+
+test("an open stream sends a later change without resending earlier events, and closes when the task is deleted", async () => {
+  const task = tasks.create({ repoRoot: repo, intent: "a task watched live", kind: "scout", backlog: true, enabled: false, workflowId: null });
+  registry.upsertTask({ ...registry.getTask(task.id)!, status: "running", updatedAt: Date.now() });
+  const res = await app.request("/dispatch/runs/" + task.id + "/events", { headers });
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  const read = async (until: (seen: string) => boolean) => {
+    while (!until(text)) {
+      const chunk = await reader.read();
+      if (chunk.done) return false;
+      text += decoder.decode(chunk.value);
+    }
+    return true;
+  };
+  const parsed = () => text.split("\n").filter((l) => l.startsWith("data:")).map((l) => watch.RunWatchEventSchema.parse(JSON.parse(l.slice(5))));
+  const kinds = () => parsed().map((e) => e.kind);
+  assert.equal(await read((seen) => seen.includes("data:")), true);
+  assert.deepEqual(kinds(), ["state"]);
+  // A later change wakes the loop; the state event already sent is not sent again.
+  registry.upsertTask({ ...registry.getTask(task.id)!, status: "failed", error: "worktree is dirty", updatedAt: Date.now() + 1, completedAt: Date.now() + 1 });
+  assert.equal(await read((seen) => seen.includes('"kind":"end"')), true);
+  const keys = parsed().map((e) => e.key);
+  assert.equal(new Set(keys).size, keys.length, "no event is sent twice");
+  assert.equal(kinds().at(-1), "end");
+  assert.equal((await reader.read()).done, true, "the stream closes after the ending");
+
+  const doomed = tasks.create({ repoRoot: repo, intent: "a task deleted mid-watch", kind: "scout", backlog: true, enabled: false, workflowId: null });
+  registry.upsertTask({ ...registry.getTask(doomed.id)!, status: "running", updatedAt: Date.now() });
+  const second = (await app.request("/dispatch/runs/" + doomed.id + "/events", { headers })).body!.getReader();
+  assert.equal((await second.read()).done, false);
+  registry.removeTask(doomed.id);
+  for (;;) if ((await second.read()).done) break;
 });

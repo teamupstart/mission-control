@@ -38,8 +38,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // POST /dispatch/tasks/:taskId/intent-stop-asking and POST /dispatch/tasks/:taskId/adopt-intent, and
   // `GET /dispatch/catalog/:name` for `mctl get`, and `GET /dispatch/residents/profile-defaults` and
   // `POST /dispatch/residents/profiles` for `mctl resident create`,
-  // `GET /dispatch/open-targets` and `GET /dispatch/open-acks/:nonce` for `mctl open`, and `POST /dispatch/run` and `GET /dispatch/runs/:taskId` for `mctl run`.
-  assert.equal(dispatch.length, 28);
+  // `GET /dispatch/open-targets` and `GET /dispatch/open-acks/:nonce` for `mctl open`, and `POST /dispatch/run` and `GET /dispatch/runs/:taskId` for `mctl run`,
+  // and `GET /dispatch/runs/:taskId/events` for `mctl run --watch`.
+  assert.equal(dispatch.length, 29);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // Pin the two private capture additions explicitly so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';

@@ -278,7 +278,7 @@ The command reads `GET /dispatch/residents/profile-defaults` and writes through 
 ## mctl run
 
 ```
-mctl run <prompt> [--kind <kind>] [--after-work <workflow|none>] [--agent <provider>] [--model <model>] [--effort <effort>] [--repo <name|path>] [--dry-run] [--json] [--timeout <seconds>]
+mctl run <prompt> [--kind <kind>] [--after-work <workflow|none>] [--agent <provider>] [--model <model>] [--effort <effort>] [--repo <name|path>] [--dry-run] [--watch] [--json] [--no-color] [--timeout <seconds>]
 ```
 
 Create and start a task.
@@ -298,7 +298,9 @@ Create and start a task.
 | `--effort <effort>` | A reasoning effort the provider offers. |
 | `--repo <name\|path>` | The repository: its short name, or a path inside it. |
 | `--dry-run` | Resolve and validate, print the summary marked as a preview and create nothing. |
-| `--json` | Print one JSON object instead of the summary. |
+| `--watch` | After the task starts, keep a timeline on screen until it ends. See [Watching the task](#watching-the-task). Ignored with `--dry-run`. |
+| `--json` | Print one JSON object instead of the summary. With `--watch`, one JSON line per event and a final outcome object. |
+| `--no-color` | Plain output on a terminal. |
 | `--timeout <seconds>` | How long to wait for the session to start (`90`, `90s` or `2m`). The default is 90 seconds and the longest is one hour. |
 
 Outside a workspace repository and without `--repo`, a terminal gets the repository picker (Esc or Ctrl-C cancels it with exit 130) and a script exits 2 naming `--repo`.
@@ -318,6 +320,34 @@ A refusal the operator can fix by changing a flag is exit 2. A refusal that is t
 ### Waiting for the launch
 
 After creating, `mctl run` waits until the session is confirmed running or the dispatch refuses. On a terminal, a spinner on stderr names the launch step the daemon reports (preparing the worktree, starting the agent, waiting for the session, handing over the task). Without a terminal there is no spinner and no prompt. Each status read is bounded by the time left in the wait window. Ctrl-C during the wait detaches, cancelling a read in flight: it says the task keeps starting and exits 130.
+
+### Watching the task
+
+`mctl run "fix the flaky login test" --watch` starts the task as above, prints the summary, and then keeps a compact timeline until the task ends, the way a deploy command does. Each line is a label and what happened:
+
+```
+state         running
+report        Reproduced the failure: The login spec waits on a stale cookie.
+after work    No Mistakes Review: running (review, round 1/15)
+pull request  #42 https://github.com/acme/app/pull/42
+needs you     Which database should the test use?. Run `mctl open Granite` to answer it, or answer it in the attention inbox in Mission Control
+done          Granite finished
+```
+
+- **Source.** The timeline comes from the daemon's event stream (`GET /dispatch/runs/:taskId/events`, behind the headless-mode flag and the CLI token). It is a projection of what the daemon already holds for the task: its state, the status reports the agent posted, the After work run, the pull request and open questions. Only the task this `mctl run` started is watched, and the agent's conversation is not streamed.
+- **Reconnecting.** If the stream drops or goes silent, `mctl` says `reconnecting (attempt 1, retry in 1s)` on stderr, retries with the same backoff `mctl ls --watch` uses (doubling from one second to thirty), and says `event stream resumed`. The daemon sends the whole timeline on every connection and every event has a stable key, so a resumed watch prints no line twice. After about a dozen failed attempts it stops with exit 1 and says the task keeps running.
+- **Needs you.** An attention-inbox item for the task, or an After work run waiting on the operator, prints one accented line with the `mctl open <name>` hint, and the watch continues. Until `mctl open` is a listed command the line adds `, or answer it in the attention inbox in Mission Control`, so the operator always has a working path; once it is listed the line ends after the hint. `mctl run` never answers, approves or withdraws an item.
+- **Ending.** The ending is the last line. A task counts as done only when the After work it armed has finished too; another workflow bound to the same session, or any workflow for a task started with `--after-work none`, does not hold the watch open or decide its exit. An After work run that failed or was cancelled ends the watch with exit 1 even while the task itself is still running, since a failed delivery workflow can leave it running for good. A refusal before any task exists (a usage error, a refused dispatch) prints no JSON line because there is no task to name. A task that finishes before the launch wait notices (`finished`) is still watched, and its ending comes from the stream. A failed After work, a failed task, a cancelled task and an agent session that ended before the task finished (`killed`) each exit 1 with the reason on stderr, also under `--json`, where stdout still carries only JSON lines.
+- **Ctrl-C** detaches: it says the task keeps running and exits 130. It sends nothing that changes the task.
+- **Timeout.** `--timeout` still bounds the launch wait, including each status poll: an answer that arrives after the deadline is not accepted. A task not yet running by then exits 3, as without `--watch`.
+- **Terminal safety.** Text relayed from the agent or a workflow is shown as one printable line: line breaks and control characters become spaces, with or without colour.
+
+With `--json`, stdout carries only JSON lines, valid against `RunWatchLineSchema` in `src/shared/home-dispatch-run-watch.ts`. The launch summary object is not printed; the first line is the first event. A later release only adds fields.
+
+| `line` | Fields |
+| --- | --- |
+| `event` | `event`: one of `state`, `report`, `workflow`, `pr`, `attention`, `end` (each with a stable `key` and `at`), or a `connection` note (`reconnecting`, `resumed`) that `mctl` adds itself. |
+| `outcome` | Always last. `outcome` is `done`, `failed`, `killed` or `cancelled` (the task's ending), or one of `detached` (Ctrl-C), `refused` (the launch was refused), `starting` (the launch was not confirmed in time, exit 3) and `stream_lost` (the event stream could not be read; the task keeps running, exit 1). Also `taskId`, `name`, `reason` (when there is one) and `pr` (when there was one). |
 
 ### Output
 
@@ -340,11 +370,11 @@ On success it prints a short summary on stdout: the task's title and call sign, 
 
 | Code | When |
 | --- | --- |
-| 0 | The session is confirmed running (or the task already finished), or `--dry-run` validated the request. |
-| 1 | The daemon did not answer, refused the token, or has headless mode off. The dispatch was refused, before or after the task was created: the daemon's reason is printed as given, and after creation so is the task's state. |
+| 0 | The session is confirmed running (or the task already finished), or `--dry-run` validated the request. With `--watch`, the task finished and so did its After work. |
+| 1 | The daemon did not answer, refused the token, or has headless mode off. The dispatch was refused, before or after the task was created: the daemon's reason is printed as given, and after creation so is the task's state. With `--watch`, the task failed, was cancelled or killed, its After work failed, or the event stream could not be reopened. |
 | 2 | A usage error: no prompt, an unknown flag, an unknown name, or a request the dashboard's rules refuse. Outside a repository, a script without `--repo`. |
 | 3 | The task was accepted but not confirmed running within the wait window. It keeps starting. Check it with `mctl ls`; `--timeout` changes the window. |
-| 130 | The repository picker was cancelled, or Ctrl-C detached from the wait. |
+| 130 | The repository picker was cancelled, or Ctrl-C detached from the wait or from the watch. |
 
 ## The shared presentation layer
 

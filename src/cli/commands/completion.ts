@@ -25,8 +25,14 @@ bash-completion package, save the script to its directory instead and nothing ne
 
   bash (bash-completion):  mctl completion bash > ~/.local/share/bash-completion/completions/mctl
 
-zsh also needs ~/.zsh/completions on its fpath before compinit runs (fpath=(~/.zsh/completions
-$fpath) in ~/.zshrc). To load a script for one shell session, run eval "$(mctl completion bash)",
+zsh also needs the directory on its fpath and the completion system started. Add these lines to
+~/.zshrc, in this order (skip the last two if your setup already runs compinit):
+
+  fpath=(~/.zsh/completions $fpath)
+  autoload -Uz compinit
+  compinit
+
+To load a script for one shell session, run eval "$(mctl completion bash)",
 or eval "$(mctl completion zsh)" after compinit.
 
 Completion offers the commands and flags help lists, the values a flag takes, and, while Mission

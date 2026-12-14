@@ -116,6 +116,9 @@ test("completion help shows the install steps of every shell, and docs/cli.md ca
   for (const shell of COMPLETION_SHELLS) assert.ok(installs.some((i) => i.startsWith(`mctl completion ${shell} >`)), shell);
   // Bash has a way that needs no bash-completion package, and says so.
   assert.match(help, /~\/\.bashrc/);
+  // zsh needs the completion system started, in help and in the docs.
+  const docsText = readFileSync(resolvePath(fileURLToPath(new URL("../docs/cli.md", import.meta.url))), "utf8");
+  for (const text of [help, docsText]) assert.match(text, /fpath=\(~\/\.zsh\/completions \$fpath\)\s+autoload -Uz compinit\s+compinit/);
   const docs = readFileSync(resolvePath(fileURLToPath(new URL("../docs/cli.md", import.meta.url))), "utf8");
   for (const install of installs) assert.ok(docs.includes(install), install);
 });
@@ -255,6 +258,12 @@ test("fish gives the engine unquoted words and keeps --flag= in front of path ma
   const path = complete("mctl run --repo=./pro", work);
   assert.deepEqual(fake.read(), ["run", "--repo=./pro"]);
   assert.match(path.stdout, /^--repo=\.\/projects\/?/m);
+
+  // A directory with a space in it, typed with its escape: the path helper must still see one word.
+  mkdirSync(join(work, "Client Projects", "mission"), { recursive: true });
+  const spaced = complete("mctl run --repo ./Client\\ Projects/mi", work);
+  assert.deepEqual(fake.read(), ["run", "--repo", "./Client Projects/mi"]);
+  assert.match(spaced.stdout, /Client\\? Projects\/mission/);
 });
 
 test("completionDeadline clamps MCTL_COMPLETION_TIMEOUT_MS to 20..10000 ms and defaults to one second", () => {

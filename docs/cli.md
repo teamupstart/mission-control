@@ -548,7 +548,15 @@ Then start a new shell. Bash does not read a file on its own: add `source ~/.mct
 bash (bash-completion):  mctl completion bash > ~/.local/share/bash-completion/completions/mctl
 ```
 
-zsh also needs the directory on its `fpath` before `compinit` runs: add `fpath=(~/.zsh/completions $fpath)` to `~/.zshrc`. To load a script for one shell session only, run `eval "$(mctl completion bash)"`, or `eval "$(mctl completion zsh)"` after `compinit`. (`source <(...)` fails on the bash 3.2 that macOS ships.) `mctl completion --help` prints the same steps.
+zsh also needs the directory on its `fpath` and the completion system started. Add these lines to `~/.zshrc`, in this order (skip the last two if your setup already runs `compinit`):
+
+```
+fpath=(~/.zsh/completions $fpath)
+autoload -Uz compinit
+compinit
+```
+
+To load a script for one shell session only, run `eval "$(mctl completion bash)"`, or `eval "$(mctl completion zsh)"` after `compinit`. (`source <(...)` fails on the bash 3.2 that macOS ships.) `mctl completion --help` prints the same steps.
 
 ### What completes
 

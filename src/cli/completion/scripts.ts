@@ -133,7 +133,7 @@ function __mctl_candidates
     set -l typed (string sub -s (math (string length -- "$lead") + 1) -- $current)
     for line in (command mctl completion candidates -- $tokens "$current" 2>/dev/null)
         if test "$line" = "@files"
-            for path in (__fish_complete_path "$typed")
+            for path in (__fish_complete_path (string escape -- "$typed"))
                 echo "$lead$path"
             end
         else

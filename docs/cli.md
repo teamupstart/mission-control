@@ -2,7 +2,7 @@
 
 `mctl` reads and drives a running Mission Control daemon from a terminal. Build it with `npm run build`, then run `node dist/cli/mctl.mjs <command>` (the `bin.mctl` entry in `package.json`). Setup, diagnostics and the Claude Code mod live in [Claude-session control](headless-mode.md); this page is the reference for the data commands and for how every command names things.
 
-`mctl --help` lists the commands that are implemented, and `mctl <command> --help` prints the command's usage line and summary, which match the sections below. Commands are `ls`, `get` and `resident`, with `status`, `setup`, `doctor`, `trust` and `service` covered in [Claude-session control](headless-mode.md).
+`mctl --help` lists the commands that are implemented, and `mctl <command> --help` prints the command's usage line and summary, which match the sections below. Commands are `ls`, `get`, `resident` and `completion`, with `status`, `setup`, `doctor`, `trust` and `service` covered in [Claude-session control](headless-mode.md).
 
 ## Rules every command follows
 
@@ -527,6 +527,56 @@ mctl resident ls [--json] [--no-color]
 List resident profiles, built-in and custom, with what each is doing now. Columns: `NAME`, `MODE` (`loop` or `on call`), `PROVIDER`, `MODEL`, `REPOSITORY`, `KIND` (`built-in` or `custom`), `STATUS` and `NEXT WAKE`. Status is `running`, `standing by` (idle until its next wake), `paused` or `not running`, drawn in state colors on a terminal. A looping resident that is standing by shows when it next wakes, such as `in 5m`. Flexible columns are truncated with an ellipsis to fit the terminal and a row never wraps. Custom profiles come first, then built-ins, each by name.
 
 `--json` prints `{ "profiles": [...] }` shaped by `ResidentRosterAnswerSchema`: for each profile its id, name, `builtIn`, pinned `revision`, `mode`, `agent`, `model`, `repository` path, `allowsSessionControl`, `status`, `nextWakeAt`, and the live `runId` and `taskId`. An archived profile is not listed. With no profiles it prints one line and exits 0. Exit 1 means the daemon did not answer, refused the token or has headless mode off, and 2 an unknown flag or argument.
+
+## mctl completion
+
+```
+mctl completion (zsh|bash|fish)
+```
+
+Print the tab-completion script of a shell. Nothing is written for you: the script goes to stdout and you choose where it lives, so no shell startup file is touched. Install it once per shell. A redirect does not create the folder it writes into, so make the folder first if it is new (`mkdir -p ~/.zsh/completions`, `mkdir -p ~/.config/fish/completions`, or `mkdir -p ~/.local/share/bash-completion/completions` for the `bash-completion` option below):
+
+```
+zsh:   mctl completion zsh > ~/.zsh/completions/_mctl
+bash:  mctl completion bash > ~/.mctl-completion.bash
+fish:  mctl completion fish > ~/.config/fish/completions/mctl.fish
+```
+
+Then start a new shell. Bash does not read a file on its own: add `source ~/.mctl-completion.bash` to `~/.bashrc` (or `~/.bash_profile` for a login shell, as on macOS). If you already load the `bash-completion` package, save the script to its directory instead and nothing needs sourcing:
+
+```
+bash (bash-completion):  mctl completion bash > ~/.local/share/bash-completion/completions/mctl
+```
+
+zsh also needs the directory on its `fpath` and the completion system started. `compinit` reads `fpath` once, when it runs, so the `fpath` line must come before any `compinit` in `~/.zshrc`. That includes the one a framework such as Oh My Zsh runs when it loads: put the line above it. Add the last two lines only if nothing in your setup runs `compinit`:
+
+```
+fpath=(~/.zsh/completions $fpath)
+autoload -Uz compinit
+compinit
+```
+
+To load a script for one shell session only, run `eval "$(mctl completion bash)"`, or `eval "$(mctl completion zsh)"` after `compinit`. (`source <(...)` fails on the bash 3.2 that macOS ships.) `mctl completion --help` prints the same steps.
+
+### What completes
+
+- **Commands, subcommands and flags** come from the command registry that `mctl --help` reads. Only commands help lists are offered, so a command that is still a stub never appears, and a command that is implemented later completes with no change to completion. A command declares its flags once, in the same list its parser reads. Flags already given are not offered again, unless they may repeat.
+- **Enumerated values**: kinds, session states, providers, priorities, the resident `--mode`, the `ls -o` format, the `mctl get` catalogs and the shells themselves.
+- **Live values**, read from the daemon routes the commands already use (`GET /dispatch/catalog/:name` and `GET /dispatch/sessions`): session and task names for targets and `--depends-on`, workflow slugs for `--after-work` (with `none` and `default`), models and effort levels for the provider chosen with `--agent` (every provider's when none is chosen), Personas, resident profiles, repositories and kinds. A value that may also be a path, such as `--repo`, offers files too.
+
+A value with a space in it, such as a session name, is quoted by the shell.
+
+### When the daemon is not there
+
+Live lookups share one short deadline, one second by default (`MCTL_COMPLETION_TIMEOUT_MS` changes it, from 20 to 10000). When the daemon is down, refuses the token, has headless mode off, answers something unreadable or is too slow, completion offers the built-in words (the enumerations above) and nothing else, finishes within the deadline, exits 0 and writes nothing to stderr, so a Tab never prints an error into the prompt. Printing a script and completing need neither the daemon nor headless mode, so `mctl completion` is not behind the headless-mode gate.
+
+### How the scripts work
+
+Each script is a few lines: it passes the words typed so far to `mctl completion candidates -- <words>` and shows what comes back, so a new command or a new workflow needs no new script. `candidates` is the scripts' entry point, not a command to type. It prints one candidate per line as `value<TAB>description`, with a first line `@files` when the position also takes a file path.
+
+### Exit codes
+
+`0` the script was printed. `2` a missing or unknown shell (with a did-you-mean and the valid choices) or an unknown flag.
 
 ## The shared presentation layer
 

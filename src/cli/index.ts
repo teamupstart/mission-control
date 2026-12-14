@@ -39,7 +39,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   // A stub is not advertised: it falls through and reports not implemented. Only a lone help
   // argument counts: anything after the command name otherwise belongs to the command.
   if (command.implemented && rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")) {
-    io.stdout(`usage: ${command.usage}\n\n${command.summary}\n`);
+    io.stdout(`usage: ${command.usage}\n\n${command.summary}\n${command.details ? `\n${command.details}` : ""}`);
     return 0;
   }
   return command.run(rest, io);

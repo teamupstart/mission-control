@@ -312,6 +312,7 @@ export const command: CommandSpec = {
   name: "run",
   summary: "Create and start a task",
   usage: USAGE,
+  completion: { flags: SPECS },
   owner: "P13",
   implemented: true,
   run: async (argv, io: CliIo) => {

@@ -41,6 +41,9 @@ const COMPLETE_CHOICES: readonly FlagSpec[] = [
   { name: "retro", takesValue: false },
 ];
 
+/** The flags a command of this action parses, so completion offers exactly them. */
+export const endFlags = (action: SessionEndAction): readonly FlagSpec[] => (action === "complete" ? [...COMMON, ...COMPLETE_CHOICES] : COMMON);
+
 export interface EndCommand {
   action: SessionEndAction;
   /** `kill` or `complete`. */
@@ -63,7 +66,7 @@ function failureText(reading: { problem: string; body: unknown }): string {
 
 export async function runEnd(command: EndCommand, argv: readonly string[], io: CliIo): Promise<number> {
   const complete = command.action === "complete";
-  const parsed = parseArgs(argv, complete ? [...COMMON, ...COMPLETE_CHOICES] : COMMON);
+  const parsed = parseArgs(argv, endFlags(command.action));
   if (!parsed.ok) return usageError(io, command.name, parsed.message, command.usage);
   const { flags, values, positionals } = parsed.args;
   if (positionals.length > 1) return usageError(io, command.name, "unexpected argument " + positionals[1], command.usage);

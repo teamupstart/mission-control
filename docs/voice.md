@@ -2765,8 +2765,9 @@ earlier boundary reports have completed. Confirmation returns any reserved captu
 speech started strictly before the deadline, even if recognition is still pending. A confirmed
 empty set establishes quiet. An input gap, revoked capture, failed report or missing
 acknowledgement makes the affected coverage unavailable. Swift and Sherpa can resume activity
-and confirm a fresh deadline window after a refused report. If Swift's report queue fills, it
-retires any partially reported capture after draining the queue. A later onset can resume
+and confirm a fresh deadline window after a refused report. If either listener's report queue fills,
+it sends an invalidation for the affected capture after draining the queue if its start may have
+reached the daemon. A later onset can resume
 reporting on the same subscription. The daemon allows five seconds
 after the deadline for the acknowledgement.
 When Sherpa receives overlapping checks, each retains its own deadline and acknowledgement.

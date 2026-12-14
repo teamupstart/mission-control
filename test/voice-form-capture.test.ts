@@ -1461,135 +1461,151 @@ test("Sherpa confirms a later deadline on the same stream after a refused activi
   assert.deepEqual(queued("Steve"), ["ordinary final", "ordinary final"]);
 });
 
-test("Sherpa marks deadlines unavailable when its full report queue drops activity or coverage, then recovers on the same stream", { timeout: 8000 }, async t => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const f = fixture(t);
-  t.after(async () => config({ backend: "fluidaudio" }));
-  await config({ backend: "sherpa-onnx", showTranscript: false, cancelWindow: { enabled: false } });
-  const releaseReport = deferred();
-  const affectedOnset = f.now() + 10_000;
-  const otherOnset = affectedOnset + 10_000;
-  const sent: VoiceFormActivity[] = [];
-  const accepted: VoiceFormActivity[] = [];
-  const checked: { report: VoiceFormCoverage; accepted: boolean }[] = [];
-  const client = new ListenerClient("http://localhost", join(home, "token"), async (url, init) => {
-    const path = new URL(url).pathname;
-    if (path.endsWith("/form-activity")) {
-      const report: VoiceFormActivity = JSON.parse(String(init.body));
-      sent.push(report);
-      if (report.onsetUs === otherOnset && report.sequence === 2) await releaseReport.promise;
-      const response = await app.request(url, init);
-      if ((await response.clone().json()).accepted) accepted.push(report);
-      return response;
-    }
-    if (path.endsWith("/form-coverage")) {
-      const report: VoiceFormCoverage = JSON.parse(String(init.body));
-      const response = await app.request(url, init);
-      checked.push({ report, accepted: (await response.clone().json()).accepted });
-      return response;
-    }
-    return app.request(url, init);
-  });
-
-  let batch = 0;
-  let droppedAtUs: number | undefined;
-  let droppedCoverage: ReturnType<typeof voiceStateStore.beginFormDeadlineCheck> | undefined;
-  let droppedCheck: VoiceFormCheck | undefined;
-  let affected: ReturnType<typeof voiceStateStore.beginFormDeadlineCheck> | undefined;
-  let fresh: ReturnType<typeof voiceStateStore.beginFormDeadlineCheck> | undefined;
-  await playRecording(client, () => ({
-    exhausted: false,
-    hostNowUs: f.now,
-    async next({ form }) {
-      assert.ok(form);
-      switch (batch++) {
-        case 0:
-          f.move(10_000);
-          form.activity("start", affectedOnset, f.now());
-          await until(() => accepted.length === 1, "the daemon acknowledges the capture before the queue fills");
-          droppedCoverage = voiceStateStore.beginFormDeadlineCheck(f.now() + 100_000);
-          return { done: false, value: null };
-        case 1:
-          droppedCheck = form.checks.values().next().value;
-          assert.ok(droppedCheck);
-          affected = voiceStateStore.beginFormDeadlineCheck(f.now() + 150_000);
-          return { done: false, value: null };
-        case 2:
-          assert.ok(droppedCheck && form.checks.size === 2, "both checks are offered before the queue fills");
-          f.move(10_000);
-          form.activity("start", otherOnset, f.now());
-          await until(() => accepted.length === 2, "the second capture can supply queued updates");
-          f.move(1_000);
-          form.activity("pause", otherOnset, f.now());
-          try {
-            await until(() => sent.length === 3, "the next report is in flight with its response held");
-            for (let i = 0; i < 63; i++) {
-              f.move(1_000);
-              form.activity(i % 2 === 0 ? "start" : "pause", otherOnset, f.now());
-            }
-            f.move(droppedCheck.deadlineUs - f.now());
-            form.cover(droppedCheck, { fromUs: droppedCheck.openedUs, throughUs: f.now() });
-            f.move(1_000);
-            droppedAtUs = f.now();
-            form.activity("pause", affectedOnset, droppedAtUs);
-          } finally {
-            releaseReport.resolve();
-          }
-          await until(() => accepted.length === 66, "all 64 queued reports drain successfully");
-          return { done: false, value: { samples: new Float32Array(WINDOW), formOnset: affectedOnset } };
-        case 3: {
-          const check = form.checks.values().next().value;
-          assert.ok(check && droppedAtUs && check.openedUs < droppedAtUs && droppedAtUs < check.deadlineUs);
-          assert.ok(droppedCoverage && droppedCheck);
-          assert.notEqual(check.id, droppedCheck.id);
-          f.move(check.deadlineUs - f.now());
-          // The queue has drained and the capture has finalized. Only the
-          // recorded activity gap should turn this valid range into null.
-          form.cover(check, { fromUs: check.openedUs, throughUs: f.now() });
-          await until(() => checked.some(({ report }) => report.id === check.id), "the activity gap reports null coverage");
-          assert.deepEqual(checked.map(({ report }) => report.id), [check.id], "the acknowledgement dropped locally never reaches transport");
-
-          let settled = false;
-          const expired = droppedCoverage.then(outcome => { settled = true; return outcome; });
-          const expiryUs = droppedCheck.deadlineUs + VOICE_FORM_COVERAGE_ACK_TIMEOUT_MS * 1000;
-          f.move(expiryUs - f.now() - 1000);
-          t.mock.timers.tick(Math.ceil((expiryUs - droppedCheck.openedUs) / 1000) - 1);
-          await Promise.resolve();
-          assert.equal(settled, false, "the check with the dropped acknowledgement is still pending");
-          f.move(1_000);
-          t.mock.timers.tick(1);
-          assert.deepEqual(await expired, { kind: "unavailable" });
-          fresh = voiceStateStore.beginFormDeadlineCheck(f.now() + 150_000);
-          return { done: false, value: null };
-        }
-        case 4: {
-          const check = form.checks.values().next().value;
-          assert.ok(check);
-          f.move(check.deadlineUs - f.now());
-          form.cover(check, { fromUs: check.openedUs, throughUs: f.now() });
-          return { done: true, value: undefined };
-        }
-        default: return assert.fail("unexpected recording batch");
+for (const discarded of [false, true]) {
+  test(discarded ? "Sherpa invalidates a discarded capture after the full report queue drains"
+    : "Sherpa marks deadlines unavailable when its full report queue drops activity or coverage, then recovers on the same stream", { timeout: 8000 }, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const f = fixture(t);
+    t.after(async () => config({ backend: "fluidaudio" }));
+    await config({ backend: "sherpa-onnx", showTranscript: false, cancelWindow: { enabled: false } });
+    const releaseReport = deferred();
+    const affectedOnset = f.now() + 10_000;
+    const otherOnset = affectedOnset + 10_000;
+    const sent: VoiceFormActivity[] = [];
+    const accepted: VoiceFormActivity[] = [];
+    const checked: { report: VoiceFormCoverage; accepted: boolean }[] = [];
+    const client = new ListenerClient("http://localhost", join(home, "token"), async (url, init) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith("/form-activity")) {
+        const report: VoiceFormActivity = JSON.parse(String(init.body));
+        sent.push(report);
+        if (report.onsetUs === otherOnset && report.sequence === 2) await releaseReport.promise;
+        const response = await app.request(url, init);
+        if ((await response.clone().json()).accepted) accepted.push(report);
+        return response;
       }
-    },
-  }), async () => ({ text: "Steve ordinary final", tokens: [], timestamps: [], durations: [] }));
+      if (path.endsWith("/form-coverage")) {
+        const report: VoiceFormCoverage = JSON.parse(String(init.body));
+        const response = await app.request(url, init);
+        checked.push({ report, accepted: (await response.clone().json()).accepted });
+        return response;
+      }
+      return app.request(url, init);
+    });
 
-  assert.ok(affected && fresh && droppedCheck);
-  const second = f.events.find(event => event.phase === "start" && event.onsetUs === otherOnset);
-  assert.ok(second);
-  assert.deepEqual(sent.filter(report => report.onsetUs === affectedOnset).map(report => report.phase), ["start"]);
-  assert.deepEqual(accepted.filter(report => report.onsetUs === otherOnset).map(report => report.sequence),
-    Array.from({ length: 65 }, (_, i) => i + 1));
-  assert.deepEqual(checked.map(reception => reception.accepted), [true, true]);
-  assert.ok(checked.every(({ report }) => report.id !== droppedCheck?.id));
-  assert.equal(new Set([...accepted.map(report => report.stream), ...checked.map(receipt => receipt.report.stream)]).size, 1);
-  assert.equal(checked[0]?.report.coverage, null);
-  assert.ok(checked[1]?.report.coverage);
-  assert.deepEqual(await affected, { kind: "unavailable" });
-  assert.deepEqual(await fresh, { kind: "confirmed", captureIds: [second.id] });
-  assert.deepEqual(f.events.filter(event => event.onsetUs === affectedOnset).map(event => event.phase), ["start", "final"]);
-  assert.deepEqual(queued("Steve"), ["ordinary final"]);
-});
+    let batch = 0;
+    let droppedAtUs: number | undefined;
+    let unseenOnset: number | undefined;
+    let droppedCoverage: ReturnType<typeof voiceStateStore.beginFormDeadlineCheck> | undefined;
+    let droppedCheck: VoiceFormCheck | undefined;
+    let affected: ReturnType<typeof voiceStateStore.beginFormDeadlineCheck> | undefined;
+    let fresh: ReturnType<typeof voiceStateStore.beginFormDeadlineCheck> | undefined;
+    await playRecording(client, () => ({
+      exhausted: false,
+      hostNowUs: f.now,
+      async next({ form }) {
+        assert.ok(form);
+        switch (batch++) {
+          case 0:
+            // The first check's deadline is the affected onset, so it has no
+            // reservation and its dropped coverage POST must still time out.
+            droppedCoverage = voiceStateStore.beginFormDeadlineCheck(affectedOnset);
+            f.move(10_000);
+            form.activity("start", affectedOnset, f.now());
+            await until(() => accepted.length === 1, "the daemon acknowledges the capture before the queue fills");
+            return { done: false, value: null };
+          case 1:
+            droppedCheck = form.checks.values().next().value;
+            assert.ok(droppedCheck);
+            affected = voiceStateStore.beginFormDeadlineCheck(f.now() + 150_000);
+            return { done: false, value: null };
+          case 2:
+            assert.ok(droppedCheck && form.checks.size === 2, "both checks are offered before the queue fills");
+            f.move(10_000);
+            form.activity("start", otherOnset, f.now());
+            await until(() => accepted.length === 2, "the second capture can supply queued updates");
+            f.move(1_000);
+            form.activity("pause", otherOnset, f.now());
+            try {
+              await until(() => sent.length === 3, "the next report is in flight with its response held");
+              for (let i = 0; i < 63; i++) {
+                f.move(1_000);
+                form.activity(i % 2 === 0 ? "start" : "pause", otherOnset, f.now());
+              }
+              form.cover(droppedCheck, { fromUs: droppedCheck.openedUs, throughUs: f.now() });
+              f.move(1_000);
+              droppedAtUs = f.now();
+              form.activity("pause", affectedOnset, droppedAtUs);
+              if (discarded) form.activity("invalidated", affectedOnset, f.now());
+              f.move(1_000);
+              unseenOnset = f.now();
+              form.activity("start", unseenOnset, unseenOnset);
+              form.activity("invalidated", unseenOnset, f.now());
+            } finally {
+              releaseReport.resolve();
+            }
+            await until(() => accepted.filter(report => report.onsetUs === otherOnset).length === 65,
+              "all 64 queued reports drain successfully");
+            return { done: false, value: discarded ? null : { samples: new Float32Array(WINDOW), formOnset: affectedOnset } };
+          case 3: {
+            const check = form.checks.values().next().value;
+            assert.ok(check && droppedAtUs && check.openedUs < droppedAtUs && droppedAtUs < check.deadlineUs);
+            assert.ok(droppedCoverage && droppedCheck);
+            assert.notEqual(check.id, droppedCheck.id);
+            f.move(check.deadlineUs - f.now());
+            // The interval spanning the drop cannot confirm. The invalidation
+            // settles the reserved check even though its coverage arrives later.
+            form.cover(check, { fromUs: check.openedUs, throughUs: f.now() });
+            await until(() => checked.some(({ report }) => report.id === check.id), "the activity gap reports null coverage");
+            assert.deepEqual(checked.map(({ report }) => report.id), [check.id], "the acknowledgement dropped locally never reaches transport");
+
+            let settled = false;
+            const expired = droppedCoverage.then(outcome => { settled = true; return outcome; });
+            const expiryUs = droppedCheck.deadlineUs + VOICE_FORM_COVERAGE_ACK_TIMEOUT_MS * 1000;
+            f.move(expiryUs - f.now() - 1000);
+            t.mock.timers.tick(Math.ceil((expiryUs - droppedCheck.openedUs) / 1000) - 1);
+            await Promise.resolve();
+            assert.equal(settled, false, "the check with the dropped acknowledgement is still pending");
+            f.move(1_000);
+            t.mock.timers.tick(1);
+            assert.deepEqual(await expired, { kind: "unavailable" });
+            fresh = voiceStateStore.beginFormDeadlineCheck(f.now() + 150_000);
+            return { done: false, value: null };
+          }
+          case 4: {
+            const check = form.checks.values().next().value;
+            assert.ok(check);
+            f.move(check.deadlineUs - f.now());
+            form.cover(check, { fromUs: check.openedUs, throughUs: f.now() });
+            return { done: true, value: undefined };
+          }
+          default: return assert.fail("unexpected recording batch");
+        }
+      },
+    }), async () => ({ text: "Steve ordinary final", tokens: [], timestamps: [], durations: [] }));
+
+    assert.ok(affected && fresh && droppedCheck);
+    const second = f.events.find(event => event.phase === "start" && event.onsetUs === otherOnset);
+    assert.ok(second);
+    assert.deepEqual(await fresh, { kind: "confirmed", captureIds: [second.id] },
+      "a fresh deadline excludes the capture whose queue overflowed");
+    assert.deepEqual(sent.filter(report => report.onsetUs === affectedOnset).map(({ phase, sequence }) => [phase, sequence]),
+      [["start", 1], ["invalidated", 2]], "the queue sends exactly one compensating invalidation for the visible capture");
+    assert.ok(unseenOnset && sent.every(report => report.onsetUs !== unseenOnset), "a dropped start needs no compensation");
+    assert.deepEqual(accepted.filter(report => report.onsetUs === otherOnset).map(report => report.sequence),
+      Array.from({ length: 65 }, (_, i) => i + 1));
+    assert.deepEqual(checked.map(reception => reception.accepted), [false, true]);
+    assert.ok(checked.every(({ report }) => report.id !== droppedCheck?.id));
+    assert.equal(new Set([...accepted.map(report => report.stream), ...checked.map(receipt => receipt.report.stream)]).size, 1);
+    assert.equal(checked[0]?.report.coverage, null);
+    assert.ok(checked[1]?.report.coverage);
+    assert.deepEqual(await affected, { kind: "unavailable" });
+    const retired = f.events.filter(event => event.onsetUs === affectedOnset);
+    assert.deepEqual(retired.map(event => event.phase), ["start", "invalidated"]);
+    assert.equal(retired[0]?.id, retired[1]?.id);
+    assert.deepEqual(queued("Steve"), discarded ? [] : ["ordinary final"]);
+  });
+}
 
 for (const lost of [false, true]) {
   test(lost ? "Sherpa confirms a second overlapping deadline when the first acknowledgement is lost"

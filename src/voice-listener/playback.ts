@@ -7,7 +7,7 @@ import type { VoiceListenerVocabulary } from "../shared/voice-custom-words.ts";
 
 type Segment = { samples: Float32Array; capture?: CaptureBounds; onset?: number; formOnset?: number; formPause?: () => void };
 type Preview = { preview: "ready" } | { preview: "audio"; onset: number; samples?: Float32Array };
-type FormCapture = { sequence: number; decoding: boolean; reportFailed: boolean };
+type FormCapture = { sequence: number; sentSequence?: number; decoding: boolean; reportFailed: boolean };
 type FormChannel = { stream: string; revision: string; pending: number; drained: Promise<void>; closed: boolean;
   unprovenThroughUs: number; checks: Map<string, VoiceFormCheck>; captures: Map<number, FormCapture> };
 export type ObserveRecording = (sample: Preview) => void;
@@ -171,35 +171,54 @@ export async function playRecording(client: ListenerClient,
       let form: RecordingFormObserver | undefined;
       if (feed) {
         if (channel?.check) feed.checks.set(channel.check.id, channel.check);
+        const invalidate = (onsetUs: number, sequence: number) =>
+          client.formReport({ stream: feed.stream, onsetUs, atUs: onsetUs, phase: "invalidated", sequence }, captureRevision, lifetime.signal);
+        const enqueue = (send: () => Promise<unknown>) => {
+          feed.pending++;
+          feed.drained = feed.drained.then(async () => {
+            try {
+              if (!feed.closed) await send();
+            } finally {
+              feed.pending--;
+            }
+          });
+        };
         const push = (report: VoiceFormActivity | VoiceFormCoverage) => {
           if (feed.closed) return;
           const capture = "phase" in report ? feed.captures.get(report.onsetUs) : undefined;
           if (feed.pending >= 64) {
-            if ("phase" in report) noteReportGap(feed, capture);
+            if ("phase" in report) {
+              const sequence = capture?.reportFailed ? undefined : capture?.sentSequence;
+              noteReportGap(feed, capture);
+              // Reserve one cleanup per capture that may have reached the daemon.
+              // The failed flag suppresses its remaining queued activity.
+              if (sequence !== undefined) {
+                const { onsetUs } = report;
+                enqueue(() => invalidate(onsetUs, sequence + 1));
+              }
+            }
             return;
           }
-          feed.pending++;
-          feed.drained = feed.drained.then(async () => {
-            try {
-              if (feed.closed || capture?.reportFailed) return;
-              if ("coverage" in report) {
-                // The queue has settled the preceding activity. A later check
-                // can confirm once its whole window follows any lost capture.
-                const gap = report.openedUs <= feed.unprovenThroughUs || [...feed.captures.values()].some(item => item.reportFailed);
-                const coverage = !gap && report.coverage ? { ...report.coverage,
-                  fromUs: Math.max(report.coverage.fromUs, feed.unprovenThroughUs + 1) } : null;
-                await client.formReport({ ...report, coverage }, captureRevision, lifetime.signal);
-              } else if (!await client.formReport(report, captureRevision, lifetime.signal)) {
-                noteReportGap(feed, capture);
-                if (report.phase !== "invalidated") {
-                  // Consume the next sequence if the daemon saw this report,
-                  // or let gap handling invalidate the earlier reservation.
-                  await client.formReport({ stream: report.stream, onsetUs: report.onsetUs, atUs: report.atUs,
-                    phase: "invalidated", sequence: report.sequence + 1 }, captureRevision, lifetime.signal);
-                }
+          enqueue(async () => {
+            if (capture?.reportFailed) return;
+            if ("coverage" in report) {
+              // The queue has settled the preceding activity. A later check
+              // can confirm once its whole window follows any lost capture.
+              const gap = report.openedUs <= feed.unprovenThroughUs || [...feed.captures.values()].some(item => item.reportFailed);
+              const coverage = !gap && report.coverage ? { ...report.coverage,
+                fromUs: Math.max(report.coverage.fromUs, feed.unprovenThroughUs + 1) } : null;
+              await client.formReport({ ...report, coverage }, captureRevision, lifetime.signal);
+              return;
+            }
+            if (capture) capture.sentSequence = report.sequence;
+            if (!await client.formReport(report, captureRevision, lifetime.signal)) {
+              const overflowed = capture?.reportFailed;
+              noteReportGap(feed, capture);
+              if (!overflowed && report.phase !== "invalidated") {
+                // The next sequence invalidates whether the daemon received
+                // the failed report or detects a sequence gap.
+                await invalidate(report.onsetUs, report.sequence + 1);
               }
-            } finally {
-              feed.pending--;
             }
           });
         };

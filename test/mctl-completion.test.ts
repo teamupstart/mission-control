@@ -218,10 +218,24 @@ test("bash escapes a candidate for the quote it is inserted into, so Enter canno
 test("bash completes the path after --flag= on its own", { skip: !hasShell("bash") }, () => {
   const fake = fakeMctl("@files\\n");
   const work = tempDir("mctl-completion-files-");
-  mkdirSync(join(work, "projects"));
-  const script = `eval ${quoteForBash(completionScript("bash"))}; COMP_WORDS=(mctl run --repo = ./pro); COMP_CWORD=4; _mctl_complete; printf '%s\\n' "\${COMPREPLY[@]}"`;
-  const result = spawnSync("bash", ["-c", script], { encoding: "utf8", cwd: work, env: { PATH: `${fake.dir}:${process.env.PATH}`, HOME: fake.dir } });
-  assert.equal(result.stdout, "./projects\n");
+  mkdirSync(join(work, "projects", "child"), { recursive: true });
+  mkdirSync(join(work, "Client Projects"));
+  const env = { PATH: `${fake.dir}:${process.env.PATH}`, HOME: fake.dir };
+  // `compopt` stands in for bash 4's, so the test sees whether the lone directory keeps the argument open.
+  const run = (words: string[], cword: number) => {
+    const script = `eval ${quoteForBash(completionScript("bash"))}; compopt() { echo "compopt $*"; }; COMP_WORDS=(${words.map((w) => quoteForBash(w)).join(" ")}); COMP_CWORD=${cword}; _mctl_complete; printf '%s\\n' "\${COMPREPLY[@]}"`;
+    return spawnSync("bash", ["-c", script], { encoding: "utf8", cwd: work, env }).stdout;
+  };
+  // One match, a directory: it ends in a slash and no space follows it.
+  assert.equal(run(["mctl", "run", "--repo", "=", "./pro"], 4), "compopt -o nospace\n./projects/\n");
+  // A second Tab goes on into it.
+  assert.equal(run(["mctl", "run", "--repo", "=", "./projects/"], 4), "compopt -o nospace\n./projects/child/\n");
+  assert.equal(run(["mctl", "run", "--repo", "./pro"], 3), "compopt -o nospace\n./projects/\n");
+  // Inside a double quote after --flag=, the space stays unescaped and the quote context is the value's.
+  assert.equal(run(["mctl", "run", "--repo", "=", '"./Client Pro'], 4), 'compopt -o nospace\n./Client Projects/\n');
+  assert.deepEqual(fake.read(), ["run", "--repo=./Client Pro"]);
+  // Outside a quote the same match is escaped.
+  assert.equal(run(["mctl", "run", "--repo", "=", "./Client\\ Pro"], 4), "compopt -o nospace\n./Client\\ Projects/\n");
 });
 
 test("zsh gives the engine unquoted words and completes a path after --flag= on its own", { skip: !hasShell("zsh") }, () => {

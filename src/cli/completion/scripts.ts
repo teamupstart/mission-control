@@ -61,7 +61,7 @@ _mctl_quote() {
   _mctl_quoted="$v"
 }
 _mctl_complete() {
-  local i w out entry value cur raw lead="" quote="" joined=0
+  local i w pre out entry value cur raw lead="" quote="" joined=0 dirs=0 matches=0
   local -a words=()
   # Bash splits a word at '=' and ':', so put --flag=value back together.
   for ((i = 0; i <= COMP_CWORD; i++)); do
@@ -77,18 +77,27 @@ _mctl_complete() {
     fi
   done
   raw="\${words[\${#words[@]}-1]}"
+  # The quote that matters is the one opening the value, so look past a leading --flag=.
+  if [[ "$raw" == --*=* ]]; then
+    raw="\${raw#*=}"
+  fi
   case "$raw" in
     [\\"\\']*) quote="\${raw:0:1}" ;;
   esac
   # Remove the shell's quoting from every word, including a quote still open on the one being typed.
   for ((i = 0; i < \${#words[@]}; i++)); do
     w="\${words[i]}"
+    pre=""
+    if [[ "$w" == --*=* ]]; then
+      pre="\${w%%=*}="
+      w="\${w#*=}"
+    fi
     case "$w" in
       \\'*) w="\${w#\\'}"; w="\${w%\\'}" ;;
       \\"*) w="\${w#\\"}"; w="\${w%\\"}"; w="\${w//\\\\\\"/\\"}" ;;
       *) w="\${w//\\\\ / }" ;;
     esac
-    words[i]="$w"
+    words[i]="$pre$w"
   done
   cur="\${words[\${#words[@]}-1]}"
   # Readline replaces only the part after the '=', so a --flag=value candidate keeps just its value.
@@ -101,6 +110,12 @@ _mctl_complete() {
     [[ -z "$entry" ]] && continue
     if [[ "$entry" == "@files" ]]; then
       while IFS= read -r value; do
+        # A directory ends in a slash, so the next Tab can go on into it.
+        if [[ -d "$value" ]]; then
+          value+="/"
+          dirs=$((dirs + 1))
+        fi
+        matches=$((matches + 1))
         _mctl_quote "$value" "$quote"
         value="$_mctl_quoted"
         COMPREPLY+=("$value")
@@ -113,6 +128,10 @@ _mctl_complete() {
     value="$_mctl_quoted"
     COMPREPLY+=("$value")
   done <<< "$out"
+  # A lone directory keeps the argument open: no space after it. (compopt needs bash 4 or newer.)
+  if (( matches == 1 && dirs == 1 && \${#COMPREPLY[@]} == 1 )); then
+    compopt -o nospace 2>/dev/null
+  fi
 }
 complete -F _mctl_complete mctl
 `;

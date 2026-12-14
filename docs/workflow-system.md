@@ -14,6 +14,9 @@ atomically emits the usual pass receipts without a model call. The original atte
 the authority, including after daemon recovery; no second pass ledger is stored. Runs resolves
 that reference to display the original round. Checks and Session actions continue through
 their existing execution paths.
+
+<a id="judge-policy-inheritance"></a>
+
 Ordinary new bindings capture the judge policy while
 [per-judge repair limits](workflows.md#per-judge-repair-limits-preview) are enabled.
 Bindings saved without a judge policy keep ordinary repair behavior if the feature is enabled

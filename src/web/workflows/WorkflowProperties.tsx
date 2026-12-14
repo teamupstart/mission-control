@@ -180,7 +180,7 @@ export function BuiltinRoundLimitField({ workflow, control, judgeLimits = false 
         exhaustion={exhaustion} onExhaustion={setExhaustion} disabled={disabled} />}
       <p className="settings-hint">
         {judgeLimits
-          ? "The workflow pauses at its overall limit. New bindings use these settings."
+          ? "Once the overall repair allowance is used, requesting another repair blocks the workflow. New bindings use these settings."
           : <>{shipped === undefined ? "The value this build ships. " : `Changed from the ${shipped} this build ships. `}
               The only setting you can change on a built-in workflow. New bindings start from it; existing bindings keep their own.</>}
       </p>

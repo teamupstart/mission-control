@@ -86,16 +86,13 @@ because a Monday morning would otherwise read as zero on a fleet that shipped fo
 Friday, while the per-PR figure is **today's** - the only window `FleetCost` offers, and
 dividing a day's spend by a week's pull requests would mean nothing.
 
-**Review says its amber half as two numbers**, because one was a lie of aggregation. A fleet
-of 32 live runs where one wanted an answer and 31 were dead read as `32 waiting on you`, which
-is a figure nobody can act on - so it became the reason to ignore the strip rather than the
-reason to open it. It now reads `1 needs you · 31 stalled`: **needs you** is a run a person's
-answer still moves, **stalled** is a run that is `blocked` and will not resume from here. The
-two are mutually exclusive and add up to exactly the old single figure - a run that is both
-blocked *and* parked on your answer counts as **stalled**, because the attempts behind that
-question were cancelled when it blocked, so answering it moves nothing. The Review drawer's
-header prints the same two numbers from the same fold, and the stage stays amber while either
-is non-zero.
+**Review shows two attention counts**, such as `1 needs you · 31 stalled`. **Needs you**
+counts runs waiting for operator action outside the blocked state. **Stalled** counts all
+blocked runs, including [judge repair pauses](workflows.md#per-judge-repair-limits-preview).
+For a judge repair pause, choose **Open run** in the Review drawer, then **Skip judge and
+continue** in Runs to resume. If a run blocked because its session disappeared, the pending
+session action was cancelled. Answering its old prompt leaves the run blocked. The Review
+drawer header shows the same counts, and the stage stays amber while either count is nonzero.
 
 **The strip never computes anything.** Every count, sentence and tone is folded on the daemon
 and pushed as one `line_summary` SSE event, change-gated exactly like the cost figures - so an

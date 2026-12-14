@@ -22,7 +22,8 @@ const BUILTIN = "No-Mistakes Review (High Rigor)";
 const BUILTIN_BUTTON = /^No-Mistakes Review \(High Rigor\)\s*built-in\b/i;
 
 async function shoot(target: Page | Locator, name: string): Promise<void> {
-  if (!process.env.MC_E2E_EVIDENCE) return;
+  const capture = process.env.MC_E2E_EVIDENCE;
+  if (!capture || (capture !== "1" && capture !== name)) return;
   mkdirSync(EVIDENCE, { recursive: true });
   await target.screenshot({ path: `${EVIDENCE}${name}.png` });
   console.log(`CAPTURED e2e/.artifacts/builtin-workflow-round-limit/${name}.png`);
@@ -380,7 +381,9 @@ test("built-in judge repair settings use shipped defaults, validate input, and s
   await expect(perJudge).toHaveValue("7");
   await expect(skip).toBeChecked();
   await expectInlineChoices();
-  await shoot(rail, "judge-repair-defaults");
+  const overallCapHint = "Once the overall repair allowance is used, requesting another repair blocks the workflow. New bindings use these settings.";
+  await expect(rail.getByText(overallCapHint, { exact: true })).toBeVisible();
+  await shoot(rail, "judge-repair-overall-cap");
 
   const save = rail.getByRole("button", { name: "Save repair settings" });
   await pause.check();
@@ -404,6 +407,7 @@ test("built-in judge repair settings use shipped defaults, validate input, and s
   const graphRail = dashboard.getByRole("complementary", { name: "Workflow properties and validation" });
   await expect(graphRail.getByRole("spinbutton", { name: "Maximum repair rounds per judge" })).toHaveValue("3");
   await expect(graphRail.getByRole("radio", { name: "Pause and let me decide" })).toBeChecked();
+  await expect(graphRail.getByText(overallCapHint, { exact: true })).toBeVisible();
   await shoot(graphRail.getByText("Workflow settings", { exact: true }).locator(".."), "judge-repair-pause");
 
   const total = graphRail.getByRole("spinbutton", { name: "Maximum repair rounds", exact: true });

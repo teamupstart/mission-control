@@ -478,10 +478,9 @@ complete and Live. Live still requires the subsystem switch and repository allow
 every binding can override the version default. Version 1 retains its original Manual and
 Preview defaults for existing pinned bindings.
 
-Like the built-in Personas it is **app data, not your data**, and the workflow list marks it
-`Built-in`. Opening it shows it read-only: it draws in the Pipeline view with every editing
-affordance off and Archive and Publish disabled. The settings rail allows repair settings to
-be edited in place. **Duplicate** is the way to a version you own - the copy is an
+The workflow list marks it `Built-in`. Its graph is read-only, and Archive and Publish are
+disabled. See [Built-in repair settings](#built-in-repair-settings) for the fields you can
+edit in the settings rail. **Duplicate** is the way to a version you own - the copy is an
 ordinary workflow with its own name, editable, publishable, archivable, and never touched by
 an upgrade. Duplicating changes nothing about the built-in, which stays listed and stays
 bindable. To have new tasks use your copy, publish it and choose it in each task kind's
@@ -503,16 +502,18 @@ in Workflow settings. All built-ins ship with **7** per judge and **Skip this ju
 selected. See [Workflow judge repair limits](feature-flags.md#workflow-judge-repair-limits) for the flag controls.
 Each Persona node gets its own allowance after its first review. Repeated attempts and
 evidence captures within one round count once. Commands and GitHub Inspector use their
-own budgets. The workflow pauses at its overall repair limit.
+own budgets. Once the workflow uses its full repair allowance, a request for another
+repair is refused and the run moves to a blocked state.
 
 - **Skip this judge and continue** keeps the last verdict in the run record and skips that
   judge for the rest of the run. Other judges and workflow gates can keep working.
 - **Pause and let me decide** pauses the run at the judge. In **Runs**, choose
   **Skip judge and continue** or **Cancel run**.
 
-New bindings created while the preview is enabled capture the judge settings. Turning off
-the preview prevents new judge-limit decisions. A run that has already skipped a judge or
-paused for a decision keeps that state. Built-in repair overrides are installation settings
+See [judge policy capture and inheritance](workflow-system.md#judge-policy-inheritance) for
+how bindings get their policy. Turning off the feature prevents new judge-limit decisions.
+A run that has already skipped a judge or paused for a decision keeps that state.
+Built-in repair overrides are installation settings
 in the daemon database. They are saved through `PUT /api/workflows/:id/round-limit` and are
 outside the settings backup.
 

@@ -300,8 +300,10 @@ async function completeWords(words: readonly string[], io: Pick<CliIo, "env" | "
   }
 
   if (current.startsWith("-")) {
-    const long = flags.filter((f) => (f.repeatable === true || !used.has(f.name)) && startsWith("--" + f.name));
-    return { candidates: long.map((f) => ({ value: "--" + f.name })), files: false };
+    // Both spellings of a flag come from its one `FlagSpec`, and using either one retires both.
+    const open = flags.filter((f) => f.repeatable === true || !used.has(f.name));
+    const spellings = open.flatMap((f) => [{ value: "--" + f.name }, ...(f.short !== undefined ? [{ value: "-" + f.short }] : [])]);
+    return { candidates: spellings.filter((c) => startsWith(c.value)), files: false };
   }
 
   const positional = spec.positionals?.[positionals];

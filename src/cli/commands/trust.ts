@@ -1,3 +1,4 @@
+import type { FlagSpec } from "../args.ts";
 import { realExec } from "../claude-cli.ts";
 import { DaemonAnswerError } from "../daemon-call.ts";
 import { grantWorkflowTrust, readWorkflowTrust, repoRootOf, revokeWorkflowTrust, type TrustDeps } from "../trust.ts";
@@ -5,6 +6,10 @@ import { repoAllowlisted } from "../../shared/allowlist.ts";
 import type { CliIo, CommandSpec } from "./types.ts";
 
 // Owner: P14. Workflow trust from the command line. `grant` is the explicit act that also turns Live delivery on; `mctl setup` trusts the repository only.
+
+/** The one list of flags `trust` accepts: parsing and tab completion both read it. */
+const FLAGS: readonly FlagSpec[] = [{ name: "json", takesValue: false }];
+const JSON_FLAG = "--" + FLAGS[0]!.name;
 
 const ACTIONS = ["status", "grant", "revoke"] as const;
 type Action = (typeof ACTIONS)[number];
@@ -28,7 +33,7 @@ export const command: CommandSpec = {
   name: "trust",
   summary: "Show, grant or revoke workflow trust for a repository",
   usage: "mctl trust [status [--json] | grant | revoke] [path]",
-  completion: { flags: [{ name: "json", takesValue: false }], positionals: [[{ values: ACTIONS }, "file"], "file"] },
+  completion: { flags: FLAGS, positionals: [[{ values: ACTIONS }, "file"], "file"] },
   owner: "P14",
   implemented: true,
   run: async (args, io) => {
@@ -36,8 +41,8 @@ export const command: CommandSpec = {
     const named = first !== undefined && isAction(first);
     const action: Action = named ? first : "status";
     const operands = named ? rest : args;
-    const json = operands.includes("--json");
-    const paths = operands.filter((a) => a !== "--json");
+    const json = operands.includes(JSON_FLAG);
+    const paths = operands.filter((a) => a !== JSON_FLAG);
     const unknown = paths.find((a) => a.startsWith("-"));
     if (unknown !== undefined) return usageError(io, `unexpected argument ${unknown}`);
     if (paths.length > 1) return usageError(io, "give at most one path");

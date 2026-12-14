@@ -542,7 +542,7 @@ bash:  mctl completion bash > ~/.local/share/bash-completion/completions/mctl
 fish:  mctl completion fish > ~/.config/fish/completions/mctl.fish
 ```
 
-Then start a new shell. zsh also needs the directory on its `fpath` before `compinit` runs: add `fpath=(~/.zsh/completions $fpath)` to `~/.zshrc`. To load a script for one shell session only, run `eval "$(mctl completion bash)"`, or `eval "$(mctl completion zsh)"` after `compinit`. (`source <(...)` fails on the bash 3.2 that macOS ships.) `mctl completion --help` prints the same steps.
+Then start a new shell. The bash directory is read only where the `bash-completion` package is loaded, which stock macOS bash is not. Where it is not, add `eval "$(mctl completion bash)"` to `~/.bashrc` instead. zsh also needs the directory on its `fpath` before `compinit` runs: add `fpath=(~/.zsh/completions $fpath)` to `~/.zshrc`. To load a script for one shell session only, run `eval "$(mctl completion bash)"`, or `eval "$(mctl completion zsh)"` after `compinit`. (`source <(...)` fails on the bash 3.2 that macOS ships.) `mctl completion --help` prints the same steps.
 
 ### What completes
 

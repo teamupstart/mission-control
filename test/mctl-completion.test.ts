@@ -3,7 +3,7 @@
 // no list of commands, flags or values lives in the test. No model tokens, network or operator state.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -155,10 +155,74 @@ test("the documented bash install loads the script and completes through the rea
   chmodSync(bin, 0o755);
   // A port nothing listens on: completion falls back to its built-in words.
   const env = { PATH: `${dir}:${process.env.PATH}`, HOME: dir, MISSION_HOME: join(dir, "state"), MISSION_API_TOKEN: "t", MISSION_PORT: "1", MCTL_COMPLETION_TIMEOUT_MS: "300" };
-  const script = 'eval "$(mctl completion bash)"; COMP_LINE="mctl run --kind sc"; COMP_POINT=${#COMP_LINE}; _mctl_complete; printf "%s\\n" "${COMPREPLY[@]}"';
+  const script = 'eval "$(mctl completion bash)"; COMP_WORDS=(mctl run --kind sc); COMP_CWORD=3; _mctl_complete; printf "%s\\n" "${COMPREPLY[@]}"';
   const result = spawnSync("bash", ["-c", script], { encoding: "utf8", env, cwd: dir });
   assert.equal(result.stderr, "");
   assert.equal(result.stdout, "scout\n");
+});
+
+/** A stand-in `mctl` that records the words it is asked about and answers a fixed list, so a script is tested without node. */
+function fakeMctl(answer: string) {
+  const dir = tempDir("mctl-completion-fake-");
+  const record = join(dir, "args");
+  writeFileSync(join(dir, "mctl"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${record}"\nprintf '${answer}'\n`);
+  chmodSync(join(dir, "mctl"), 0o755);
+  return { dir, record, read: () => readFileSync(record, "utf8").split("\n").slice(0, -1).slice(3) };
+}
+
+const quoteForBash = (text: string): string => `'${text.replace(/'/g, "'\\''")}'`;
+
+test("bash gives the engine unquoted, re-joined words, and quotes what it inserts", { skip: !hasShell("bash") }, () => {
+  const fake = fakeMctl("pi 200\\tclaude\\n");
+  const run = (words: string[], cword: number) => {
+    const script = `eval ${quoteForBash(completionScript("bash"))}; COMP_WORDS=(${words.map((w) => quoteForBash(w)).join(" ")}); COMP_CWORD=${cword}; _mctl_complete; printf '%s\\n' "\${COMPREPLY[@]}"`;
+    return spawnSync("bash", ["-c", script], { encoding: "utf8", env: { PATH: `${fake.dir}:${process.env.PATH}`, HOME: fake.dir } });
+  };
+  // A quote still open: the engine sees `pi 2`, and the insertion is left for the open quote to close.
+  const open = run(["mctl", "open", '"pi 2'], 2);
+  assert.deepEqual(fake.read(), ["open", "pi 2"]);
+  assert.equal(open.stdout, "pi 200\n");
+  // No quote: the same word is escaped on the way in, and the engine sees it plain.
+  const plain = run(["mctl", "open", "pi\\ 2"], 2);
+  assert.deepEqual(fake.read(), ["open", "pi 2"]);
+  assert.equal(plain.stdout, "pi\\ 200\n");
+  // Bash splits at '=': the pieces are put back together for the engine.
+  run(["mctl", "run", "--repo", "=", "mis"], 4);
+  assert.deepEqual(fake.read(), ["run", "--repo=mis"]);
+  run(["mctl", "run", "--repo", "="], 3);
+  assert.deepEqual(fake.read(), ["run", "--repo="]);
+});
+
+test("bash completes the path after --flag= on its own", { skip: !hasShell("bash") }, () => {
+  const fake = fakeMctl("@files\\n");
+  const work = tempDir("mctl-completion-files-");
+  mkdirSync(join(work, "projects"));
+  const script = `eval ${quoteForBash(completionScript("bash"))}; COMP_WORDS=(mctl run --repo = ./pro); COMP_CWORD=4; _mctl_complete; printf '%s\\n' "\${COMPREPLY[@]}"`;
+  const result = spawnSync("bash", ["-c", script], { encoding: "utf8", cwd: work, env: { PATH: `${fake.dir}:${process.env.PATH}`, HOME: fake.dir } });
+  assert.equal(result.stdout, "./projects\n");
+});
+
+test("zsh gives the engine unquoted words and completes a path after --flag= on its own", { skip: !hasShell("zsh") }, () => {
+  const fake = fakeMctl("pi 200\\tclaude\\n@files\\n");
+  writeFileSync(join(fake.dir, "mctl.zsh"), `compdef() { : }\n${completionScript("zsh")}`);
+  const script = [
+    `source ${JSON.stringify(join(fake.dir, "mctl.zsh"))}`,
+    `compadd() { print -r -- "compadd $*" }; compset() { print -r -- "compset $*" }; _files() { print -r -- "_files" }`,
+    `words=(mctl run --repo=./pro); CURRENT=3; _mctl`,
+    `words=(mctl open '"pi 2'); CURRENT=3; _mctl`,
+  ].join("\n");
+  const result = spawnSync("zsh", ["-fc", script], { encoding: "utf8", env: { PATH: `${fake.dir}:${process.env.PATH}`, HOME: fake.dir } });
+  const lines = result.stdout.split("\n");
+  assert.ok(lines.includes("compset -P *="), "the --repo= prefix is set aside before files are completed");
+  assert.ok(lines.includes("_files"));
+  assert.deepEqual(fake.read(), ["open", "pi 2"]);
+});
+
+test("the fish script unquotes the word and keeps --flag= in front of path matches (fish is not run here)", () => {
+  const script = completionScript("fish");
+  assert.match(script, /string match -qr/);
+  assert.match(script, /string unescape/);
+  assert.ok(script.includes('echo "$lead$path"'));
 });
 
 // ---- 2. commands, subcommands and flags come from the registry ----
@@ -204,6 +268,15 @@ test("flags are the ones the command parses, without those already given", async
   // A repeatable flag stays on offer.
   assert.ok((await tab("run --repo mission-control --re")).values.includes("--repo"));
   assert.deepEqual((await tab("status --")).values.sort(), ["--json", "--line"]);
+  // Both spellings of a flag come from its one spec, and using either retires both.
+  const dash = (await tab("ls -")).values;
+  assert.ok(dash.includes("-w") && dash.includes("--watch") && dash.includes("-o"));
+  assert.deepEqual((await tab("ls -o")).values, ["-o"]);
+  for (const typed of ["ls -w -", "ls --watch -"]) {
+    const left = (await tab(typed)).values;
+    assert.ok(!left.includes("-w") && !left.includes("--watch"), typed);
+  }
+  assert.ok(!(await tab("complete -y -")).values.includes("--yes"));
 });
 
 test("subcommands come from the command's own table, and a stub subcommand is not offered", async () => {

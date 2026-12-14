@@ -19,8 +19,10 @@ const DETAILS = `Install it once per shell. The script is printed, never written
   bash:  mctl completion bash > ~/.local/share/bash-completion/completions/mctl
   fish:  mctl completion fish > ~/.config/fish/completions/mctl.fish
 
-Then start a new shell. zsh also needs ~/.zsh/completions on its fpath before compinit runs
-(fpath=(~/.zsh/completions $fpath) in ~/.zshrc). To load it for one shell session instead, run
+Then start a new shell. The bash directory is read only where the bash-completion package is
+loaded, which stock macOS bash is not; there, add eval "$(mctl completion bash)" to ~/.bashrc
+instead. zsh also needs ~/.zsh/completions on its fpath before compinit runs
+(fpath=(~/.zsh/completions $fpath) in ~/.zshrc). To load a script for one shell session, run
 eval "$(mctl completion bash)", or eval "$(mctl completion zsh)" after compinit.
 
 Completion offers the commands and flags help lists, the values a flag takes, and, while Mission

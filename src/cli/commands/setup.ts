@@ -1,3 +1,4 @@
+import type { FlagSpec } from "../args.ts";
 import { runSetup } from "../setup-steps/run.ts";
 import type { DoctorCheck, SetupStepOptions } from "../setup-steps/types.ts";
 import { SERVICE_CONSENT, daemonAnswers, installBackgroundService, withInstalledEndpoint } from "../../main/background-service.ts";
@@ -11,33 +12,29 @@ export function formatCheck(check: DoctorCheck): string {
   return "  " + tag + "  " + check.name + ": " + check.message + fix + "\n";
 }
 
+/** The one list of flags `setup` accepts: parsing below and tab completion both read it. */
+const FLAGS: readonly FlagSpec[] = [
+  { name: "off", takesValue: false },
+  { name: "service", takesValue: false },
+  { name: "yes", takesValue: false },
+  { name: "replace-legacy", takesValue: false },
+];
+
 export const command: CommandSpec = {
   name: "setup",
   summary: "Install and check headless mode",
   usage: "mctl setup [--off] [--service --yes [--replace-legacy]]",
-  completion: {
-    flags: [
-      { name: "off", takesValue: false },
-      { name: "service", takesValue: false },
-      { name: "yes", takesValue: false },
-      { name: "replace-legacy", takesValue: false },
-    ],
-  },
+  completion: { flags: FLAGS },
   owner: "P14",
   implemented: true,
   run: async (args, io) => {
     // `--off` leaves an installed service running. `--service` is the one opt-in that registers the background
     // service (so a CLI-only machine gets a daemon with no window ever opened); it needs `--yes` after the
     // consent text. The headless-mode flag never registers anything.
-    let off = false;
-    let service = false;
-    let yes = false;
-    let replaceLegacy = false;
+    const given = new Set<string>();
     for (const arg of args) {
-      if (arg === "--off" && !off) off = true;
-      else if (arg === "--service" && !service) service = true;
-      else if (arg === "--yes" && !yes) yes = true;
-      else if (arg === "--replace-legacy" && !replaceLegacy) replaceLegacy = true;
+      const flag = FLAGS.find((f) => "--" + f.name === arg);
+      if (flag && !given.has(flag.name)) given.add(flag.name);
       else {
         // Only the flags people used to pass get an explanation; a typo does not.
         const why = arg === "--mod" ? " (setup installs the v2 mod only; v1 is retired)" : "";
@@ -45,6 +42,10 @@ export const command: CommandSpec = {
         return 2;
       }
     }
+    const off = given.has("off");
+    const service = given.has("service");
+    const yes = given.has("yes");
+    const replaceLegacy = given.has("replace-legacy");
     if ((yes || replaceLegacy) && !service) {
       io.stderr("mctl setup: --yes and --replace-legacy only go with --service\nusage: " + command.usage + "\n");
       return 2;

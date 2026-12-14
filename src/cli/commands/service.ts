@@ -1,9 +1,13 @@
 import {
   SERVICE_CONSENT, installBackgroundService, readServiceStatus, restartBackgroundService, uninstallBackgroundService,
 } from "../../main/background-service.ts";
+import type { FlagSpec } from "../args.ts";
 import type { CommandSpec } from "./types.ts";
 
 // Owner: P13. The per-user launchd service that keeps the daemon and Foreman running with the app closed.
+
+/** The flags `install` accepts: the check below and tab completion both read this list. */
+const INSTALL_FLAGS: readonly FlagSpec[] = [{ name: "yes", takesValue: false }, { name: "replace-legacy", takesValue: false }];
 
 const SUBCOMMANDS = ["install", "status", "restart", "uninstall"] as const;
 
@@ -15,7 +19,7 @@ export const command: CommandSpec = {
     subcommands: SUBCOMMANDS.map((name) => ({
       name,
       summary: "mctl service " + name,
-      ...(name === "install" ? { flags: [{ name: "yes", takesValue: false }, { name: "replace-legacy", takesValue: false }] } : {}),
+      ...(name === "install" ? { flags: INSTALL_FLAGS } : {}),
     })),
   },
   owner: "P13",
@@ -26,7 +30,7 @@ export const command: CommandSpec = {
       io.stderr("mctl service: expected one of " + SUBCOMMANDS.join(", ") + "\nusage: " + command.usage + "\n");
       return 2;
     }
-    const allowed = sub === "install" ? ["--yes", "--replace-legacy"] : [];
+    const allowed = sub === "install" ? INSTALL_FLAGS.map((f) => "--" + f.name) : [];
     const bad = flags.find((f) => !allowed.includes(f));
     if (bad !== undefined) {
       io.stderr("mctl service " + sub + ": unexpected argument " + bad + "\nusage: " + command.usage + "\n");

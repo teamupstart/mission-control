@@ -12,9 +12,14 @@ export type CompletionShell = (typeof COMPLETION_SHELLS)[number];
 const ZSH = `#compdef mctl
 # zsh completion for mctl. Print it with: mctl completion zsh
 _mctl() {
-  local out line want_files=0
-  local -a lines vals disp
-  out="$(command mctl completion candidates -- "\${(@)words[2,CURRENT]}" 2>/dev/null)"
+  local out line want_files=0 raw="\${words[CURRENT]}"
+  local -a lines vals disp typed
+  # Remove the shell's quoting from every word, including a quote still open on the one being typed.
+  typed=("\${(@Q)words[2,CURRENT]}")
+  if [[ $raw == [\\"\\']* ]]; then
+    typed[-1]="\${typed[-1]#?}"
+  fi
+  out="$(command mctl completion candidates -- "\${(@)typed}" 2>/dev/null)"
   lines=("\${(@f)out}")
   for line in "\${lines[@]}"; do
     [[ -z $line ]] && continue
@@ -30,7 +35,11 @@ _mctl() {
     fi
   done
   (( \${#vals} )) && compadd -l -d disp -a vals
-  (( want_files )) && _files
+  if (( want_files )); then
+    # For --flag=path, complete the path alone and keep the --flag= in front of it.
+    [[ $raw == --*=* ]] && compset -P '*='
+    _files
+  fi
   return 0
 }
 if [[ "$funcstack[1]" == "_mctl" ]]; then
@@ -42,30 +51,54 @@ fi
 
 const BASH = `# bash completion for mctl. Print it with: mctl completion bash
 _mctl_complete() {
-  local line="\${COMP_LINE:0:COMP_POINT}" out entry value cur
-  local -a words
-  read -r -a words <<< "$line"
-  if [[ "$line" == *[[:space:]] ]]; then
-    words+=("")
-  fi
+  local i w out entry value cur raw lead="" quoted=0 joined=0
+  local -a words=()
+  # Bash splits a word at '=' and ':', so put --flag=value back together.
+  for ((i = 0; i <= COMP_CWORD; i++)); do
+    w="\${COMP_WORDS[i]}"
+    if [[ "$w" == "=" ]]; then
+      words[\${#words[@]}-1]+="="
+      joined=1
+    elif (( joined )); then
+      words[\${#words[@]}-1]+="$w"
+      joined=0
+    else
+      words+=("$w")
+    fi
+  done
+  raw="\${words[\${#words[@]}-1]}"
+  case "$raw" in
+    [\\"\\']*) quoted=1 ;;
+  esac
+  # Remove the shell's quoting from every word, including a quote still open on the one being typed.
+  for ((i = 0; i < \${#words[@]}; i++)); do
+    w="\${words[i]}"
+    case "$w" in
+      \\'*) w="\${w#\\'}"; w="\${w%\\'}" ;;
+      \\"*) w="\${w#\\"}"; w="\${w%\\"}"; w="\${w//\\\\\\"/\\"}" ;;
+      *) w="\${w//\\\\ / }" ;;
+    esac
+    words[i]="$w"
+  done
   cur="\${words[\${#words[@]}-1]}"
+  # Readline replaces only the part after the '=', so a --flag=value candidate keeps just its value.
+  if [[ "$cur" == --*=* ]]; then
+    lead="\${cur%%=*}="
+  fi
   out="$(command mctl completion candidates -- "\${words[@]:1}" 2>/dev/null)"
   COMPREPLY=()
   while IFS= read -r entry; do
     [[ -z "$entry" ]] && continue
     if [[ "$entry" == "@files" ]]; then
       while IFS= read -r value; do
-        printf -v value '%q' "$value"
+        (( quoted )) || printf -v value '%q' "$value"
         COMPREPLY+=("$value")
-      done < <(compgen -f -- "$cur")
+      done < <(compgen -f -- "\${cur#"$lead"}")
       continue
     fi
     value="\${entry%%$'\\t'*}"
-    # Bash completes the part after an '=' as its own word, so a --flag=value candidate keeps only the value.
-    if [[ "$cur" == *=* ]]; then
-      value="\${value#*=}"
-    fi
-    printf -v value '%q' "$value"
+    value="\${value#"$lead"}"
+    (( quoted )) || printf -v value '%q' "$value"
     COMPREPLY+=("$value")
   done <<< "$out"
 }
@@ -77,9 +110,20 @@ function __mctl_candidates
     set -l tokens (commandline -opc)
     set -e tokens[1]
     set -l current (commandline -ct)
+    # Remove the shell's quoting from the word being typed, including a quote still open.
+    if string match -qr '^["\\']' -- $current
+        set current (string sub -s 2 -- $current)
+    else
+        set current (string unescape -- $current)
+    end
+    # For --flag=path, complete the path alone and keep the --flag= in front of each match.
+    set -l lead (string match -r '^--[^=]+=' -- $current)
+    set -l typed (string sub -s (math (string length -- "$lead") + 1) -- $current)
     for line in (command mctl completion candidates -- $tokens "$current" 2>/dev/null)
         if test "$line" = "@files"
-            __fish_complete_path "$current"
+            for path in (__fish_complete_path "$typed")
+                echo "$lead$path"
+            end
         else
             echo $line
         end

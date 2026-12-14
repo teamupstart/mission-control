@@ -2,7 +2,7 @@
 
 `mctl` reads and drives a running Mission Control daemon from a terminal. Build it with `npm run build`, then run `node dist/cli/mctl.mjs <command>` (the `bin.mctl` entry in `package.json`). Setup, diagnostics and the Claude Code mod live in [Claude-session control](headless-mode.md); this page is the reference for the data commands and for how every command names things.
 
-`mctl --help` lists the commands that are implemented, and `mctl <command> --help` prints the command's usage line and summary, which match the sections below.
+`mctl --help` lists the commands that are implemented, and `mctl <command> --help` prints the command's usage line and summary, which match the sections below. Commands are `ls`, `get` and `resident`, with `status`, `setup`, `doctor`, `trust` and `service` covered in [Claude-session control](headless-mode.md).
 
 ## Rules every command follows
 
@@ -165,6 +165,62 @@ List the named values commands accept.
 | 0 | The catalog was printed, including an empty one. |
 | 1 | The daemon did not answer, refused the token, has headless mode off, or answered something this `mctl` cannot read. |
 | 2 | No catalog, an unknown catalog (with a did-you-mean), or an unknown flag. |
+
+## mctl resident create
+
+```
+mctl resident create [name] [--description <text>] [--persona <name>] [--instructions-file <path|->] [--mode loop|on-call] [--agent <provider>] [--model <model>] [--effort <level>] [--repo <name|path>]... [--cadence <90s|5m|2h>] [--max-iterations <n>] [--max-spend <usd>] [--control-sessions] [--json] [--no-color]
+```
+
+Write a new [resident profile](residents.md#resident-profiles) without leaving the terminal. `mctl resident` lists its subcommands; `create` is the one so far, and editing or archiving a profile stays in the dashboard.
+
+| Flag | What it sets |
+| --- | --- |
+| `[name]` | The profile name. It must be unique among live profiles. |
+| `--description` | The one-line description. |
+| `--persona` | The Library Persona whose guidance is the resident's role: a slug or the exact name. |
+| `--instructions-file` | Profile instructions, read from a file, or from stdin with `-`. They are saved exactly as read, with no trimming. With a Persona they are added after its guidance. |
+| `--mode` | `loop` (keeps working on a cadence) or `on-call` (wakes only when you talk to it). |
+| `--agent`, `--model`, `--effort` | The provider, a model of that provider and a reasoning effort it offers. A model that belongs to another provider exits 2 before anything is written. With no `--agent`, a model is checked against the provider the daemon defaults to. |
+| `--repo` | A workspace repository, by name or by a path in explicit path syntax. Repeat it to attach more; the first is the default repository. |
+| `--cadence` | How often a loop wakes the resident: a number and a unit, `90s`, `5m` or `2h`. |
+| `--max-iterations`, `--max-spend` | The rolling 24 hour iteration and dollar caps. `--max-spend` accepts `50` or `$50`. |
+| `--control-sessions` | Allows the profile to control other sessions. See below. |
+
+A profile needs a role: a Persona, instructions, or both.
+
+### What it asks, and what it takes from the daemon
+
+`mctl` sends only the fields you set. Every other field takes the daemon's default for a new profile, so the CLI keeps no copy of any default. The create is the dashboard's own, called in process, so the same checks apply: the name is unique among live profiles, a role is required, the harness can run a resident, and each cap is in range. A refusal prints the dashboard's reason. The sections the CLI leaves to the dashboard (board presence, active hours, MCP servers, compaction and voice) keep their defaults.
+
+On a terminal (stdin and stdout both terminals) it prompts only for what has no default:
+
+- The **name**, when no `[name]` is given.
+- A **role**, when neither `--persona` nor `--instructions-file` is given. A picker offers *Choose a Persona*, which opens a Persona picker, and *Write instructions*, which opens the editor named by `VISUAL`, else `EDITOR`. With no editor set, only the Persona choice is offered.
+
+Esc or Ctrl-C at a prompt exits 130 with nothing written. Without a terminal it never prompts: a missing name or role exits 2 and names the flag that supplies it, and `--instructions-file -` with stdin a terminal exits 2 instead of waiting.
+
+### Privileged fields
+
+A profile may hold fields that give a resident more reach or more spend than the default. The summary calls out each one in plain words, in the needs-you accent color on a terminal:
+
+- `--control-sessions`: *This profile allows control of other sessions.* This saves the permission only. It grants nothing to a running resident: a launch grants it, and only a launch that asks for it.
+- A `--max-spend` or `--max-iterations` above the default: *Its spend cap is raised above the default: $50.00 per rolling 24 hours, where the default is $20.00.* Both values are shown. The default is read from the daemon.
+
+### Output
+
+The summary lists the profile's name, mode, role source, provider, model, repository, loop and caps. It then hints at the next step. A hint names only a command that `mctl --help` lists when it prints, so `mctl resident start <name>` and `mctl open <name>` (to edit board presence, active hours, MCP servers, compaction and voice in the dashboard) appear once those commands exist. `--json` prints the created profile and nothing else, shaped by `ResidentProfileSchema` in `src/shared/residents.ts`; a later release only adds fields.
+
+The command reads `GET /dispatch/residents/profile-defaults` and writes through `POST /dispatch/residents/profiles`, both behind the headless-mode preview flag and the CLI token. Their shapes are in `src/shared/home-dispatch-resident-profiles.ts`.
+
+### Exit codes
+
+| Code | When |
+| --- | --- |
+| 0 | The profile was created. |
+| 1 | The daemon did not answer, refused the token or has headless mode off; the daemon refused the profile, such as a name that is already taken; or the editor saved no instructions. |
+| 2 | An unknown flag or name, a value that is not a number or duration, a value the daemon rejects as out of range, a model from another provider, or a name or role missing without a terminal. |
+| 130 | A prompt or picker was cancelled. |
 
 ## The shared presentation layer
 

@@ -22,10 +22,22 @@ export function unreachableProblem(env: CliIo["env"]): string {
 }
 
 /** GETs `path` from the daemon with the operator's token. A non-2xx answer carries its status and body. */
-export async function readDaemon(io: Pick<CliIo, "env" | "fetch">, path: string, timeoutMs: number): Promise<DaemonReading> {
+export function readDaemon(io: Pick<CliIo, "env" | "fetch">, path: string, timeoutMs: number): Promise<DaemonReading> {
+  return callDaemonJson(io, { path, timeoutMs });
+}
+
+/** POSTs `body` as JSON to `path`, with the same token, timeout and wording for a failure as a read. */
+export function postDaemon(io: Pick<CliIo, "env" | "fetch">, path: string, body: unknown, timeoutMs: number): Promise<DaemonReading> {
+  return callDaemonJson(io, { path, timeoutMs, method: "POST", body });
+}
+
+async function callDaemonJson(
+  io: Pick<CliIo, "env" | "fetch">,
+  call: { path: string; timeoutMs: number; method?: "POST"; body?: unknown },
+): Promise<DaemonReading> {
   let response: Response;
   try {
-    response = await daemonCall({ env: io.env, fetch: io.fetch ?? ((url, init) => fetch(url, init)), path, timeoutMs });
+    response = await daemonCall({ env: io.env, fetch: io.fetch ?? ((url, init) => fetch(url, init)), ...call });
   } catch {
     return { ok: false, problem: unreachableProblem(io.env), status: null, body: null };
   }

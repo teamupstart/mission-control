@@ -40,6 +40,8 @@ function setFlag(enabled: boolean) {
 const EXTRAS_PATHS = [
   "/dispatch/residents",
   "/dispatch/residents/:runId/:action",
+  "/dispatch/residents/profile-defaults",
+  "/dispatch/residents/profiles",
   "/dispatch/tasks/:taskId/transcript",
   "/dispatch/tasks/:taskId/transcript/stream",
   "/dispatch/tasks/:taskId/launch-context",
@@ -56,7 +58,7 @@ test("the registered /dispatch routes are exactly the declared table", () => {
     .filter((route) => route.path.startsWith("/dispatch/") && route.method !== "ALL")
     .map((route) => `${route.method} ${route.path}`).sort();
   assert.deepEqual(registered, HOME_DISPATCH_ROUTES.map((route) => `${route.method} ${route.path}`).sort());
-  assert.equal(HOME_DISPATCH_ROUTES.length, 22);
+  assert.equal(HOME_DISPATCH_ROUTES.length, 24);
 });
 
 test("flag off: every route answers the disabled 404, even with a token, and the capability is absent", async () => {

@@ -712,6 +712,26 @@ export const NewResidentProfileSettingsSchema = ResidentProfileRevisionRequestSc
     loop: { ...settings.loop, enabled: settings.loop.enabled ?? false },
   }));
 
+/**
+ * What a new profile holds in every section a request does not set: the settings of a profile
+ * given only a name and a role, minus the sections that name or describe that role. The one
+ * place a client (`mctl resident create`) learns a default, so none keeps a copy of its own.
+ */
+export const ResidentProfileDefaultsSchema = ResidentProfileRevisionSchema.omit({
+  identity: true,
+  persona: true,
+  instructions: true,
+});
+export type ResidentProfileDefaults = z.infer<typeof ResidentProfileDefaultsSchema>;
+
+export function residentNewProfileDefaults(): ResidentProfileDefaults {
+  const { identity: _identity, persona: _persona, instructions: _instructions, ...defaults } = NewResidentProfileSettingsSchema.parse({
+    identity: { name: "defaults" },
+    instructions: { markdown: "defaults" },
+  });
+  return ResidentProfileDefaultsSchema.parse(defaults);
+}
+
 /** A profile as the catalog and the browser see it: the identity plus its current revision. */
 export interface ResidentProfile {
   id: string;
@@ -729,6 +749,18 @@ export interface ResidentProfile {
    */
   builtin?: true;
 }
+
+/** `ResidentProfile` as a wire schema, so a client validates a profile it was handed. */
+export const ResidentProfileSchema = z.object({
+  id: z.string().min(1),
+  name: z.string(),
+  revision: z.number().int().positive(),
+  archivedAt: z.number().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  settings: ResidentProfileRevisionSchema,
+  builtin: z.literal(true).optional(),
+});
 
 /**
  * The id prefix of a built-in resident profile, `builtin:<document slug>`. Durable: a run and

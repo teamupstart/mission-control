@@ -18,7 +18,9 @@ import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { z, type ZodType } from "zod";
 import { CATALOG_SCHEMAS } from "../../src/shared/home-dispatch-catalog.ts";
+import { ResidentProfileCreatedSchema, ResidentProfileDefaultsAnswerSchema } from "../../src/shared/home-dispatch-resident-profiles.ts";
 import { SessionListSchema } from "../../src/shared/home-dispatch-sessions.ts";
+import { NewResidentProfileSettingsSchema, residentNewProfileDefaults } from "../../src/shared/residents.ts";
 import { DispatchIntentAdoptSchema, DispatchIntentStopAskingSchema, IntentEditSchema } from "../../src/shared/protocol.ts";
 import {
   HOME_DISPATCH_ROUTES,
@@ -266,6 +268,13 @@ const CANNED_INTENT_CHANGE = {
   id: 1, objectiveVersion: 2, objective: "Fix logging", origin: "operator_edit", actor: "mctl", clicked: true, createdAt: 1_700_000_004_000,
 };
 
+const CANNED_PROFILE_CREATED = {
+  profile: {
+    id: "profile-1", name: "Doc Gardener", revision: 1, archivedAt: null, createdAt: 1_700_000_006_000, updatedAt: 1_700_000_006_000,
+    settings: NewResidentProfileSettingsSchema.parse({ identity: { name: "Doc Gardener" }, instructions: { markdown: "Tend the docs." } }),
+  },
+};
+
 /** One canned, schema-valid reply for every `/dispatch/*` route. */
 export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "POST /dispatch/sessions": json(CANNED_REGISTRATION),
@@ -282,6 +291,8 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "GET /dispatch/readiness": json(CANNED_READINESS),
   "GET /dispatch/residents": json(CANNED_RESIDENTS),
   "POST /dispatch/residents/:runId/:action": json({}),
+  "GET /dispatch/residents/profile-defaults": json({ defaults: residentNewProfileDefaults() }),
+  "POST /dispatch/residents/profiles": json(CANNED_PROFILE_CREATED),
   "GET /dispatch/tasks/:taskId/transcript": json(CANNED_TRANSCRIPT),
   // The stream carries the existing `transcriptStreamHandler`'s frames. P2 serves only its idle
   // ping; the phase that reads the stream (P9, P10) overrides it with real frames.
@@ -321,6 +332,8 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "GET /dispatch/readiness": CodexReadinessSchema,
   "GET /dispatch/residents": HomeDispatchResidentsSchema,
   "POST /dispatch/residents/:runId/:action": HomeDispatchResidentActionResultSchema,
+  "GET /dispatch/residents/profile-defaults": ResidentProfileDefaultsAnswerSchema,
+  "POST /dispatch/residents/profiles": ResidentProfileCreatedSchema,
   "GET /dispatch/tasks/:taskId/transcript": HomeDispatchTranscriptSchema,
   "GET /dispatch/tasks/:taskId/transcript/stream": null,
   "GET /dispatch/tasks/:taskId/launch-context": HomeDispatchLaunchContextSchema,

@@ -776,6 +776,10 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "GET", path: "/dispatch/readiness", owner: "P7" },
   { method: "GET", path: "/dispatch/residents", owner: "P9" },
   { method: "POST", path: "/dispatch/residents/:runId/:action", owner: "P9" },
+  // `mctl resident create`: the defaults a new profile takes, and the dashboard's own create
+  // (`src/shared/home-dispatch-resident-profiles.ts`).
+  { method: "GET", path: "/dispatch/residents/profile-defaults", owner: "P10" },
+  { method: "POST", path: "/dispatch/residents/profiles", owner: "P10" },
   { method: "GET", path: "/dispatch/tasks/:taskId/transcript", owner: "P9" },
   { method: "GET", path: "/dispatch/tasks/:taskId/transcript/stream", owner: "P9" },
   { method: "GET", path: "/dispatch/tasks/:taskId/launch-context", owner: "P9" },

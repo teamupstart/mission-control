@@ -3278,8 +3278,9 @@ test("a judge repair pause and operator skip preserve the Inspector gate on the 
   }
 });
 
-test("restart preserves the judge pause before recovering a parallel judge's provider error", async () => {
-  const id = "parallel-judge-pause";
+for (const interruption of ["provider error", "second correction call"] as const)
+test(`restart preserves the judge pause before recovering a parallel judge's ${interruption}`, async () => {
+  const id = `parallel-judge-pause-${interruption.replaceAll(" ", "-")}`;
   const runId = `run-${id}`;
   const submissionId = `submission-${id}`;
   const store = seedSubmission(id, disableGraph());
@@ -3301,7 +3302,21 @@ test("restart preserves the judge pause before recovering a parallel judge's pro
     purpose: "persona_review", runner: "claude", model: "fake", attempt: 1, state: "running",
     startedAt: 4, finishedAt: null, durationMs: null, inputBytes: 30, outputBytes: 0, costUsd: null, errorCode: null,
   });
-  store.finishLlmCall(id, "failed", 0, "persona_token_exhausted", 5, "Model context limit reached");
+  const inSecondCorrection = interruption === "second correction call";
+  if (inSecondCorrection) {
+    store.finishLlmCall(id, "succeeded", 30, null, 5);
+    store.retainRejectedPersonaVerdict(interrupted.id, 1, "parse", "The first reply did not contain a verdict.");
+    store.insertLlmCall({
+      id: `${id}-correction`, runId, submissionId, nodeAttemptId: interrupted.id,
+      purpose: "persona_review", runner: "claude", model: "fake", attempt: 2, state: "running",
+      startedAt: 6, finishedAt: null, durationMs: null, inputBytes: 30, outputBytes: 0, costUsd: null, errorCode: null,
+    });
+    assert.ok(interrupted.reviewInput);
+    assert.equal(store.personaOperationCorrectionCalls(interrupted.reviewInput.operationId), 2);
+    store.blockForJudgeRepairLimit(store.getRun(runId)!, "p2", paused.persona!.name, 1, 7);
+  } else {
+    store.finishLlmCall(id, "failed", 0, "persona_token_exhausted", 5, "Model context limit reached");
+  }
 
   const manager = new WorkflowManager(new Registry(), store);
   manager.engine.start();
@@ -3316,7 +3331,9 @@ test("restart preserves the judge pause before recovering a parallel judge's pro
     assert.partialDeepStrictEqual(store.getAttempt(paused.id)?.output, { judgeRepairSkip: 1 });
     assert.ok(store.listReceipts(submissionId).some(({ edgeId }) => edgeId === "p2-pass"));
     assert.partialDeepStrictEqual(store.getRun(runId), {
-      status: "blocked", currentPhase: "provider_token_exhausted", gateState: { nodeId: "p1" },
+      status: "blocked",
+      currentPhase: inSecondCorrection ? "infrastructure_error" : "provider_token_exhausted",
+      gateState: { nodeId: "p1" },
     });
   } finally {
     await manager.stop();

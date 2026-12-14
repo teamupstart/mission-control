@@ -146,7 +146,7 @@ test("suspend boots out only loaded jobs of ours, Foreman first; resume brings b
   mkdirSync(join(moved, ".."), { recursive: true });
   writeFileSync(moved, "x");
   f.fake.calls.length = 0;
-  await resumeService({ home: f.home, labels, ld: f.fake.ld, executable: moved, appRoot: join(moved, "..", "..", "Resources", "app"), stateDir: f.stateDir });
+  await resumeService({ home: f.home, labels, ld: f.fake.ld, appPath: join(f.home, "Applications", "Mission Control 2.app") });
   assert.equal(plistExecutable(readFileSync(plistPathFor(f.home, DAEMON_LABEL), "utf8")), moved);
   const boots = f.fake.calls.filter((c) => c.startsWith("bootstrap"));
   assert.match(boots[0]!, new RegExp(DAEMON_LABEL));

@@ -769,7 +769,15 @@ builtins, loads nothing beside itself and never opens the state database.
 `test/operator-satellites.test.ts` rebuilds each one from its `package.json` command and checks
 that. It also fails when the build emits a satellite the list neither includes nor names as
 daemon-launched, such as `dist/satellites/codex-hook.mjs`, which only dispatched sessions run. An
-operator satellite's next launch runs the new build. Any other
+operator satellite's next launch runs the new build. The opt-in
+[background service](background-service.md) is the exception to waiting: its daemon and Foreman
+worker run from inside the bundle and launchd keeps them alive, so the install transaction stops
+them after the app exits and before any bundle or port wait, records the jobs it stopped in its
+journal, starts them from the new build before the new app launches, and starts them from the
+restored app after a rollback or a crash recovery. The new app's readiness check accepts the one
+daemon on the port that the journal, launchd and the process location all name as the service
+restarted from the new build. A holder that is the service is named as such, with the advice to
+turn it off, retry and turn it back on. Any other
 Node-mode script, including an orphaned workflow check, is still waited on. A timeout names it as
 a script on Mission Control's bundled Node and names the program that started it, never as the
 app itself. Retry cleanup likewise neither refuses over nor signals a Node-mode main process.

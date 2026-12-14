@@ -64,6 +64,7 @@ import {
   type ResidentProfile,
   type ResidentProfileRevision,
   type ResidentProfileRevisionRequest,
+  type ResidentControlSurface,
   type ResidentRun,
 } from "@shared/residents.ts";
 import { SESSION_CONTROL_NOT_ALLOWED } from "@shared/home-dispatch-resident-profiles.ts";
@@ -211,7 +212,7 @@ export interface ResidentRegistry {
  *   restored session's conversation, working directory, work episode and task all match.
  */
 type GrantWatch =
-  | { taskId: string; kind: "launch"; scope: SessionGrantScope }
+  | { taskId: string; kind: "launch"; scope: SessionGrantScope; surface: ResidentControlSurface }
   | { taskId: string; kind: "restore"; scope: SessionGrantScope; recorded: ResidentRunControl };
 
 export interface ResidentManagerDeps {
@@ -972,7 +973,7 @@ export class ResidentManager {
     if (!scope) return;
     try {
       if (recordResidentRunControlAuthorized(run.id, this.now(), "cli")) {
-        this.grantWatches.set(run.id, { taskId: run.taskId, kind: "launch", scope });
+        this.grantWatches.set(run.id, { taskId: run.taskId, kind: "launch", scope, surface: "cli" });
       }
     } catch (error) {
       console.error(`[residents] could not record the CLI control grant for resident run ${run.id}; it starts without control:`, error);
@@ -1014,7 +1015,7 @@ export class ResidentManager {
     if (!authorized || !scope) return;
     try {
       if (recordResidentRunControlAuthorized(run.id, this.now())) {
-        this.grantWatches.set(run.id, { taskId: run.taskId, kind: "launch", scope });
+        this.grantWatches.set(run.id, { taskId: run.taskId, kind: "launch", scope, surface: "desktop" });
       }
     } catch (error) {
       console.error(`[residents] could not record the Launch click for resident run ${run.id}; it starts without control:`, error);
@@ -1620,11 +1621,11 @@ export class ResidentManager {
       clearResidentRunControl(runId);
       throw error;
     }
-    this.logGrant(sessionId, runId, "launch_click", watch.scope);
+    this.logGrant(sessionId, runId, watch.surface === "cli" ? "cli_launch" : "launch_click", watch.scope);
   }
 
   /** The grant's audit line. Best effort: the grant and its record already agree without it. */
-  private logGrant(sessionId: string, runId: string, source: "launch_click" | "restore" | "handoff", scope: SessionGrantScope): void {
+  private logGrant(sessionId: string, runId: string, source: "launch_click" | "cli_launch" | "restore" | "handoff", scope: SessionGrantScope): void {
     try {
       logEvent(sessionId, this.now(), "session_control_grant", { enabled: true, residentRun: runId, source, scope });
     } catch (error) {

@@ -511,3 +511,16 @@ test("an exact display name starts its profile when another live name shares its
   assert.match(ambiguous.err, /Doc Gardener \(profile-1\)/);
   assert.match(ambiguous.err, /Doc-Gardener \(profile-4\)/);
 });
+
+test("a request cut off by the deadline itself reads as still starting, not as a lost answer", async () => {
+  let clock = NOW;
+  const d = daemon({ dropLaunchAt: 1, launchTakes: { ms: 120_000, advance: (ms) => void (clock += ms) } });
+  let err = "";
+  const code = await runCli(["resident", "start", "Builder"], {
+    stdout: () => undefined, stderr: (t) => void (err += t), env: { MISSION_API_TOKEN: "t" }, cwd: "/", stdinIsTty: false,
+    now: () => clock, sleep: async (ms) => void (clock += ms), fetch: fakeFetch(d),
+  });
+  assert.equal(code, 3);
+  assert.match(err, /still starting after 120 seconds/);
+  assert.doesNotMatch(err, /could not be confirmed/);
+});

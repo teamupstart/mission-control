@@ -53,7 +53,7 @@ afterEach(() => {
   for (const manager of managers.splice(0)) manager.stop();
 });
 beforeEach(() => {
-  openDb().exec("DELETE FROM resident_runs; DELETE FROM resident_profile_revisions; DELETE FROM resident_profiles; DELETE FROM sdk_sessions; DELETE FROM tasks;");
+  openDb().exec("DELETE FROM resident_runs; DELETE FROM resident_profile_revisions; DELETE FROM resident_profiles; DELETE FROM sdk_sessions; DELETE FROM session_events; DELETE FROM tasks;");
 });
 
 function startSession(registry: Registry, taskId: string): void {
@@ -375,4 +375,14 @@ test("the manager refuses a CLI grant the pinned revision does not allow, before
   }
   const runs = openDb().prepare("SELECT COUNT(*) AS n FROM resident_runs").get() as { n: number };
   assert.equal(runs.n, 0, "nothing was reserved");
+});
+
+test("the session audit line names the CLI, not a desktop click, as the source of a CLI grant", async () => {
+  const h = harness();
+  const profile = profileIn(h, "Builder", true);
+  const answer = CliResidentLaunchAnswerSchema.parse(await (await h.launch(profile.id, { controlSessions: true })).json());
+  const sessionId = h.registry.getTask(answer.taskId)!.sessionId!;
+  const rows = openDb().prepare("SELECT payload FROM session_events WHERE session_id = ? AND kind = 'session_control_grant'").all(sessionId) as Array<{ payload: string }>;
+  assert.equal(rows.length, 1);
+  assert.equal((JSON.parse(rows[0]!.payload) as { source: string }).source, "cli_launch");
 });

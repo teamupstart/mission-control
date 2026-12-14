@@ -588,8 +588,12 @@ function summary(profile: ResidentProfile, defaults: ResidentProfileDefaultsAnsw
 
 // ---- start ----
 
-/** How long one launch request waits for the daemon; the daemon itself answers a slow start as pending. */
-const LAUNCH_REQUEST_TIMEOUT_MS = 30_000;
+/**
+ * How long one launch request waits for the daemon. The daemon holds a settled launch for up to its
+ * own settlement wait (two minutes by default) before it answers pending, so a request is allowed
+ * the whole launch wait and each one is further cut to the time left by `launchProfile`.
+ */
+const LAUNCH_REQUEST_TIMEOUT_MS = 120_000;
 /** How long `start` keeps replaying a launch that is still starting before it stops waiting. */
 const LAUNCH_WAIT_MS = 120_000;
 const LAUNCH_POLL_MS = 1500;
@@ -643,6 +647,8 @@ async function launchProfile(
       if (left <= 0) return stillStarting();
       const reading = await postDaemon(io, path, body, Math.max(1, Math.min(LAUNCH_REQUEST_TIMEOUT_MS, left)));
       if (!reading.ok && reading.status === null) {
+        // A request cut off by the deadline itself is the wait running out, not a lost answer.
+        if (now() - began >= LAUNCH_WAIT_MS) return stillStarting();
         // No HTTP answer: the daemon may have started the launch, so this is unknown, never a refusal.
         return { ok: false, message: "its launch could not be confirmed (" + reading.problem + ")", code: 3 };
       }

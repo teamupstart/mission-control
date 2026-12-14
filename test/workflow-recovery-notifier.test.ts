@@ -167,6 +167,7 @@ test("the store finds a recorded request id beyond any page of events", () => {
   assert.equal(store.runRecordedRequest("run-long", "recovery-old@x"), true);
   assert.equal(store.runRecordedRequest("run-long", "recovery-other"), false);
   assert.equal(store.runRecordedRequest("another-run", "recovery-old@x"), false);
+  assert.equal(store.runRecordedRequest("run-long", "recovery-old"), false, "a prefix of a recorded id is not that id");
 });
 
 test("a question another session filed for the run is withdrawn from that session's inbox", () => {

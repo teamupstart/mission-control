@@ -9992,8 +9992,9 @@ export class WorkflowStore {
    */
   runRecordedRequest(runId: string, requestId: string): boolean {
     return this.transact(db =>
-      db.prepare("SELECT 1 FROM workflow_events WHERE run_id=? AND instr(payload_json, ?) > 0 LIMIT 1").get(runId, requestId) !== undefined
-      || db.prepare("SELECT 1 FROM workflow_submissions WHERE run_id=? AND instr(trigger_key, ?) > 0 LIMIT 1").get(runId, requestId) !== undefined);
+      db.prepare("SELECT 1 FROM workflow_events WHERE run_id=? AND json_valid(payload_json) AND json_extract(payload_json, '$.requestId') = ? LIMIT 1").get(runId, requestId) !== undefined
+      // A trigger key is the request id itself or ends `:<request id>`; never a mere substring.
+      || db.prepare("SELECT 1 FROM workflow_submissions WHERE run_id=? AND (trigger_key = ? OR substr(trigger_key, -(length(?) + 1)) = ':' || ?) LIMIT 1").get(runId, requestId, requestId, requestId) !== undefined);
   }
 
   /** Whether this stop's note has already been queued. */

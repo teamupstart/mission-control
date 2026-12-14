@@ -699,7 +699,11 @@ function requestFor(detail: WorkflowRunDetail, move: RunNextMove, action: Recove
   // with the move that already ran. A new stop (another phase or round) is a new intent, and so
   // is the same move offered under a different Inspector verdict (the `@tag` suffix).
   const tag = recoveryOfferTag(detail);
-  const derived = `recovery-${recoveryKey(detail.run.id, detail.run.currentPhase, detail.summary.round)}-${move.id}`
+  // A retry is a new intent after every failure it makes: the attempt count moves each time one is
+  // queued, so a second failure in the same phase and round is not answered with the first
+  // retry's receipt. A lost response still resends the same count, so replay holds.
+  const failure = move.kind === "retry" ? `#${detail.attempts.length}` : "";
+  const derived = `recovery-${recoveryKey(detail.run.id, detail.run.currentPhase, detail.summary.round)}-${move.id}${failure}`
     .slice(0, 150) + (tag ? `@${tag}` : "");
   const daemonKey = move.kind === "resubmit-unchanged"
     ? detail.summary.recovery?.resubmit?.requestId ?? null
@@ -811,7 +815,7 @@ export function recoveryNoteText(choices: RecoveryChoices, workflowName: string)
  * longer holds.
  */
 export function recoveryOfferIsStale(detail: WorkflowRunDetail, requestId: string, recordedElsewhere = false): boolean {
-  if (!requestId.startsWith("recovery-") || recoveryChoicesFor(detail) === null) return false;
+  if (!requestId.startsWith("recovery-")) return false;
   // A request the run has already accepted is a retry after a lost response, not a new action:
   // the route answers it with the result it recorded, even though the move changed the offer
   // (a grant raises the budget, which changes the tag). Grants record the id on their event and a
@@ -820,6 +824,8 @@ export function recoveryOfferIsStale(detail: WorkflowRunDetail, requestId: strin
   // An unaccepted request must be exactly one of the runnable choices on offer now. The id names
   // the run, phase, round, move and verdict it was made under, so a request left over from an
   // earlier stop never matches a later one, even when both have an empty verdict tag.
+  // That includes a run that is no longer stopped: it offers nothing, so nothing unaccepted is
+  // current, and a grant made under the old stop cannot reach a budget write.
   const offered = recoveryChoicesFor(detail)?.choices ?? [];
   return !offered.some((choice) => choice.mode === "session" && choice.request.parameters.requestId === requestId);
 }
@@ -830,6 +836,10 @@ export function recoveryMarkerIsCurrent(detail: WorkflowRunDetail, markerKey: st
 }
 
 function requestAccepted(detail: WorkflowRunDetail, requestId: string): boolean {
-  return detail.events.some((event) => JSON.stringify(event).includes(requestId))
-    || detail.submissions.some((submission) => submission.triggerKey.includes(requestId));
+  return detail.events.some((event) => {
+    const payload = event.payload;
+    return typeof payload === "object" && payload !== null && !Array.isArray(payload)
+      && (payload as Record<string, unknown>).requestId === requestId;
+  }) || detail.submissions.some((submission) =>
+    submission.triggerKey === requestId || submission.triggerKey.endsWith(`:${requestId}`));
 }

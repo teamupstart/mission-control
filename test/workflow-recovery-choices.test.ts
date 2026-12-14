@@ -204,9 +204,13 @@ test("an offer made while the head read clean is stale once the verdict changes,
   assert.equal(recoveryMarkerIsCurrent(pushed, offered.key), false, "its question is obsolete");
   assert.notEqual(recoveryChoicesFor(pushed)!.key, offered.key);
 
-  // Once the run is no longer stopped the request is left to the existing state checks and replay.
+  // Once the run is no longer stopped it offers nothing, so an unaccepted request is refused: a
+  // grant made under the old stop must not reach a budget write on a run that has moved on.
   const moved = spentGate();
-  moved.run.status = "running";
+  moved.run.status = "waiting_for_new_head";
+  assert.equal(recoveryOfferIsStale(moved, cleanRequest), true);
+  // Replay of a request the run did accept still reaches its recorded result.
+  moved.events = [...moved.events, { id: "e2", kind: "repair_rounds_granted", payload: { requestId: cleanRequest, rounds: 2 } } as never];
   assert.equal(recoveryOfferIsStale(moved, cleanRequest), false);
 });
 
@@ -246,4 +250,31 @@ test("a request left over from an earlier stop cannot act on a later stop with t
   const later = spentGate((d) => { d.summary.round += 1; });
   assert.ok(recoveryChoicesFor(later) !== null);
   assert.equal(recoveryOfferIsStale(later, requestId), true);
+});
+
+test("a request id that only contains an accepted id does not count as accepted", () => {
+  const clean = spentGate();
+  const requestId = (recoveryChoicesFor(clean)!.choices[0] as { request: { parameters: { requestId: string } } }).request.parameters.requestId;
+  const longer = spentGate((d) => {
+    d.inspectorGate!.inspection!.headSha = "older-head";
+    d.events = [...d.events, { id: "e3", kind: "repair_rounds_granted", payload: { requestId: `${requestId}-and-more` } } as never];
+  });
+  assert.equal(recoveryOfferIsStale(longer, requestId), true, "a longer recorded id is not this request");
+});
+
+test("a second failure in the same phase and round gets a new retry id, and a lost response keeps the same one", () => {
+  const retryId = (detail: WorkflowRunDetail) => {
+    const choice = recoveryChoicesFor(detail)!.choices.find((c) => c.id === "retry")!;
+    assert.equal(choice.mode, "session");
+    return (choice as { request: { parameters: { requestId: string } } }).request.parameters.requestId;
+  };
+  const failed = (attempts: number) => {
+    const d = blockedDetail({ phase: "infrastructure_error", round: 2 });
+    d.submissions[0]!.status = "failed" as never;
+    d.attempts = Array.from({ length: attempts }, (_, i) =>
+      ({ id: `a${i}`, nodeId: `n${i}`, state: "error", submissionId: "submission-1" })) as never;
+    return withWorkflowRecovery(d);
+  };
+  assert.equal(retryId(failed(1)), retryId(failed(1)), "the same stop resends the same id");
+  assert.notEqual(retryId(failed(1)), retryId(failed(2)), "a new failure is a new intent");
 });

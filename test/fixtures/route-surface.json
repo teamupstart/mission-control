@@ -113,7 +113,7 @@
   "GET /api/schedules": "503 {\"error\":\"Schedule service unavailable\"}",
   "GET /api/schedules/:id/occurrences": "503 {\"error\":\"Schedule service unavailable\"}",
   "GET /api/schedules/archived": "503 {\"error\":\"Schedule service unavailable\"}",
-  "GET /api/service": "200 fields{consent,daemon,foreman,healthy,installProblem,lastFailure,state}",
+  "GET /api/service": "200 fields{consent,daemon,foreman,healthy,installProblem,lastFailure,pending,state}",
   "GET /api/session-actions": "503 {\"error\":\"session action manager unavailable\"}",
   "GET /api/session-actions/:id": "503 {\"error\":\"session action manager unavailable\"}",
   "GET /api/session-actions/capabilities": "200 {\"completions\":[{\"available\":true,\"kind\":\"session_turn\",\"label\":\"Session turn finishes\",\"unavailableReason\":null},{\"available\":true,\"kind\":\"pull_request\",\"label\":\"Pull request is opened\",\"unavailableReason\":null},{\"available\":true,\"kind\":\"repo_commit\",\"label\":\"A commit lands in the checkout\",\"unavailableReason\":null}]}",

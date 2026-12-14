@@ -35,8 +35,11 @@ export function registerBackgroundServiceRoutes(app: Hono, deps: BackgroundServi
   // Restart and removal answer before they run, so a launchctl refusal cannot be in their response. It is kept
   // here, logged, and shown by the next read until another action starts.
   let lastFailure: string | null = null;
+  let pending: "restart" | "uninstall" | null = null;
   const lifecycle = (operation: string, run: () => Promise<{ ok: boolean; failures: ReadonlyArray<{ label: string; message: string }> }>) => {
     lastFailure = null;
+    // Set before the response goes out, so a poll that arrives before the work starts already sees it.
+    pending = operation === "uninstall" ? "uninstall" : "restart";
     defer(async () => {
       try {
         const result = await run();
@@ -44,6 +47,7 @@ export function registerBackgroundServiceRoutes(app: Hono, deps: BackgroundServi
       } catch (error) {
         lastFailure = error instanceof Error ? error.message : String(error);
       }
+      pending = null;
       if (lastFailure) console.error(`background service ${operation} failed: ${lastFailure}`);
     });
   };
@@ -54,7 +58,7 @@ export function registerBackgroundServiceRoutes(app: Hono, deps: BackgroundServi
     const job = (j: typeof status.daemon) => ({ label: j.label, loaded: j.loaded, pid: j.pid });
     return {
       state: status.state, healthy: status.healthy, daemon: job(status.daemon), foreman: job(status.foreman),
-      installProblem: app.ok ? null : app.message, lastFailure, consent: [...BACKGROUND_SERVICE_CONSENT],
+      installProblem: app.ok ? null : app.message, lastFailure, pending, consent: [...BACKGROUND_SERVICE_CONSENT],
     };
   };
 

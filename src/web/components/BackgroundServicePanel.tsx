@@ -128,9 +128,11 @@ export function BackgroundServicePanel(): React.JSX.Element {
    * shutting down, is not an outcome.
    */
   const settle = useCallback(async (key: Exclude<Busy, null>) => {
-    const done = (next: BackgroundServiceRead) => key === "uninstall"
+    // A healthy reply is not the end of a restart while the daemon answering still has it pending: that may be
+    // the daemon about to be replaced. A replacement starts with nothing pending.
+    const done = (next: BackgroundServiceRead) => next.pending === null && (key === "uninstall"
       ? next.state === "not-installed"
-      : next.state === "loaded" && next.healthy === true;
+      : next.state === "loaded" && next.healthy === true);
     // A fresh install is registered once launchd has the jobs, whether or not they have answered yet.
     for (let i = 0; i < (key === "install" ? 10 : 40) && alive.current; i += 1) {
       await new Promise((r) => setTimeout(r, 500));

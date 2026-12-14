@@ -37,6 +37,8 @@ export const BackgroundServiceReadSchema = z.object({
   installProblem: z.string().nullable(),
   /** What the last restart or removal, which runs after its response, reported as wrong; null when it worked. */
   lastFailure: z.string().nullable(),
+  /** A restart or removal this daemon has accepted and not finished. The answer to "is it done" cannot be inferred from a healthy reply: the daemon answering may be the one about to be replaced. */
+  pending: z.enum(["restart", "uninstall"]).nullable(),
   consent: z.array(z.string()),
 });
 export type BackgroundServiceRead = z.infer<typeof BackgroundServiceReadSchema>;

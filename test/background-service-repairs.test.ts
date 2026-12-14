@@ -403,3 +403,26 @@ test("the Background service preview is an opt-in flag that nothing but its own 
   assert.equal(flag.stage, "preview");
   assert.equal("optIn" in flag && flag.optIn, true);
 });
+
+test("a restart stays pending until its work finishes, so a healthy reply from the daemon about to be replaced does not end Settings' wait", async () => {
+  const { Hono } = await import("hono");
+  const { registerBackgroundServiceRoutes } = await import("../src/server/background-service-routes.ts");
+  const f = fixture();
+  await installService({ ...f, ld: f.fake.ld, sleep: noSleep });
+  const deferred: Array<() => Promise<unknown>> = [];
+  const app = new Hono();
+  registerBackgroundServiceRoutes(app, {
+    env: { HOME: f.home, MISSION_APP_EXECUTABLE: f.executable, MISSION_APP_ROOT: f.appRoot, MISSION_HOME: f.stateDir },
+    home: f.home, ld: f.fake.ld, health: async () => true, defer: (work) => { deferred.push(work); }, installEnabled: () => true,
+  });
+  const read = async () => (await (await app.request("/api/service")).json()) as { state: string; healthy: boolean | null; pending: string | null };
+  assert.equal((await read()).pending, null);
+  const response = await app.request("/api/service/restart", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  assert.equal(response.status, 200);
+  // The response is out and the work has not started: the daemon is still the old one, and says so.
+  const early = await read();
+  assert.equal(early.healthy, true);
+  assert.equal(early.pending, "restart", "healthy, but the restart it accepted is not done");
+  for (const work of deferred) await work();
+  assert.equal((await read()).pending, null, "done once the work has run");
+});

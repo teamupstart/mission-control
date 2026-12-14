@@ -209,7 +209,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   assert.equal(others.length, 606);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "4e6eb8958e724669dfc00bf1103a8ba800602e0e638c171bc66854c76bb46e8a");
+    "fcea5d4aa515d974b3ed8645bb1d0642822e4e7e43ba58374aa8fe6b95f898f5");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -26,7 +26,6 @@ Not here: filing the setup task and the `start` choice (phase 2), any dashboard 
 - `registerSessionHandler` (`src/server/home-dispatch/sessions.ts`) builds the answer from additive optional blocks (`trust`, `global`). The v2 launcher waits about 1.5 s for this answer (`MENU_WAIT_MS`), so the check here must never delay it noticeably.
 - A `/dispatch` route needs an entry in `HOME_DISPATCH_ROUTES` (`src/shared/home-dispatch.ts`), a delegating registration in `src/server/home-dispatch/routes.ts`, the repository from `requireHomeSession`, and updates to `test/home-dispatch-routes.test.ts` (route count), `test/fixtures/route-surface.json` (regenerate with `MISSION_UPDATE_ROUTE_SURFACE=1`) and `test/home-dispatch-schema-table.test.ts`. A flag id containing `headless` or `dispatch` fails the route test.
 - `ServerEvent` (`src/shared/types.ts`) is handled exhaustively in `src/web/useEventStream.ts`; a new event also needs a `LINE_INPUT_EVENTS` decision (`src/server/registry.ts`, `docs/agent-guides/change-contracts.md`).
-- The `attention_snoozes` table is the precedent for a "hidden until" row on the daemon's clock.
 
 ## 5. Implementation steps
 

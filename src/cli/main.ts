@@ -2,6 +2,13 @@ import { runCli } from "./index.ts";
 import type { WatchSeam } from "./commands/types.ts";
 import { createWatchSeam } from "./watch-seam.ts";
 import { canPick, terminalPicker, type PickerStreams } from "./present/picker.ts";
+import { editInEditor, editorCommand, terminalAsk } from "./present/prompt.ts";
+
+async function readAllStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+  return Buffer.concat(chunks).toString("utf8");
+}
 
 // The picker reads keys from stdin and draws on stderr, so all three must be terminals.
 const interactive = canPick({
@@ -77,6 +84,10 @@ process.exitCode = await runCli(process.argv.slice(2), {
   ...(interactive
     ? { pick: terminalPicker({ stdin: process.stdin as unknown as PickerStreams["stdin"], stderr: (text) => void process.stderr.write(text), ...(process.stderr.columns > 0 ? { columns: process.stderr.columns } : {}) }) }
     : {}),
+  ...(interactive ? { ask: terminalAsk({ stdin: process.stdin, stderr: process.stderr }) } : {}),
+  ...(interactive && editorCommand(process.env) !== null ? { edit: (initial: string) => editInEditor(process.env, initial) } : {}),
+  // Only a piped stdin is read to its end: a terminal has no end, and reading it would hang.
+  ...(process.stdin.isTTY === true ? {} : { readStdin: readAllStdin }),
   stdoutIsTty: process.stdout.isTTY === true,
   ...(process.stdout.isTTY === true && process.stdout.columns > 0 ? { columns: process.stdout.columns } : {}),
   ...(process.stdout.isTTY === true && process.stdout.rows > 0 ? { rows: process.stdout.rows } : {}),

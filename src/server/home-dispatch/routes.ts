@@ -12,7 +12,7 @@ import { intentAdoptHandler, intentEditHandler, intentReadHandler, intentStopAsk
 import { launchContextHandler } from "./launch-context.ts";
 import { dispatchOptionsHandler } from "./options.ts";
 import { readinessHandler } from "./readiness.ts";
-import { listResidentsHandler, residentActionHandler } from "./residents.ts";
+import { createProfileHandler, listResidentsHandler, profileDefaultsHandler, residentActionHandler } from "./residents.ts";
 import { sessionListHandler, sessionStreamHandler } from "./session-list.ts";
 import { registerSessionHandler } from "./sessions.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
@@ -50,6 +50,8 @@ export function registerHomeDispatchRoutes(
   app.post("/dispatch/drafts/:id/confirm", confirmDraftHandler(deps));
   app.get("/dispatch/readiness", readinessHandler(deps));
   app.get("/dispatch/residents", listResidentsHandler(deps, app));
+  app.get("/dispatch/residents/profile-defaults", profileDefaultsHandler(deps, app));
+  app.post("/dispatch/residents/profiles", createProfileHandler(deps, app));
   app.post("/dispatch/residents/:runId/:action", residentActionHandler(deps, app));
   app.get("/dispatch/tasks/:taskId/transcript", transcriptHandler(deps, app));
   app.get("/dispatch/tasks/:taskId/transcript/stream", transcriptStreamHandler(deps, app));

@@ -59,6 +59,12 @@ export interface CliIo {
   now?: () => number;
   /** The picker a command with no target opens on a terminal. Absent means this process has none. */
   pick?: Picker;
+  /** Asks one line on a terminal and answers it, or `null` when cancelled. Absent means this process cannot ask. */
+  ask?: (question: string) => Promise<string | null>;
+  /** Opens `$VISUAL` or `$EDITOR` on `initial` and answers what was saved, or `null` when it failed. Absent means this process has no editor. */
+  edit?: (initial: string) => Promise<string | null>;
+  /** Reads all of stdin as written. Absent means this process cannot read it. */
+  readStdin?: () => Promise<string>;
   /** The HTTP client a daemon-calling command uses; the global `fetch` when absent. Tests inject their own. */
   fetch?: (url: string, init?: RequestInit) => Promise<Response>;
 }

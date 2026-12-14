@@ -46,6 +46,8 @@ refused on save and at launch. Leave the Persona at **No Persona** to run a resi
 profile instructions alone. The Persona dropdown also ends in **Create a new Persona**, which
 opens a blank Persona in the Library.
 
+With the headless-mode preview on, `mctl resident create` writes a new profile from a terminal and takes the same defaults and checks; see [mctl resident create](cli.md#mctl-resident-create).
+
 Every save writes a new, immutable **revision**, compare-and-set on the revision the editor
 opened, so two windows cannot overwrite each other silently. **Archive** removes a profile from
 the list and from Dispatch and frees its name; nothing is deleted.

@@ -51,6 +51,9 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/cli/claude-cli.ts": [
     { operation: "execFile", command: "executable", contract: "resolved-path-parameter", reason: "mctl runs the claude CLI that findClaude resolved (MISSION_CLAUDE_BIN, PATH or a known install place) for its version, plugin list, install and validate calls; the CLI has no locator snapshot and uses no shell" },
   ],
+  "src/cli/present/prompt.ts": [
+    { operation: "spawn", command: "executable", contract: "operator-command", reason: "mctl opens the editor the operator named in VISUAL or EDITOR on a private temporary file; the command is the operator's own, run directly with no shell" },
+  ],
   "src/pi/mcp-client.ts": [
     { operation: "spawn", command: "runtime.command", contract: "current-runtime", reason: "Pi runs Mission's bridge with the daemon-owned runtime descriptor; explicit custom bridge overrides retain Pi's runtime" },
   ],
@@ -349,7 +352,7 @@ function validBoundaryCommand(boundary: ChildProcessBoundary): boolean {
     case "verified-migration-source":
       return boundary.command === 'join(plan.source, "Contents/MacOS/Mission Control")';
     case "operator-command":
-      return boundary.command === "runtime.command";
+      return ["runtime.command", "executable"].includes(boundary.command);
     case "resolved-path-parameter":
       return ["executable", "options.command", "gitPath"].includes(boundary.command);
     case "test-provider":

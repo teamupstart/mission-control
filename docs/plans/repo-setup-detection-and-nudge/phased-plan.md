@@ -11,7 +11,7 @@ The implementation index for [the repository setup plan](plan.md). Each phase is
 
 ## 1. Source and decisions
 
-- Source: `docs/plans/repo-setup-detection-and-nudge/plan.md`, managed plan `a6d193a9-cfda-4c6e-a929-de6a63e46143`. Revision 2 was approved as filed. Revision 3 recorded the decisions below, added the phase files, and was approved in review `68cf487e-b816-4cfb-8b50-cfa9c9542506`. Revisions 4 to 16 answer the Plan Validation workflow's repair rounds; the last row of section 2 lists each round's changes.
+- Source: `docs/plans/repo-setup-detection-and-nudge/plan.md`, managed plan `a6d193a9-cfda-4c6e-a929-de6a63e46143`. Revision 2 was approved as filed. Revision 3 recorded the decisions below, added the phase files, and was approved in review `68cf487e-b816-4cfb-8b50-cfa9c9542506`. Revisions 4 to 17 answer the Plan Validation workflow's repair rounds; the last row of section 2 lists each round's changes.
 - Decisions D1 to D7, submitted on 2026-12-12 in review `c88741fd-72c6-4685-9d94-ad31dfd91a3b`, are in `plan.md` section 10, and the requirements in `plan.md` section 3. This index applies them unchanged: Ife builds phase 4 (D3), the cut order is 3a, 2, 3b, 4 (D4), and all four phases target about 2026-12-23 (D5).
 
 ## 2. What the repository showed during phasing
@@ -29,7 +29,7 @@ Read on `main` at `97de065a5`. Each finding is the reason for a choice in a phas
 | Home dispatch's `fileTask` in `drafts.ts` is private, and the dashboard's `createTaskFromDispatch` repeats the same sequence | Phase 2 extracts one helper both callers share instead of a third copy |
 | Shared code cannot render a skill invocation | Phase 2's `repoSetupTaskIntent` takes the rendered invocation from the server |
 | Receipt wording is needed by both surfaces and both routes | Phase 1 owns `repoSetupReceipt`; no later phase writes its own wording |
-| Plan Validation repair rounds 1 to 11 (revisions 4 to 16); each phase file's audit record names the steps they changed | Round 1: the check in the gatherer, and previous-run signals beyond the marker. Revision 5: a recorded pull request is a candidate GitHub confirms. Round 2: the setup-file signal, the launch recheck, and nudging checkouts with no commit. Round 3: every HTML page complete. Round 4: `repo_setup_tasks`, `launching`, one state per refusal, phase 1 owns the marker, separate by-hand repositories. Round 5: `openPreviousSetupRun` and `findPreviousSetupRun`, `unmergedPrUrlsForTask`, one refusal shape, the receipts, the push-target check. Round 6: when the lookup runs, receipt dismissal, the stage check's full condition. Round 7: an explicit setup workflow, when each surface reflects a choice, one owner per shared doc. Round 8: repeated choices, the `existing` answer, one filing at a time. Round 9: a different choice from a stale row, Starts after a failed launch, the remote default branch, Ask again's receipt. Round 10: Start answers for an ineligible checkout and a failed check, the dashboard refetch after a refused launch, the draft requirement in the stage check, and the dashboard receipt cases. Round 11: one canonical refusal mapping, a dashboard reread for either event order, the draft line at creation, and a fake `gh` for the dashboard's refusal cases. |
+| Plan Validation repair rounds 1 to 12 (revisions 4 to 17); each phase file's audit record names the steps they changed | 1: the check in the gatherer; signals beyond the marker. 2: the setup-file signal, the launch recheck, no-commit checkouts. 3: full HTML pages. 4: `repo_setup_tasks`, `launching`, refusal states, the marker owner. 5: two lookups, `unmergedPrUrlsForTask`, one refusal shape, the push-target check. 6: lookup timing, receipt dismissal, the stage condition. 7: the explicit workflow, surface sync, doc owners. 8: repeated choices, `existing`, one filing at a time. 9: stale-row choices, failed-launch overlap, the remote default branch, Ask again. 10: ineligible checkouts, refresh after a refused launch, the draft check, receipt cases. 11: one refusal mapping, order-safe rereads, the draft line, a fake `gh`. 12: the initiating form, status events by durable identity, receipt ownership. |
 
 ## 3. Size and phase count
 
@@ -82,7 +82,7 @@ flowchart LR
 | `repo_setup_prompts` and the append-only `repo_setup_tasks` tables and their migration | 1 | 2 (writes `repo_setup_tasks` rows) | No column renamed or reused; `repo_setup_tasks` rows never updated or deleted |
 | `GET`/`POST /api/repos/setup`, `GET /api/repos/setup/never` | 1 (`start` by 2) | 3 | Shapes fixed |
 | `POST /dispatch/repo-setup` and the registration `repoSetup` block | 1 (`start` by 2) | 4 | Shapes fixed; additive optional fields only |
-| `repo_setup_changed` event | 1 | 3 | Content-free; payload fixed |
+| `repo_setup_changed` event | 1 (choices); 2 (setup-task status changes, by `repo_setup_tasks` row) | 3 | Content-free; payload fixed |
 | Pull Request stage check for setup tasks | 2 | (none) | Applies only to recorded setup tasks |
 | Every `src/modv2/` file | 4 | (none) | Owned by Ife (rule 8.1) |
 

@@ -13,17 +13,13 @@ One click, from the dashboard or a Claude Code session, files exactly one separa
 
 ## 3. Scope and non-goals
 
-In scope: `fileRepoSetupTask` and its preflight; the launch recheck in `dispatch`; `start` on `POST /api/repos/setup` and `POST /dispatch/repo-setup`; the additive shared exports for the task; the setup skill gate; the Pull Request stage check; docs.
+In scope: `fileRepoSetupTask` and its preflight; the launch recheck in `dispatch`; the setup-task status events; `start` on `POST /api/repos/setup` and `POST /dispatch/repo-setup`; the additive shared exports for the task; the setup skill gate; the Pull Request stage check; docs.
 
 Not here: any dashboard component (phase 3), any `src/modv2/` file (phase 4), the setup skill's content, a git-level push guard for any kind, and a new task kind.
 
 ## 4. Repository findings and inherited contracts
 
-- **Task creation.**
-  - Every creator ends in `TaskManager.create` (`src/server/tasks.ts`).
-  - The dashboard path is `createTaskFromDispatch` in `src/server/routes.ts`. It uses `prepareTaskRepositories`, `tasks.prepareCreationPolicy` and the workflow dispatch block.
-  - Home dispatch files through the module-private `fileTask` in `src/server/home-dispatch/drafts.ts`. It starts with `deps.tasks.dispatch(id, { overrideDisabled: true })` and stamps `stampTaskOrigin("home-session", ...)`.
-  - Do not add a third copy of that sequence. Extract what both need into one helper the filer calls, or call `createTaskFromDispatch`'s pieces directly.
+- **Task creation.** Every creator ends in `TaskManager.create` (`src/server/tasks.ts`); the dashboard path is `createTaskFromDispatch` (`src/server/routes.ts`) and home dispatch uses the module-private `fileTask` (`src/server/home-dispatch/drafts.ts`, `overrideDisabled: true`, `stampTaskOrigin`). Extract one helper both use rather than a third copy.
 - **Skill gate.** The required-skill pattern is `planDispatchBlock` (`src/server/plans/skills.ts`) with `skillInvocationForAgent` (`src/server/skills/invoke.ts`), which also renders a skill's invocation for each harness. Catalog skills live in `skills/<id>/SKILL.md` (assumption A1: id `setup`).
 - **Running `gh`.** `src/server/pr.ts` runs `gh pr list --head <branch>` in the repository root. The previous-run lookup follows its runner and timeout style, but lists every open pull request once and matches four signals.
 - **Branch names and tracked pull requests.** `slugify` (`src/server/dispatcher.ts`) cuts a title to 32 characters, so the git-fallback branch of a task titled `Set up agent context in {repoName}` always starts `harness/set-up-agent-context-in-`; a native lease names its own branch. `primaryRepoPrForTask` (`src/server/db.ts`) reads a pull request closed unmerged as `open` and returns one URL, preferring a merged one, so the candidates come from phase 1's `unmergedPrUrlsForTask` and GitHub confirms them.
@@ -52,7 +48,8 @@ Not here: any dashboard component (phase 3), any `src/modv2/` file (phase 4), th
    - **After publication.** The pull request the stage completes on must be a draft (`gh pr view --json isDraft`), or the stage fails with "Agent setup pull request must be a draft".
    - **Unchanged proof.** The stage fails with the first reason instead of passing as unchanged when the unchanged proof holds, the head differs from the base the task was provisioned from (the lease's `baseSha` or the fallback worktree's base; confirm where it is recorded), and Mission Control recorded no pull request for the task. A head equal to the provisioned base stays unchanged.
 6. **Launch recheck.** In `dispatch` (`src/server/dispatcher.ts`), beside the pinned base and the planning-skill resolution, a task that `isRepoSetupTask` reports as a setup task, however old, calls the step 2 lookup, `findPreviousSetupRun(repoRoot, { launching: taskId })`, before anything is provisioned: its own open status does not count, another open setup task does, and its own recorded pull request is a candidate. An `existing` or `open` answer, or `unknown`, throws with the reason and any URL, so the task lands in `failed` before any worktree or model turn.
-7. **Docs.** Add the "The setup task" section to `docs/repo-setup.md` (the setup task, its workflow, the preflight, the launch recheck and the stage check), and the one pointer from `docs/dispatch-and-backlog.md`. No other section of either file.
+7. **Status events.** Add `src/server/repo-setup/task-events.ts`, subscribed through `Registry.subscribe` at daemon start. For a `task_upsert` whose task `isRepoSetupTask` reports and whose status changed, or a `task_remove` of one, it emits `repo_setup_changed { repoRoot }` with the task's `repo_setup_tasks` row's `repo_root`. The label plays no part, so an operator editing it changes nothing.
+8. **Docs.** Add the "The setup task" section to `docs/repo-setup.md` (the setup task, its workflow, the preflight, the launch recheck and the stage check), and the one pointer from `docs/dispatch-and-backlog.md`. No other section of either file.
 
 ## 6. Data, API and compatibility
 
@@ -83,6 +80,7 @@ Not here: any dashboard component (phase 3), any `src/modv2/` file (phase 4), th
   - A home-session Start stamps `origin_surface = home-session`.
   - With the launch hold on, Start files the task, leaves it in the backlog and answers 200 `filed` with a receipt naming the hold.
   - A previous run's pull request that opens between filing and launch (the fake `gh` answers differently on its second call) leaves the task `failed`, and Start answers 409 `open-pr` with `url` and `task`.
+- `test/repo-setup-task-events.test.ts`: a setup task's status change, and its removal, emit `repo_setup_changed` for its repository, also after its label was removed; a non-setup task, or an upsert with no status change, emits nothing.
 - `test/repo-setup-routes.test.ts` gains `start` on both routes, including a directory that stopped being a git checkout (409 `not-applicable`) and a git failure in the check (503 `unavailable`), each with its receipt.
 - `test/repo-setup-launch-recheck.test.ts`, through the dispatcher with an injected `gh` runner and fake agents: a setup task dispatched while a previous run's pull request is open lands in `failed` with its URL and provisions no worktree; `unknown` refuses the same way, and so does another open setup task for the repository; with neither it launches; an older setup task retried after a newer one was filed is still checked; a retry whose own recorded pull request is open, with no marker, no setup branch and no setup file in the fake list, is refused on its URL alone, including when the task also has an earlier merged binding; a task that is not a setup task makes no lookup.
 - `test/workflow-repo-setup-pr-stage.test.ts`, through the manager's injectable `readUnchangedRepository` and repository-head readers:
@@ -104,7 +102,7 @@ All exit criteria in plan section 6.2. Phases 3 and 4 rebase onto this merge bef
 
 ## 9. Downstream handoff
 
-- Phases 3 and 4 may rely on `start` returning `filed` or `existing` with `task` and `receipt`, and every refusal in plan section 5's shape (409 `not-applicable`, `set-up`, `open-pr` and `no-commits`; 503 `unavailable`), each with `receipt`. A 409 `open-pr` or a 503 also carries `task` when the task was filed and its launch refused.
+- Phases 3 and 4 may rely on `repo_setup_changed` for every status change of a setup task (step 7), and on `start` returning `filed` or `existing` with `task` and `receipt`, and every refusal in plan section 5's shape (409 `not-applicable`, `set-up`, `open-pr` and `no-commits`; 503 `unavailable`), each with `receipt`. A 409 `open-pr` or a 503 also carries `task` when the task was filed and its launch refused.
 - They must not file setup tasks any other way, change the intent, or add another lookup.
 - The task label, title, branch prefix and marker are fixed after merge.
 
@@ -113,4 +111,4 @@ All exit criteria in plan section 6.2. Phases 3 and 4 rebase onto this merge bef
 - 2026-12-12, phasing: the plan's completion after-check (a durable blocker) is replaced by the Pull Request stage check. Session blockers are cleared when a task ends, and the unchanged proof would otherwise accept a push to the default branch (plan 4.3 updated).
 - 2026-12-12, phasing: `repoSetupTaskIntent` takes the rendered invocation instead of the agent, because shared code cannot import the server's skill rendering.
 - 2026-12-12, phasing: receipts come from phase 1's `repoSetupReceipt`; this phase adds no wording beyond the task title.
-- 2026-12-13, Plan Validation repair rounds 1 to 11, each recorded in `phased-plan.md` section 2: they changed sections 1 and 4, steps 1 to 7 (lookup, filer and its lock, stage check, launch recheck, docs), the tests in section 7 and the handoff in section 9. The steps above are the current text.
+- 2026-12-13, Plan Validation repair rounds 1 to 12, each recorded in `phased-plan.md` section 2: they changed sections 1 and 4, steps 1 to 8 (lookup, filer and its lock, stage checks, launch recheck, status events, docs), the tests in section 7 and the handoff in section 9. The steps above are the current text.

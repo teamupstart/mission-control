@@ -290,9 +290,18 @@ export async function playRecording(client: ListenerClient,
       const formCapture = formOnset === undefined ? undefined : feed?.captures.get(formOnset);
       const pause = formPause && setImmediate(formPause);
       let formSequence: number | undefined;
+      const drainCapture = async () => {
+        if (formOnset !== undefined) await drainFormReports();
+        if (feed && formCapture && formCapture.sentSequence === undefined && !formCapture.reportFailed) {
+          // A private backlog cannot delay ordinary settlement indefinitely.
+          // A start still queued after the drain must never reach the daemon.
+          noteReportGap(feed, formCapture);
+        }
+      };
       const invalidateForm = async () => {
-        if (feed && formOnset !== undefined && formSequence !== undefined) {
-          await drainFormReports();
+        if (!feed || formOnset === undefined || formSequence === undefined) return;
+        await drainCapture();
+        if (formCapture?.sentSequence !== undefined) {
           await sendFormInvalidation(feed, { onsetUs: formOnset, atUs: formOnset, sequence: formSequence + 1 });
         }
       };
@@ -311,13 +320,7 @@ export async function playRecording(client: ListenerClient,
         discardPreviews();
         continue;
       }
-      if (formOnset !== undefined) await drainFormReports();
-      if (feed && formCapture && formCapture.sentSequence === undefined && !formCapture.reportFailed) {
-        // A private backlog cannot hold up the ordinary final. Suppress the
-        // queued start if it still hasn't reached transport after the drain.
-        // The daemon handles an in-flight start according to arrival order.
-        noteReportGap(feed, formCapture);
-      }
+      if (formOnset !== undefined) await drainCapture();
       let response: Response | null;
       try {
         response = await client.utterance(result.text, tokenWords(result), captureRevision, capturedAt, lifetime.signal,

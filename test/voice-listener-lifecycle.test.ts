@@ -744,7 +744,8 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
   for (const waitingOnForm of [false, true]) {
     it(waitingOnForm ? "evicting a hold during form drain reports queue-full before any upload"
       : "evicting a hold whose upload is in flight says delivery is unconfirmed, not that it was not sent", async t => {
-      const peer = await armedPipe(t, "partial-hold", waitingOnForm ? { formStream: crypto.randomUUID() } : {});
+      const peer = await armedPipe(t, waitingOnForm ? "form-drain-hold" : "partial-hold",
+        waitingOnForm ? { formStream: crypto.randomUUID() } : {});
       if (waitingOnForm) peer.stallNextFormReport();
       else peer.stallNextUpload();
       const first = peer.start();

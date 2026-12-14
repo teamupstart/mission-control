@@ -2754,7 +2754,8 @@ which phrases can be joined and delivered at key-up.
 Both listeners let later captures publish their own previews while an earlier preview finishes.
 If Sherpa final recognition or upload fails, the started capture is invalidated.
 Sherpa limits how long an ordinary final waits for queued form reports. A start still
-waiting to be sent at the end of that wait is dropped, and the final is marked final-only.
+waiting to be sent when a capture settles is dropped. If the ordinary final is delivered,
+the daemon marks it final-only.
 
 The private stream holds up to 64 capture identities with up to 16,384 characters of cumulative
 text per unresolved capture. It forgets final text after delivery. Drops, revocation,
@@ -2775,7 +2776,7 @@ empty set establishes quiet. An input gap, revoked capture, failed report or mis
 acknowledgement makes the affected coverage unavailable. Swift and Sherpa can resume activity
 and confirm a fresh deadline window after a refused report. If either listener's report queue fills,
 it sends an invalidation for the affected capture after draining the queue if its start may have
-reached the daemon. Sherpa retries failed cleanup before a later check can confirm. A later
+reached the daemon. Both listeners retry failed cleanup before a later check can confirm. A later
 onset can resume reporting on the same subscription. The daemon allows five seconds
 after the deadline for the acknowledgement.
 When Sherpa receives overlapping checks, each retains its own deadline and acknowledgement.

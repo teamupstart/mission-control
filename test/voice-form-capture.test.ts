@@ -939,58 +939,71 @@ for (const scenario of ["whitespace recognition", "rejected recognition", "uploa
   });
 }
 
-test("Sherpa drops an unsent private start when the ordinary final outwaits the report queue", { timeout: 8000 }, async t => {
-  const f = fixture(t, claimFinal);
-  t.after(async () => config({ backend: "fluidaudio" }));
-  await config({ backend: "sherpa-onnx", showTranscript: false });
-  const unblock = deferred();
-  t.after(unblock.resolve);
-  let earlierAccepted = false;
-  let exhausted = false;
-  const earlierOnset = f.now() + 1000;
-  const finalOnset = earlierOnset + 1000;
-  const starts: number[] = [];
-  const client = new ListenerClient("http://localhost", join(home, "token"), async (url, init) => {
-    const path = new URL(url).pathname;
-    if (path.endsWith("/form-activity")) {
-      const report: VoiceFormActivity = JSON.parse(String(init.body));
-      if (report.phase === "start") {
-        starts.push(report.onsetUs);
-        if (report.onsetUs === earlierOnset) {
-          await unblock.promise;
-          const response = await app.request(url, init);
-          earlierAccepted = (await response.clone().json()).accepted === true;
-          return response;
+for (const discarded of [false, true]) {
+  test(discarded ? "Sherpa drops an unsent private start when recognition discards the capture"
+    : "Sherpa drops an unsent private start when the ordinary final outwaits the report queue", { timeout: 8000 }, async t => {
+    const f = fixture(t, claimFinal);
+    t.after(async () => config({ backend: "fluidaudio" }));
+    await config({ backend: "sherpa-onnx", showTranscript: false });
+    const unblock = deferred();
+    t.after(unblock.resolve);
+    let earlierAccepted = false;
+    let submittedSegment = false;
+    let uploads = 0;
+    const earlierOnset = f.now() + 1000;
+    const finalOnset = earlierOnset + 1000;
+    const reports: VoiceFormActivity[] = [];
+    const client = new ListenerClient("http://localhost", join(home, "token"), async (url, init) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith("/form-activity")) {
+        const report: VoiceFormActivity = JSON.parse(String(init.body));
+        reports.push(report);
+        if (report.phase === "start") {
+          if (report.onsetUs === earlierOnset) {
+            await unblock.promise;
+            const response = await app.request(url, init);
+            earlierAccepted = (await response.clone().json()).accepted === true;
+            return response;
+          }
         }
       }
-    }
-    if (path === "/voice/utterances") {
-      assert.deepEqual(starts, [earlierOnset], "ordinary final reaches transport while the private backlog is blocked");
-      const response = await app.request(url, init);
-      unblock.resolve();
-      await until(() => earlierAccepted, "the preceding report finishes");
-      return response;
-    }
-    return app.request(url, init);
+      if (path === "/voice/utterances") {
+        uploads++;
+        assert.deepEqual(reports.map(report => report.onsetUs), [earlierOnset],
+          "ordinary final reaches transport while the private backlog is blocked");
+        const response = await app.request(url, init);
+        unblock.resolve();
+        await until(() => earlierAccepted, "the preceding report finishes");
+        return response;
+      }
+      return app.request(url, init);
+    });
+    const playing = playRecording(client, () => ({
+      exhausted: false,
+      hostNowUs: f.now,
+      async next({ form }) {
+        if (submittedSegment) {
+          unblock.resolve();
+          await until(() => earlierAccepted, "the preceding report finishes");
+          return { done: true, value: undefined };
+        }
+        assert.ok(form);
+        f.move(2000);
+        form.activity("start", earlierOnset, earlierOnset);
+        form.activity("start", finalOnset, finalOnset);
+        submittedSegment = true;
+        return { done: false, value: { samples: new Float32Array(WINDOW), formOnset: finalOnset } };
+      },
+    }), async () => ({ text: discarded ? " " : "Steve final words", tokens: [], timestamps: [], durations: [] }));
+    await until(() => earlierAccepted, "settlement must proceed without an unbounded form drain");
+    await playing;
+    assert.deepEqual(reports.map(report => [report.phase, report.onsetUs]), [["start", earlierOnset]],
+      "the queued start cannot reach the daemon after finalization or discard");
+    const updates = f.events.filter(event => event.onsetUs === finalOnset);
+    assert.deepEqual(updates.map(event => [event.phase, event.capability]), discarded ? [] : [["final", "final-only"]]);
+    assert.equal(uploads, discarded ? 0 : 1);
   });
-  const playing = playRecording(client, () => ({
-    get exhausted() { return exhausted; },
-    hostNowUs: f.now,
-    next({ form }) {
-      assert.ok(form);
-      f.move(2000);
-      form.activity("start", earlierOnset, earlierOnset);
-      form.activity("start", finalOnset, finalOnset);
-      exhausted = true;
-      return { done: false, value: { samples: new Float32Array(WINDOW), formOnset: finalOnset } };
-    },
-  }), async () => ({ text: "Steve final words", tokens: [], timestamps: [], durations: [] }));
-  await until(() => earlierAccepted, "the ordinary final must proceed without an unbounded form drain");
-  await playing;
-  assert.deepEqual(starts, [earlierOnset], "the queued start cannot reach the daemon after its final");
-  const updates = f.events.filter(event => event.onsetUs === finalOnset);
-  assert.deepEqual(updates.map(event => [event.phase, event.capability]), [["final", "final-only"]]);
-});
+}
 
 test("Sherpa's negotiated detector reports two pauses during a stalled preview without changing final decoding", async t => {
   const f = fixture(t, claimFinal);

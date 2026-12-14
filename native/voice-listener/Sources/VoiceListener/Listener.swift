@@ -120,6 +120,8 @@ final class FormAudioFeed {
     private var onsetOverflowed = false
     private var refusedOnsetUs: Int64?
     private var unprovenThroughUs: Int64?
+    private var failedInvalidations: [Int64: Sample] = [:]
+    private var retryingInvalidation = false
     private var awaitingBoundary = false
     private var enqueued = 0
     private var completed = 0
@@ -136,7 +138,7 @@ final class FormAudioFeed {
 
     private func send(_ phase: String, atUs: Int64, text: String? = nil) {
         guard let onsetUs, !onsetOverflowed, onsetUs != refusedOnsetUs else { return }
-        if droppedReport != nil {
+        if droppedReport != nil || (sequence == 0 && failedInvalidations.count >= 64) {
             // Another phrase may begin before the backlog clears. Its start
             // cannot be reconstructed, so skip its reports through settlement.
             onsetOverflowed = true
@@ -235,6 +237,32 @@ final class FormAudioFeed {
         }
     }
 
+    private func saveInvalidationResult(_ sample: Sample, accepted: Bool) {
+        lock.withLock {
+            if accepted { failedInvalidations.removeValue(forKey: sample.onsetUs) }
+            else {
+                failedInvalidations[sample.onsetUs] = sample
+                loseCoverage(through: max(hostTimeUs(), throughUs ?? sample.atUs))
+            }
+        }
+    }
+
+    func retryInvalidation(for check: FormCaptureCheck, using post: (Sample) async -> Bool) async {
+        let sample = lock.withLock { () -> Sample? in
+            guard !retryingInvalidation, unprovenThroughUs.map({ check.openedUs > $0 }) ?? true,
+                  let next = failedInvalidations.values.min(by: { $0.onsetUs < $1.onsetUs }) else { return nil }
+            retryingInvalidation = true
+            return next
+        }
+        guard let sample else { return }
+        saveInvalidationResult(sample, accepted: await post(sample))
+        lock.withLock {
+            // The window that prompted the retry began before cleanup was proven.
+            loseCoverage(through: max(hostTimeUs(), throughUs ?? sample.atUs))
+            retryingInvalidation = false
+        }
+    }
+
     // Reports are sent in tap order. A refusal retires that capture's queued
     // samples while leaving later onsets on the same subscription reportable.
     func report(_ sample: Sample, using post: (Sample) async -> Bool) async {
@@ -243,11 +271,14 @@ final class FormAudioFeed {
                 refusedOnsetUs = sample.onsetUs
                 loseCoverage(through: max(hostTimeUs(), throughUs ?? sample.atUs))
             }
-            if sample.phase != "invalidated" {
+            if sample.phase == "invalidated" {
+                saveInvalidationResult(sample, accepted: false)
+            } else {
                 // A lost acknowledgement may have reached the daemon. The next
                 // sequence either invalidates directly or invalidates on a gap.
-                _ = await post(Sample(stream: stream, onsetUs: sample.onsetUs, atUs: sample.atUs,
-                                      sequence: sample.sequence + 1, phase: "invalidated", text: nil))
+                let invalidated = Sample(stream: stream, onsetUs: sample.onsetUs, atUs: sample.atUs,
+                                         sequence: sample.sequence + 1, phase: "invalidated", text: nil)
+                saveInvalidationResult(invalidated, accepted: await post(invalidated))
             }
         }
         let dropped = lock.withLock {
@@ -258,15 +289,17 @@ final class FormAudioFeed {
             // A dropped sequence-1 start never reached the daemon. Otherwise
             // use the first missing sequence to retire the partial capture.
             if dropped.sequence > 1, lock.withLock({ refusedOnsetUs != dropped.onsetUs }) {
-                _ = await post(Sample(stream: stream, onsetUs: dropped.onsetUs, atUs: dropped.atUs,
-                                      sequence: dropped.sequence, phase: "invalidated", text: nil))
+                let invalidated = Sample(stream: stream, onsetUs: dropped.onsetUs, atUs: dropped.atUs,
+                                         sequence: dropped.sequence, phase: "invalidated", text: nil)
+                saveInvalidationResult(invalidated, accepted: await post(invalidated))
             }
             lock.withLock { droppedReport = nil }
         }
     }
 
     private func hasReportGap(openedUs: Int64) -> Bool {
-        droppedReport != nil || onsetOverflowed || (unprovenThroughUs.map { openedUs <= $0 } ?? false) ||
+        droppedReport != nil || onsetOverflowed || retryingInvalidation || !failedInvalidations.isEmpty ||
+            (unprovenThroughUs.map { openedUs <= $0 } ?? false) ||
             (refusedOnsetUs != nil && onsetUs == refusedOnsetUs)
     }
 
@@ -1285,6 +1318,7 @@ protocol SegmentTranscriber {
                    !current.held, let feed = current.formFeed {
                     Task { [daemon] in
                         let until = check.deadlineUs + 4_000_000
+                        await feed.retryInvalidation(for: check) { await daemon.reportFormActivity($0, revision: current.revision) }
                         while !Task.isCancelled && hostTimeUs() < until && current.formFeed === feed {
                             if feed.reportingFailed(for: check) && hostTimeUs() >= check.deadlineUs { break }
                             if let coverage = feed.coverage(for: check), coverage.throughUs <= hostTimeUs() {

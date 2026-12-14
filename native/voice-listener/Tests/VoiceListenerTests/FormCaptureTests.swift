@@ -113,6 +113,39 @@ final class FormCaptureTests: XCTestCase {
         XCTAssertNil(feed.coverage(for: check), "An audio gap retires the previous watermark")
     }
 
+    func testLostStartAndInvalidationKeepLaterCoverageUnavailableUntilCleanupIsAcknowledged() async throws {
+        let feed = FormAudioFeed(stream: UUID().uuidString, held: false)
+        let start = hostTimeUs() + 10_000_000
+        let onset = start + 1_000
+        func check(_ opened: Int64, _ deadline: Int64) -> FormCaptureCheck {
+            FormCaptureCheck(id: UUID().uuidString, revision: "capture", openedUs: opened, deadlineUs: deadline)
+        }
+        feed.frame(from: start, through: start + 20_000, voiceUs: onset, newOnsetUs: onset)
+        var samples = feed.samples.makeAsyncIterator()
+        let sample = await samples.next()
+        var reports: [FormAudioFeed.Sample] = []
+        await feed.report(try XCTUnwrap(sample)) { reports.append($0); return false }
+        feed.settled(onset: onset)
+
+        feed.frame(from: start + 20_000, through: start + 40_000, voiceUs: nil, newOnsetUs: nil)
+        let first = check(start + 30_000, start + 40_000)
+        XCTAssertNil(feed.coverage(for: first), "Quiet audio cannot clear an unacknowledged invalidation")
+        await feed.retryInvalidation(for: first) { reports.append($0); return false }
+
+        feed.frame(from: start + 40_000, through: start + 60_000, voiceUs: nil, newOnsetUs: nil)
+        let second = check(start + 50_000, start + 60_000)
+        XCTAssertNil(feed.coverage(for: second), "A refused retry keeps the invalidation pending")
+        await feed.retryInvalidation(for: second) { reports.append($0); return true }
+        XCTAssertNil(feed.coverage(for: second), "The retry window began before cleanup was confirmed")
+
+        feed.frame(from: start + 60_000, through: start + 80_000, voiceUs: nil, newOnsetUs: nil)
+        let recovered = check(start + 70_000, start + 80_000)
+        XCTAssertEqual(feed.coverage(for: recovered), FormAudioCoverage(fromUs: start + 60_000, throughUs: start + 80_000))
+        XCTAssertEqual(reports.map(\.phase), ["start", "invalidated", "invalidated", "invalidated"])
+        XCTAssertEqual(reports.map(\.sequence), [1, 2, 2, 2])
+        XCTAssertEqual(Set(reports.map(\.onsetUs)), [onset])
+    }
+
     func testOverflowRetiresThePartialCaptureAndReportingResumesOnTheSameFeed() async throws {
         let feed = FormAudioFeed(stream: UUID().uuidString, held: false)
         let affected = FormCaptureCheck(id: UUID().uuidString, revision: "capture", openedUs: 0, deadlineUs: 80_000)

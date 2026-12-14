@@ -86,7 +86,12 @@ final class Segment {
     private var formFrames: Task<Void, Never>?
 
     func installFormFeed(_ feed: FormAudioFeed?) {
-        if selection == "partial-hold", let feed, let onset = heldPhrases.first?.speechStartHostUs {
+        if selection == "form-drain-hold" {
+            guard let feed, heldPhrases.isEmpty else { return }
+            let phrase = Segment("completed hold")
+            heldPhrases = [phrase]
+            onSpeechStart(phrase.speechStartHostUs)
+            let onset = phrase.speechStartHostUs
             feed.frame(from: onset, through: onset + 20_000, voiceUs: onset, newOnsetUs: onset)
             return
         }
@@ -222,6 +227,8 @@ final class Segment {
                 onSpeechStart(625)
             } else if selection == "no-speech-hold" {
                 nothingHeard = true
+            } else if selection == "form-drain-hold" {
+                // Speech starts when the private feed is installed.
             } else if selection == "partial-hold" {
                 let complete = Segment("completed hold")
                 heldPhrases = [complete]

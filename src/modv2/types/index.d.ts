@@ -35,6 +35,16 @@ declare module "claude-code" {
         calls: Record<string, { type: "proposed"; code: string } | { type: "confirmed"; code: string; ok: boolean; started: boolean; line: string } | { type: "refused"; line: string }>;
         open: string[];
       }>;
+      /**
+       * The "Added by Mission Control" band under a started task's row (hooks/launch-band.ts): the worker
+       * session each `start_dispatch` call started (from the confirm result), what the daemon said was added
+       * at that worker's launch (`null`: the read failed), and the bands that are open by tool call.
+       */
+      "launch-band": Shaped<{
+        workers: Record<string, string>;
+        contexts: Record<string, { id: string; label: string; token: string; state: "sent" | "absent" | "skipped" | "degraded"; detail: string; bytes: number | null; text: string | null; format: "markdown" | "text"; note: string | null }[] | null>;
+        open: string[];
+      }>;
     };
   }
 }

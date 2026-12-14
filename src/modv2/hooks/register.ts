@@ -48,8 +48,10 @@ import {
   headlessRefusal,
   summonLauncher,
   toggleLauncher,
+  workerLaunchSections,
 } from "./launcher.ts";
 import { noticeText, type Notice } from "./notices.ts";
+import { withLaunchBand, type BandElements } from "./launch-band.ts";
 import { trustToasts } from "./trust-notice.ts";
 import { createPoller, type Poller } from "./poller.ts";
 import { INITIAL_STATUS } from "./status.ts";
@@ -469,7 +471,8 @@ export function register(on: On, options: PluginOptions): void {
   // A display-only card for the call's row; anything it cannot read leaves the row as Claude Code draws it.
   on("ui.render", { component: "ToolUse" }, async ($, e, next) => {
     if (e.props.tool !== LAUNCHER_TOOL_ID) return next(e);
-    const drawn = await renderToolCard($, $.ui.resolve(e) as unknown as CardElements, {
+    const els = $.ui.resolve(e);
+    const drawn = await renderToolCard($, els as unknown as CardElements, {
       toolUseId: e.props.tool_use_id,
       input: e.props.input,
       output: e.props.output,
@@ -478,7 +481,14 @@ export function register(on: On, options: PluginOptions): void {
       isExpanded: e.props.isExpanded === true,
       isInterrupted: e.props.isInterrupted === true,
     }).catch(() => null);
-    return drawn ?? next(e);
+    // What Mission Control added to the started worker goes under the row, whichever way the row was drawn.
+    return withLaunchBand($, els as unknown as BandElements, drawn ?? (await next(e)), {
+      toolUseId: e.props.tool_use_id,
+      isExpanded: e.props.isExpanded === true,
+      isRunning: e.props.isRunning === true,
+      isErrored: e.props.isErrored === true,
+      isInterrupted: e.props.isInterrupted === true,
+    }, (workerSessionId) => workerLaunchSections($, workerSessionId));
   });
 
   on("command.run", { command: LAUNCHER_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : ""));

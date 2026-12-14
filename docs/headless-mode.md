@@ -304,6 +304,22 @@ A muted line under a proposal says nothing is created yet and names the reposito
 
 The confirming call carries only a code, so the mod remembers each proposal by its code when the tool runs and looks it up when the confirm row draws. Ctrl+O and `--verbose` draw the raw row as before. A row the mod cannot read with confidence, or one whose proposal it no longer remembers after a resume, is left as Claude Code draws it, so a display problem never hides a real dispatch.
 
+### Added by Mission Control, under a started task
+
+When `start_dispatch` starts a task, the daemon's confirm result (`POST /dispatch/drafts/{draftId}/confirm`) carries an optional `workerSessionId`: the worker's session id, set only when `started` is true and the daemon knows it. It is absent for a backlog task, a refused start, and from an older daemon. It is the one place a home session learns the worker's session id, and the mod keeps it in plugin state (`launch-band`) under the confirming call's `tool_use_id`.
+
+With Headless mode on, the mod then reads `GET /dispatch/workers/{workerSessionId}/launch-context` once for that worker and draws a band directly under the call's row. There is no flag. The band is read-only, and the text it shows is the daemon's own sections, never text composed in the mod, so nothing is shown that the worker did not receive.
+
+Collapsed, the band is one line with the inbox card's own words: `Added by Mission Control · standing instructions · bugfix skill · 2 context entries · contract`. A section that was skipped or sent in part comes first, in amber. Press **Show what was added** and it opens to the skipped and degraded sections' reasons first, in amber, then each sent section's text word for word under its label (**Hide what was added** closes it). A skipped section's text is never drawn, and a section with nothing sent is not named.
+
+The row stays exactly as Claude Code draws it when:
+
+- the call is running, failed or interrupted, or Ctrl+O or `--verbose` draws the row in full;
+- the confirm named no worker session (the task was saved to the backlog, did not start, or the daemon is older), or the plugin's state was lost on a resume;
+- the read failed (the daemon is down, the session is not live, the answer is one this build cannot read) or came back with nothing sent and nothing wrong.
+
+The first draw of a row starts the read and the row redraws when it lands. `test/modv2-launch-band.test.ts` covers the drawing and `src/modv2/engine-tests/launcher.test.ts` runs the tool, the daemon read and the hook, including each case above. `test/home-dispatch-drafts.test.ts` covers the daemon setting `workerSessionId` only when the task started.
+
 ## The packaged app
 
 With the `headless-mode` flag on, the desktop app stages its bundled mod to `{stateDir}/mod/` each time it starts, by writing a sibling folder and renaming it into place. Staging does not install the mod. If the installed version differs from the staged one, `mctl doctor` reports `mod-current` as failed and `mctl setup` replaces the install.

@@ -1,0 +1,76 @@
+import type { BoxProps, ButtonProps, ElementConstructor, RenderChildren, TextProps } from "claude-code";
+import type { HomeDispatchLaunchContextSection } from "@shared/home-dispatch.ts";
+import type { PaneSpan } from "../../mod/pane/roles.ts";
+import { BRAND } from "./banner.ts";
+import { LAUNCH_HEADING, budgeted, summaryTokens } from "./inbox-launch.ts";
+
+/**
+ * The "Added by Mission Control" band under a dispatched worker's task row in the home session: what
+ * Mission Control put in front of the worker at launch, in the same words as the inbox card. Display
+ * only. The sections are the daemon's own answer (`GET /dispatch/workers/{id}/launch-context`), read
+ * once per worker, so nothing here composes text and nothing is shown the worker did not receive.
+ *
+ * The worker's session id is learned in one place: the confirm result, recorded by the tool run under
+ * its `tool_use_id` (`recordWorkerSession`). A row with no record (a task that did not start, an older
+ * daemon, a resumed transcript) draws as Claude Code draws it, and so does a row whose read failed.
+ */
+
+export const SHOW_BAND = "Show what was added";
+export const HIDE_BAND = "Hide what was added";
+
+const problem = (section: HomeDispatchLaunchContextSection): boolean => section.state === "skipped" || section.state === "degraded";
+
+/** The sections in the order the open band lists them: those that went wrong first, then the rest as given. */
+export function orderedSections(sections: readonly HomeDispatchLaunchContextSection[]): HomeDispatchLaunchContextSection[] {
+  return [...sections.filter(problem), ...sections.filter((section) => !problem(section))];
+}
+
+/** The collapsed line as plain text (what a test or a screen reader gets); the tokens are the inbox card's own. */
+export function collapsedLine(sections: readonly HomeDispatchLaunchContextSection[]): string {
+  return LAUNCH_HEADING + summaryTokens(sections).map((part) => part.text).join("");
+}
+
+/** Whether the band has anything to say: a section that was sent, or one that went wrong. */
+export const hasSomethingToShow = (sections: readonly HomeDispatchLaunchContextSection[]): boolean => summaryTokens(sections).length > 0;
+
+/** The reason line for a section that went wrong: the daemon's own words, never one composed here. */
+export function problemLine(section: HomeDispatchLaunchContextSection): string {
+  const reason = section.note ?? (section.detail === "" ? null : section.detail);
+  return `! ${section.label} (${section.state})${reason === null ? "" : `: ${reason}`}`;
+}
+
+/** What the band draws with. `Button` is absent on a surface without buttons: the band then stays collapsed. */
+export interface BandElements {
+  Box: ElementConstructor<BoxProps>;
+  Text: ElementConstructor<TextProps>;
+  Button?: ElementConstructor<ButtonProps>;
+}
+
+function lineChildren(els: BandElements, sections: readonly HomeDispatchLaunchContextSection[], open: boolean): RenderChildren[] {
+  const tokens: PaneSpan[] = summaryTokens(sections);
+  return [
+    els.Text({ dimColor: true, children: open ? "▾ " : "▸ " }),
+    els.Text({ dimColor: true, bold: true, children: LAUNCH_HEADING }),
+    ...tokens.map((part) => els.Text({ ...(part.role === "waiting" ? { color: BRAND.amber } : { dimColor: true }), children: part.text })),
+  ];
+}
+
+/** The band: its line, and under it, when open, the problems and then each section's text word for word. */
+export function drawBand(els: BandElements, sections: readonly HomeDispatchLaunchContextSection[], open: boolean, onToggle: () => void): unknown {
+  const shown = open && els.Button !== undefined;
+  const line = els.Button !== undefined
+    ? els.Button({ key: "launch-band-toggle", label: shown ? HIDE_BAND : SHOW_BAND, onPress: onToggle, children: lineChildren(els, sections, shown) })
+    : els.Box({ key: "launch-band-line", flexDirection: "row", children: lineChildren(els, sections, false) });
+  const lines: RenderChildren[] = [line];
+  if (shown) {
+    const ordered = orderedSections(sections);
+    for (const section of ordered.filter(problem)) lines.push(els.Text({ color: BRAND.amber, children: problemLine(section) }));
+    for (const section of ordered) {
+      if (section.text === null || section.state === "skipped" || section.state === "absent") continue;
+      lines.push(els.Text({ bold: true, dimColor: true, children: section.label }));
+      lines.push(els.Text({ dimColor: true, children: budgeted(section.text) }));
+    }
+  }
+  return els.Box({ key: "launch-band", flexDirection: "column", children: lines });
+}
+

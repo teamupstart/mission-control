@@ -187,6 +187,16 @@ export function fetchLaunchContext(host: Fetcher, query: { taskId: string; sessi
   });
 }
 
+/** `GET /dispatch/workers/{workerSessionId}/launch-context?session=`: the same sections, for a worker named by its session id. */
+export function fetchWorkerLaunchContext(host: Fetcher, query: { workerSessionId: string; sessionId: string }): Promise<DaemonResult<HomeDispatchLaunchContext>> {
+  const params = new URLSearchParams({ session: query.sessionId });
+  const path = "/dispatch/workers/" + encodeURIComponent(query.workerSessionId) + "/launch-context?" + params.toString();
+  return call(host, path, { method: "GET" }, (v) => {
+    const parsed = HomeDispatchLaunchContextSchema.safeParse(v);
+    return parsed.success ? parsed.data : null;
+  });
+}
+
 /** `POST /dispatch/tasks/{taskId}/send`: the person's words, unchanged, to the worker. */
 export function postSend(host: Fetcher, taskId: string, body: { sessionId: string; text: string }): Promise<DaemonResult<{ ok: true; at: number }>> {
   return call(host, taskPath(taskId, "send"), { method: "POST", body }, (v) => {

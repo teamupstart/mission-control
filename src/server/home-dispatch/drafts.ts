@@ -409,8 +409,8 @@ export const confirmDraftHandler: HomeDispatchHandler = (deps): Handler => async
 
   /** Removes this draft only, never a newer one the session has created since. */
   const spend = () => { if (drafts.get(body.sessionId) === draft) drafts.delete(body.sessionId); };
-  const result = (taskId: string | null, started: boolean): HomeDispatchConfirmResult =>
-    ({ choice: body.choice, taskId, started });
+  const result = (taskId: string | null, started: boolean, workerSessionId?: string): HomeDispatchConfirmResult =>
+    ({ choice: body.choice, taskId, started, ...(started && workerSessionId ? { workerSessionId } : {}) });
   /** Remembers, from the moment the task exists, what this confirm will answer: pending until the start settles. */
   const rememberFiled = (answer: Promise<FiledAnswer>) => {
     filedConfirms.set(draft.id, { sessionId: body.sessionId, choice: body.choice, answer, at: Date.now() });
@@ -451,7 +451,7 @@ export const confirmDraftHandler: HomeDispatchHandler = (deps): Handler => async
   const launched: Promise<FiledAnswer> = deps.tasks.dispatch(filed.task.id, { overrideDisabled: true })
     .catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }))
     .then((started): FiledAnswer => started.ok
-      ? { status: 200, body: result(filed.task.id, true) }
+      ? { status: 200, body: result(filed.task.id, true, started.task.sessionId ?? undefined) }
       : { status: 409, body: { error: started.error, taskId: filed.task.id, started: false } });
   rememberFiled(launched);
   return answerFiled(await launched);

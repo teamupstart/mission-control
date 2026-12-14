@@ -116,6 +116,9 @@ test("completion help shows the install steps of every shell, and docs/cli.md ca
   for (const shell of COMPLETION_SHELLS) assert.ok(installs.some((i) => i.startsWith(`mctl completion ${shell} >`)), shell);
   // Bash has a way that needs no bash-completion package, and says so.
   assert.match(help, /~\/\.bashrc/);
+  // A redirect cannot create its folder, so help and docs both say to make it first.
+  const docsForMkdir = readFileSync(resolvePath(fileURLToPath(new URL("../docs/cli.md", import.meta.url))), "utf8");
+  for (const text of [help, docsForMkdir]) assert.match(text, /mkdir -p ~\/\.zsh\/completions/);
   // zsh needs the completion system started, in help and in the docs.
   const docsText = readFileSync(resolvePath(fileURLToPath(new URL("../docs/cli.md", import.meta.url))), "utf8");
   for (const text of [help, docsText]) assert.match(text, /fpath=\(~\/\.zsh\/completions \$fpath\)\s+autoload -Uz compinit\s+compinit/);
@@ -213,6 +216,20 @@ test("bash escapes a candidate for the quote it is inserted into, so Enter canno
     const result = spawnSync("bash", ["-c", script], { encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH}`, HOME: "/expanded-home" } });
     assert.equal(result.stdout, awkward, `quote context ${JSON.stringify(opening)}`);
   }
+});
+
+test("bash keeps a leading ~ bare in file matches so the shell still expands it", { skip: !hasShell("bash") }, () => {
+  const fake = fakeMctl("@files\\n");
+  const home = tempDir("mctl-completion-home-");
+  writeFileSync(join(home, "brief.md"), "");
+  writeFileSync(join(home, "my notes.md"), "");
+  const read = (typed: string): string[] => {
+    const script = `eval ${quoteForBash(completionScript("bash"))}; COMP_WORDS=(mctl run -f ${quoteForBash(typed)}); COMP_CWORD=3; _mctl_complete; for r in "\${COMPREPLY[@]}"; do printf '%s\\n' "$r"; eval "printf '=> %s\\n' $r"; done`;
+    return spawnSync("bash", ["-c", script], { encoding: "utf8", cwd: home, env: { PATH: `${fake.dir}:${process.env.PATH}`, HOME: home } }).stdout.split("\n").filter(Boolean);
+  };
+  // The inserted text keeps ~/, and what the shell reads back is the real path under HOME.
+  assert.deepEqual(read("~/br"), ["~/brief.md", `=> ${join(home, "brief.md")}`]);
+  assert.deepEqual(read("~/my"), ["~/my\\ notes.md", `=> ${join(home, "my notes.md")}`]);
 });
 
 test("bash completes the path after --flag= on its own", { skip: !hasShell("bash") }, () => {

@@ -61,7 +61,7 @@ _mctl_quote() {
   _mctl_quoted="$v"
 }
 _mctl_complete() {
-  local i w pre out entry value cur raw lead="" quote="" joined=0 dirs=0 matches=0
+  local i w pre head out entry value cur raw lead="" quote="" joined=0 dirs=0 matches=0
   local -a words=()
   # Bash splits a word at '=' and ':', so put --flag=value back together.
   for ((i = 0; i <= COMP_CWORD; i++)); do
@@ -116,8 +116,15 @@ _mctl_complete() {
           dirs=$((dirs + 1))
         fi
         matches=$((matches + 1))
-        _mctl_quote "$value" "$quote"
-        value="$_mctl_quoted"
+        if [[ -z "$quote" && "$value" == "~"?* ]]; then
+          # Leave a leading ~ or ~user bare so the shell still expands it, and escape the rest.
+          head="\${value%%/*}"
+          _mctl_quote "\${value#"$head"}" ""
+          value="$head$_mctl_quoted"
+        else
+          _mctl_quote "$value" "$quote"
+          value="$_mctl_quoted"
+        fi
         COMPREPLY+=("$value")
       done < <(compgen -f -- "\${cur#"$lead"}")
       continue

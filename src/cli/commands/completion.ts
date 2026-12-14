@@ -13,7 +13,10 @@ import type { CommandSpec } from "./types.ts";
 
 const USAGE = `mctl completion (${COMPLETION_SHELLS.join("|")})`;
 
-const DETAILS = `Install it once per shell. The script is printed, never written for you, so you choose where it goes:
+const DETAILS = `Install it once per shell. The script is printed, never written for you, so you choose where it goes.
+A redirect does not create the folder it writes into, so make the folder first if it is new
+(mkdir -p ~/.zsh/completions, mkdir -p ~/.config/fish/completions, or
+mkdir -p ~/.local/share/bash-completion/completions for the bash-completion option below):
 
   zsh:   mctl completion zsh > ~/.zsh/completions/_mctl
   bash:  mctl completion bash > ~/.mctl-completion.bash

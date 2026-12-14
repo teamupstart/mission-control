@@ -534,7 +534,7 @@ List resident profiles, built-in and custom, with what each is doing now. Column
 mctl completion (zsh|bash|fish)
 ```
 
-Print the tab-completion script of a shell. Nothing is written for you: the script goes to stdout and you choose where it lives, so no shell startup file is touched. Install it once per shell:
+Print the tab-completion script of a shell. Nothing is written for you: the script goes to stdout and you choose where it lives, so no shell startup file is touched. Install it once per shell. A redirect does not create the folder it writes into, so make the folder first if it is new (`mkdir -p ~/.zsh/completions`, `mkdir -p ~/.config/fish/completions`, or `mkdir -p ~/.local/share/bash-completion/completions` for the `bash-completion` option below):
 
 ```
 zsh:   mctl completion zsh > ~/.zsh/completions/_mctl

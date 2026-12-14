@@ -255,8 +255,8 @@ export async function resolveResidentMcpSet(
   return { ok: true, servers: [...chosen.values()] };
 }
 
-/** A move uses the source snapshot, never today's catalog or a same-named target server.
- * A launch-time fallback resolves that same set against the primary once. */
+/** Pinned moves carry the primary's snapshot. All-native moves carry only the
+ * custom snapshot, beside the destination's own native configuration. */
 export async function resolveMoveMcp(
   primary: ResidentProfileRevision,
   target: ResidentProfileRevision,
@@ -267,14 +267,17 @@ export async function resolveMoveMcp(
   const label = AGENT_IDENTITY[agent].label;
   const fail = (error: string): ResidentMcpResolution => ({ ok: false, error: `Cannot move to ${label}: ${error}` });
   const control = capabilitiesFor(agent).mcpSelection;
-  if (primary.mcp.nativeSources === "all" || !control) {
-    return fail("native MCP sources cannot be isolated across harnesses. Select pinned servers and relaunch.");
-  }
-  const resolved = sourceId ? null : await resolveResidentMcpSet(primary, deps);
-  if (resolved && !resolved.ok) return resolved;
   // A system fallback without a per-call gate must never receive connector
   // entries. Only the original primary harness can use this pinned set.
   const restricted = residentFallbackWithholdsMcp(primary);
+  const importsAll = primary.mcp.nativeSources === "all";
+  if (restricted && importsAll) return fail("this system resident's connector-free fallback requires pinned MCP sources.");
+  if ((target.mcp.nativeSources === "all") !== importsAll) return fail("the destination's MCP source mode differs from the pinned profile.");
+  const nativeProblem = residentNativeMcpProblem(target);
+  if (nativeProblem) return fail(nativeProblem);
+  if (!control) return fail("this harness cannot isolate a pinned resident MCP set.");
+  const resolved = sourceId ? null : await resolveResidentMcpSet(importsAll ? target : primary, deps);
+  if (resolved && !resolved.ok) return resolved;
   const returning = restricted && agent === primary.execution.agent;
   const destination = restricted ? primary.execution.agent : agent;
   const snapshot = !sourceId ? resolved?.servers : returning ? returnMcpSnapshot(sourceId)
@@ -284,7 +287,10 @@ export async function resolveMoveMcp(
   // Older connector-free fallbacks have only the active, empty snapshot.
   if (!snapshot && sourceId && returning && !primary.mcp.inheritDefaults && !primary.mcp.selected.length
     && runMcpSnapshot(sourceId)?.length === 0) return { ok: true, servers: [] };
-  if (!snapshot) return fail("missing pinned MCP snapshot. Review the connector settings and relaunch the resident.");
+  if (!snapshot) return fail(`missing ${importsAll ? "custom" : "pinned"} MCP snapshot. Review the connector settings and relaunch the resident.`);
+  if (importsAll && snapshot.some(server => server.source !== "custom")) {
+    return fail("the all-native MCP snapshot contains a global server. Relaunch the resident to rebuild its custom MCP snapshot.");
+  }
   const servers: ResidentMcpResolvedServer[] = [];
   const custom = deps.custom();
   for (const server of snapshot) {
@@ -306,6 +312,15 @@ export async function resolveMoveMcp(
     }
     // The scoped bridge supports stdio, HTTP and SSE even on stdio-only clients.
     servers.push({ ...server, transport, secrets, launcher: true });
+  }
+  // A native Claude launch checks custom names against the current global catalog.
+  // Native Codex checks against its active configuration layers in the driver.
+  if (importsAll && sourceId && servers.length > 0 && control.allNativeSources?.mechanism !== "codex-native-home") {
+    const globals = await deps.globals(agent);
+    if (globals.problem) return fail(`could not read ${label}'s global MCP servers: ${globals.problem}`);
+    const names = new Set(globals.servers.map(server => server.summary.name.toLowerCase()));
+    const collision = servers.find(server => names.has(server.name.toLowerCase()));
+    if (collision) return fail(`the custom MCP server ${collision.name} has the same name as ${label}'s global server. Rename one of them and relaunch.`);
   }
   return restricted && !returning ? { ok: true, servers: [], returnServers: servers } : { ok: true, servers };
 }

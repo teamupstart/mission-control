@@ -113,7 +113,9 @@ test("completion help shows the install steps of every shell, and docs/cli.md ca
   assert.match(help, /^usage: mctl completion \(zsh\|bash\|fish\)/);
   for (const shell of COMPLETION_SHELLS) assert.match(help, new RegExp(`mctl completion ${shell}`), shell);
   const installs = [...help.matchAll(/mctl completion (?:zsh|bash|fish) > \S+/g)].map((m) => m[0]);
-  assert.equal(installs.length, 3);
+  for (const shell of COMPLETION_SHELLS) assert.ok(installs.some((i) => i.startsWith(`mctl completion ${shell} >`)), shell);
+  // Bash has a way that needs no bash-completion package, and says so.
+  assert.match(help, /~\/\.bashrc/);
   const docs = readFileSync(resolvePath(fileURLToPath(new URL("../docs/cli.md", import.meta.url))), "utf8");
   for (const install of installs) assert.ok(docs.includes(install), install);
 });
@@ -165,7 +167,9 @@ test("the documented bash install loads the script and completes through the rea
 function fakeMctl(answer: string) {
   const dir = tempDir("mctl-completion-fake-");
   const record = join(dir, "args");
-  writeFileSync(join(dir, "mctl"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${record}"\nprintf '${answer}'\n`);
+  // The answer is written as is, so a candidate may hold any character a name can.
+  writeFileSync(join(dir, "answer"), answer.replace(/\\t/g, "\t").replace(/\\n/g, "\n"));
+  writeFileSync(join(dir, "mctl"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${record}"\ncat "${join(dir, "answer")}"\n`);
   chmodSync(join(dir, "mctl"), 0o755);
   return { dir, record, read: () => readFileSync(record, "utf8").split("\n").slice(0, -1).slice(3) };
 }
@@ -191,6 +195,21 @@ test("bash gives the engine unquoted, re-joined words, and quotes what it insert
   assert.deepEqual(fake.read(), ["run", "--repo=mis"]);
   run(["mctl", "run", "--repo", "="], 3);
   assert.deepEqual(fake.read(), ["run", "--repo="]);
+});
+
+test("bash escapes a candidate for the quote it is inserted into, so Enter cannot expand or run it", { skip: !hasShell("bash") }, () => {
+  // Dollar sign, backtick, both quotes and backslashes: each is live in some quote context.
+  const awkward = "a $HOME `id` \"q\" \\z 's";
+  const dir = tempDir("mctl-completion-quote-");
+  writeFileSync(join(dir, "answer"), awkward + "\n");
+  writeFileSync(join(dir, "mctl"), `#!/bin/sh\ncat "${join(dir, "answer")}"\n`);
+  chmodSync(join(dir, "mctl"), 0o755);
+  for (const opening of ["", '"', "'"]) {
+    // Close the quote the way a person would, then read the line back as the shell would on Enter.
+    const script = `eval ${quoteForBash(completionScript("bash"))}; COMP_WORDS=(mctl open ${quoteForBash(opening + "a")}); COMP_CWORD=2; _mctl_complete; q=${quoteForBash(opening)}; line="printf %s $q\${COMPREPLY[0]}$q"; eval "$line"`;
+    const result = spawnSync("bash", ["-c", script], { encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH}`, HOME: "/expanded-home" } });
+    assert.equal(result.stdout, awkward, `quote context ${JSON.stringify(opening)}`);
+  }
 });
 
 test("bash completes the path after --flag= on its own", { skip: !hasShell("bash") }, () => {

@@ -16,14 +16,18 @@ const USAGE = `mctl completion (${COMPLETION_SHELLS.join("|")})`;
 const DETAILS = `Install it once per shell. The script is printed, never written for you, so you choose where it goes:
 
   zsh:   mctl completion zsh > ~/.zsh/completions/_mctl
-  bash:  mctl completion bash > ~/.local/share/bash-completion/completions/mctl
+  bash:  mctl completion bash > ~/.mctl-completion.bash
   fish:  mctl completion fish > ~/.config/fish/completions/mctl.fish
 
-Then start a new shell. The bash directory is read only where the bash-completion package is
-loaded, which stock macOS bash is not; there, add eval "$(mctl completion bash)" to ~/.bashrc
-instead. zsh also needs ~/.zsh/completions on its fpath before compinit runs
-(fpath=(~/.zsh/completions $fpath) in ~/.zshrc). To load a script for one shell session, run
-eval "$(mctl completion bash)", or eval "$(mctl completion zsh)" after compinit.
+Then start a new shell. Bash does not read a file on its own: add source ~/.mctl-completion.bash
+to ~/.bashrc (or ~/.bash_profile for a login shell, as on macOS). If you already load the
+bash-completion package, save the script to its directory instead and nothing needs sourcing:
+
+  bash (bash-completion):  mctl completion bash > ~/.local/share/bash-completion/completions/mctl
+
+zsh also needs ~/.zsh/completions on its fpath before compinit runs (fpath=(~/.zsh/completions
+$fpath) in ~/.zshrc). To load a script for one shell session, run eval "$(mctl completion bash)",
+or eval "$(mctl completion zsh)" after compinit.
 
 Completion offers the commands and flags help lists, the values a flag takes, and, while Mission
 Control runs with headless mode on, session, task, workflow, model, Persona, profile and repository

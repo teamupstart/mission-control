@@ -50,8 +50,18 @@ fi
 `;
 
 const BASH = `# bash completion for mctl. Print it with: mctl completion bash
+# Escapes $1 for the quote context $2 is the opening quote of (none, ", or '), into _mctl_quoted.
+_mctl_quote() {
+  local v="$1" q="$2" bt=$'\\x60' sq="'"
+  case "$q" in
+    '"') v="\${v//\\\\/\\\\\\\\}"; v="\${v//\\"/\\\\\\"}"; v="\${v//\\$/\\\\\\$}"; v="\${v//$bt/\\\\$bt}" ;;
+    "'") v="\${v//$sq/$sq\\\\$sq$sq}" ;;
+    *) printf -v v '%q' "$v" ;;
+  esac
+  _mctl_quoted="$v"
+}
 _mctl_complete() {
-  local i w out entry value cur raw lead="" quoted=0 joined=0
+  local i w out entry value cur raw lead="" quote="" joined=0
   local -a words=()
   # Bash splits a word at '=' and ':', so put --flag=value back together.
   for ((i = 0; i <= COMP_CWORD; i++)); do
@@ -68,7 +78,7 @@ _mctl_complete() {
   done
   raw="\${words[\${#words[@]}-1]}"
   case "$raw" in
-    [\\"\\']*) quoted=1 ;;
+    [\\"\\']*) quote="\${raw:0:1}" ;;
   esac
   # Remove the shell's quoting from every word, including a quote still open on the one being typed.
   for ((i = 0; i < \${#words[@]}; i++)); do
@@ -91,14 +101,16 @@ _mctl_complete() {
     [[ -z "$entry" ]] && continue
     if [[ "$entry" == "@files" ]]; then
       while IFS= read -r value; do
-        (( quoted )) || printf -v value '%q' "$value"
+        _mctl_quote "$value" "$quote"
+        value="$_mctl_quoted"
         COMPREPLY+=("$value")
       done < <(compgen -f -- "\${cur#"$lead"}")
       continue
     fi
     value="\${entry%%$'\\t'*}"
     value="\${value#"$lead"}"
-    (( quoted )) || printf -v value '%q' "$value"
+    _mctl_quote "$value" "$quote"
+    value="$_mctl_quoted"
     COMPREPLY+=("$value")
   done <<< "$out"
 }

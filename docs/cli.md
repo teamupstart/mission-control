@@ -538,11 +538,17 @@ Print the tab-completion script of a shell. Nothing is written for you: the scri
 
 ```
 zsh:   mctl completion zsh > ~/.zsh/completions/_mctl
-bash:  mctl completion bash > ~/.local/share/bash-completion/completions/mctl
+bash:  mctl completion bash > ~/.mctl-completion.bash
 fish:  mctl completion fish > ~/.config/fish/completions/mctl.fish
 ```
 
-Then start a new shell. The bash directory is read only where the `bash-completion` package is loaded, which stock macOS bash is not. Where it is not, add `eval "$(mctl completion bash)"` to `~/.bashrc` instead. zsh also needs the directory on its `fpath` before `compinit` runs: add `fpath=(~/.zsh/completions $fpath)` to `~/.zshrc`. To load a script for one shell session only, run `eval "$(mctl completion bash)"`, or `eval "$(mctl completion zsh)"` after `compinit`. (`source <(...)` fails on the bash 3.2 that macOS ships.) `mctl completion --help` prints the same steps.
+Then start a new shell. Bash does not read a file on its own: add `source ~/.mctl-completion.bash` to `~/.bashrc` (or `~/.bash_profile` for a login shell, as on macOS). If you already load the `bash-completion` package, save the script to its directory instead and nothing needs sourcing:
+
+```
+bash (bash-completion):  mctl completion bash > ~/.local/share/bash-completion/completions/mctl
+```
+
+zsh also needs the directory on its `fpath` before `compinit` runs: add `fpath=(~/.zsh/completions $fpath)` to `~/.zshrc`. To load a script for one shell session only, run `eval "$(mctl completion bash)"`, or `eval "$(mctl completion zsh)"` after `compinit`. (`source <(...)` fails on the bash 3.2 that macOS ships.) `mctl completion --help` prints the same steps.
 
 ### What completes
 

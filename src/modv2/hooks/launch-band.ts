@@ -19,14 +19,6 @@ type Stored = ShapedValue<PluginState["mission-controller"]["launch-band"]>;
 
 /** The worker per tool call, what was read for each worker (`null`: the read failed), and the bands that are open. */
 export type BandState = Stored;
-/**
- * The plugin declaration (`types/index.d.ts`) cannot import, so it holds a structural copy of the
- * daemon's section. This fails the compile when the copy and `HomeDispatchLaunchContextSection` differ.
- */
-type SameShape<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
-const cachedSectionMatchesContract: SameShape<NonNullable<BandState["contexts"][string]>[number], HomeDispatchLaunchContextSection> = true;
-void cachedSectionMatchesContract;
-
 export const EMPTY_BAND_STATE: BandState = { workers: {}, contexts: {}, open: [] };
 
 const bandAtom = atom({ plugin: "mission-controller", key: "launch-band" } as const, EMPTY_BAND_STATE, { shape: "launch-band-1" });

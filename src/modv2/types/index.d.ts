@@ -42,7 +42,7 @@ declare module "claude-code" {
        */
       "launch-band": Shaped<{
         workers: Record<string, string>;
-        contexts: Record<string, { id: string; label: string; token: string; state: "sent" | "absent" | "skipped" | "degraded"; detail: string; bytes: number | null; text: string | null; format: "markdown" | "text"; note: string | null }[] | null>;
+        contexts: Record<string, import("../../shared/home-dispatch.ts").HomeDispatchLaunchContextSection[] | null>;
         open: string[];
       }>;
     };

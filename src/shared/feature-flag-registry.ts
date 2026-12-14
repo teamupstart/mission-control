@@ -9,6 +9,13 @@ import { TASK_PROPOSAL_CARD_FLAG } from "./task-proposal-card.ts";
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
 
+/**
+ * The one owner of the Herdr app preview's id: the Herdr app as a terminal to dispatch into, and
+ * the Mission Control panels (Inbox, Sessions, New task, status) that run Mission Control headless
+ * inside it. It needs Headless mode. See `docs/headless-mode.md#mission-control-in-the-herdr-app-preview`.
+ */
+export const HERDR_WORKERS_FLAG_ID = "herdr-workers" as const;
+
 /** The one owner of the session-awaiting flag id: the daemon gates and the dashboard import it. */
 
 export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as const;
@@ -416,6 +423,16 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Changes how a dispatch call is drawn in Claude Code. The call itself is unchanged.",
     keywords: ["headless", "dispatch", "start_dispatch", "tool call", "claude code", "card", "mod"],
+  },
+  {
+    id: HERDR_WORKERS_FLAG_ID,
+    label: "Mission Control in the Herdr app",
+    description:
+      "Experimental. Adds the Herdr app as a terminal to dispatch into, and runs Mission Control headless inside it: an Inbox panel that answers what needs you, a Sessions panel that follows every task, a New task dialog and a status bar. Add the panels from Settings > Setup. Needs Headless mode.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Lets Mission Control start terminals in the Herdr app and answer requests from its panels.",
+    keywords: ["herdr", "herdr app", "hc", "panels", "inbox", "sessions", "new task", "terminal", "headless", "layout"],
   },
   {
     id: "task-shaping",

@@ -1,5 +1,8 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import type { TerminalTargetView } from "@shared/terminal.ts";
+import { resolveFeatureFlag } from "@shared/feature-flags.ts";
+import { terminalPreviewHidden, terminalPreviewsKey } from "@shared/terminal-previews.ts";
+import { FeatureFlagsContext } from "../useFeatureFlag.ts";
 import { fetchTerminalTargets } from "./api.ts";
 
 /**
@@ -28,6 +31,7 @@ let inFlight: Promise<TerminalTargetView[] | null> | null = null;
  * answer into `cached`, and clears the `inFlight` belonging to the newer one.
  */
 let generation = 0;
+let cachedPreviews: string | undefined;
 
 /** Drop the memo, so a test - or a manual refresh - starts from nothing. */
 export function forgetTerminalTargets(): void {
@@ -75,21 +79,30 @@ export interface TerminalTargetsState {
  * default - reads once and keeps the TTL, which is what every other consumer wants.
  */
 export function useTerminalTargets(revision = 0): TerminalTargetsState {
+  const flags = useContext(FeatureFlagsContext);
+  const flagOn = (id: Parameters<typeof resolveFeatureFlag>[0]) => resolveFeatureFlag(id, flags);
+  const previews = terminalPreviewsKey(flagOn);
   const [state, setState] = useState<TerminalTargetsState>(() => ({
     targets: cached?.targets ?? null,
     failed: false,
   }));
   useEffect(() => {
     let live = true;
-    if (revision > 0) forgetTerminalTargets();
+    if (revision > 0 || cachedPreviews !== previews) {
+      forgetTerminalTargets();
+      cachedPreviews = previews;
+    }
     void loadTerminalTargets().then((targets) => {
       if (live) setState({ targets, failed: targets === null });
     });
     return () => {
       live = false;
     };
-  }, [revision]);
-  return state;
+  }, [revision, previews]);
+  // A reading taken before a preview was switched off can still list it until the refetch lands.
+  return state.targets?.some(({ id }) => terminalPreviewHidden(id, flagOn))
+    ? { ...state, targets: state.targets.filter(({ id }) => !terminalPreviewHidden(id, flagOn)) }
+    : state;
 }
 
 /**

@@ -94,7 +94,12 @@ export function fakeTerminals(
   third: Multiplexer = fakeMultiplexer({ id: "herdr", label: "Herdr" }),
 ): TerminalDeps {
   return {
-    multiplexers: { tmux: mux, herdr: third, cmux: second },
+    multiplexers: {
+      tmux: mux,
+      herdr: third,
+      "herdr-app": fakeMultiplexer({ id: "herdr-app", label: "Herdr app" }),
+      cmux: second,
+    },
     emulators: {
       wezterm: emu, ghostty: secondEmu, iterm: thirdEmu,
       "macos-terminal": fakeEmulator({ id: "macos-terminal", label: "macOS Terminal" }),

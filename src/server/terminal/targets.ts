@@ -207,7 +207,7 @@ export function terminalTargetViews(
   const views: TerminalTargetView[] = [];
   for (const id of MULTIPLEXER_IDS) {
     const mux = deps.multiplexers[id];
-    if (mux) views.push({ id, ...multiplexerView(mux, deps) });
+    if (mux && mux.bin.enabled?.() !== false) views.push({ id, ...multiplexerView(mux, deps) });
   }
   for (const id of EMULATOR_IDS) {
     const emulator = deps.emulators[id];

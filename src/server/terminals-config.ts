@@ -10,6 +10,9 @@ import {
   type MultiplexerId,
 } from "@shared/terminal.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
+import { HERDR_WORKERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { featureEnabled } from "./feature-flags/index.ts";
+import { bindHerdrAppPreviewGate } from "./terminal/herdr-app.ts";
 import { defaultTerminalDeps, type TerminalDeps } from "./terminal/registry.ts";
 import {
   defaultTerminalTargetDeps,
@@ -97,6 +100,11 @@ export function focusEmulatorFor(id: MultiplexerId): EmulatorId | null {
  * Composing at module scope is safe because `focusEmulatorFor` is a function: what is bound
  * is the act of reading, not a value read.
  */
+// Bound once, for every registry instance: dispatch homes, discovery and the chooser each reach
+// the Herdr app through a different registry, and one of them reading a stale gate is a
+// dispatch refused as disabled while the preview is on.
+bindHerdrAppPreviewGate(() => featureEnabled(HERDR_WORKERS_FLAG_ID));
+
 export const configuredTerminalDeps: TerminalDeps = {
   ...defaultTerminalDeps,
   focusEmulator: focusEmulatorFor,

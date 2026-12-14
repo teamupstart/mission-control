@@ -108,7 +108,7 @@ export interface CliIo {
 }
 
 /** The phase that fills a stub; the registry test pins it so no command is left unowned. */
-export type CommandOwner = "P10" | "P13" | "P14";
+export type CommandOwner = "P10" | "P13" | "P14" | "herdr";
 
 export interface CommandSpec {
   name: string;

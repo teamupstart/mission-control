@@ -1,6 +1,6 @@
 import type { FlagSpec } from "../args.ts";
 import { readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
-import { HomeDispatchGlobalSchema, type HomeDispatchGlobal } from "../../shared/home-dispatch.ts";
+import { HomeDispatchForemanSchema, HomeDispatchGlobalSchema, type HomeDispatchForeman, type HomeDispatchGlobal } from "../../shared/home-dispatch.ts";
 import { statusLine, statusLines } from "../../shared/home-dispatch-status.ts";
 import { nearest } from "../present/suggest.ts";
 import type { CommandSpec } from "./types.ts";
@@ -15,13 +15,15 @@ const FLAG_SPECS: readonly FlagSpec[] = [{ name: "json", takesValue: false }, { 
 const FLAGS = new Set(FLAG_SPECS.map((f) => "--" + f.name));
 
 /** The global block from the daemon, or why there is none, in words a person can act on. */
-type GlobalReading = { global: HomeDispatchGlobal } | { problem: string };
+type GlobalReading = { global: HomeDispatchGlobal; foreman?: HomeDispatchForeman } | { problem: string };
 
 async function readGlobal(io: Parameters<CommandSpec["run"]>[1]): Promise<GlobalReading> {
   const reading = await readDaemon(io, `/dispatch/inbox?repo=${encodeURIComponent("*")}`, STATUS_TIMEOUT_MS);
   if (!reading.ok) return { problem: reading.problem };
-  const parsed = HomeDispatchGlobalSchema.safeParse((reading.body as { global?: unknown } | null)?.global);
-  return parsed.success ? { global: parsed.data } : { problem: UNREADABLE_ANSWER_PROBLEM };
+  const body = reading.body as { global?: unknown; foreman?: unknown } | null;
+  const parsed = HomeDispatchGlobalSchema.safeParse(body?.global);
+  const foreman = HomeDispatchForemanSchema.safeParse(body?.foreman);
+  return parsed.success ? { global: parsed.data, ...(foreman.success ? { foreman: foreman.data } : {}) } : { problem: UNREADABLE_ANSWER_PROBLEM };
 }
 
 export const command: CommandSpec = {
@@ -47,7 +49,8 @@ export const command: CommandSpec = {
       return 1;
     }
     const global = reading.global;
-    if (args.includes("--json")) io.stdout(`${JSON.stringify(global)}\n`);
+    // Foreman rides beside the counts for a program that draws its health (the Herdr app's status bar).
+    if (args.includes("--json")) io.stdout(`${JSON.stringify(reading.foreman ? { ...global, foreman: reading.foreman } : global)}\n`);
     else if (args.includes("--line")) io.stdout(`${statusLine(global)}\n`);
     else io.stdout(`${statusLines(global).join("\n")}\n`);
     return 0;

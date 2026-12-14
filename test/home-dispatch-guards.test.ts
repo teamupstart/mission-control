@@ -23,7 +23,7 @@ test("guard 2: the route oracle's Focus and terminal entries are the ones `main`
   // be a deliberate edit of this table, not a side effect of regenerating the oracle.
   const recorded: Record<string, string> = {
     "GET /api/terminal-targets": "200 fields{targets}",
-    "GET /api/terminals/config": "200 {\"externalSessions\":false,\"multiplexerTerminal\":{\"cmux\":null,\"herdr\":null,\"tmux\":null}}",
+    "GET /api/terminals/config": "200 {\"externalSessions\":false,\"multiplexerTerminal\":{\"cmux\":null,\"herdr\":null,\"herdr-app\":null,\"tmux\":null}}",
     "POST /api/sessions/:id/focus": "404 {\"error\":\"no such session\"}",
     "PUT /api/terminals/config": "400 {\"error\":\"[\\n  {\\n    \\\"code\\\": \\\"custom\\\",\\n    \\\"path\\\": [],\\n    \\\"message\\\": \\\"empty config update\\\"\\n  }\\n]\"}",
   };
@@ -48,7 +48,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `GET /dispatch/residents/profiles` and `POST /dispatch/residents/profiles/:id/launch` for `mctl resident ls` and `start`.
   // `GET /dispatch/workers/:workerSessionId/launch-context` for a headless dispatcher reading a worker's launch context.
   // `POST /dispatch/workflow-fixes` for running a fix a blocked workflow run offers in the inbox.
-  assert.equal(dispatch.length, 39);
+  // The Herdr app's four panel routes under /dispatch/herdr/.
+  assert.equal(dispatch.length, 43);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
@@ -240,6 +241,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Automatic worktree cleanup adds GET /api/worktrees/automatic-cleanup/held, which answers 404
   // with `automatic-worktree-cleanup` off, and POST /api/worktrees/automatic-cleanup/{run,held/:id/restore},
   // which refuse a request that is not a trusted loopback JSON request with 403.
+  // The Herdr app terminal adds a `herdr-app` key to GET /api/terminals/config and to the backend
+  // lists in schema errors (no new route outside /dispatch).
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   assert.equal(others.length, 615);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
@@ -256,7 +259,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/health now advertises workflow-evidence-replacements-v1 for explicit proof replacement.
   // Editable intent now reaches the seven dashboard handlers by default, including the Foreman-only mismatch routes.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "34b6a3a5a40487c40e41f9f9ae3530d1cb59254c54f9d75c9ae5e07607aa6e55");
+    "7be61155f14f1f3c675c0a3f70e2bf91f993307f6e3192278e89162c8ffb8e87");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -27,6 +27,7 @@ const OWNERS: Record<string, string> = {
   get: "P10", ls: "P10", resident: "P10", open: "P10", complete: "P10", completion: "P10", kill: "P10", describe: "P10", logs: "P10", status: "P10", config: "P10",
   run: "P13", claude: "P13", daemon: "P13", service: "P13",
   setup: "P14", trust: "P14", doctor: "P14",
+  herdr: "herdr",
 };
 
 test("the registry lists every spec 7.13 command once, each with its owner", () => {
@@ -36,7 +37,7 @@ test("the registry lists every spec 7.13 command once, each with its owner", () 
 });
 
 // P14 replaced `setup` and `doctor`; their behavior is pinned in home-dispatch-setup-doctor.test.ts.
-const REPLACED = new Set(["setup", "doctor", "status", "trust", "service", "ls", "get", "resident", "open", "run", "complete", "completion", "kill"]);
+const REPLACED = new Set(["setup", "doctor", "status", "trust", "service", "ls", "get", "resident", "open", "run", "complete", "completion", "kill", "herdr"]);
 for (const command of COMMANDS.filter((c) => !REPLACED.has(c.name))) {
   test(`mctl ${command.name} is a stub that says not implemented and exits 1`, async () => {
     const { io, out, err } = capture();

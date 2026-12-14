@@ -29,7 +29,7 @@
  * report - but the order is what decides it if they ever do, and it should not be decided by
  * which line came first.
  */
-export const MULTIPLEXER_IDS = ["tmux", "herdr", "cmux"] as const;
+export const MULTIPLEXER_IDS = ["tmux", "herdr", "herdr-app", "cmux"] as const;
 
 export type MultiplexerId = (typeof MULTIPLEXER_IDS)[number];
 

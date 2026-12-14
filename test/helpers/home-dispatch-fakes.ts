@@ -29,6 +29,7 @@ import {
 import { SessionListSchema } from "../../src/shared/home-dispatch-sessions.ts";
 import { HomeDispatchRetroResultSchema } from "../../src/shared/home-dispatch-retro.ts";
 import { NewResidentProfileSettingsSchema, residentNewProfileDefaults } from "../../src/shared/residents.ts";
+import { HerdrBoardAnswerSchema, HerdrOpenResultSchema, HerdrRequestTextSchema, HerdrTreeSchema } from "../../src/shared/herdr-tree.ts";
 import { DispatchIntentAdoptSchema, DispatchIntentStopAskingSchema, IntentEditSchema } from "../../src/shared/protocol.ts";
 import {
   HOME_DISPATCH_ROUTES,
@@ -366,6 +367,10 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "POST /dispatch/workflow-fixes": json({
     ok: true, fixId: "grant-rounds", runId: "run-1", idempotent: false, rounds: 2, status: "waiting_for_session", phase: "pr_handoff",
   }),
+  "GET /dispatch/herdr/tree": json({ seq: 1, needsYou: [], groups: [], dashboardUrl: "http://127.0.0.1:7317/" }),
+  "POST /dispatch/herdr/answers": json(CANNED_RECEIPT),
+  "GET /dispatch/herdr/requests/:reviewId": json({ title: "Keep the cache?", text: "Keep it, or drop it?" }),
+  "POST /dispatch/herdr/sessions/:id/open": json({ ok: true, opened: false, terminal: "terminal-1" }),
 };
 
 /** The response each route's canned reply must satisfy; the stream has none. */
@@ -410,6 +415,10 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "POST /dispatch/tasks/:taskId/intent-stop-asking": HomeDispatchIntentStopAskingResultSchema,
   "POST /dispatch/tasks/:taskId/adopt-intent": HomeDispatchIntentAdoptResultSchema,
   "POST /dispatch/workflow-fixes": HomeDispatchFixResultSchema,
+  "GET /dispatch/herdr/tree": HerdrTreeSchema,
+  "POST /dispatch/herdr/answers": HomeDispatchReceiptSchema,
+  "GET /dispatch/herdr/requests/:reviewId": HerdrRequestTextSchema,
+  "POST /dispatch/herdr/sessions/:id/open": HerdrOpenResultSchema,
 };
 
 /** The request body each POST route accepts. The fake answers 400 to one that does not parse. */
@@ -430,6 +439,7 @@ export const ROUTE_REQUEST_SCHEMAS: Partial<Record<FakeRouteKey, ZodType>> = {
   "POST /dispatch/tasks/:taskId/intent-stop-asking": DispatchIntentStopAskingSchema,
   "POST /dispatch/tasks/:taskId/adopt-intent": DispatchIntentAdoptSchema,
   "POST /dispatch/workflow-fixes": HomeDispatchFixRequestSchema,
+  "POST /dispatch/herdr/answers": HerdrBoardAnswerSchema,
 };
 
 /**

@@ -1,5 +1,5 @@
 import type { Hono, MiddlewareHandler } from "hono";
-import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { HEADLESS_MODE_FLAG_ID, HERDR_WORKERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { checkToken } from "../auth.ts";
 import { requireFeature } from "../feature-flags/index.ts";
 import { catalogHandler } from "./catalog.ts";
@@ -8,6 +8,7 @@ import { sendHandler, transcriptHandler, transcriptStreamHandler } from "./chat.
 import { configHandler } from "./config.ts";
 import { confirmDraftHandler, createDraftHandler, updateDraftHandler } from "./drafts.ts";
 import { workflowFixHandler } from "./fixes.ts";
+import { herdrAnswerHandler, herdrOpenHandler, herdrRequestHandler, herdrTreeHandler } from "./herdr.ts";
 import { inboxHandler } from "./inbox.ts";
 import { openAckStatusHandler } from "./open-acks.ts";
 import { openTargetsHandler } from "./open-targets.ts";
@@ -46,6 +47,9 @@ export function registerHomeDispatchRoutes(
     await next();
   };
   app.use("/dispatch/*", requireLoopback, requireFeature(HEADLESS_MODE_FLAG_ID), requireToken);
+
+  // The Herdr app's panels: a preview of their own on top of Headless mode, read for each request.
+  app.use("/dispatch/herdr/*", requireFeature(HERDR_WORKERS_FLAG_ID));
 
   app.post("/dispatch/sessions", registerSessionHandler(deps));
   app.get("/dispatch/sessions", sessionListHandler(deps));
@@ -86,4 +90,8 @@ export function registerHomeDispatchRoutes(
   app.post("/dispatch/tasks/:taskId/intent", intentEditHandler(deps));
   app.post("/dispatch/tasks/:taskId/intent-stop-asking", intentStopAskingHandler(deps));
   app.post("/dispatch/tasks/:taskId/adopt-intent", intentAdoptHandler(deps));
+  app.get("/dispatch/herdr/tree", herdrTreeHandler(deps));
+  app.post("/dispatch/herdr/answers", herdrAnswerHandler(deps));
+  app.get("/dispatch/herdr/requests/:reviewId", herdrRequestHandler(deps));
+  app.post("/dispatch/herdr/sessions/:id/open", herdrOpenHandler(deps));
 }

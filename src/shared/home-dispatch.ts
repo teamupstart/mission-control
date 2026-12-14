@@ -118,12 +118,30 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
    * still parses; absent means off.
    */
   dispatchCard: z.boolean().optional(),
+  /**
+   * Whether the Mission Control panels are installed in the Herdr app with the `herdr-workers` preview on, so
+   * a session running in a Herdr app terminal shows its sessions there and draws no inbox pane
+   * (`boardReplacesInbox`). Optional so an older daemon's answer still parses; absent means off.
+   */
+  herdrAppBoard: z.boolean().optional(),
   /** The start-up banner as plain lines (7.21), present only for a `startup` registration. Additive. */
   banner: z.array(z.string()).optional(),
   /** The repository's workflow trust (`src/server/home-dispatch/trust.ts`); absent outside a repository or from an older daemon. */
   trust: HomeSessionTrustSchema.optional(),
 });
 export type HomeSessionRegistrationAnswer = z.infer<typeof HomeSessionRegistrationAnswerSchema>;
+
+/** Set in every Herdr app terminal (herdr-core's terminal id): a session that sees it runs in the app. */
+export const HERDR_APP_TERMINAL_ENV = "HC_TERMINAL_ID";
+
+/**
+ * Whether the Herdr app's Mission Control panels stand in for the Claude Code inbox pane: the
+ * daemon says the panels are installed, and this session runs in one of the app's terminals
+ * (`terminalId`, the session's `HERDR_APP_TERMINAL_ENV`). One list of sessions, not two.
+ */
+export function boardReplacesInbox(answer: Pick<HomeSessionRegistrationAnswer, "herdrAppBoard">, terminalId: string | undefined): boolean {
+  return answer.herdrAppBoard === true && Boolean(terminalId);
+}
 
 /**
  * The oldest mod API this daemon serves; the registration answer's `minModApi` (7.2). 2 because an
@@ -1057,6 +1075,11 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "POST", path: "/dispatch/tasks/:taskId/adopt-intent", owner: "editable-intent" },
   // Run one fix a blocked workflow run offered in the inbox (`run.fixes`).
   { method: "POST", path: "/dispatch/workflow-fixes", owner: "workflow-fixes" },
+  // The Herdr app's panels (docs/plans/herdr-app-headless): gated by the `herdr-workers` preview as well.
+  { method: "GET", path: "/dispatch/herdr/tree", owner: "herdr-app" },
+  { method: "POST", path: "/dispatch/herdr/answers", owner: "herdr-app" },
+  { method: "GET", path: "/dispatch/herdr/requests/:reviewId", owner: "herdr-app" },
+  { method: "POST", path: "/dispatch/herdr/sessions/:id/open", owner: "herdr-app" },
 ] as const;
 
 /* ---------------------------------------------------------------- step launcher facts */

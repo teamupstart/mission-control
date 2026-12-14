@@ -136,6 +136,21 @@ test("mctl status prints human, --json and --line forms from one daemon read", a
   assert.equal(line.out.join(""), "Mission Control  3 running · 1 waiting · 4/20 slots\n");
 });
 
+test("mctl status --json carries Foreman's presence beside the counts, for a program that draws its health", async () => {
+  const foreman = { enabled: true, running: false };
+  const withForeman = capture(answer({ global: sample, foreman }));
+  assert.equal(await runCli(["status", "--json"], withForeman.io), 0);
+  assert.deepEqual(JSON.parse(withForeman.out.join("")), { ...sample, foreman });
+
+  const unreadable = capture(answer({ global: sample, foreman: "yes" }));
+  assert.equal(await runCli(["status", "--json"], unreadable.io), 0);
+  assert.deepEqual(JSON.parse(unreadable.out.join("")), sample, "an answer this mctl cannot read adds nothing");
+
+  const human = capture(answer({ global: sample, foreman }));
+  assert.equal(await runCli(["status"], human.io), 0);
+  assert.equal(human.out.join(""), `${statusLines(sample).join("\n")}\n`, "the human form is unchanged");
+});
+
 test("mctl status fails quietly for a program, and says why for a person", async () => {
   const down = async () => { throw new Error("ECONNREFUSED"); };
   for (const flag of ["--line", "--json"]) {

@@ -124,6 +124,7 @@ test("every registered backend gets a row, multiplexers first, unavailable ones 
       multiplexers: {
         tmux: recordingMux().backend,
         herdr: recordingMux({ mux: { id: "herdr", label: "Herdr" } }).backend,
+        "herdr-app": recordingMux({ mux: { id: "herdr-app", label: "Herdr app" } }).backend,
         cmux: recordingMux({ sessions: { attachArgv: null }, mux: { id: "cmux", label: "cmux" } })
           .backend,
       },

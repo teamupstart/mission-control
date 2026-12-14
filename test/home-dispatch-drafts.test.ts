@@ -68,7 +68,7 @@ const tmux = fakeMultiplexer({
 });
 const focusTerminals = {
   ...configuredTerminalDeps,
-  multiplexers: { tmux, herdr: fakeMultiplexer({ id: "herdr" }), cmux: fakeMultiplexer({ id: "cmux" }) },
+  multiplexers: { tmux, herdr: fakeMultiplexer({ id: "herdr" }), "herdr-app": fakeMultiplexer({ id: "herdr-app" }), cmux: fakeMultiplexer({ id: "cmux" }) },
   emulators: { ...configuredTerminalDeps.emulators, wezterm: fakeIterm, ghostty: fakeIterm, iterm: fakeIterm },
   installed: () => true,
 };

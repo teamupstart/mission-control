@@ -19,7 +19,7 @@ import {
 } from "./helpers/home-dispatch-fakes.ts";
 
 const concrete = (path: string) =>
-  path.replace(":id", "draft-1").replace(":runId", "run-1").replace(":action", "pause").replace(":taskId", "mc-91c2");
+  path.replace(":id", "draft-1").replace(":reviewId", "review-1").replace(":runId", "run-1").replace(":action", "pause").replace(":taskId", "mc-91c2");
 const keys = HOME_DISPATCH_ROUTES.map((r) => `${r.method} ${r.path}` as FakeRouteKey);
 
 /** A body each POST route's request schema accepts. */
@@ -43,6 +43,7 @@ const BODIES: Partial<Record<FakeRouteKey, unknown>> = {
   "POST /dispatch/tasks/:taskId/intent-stop-asking": { enabled: true },
   "POST /dispatch/tasks/:taskId/adopt-intent": { expectedObjectiveVersion: 2 },
   "POST /dispatch/workflow-fixes": { sessionId: FAKE_SESSION_ID, taskId: "task-1", runId: "run-1", fixId: "grant-rounds", requestId: "recovery-run-1:round_limit:2-grant-rounds" },
+  "POST /dispatch/herdr/answers": { key: "board-key", answer: { action: "answer", taskId: "mc-91c2", reviewId: "review-1", option: "Keep" } },
 };
 
 test("the fake daemon has a canned reply and a response schema for every /dispatch route", () => {

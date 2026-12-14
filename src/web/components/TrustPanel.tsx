@@ -38,6 +38,7 @@ import {
   mergeBlindSpots,
   mergeGrantTitle,
   planBatchAdd,
+  sameRepoPath,
   trustMatrix,
   type AddGroup,
   type ChecksArmedReading,
@@ -705,7 +706,10 @@ export function TrustPanel({
       ok = await inspector.update({ repoAllowlist: plan.repoAllowlist });
     } else {
       if (!shipping.config) return;
-      ok = await shipping.update({ repoAllowlist: plan.repoAllowlist });
+      // A row stands for every spelling of its path once folders are on (`trustMatrix`), so a
+      // revoke takes them all rather than leaving one granting unseen.
+      const next = foldersOn && on ? shippingRef.current.filter((p) => !sameRepoPath(p, repo)) : plan.repoAllowlist;
+      ok = await shipping.update({ repoAllowlist: next });
     }
     // Retire the staged entry ONLY after the grant write is confirmed: pruning it
     // eagerly would, on a rejected write, leave the repo in no allowlist AND no longer
@@ -740,14 +744,17 @@ export function TrustPanel({
     if (row.source.merge === "own" && shipping.config) {
       if (foldersOn) {
         // Said plainly if it does not land, since the other grants already went.
-        const merged = await shipping.update({ repoAllowlist: shippingRef.current.filter((p) => p !== row.repo) });
+        const merged = await shipping.update({ repoAllowlist: shippingRef.current.filter((p) => !sameRepoPath(p, row.repo)) });
         if (!merged) setGrantError("Removed the other grants, but YOLO merges could not be revoked. Click its cell to try again.");
       } else {
         void shipping.update({ repoAllowlist: shippingRef.current.filter((p) => p !== row.repo) });
       }
     }
-    if (stagedRef.current.includes(row.repo)) {
-      void updateUiConfig({ trustStaged: stagedRef.current.filter((p) => p !== row.repo) });
+    const stagedHere = foldersOn
+      ? (p: string): boolean => sameRepoPath(p, row.repo)
+      : (p: string): boolean => p === row.repo;
+    if (stagedRef.current.some(stagedHere)) {
+      void updateUiConfig({ trustStaged: stagedRef.current.filter((p) => !stagedHere(p)) });
     }
   }
 

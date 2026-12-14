@@ -526,6 +526,36 @@ test.describe("the trusted folder rows", () => {
     await expect(dashboard.getByText(refusal)).toHaveCount(0);
   });
 
+  test("a repository stored with and without a trailing slash is one row, and removing it leaves no spelling behind", async ({ dashboard, daemon }) => {
+    // Any trusted folder turns on the matrix's folder handling; this one covers nothing here.
+    const { folder } = repositoryFolder(["api"]);
+    await indexDirectory(daemon, folder);
+    await daemonApi(daemon, "/api/trust/folders", { path: folder }, "POST");
+    // demo-repo's own grants, its YOLO merges stored with a trailing slash.
+    for (const owner of ["foreman", "workflows", "inspector"]) {
+      await daemonApi(daemon, `/api/${owner}/config`, { repoAllowlist: [folder, daemon.repo] }, owner === "workflows" ? "PATCH" : "PUT");
+    }
+    await daemonApi(daemon, "/api/shipping/config", { autoMerge: true, repoAllowlist: [`${daemon.repo}/`] }, "PUT");
+    await dashboard.setViewportSize({ width: 1440, height: 900 });
+    await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
+    // The fixture opened the dashboard before the lists were seeded; reload so the row is drawn
+    // from them.
+    await dashboard.reload();
+    const { table } = panes(dashboard);
+
+    // One row, holding every grant either spelling holds - and no false blind spot, since its own
+    // GitHub Inspector grant reviews it.
+    for (const grant of ["Foreman sends live", "Workflows act", "GitHub Inspector posts reviews", "YOLO merges"]) {
+      await expect(table.getByRole("button", { name: new RegExp(`^Revoke: ${grant} for ${daemon.repo}/?$`) })).toHaveCount(1);
+    }
+    await expect(table.getByRole("button", { name: new RegExp(`^Remove every grant for ${daemon.repo}/?$`) })).toHaveCount(1);
+    await expect(dashboard.locator(".trust-trap-note")).toHaveCount(0);
+
+    await table.getByRole("button", { name: new RegExp(`^Remove every grant for ${daemon.repo}/?$`) }).click();
+    await expectAllowlists(daemon.baseURL, [folder], []);
+    await expect(table.getByRole("button", { name: new RegExp(`^Remove every grant for ${daemon.repo}/?$`) })).toHaveCount(0);
+  });
+
   test("a refused Grant the review changes nothing, says why, and grants it on retry", async ({ dashboard, daemon }) => {
     // The blind spot: YOLO is armed and may merge in the repository, which GitHub Inspector
     // may not review.

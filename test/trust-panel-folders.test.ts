@@ -42,6 +42,7 @@ import {
   typedPathIsFolder,
   mergeBlindSpots,
   planBatchAdd,
+  sameRepoPath,
   trustMatrix,
   trustRows,
   type TrustLists,
@@ -162,6 +163,22 @@ test("an own entry stored with a trailing slash and its indexed path are one row
   assert.equal(rows[0]!.repo, `${api}/`);
   assert.deepEqual(rows[0]!.source, { foreman: "folder", workflows: "folder", inspector: "folder", merge: "own" });
   assert.deepEqual(matrix.rows, []);
+});
+
+test("spellings of one path across lists are one row holding every grant any of them holds", () => {
+  const api = `${CODE}/api`;
+  // Foreman, Workflows and GitHub Inspector name `api`; Shipping names `api/`.
+  const spelled = lists({ foreman: [api], workflows: [api], inspector: [api], shipping: [`${api}/`] });
+  // Any trusted folder turns normalization on, even one that does not cover `api`.
+  const other = folder("/Users/dev/elsewhere", []);
+  const matrix = trustMatrix({ ...spelled, foreman: [...spelled.foreman, other.path] }, [other]);
+  assert.equal(matrix.rows.length, 1);
+  assert.deepEqual(matrix.rows[0]!.source, { foreman: "own", workflows: "own", inspector: "own", merge: "own" });
+  // Reviewed through its own Inspector grant, YOLO there is no blind spot.
+  assert.deepEqual(mergeBlindSpots(allMatrixRows(matrix), true), []);
+  assert.ok(sameRepoPath(matrix.rows[0]!.repo, `${api}/`));
+  // With no trusted folder, the rows are today's: one per stored spelling.
+  assert.equal(trustMatrix(spelled, []).rows.length, 2);
 });
 
 test("a repository outside every folder stays a top-level row", () => {

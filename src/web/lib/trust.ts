@@ -268,10 +268,26 @@ export interface TrustMatrix {
 export function trustMatrix(lists: TrustLists, folders: readonly TrustedFolderView[]): TrustMatrix {
   const folderEntries = new Set(folders.map((f) => stripTrailingSlash(f.path)));
   const own = trustRows(lists).filter((r) => !folderEntries.has(stripTrailingSlash(r.repo)));
-  // Keyed without a trailing slash, so an own entry stored as `/code/api/` and the indexed
-  // `/code/api` are one repository, one row. The row keeps the own entry's spelling, which is
-  // what a whole-list write must filter out to revoke it.
-  const ownByRepo = new Map(own.map((r) => [stripTrailingSlash(r.repo), r]));
+  // With trusted folders, keyed without a trailing slash: an own entry stored as `/code/api/`,
+  // one stored as `/code/api` in another list, and the indexed `/code/api` are one repository,
+  // one row, holding every grant any spelling holds. The row keeps the first own spelling; writes
+  // that revoke it match by this same key (`sameRepoPath`), so no spelling is left behind. With no
+  // trusted folder the rows are `trustRows`' exactly, one per stored spelling, as before.
+  const keyOf = folders.length > 0 ? stripTrailingSlash : (path: string): string => path;
+  const ownByRepo = new Map<string, TrustRow>();
+  for (const row of own) {
+    const key = keyOf(row.repo);
+    const held = ownByRepo.get(key);
+    ownByRepo.set(key, held
+      ? {
+        repo: held.repo,
+        foreman: held.foreman || row.foreman,
+        workflows: held.workflows || row.workflows,
+        inspector: held.inspector || row.inspector,
+        merge: held.merge || row.merge,
+      }
+      : row);
+  }
 
   const toRow = (key: string): TrustMatrixRow => {
     const held = ownByRepo.get(key) ?? { repo: key, foreman: false, workflows: false, inspector: false, merge: false };
@@ -299,16 +315,21 @@ export function trustMatrix(lists: TrustLists, folders: readonly TrustedFolderVi
   };
 
   const repos = new Set<string>([
-    ...own.map((r) => stripTrailingSlash(r.repo)),
-    ...folders.flatMap((f) => f.coveredRepos.map((c) => stripTrailingSlash(c.path))),
+    ...own.map((r) => keyOf(r.repo)),
+    ...folders.flatMap((f) => f.coveredRepos.map((c) => keyOf(c.path))),
   ]);
-  const all = [...repos].filter((r) => !folderEntries.has(r)).sort().map(toRow);
+  const all = [...repos].filter((r) => !folderEntries.has(stripTrailingSlash(r))).sort().map(toRow);
   return {
     folders: [...folders]
       .sort((a, b) => a.path.localeCompare(b.path))
       .map((folder) => ({ folder, rows: all.filter((r) => r.folder === folder.path) })),
     rows: all.filter((r) => r.folder === null),
   };
+}
+
+/** Whether two stored paths name one repository: equal but for a trailing slash. */
+export function sameRepoPath(a: string, b: string): boolean {
+  return stripTrailingSlash(a) === stripTrailingSlash(b);
 }
 
 /** Every repository row in the matrix, nested or not. */

@@ -228,7 +228,8 @@ export function registerWorkflowMcpRoutes(
     if (featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID) && "runId" in request
       && "requestId" in request.parameters && typeof request.parameters.requestId === "string") {
       const found = manager.run(request.runId);
-      if (found.kind === "found" && recoveryOfferIsStale(found.detail, request.parameters.requestId)) {
+      if (found.kind === "found" && recoveryOfferIsStale(found.detail, request.parameters.requestId,
+        manager.runRecordedRequest(request.runId, request.parameters.requestId))) {
         return c.json({ error: "Already handled: the run no longer offers this move. Read it again with get_workflow_run.",
           code: "recovery_offer_stale" }, 409);
       }

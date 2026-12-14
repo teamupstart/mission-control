@@ -51,7 +51,7 @@ function harness(options: { enabled?: boolean; state?: ReturnType<typeof detail>
       getRun: () => world.current.run,
       getBinding: () => world.current.binding,
       claimRecoveryNote: (runId: string, phase: string, round: number) => store.claimRecoveryNote(runId, phase, round),
-      releaseRecoveryNote: (runId: string, phase: string, round: number) => store.releaseRecoveryNote(runId, phase, round),
+      recoveryNoteRecorded: (runId: string, phase: string, round: number) => store.recoveryNoteRecorded(runId, phase, round),
     } as never,
     run: () => ({ kind: "found", detail: world.current }),
     outbox: () => ({
@@ -138,13 +138,13 @@ test("a question that waits in a call is never withdrawn out from under its call
   assert.deepEqual(withdrawn, []);
 });
 
-test("the store claims a stop exactly once and can release it", () => {
+test("the store records a stop exactly once", () => {
   const store = new WorkflowStore(db);
   assert.equal(store.claimRecoveryNote("run-x", "round_limit", 3), true);
   assert.equal(store.claimRecoveryNote("run-x", "round_limit", 3), false);
   assert.equal(store.claimRecoveryNote("run-x", "round_limit", 4), true);
-  store.releaseRecoveryNote("run-x", "round_limit", 3);
-  assert.equal(store.claimRecoveryNote("run-x", "round_limit", 3), true);
+  assert.equal(store.recoveryNoteRecorded("run-x", "round_limit", 3), true);
+  assert.equal(store.recoveryNoteRecorded("run-x", "round_limit", 5), false);
 });
 
 test("a question registered for an offer the run has overtaken is caught before any card opens", () => {
@@ -156,6 +156,17 @@ test("a question registered for an offer the run has overtaken is caught before 
   assert.equal(staleRecoveryMarker(body, manager(detail("persona_review", 21, "running"))), key, "the dashboard acted first");
   assert.equal(staleRecoveryMarker("no marker here", manager(stopped)), null, "other questions are untouched");
   assert.equal(staleRecoveryMarker(body, null), null);
+  assert.equal(staleRecoveryMarker(body, { run: () => ({ kind: "missing" as const }) }), key, "a run whose record is gone offers nothing");
+});
+
+test("the store finds a recorded request id beyond any page of events", () => {
+  const store = new WorkflowStore(db);
+  const insert = db.prepare("INSERT INTO workflow_events (run_id, ts, event_kind, payload_json) VALUES (?, ?, ?, ?)");
+  insert.run("run-long", 1, "repair_rounds_granted", JSON.stringify({ requestId: "recovery-old@x", rounds: 2 }));
+  for (let i = 0; i < 250; i += 1) insert.run("run-long", 2 + i, "note", "{}");
+  assert.equal(store.runRecordedRequest("run-long", "recovery-old@x"), true);
+  assert.equal(store.runRecordedRequest("run-long", "recovery-other"), false);
+  assert.equal(store.runRecordedRequest("another-run", "recovery-old@x"), false);
 });
 
 test("a question another session filed for the run is withdrawn from that session's inbox", () => {
@@ -170,4 +181,21 @@ test("a question another session filed for the run is withdrawn from that sessio
   notifier.consider("run-1");
   assert.deepEqual(withdrawn, ["q-ctl"]);
   assert.deepEqual(withdrawnBy, ["controller-1"], "withdrawn as the session that filed it");
+});
+
+test("the note is queued before the stop is recorded, so a crash in between repeats it rather than losing it", () => {
+  const stopped = detail("round_limit", 17);
+  const h = harness({ state: stopped });
+  let recordedAtSend: boolean | null = null;
+  const send = h.notifier as unknown as { deps: { outbox: () => { submitWorkflowRecoveryNote: (s: string, t: string) => { ok: boolean } } } };
+  const original = send.deps.outbox();
+  send.deps.outbox = () => ({
+    submitWorkflowRecoveryNote: (s, t) => {
+      recordedAtSend = h.store.recoveryNoteRecorded("run-1", "round_limit", 17);
+      return original.submitWorkflowRecoveryNote(s, t);
+    },
+  });
+  h.notifier.consider("run-1");
+  assert.equal(recordedAtSend, false, "nothing is recorded until the outbox has the note");
+  assert.equal(h.store.recoveryNoteRecorded("run-1", "round_limit", 17), true);
 });

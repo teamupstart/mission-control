@@ -810,13 +810,13 @@ export function recoveryNoteText(choices: RecoveryChoices, workflowName: string)
  * grant) makes the old request stale, so it can never raise the budget on a reading that no
  * longer holds.
  */
-export function recoveryOfferIsStale(detail: WorkflowRunDetail, requestId: string): boolean {
+export function recoveryOfferIsStale(detail: WorkflowRunDetail, requestId: string, recordedElsewhere = false): boolean {
   if (!requestId.startsWith("recovery-") || recoveryChoicesFor(detail) === null) return false;
   // A request the run has already accepted is a retry after a lost response, not a new action:
   // the route answers it with the result it recorded, even though the move changed the offer
   // (a grant raises the budget, which changes the tag). Grants record the id on their event and a
   // resubmission in its submission's trigger key.
-  if (requestAccepted(detail, requestId)) return false;
+  if (recordedElsewhere || requestAccepted(detail, requestId)) return false;
   // An unaccepted request must be exactly one of the runnable choices on offer now. The id names
   // the run, phase, round, move and verdict it was made under, so a request left over from an
   // earlier stop never matches a later one, even when both have an empty verdict tag.

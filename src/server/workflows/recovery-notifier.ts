@@ -97,8 +97,7 @@ export class WorkflowRecoveryNotifier {
 
   private noteOnce(sessionId: string, detail: WorkflowRunDetail, choices: RecoveryChoices): void {
     const { run } = detail;
-    // The claim is the dedupe: only the evaluation that inserts the row sends the note.
-    if (!this.deps.store.claimRecoveryNote(run.id, choices.phase, choices.round)) return;
+    if (this.deps.store.recoveryNoteRecorded(run.id, choices.phase, choices.round)) return;
     const outbox = this.deps.outbox();
     let sent = false;
     try {
@@ -106,9 +105,12 @@ export class WorkflowRecoveryNotifier {
     } catch (error) {
       workflowLog("warn", { event: "recovery_note_unsent", run: run.id, error: error instanceof Error ? error.message : String(error) });
     }
-    // Not queued (no outbox yet, session unable to take a message): give the claim back so the
-    // next evaluation tries again rather than the stop going unannounced.
-    if (!sent) this.deps.store.releaseRecoveryNote(run.id, choices.phase, choices.round);
+    // Recorded only once the note is in the durable outbox, never before. A crash between the two
+    // repeats the note after a restart (at least once), where recording first would lose it for
+    // good. Evaluation is synchronous, so nothing else can queue this stop's note in between.
+    // A note not queued (no outbox yet, session unable to take a message) leaves no record, so
+    // the next evaluation tries again.
+    if (sent) this.deps.store.claimRecoveryNote(run.id, choices.phase, choices.round);
   }
 
   /**
@@ -146,6 +148,8 @@ export function staleRecoveryMarker(
   if (!manager) return null;
   for (const key of recoveryKeysIn(text)) {
     const found = manager.run(key.split(":")[0]!);
+    // A run whose record is gone offers nothing, so a question about it is obsolete too.
+    if (found.kind === "missing") return key;
     if (found.kind === "found" && !recoveryMarkerIsCurrent(found.detail, key)) return key;
   }
   return null;

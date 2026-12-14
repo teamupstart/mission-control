@@ -553,7 +553,19 @@ export class PendingTurnManager {
    * authored `workflow`, so it is never captured as the operator's Goal.
    */
   submitWorkflowRecoveryNote(sessionId: string, text: string): PendingTurnSubmitResult {
-    return this.queueMessage(sessionId, text, WORKFLOW_RECOVERY_NOTE_TURN_PREFIX);
+    // As `submitIntentNotice`: once the row has committed, a refresh observer that throws has not
+    // unqueued the note, so it is accepted. Failures before insertion still throw and stay retryable.
+    let queued: string | null = null;
+    try {
+      return this.queueMessage(sessionId, text, WORKFLOW_RECOVERY_NOTE_TURN_PREFIX, undefined, (id) => {
+        queued = id;
+      });
+    } catch (error) {
+      if (queued === null) throw error;
+      console.error(`[workflow] recovery note ${queued} queued, but refreshing ${sessionId} failed:`,
+        error instanceof Error ? error.message : String(error));
+      return { ok: true, pasted: false, submitVerified: false, delivery: "pending" };
+    }
   }
 
   /** The one queueing path both kinds of message share; `idPrefix` is the authorship mark. */

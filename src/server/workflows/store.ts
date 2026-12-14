@@ -9985,11 +9985,22 @@ export class WorkflowStore {
     ).run(runId, phase, round, now).changes === 1);
   }
 
-  /** Give a claim back when the note could not be queued, so a later evaluation tries again. */
-  releaseRecoveryNote(runId: string, phase: string, round: number): void {
-    this.transact(db => {
-      db.prepare("DELETE FROM workflow_recovery_notes WHERE run_id=? AND phase=? AND round=?").run(runId, phase, round);
-    });
+  /**
+   * Whether the run has already recorded this request id on an event or a submission trigger.
+   * Reads the tables, not the 200-event page a run detail carries, so a retry on a long run still
+   * finds the grant it made.
+   */
+  runRecordedRequest(runId: string, requestId: string): boolean {
+    return this.transact(db =>
+      db.prepare("SELECT 1 FROM workflow_events WHERE run_id=? AND instr(payload_json, ?) > 0 LIMIT 1").get(runId, requestId) !== undefined
+      || db.prepare("SELECT 1 FROM workflow_submissions WHERE run_id=? AND instr(trigger_key, ?) > 0 LIMIT 1").get(runId, requestId) !== undefined);
+  }
+
+  /** Whether this stop's note has already been queued. */
+  recoveryNoteRecorded(runId: string, phase: string, round: number): boolean {
+    return this.transact(db => db.prepare(
+      "SELECT 1 FROM workflow_recovery_notes WHERE run_id=? AND phase=? AND round=?",
+    ).get(runId, phase, round) !== undefined);
   }
 
   releaseUnusedRepositoryClaims(runId: string): void {

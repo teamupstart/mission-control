@@ -44,6 +44,8 @@ declare module "claude-code" {
         workers: Record<string, string>;
         contexts: Record<string, import("../../shared/home-dispatch.ts").HomeDispatchLaunchContextSection[] | null>;
         open: string[];
+        numbers: Record<string, number>;
+        issued: number;
       }>;
     };
   }

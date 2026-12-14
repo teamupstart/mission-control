@@ -125,3 +125,18 @@ test("the printed details carry the line, the problems first, and each sent text
   const long = "y".repeat(LAUNCH_SECTION_CHAR_BUDGET + 10) + "END";
   assert.ok(detailsText([section({ text: long })]).includes(long));
 });
+
+test("a task keeps the number it started under after older tasks are dropped, and numbers are never reused", () => {
+  let state = withWorker(EMPTY_BAND_STATE, "t1", "w1");
+  for (let i = 2; i <= 41; i += 1) state = withWorker(state, "t" + i, "w" + i);
+  assert.equal(state.numbers.t1, undefined, "the oldest task is dropped");
+  assert.equal(state.numbers.t2, 2, "task 2 is still task 2, so a command printed for it names it");
+  assert.equal(state.numbers.t41, 41);
+  // Recording the same call again does not issue a new number.
+  const again = withWorker(state, "t41", "w41");
+  assert.equal(again.numbers.t41, 41);
+  assert.equal(again.issued, 41);
+  state = withWorker(state, "t42", "w42");
+  assert.equal(state.numbers.t42, 42);
+  assert.equal(state.numbers.t2, undefined);
+});

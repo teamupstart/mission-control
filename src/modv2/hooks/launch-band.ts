@@ -18,7 +18,7 @@ export { EMPTY_BAND_STATE, withContext, withToggledBand, withWorker, type BandSt
  * whose read failed.
  */
 
-const bandAtom = atom({ plugin: "mission-controller", key: "launch-band" } as const, EMPTY_BAND_STATE, { shape: "launch-band-1" });
+const bandAtom = atom({ plugin: "mission-controller", key: "launch-band" } as const, EMPTY_BAND_STATE, { shape: "launch-band-2" });
 
 /** The parts of a `ToolUse` row the band reads. */
 export interface BandRow {
@@ -110,7 +110,7 @@ export async function withLaunchBand($: EngineInterface, ui: BandElements, row: 
     }
     if (sections === null || !hasSomethingToShow(sections)) return row;
     const open = stored.open.includes(view.toolUseId);
-    const band = drawBand(ui, sections, open, () => void update($, bandAtom, (s) => withToggledBand(s, view.toolUseId)).catch(() => undefined), Object.keys(stored.workers).indexOf(view.toolUseId) + 1) as RenderElement;
+    const band = drawBand(ui, sections, open, () => void update($, bandAtom, (s) => withToggledBand(s, view.toolUseId)).catch(() => undefined), stored.numbers[view.toolUseId] ?? 0) as RenderElement;
     return ui.Box({ key: "mission-control-launch", flexDirection: "column", children: [row, band] }) as RenderElement;
   } catch {
     return row;
@@ -120,7 +120,8 @@ export async function withLaunchBand($: EngineInterface, ui: BandElements, row: 
 export const NOTHING_ADDED = "No task started in this session has anything from Mission Control to show yet.";
 export const STILL_READING = "Mission Control is still reading what it added to that task. Try again in a moment.";
 export const UNAVAILABLE = "What Mission Control added to that task could not be read, so there is nothing to show for it.";
-export const usageLine = (count: number): string => `Usage: /mission-control-added [task number from 1 to ${count}]. With no number it acts on the newest task.`;
+export const usageLine = (first: number, last: number): string => `Usage: /mission-control-added [task number${first === last ? ` ${last}` : ` from ${first} to ${last}`}]. With no number it acts on the newest task.`;
+export const expiredLine = (n: number, first: number): string => `Task ${n} is no longer kept: only the most recent started tasks are, and the oldest now is task ${first}.`;
 
 /**
  * `/mission-control-added [n]`: prints what Mission Control added to the nth started task (the number its
@@ -132,12 +133,15 @@ export const usageLine = (count: number): string => `Usage: /mission-control-add
 export async function showDetails($: EngineInterface, args: string, readSections: SectionReader): Promise<{ text: string }> {
   try {
     const stored = await read($, bandAtom);
-    const tasks = Object.keys(stored.workers);
+    const tasks = Object.entries(stored.numbers).sort((x, y) => x[1] - y[1]);
     if (tasks.length === 0) return { text: NOTHING_ADDED };
+    const first = tasks[0]![1];
+    const last = tasks.at(-1)![1];
     const word = args.trim();
-    if (word !== "" && !/^[1-9]\d*$/.test(word)) return { text: usageLine(tasks.length) };
-    const picked = word === "" ? tasks.at(-1) : tasks[Number(word) - 1];
-    if (picked === undefined) return { text: usageLine(tasks.length) };
+    if (word !== "" && !/^[1-9]\d*$/.test(word)) return { text: usageLine(first, last) };
+    const wanted = word === "" ? last : Number(word);
+    const picked = tasks.find(([, n]) => n === wanted)?.[0];
+    if (picked === undefined) return { text: wanted < first ? expiredLine(wanted, first) : usageLine(first, last) };
     const worker = stored.workers[picked]!;
     if (worker === "") return { text: UNAVAILABLE };
     let sections = stored.contexts[worker];

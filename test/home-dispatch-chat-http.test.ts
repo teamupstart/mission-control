@@ -217,6 +217,50 @@ test("launch context: a recorded launch turn is found among later turns and cut 
   assert.doesNotMatch(byId.contract!.text!, /Also check the docs/);
 });
 
+test("worker launch context: a home session reads the sections of a worker it dispatched, by session id, with a code for each refusal", async () => {
+  const h = await homeIn("wlc");
+  const other = await homeIn("wlc-other");
+  const worker = liveSession("w-wlc-mine");
+  addTask({ id: "wlc-mine", status: "running", kind: "bugfix", repoRoot: h.repo, sessionId: worker }, { surface: "home-session", repo: h.repo });
+  addTask({ id: "wlc-theirs", status: "running", kind: "bugfix", repoRoot: other.repo, sessionId: liveSession("w-wlc-theirs") }, { surface: "home-session", repo: other.repo });
+  addTask({ id: "wlc-dash", status: "running", kind: "bugfix", repoRoot: h.repo, sessionId: liveSession("w-wlc-dash") }, null);
+  addTask({ id: "wlc-done", status: "done", kind: "bugfix", repoRoot: h.repo, sessionId: "w-wlc-done" }, { surface: "home-session", repo: h.repo });
+  registry.recordStandingInstructions(worker, { text: "Never use an em dash.", mechanism: "claude-append-system-prompt", sources: [{ repoPath: h.repo, matchedKey: h.repo }] }, {
+    included: [], skipped: [{ repo: h.repo, kind: "bugfix", path: ".claude/skills/bugfix/SKILL.md", reason: "too-large" }],
+  });
+  const url = (id: string) => "/dispatch/workers/" + id + "/launch-context?session=" + h.sessionId;
+
+  const res = await get(url("w-wlc-mine"));
+  assert.equal(res.status, 200, await res.clone().text());
+  const byWorker = HomeDispatchLaunchContextSchema.parse(await res.json());
+  // Same sections, same skipped/degraded states and reasons as the task-id route.
+  const byTask = HomeDispatchLaunchContextSchema.parse(await (await get("/dispatch/tasks/wlc-mine/launch-context?session=" + h.sessionId)).json());
+  assert.deepEqual(byWorker, byTask);
+  assert.equal(byWorker.sessionId, worker);
+  const skill = byWorker.sections.find((s) => s.id === "skill")!;
+  assert.equal(skill.state, "skipped");
+  assert.equal(skill.detail, "skipped · the file is too large");
+
+  const unknown = await get(url("w-wlc-nope"));
+  assert.equal(unknown.status, 404);
+  assert.equal(((await unknown.json()) as { code: string }).code, "unknown_session");
+  for (const id of ["w-wlc-theirs", "w-wlc-dash"]) {
+    const denied = await get(url(id));
+    assert.equal(denied.status, 403, id);
+    assert.equal(((await denied.json()) as { code: string }).code, "not_dispatched_by_caller");
+  }
+  const finished = await get(url("w-wlc-done"));
+  assert.equal(finished.status, 409);
+  assert.equal(((await finished.json()) as { code: string }).code, "session_not_live");
+  assert.equal((await get("/dispatch/workers/w-wlc-mine/launch-context")).status, 400);
+  // `session` is required even for a repository-scoped command-line caller.
+  assert.equal((await get("/dispatch/workers/w-wlc-mine/launch-context?repo=" + encodeURIComponent(h.repo), cliHeaders)).status, 400);
+  // A worker is never a home session: it cannot read through this route either, and says why.
+  const asWorker = await get("/dispatch/workers/w-wlc-mine/launch-context?session=" + worker);
+  assert.equal(asWorker.status, 403);
+  assert.equal(((await asWorker.json()) as { code: string }).code, "caller_refused");
+});
+
 test("send: only a home session, only its own tasks, only a worker that can take a message, and never over 8,000 characters", async () => {
   const h = await homeIn("send");
   const other = await homeIn("send-other");
@@ -243,7 +287,7 @@ test("all of it is gated by headless mode: with it off every route answers 404 n
   for (const [method, path] of [
     ["GET", "/dispatch/residents"], ["POST", "/dispatch/residents/r/pause"], ["GET", "/dispatch/tasks/t/transcript"],
     ["GET", "/dispatch/tasks/t/transcript/stream"], ["POST", "/dispatch/tasks/t/send"],
-    ["GET", "/dispatch/tasks/t/launch-context"],
+    ["GET", "/dispatch/tasks/t/launch-context"], ["GET", "/dispatch/workers/w/launch-context"],
   ] as const) {
     const res = await app.request(path, { method, headers, ...(method === "POST" ? { body: "{}" } : {}) });
     assert.equal(res.status, 404, method + " " + path);

@@ -861,6 +861,8 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "GET", path: "/dispatch/tasks/:taskId/transcript", owner: "P9" },
   { method: "GET", path: "/dispatch/tasks/:taskId/transcript/stream", owner: "P9" },
   { method: "GET", path: "/dispatch/tasks/:taskId/launch-context", owner: "P9" },
+  // The same sections, for a worker named by its session id (what a headless dispatcher holds).
+  { method: "GET", path: "/dispatch/workers/:workerSessionId/launch-context", owner: "P9" },
   { method: "POST", path: "/dispatch/tasks/:taskId/send", owner: "P9" },
   // The editable intent's `mctl` door (docs/plans/editable-intent, phase 1).
   { method: "GET", path: "/dispatch/tasks/:taskId/intent", owner: "editable-intent" },

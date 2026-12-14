@@ -36,6 +36,11 @@ const INBOX = {
   dashboardOnly: 0,
 };
 
+const PROFILE = (id: string, name: string, over: Record<string, unknown> = {}) => ({
+  id, name, archivedAt: null, settings: { execution: { agent: "codex", model: "GPT-5" }, loop: { enabled: true } }, ...over,
+});
+const PROFILES = [PROFILE("r2", "Zed"), PROFILE("r1", "Alpha", { settings: { execution: { agent: "claude", model: null }, loop: { enabled: false } } }), PROFILE("r3", "Old", { archivedAt: 5 })];
+
 /** An older daemon: the router's own plain-text 404 for every `/dispatch/herdr` route. */
 function olderDaemon(inbox: unknown = INBOX, foreman: unknown = { enabled: true, running: false }, unknownRoute: Response = new Response("404 Not Found", { status: 404 })) {
   const out: string[] = [];
@@ -51,6 +56,7 @@ function olderDaemon(inbox: unknown = INBOX, foreman: unknown = { enabled: true,
       urls.push(url);
       const path = new URL(url).pathname;
       if (path === "/dispatch/inbox") return new Response(JSON.stringify(inbox), { status: 200 });
+      if (path === "/api/residents/profiles") return new Response(JSON.stringify(PROFILES), { status: 200 });
       if (path === "/api/foreman/status") return new Response(JSON.stringify(foreman), { status: 200 });
       return unknownRoute.clone();
     },
@@ -132,4 +138,15 @@ test("a daemon that serves its dashboard page for an unknown route is an older d
   const run = olderDaemon(INBOX, undefined, page);
   assert.equal(await runCli(["herdr", "tree"], run.io), 0);
   assert.equal(HerdrTreeSchema.parse(JSON.parse(run.out.join(""))).needsYou.length, 1);
+});
+
+test("the tree lists the resident workers from the profiles route, by name, without archived ones", async () => {
+  const run = olderDaemon();
+  assert.equal(await runCli(["herdr", "tree"], run.io), 0);
+  const tree = HerdrTreeSchema.parse(JSON.parse(run.out.join("")));
+  assert.deepEqual(tree.residents, [
+    { id: "r1", name: "Alpha", agent: "claude", model: null, active: false },
+    { id: "r2", name: "Zed", agent: "codex", model: "GPT-5", active: true },
+  ]);
+  assert.equal(tree.groups[0]!.tasks[0]!.agent, "claude", "a task carries its harness for the row's icon");
 });

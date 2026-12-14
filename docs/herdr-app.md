@@ -63,6 +63,19 @@ key in `herdr-board.key` (mode 0600, compared in constant time) that the install
 Setup reports the row as installed only when all five mods, the patched tab bar, the patched
 layout and this daemon's entry in `daemons.json` are present.
 
+### The Sessions panel
+
+Three tabs, each with its count: **Running** (running work, plus what waits on you, is blocked or
+failed, each with a mark), **Backlog** (queued and shelved) and **Residents** (the resident workers,
+with their model and whether the loop is on). Ready work is finished and has no tab. Running shows
+an accent dot while something waits on you, and the panel opens on the tab you used last.
+
+A row leads with its harness's icon (Herdr's own `icons/claude.svg`, `codex.svg`, `gemini.svg` and
+`pi.svg`) with a state dot, then the title, then one muted line: repository, branch, time running and
+cost. A click focuses the task's Herdr terminal, or opens it through `mctl herdr open`. A task with
+no session to show, such as every task on a daemon older than the Herdr routes, opens the dashboard.
+Nothing appears on hover.
+
 ### Labelled installs
 
 `MISSION_HERDR_APP_LABEL` gives an install its own names, layout and `daemons.json` entry, so two

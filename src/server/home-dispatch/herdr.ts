@@ -23,7 +23,7 @@ import { reviewShapeOf } from "./approval.ts";
 import { answerAsBoard } from "./answers.ts";
 import { HerdrTreeFeed } from "./herdr-feed.ts";
 import { checkBoardKey } from "./herdr-board-key.ts";
-import { buildHerdrTree, type TreeFacts } from "@shared/herdr-tree-build.ts";
+import { buildHerdrTree, treeResidents, type TreeFacts } from "@shared/herdr-tree-build.ts";
 import { fileTask, kindRefusal, resolveRepoSelector, selectionBlock, startFiledTask, workflowPick } from "./drafts.ts";
 import { buildInbox } from "./inbox.ts";
 import { launchPick } from "./launch-choices.ts";
@@ -39,7 +39,7 @@ export function currentHerdrTree(deps: HomeDispatchDeps, terminals: HerdrBoardTe
   return buildHerdrTree(inbox, deps.registry.sessionList(), {
     show: (session) => terminals.show(session),
     waitingSince: (reviewId) => deps.registry.getReview(reviewId)?.createdAt ?? null,
-  } satisfies TreeFacts, { seq, dashboardUrl: `http://${HOST}:${PORT}/` });
+  } satisfies TreeFacts, { seq, dashboardUrl: `http://${HOST}:${PORT}/`, residents: treeResidents(deps.registry.listResidentProfiles()) });
 }
 
 /**

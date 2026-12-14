@@ -31,7 +31,7 @@ function cli(route: (url: string, init: RequestInit) => Answer) {
   return { io, out, err, calls };
 }
 
-const TREE = { seq: 4, needsYou: [], groups: [], dashboardUrl: "http://127.0.0.1:7999/" };
+const TREE = { seq: 4, needsYou: [], groups: [], residents: [], dashboardUrl: "http://127.0.0.1:7999/" };
 const failureOf = (out: string[]) => HerdrCliFailureSchema.parse(JSON.parse(out.join("")));
 
 test("mctl herdr tree prints the daemon's tree and passes --since through for the long wait", async () => {

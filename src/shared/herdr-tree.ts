@@ -80,6 +80,12 @@ export const HerdrTreeTaskSchema = z.object({
   changedAt: z.number(),
   /** The branch its first live session works on, or null before one has reported it. */
   branch: z.string().nullable(),
+  /** The harness that runs it, which picks the row's icon. */
+  agent: z.enum(AGENT_TYPES),
+  /** What the task has cost so far, or null before the daemon reports it. */
+  costUsd: z.number().nullable(),
+  /** When it was dispatched, or null before then. A panel reads the elapsed time from it, so the tree itself does not change as the clock does. */
+  startedAt: z.number().nullable(),
   sessions: z.array(HerdrTreeSessionSchema),
 });
 export type HerdrTreeTask = z.infer<typeof HerdrTreeTaskSchema>;
@@ -140,11 +146,24 @@ export const HerdrTreeNeedSchema = z.object({
 });
 export type HerdrTreeNeed = z.infer<typeof HerdrTreeNeedSchema>;
 
+/** A resident worker: a long-lived agent with a name, shown in the Sessions panel's Residents tab. */
+export const HerdrTreeResidentSchema = z.object({
+  id: z.string().min(1),
+  name: z.string(),
+  agent: z.enum(AGENT_TYPES),
+  model: z.string().nullable(),
+  /** Whether its loop is switched on. */
+  active: z.boolean(),
+});
+export type HerdrTreeResident = z.infer<typeof HerdrTreeResidentSchema>;
+
 export const HerdrTreeSchema = z.object({
   /** Increases whenever anything in the tree changed. A daemon restart starts it over. */
   seq: z.number().int().nonnegative(),
   needsYou: z.array(HerdrTreeNeedSchema),
   groups: z.array(HerdrTreeGroupSchema),
+  /** The resident workers, for the Residents tab. Absent from an older daemon's answer. */
+  residents: z.array(HerdrTreeResidentSchema).default([]),
   /** The dashboard's address, which a request's link (a dashboard path) is opened against. */
   dashboardUrl: z.string().min(1),
 });

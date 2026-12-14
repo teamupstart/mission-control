@@ -5,6 +5,7 @@ import type {
   HerdrTree,
   HerdrTreeGroup,
   HerdrTreeNeed,
+  HerdrTreeResident,
   HerdrTreeRequest,
   HerdrTreeSession,
   HerdrTreeStage,
@@ -189,10 +190,34 @@ export function requestOf(item: HomeDispatchInboxItem, waitingSince: number): He
   };
 }
 
+/** The parts of a resident profile the Residents tab reads, so a daemon's list and a CLI's read share one mapping. */
+export interface ResidentProfileLike {
+  id: string;
+  name: string;
+  archivedAt: number | null;
+  settings: { execution: { agent: HerdrTreeResident["agent"]; model: string | null }; loop: { enabled: boolean } };
+}
+
+/** The resident workers as the tree lists them: archived profiles are gone, the rest by name. */
+export function treeResidents(profiles: readonly ResidentProfileLike[]): HerdrTreeResident[] {
+  return profiles
+    .filter((profile) => profile.archivedAt === null)
+    .map((profile) => ({
+      id: profile.id,
+      name: profile.name,
+      agent: profile.settings.execution.agent,
+      model: profile.settings.execution.model ?? null,
+      active: profile.settings.loop.enabled,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : 1));
+}
+
 /** Where the tree is read from: the change it is at, and the dashboard. */
 export interface TreeContext {
   seq: number;
   dashboardUrl: string;
+  /** The resident workers, which the inbox does not list until one has a request open. */
+  residents?: readonly HerdrTreeResident[];
 }
 
 /**
@@ -208,7 +233,7 @@ export function buildHerdrTree(
   inbox: HomeDispatchInbox,
   sessions: readonly Session[],
   facts: TreeFacts,
-  { seq, dashboardUrl }: TreeContext,
+  { seq, dashboardUrl, residents = [] }: TreeContext,
 ): HerdrTree {
   const byTask = new Map<string, Session[]>();
   for (const session of sessions) {
@@ -250,6 +275,9 @@ export function buildHerdrTree(
       state: item.state,
       changedAt: item.changedAt,
       branch: live.find((session) => session.gitBranch)?.gitBranch ?? null,
+      agent: item.agent,
+      costUsd: item.costUsd ?? null,
+      startedAt: item.startedAt ?? null,
       sessions: live.map((session) => sessionRow(session, facts)),
     };
     groupOf(item).tasks.push(task);
@@ -276,5 +304,5 @@ export function buildHerdrTree(
     }];
   });
 
-  return { seq, needsYou, groups: ordered, dashboardUrl };
+  return { seq, needsYou, groups: ordered, residents: [...residents], dashboardUrl };
 }

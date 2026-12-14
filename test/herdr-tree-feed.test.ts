@@ -11,6 +11,7 @@ import { missionControlNames } from "../src/server/herdr-panels/labels.ts";
 const treeWith = (title: string): HerdrTree => ({
   seq: 99,
   needsYou: [],
+  residents: [],
   groups: [{ name: title, kind: "repo", tasks: [] }] as unknown as HerdrTree["groups"],
   dashboardUrl: "http://127.0.0.1:7317/",
 });

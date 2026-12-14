@@ -43,7 +43,7 @@ export interface LoadOptions {
 export const APP_HOME = "/home/herdr-app";
 
 const PARAMS = [
-  "View", "div", "v_flex", "h_flex", "InputState", "Input", "TextareaState", "Textarea", "TextView",
+  "View", "div", "image", "v_flex", "h_flex", "InputState", "Input", "TextareaState", "Textarea", "TextView",
   "exec", "props", "theme", "notify", "playSound", "setBadge", "run", "focused", "shared", "setShared",
   "appHome", "readTextFile", "window", "openOverlay", "closeOverlay", "checking", "nextCommand", "home", "localStorage",
 ];
@@ -130,7 +130,7 @@ export function loadPanel(mod: PanelMod, options: LoadOptions = {}) {
 
   const stubs: Record<string, unknown> = {
     View: class {},
-    div: chain, v_flex: chain, h_flex: chain, Input: { new: () => chain }, Textarea: { new: () => chain },
+    div: chain, image: (path: string) => (trace.push(["image", path]), chain), v_flex: chain, h_flex: chain, Input: { new: () => chain }, Textarea: { new: () => chain },
     InputState: { new: (o?: { placeholder?: string }) => makeField(o?.placeholder) },
     TextareaState: { new: (o?: { placeholder?: string }) => makeField(o?.placeholder) },
     TextView: { markdown: (id: string, text: string) => (trace.push(["markdown", text]), drawn.push(id), chain) },
@@ -197,7 +197,7 @@ export const json = (value: unknown): Reply => ({ code: 0, stdout: JSON.stringif
 export const failed = (reason: string, error: string): Reply => ({ code: 1, stdout: JSON.stringify({ ok: false, reason, error }), stderr: `mctl: ${error}` });
 
 /** A tree with the given needs and groups. */
-export const treeOf = (needsYou: unknown[] = [], groups: unknown[] = [], seq = 1) => ({ seq, needsYou, groups, dashboardUrl: "http://127.0.0.1:7317/" });
+export const treeOf = (needsYou: unknown[] = [], groups: unknown[] = [], seq = 1, residents: unknown[] = []) => ({ seq, needsYou, groups, residents, dashboardUrl: "http://127.0.0.1:7317/" });
 
 export const QUESTION = { reviewId: "rv1", kind: "question", question: "Which store?", options: ["Redis", "Postgres"], allowsText: true, revisionHash: null, summary: null };
 export const need = (over: Record<string, unknown> = {}) => ({

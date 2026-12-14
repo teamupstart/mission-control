@@ -1,6 +1,7 @@
 import { daemonBaseUrl } from "../mod/daemon-link.ts";
 import { HomeDispatchForemanSchema, HomeDispatchInboxSchema, type HomeDispatchForeman, type HomeDispatchInbox } from "../shared/home-dispatch.ts";
-import { buildHerdrTree } from "../shared/herdr-tree-build.ts";
+import { AGENT_TYPES } from "../shared/types.ts";
+import { buildHerdrTree, treeResidents, type ResidentProfileLike } from "../shared/herdr-tree-build.ts";
 import { HERDR_TREE_WAIT_MS, type HerdrRequestText, type HerdrTree } from "../shared/herdr-tree.ts";
 import { readDaemon } from "./daemon-read.ts";
 import type { CliIo } from "./commands/types.ts";
@@ -39,6 +40,25 @@ export async function readForeman(io: Pick<CliIo, "env" | "fetch">): Promise<Hom
   return parsed.success ? parsed.data : null;
 }
 
+/** The resident workers from `/api/residents/profiles`, which every headless daemon serves; none when it will not say. */
+export async function readResidents(io: Pick<CliIo, "env" | "fetch">): Promise<HerdrTree["residents"]> {
+  const read = await readDaemon(io, "/api/residents/profiles", READ_TIMEOUT_MS);
+  if (!read.ok || !Array.isArray(read.body)) return [];
+  const profiles = read.body.flatMap((entry): ResidentProfileLike[] => {
+    const profile = entry as Partial<ResidentProfileLike> | null;
+    const execution = profile?.settings?.execution;
+    const agent = AGENT_TYPES.find((candidate) => candidate === execution?.agent);
+    if (!profile || typeof profile.id !== "string" || typeof profile.name !== "string" || !agent) return [];
+    return [{
+      id: profile.id,
+      name: profile.name,
+      archivedAt: typeof profile.archivedAt === "number" ? profile.archivedAt : null,
+      settings: { execution: { agent, model: typeof execution?.model === "string" ? execution.model : null }, loop: { enabled: profile.settings?.loop?.enabled === true } },
+    }];
+  });
+  return treeResidents(profiles);
+}
+
 /** A small stable counter from the tree's content, so two separate `mctl` runs agree on "unchanged". */
 function seqOf(tree: Omit<HerdrTree, "seq">): number {
   const text = JSON.stringify(tree);
@@ -52,9 +72,9 @@ function seqOf(tree: Omit<HerdrTree, "seq">): number {
  * board route to settle one inline, and `mctl` is refused plans and reviews, so the row points at
  * the dashboard instead of offering buttons that would fail. Sessions are empty for the same reason.
  */
-export function legacyTree(inbox: HomeDispatchInbox, dashboardUrl: string): HerdrTree {
+export function legacyTree(inbox: HomeDispatchInbox, dashboardUrl: string, residents: HerdrTree["residents"] = []): HerdrTree {
   const items = inbox.items.map((item) => (item.pending ? { ...item, pending: { ...item.pending, dashboardOnly: true } } : item));
-  const tree = buildHerdrTree({ ...inbox, items }, [], { show: () => null, waitingSince: () => null }, { seq: 0, dashboardUrl });
+  const tree = buildHerdrTree({ ...inbox, items }, [], { show: () => null, waitingSince: () => null }, { seq: 0, dashboardUrl, residents });
   const { seq: _seq, ...rest } = tree;
   return { ...rest, seq: seqOf(rest) };
 }
@@ -66,7 +86,7 @@ export async function readLegacyTree(io: Pick<CliIo, "env" | "fetch">, since: nu
   for (;;) {
     const inbox = await readInbox(io);
     if (!inbox.ok) return inbox;
-    const tree = legacyTree(inbox.value, dashboardUrl);
+    const tree = legacyTree(inbox.value, dashboardUrl, await readResidents(io));
     if (since === null || tree.seq !== since || Date.now() + POLL_MS >= deadline) return { ok: true, value: tree };
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
   }

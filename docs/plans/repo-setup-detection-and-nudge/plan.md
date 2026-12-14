@@ -8,7 +8,7 @@
 | Base | `main` at `97de065a5` (v2 mod PR 9 of 9, [#2154](https://github.com/teamupstart/mission-control/pull/2154)), database schema 131 (`CURRENT_DATABASE_SCHEMA_VERSION` in `src/server/db.ts`). No setup check, setup task, nudge or `.agents/repo-facts.json` reader exists. |
 | Reused, not redesigned | Task creation, the `ship` kind, the home-session routes, the gatherer, the git helpers and the skill gate (section 2). |
 | Not done here | No code; the out-of-scope items are in section 9. |
-| Revision | 34, for repair round 28. Revision 29 recorded D8; `phased-plan.md` sections 1 and 2 list the other revisions. |
+| Revision | 35, for repair round 29. Revision 29 recorded D8; `phased-plan.md` sections 1 and 2 list the other revisions. |
 
 ## 1. The answer in brief
 
@@ -347,7 +347,7 @@ Exit: every test in [phase-2-setup-task.md](phase-2-setup-task.md) section 7 pas
 
 Goal: the nudge in the new-task form, with its three choices and its receipt.
 
-Exit: every case in [phase-3-dashboard-nudge.md](phase-3-dashboard-nudge.md) section 7 passes, proving 4.4: the choices, the shared receipt rendering and dismissal rule, both forms after a refused launch, and the Settings list. Every Start the spec presses is on screen: `set-up` after a commit made once the note shows, `existing` from a form whose reread is held back. Phase 2's route tests own each refusal response. A screenshot of the note in light and dark is attached to the pull request.
+Exit: every case and command in [phase-3-dashboard-nudge.md](phase-3-dashboard-nudge.md) section 7 passes, `npm run smoke` included (section 12), proving 4.4: the choices, the shared receipt rendering and dismissal rule, both forms after a refused launch, and the Settings list. Every Start the spec presses is on screen: `set-up` after a commit made once the note shows, `existing` from a form whose reread is held back. Phase 2's route tests own each refusal response. A screenshot of the note in light and dark is attached to the pull request.
 
 ### 6.4 Phase 4: CLI nudge
 

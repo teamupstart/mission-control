@@ -70,12 +70,12 @@ Browser only. It consumes phase 1's routes and event and phase 2's `start`, and 
   - this spec verifies the shared receipt rendering and dismissal rule; phase 2's route tests own each individual refusal response, `not-applicable` and `no-commits` included, which render through the linkless path checked above;
   - a set-up fixture, a plain directory and flag off show nothing.
 - `test/repo-setup-note.test.ts`, with `renderToStaticMarkup`: the row's markup for one, two and three reasons, each label and the tooltip equal to `repoSetupCopy`'s, and the receipt.
-- Commands: `npm run build`, then `npx playwright test e2e/specs/repo-setup-nudge.spec.ts`; `node --test --import ./test/setup-state.mjs --import tsx test/repo-setup-note.test.ts`; `npm run typecheck`, `npm run lint` and `npm run konsistent`. CI runs the full suites.
+- Commands: `npm run build` and `npm run smoke`, then `npx playwright test e2e/specs/repo-setup-nudge.spec.ts`; `node --test --import ./test/setup-state.mjs --import tsx test/repo-setup-note.test.ts`; `npm run typecheck`, `npm run lint` and `npm run konsistent`. CI runs the full suites.
 - Screenshots of the note and the Settings list in light and dark, made in a gitignored folder and attached to the pull request, never committed.
 
 ## 8. Merge and exit criteria
 
-All exit criteria in plan section 6.3. Rebased onto phase 2 before merge. If this phase merges after phase 4, the cross-surface pass in `phased-plan.md` section 6 runs on this branch first and is recorded in this pull request.
+All exit criteria in plan section 6.3, with every command in section 7 passing, `npm run smoke` included (plan section 12). Rebased onto phase 2 before merge. If this phase merges after phase 4, the cross-surface pass in `phased-plan.md` section 6 runs on this branch first and is recorded in this pull request.
 
 ## 9. Downstream handoff
 
@@ -84,4 +84,4 @@ Phase 4 renders the same copy and receipts from the same shared functions. Nothi
 ## 10. Cross-phase audit record
 
 - 2026-12-12, phasing: the never list reads phase 1's `GET /api/repos/setup/never`, so this phase adds no route.
-- 2026-12-13, Plan Validation repair rounds 5 to 7, 10 to 13, 15 to 17, 20 and 23, each recorded in `phased-plan.md` section 2: they changed section 4, steps 3 (receipts and their dismissal) and 7 (docs), and the spec cases in section 7. The steps above are the current text.
+- 2026-12-13, Plan Validation repair rounds 5 to 7, 10 to 13, 15 to 17, 20, 23 and 29, each recorded in `phased-plan.md` section 2: they changed section 4, steps 3 (receipts and their dismissal) and 7 (docs), the spec cases and commands in section 7, and section 8. The steps above are the current text.

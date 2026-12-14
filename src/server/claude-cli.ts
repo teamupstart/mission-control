@@ -195,7 +195,7 @@ async function runClaudeRaw(
   outputFormat: ClaudeOutputFormat,
   form?: FormSubscriptionAccount,
 ): Promise<{ stdout: string; envelope: Record<string, unknown> | null; cliVersion?: string }> {
-  const executable = form ? { path: form.executable } : await locateExecutable("claude", opts.signal);
+  const executable = form ? { path: form.executable } : await locateExecutable("claude");
   if (!executable) throw new Error('agent binary "claude" not found in the executable environment');
   return await new Promise((resolve, reject) => {
     let images: ReturnType<typeof validateLlmImages>;

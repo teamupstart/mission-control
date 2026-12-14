@@ -35,6 +35,10 @@ export interface SetupDeps {
    */
   /** Shares the live `mods-can-load` check between frequent reads; absent for `mctl` commands, which always probe. */
   modsProbe?: import("./mods-checks.ts").ModsProbeMemo;
+  /** launchctl for the background-service check; tests replace it so no real launchd job is read. */
+  serviceLaunchd?: import("../../../scripts/launchd-service.mjs").Launchd;
+  /** Whether the daemon answers, for the same check. */
+  serviceHealth?: () => Promise<boolean>;
   runCache?: {
     reading?: Promise<import("./checks.ts").HealthReading>;
     modCalls?: import("./types.ts").DoctorCheck;
@@ -68,5 +72,7 @@ export function resolveDeps(partial: Partial<SetupDeps> = {}): SetupDeps {
     ...(devPluginDir ? { devPluginDir } : {}),
     ...(partial.runCache ? { runCache: partial.runCache } : {}),
     ...(partial.modsProbe ? { modsProbe: partial.modsProbe } : {}),
+    ...(partial.serviceLaunchd ? { serviceLaunchd: partial.serviceLaunchd } : {}),
+    ...(partial.serviceHealth ? { serviceHealth: partial.serviceHealth } : {}),
   };
 }

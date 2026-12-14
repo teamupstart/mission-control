@@ -3,6 +3,7 @@
 // before ./config.ts resolves STATE_DIR - move it down and the daemon would open its db
 // under a path that is about to be renamed. See migrate-state.ts.
 import "./migrate-state.ts";
+import "./service-bundle-watch.ts";
 // Next, before anything else can log: timestamps every stdout and stderr line, so daemon.log
 // can be read against a clock (issue #1843). The migration above writes nothing, and this
 // imports nothing that resolves state. See log-timestamps.ts.

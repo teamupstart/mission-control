@@ -71,6 +71,13 @@ export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
 export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
 
 /**
+ * The one owner of the Background service preview's id: Settings > Setup may register the daemon and Foreman
+ * as login-started LaunchAgents. Opt-in. It gates only new installs from Settings; status, restart and
+ * removal never depend on it. See `docs/background-service.md`.
+ */
+export const BACKGROUND_SERVICE_FLAG_ID = "background-service" as const;
+
+/**
  * The one owner of the title-bar Inbox preview's id. An ordinary preview: Enable all, and so
  * Alpha updates, turns it on unless the operator stored an off for it; with Enable all off it
  * stays off until switched on. See `docs/attention-and-alerts.md#inbox-categories-preview`.
@@ -256,6 +263,15 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Deletes ignored files a lease leaves in pool slots.",
     keywords: ["worktrees", "pool", "slot", "dependencies", "layer", "ignored", "cleanup"],
+  },
+  {
+    id: BACKGROUND_SERVICE_FLAG_ID,
+    label: "Background service",
+    description: "Offer to run the daemon and Foreman as login-started background services, so headless mode works with the app closed.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can enable installing the background service from Settings.",
+    keywords: ["service", "launchd", "launchagent", "background", "login", "daemon", "foreman", "headless"],
   },
   {
     id: LEFTOVER_CHECKOUTS_FLAG_ID,

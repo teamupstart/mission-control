@@ -417,8 +417,6 @@ for (const nativeSources of ["pinned", "all"] as const) test(`launch-time fallba
   const from = h.registry.getTask(run.taskId)!.sessionId!;
   assert.ok(h.registry.sessionControlEnabled(from, "read"));
   assert.ok(!h.registry.sessionControlEnabled(from, "control"));
-  const untrusted = await launched(h, p.id, "untrusted");
-  assert.ok(!h.registry.sessionControlEnabled(h.registry.getTask(untrusted.taskId)!.sessionId!, "read"));
   h.residents.mcpCatalog.read = async () => assert.fail("return must use the pinned snapshot");
   h.probe.signedOut = false;
   const back = await fallback.relaunchOnPrimary(run.id);
@@ -429,7 +427,20 @@ for (const nativeSources of ["pinned", "all"] as const) test(`launch-time fallba
   assert.ok(h.registry.sessionControlEnabled(to, "read"));
   assert.ok(!h.registry.sessionControlEnabled(to, "control"));
   assert.deepEqual(h.notices.map(notice => notice.title), nativeSources === "all"
-    ? ["Groomer switched to Codex", "Groomer switched to Codex", "Groomer switched to Claude Code"] : []);
+    ? ["Groomer switched to Codex", "Groomer switched to Claude Code"] : []);
+});
+
+test("a direct all-native fallback posts one switch notice without granting session control absent a click", async t => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness({
+    present: true, signedOut: true, blockedUntil: null, calls: 0,
+    verifyResidentWorkspace: async () => true,
+  });
+  const p = profile(h, { authority: { inspectOtherSessions: true }, mcp: { nativeSources: "all" } });
+  const run = await launched(h, p.id, "untrusted");
+  assert.equal(run.executionSlot, "fallback");
+  assert.ok(!h.registry.sessionControlEnabled(h.registry.getTask(run.taskId)!.sessionId!, "read"));
+  assert.deepEqual(h.notices.map(notice => notice.title), ["Groomer switched to Codex"]);
 });
 
 for (const status of ["running", "done"] as const) test(`startup reconciliation of an all-native direct fallback posts one notice only for a live task (${status})`, async () => {

@@ -1127,19 +1127,23 @@ run before resuming it. After restart it recognizes the message only in the same
 directory and work episode. It does not send another copy. An answer or a newer message
 retires the saved text.
 
-**MCP compatibility.** For automatic moves choose **Pinned** sources. At launch the daemon
-resolves selections and inherited global servers against the primary harness. Later moves in
-either direction use the running snapshot, even if a catalog changes. The target gets fresh
-per-start tickets for the same stdio, HTTP and SSE servers. A same-named target default cannot
-replace a server. Include both harnesses in each custom server's allowed harnesses.
-All native sources (including plugins and account connectors) cannot be enumerated reliably.
-A native login, missing secret, incompatible name or harness-specific options such as tool
-filters can also prevent a move. The launch error or daemon log names the problem. Choose
-pinned servers with portable credentials, then launch the updated profile. A failed move
-leaves the existing run available. [Copilot](copilot.md#model-fallback) retains its stricter
-sandbox and connector restrictions. Its Codex fallback has no connectors. Only the return
-to Claude Code can restore the pinned primary set. Custom servers used exclusively on that
-primary need only authorize Claude Code.
+**MCP compatibility.** With **All native sources (not pinned)**, the fallback and returning
+primary each load their own native configuration and saved logins. The workspace and approval
+checks still apply. After a successful switch, including launch directly on the fallback,
+Mission Control posts an informational report in the Inbox. Connectors, tools, logins and
+access can differ between harnesses. The report requires no response.
+
+With **Pinned at launch**, the daemon resolves selections and inherited global servers
+against the primary harness. Later moves in either direction use the running snapshot, even if a
+catalog changes. The target gets fresh per-start tickets for the same stdio, HTTP and SSE
+servers. A same-named target default cannot replace a server. A pinned server that depends on
+a native login or harness-specific options such as tool filters blocks the move.
+
+In either mode, selected custom servers must authorize the destination harness and keep their
+scoped credentials. A missing secret or a conflicting name can prevent takeover. The launch
+error or daemon log names the problem and the existing run stays available. [Copilot](copilot.md#model-fallback)
+uses a connector-free Codex fallback. Its pinned primary set is available only on return to
+Claude Code, so custom servers used exclusively there need only authorize Claude Code.
 
 If a move to the fallback or a return to the primary leaves the resident without access, open the replacement
 conversation's **Session control** menu in the desktop app. Choose **On** for Agent Shepherd or

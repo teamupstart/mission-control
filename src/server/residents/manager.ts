@@ -216,6 +216,7 @@ type GrantWatch =
 export interface ResidentManagerDeps {
   registry: ResidentRegistry;
   refreshOpening?: (conversationId: string) => void;
+  postNotice?: (notice: { title: string; body: string }) => void;
   /** `TaskManager.create`, bound, with the resident capability already applied. */
   createTask(input: CreateTaskInput, internal: InternalCreateOptions): Task;
   /** Any Persona the Library can name, built-in or authored, or null. */
@@ -1035,8 +1036,8 @@ export class ResidentManager {
   ): Promise<void> {
     const execution = run.settings.execution;
     try {
-      // Resolve once from the primary at launch or from the predecessor on a move.
-      // Every start and resume reads only the snapshot pinned before task creation.
+      // Pin explicit definitions before task creation. A move uses the predecessor's
+      // snapshot. In all-native mode each driver also loads its own native configuration.
       const deps = {
         globals: (agent: ResidentProfileRevision["execution"]["agent"]) => this.mcpCatalog.read(agent, true),
         custom: listResidentMcpServers,
@@ -1108,13 +1109,37 @@ export class ResidentManager {
     const at = this.now();
     const started = this.startedSession(run.taskId, task);
     if (started) {
-      bindMoveSession(run.id, started);
-      markResidentRunLaunched(run.id, !task || isTerminalTask(task.status) ? at : null, at);
+      this.recordStartedLaunch(run, started, task, at);
     } else {
       markResidentRunFailed(run.id, task?.error ?? RESIDENT_SESSION_DID_NOT_START, at);
     }
     this.publishRun(run.id);
     this.cleanupEndedWorkspaces();
+  }
+
+  private recordStartedLaunch(run: ResidentRun, started: string, task: Task | undefined, at: number): void {
+    bindMoveSession(run.id, started);
+    const endedAt = !task || isTerminalTask(task.status) ? at : null;
+    // Handoffs report after takeover commits. An initial fallback has no predecessor to settle.
+    if (markResidentRunLaunched(run.id, endedAt, at) && endedAt === null
+      && run.executionSlot === "fallback" && run.settings.mcp.nativeSources === "all" && !residentMove(run.id)) {
+      const primary = residentProfileRevision(run.profileId, run.profileRevision);
+      if (primary) this.postNativeMcpNotice(run, primary.execution.agent);
+    }
+  }
+
+  private postNativeMcpNotice(target: ResidentRun, source: ResidentProfileRevision["execution"]["agent"]): void {
+    if (target.settings.mcp.nativeSources !== "all") return;
+    const from = AGENT_IDENTITY[source].label;
+    const to = AGENT_IDENTITY[target.settings.execution.agent].label;
+    try {
+      this.deps.postNotice?.({
+        title: `${target.settings.identity.name} switched to ${to}`,
+        body: `The resident is using all native MCP sources on ${to}. Connectors, tools, logins and access may differ from ${from}.`,
+      });
+    } catch (error) {
+      console.error(`[residents] could not post the native MCP notice for run ${target.id}:`, error);
+    }
   }
 
   /**
@@ -1292,10 +1317,9 @@ export class ResidentManager {
     const at = this.now();
     const started = this.startedSession(run.taskId, task);
     if (started) {
-      bindMoveSession(run.id, started);
       // The driver accepted turn one before the crash. TaskManager's reconciliation binds the
       // task to that row; whether the session survives restore is the run-end path's question.
-      markResidentRunLaunched(run.id, !task || isTerminalTask(task.status) ? at : null, at);
+      this.recordStartedLaunch(run, started, task, at);
     } else {
       markResidentRunFailed(
         run.id,
@@ -1671,6 +1695,7 @@ export class ResidentManager {
         }
         // Publish the committed opening only after deciding the live grant.
         if (move.opening) this.deps.refreshOpening?.(next.conversationId);
+        this.postNativeMcpNotice(target, source.settings.execution.agent);
       },
     };
   }

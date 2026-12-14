@@ -15,6 +15,7 @@ import {
   type TrustedFolderGrant,
   type TrustedFolderView,
   type TrustedFoldersView,
+  type TrustedRepositoryOffer,
 } from "@shared/trusted-folders.ts";
 import { inTransaction } from "../db.ts";
 import { getForemanConfig, setForemanConfig } from "../foreman/config.ts";
@@ -222,6 +223,63 @@ export function untrustFolder(
       throw new TrustedFolderRefusal(409, `Keeping each repository as its own grant would put ${full.next.length} entries in the ${STORES[full.grant].label} allowlist, which holds at most ${REPO_ALLOWLIST_MAX}. Nothing was changed.`);
     }
     for (const { grant, next } of plan) STORES[grant].write(next);
+    return plan.map(({ grant }) => grant);
+  });
+}
+
+/** Which of the three lists cover `repoRoot`, by any entry: its own, or a folder above it. */
+function coveringGrants(repoRoot: string): Record<TrustedFolderGrant, boolean> {
+  return Object.fromEntries(
+    TRUSTED_FOLDER_GRANTS.map((grant) => [grant, cwdAllowlisted(repoRoot, STORES[grant].read())]),
+  ) as Record<TrustedFolderGrant, boolean>;
+}
+
+/**
+ * What the Dispatch trust card may offer for one repository's main checkout: which lists already
+ * cover it, and the trusted folder it could be covered by instead. The folder is the deepest
+ * indexed directory over the repository (`indexedRootFor`), offered only when it passes the
+ * validation `trustFolder` would apply and some list still lacks it, so the card never draws a
+ * button the daemon would refuse or one that would change nothing. `repos` is the current index
+ * list, or null when the scan could not answer; the count is then unknown rather than zero.
+ */
+export function repositoryTrustOffer(repoRoot: string, repos: readonly string[] | null): TrustedRepositoryOffer {
+  const grants = coveringGrants(repoRoot);
+  const root = indexedRootFor(repoRoot, indexedDirectories());
+  const valid = root === null ? null : validateTrustedFolder(root);
+  const folder = valid?.ok && TRUSTED_FOLDER_GRANTS.some((grant) => !holds(STORES[grant].read(), valid.path))
+    ? {
+        path: valid.path,
+        displayPath: displayPathFor(valid.path),
+        repoCount: repos === null ? null : repos.filter((repo) => cwdAllowlisted(repo, [valid.path])).length,
+      }
+    : null;
+  return { repoRoot, grants, folder };
+}
+
+/**
+ * Trust one repository with the Add repositories set: append its main checkout to each of the
+ * three lists that does not already cover it. A list a trusted folder already covers it in is
+ * left alone, as `autoTrustRepository` leaves one. The entry passes the broad-entry refusal every
+ * allowlist writer shares, and every list that would change is checked against the 500-entry cap
+ * before any is written, all in one transaction, so a refused write changes nothing. Idempotent.
+ *
+ * `repoRoot` must already be a main checkout (`resolveTaskRepoRoot`); this does not probe git.
+ */
+export function trustRepository(repoRoot: string): TrustedFolderWrite {
+  const entry = stripTrailingSlash(repoRoot);
+  const shown = displayPathFor(entry);
+  const broad = broadAllowlistEntryRefusal(entry, shown);
+  if (broad) return { ok: false, status: 400, error: broad };
+
+  return transactionally(() => {
+    const plan = TRUSTED_FOLDER_GRANTS
+      .map((grant) => ({ grant, list: STORES[grant].read() }))
+      .filter(({ list }) => !cwdAllowlisted(entry, list));
+    const full = plan.find(({ list }) => list.length + 1 > REPO_ALLOWLIST_MAX);
+    if (full) {
+      throw new TrustedFolderRefusal(409, `The ${STORES[full.grant].label} allowlist already holds ${REPO_ALLOWLIST_MAX} entries, so "${shown}" was not trusted anywhere. Remove an entry in Trust first.`);
+    }
+    for (const { grant, list } of plan) STORES[grant].write([...list, entry]);
     return plan.map(({ grant }) => grant);
   });
 }

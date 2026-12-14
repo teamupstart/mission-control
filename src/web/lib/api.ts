@@ -9,7 +9,12 @@ import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
 import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import type { WhatsNewAcknowledgment } from "@shared/whats-new.ts";
-import type { TrustedFolderWriteResult, TrustedFoldersView } from "@shared/trusted-folders.ts";
+import type {
+  TrustedFolderWriteResult,
+  TrustedFoldersView,
+  TrustedRepositoryOffer,
+  TrustedRepositoryWriteResult,
+} from "@shared/trusted-folders.ts";
 import { HEADLESS_SETUP_ROUTES, type HeadlessSetupRead, type HeadlessSetupLine, type SetupStepId } from "@shared/headless-setup.ts";
 import type { HeardEntry, VoiceCard } from "@shared/voice-routing.ts";
 import type { HeardLogPage, HeardLogStatus } from "@shared/voice-heard-log.ts";
@@ -1184,9 +1189,13 @@ export async function resolveRepo(
 /** A trusted-folder route's answer: the view, or the daemon's refusal sentence and status. */
 export type TrustedFoldersResult<T> = { ok: true; view: T } | { ok: false; error: string; status?: number };
 
-async function trustedFoldersRequest<T>(method: "GET" | "POST" | "DELETE", body?: unknown): Promise<TrustedFoldersResult<T>> {
+async function trustedFoldersRequest<T>(
+  method: "GET" | "POST" | "DELETE",
+  body?: unknown,
+  url = "/api/trust/folders",
+): Promise<TrustedFoldersResult<T>> {
   try {
-    const res = await actionFetch("/api/trust/folders", body === undefined ? { method } : {
+    const res = await actionFetch(url, body === undefined ? { method } : {
       method,
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
@@ -1215,6 +1224,17 @@ export const trustFolder = (path: string) => trustedFoldersRequest<TrustedFolder
 /** Stop trusting a folder; `keepRepositories` first gives each covered repository its own grants. */
 export const untrustFolder = (path: string, options: { keepRepositories?: boolean } = {}) =>
   trustedFoldersRequest<TrustedFolderWriteResult>("DELETE", { path, ...options });
+
+/**
+ * What the Dispatch trust card may offer for one repository: which of Foreman, Workflows and
+ * GitHub Inspector already cover it, and the trusted folder the daemon would accept for it.
+ */
+export const fetchRepositoryTrustOffer = (path: string) =>
+  trustedFoldersRequest<TrustedRepositoryOffer>("GET", undefined, `/api/trust/repositories?path=${encodeURIComponent(path)}`);
+
+/** Trust one repository for Foreman, Workflows and GitHub Inspector, the Add repositories set. */
+export const trustRepository = (path: string) =>
+  trustedFoldersRequest<TrustedRepositoryWriteResult>("POST", { path }, "/api/trust/repositories");
 
 /** What accepting a goal's objective answered: the full record, or the refusal. */
 export type AcceptGoalResult =

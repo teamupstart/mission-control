@@ -1543,6 +1543,26 @@ test("Run now is the operator's own and wakes a sleeping resident at once", asyn
   assert.equal(f.calls.length, 1);
 });
 
+test("Run now wakes a sleeping fallback resident without attempting to return to primary", async () => {
+  let returns = 0;
+  const f = fixture({}, true, WORKDAY, FRIDAY_0800_UTC, {
+    execution: { agent: "claude", fallback: { agent: "codex", model: "gpt-5.6-terra", effort: "medium" } },
+    returnToPrimary: async () => { returns += 1; return false; },
+  });
+  openDb().prepare("UPDATE resident_runs SET execution_slot = 'fallback' WHERE id = 'run'").run();
+  const loop = f.loop();
+  await flush();
+  assert.equal(f.run().executionSlot, "fallback");
+  assert.equal(f.run().nextWakeAt, FRIDAY_0800_UTC + 300_000);
+  assert.deepEqual(f.calls, []);
+
+  assert.equal(await loop.runNow("run"), "started");
+  assert.equal(f.calls.length, 1, "the manual wake is delivered outside active hours");
+  assert.equal(returns, 0);
+  assert.equal(f.run().executionSlot, "fallback");
+  assert.equal(f.rows().at(-1)?.trigger, "run_now");
+});
+
 test("a resident with active hours is told them, and one without is told nothing", async () => {
   const { activeHoursContributor } = await import("../src/server/residents/launch.ts");
   const f = fixture({}, true, WORKDAY, FRIDAY_0800_UTC);

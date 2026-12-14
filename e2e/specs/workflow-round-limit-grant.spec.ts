@@ -365,6 +365,9 @@ test("a session recovery question appears in the inbox and is withdrawn when the
       env: {},
       cwd,
       asyncCapable: true,
+      // `request_input` files a message-mode question only when it is snoozable; a call-mode one
+      // cannot be withdrawn by contract.
+      snoozable: true,
       kind: "input",
       title: choices.ask.question,
       body: choices.ask.context,

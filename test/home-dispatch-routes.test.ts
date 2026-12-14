@@ -58,7 +58,7 @@ test("the registered /dispatch routes are exactly the declared table", () => {
     .filter((route) => route.path.startsWith("/dispatch/") && route.method !== "ALL")
     .map((route) => `${route.method} ${route.path}`).sort();
   assert.deepEqual(registered, HOME_DISPATCH_ROUTES.map((route) => `${route.method} ${route.path}`).sort());
-  assert.equal(HOME_DISPATCH_ROUTES.length, 26);
+  assert.equal(HOME_DISPATCH_ROUTES.length, 28);
 });
 
 test("flag off: every route answers the disabled 404, even with a token, and the capability is absent", async () => {
@@ -80,6 +80,8 @@ const FILLED = new Set([
   "/dispatch/catalog/:name",
   "/dispatch/open-targets",
   "/dispatch/open-acks/:nonce",
+  "/dispatch/run",
+  "/dispatch/runs/:taskId",
   "/dispatch/inbox",
   "/dispatch/answers",
   "/dispatch/config",

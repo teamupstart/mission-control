@@ -2,6 +2,7 @@
 // catalogs and the did-you-mean for commands and flags. Commands run through the CLI's injectable IO
 // and fetch seam against a fake daemon whose catalogs and session rows come from the real builders
 // of `GET /dispatch/catalog/:name` and `GET /dispatch/sessions`, so no table lives in the test either.
+import { resolve as resolvePath } from "node:path";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -113,6 +114,8 @@ function fakeDaemon(reg: Registries, calls: string[] = []): NonNullable<CliIo["f
       const holds = (dir: string | null) => reg.repos.find((r) => dir === r || dir?.startsWith(r + "/")) ?? null;
       let path = parsed.searchParams.get("path");
       for (const [link, target] of Object.entries(reg.symlinks ?? {})) if (path?.startsWith(link)) path = target + path.slice(link.length);
+      // The kernel collapses `..` only after symlinks are followed; the fake does the same last step.
+      if (path !== null) path = resolvePath(path);
       return json(reposCatalog(reg.repos, holds(here), parsed.searchParams.has("path") ? holds(path) : undefined, ledger("repos")));
     }
     if (parsed.pathname === "/dispatch/sessions") {
@@ -354,6 +357,17 @@ test("a repository is found by exact name before any path reading, and a path re
   reg.symlinks = { "/work/app/shortcut": "/work/linked-target" };
   assert.equal(ok(await resolveRepo(io, "/work/app/shortcut/src")).path, "/work/linked-target", "the daemon's resolved root decides, not the path text");
   assert.match(refused(await resolveRepo(io, "/elsewhere/else")), /no workspace repository holds the path/);
+});
+
+test("an explicit path reaches the daemon with its parent segments intact, so a symlink is followed before `..`", async () => {
+  const reg = registries();
+  reg.repos = ["/work/app"];
+  const { io, calls } = harness(reg, { cwd: "/work/app/src/", env: { HOME: "/home/me" } });
+  await resolveRepo(io, "/work/app/link/..");
+  await resolveRepo(io, "deep/../x");
+  await resolveRepo(io, "~/code/../app");
+  const sent = calls.map((call) => new URL(call).searchParams.get("path")).filter((value) => value !== null);
+  assert.deepEqual(sent, ["/work/app/link/..", "/work/app/src/deep/../x", "/home/me/code/../app"]);
 });
 
 // ---- 9. every catalog validates against its shared schema with --json ----
@@ -708,11 +722,11 @@ test("an unknown command gets the nearest listed command, the usage line and exi
 
 test("a command that help does not list is never suggested", async () => {
   const h = harness(registries());
-  // `describe`, `logs` and `run` are registered stubs: a near miss must not name them.
-  for (const typo of ["describ", "lgs", "rn"]) {
+  // `describe` and `logs` are registered stubs: a near miss must not name them.
+  for (const typo of ["describ", "lgs"]) {
     const each = harness(registries());
     assert.equal(await runCli([typo], each.io), 2, typo);
-    assert.doesNotMatch(each.err.join(""), /Did you mean mctl (describe|logs|run)\b/, typo);
+    assert.doesNotMatch(each.err.join(""), /Did you mean mctl (describe|logs)\b/, typo);
   }
   assert.deepEqual(h.calls, []);
 });

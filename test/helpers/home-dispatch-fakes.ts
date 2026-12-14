@@ -20,6 +20,7 @@ import { z, type ZodType } from "zod";
 import { CATALOG_SCHEMAS } from "../../src/shared/home-dispatch-catalog.ts";
 import { ResidentProfileCreatedSchema, ResidentProfileDefaultsAnswerSchema } from "../../src/shared/home-dispatch-resident-profiles.ts";
 import { OpenAckStatusSchema, OpenTargetListSchema } from "../../src/shared/home-dispatch-open.ts";
+import { RunAnswerSchema, RunStatusSchema } from "../../src/shared/home-dispatch-run.ts";
 import { SessionListSchema } from "../../src/shared/home-dispatch-sessions.ts";
 import { NewResidentProfileSettingsSchema, residentNewProfileDefaults } from "../../src/shared/residents.ts";
 import { DispatchIntentAdoptSchema, DispatchIntentStopAskingSchema, IntentEditSchema } from "../../src/shared/protocol.ts";
@@ -275,6 +276,18 @@ const CANNED_PROFILE_CREATED = {
     settings: NewResidentProfileSettingsSchema.parse({ identity: { name: "Doc Gardener" }, instructions: { markdown: "Tend the docs." } }),
   },
 };
+/** What `mctl run` reads back: a started task and where its launch stands. */
+const CANNED_RUN_PLAN = {
+  kind: { value: "ship", label: "ship", default: true },
+  repo: { path: "/work/repo", name: "repo" },
+  afterWork: { value: null, label: "None", default: true },
+  provider: { value: "claude", label: "Claude Code", default: true },
+  model: { value: null, label: "harness default", default: true },
+  effort: { value: null, label: "harness default", default: true },
+};
+const CANNED_RUN_TASK = { id: "task-1", title: "Fix logging", callSign: "Granite" };
+const CANNED_RUN_ANSWER = { preview: false, plan: CANNED_RUN_PLAN, task: CANNED_RUN_TASK };
+const CANNED_RUN_STATUS = { outcome: "running", taskStatus: "running", task: CANNED_RUN_TASK };
 
 /** One canned, schema-valid reply for every `/dispatch/*` route. */
 export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
@@ -284,6 +297,8 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "GET /dispatch/catalog/:name": json({ kinds: [{ slug: "ship", name: "ship", default: true }] }),
   "GET /dispatch/open-targets": json({ targets: [] }),
   "GET /dispatch/open-acks/:nonce": json({ acknowledged: false }),
+  "POST /dispatch/run": json(CANNED_RUN_ANSWER),
+  "GET /dispatch/runs/:taskId": json(CANNED_RUN_STATUS),
   "GET /dispatch/inbox": json(CANNED_INBOX),
   "POST /dispatch/answers": json(CANNED_RECEIPT),
   "GET /dispatch/config": json(CANNED_CONFIG),
@@ -327,6 +342,8 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "GET /dispatch/catalog/:name": z.union(Object.values(CATALOG_SCHEMAS) as unknown as [ZodType, ZodType]),
   "GET /dispatch/open-targets": OpenTargetListSchema,
   "GET /dispatch/open-acks/:nonce": OpenAckStatusSchema,
+  "POST /dispatch/run": RunAnswerSchema,
+  "GET /dispatch/runs/:taskId": RunStatusSchema,
   "GET /dispatch/inbox": HomeDispatchInboxSchema,
   "POST /dispatch/answers": HomeDispatchReceiptSchema,
   "GET /dispatch/config": HomeDispatchConfigSchema,

@@ -22,8 +22,8 @@ export function unreachableProblem(env: CliIo["env"]): string {
 }
 
 /** GETs `path` from the daemon with the operator's token. A non-2xx answer carries its status and body. */
-export function readDaemon(io: Pick<CliIo, "env" | "fetch">, path: string, timeoutMs: number): Promise<DaemonReading> {
-  return callDaemonJson(io, { path, timeoutMs });
+export function readDaemon(io: Pick<CliIo, "env" | "fetch">, path: string, timeoutMs: number, signal?: AbortSignal): Promise<DaemonReading> {
+  return callDaemonJson(io, { path, timeoutMs, ...(signal ? { signal } : {}) });
 }
 
 /** POSTs `body` as JSON to `path`, with the same token, timeout and wording for a failure as a read. */
@@ -33,11 +33,15 @@ export function postDaemon(io: Pick<CliIo, "env" | "fetch">, path: string, body:
 
 async function callDaemonJson(
   io: Pick<CliIo, "env" | "fetch">,
-  call: { path: string; timeoutMs: number; method?: "POST"; body?: unknown },
+  call: { path: string; timeoutMs: number; method?: "POST"; body?: unknown; signal?: AbortSignal },
 ): Promise<DaemonReading> {
   let response: Response;
   try {
-    response = await daemonCall({ env: io.env, fetch: io.fetch ?? ((url, init) => fetch(url, init)), ...call });
+    response = await daemonCall({ env: io.env, fetch: io.fetch ?? ((url, init) => fetch(url, init)),
+      ...call,
+      // A call's own signal replaces its timeout, so a caller that wants both combines them here.
+      ...(call.signal ? { signal: AbortSignal.any([AbortSignal.timeout(call.timeoutMs), call.signal]) } : {}),
+    });
   } catch {
     return { ok: false, problem: unreachableProblem(io.env), status: null, body: null };
   }

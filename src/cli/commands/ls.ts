@@ -1,4 +1,3 @@
-import { isAbsolute, resolve } from "node:path";
 import { AGENT_IDENTITY } from "../../shared/agent.ts";
 import {
   NOT_IN_REPOSITORY_CODE,
@@ -10,6 +9,7 @@ import { AGENT_TYPES, type AgentType } from "../../shared/types.ts";
 import { parseArgs, type FlagSpec } from "../args.ts";
 import { readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
 import { matchChoice, type Choice } from "../present/choices.ts";
+import { absolutePath } from "../resolve/named.ts";
 import { emitJson, usageError } from "../present/output.ts";
 import { colorFor } from "../present/style.ts";
 import { sessionTable } from "./ls-table.ts";
@@ -55,10 +55,7 @@ const notInRepositoryMessage = (cwd: string): string =>
  * somewhere else and would resolve `./packages/app` against its own directory.
  */
 function repoFilterValue(value: string, io: Pick<CliIo, "cwd" | "env">): string {
-  if (!repoFilterIsPath(value)) return value;
-  const home = io.env.HOME ?? io.env.USERPROFILE;
-  const expanded = home && (value === "~" || value.startsWith("~/")) ? home + value.slice(1) : value;
-  return isAbsolute(expanded) ? expanded : resolve(io.cwd, expanded);
+  return repoFilterIsPath(value) ? absolutePath(value, io) : value;
 }
 
 /** Where to start a session: the command the series is building, and the dashboard that works today. */

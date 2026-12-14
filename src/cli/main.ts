@@ -83,6 +83,11 @@ process.exitCode = await runCli(process.argv.slice(2), {
   cwd: process.cwd(),
   stdinIsTty: process.stdin.isTTY === true,
   opener: systemOpener(process.env),
+  // Listening is scoped to the wait that asks, so a command that never waits keeps the default Ctrl-C.
+  onInterrupt: (handler) => {
+    process.on("SIGINT", handler);
+    return () => void process.off("SIGINT", handler);
+  },
   ...(interactive
     ? { pick: terminalPicker({ stdin: process.stdin as unknown as PickerStreams["stdin"], stderr: (text) => void process.stderr.write(text), ...(process.stderr.columns > 0 ? { columns: process.stderr.columns } : {}) }) }
     : {}),

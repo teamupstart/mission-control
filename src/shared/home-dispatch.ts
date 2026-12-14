@@ -770,6 +770,10 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "GET", path: "/dispatch/open-targets", owner: "P10" },
   // `mctl open`: whether the desktop app followed a link, by the one-time word it carried.
   { method: "GET", path: "/dispatch/open-acks/:nonce", owner: "P10" },
+  // `mctl run`: create and start a task through the dashboard's checks, and read where it stands
+  // (`src/shared/home-dispatch-run.ts`).
+  { method: "POST", path: "/dispatch/run", owner: "P13" },
+  { method: "GET", path: "/dispatch/runs/:taskId", owner: "P13" },
   { method: "GET", path: "/dispatch/inbox", owner: "P4" },
   { method: "POST", path: "/dispatch/answers", owner: "P4" },
   { method: "GET", path: "/dispatch/config", owner: "P4" },

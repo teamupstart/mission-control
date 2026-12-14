@@ -156,7 +156,7 @@ Every command names things the same way, through two resolvers in `src/cli/resol
 | Persona | the Personas | |
 | Resident profile | the resident profiles | |
 
-A built-in item keeps the slug it ships with. An item of yours takes the kebab-case form of its name. The daemon records every slug it hands out, by the item's id or path, and never reissues one: an item keeps its slug while it lives, and a slug a removed item held stays retired. Typing a retired slug is a miss that says so, even when a new item has the same display name, so a script written for the old item never reaches the new one. The catalog lists them in an optional `retired` array. A new item whose name is already taken, or that two new items share, gets a short tag of its own id or path (`nightly-audit-3k9x2a`). So adding or removing an item never moves a slug onto a different item. A display name two items share is ambiguous: it exits 2 and lists the slugs. Because the lists live in the daemon, an item added to its registry is listed and accepted with no change to `mctl`.
+A built-in item keeps the slug it ships with. An item of yours takes the kebab-case form of its name. The daemon records every slug it hands out, by the item's id or path, and never reissues one: an item keeps its slug while it lives, and a slug a removed item held stays retired. Typing a retired slug is a miss that says so, even when a new item has the same display name, so a script written for the old item never reaches the new one. The catalog lists them in an optional `retired` array. A new item whose name is already taken, or that two new items share, gets a short tag of its own id or path (`nightly-audit-3k9x2a`). So adding or removing an item never moves a slug onto a different item. A display name two items share is ambiguous: it exits 2 and lists the slugs. Because the lists live in the daemon, an item added to its registry is listed and accepted with no change to `mctl`. A path you type is sent as typed, anchored at your working directory or home, with any `..` left in place: the daemon resolves symlinks first, so `link/..` means the link target's parent, as it does in your shell.
 
 A miss exits 2. The message says what was not found, names the closest choice as "did you mean", and lists the valid choices, or names the `mctl get` command that lists them when there are many. A prefix of a valid slug is a miss, and the did-you-mean names the full slug:
 
@@ -273,6 +273,78 @@ The command reads `GET /dispatch/residents/profile-defaults` and writes through 
 | 1 | The daemon did not answer, refused the token or has headless mode off; the daemon refused the profile, such as a name that is already taken; or the editor saved no instructions. |
 | 2 | An unknown flag or name, a value that is not a number or duration, a value the daemon rejects as out of range, a model from another provider, or a name or role missing without a terminal. |
 | 130 | A prompt or picker was cancelled. |
+
+
+## mctl run
+
+```
+mctl run <prompt> [--kind <kind>] [--after-work <workflow|none>] [--agent <provider>] [--model <model>] [--effort <effort>] [--repo <name|path>] [--dry-run] [--json] [--timeout <seconds>]
+```
+
+Create and start a task.
+
+`mctl run "fix the flaky login test"` creates the task and starts it at once, with no confirmation, the way the Dispatch form's Start does. Quote the prompt so it is one argument. A missing prompt is exit 2, even on a terminal: `run` never asks for it. Long prompts, the backlog, more than one repository, a Persona and a call sign are not part of this command yet.
+
+### What is sent, and who decides the rest
+
+`mctl run` sends only what you set: the prompt, the repository and any flag you gave. The daemon (`POST /dispatch/run`) resolves everything else the way the dashboard does, so a default has one owner: the kind is `ship`, the After work is the kind's default, and the provider, model and effort are the configured defaults for that kind. The repository is the workspace repository that contains the working directory.
+
+| Flag | Meaning |
+| --- | --- |
+| `--kind <kind>` | The task kind, by slug or display name. See `mctl get kinds`. |
+| `--after-work <workflow>` | What runs after the work: a workflow's slug or name, `none` for no After work, or `default` for the kind's own. See `mctl get workflows`. |
+| `--agent <provider>` | The provider that runs the task, such as `claude` or `codex`. See `mctl get models`. |
+| `--model <model>` | A model of that provider. With no `--agent`, any provider's model is accepted by name and the daemon checks it against the provider the kind will run on. |
+| `--effort <effort>` | A reasoning effort the provider offers. |
+| `--repo <name\|path>` | The repository: its short name, or a path inside it. |
+| `--dry-run` | Resolve and validate, print the summary marked as a preview and create nothing. |
+| `--json` | Print one JSON object instead of the summary. |
+| `--timeout <seconds>` | How long to wait for the session to start (`90`, `90s` or `2m`). The default is 90 seconds and the longest is one hour. |
+
+Outside a workspace repository and without `--repo`, a terminal gets the repository picker (Esc or Ctrl-C cancels it with exit 130) and a script exits 2 naming `--repo`.
+
+### Checked before anything is created
+
+Names resolve through the shared resolver, so an unknown kind, workflow, provider, model or effort exits 2 with a did-you-mean and the valid choices. The daemon then applies the dashboard's rules and reasons, and nothing is created if any refuses:
+
+- A model must belong to the provider that will run the task.
+- An After work must be one the kind offers. A kind with no diff to review offers none.
+- The `pipeline` kind is refused with the dashboard's unavailability reason.
+- A repository the daemon does not trust is refused with the trust reason when the dispatch would arm a workflow that needs repository trust. The default After work does, and `--after-work none` does not. The message ends with how to fix it: `mctl trust grant <repository>`, with the path quoted when it holds spaces.
+- A model must be one the dashboard offers for the provider, discovered Pi and Codex models included. `mctl get models` lists the same choices.
+
+A refusal the operator can fix by changing a flag is exit 2. A refusal that is the daemon's policy, such as trust, is exit 1. Both say `Nothing was created`.
+
+### Waiting for the launch
+
+After creating, `mctl run` waits until the session is confirmed running or the dispatch refuses. On a terminal, a spinner on stderr names the launch step the daemon reports (preparing the worktree, starting the agent, waiting for the session, handing over the task). Without a terminal there is no spinner and no prompt. Each status read is bounded by the time left in the wait window. Ctrl-C during the wait detaches, cancelling a read in flight: it says the task keeps starting and exits 130.
+
+### Output
+
+On success it prints a short summary on stdout: the task's title and call sign, then the kind, repository (with the branch once the worktree exists), After work, provider, model and effort. A setting nobody chose is marked `(default)`. Next-step hints follow and name only commands `mctl --help` lists.
+
+`--dry-run` prints the same summary under a `Preview:` line and exits 0 without creating anything.
+
+`--json` prints one object on one line and nothing else on stdout. The shape is `RunResultSchema` in `src/shared/home-dispatch-run.ts`; a later release only adds fields:
+
+| Field | Meaning |
+| --- | --- |
+| `outcome` | `running`, `finished` (it launched and has already ended), `starting`, `refused` or `preview`. A request refused before the daemon resolved anything is `refused` with `reason` (and `fix` for a trust refusal) and no `plan`. |
+| `name` | The call sign, else the task's title. Absent for a preview. |
+| `task` | `{ id, title, callSign?, branch? }`. Absent for a preview. |
+| `plan` | Absent only for a refusal before resolution. The resolved `kind`, `repo`, `afterWork`, `provider`, `model` and `effort`. Each setting has `value`, `label` and `default` (true when nobody chose it). |
+| `reason` | The daemon's reason, as it gave it, when the outcome is `refused`. |
+| `step` | The launch step in progress when the outcome is `starting`. |
+
+### Exit codes
+
+| Code | When |
+| --- | --- |
+| 0 | The session is confirmed running (or the task already finished), or `--dry-run` validated the request. |
+| 1 | The daemon did not answer, refused the token, or has headless mode off. The dispatch was refused, before or after the task was created: the daemon's reason is printed as given, and after creation so is the task's state. |
+| 2 | A usage error: no prompt, an unknown flag, an unknown name, or a request the dashboard's rules refuse. Outside a repository, a script without `--repo`. |
+| 3 | The task was accepted but not confirmed running within the wait window. It keeps starting. Check it with `mctl ls`; `--timeout` changes the window. |
+| 130 | The repository picker was cancelled, or Ctrl-C detached from the wait. |
 
 ## The shared presentation layer
 

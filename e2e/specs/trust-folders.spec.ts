@@ -584,10 +584,21 @@ test.describe("the trusted folder rows", () => {
 
     // The late answer, which knows only this page's folder, arrives last. It must not be taken
     // as current: the second folder stays a folder row, never a repository row with live cells.
+    // Wait until the answer has been delivered and a folder read sent after it has finished -
+    // the read that certifies the view - so nothing still in flight can change what is asserted.
+    let delivered = false;
+    let readsAfter = 0;
+    dashboard.on("requestfinished", (req) => {
+      if (new URL(req.url()).pathname !== "/api/trust/folders") return;
+      if (req.method() === "POST") delivered = true;
+      else if (req.method() === "GET" && delivered) readsAfter += 1;
+    });
     release();
+    await expect.poll(() => delivered).toBe(true);
+    await expect.poll(() => readsAfter).toBeGreaterThan(0);
     await expect(table.getByRole("button", { name: `${mine}, 1 repository` })).toBeVisible();
     await expect(table.getByRole("button", { name: `${theirs}, 1 repository` })).toBeVisible();
-    await dashboard.waitForTimeout(500);
+    await expect(dashboard.getByText(/Grant controls are paused/)).toHaveCount(0);
     await expect(table.getByRole("button", { name: `Revoke: Foreman sends live for ${theirs}` })).toHaveCount(0);
     await expect(table.getByRole("button", { name: `Remove every grant for ${theirs}` })).toHaveCount(0);
     await expectAllowlists(daemon.baseURL, [mine, theirs], []);

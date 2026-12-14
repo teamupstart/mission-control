@@ -35,7 +35,8 @@ export async function readDaemon(io: Pick<CliIo, "env" | "fetch">, path: string,
   return { ok: false, problem, status: response.status, body };
 }
 
-function refusalProblem(status: number, body: unknown): string {
+/** The sentence for a daemon that answered with a refusal. */
+export function refusalProblem(status: number, body: unknown): string {
   if (status === 401) return "the daemon refused the token (run `mctl doctor`)";
   const feature = typeof body === "object" && body !== null ? (body as { feature?: unknown }).feature : undefined;
   if (status === 404 && feature === "headless-mode") {

@@ -1,20 +1,17 @@
-import { isAbsolute, resolve } from "node:path";
 import { AGENT_IDENTITY } from "../../shared/agent.ts";
 import {
   NOT_IN_REPOSITORY_CODE,
   SESSION_ROW_STATES,
   SessionListSchema,
-  repoFilterIsPath,
-  type SessionRow,
 } from "../../shared/home-dispatch-sessions.ts";
 import { AGENT_TYPES, type AgentType } from "../../shared/types.ts";
 import { parseArgs, type FlagSpec } from "../args.ts";
 import { readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
 import { matchChoice, type Choice } from "../present/choices.ts";
 import { emitJson, usageError } from "../present/output.ts";
-import { bold, colorFor, needsYouAccent, stateStyle } from "../present/style.ts";
-import { layoutTable, type TableColumn, type TableRow } from "../present/table.ts";
-import { clockTime, relativeTime } from "../present/time.ts";
+import { colorFor } from "../present/style.ts";
+import { sessionTableLines } from "./ls-table.ts";
+import { watchSessions } from "./ls-watch.ts";
 import type { CliIo, CommandSpec } from "./types.ts";
 
 // `mctl ls`: every live session Mission Control knows, one row each. The daemon shapes, filters and
@@ -24,11 +21,12 @@ import type { CliIo, CommandSpec } from "./types.ts";
 /** Long enough for a loaded machine, short enough that a stopped daemon is reported, not waited on. */
 export const LS_TIMEOUT_MS = 5000;
 
-const USAGE = "mctl ls [-o wide] [--json] [--all] [--here] [--repo <name|path>] [--state <state>] [--provider <provider>] [--no-color]";
+const USAGE = "mctl ls [-w|--watch] [-o wide] [--json] [--all] [--here] [--repo <name|path>] [--state <state>] [--provider <provider>] [--no-color]";
 
 const SPECS: readonly FlagSpec[] = [
   { name: "output", short: "o", takesValue: true },
   { name: "json", takesValue: false },
+  { name: "watch", short: "w", takesValue: false },
   { name: "all", takesValue: false },
   { name: "here", takesValue: false },
   { name: "no-color", takesValue: false },
@@ -40,79 +38,10 @@ const SPECS: readonly FlagSpec[] = [
 const STATE_CHOICES: readonly Choice[] = SESSION_ROW_STATES.map((slug) => ({ slug, label: slug.replace(/_/g, " ") }));
 const PROVIDER_CHOICES: readonly Choice<AgentType>[] = AGENT_TYPES.map((slug) => ({ slug, label: AGENT_IDENTITY[slug].label }));
 
-const NONE = "-";
-
-const stateLabel = (row: SessionRow): string => row.state.replace(/_/g, " ");
-
-function repoAtBranch(row: SessionRow): string {
-  if (!row.repoName) return NONE;
-  return row.branch ? `${row.repoName}@${row.branch}` : row.repoName;
-}
-
-const COLUMNS: readonly TableColumn[] = [
-  { header: "NAME", flexible: true, minWidth: 8 },
-  { header: "STATE" },
-  { header: "PROVIDER" },
-  { header: "MODEL", flexible: true, minWidth: 6 },
-  { header: "TASK", flexible: true, minWidth: 8 },
-  { header: "REPO@BRANCH", flexible: true, minWidth: 10 },
-  { header: "ACTIVE" },
-];
-const WIDE_COLUMNS: readonly TableColumn[] = [
-  { header: "RUNTIME", droppable: true },
-  { header: "EFFORT", droppable: true },
-  { header: "COST", droppable: true },
-  { header: "CONTEXT", droppable: true },
-  { header: "STARTED", droppable: true },
-];
-/** The marker column: `needs you` on a row with an open attention-inbox item, blank otherwise. */
-const MARKER_COLUMN: TableColumn = { header: "ASK", keep: true };
-const PATH_COLUMN: TableColumn = { header: "REPO PATH", flexible: true, minWidth: 12, droppable: true };
-
-function tableRow(row: SessionRow, now: number, wide: boolean, color: boolean): TableRow {
-  const style = (apply: (text: string) => string) => (color ? { style: apply } : {});
-  const base: TableRow = [
-    { text: row.name, ...(color && row.needsYou ? style(bold) : {}) },
-    { text: stateLabel(row), ...style(stateStyle(row.state)) },
-    row.provider,
-    row.model ?? NONE,
-    row.task ?? NONE,
-    repoAtBranch(row),
-    row.lastActivityAt !== undefined ? relativeTime(row.lastActivityAt, now) : NONE,
-  ];
-  const marker = { text: row.needsYou ? "needs you" : "", ...(row.needsYou ? style(needsYouAccent) : {}) };
-  if (!wide) return [...base, marker];
-  return [
-    ...base,
-    row.runtime,
-    row.effort ?? NONE,
-    row.costUsd !== undefined ? `$${row.costUsd.toFixed(2)}` : NONE,
-    row.contextPct !== undefined ? `${row.contextPct}%` : NONE,
-    row.startedAt !== undefined ? clockTime(row.startedAt) : NONE,
-    marker,
-    row.repoRoot ?? NONE,
-  ];
-}
-
-/**
- * A `--repo` value as the daemon should read it. A name goes as written. A path is made absolute
- * against the caller's working directory (and `~` against its home), because the daemon runs
- * somewhere else and would resolve `./packages/app` against its own directory.
- */
-function repoFilterValue(value: string, io: Pick<CliIo, "cwd" | "env">): string {
-  if (!repoFilterIsPath(value)) return value;
-  const home = io.env.HOME ?? io.env.USERPROFILE;
-  const expanded = home && (value === "~" || value.startsWith("~/")) ? home + value.slice(1) : value;
-  return isAbsolute(expanded) ? expanded : resolve(io.cwd, expanded);
-}
-
-/** Where to start a session: the command the series is building, and the dashboard that works today. */
-const START_HINT = "Start one with `mctl run`, or from Dispatch in Mission Control.";
-
 /** The one line for an empty list: what to do next, named for the filters that emptied it. */
 function emptyLine(filters: readonly string[], all: boolean): string {
   if (filters.length > 0) return `No sessions match ${filters.join(" ")}. Drop a filter to see more${all ? "" : ", or add --all to include ended sessions"}.`;
-  return all ? `No sessions. ${START_HINT}` : `No live sessions. ${START_HINT}`;
+  return all ? "No sessions. Start one with `mctl run`." : "No live sessions. Start one with `mctl run`.";
 }
 
 export const command: CommandSpec = {
@@ -152,10 +81,27 @@ export const command: CommandSpec = {
     const query = new URLSearchParams();
     if (all) query.set("all", "1");
     if (flags.has("here")) query.set("here", io.cwd);
-    for (const repo of repos) query.append("repo", repoFilterValue(repo, io));
+    for (const repo of repos) query.append("repo", repo);
     for (const state of states) query.append("state", state);
     for (const provider of providers) query.append("provider", provider);
     const suffix = query.size > 0 ? `?${query.toString()}` : "";
+
+    const filterWords = [
+      ...(flags.has("here") ? ["--here"] : []),
+      ...repos.map((r) => `--repo ${r}`),
+      ...states.map((s) => `--state ${s}`),
+      ...providers.map((p) => `--provider ${p}`),
+    ];
+    const color = colorFor(io, flags.has("no-color"));
+
+    if (flags.has("watch")) {
+      // A screen redraw needs a terminal on both ends; a script gets one JSON object per change.
+      const terminal = io.stdinIsTty && io.stdoutIsTty === true;
+      if (!terminal && !json) {
+        return usageError(io, "ls", "--watch needs a terminal. Add --json to write one JSON object per change", USAGE);
+      }
+      return watchSessions(io, { path: `/dispatch/sessions/stream${suffix}`, filters: filterWords, wide, json, color });
+    }
 
     const reading = await readDaemon(io, `/dispatch/sessions${suffix}`, LS_TIMEOUT_MS);
     if (!reading.ok) {
@@ -178,24 +124,13 @@ export const command: CommandSpec = {
     }
     const rows = list.data.sessions;
     if (rows.length === 0) {
-      const filters = [
-        ...(flags.has("here") ? ["--here"] : []),
-        ...repos.map((r) => `--repo ${r}`),
-        ...states.map((s) => `--state ${s}`),
-        ...providers.map((p) => `--provider ${p}`),
-      ];
-      io.stdout(`${emptyLine(filters, all)}\n`);
+      io.stdout(`${emptyLine(filterWords, all)}\n`);
       return 0;
     }
-    const now = (io.now ?? Date.now)();
-    const color = colorFor(io, flags.has("no-color"));
-    const columns = wide ? [...COLUMNS, ...WIDE_COLUMNS, MARKER_COLUMN, PATH_COLUMN] : [...COLUMNS, MARKER_COLUMN];
-    const { lines, dropped } = layoutTable(columns, rows.map((row) => tableRow(row, now, wide, color)), {
-      maxWidth: io.columns,
-      headerStyle: color ? bold : undefined,
+    const lines = sessionTableLines(rows, {
+      wide, color, now: (io.now ?? Date.now)(), maxWidth: io.columns,
     });
     io.stdout(`${lines.join("\n")}\n`);
-    if (dropped.length > 0) io.stderr(`mctl ls: ${io.columns} columns is too narrow for -o wide; left out ${dropped.join(", ")}. Widen the terminal or use --json.\n`);
     return 0;
   },
 };

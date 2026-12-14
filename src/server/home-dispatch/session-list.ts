@@ -1,4 +1,6 @@
 import type { Handler } from "hono";
+import { streamSSE } from "hono/streaming";
+import { EVENT_STREAM_HEARTBEAT_MS } from "@shared/daemon-protocol.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { sessionCallSign } from "@shared/display-name.ts";
 import {
@@ -11,11 +13,14 @@ import {
   type SessionRow,
   type SessionRowKind,
   type SessionRowState,
+  type SessionStreamEvent,
 } from "@shared/home-dispatch-sessions.ts";
 import { sessionModelLabel } from "@shared/model.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import type { Session } from "@shared/types.ts";
+import { endedOnShutdown } from "../http-shutdown.ts";
 import { resolveRepoRoot } from "../repos.ts";
+import { unref } from "../util/timers.ts";
 import { repoNameOf, sameRepo } from "./inbox.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
@@ -135,17 +140,24 @@ function queryOf(c: Parameters<Handler>[0]): ReturnType<typeof SessionListQueryS
   });
 }
 
-/** `GET /dispatch/sessions?all=&here=&repo=&state=&provider=`. */
-export const sessionListHandler: HomeDispatchHandler = (deps: HomeDispatchDeps): Handler => async (c) => {
-  const query = queryOf(c);
-  if (!query.success) return c.json({ error: "invalid query" }, 400);
-  const filters = query.data;
+/** A request's filters with the repository names and paths resolved, ready for `filterRows`. */
+export interface ResolvedQuery {
+  filters: SessionListQuery;
+  repoFilters: { names: string[]; roots: string[] } | null;
+  hereRoot: string | null;
+}
+
+/** Reads and resolves the query shared by the list and its stream; a refusal is the response to send. */
+async function resolveQuery(c: Parameters<Handler>[0]): Promise<{ ok: true; query: ResolvedQuery } | { ok: false; res: Response }> {
+  const parsed = queryOf(c);
+  if (!parsed.success) return { ok: false, res: c.json({ error: "invalid query" }, 400) };
+  const filters = parsed.data;
 
   let hereRoot: string | null = null;
   if (filters.here !== undefined) {
     hereRoot = await resolveRepoRoot(filters.here);
     if (hereRoot === null) {
-      return c.json({ error: "the working directory is not inside a repository", code: NOT_IN_REPOSITORY_CODE }, 400);
+      return { ok: false, res: c.json({ error: "the working directory is not inside a repository", code: NOT_IN_REPOSITORY_CODE }, 400) };
     }
   }
   let repoFilters: { names: string[]; roots: string[] } | null = null;
@@ -159,8 +171,11 @@ export const sessionListHandler: HomeDispatchHandler = (deps: HomeDispatchDeps):
       repoFilters.roots.push((await resolveRepoRoot(value)) ?? value);
     }
   }
+  return { ok: true, query: { filters, repoFilters, hereRoot } };
+}
 
-  const { registry } = deps;
+/** Every session the registry holds as a row, unfiltered and unordered. */
+function allRows(registry: HomeDispatchDeps["registry"]): SessionRow[] {
   const runs = new Map(registry.listResidentRuns().map((run) => [run.taskId, run]));
   const residentName = (taskId: string): string | null => {
     const run = runs.get(taskId);
@@ -168,7 +183,114 @@ export const sessionListHandler: HomeDispatchHandler = (deps: HomeDispatchDeps):
     return registry.getResidentProfile(run.profileId)?.name ?? run.personaName ?? run.profileId;
   };
   const needsYou = registry.sessionsNeedingYou();
-  const rows = registry.sessionList().map((session) => sessionRow(session, { residentName, needsYou }));
-  const body: SessionList = { sessions: orderRows(filterRows(rows, filters, repoFilters, hereRoot)) };
+  return registry.sessionList().map((session) => sessionRow(session, { residentName, needsYou }));
+}
+
+/** `GET /dispatch/sessions?all=&here=&repo=&state=&provider=`. */
+export const sessionListHandler: HomeDispatchHandler = (deps: HomeDispatchDeps): Handler => async (c) => {
+  const resolved = await resolveQuery(c);
+  if (!resolved.ok) return resolved.res;
+  const { filters, repoFilters, hereRoot } = resolved.query;
+  const body: SessionList = { sessions: orderRows(filterRows(allRows(deps.registry), filters, repoFilters, hereRoot)) };
   return c.json(body);
+};
+
+/** Changes arriving together are shown together: one diff per burst, not one per event. */
+export const SESSION_STREAM_COALESCE_MS = 100;
+
+/** The registry events that can change a row. Report-counts invalidation covers `needsYou`. */
+const ROW_EVENTS: ReadonlySet<string> = new Set(["session_upsert", "session_remove"]);
+
+/**
+ * What one connection sends next, given what it has sent. Pure, so a test drives it without a
+ * server. `sent` maps a session id to the row JSON the connection last showed; it is updated.
+ *
+ * A row the request would list is sent when new or changed. A row already shown stays shown while
+ * it matches the filters even when it ended (`all` is waived for it), so a session that exits
+ * remains listed until the daemon drops it. A row shown that no longer matches is `leave`; one the
+ * registry no longer holds is `remove`.
+ */
+export function diffSessionStream(
+  rows: readonly SessionRow[],
+  query: ResolvedQuery,
+  sent: Map<string, string>,
+): SessionStreamEvent[] {
+  const events: SessionStreamEvent[] = [];
+  const held = new Set<string>();
+  for (const row of rows) {
+    held.add(row.sessionId);
+    const shown = sent.has(row.sessionId);
+    const request = shown ? { ...query.filters, all: true } : query.filters;
+    if (filterRows([row], request, query.repoFilters, query.hereRoot).length === 0) {
+      if (shown) {
+        sent.delete(row.sessionId);
+        events.push({ type: "leave", sessionId: row.sessionId });
+      }
+      continue;
+    }
+    const json = JSON.stringify(row);
+    if (sent.get(row.sessionId) === json) continue;
+    sent.set(row.sessionId, json);
+    events.push({ type: "upsert", session: row });
+  }
+  for (const id of sent.keys()) {
+    if (held.has(id)) continue;
+    sent.delete(id);
+    events.push({ type: "remove", sessionId: id });
+  }
+  return events;
+}
+
+/**
+ * `GET /dispatch/sessions/stream?all=&here=&repo=&state=&provider=`: the list, then every change to
+ * it as server-sent events (`SessionStreamEventSchema`). The same query, rows and filters as the
+ * list, so `mctl ls --watch` keeps no rule of its own. Subscribes before it reads the first
+ * snapshot, so no change falls between the two.
+ */
+export const sessionStreamHandler: HomeDispatchHandler = (deps: HomeDispatchDeps): Handler => async (c) => {
+  const resolved = await resolveQuery(c);
+  if (!resolved.ok) return resolved.res;
+  const { query } = resolved;
+  const { registry } = deps;
+  return streamSSE(c, endedOnShutdown(async (stream) => {
+    const sent = new Map<string, string>();
+    let dirty = false;
+    let wake: (() => void) | undefined;
+    const mark = (): void => { dirty = true; wake?.(); };
+    const unsubscribe = registry.subscribe((event) => { if (ROW_EVENTS.has(event.type)) mark(); });
+    const unsubscribeCounts = registry.onReportCountsInvalidated(mark);
+    stream.onAbort(() => { unsubscribe(); unsubscribeCounts(); wake?.(); });
+    try {
+      const first = orderRows(filterRows(allRows(registry), query.filters, query.repoFilters, query.hereRoot));
+      for (const row of first) sent.set(row.sessionId, JSON.stringify(row));
+      await stream.writeSSE({ data: JSON.stringify({ type: "snapshot", sessions: first } satisfies SessionStreamEvent) });
+      let nextPingAt = performance.now() + EVENT_STREAM_HEARTBEAT_MS;
+      while (!stream.aborted) {
+        if (dirty) {
+          // Let a burst of events settle so one set of frames covers it.
+          await new Promise<void>((resolve) => unref(setTimeout(resolve, SESSION_STREAM_COALESCE_MS)));
+          dirty = false;
+          for (const event of diffSessionStream(allRows(registry), query, sent)) {
+            await stream.writeSSE({ data: JSON.stringify(event) });
+            nextPingAt = performance.now() + EVENT_STREAM_HEARTBEAT_MS;
+          }
+          continue;
+        }
+        const untilPing = nextPingAt - performance.now();
+        if (untilPing <= 0) {
+          await stream.writeSSE({ event: "ping", data: "" });
+          nextPingAt = performance.now() + EVENT_STREAM_HEARTBEAT_MS;
+          continue;
+        }
+        await new Promise<void>((resolve) => {
+          const timer = unref(setTimeout(resolve, untilPing));
+          wake = () => { clearTimeout(timer); resolve(); };
+        });
+        wake = undefined;
+      }
+    } finally {
+      unsubscribe();
+      unsubscribeCounts();
+    }
+  }));
 };

@@ -82,6 +82,32 @@ export const SessionListQuerySchema = z.object({
 });
 export type SessionListQuery = z.infer<typeof SessionListQuerySchema>;
 
+/**
+ * One frame of `GET /dispatch/sessions/stream`, the live form of the list that `mctl ls --watch`
+ * reads. The first frame is a `snapshot`, so a (re)connect is a fresh read with no gap to a later
+ * change. After it, `upsert` carries a whole row that was added or changed, `remove` says the daemon
+ * dropped the session (its single eviction path), and `leave` says a row stopped matching the
+ * request's filters while the session lives on. An `ended` state alone is an `upsert`, never a
+ * removal. Rows are the same `SessionRowSchema` the list returns.
+ */
+export const SessionStreamEventSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("snapshot"), sessions: z.array(SessionRowSchema) }),
+  z.object({ type: z.literal("upsert"), session: SessionRowSchema }),
+  z.object({ type: z.literal("remove"), sessionId: z.string().min(1) }),
+  z.object({ type: z.literal("leave"), sessionId: z.string().min(1) }),
+]);
+export type SessionStreamEvent = z.infer<typeof SessionStreamEventSchema>;
+
+/**
+ * What `mctl ls --watch --json` writes, one object per line: every stream frame, plus
+ * `reconnecting` when the stream dropped (the rows last written are stale until the next `snapshot`).
+ */
+export const SessionWatchEventSchema = z.discriminatedUnion("type", [
+  ...SessionStreamEventSchema.options,
+  z.object({ type: z.literal("reconnecting"), attempt: z.number().int().positive(), retryInMs: z.number().int().nonnegative() }),
+]);
+export type SessionWatchEvent = z.infer<typeof SessionWatchEventSchema>;
+
 /** The code a 400 carries when `here` is not inside a repository, so `mctl` can tell it from other refusals. */
 export const NOT_IN_REPOSITORY_CODE = "not-in-repository";
 

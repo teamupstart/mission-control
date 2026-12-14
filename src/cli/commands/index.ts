@@ -13,7 +13,7 @@ import { command as status } from "./status.ts";
 import { command as trust } from "./trust.ts";
 import type { CommandSpec } from "./types.ts";
 
-export type { CliIo, CommandOwner, CommandSpec } from "./types.ts";
+export type { CliIo, CommandOwner, CommandSpec, WatchSeam } from "./types.ts";
 
 /**
  * Every `mctl` command, in help order (spec 7.13). A phase replaces a command's file and leaves

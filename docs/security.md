@@ -381,8 +381,11 @@ apply to command execution. External MCP servers retain their separately authori
 
 The replacement has fresh session credentials. Pinned server definitions and their secret
 values stay in daemon storage under the new run. Scoped launchers receive single-use tickets
-for that run, server and start. Native logins, all-native configurations and untranslatable
-tool policies block a move. Custom servers must authorize the destination harness.
+for that run, server and start. A pinned server that requires a native login or uses
+untranslatable tool policies blocks a move. In **All native sources (not pinned)** mode, each
+harness loads its own native configuration and logins. Only the scoped custom snapshot travels
+with the resident. The Inbox report explains that connectors, tools, logins and access may
+differ. Custom servers must authorize the destination harness in either mode.
 
 Copilot's Codex fallback cannot check connector calls on wakes. Its active MCP snapshot
 is empty. The daemon stores the pinned Claude Code definitions and secrets separately

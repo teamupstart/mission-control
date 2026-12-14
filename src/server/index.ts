@@ -747,12 +747,16 @@ tasks.registerWorkflowEvidenceEligibility((task) =>
 tasks.registerWorkflowNames((workflowId) => workflows.workflowName(workflowId));
 // A task's dispatch Persona: creation, editing and launch all read the Library through this.
 tasks.registerPersonaLookup((id) => personas.store.getPersona(id));
+// Reports own durable Inbox notices, including a resident's change of native MCP sources.
+// The first snapshot after a restart carries the reports still waiting to be read.
+const reports = new ReportManager(registry, { announcements: inboxAnnouncer, replies });
 // Resident profiles and the one resident launch path. It creates its tasks through
 // `TaskManager.create` with the resident capability, and the dispatcher asks it for each
 // resident's standing instructions, so both directions are installed here, after both exist.
 // Its startup reconciliation writes durable rows and starts after the port is won, below.
 const residents = new ResidentManager({
   refreshOpening: key => registry.refreshPendingTurns(key),
+  postNotice: notice => { reports.postNotice(notice); },
   registry,
   createTask: (input, internal) => tasks.create(input, internal, RESIDENT_LAUNCH_TASK_CREATE),
   persona: (id) => personas.store.getPersona(id),
@@ -1165,10 +1169,6 @@ fileComments.start();
 const fileCommentWalkthrough = createFileCommentWalkthrough(registry, pendingTurns);
 // Sending a comment is the request to deliver it: there is no separate Start step.
 fileComments.onQueued((sessionId) => fileCommentWalkthrough.onQueued(sessionId));
-// Agent reports. The one owner of the `reports` table; it hands every report still waiting to be
-// read to the registry now, so the first snapshot after a restart carries them. It reads session
-// events only to stamp how a new report is announced; a session leaving never clears a report.
-const reports = new ReportManager(registry, { announcements: inboxAnnouncer, replies });
 // The one-time "skills are no longer installed globally" notice (session-scoped-skills) is a
 // report Mission Control posts itself. A cleanup at startup, before this point, is raised now.
 setGlobalSkillCleanupNoticeSink((notice) => {

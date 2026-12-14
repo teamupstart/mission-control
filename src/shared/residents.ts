@@ -448,8 +448,8 @@ export function residentFallbackWithholdsMcp(settings: ResidentProfileRevision):
 
 /**
  * The pinned revision as a run on its fallback reads it: the fallback's harness, model and
- * effort. Keep the primary selections as provenance. The daemon pins their resolved
- * definitions and checks portability before dispatch, never importing target defaults.
+ * effort. Keep the primary selections as provenance. The daemon checks pinned
+ * definitions for portability. All-native profiles load the destination's own configuration.
  */
 export function residentFallbackSettings(settings: ResidentProfileRevision): ResidentProfileRevision {
   const fallback = settings.execution.fallback;

@@ -62,6 +62,7 @@ function deps(
     skills: () => ({ enabled: false, readable: true, configured: 0, directories: ["/fake/skills"], problems: [] }),
     conductorProbe: async () => { throw new Error("isolated failure"); },
     terminalTargets: () => [
+      { id: "herdr-app", label: "Herdr app", glyph: "", blurb: "New space.", detail: null, unavailable: null },
       { id: "cmux", label: "cmux", glyph: "", blurb: "New workspace.", detail: null, unavailable: null },
       { id: "macos-terminal", label: "macOS Terminal", glyph: "", blurb: "New window.", detail: null, unavailable: null },
     ],

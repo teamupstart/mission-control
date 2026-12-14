@@ -54,6 +54,7 @@ export const SETUP_DEPENDENCY_IDS = [
   "agy-cli",
   "agy-auth",
   "agy-mcp-trust",
+  "herdr-app",
 ] as const;
 
 export type SetupDependencyId = (typeof SETUP_DEPENDENCY_IDS)[number];
@@ -203,6 +204,7 @@ export const SETUP_SERVICE_IDS = [
   "claude-mcp-trust",
   "codex-mcp-trust",
   "agy-mcp-trust",
+  "herdr-app-layout",
 ] as const;
 
 export type SetupServiceId = (typeof SETUP_SERVICE_IDS)[number];
@@ -227,6 +229,14 @@ export const SETUP_SERVICE_INFO: Record<
     started: "Mission Control MCP is allowed by default in Claude Code. Explicit restrictions still apply. Restart sessions to apply.",
     refused: "The Claude Code MCP trust setting could not be written.",
     retry: "Fix the file named above as described, then press Re-check.",
+  },
+  // A file write into the Herdr app's home, like cmux socket control: no process starts.
+  "herdr-app-layout": {
+    id: "herdr-app-layout",
+    label: "Mission Control panels",
+    started: "The Inbox and Sessions buttons are added to the Mission Control layout. Switch to it with layout.switch (ctrl-shift-l) or in Settings, then open a panel from the tab bar.",
+    refused: "The Mission Control panels could not be added.",
+    retry: "Fix what the message above names, then press Re-check.",
   },
   "codex-mcp-trust": {
     id: "codex-mcp-trust",
@@ -364,6 +374,19 @@ export const CODERABBIT_CHECK_REMEDY: SetupRemedy = {
   kind: "link",
   url: "https://docs.coderabbit.ai/cli",
   label: "Open the CodeRabbit CLI guide",
+};
+
+/**
+ * Add the Mission Control panels to the Herdr app, offered while the app is installed and they
+ * are not (or are stale). It writes mods, a \`mission-control\` layout cloned from \`main\`, a tab bar
+ * clone and a keys section into the Herdr app's home. The operator's own layouts and the rest of
+ * their keys stay as they are.
+ */
+export const HERDR_APP_PANELS_REMEDY: SetupRemedy = {
+  kind: "service",
+  service: "herdr-app-layout",
+  label: "Add the Mission Control panels",
+  note: "Adds Inbox and Sessions buttons beside Files and Changes in a Mission Control layout. Your own layouts and keys stay as they are.",
 };
 
 /**
@@ -771,6 +794,18 @@ export const SETUP_DEPENDENCY_INFO: Record<ActiveSetupDependencyId, SetupDepende
       service: "agy-mcp-trust",
       label: "Trust Mission Control in Gemini (Antigravity)",
       note: "Add mcp(mission-control/*) to permissions.allow in ~/.gemini/antigravity-cli/settings.json, preserving other settings and a recovery copy. Restart Gemini sessions to apply.",
+    },
+  },
+  "herdr-app": {
+    id: "herdr-app",
+    label: "Herdr app",
+    family: "terminals",
+    requirement: "optional",
+    enables: "Shows Mission Control's requests and sessions in the Herdr app, and opens dispatched sessions as its terminals.",
+    remedy: {
+      kind: "link",
+      url: "https://herdr.dev",
+      label: "Open the Herdr site",
     },
   },
 };

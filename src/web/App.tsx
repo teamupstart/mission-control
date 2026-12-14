@@ -1,4 +1,5 @@
 import { hibernatedTasks } from "@shared/hibernation.ts";
+import { terminalPreviewsKey } from "@shared/terminal-previews.ts";
 import { reportCopilotFeatureUse, useCopilotFeatureReports } from "./copilot/feature-use.ts";
 import { useFeatureFlagsSettings } from "./useFeatureFlagsSettings.ts";
 import { useShapingSettings } from "./useShapingSettings.ts";
@@ -627,7 +628,7 @@ export function App(): React.JSX.Element {
     () => (hasSnapshot ? setupReadingFlags((id) => resolveFeatureFlag(id, featureFlags)) ?? "" : null),
     [hasSnapshot, featureFlags],
   );
-  const setup = useSetupChecks(true, liveSetupFlags);
+  const setup = useSetupChecks(true, liveSetupFlags, terminalPreviewsKey((id) => resolveFeatureFlag(id, featureFlags)));
   // Owned here for the same reason as `cost` above: two surfaces read one answer. The Library
   // shelf badges reviewer cards with it and the Persona editor badges the open row, and a copy
   // per surface would mean two requests and two chances to disagree about the same file.

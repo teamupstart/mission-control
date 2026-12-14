@@ -1,16 +1,43 @@
 import { enableMcpTrust } from "./mcp-trust.ts";
 import type { FeatureFlagId } from "@shared/feature-flags.ts";
+import { HERDR_WORKERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import {
   SETUP_SERVICE_INFO,
   type SetupServiceId,
   type SetupServicePrerequisite,
 } from "@shared/setup-catalog.ts";
 
+import { ensureBoardKey } from "../home-dispatch/herdr-board-key.ts";
+import { defaultHomeDeps } from "../herdr-panels/status.ts";
+import { installHerdrPanels } from "../herdr-panels/install.ts";
+import { resolveMctlArgv } from "../herdr-panels/mctl.ts";
+import { panelMods } from "../herdr-panels/mods.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { cmuxAppStart } from "../terminal/cmux.ts";
 import { herdrServerStart } from "../terminal/herdr.ts";
 import type { TerminalResult } from "../terminal/types.ts";
 import { enableCmuxSocketControl } from "./cmux-config.ts";
+
+/**
+ * Add the Inbox and Sessions panels to the Herdr app: the panel mods, a \`mission-control\` layout
+ * with the two tab buttons and the status bar, and the chords. Nothing is docked or opened: the
+ * person switches layouts when they want it.
+ */
+async function herdrAppPanelsAdd(): Promise<SetupServiceStartResult> {
+  // Setup lists the row only with the preview on; a request that skips the row is refused too.
+  if (!featureEnabled(HERDR_WORKERS_FLAG_ID)) {
+    return { ok: false, error: "Turn on Mission Control in the Herdr app in Feature flags first.", outcomeUnknown: false };
+  }
+  const installed = installHerdrPanels({
+    ...defaultHomeDeps(),
+    mctlArgv: () => resolveMctlArgv(),
+    boardKey: () => ensureBoardKey(),
+    panelMods,
+  });
+  if (!installed.ok) return { ok: false, error: installed.warnings.join(" "), outcomeUnknown: false };
+  // The mods and the profile are in either way; a warning is a part the Herdr app's own files did not allow.
+  return { ok: true, outcomeUnknown: false, ...(installed.warnings.length > 0 ? { note: installed.warnings.join(" ") } : {}) };
+}
 
 /**
  * Starting one local background service a Setup row asked about.
@@ -44,7 +71,8 @@ export interface SetupServiceResult {
   prerequisite?: SetupServicePrerequisite;
 }
 
-export type SetupServiceStartResult = TerminalResult & { prerequisite?: SetupServicePrerequisite };
+/** `note` is what a started service has to add: a part it could not do, which the operator should read. */
+export type SetupServiceStartResult = TerminalResult & { prerequisite?: SetupServicePrerequisite; note?: string };
 
 export type SetupServiceStarters = Record<SetupServiceId, () => Promise<SetupServiceStartResult>>;
 
@@ -53,6 +81,7 @@ export const DEFAULT_SETUP_SERVICE_STARTERS: SetupServiceStarters = {
   "codex-mcp-trust": async () => enableMcpTrust("codex"),
   "agy-mcp-trust": async () => enableMcpTrust("gemini"),
   "herdr-server": () => herdrServerStart(),
+  "herdr-app-layout": () => herdrAppPanelsAdd(),
   "cmux-app": () => cmuxAppStart(),
   "cmux-socket-control": async () => {
     const written = enableCmuxSocketControl();
@@ -98,7 +127,7 @@ export async function startSetupService(
         label,
         // The service's own sentence, because configuration repairs start no process and a
         // sentence built around the label claimed all of them did.
-        detail: started,
+        detail: result.note ? `${started} ${result.note}` : started,
       },
     };
   }

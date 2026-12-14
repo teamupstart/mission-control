@@ -259,7 +259,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/health now advertises workflow-evidence-replacements-v1 for explicit proof replacement.
   // Editable intent now reaches the seven dashboard handlers by default, including the Foreman-only mismatch routes.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "7be61155f14f1f3c675c0a3f70e2bf91f993307f6e3192278e89162c8ffb8e87");
+    "71f9ff7db30eabac18c1736e910c1aa572b534fd067d4fe3a12f9b41f7d3dc35");
 });
 
 function sourceFiles(dir: string): string[] {

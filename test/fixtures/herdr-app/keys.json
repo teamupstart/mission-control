@@ -1,0 +1,17 @@
+{
+  "global": {
+    "cmd-q": "app.quit",
+    "cmd-t": "tab.new",
+    "cmd-shift-l": "layout.switch",
+    "cmd-alt-up": "pane.go:up",
+    "cmd-alt-s": "space.next"
+  },
+  "terminal": {
+    "cmd-f": "terminal.search",
+    "alt-left": "send:\u001bb",
+    "cmd-alt-n": "terminal.select_all"
+  },
+  "mod:editor": {
+    "ctrl-s": "editor.save"
+  }
+}

@@ -1,0 +1,207 @@
+import type { PanelMod } from "../../src/server/herdr-panels/mods.ts";
+
+/**
+ * Runs a generated panel mod's `main.js` with Herdr's modules stubbed, as the earlier board test did
+ * runs the old board: the code under test is the text that ships. `exec` answers `mctl` from a
+ * function the test gives; `run`, `notify`, `setBadge` and the rest record what the mod asked for.
+ */
+
+export type Reply = { code: number; stdout?: string; stderr?: string };
+export type ExecHandler = (argv: string[]) => Reply | Promise<Reply> | undefined;
+
+export interface Cx {
+  spawn(task: (cx: Cx) => Promise<void> | void): void;
+  notify(): void;
+  focus_handle(): { focus(): void; is_focused(): boolean; release(): boolean };
+  timer: { after(ms: number, fn: (cx: Cx) => void): void; every(ms: number, fn: (cx: Cx) => void): void };
+}
+
+export interface Field {
+  value(): string;
+  text: string;
+  placeholder: string;
+  released: boolean;
+  focused: boolean;
+  focus(): void;
+  blur(): void;
+  /** Fire the field's own submit event, as Enter in it does. */
+  submit(event?: { shift?: boolean; secondary?: boolean }): void;
+}
+
+export interface LoadOptions {
+  exec?: ExecHandler;
+  /** daemons.json text; absent means the file is missing. */
+  daemons?: string | null;
+  shared?: Map<string, unknown>;
+  cwd?: string | null;
+  visible?: boolean;
+  props?: Record<string, unknown>;
+  /** Checks that the mod is not asked to start work. */
+  checking?: boolean;
+}
+
+export const APP_HOME = "/home/herdr-app";
+
+const PARAMS = [
+  "View", "div", "v_flex", "h_flex", "InputState", "Input", "TextareaState", "Textarea", "TextView",
+  "exec", "props", "theme", "notify", "playSound", "setBadge", "run", "focused", "shared", "setShared",
+  "appHome", "readTextFile", "window", "openOverlay", "closeOverlay", "checking", "nextCommand", "home", "localStorage",
+];
+
+export const settle = async (): Promise<void> => {
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+};
+
+/** One mctl profile, as daemons.json holds it. */
+export const profile = (id: string, over: Record<string, unknown> = {}) => ({
+  id, label: id, title: id === "prod" ? "Mission Control" : `Mission Control (${id})`,
+  url: id === "prod" ? "http://127.0.0.1:7317" : "http://127.0.0.1:7417", mctl: [`/bin/mctl-${id}`], key: `key-${id}`, ...over,
+});
+export const daemonsJson = (...profiles: Array<Record<string, unknown>>) => JSON.stringify({ version: 1, daemons: profiles });
+
+export function loadPanel(mod: PanelMod, options: LoadOptions = {}) {
+  const store = options.shared ?? new Map<string, unknown>();
+  const drawn: string[] = [];
+  const trace: Array<[string, unknown]> = [];
+  const handlers = new Map<string, (event: unknown, cx: Cx) => void>();
+  const keyHandlers: Array<(event: unknown, cx: Cx) => void> = [];
+  let currentId = "";
+  const chain: unknown = new Proxy(function () {}, {
+    get: (_target, name) => {
+      if (name === "id") return (id: string) => ((currentId = id), drawn.push(id), trace.push(["id", id]), chain);
+      if (name === "on_click") return (fn: (event: unknown, cx: Cx) => void) => (handlers.set(currentId, fn), chain);
+      if (name === "on_key_down") return (fn: (event: unknown, cx: Cx) => void) => (keyHandlers.push(fn), chain);
+      if (name === "when") return (on: unknown, fn: (el: unknown) => unknown) => (on ? fn(chain) : chain);
+      if (name === "children") return (items: unknown[]) => (trace.push(["children", items.length]), chain);
+      if (typeof name === "string") return (arg: unknown) => (trace.push([name, arg]), chain);
+      return chain;
+    },
+    apply: () => chain,
+  });
+
+  const ran: Array<[string, Record<string, unknown>]> = [];
+  const execs: string[][] = [];
+  const notified: Array<Record<string, unknown>> = [];
+  const sounds: string[] = [];
+  const badges: Array<string | null> = [];
+  const overlays: Array<Record<string, unknown>> = [];
+  const closed: string[] = [];
+  const afters: Array<{ ms: number; fn: (cx: Cx) => void }> = [];
+  const intervals: Array<{ ms: number; fn: (cx: Cx) => void }> = [];
+  const fields: Field[] = [];
+  const waiters: Array<(command: string) => void> = [];
+  const pending: string[] = [];
+  let notifies = 0;
+  let visible = options.visible ?? true;
+  let cwd = options.cwd ?? null;
+
+  const makeField = (placeholder: string | undefined): Field => {
+    const on: Record<string, (event: unknown, cx: Cx) => void> = {};
+    const field: Field & { on: (event: string, fn: (event: unknown, cx: Cx) => void) => boolean; release: () => boolean; set_value: (v: string) => void } = {
+      text: "", placeholder: placeholder ?? "", released: false, focused: false,
+      value: () => field.text,
+      set_value: (v) => { field.text = v; },
+      on: (event, fn) => ((on[event] = fn), true),
+      focus: () => { field.focused = true; on.focus?.({}, cx); },
+      blur: () => { field.focused = false; on.blur?.({}, cx); },
+      submit: (event = {}) => on.submit?.(event, cx),
+      release: () => ((field.released = true), true),
+    };
+    fields.push(field);
+    return field;
+  };
+
+  const cx: Cx = {
+    spawn: (task) => void task(cx),
+    notify: () => void (notifies += 1),
+    focus_handle: () => ({ focus: () => {}, is_focused: () => false, release: () => true }),
+    timer: { after: (ms, fn) => void afters.push({ ms, fn }), every: (ms, fn) => void intervals.push({ ms, fn }) },
+  };
+
+  const theme = new Proxy({}, { get: (_t, name) => `#${String(name)}` });
+  const files = new Map<string, string>();
+  if (options.daemons !== undefined && options.daemons !== null) files.set(`${APP_HOME}/mods/mission-control-panels/daemons.json`, options.daemons);
+  const exec = async (file: string, args: string[]): Promise<Reply> => {
+    const argv = [file, ...args];
+    execs.push(argv);
+    if (file === "open") return { code: 0, stdout: "" };
+    return (await options.exec?.(argv)) ?? new Promise<Reply>(() => {});
+  };
+
+  const stubs: Record<string, unknown> = {
+    View: class {},
+    div: chain, v_flex: chain, h_flex: chain, Input: { new: () => chain }, Textarea: { new: () => chain },
+    InputState: { new: (o?: { placeholder?: string }) => makeField(o?.placeholder) },
+    TextareaState: { new: (o?: { placeholder?: string }) => makeField(o?.placeholder) },
+    TextView: { markdown: (id: string, text: string) => (trace.push(["markdown", text]), drawn.push(id), chain) },
+    exec,
+    props: () => options.props ?? { overlay: "ov1" },
+    theme: () => theme,
+    notify: (n: Record<string, unknown>) => (notified.push(n), "n1"),
+    playSound: (s: string) => (sounds.push(s), null),
+    setBadge: (b: string | null) => (badges.push(b), null),
+    run: (name: string, args: Record<string, unknown>) => (ran.push([name, args ?? {}]), null),
+    focused: () => (cwd === null ? null : { space: "sp", tab: "tb", pane: "p", terminal: "t", shown: null, agent: null, cwd, selection: null }),
+    shared: (key: string) => store.get(key) ?? null,
+    setShared: (key: string, value: unknown) => (store.set(key, value), null),
+    appHome: () => APP_HOME,
+    readTextFile: async (path: string) => files.get(path) ?? null,
+    window: () => ({ visible }),
+    openOverlay: (spec: Record<string, unknown>) => (overlays.push(spec), "ov-new"),
+    closeOverlay: (id: string) => (closed.push(id), null),
+    checking: () => options.checking ?? false,
+    nextCommand: () => (pending.length > 0 ? Promise.resolve(pending.shift()!) : new Promise<string>((resolve) => waiters.push(resolve))),
+    home: () => "/home/person",
+    localStorage: { getItem: (k: string) => (store.get(`ls:${k}`) as string | undefined) ?? null, setItem: (k: string, v: string) => void store.set(`ls:${k}`, v) },
+  };
+
+  const source = mod.main.replace(/^import .*$/gm, "");
+  const className = /export default class (\w+)/.exec(source)?.[1];
+  if (!className) throw new Error("no default class");
+  const names = [...source.matchAll(/^(?:async )?function (\w+)/gm), ...source.matchAll(/^const (\w+) =/gm)].map((m) => m[1]);
+  const body = `${source.replace("export default class", "class")}\nreturn { Mod: ${className}, helpers: { ${names.join(", ")} } };`;
+  const loaded = new Function(...PARAMS, body)(...PARAMS.map((name) => stubs[name])) as {
+    Mod: new () => Record<string, any>;
+    helpers: Record<string, any>;
+  };
+  const instance = new loaded.Mod();
+  instance.init({}, cx);
+
+  return {
+    mod: instance,
+    helpers: loaded.helpers,
+    cx, store, drawn, trace, handlers, keyHandlers, ran, execs, notified, sounds, badges, overlays, closed, afters, intervals, fields,
+    get notifies() { return notifies; },
+    setVisible: (value: boolean) => void (visible = value),
+    setCwd: (value: string | null) => void (cwd = value),
+    /** Deliver a key command to the mod, as Herdr's nextCommand does. */
+    sendCommand: (command: string) => (waiters.length > 0 ? waiters.shift()!(command) : void pending.push(command)),
+    /** Draw once and say every text child, in order. */
+    texts: () => trace.filter(([name, arg]) => name === "child" && typeof arg === "string").map(([, arg]) => arg as string),
+    /** The single theme-coloured text drawn, for colour assertions. */
+    render: () => {
+      drawn.length = 0;
+      trace.length = 0;
+      handlers.clear();
+      keyHandlers.length = 0;
+      instance.render(cx);
+    },
+    /** Tick every `cx.timer.every` timer once, as the app's clock would. */
+    tick: () => { for (const t of intervals) t.fn(cx); },
+  };
+}
+
+export type Panel = ReturnType<typeof loadPanel>;
+
+export const json = (value: unknown): Reply => ({ code: 0, stdout: JSON.stringify(value) });
+export const failed = (reason: string, error: string): Reply => ({ code: 1, stdout: JSON.stringify({ ok: false, reason, error }), stderr: `mctl: ${error}` });
+
+/** A tree with the given needs and groups. */
+export const treeOf = (needsYou: unknown[] = [], groups: unknown[] = [], seq = 1) => ({ seq, needsYou, groups, dashboardUrl: "http://127.0.0.1:7317/" });
+
+export const QUESTION = { reviewId: "rv1", kind: "question", question: "Which store?", options: ["Redis", "Postgres"], allowsText: true, revisionHash: null, summary: null };
+export const need = (over: Record<string, unknown> = {}) => ({
+  taskId: "t1", revision: "r1", title: "Fix", line: "question", link: null, alert: true, repoRoot: "/w/a", request: QUESTION, ...over,
+});
+export const asKind = (kind: string, over: Record<string, unknown> = {}) =>
+  need({ request: { ...QUESTION, kind, options: [], allowsText: false, revisionHash: "h1", reviewId: `rv-${kind}`, ...over } });

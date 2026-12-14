@@ -14,7 +14,7 @@ const unused = async () => {
 };
 
 function starters(result: Awaited<ReturnType<SetupServiceStarters["herdr-server"]>>): SetupServiceStarters {
-  return { "claude-mcp-trust": unused, "codex-mcp-trust": unused, "agy-mcp-trust": unused, "herdr-server": async () => result, "cmux-app": unused, "cmux-socket-control": unused };
+  return { "claude-mcp-trust": unused, "codex-mcp-trust": unused, "agy-mcp-trust": unused, "herdr-server": async () => result, "cmux-app": unused, "cmux-socket-control": unused, "herdr-app-layout": unused };
 }
 
 test("every service id has exactly one daemon-owned starter", () => {
@@ -69,6 +69,7 @@ test("a repair that starts no process never reports one running", async () => {
     "herdr-server": unused,
     "cmux-app": unused,
     "cmux-socket-control": async () => ({ ok: true, outcomeUnknown: false }),
+    "herdr-app-layout": unused,
   });
   assert.equal(response.status, 200);
   assert.equal(
@@ -89,6 +90,7 @@ test("a failure with nothing to say falls back to the service's own refusal", as
     "herdr-server": unused,
     "cmux-app": async () => ({ ok: false, outcomeUnknown: false }),
     "cmux-socket-control": unused,
+    "herdr-app-layout": unused,
   });
   assert.equal(response.status, 409);
   assert.equal(response.body.detail, "cmux could not be opened.");
@@ -102,6 +104,7 @@ test("a refusal carries any prerequisite its starter named", async () => {
     "herdr-server": unused,
     "cmux-app": unused,
     "cmux-socket-control": unused,
+    "herdr-app-layout": unused,
   });
   assert.equal(response.status, 409);
   assert.equal(response.body.prerequisite, "mission-integrations");
@@ -112,6 +115,7 @@ test("a refusal carries any prerequisite its starter named", async () => {
     "herdr-server": async () => ({ ok: false, outcomeUnknown: false }),
     "cmux-app": unused,
     "cmux-socket-control": unused,
+    "herdr-app-layout": unused,
   });
   assert.equal("prerequisite" in herdr.body, false);
 });

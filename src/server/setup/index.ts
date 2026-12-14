@@ -1,4 +1,5 @@
 import { MACOS_TERMINAL_ID } from "@shared/terminal.ts";
+import { isTerminalPreview } from "@shared/terminal-previews.ts";
 import { mcpTrustStatus } from "./mcp-trust.ts";
 import { codeRabbitAuthReading, codeRabbitVersionReading, CODERABBIT_MANAGED_ENV, type CodeRabbitVersionReading } from "../workflows/coderabbit.ts";
 import { shellCommand } from "../terminal/shell.ts";
@@ -21,6 +22,7 @@ import {
   CMUX_SOCKET_CONTROL_REMEDY,
   ENVIRONMENT_ROW_METADATA,
   CODERABBIT_CHECK_REMEDY,
+  HERDR_APP_PANELS_REMEDY,
   HERDR_SERVER_REMEDY,
   INDEXED_REPOSITORIES_INFO,
   SETUP_DEPENDENCY_DISPLAY_ORDER,
@@ -55,6 +57,7 @@ import { getSkillsDeliveryConfig, installedSkillsDirs } from "../skills/config.t
 import { desiredSkillIds, skillDrift } from "../skills/reconcile.ts";
 import { binUnsupportedReason, resolveBin } from "../terminal/bin.ts";
 import { cmuxControlProbe } from "../terminal/cmux.ts";
+import { defaultHomeDeps, herdrPanelsStatus } from "../herdr-panels/status.ts";
 import { herdrServerProbe } from "../terminal/herdr.ts";
 import { terminalBackendBin } from "../terminal/registry.ts";
 import { terminalTargetViews } from "../terminal/targets.ts";
@@ -377,6 +380,28 @@ async function herdrStatus(deps: SetupDeps): Promise<SetupProbeResult> {
 }
 
 /**
+ * The Herdr app, whose row also offers Mission Control's panels: the app on its own shows no
+ * Mission Control request or session, and the panels are the step that makes it do so. A stale
+ * install (the layout or tab bar no longer patched, this daemon missing from the profiles) reads
+ * as needing setup too, and the same step repairs it.
+ */
+async function herdrAppStatus(deps: SetupDeps): Promise<SetupProbeResult> {
+  const installed = await terminalStatus("herdr-app", deps);
+  if (installed.state !== "satisfied") return { status: installed };
+  const panels = deps.herdrAppPanels?.() ?? { installed: false, path: "", problems: [] };
+  if (panels.installed) return { status: { ...installed, evidence: `${installed.evidence} (Mission Control panels added)` } };
+  const stale = panels.problems.length > 0 ? ` Found: ${panels.problems.join("; ")}. The button repairs it.` : "";
+  return {
+    status: {
+      state: "needs-setup",
+      why: `The Herdr app is installed. Add the Mission Control panels to answer requests and follow sessions from Herdr's tab bar.${stale}`,
+      evidence: installed.evidence,
+    },
+    remedy: HERDR_APP_PANELS_REMEDY,
+  };
+}
+
+/**
  * cmux, which installation alone answers for even less than Herdr's does.
  *
  * Two facts stand between an installed cmux and a working one, and neither is guessable.
@@ -605,6 +630,7 @@ export const SETUP_PROBES: Record<ActiveSetupDependencyId, SetupProbe> = {
   tmux: (deps) => terminalStatus("tmux", deps),
   cmux: cmuxStatus,
   herdr: herdrStatus,
+  "herdr-app": herdrAppStatus,
   wezterm: (deps) => terminalStatus("wezterm", deps),
   ghostty: (deps) => terminalStatus("ghostty", deps),
   "gh-cli": ghCliStatus,
@@ -748,6 +774,7 @@ export function defaultSetupDeps(): SetupDeps {
     },
     backendUnsupported: (id) => binUnsupportedReason(terminalBackendBin(id)),
     herdrServer: () => herdrServerProbe(),
+    herdrAppPanels: () => herdrPanelsStatus(defaultHomeDeps()),
     cmuxControl: () => cmuxControlProbe(),
     factoryKeyPresent: async () => Boolean(await readFactoryApiKey(STATE_DIR)),
     ghBin,
@@ -820,10 +847,11 @@ export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Pro
   // Hidden dependencies are neither probed nor listed, so they cannot raise the banner or
   // count toward any family. See `shared/conductor-integration.ts`.
   const targets = deps.terminalTargets();
-  const showMacosTerminal = targets.some(({ id }) => id === MACOS_TERMINAL_ID);
   const dependencyIds = availableSetupDependencyIds(deps.conductorIntegration?.() ?? conductorIntegrationEnabled())
     .filter((id) => setupDependencyFlagOn(id, flagEnabled))
-    .filter((id) => id !== MACOS_TERMINAL_ID || showMacosTerminal);
+    // Terminals that exist only where the platform or a preview allows them are listed when the
+    // terminal chooser lists them.
+    .filter((id) => (id !== MACOS_TERMINAL_ID && !isTerminalPreview(id)) || targets.some((target) => target.id === id));
   const [probed, environment, repositories, catalog] = await Promise.all([
     // A fresh object per check: per-check readings shared between rows key on it.
     Promise.all(dependencyIds.map((id) => runProbe(id, scoped))),

@@ -622,6 +622,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
       "multiplexer",
       "tmux",
       "herdr",
+      "herdr app",
       "focus",
       "opens in",
       "wezterm",

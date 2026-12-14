@@ -60,6 +60,11 @@ export interface SetupDeps {
   herdrServer(): Promise<HerdrProbe>;
   /** Whether the cmux app is open AND admitting the daemon, neither of which installation answers. */
   cmuxControl(): Promise<CmuxControl>;
+  /**
+   * Whether Mission Control's panels are in the Herdr app and current, where its home is, and what
+   * is missing or stale. Absent reads as not added, so a test that does not care sees the row offer it.
+   */
+  herdrAppPanels?(): { installed: boolean; path: string; problems: string[] };
   ghBin(): string;
   /** The daemon's own environment. Absent reads as empty. */
   processEnv?(): NodeJS.ProcessEnv;

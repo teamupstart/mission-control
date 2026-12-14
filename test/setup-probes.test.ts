@@ -9,6 +9,7 @@ import {
   CMUX_APP_REMEDY,
   CMUX_SOCKET_CONTROL_REMEDY,
   CODERABBIT_CHECK_REMEDY,
+  HERDR_APP_PANELS_REMEDY,
   HERDR_SERVER_REMEDY,
   ACTIVE_SETUP_DEPENDENCY_IDS,
   SETUP_DEPENDENCY_INFO,
@@ -74,6 +75,7 @@ function deps(overrides: Partial<SetupDeps> = {}): SetupDeps {
     installedBackend: async (id) => `/tools/${id}`,
     herdrServer: async () => ({ state: "ready", socket: "/run/herdr.sock", version: "0.9.0" }),
     cmuxControl: async () => ({ state: "ready", accessMode: "allowAll" }),
+    herdrAppPanels: () => ({ installed: true, path: "/home/operator/.config/herdr-app", problems: [] }),
     ghBin: () => "/tools/gh",
     resolveBinPath: async (bin) => bin === "droid" ? "/tools/droid" : bin === "coderabbit" ? "/tools/coderabbit" : bin === "node" ? "/tools/node" : bin === "acli" ? "/tools/acli" : bin === "agy" ? "/tools/agy" : bin.startsWith("/tools/") ? bin : null,
     runCommand: async (bin, argv) => stubRun({ stdout: bin === "/tools/coderabbit" ? argv[0] === "--version" ? "0.9.1" : JSON.stringify({type:"status", authenticated:true}) : bin === "/tools/node" ? "24.0.0" : bin === "/tools/acli" ? ACLI_SIGNED_IN : bin === "/tools/agy" ? agyAnswer(argv) : "Logged in to github.com account operator", stderr: "", code: 0 }),
@@ -85,6 +87,7 @@ function deps(overrides: Partial<SetupDeps> = {}): SetupDeps {
     skills: () => ({ enabled: true, readable: true, configured: 2, directories: ["/home/operator/.claude/skills"], problems: [] }),
     conductorProbe: async () => conductor(),
     terminalTargets: () => [
+      { id: "herdr-app", label: "Herdr app", glyph: "", blurb: "New space.", detail: null, unavailable: null },
       { id: "cmux", label: "cmux", glyph: "", blurb: "New workspace.", detail: null, unavailable: null },
       { id: "macos-terminal", label: "macOS Terminal", glyph: "", blurb: "New window.", detail: null, unavailable: null },
     ],
@@ -1019,4 +1022,41 @@ test("an untouched install reads no enterprise package catalog and shows no reco
   }));
   assert.ok(reads.some((path) => path.endsWith("enterprise-packages.json")), "switched on, the deployment's catalog is looked for");
   assert.ok(chosen.rows.some((row) => row.recommendations?.length), "and the bundled catalog's recommendation is listed");
+});
+
+test("a previewed terminal's Setup row is listed only while the terminal chooser lists it", async () => {
+  const listed = (view: Awaited<ReturnType<typeof setupChecksView>>, id: string) =>
+    view.rows.some((row) => row.rowId.source === "dependency" && row.rowId.id === id);
+  // The daemon's chooser leaves a preview out while its flag is off; here, the Herdr app.
+  const hidden = await setupChecksView(deps({
+    terminalTargets: () => [
+      { id: "macos-terminal", label: "macOS Terminal", glyph: "", blurb: "New window.", detail: null, unavailable: null },
+    ],
+  }));
+  assert.equal(listed(hidden, "herdr-app"), false);
+  assert.equal(listed(hidden, "macos-terminal"), true);
+  // A backend that is not in preview keeps its row whatever the chooser says.
+  assert.equal(listed(hidden, "herdr"), true);
+
+  const shown = await setupChecksView(deps());
+  assert.equal(listed(shown, "herdr-app"), true);
+});
+
+test("the Herdr app row offers the Mission Control panels until they are added, and names what is stale", async () => {
+  const missing = await probed("herdr-app", { herdrAppPanels: () => ({ installed: false, path: "/h", problems: [] }) });
+  assert.equal(missing.status.state, "needs-setup");
+  assert.match(String((missing.status as { why?: string }).why), /Add the Mission Control panels/);
+  assert.deepEqual(missing.remedy, HERDR_APP_PANELS_REMEDY);
+
+  const stale = await probed("herdr-app", { herdrAppPanels: () => ({ installed: false, path: "/h", problems: ["the mission-control layout is missing"] }) });
+  assert.match(String((stale.status as { why?: string }).why), /Found: the mission-control layout is missing\. The button repairs it/);
+
+  const added = await probed("herdr-app", { herdrAppPanels: () => ({ installed: true, path: "/h", problems: [] }) });
+  assert.equal(added.status.state, "satisfied");
+  assert.match(String((added.status as { evidence?: string }).evidence), /Mission Control panels added/);
+  assert.equal(added.remedy, undefined);
+
+  const absent = await probed("herdr-app", { installedBackend: async () => null });
+  assert.notEqual(absent.status.state, "satisfied");
+  assert.notDeepEqual(absent.remedy, HERDR_APP_PANELS_REMEDY, "no panels offered before the app itself");
 });

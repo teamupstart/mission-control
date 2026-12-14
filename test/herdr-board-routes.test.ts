@@ -2,7 +2,7 @@
 // session. Each is behind `herdr-workers` as well as `headless-mode` (`home-dispatch-routes.test.ts`
 // pins the gate); this file pins what they serve.
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { Hono } from "hono";
@@ -279,17 +279,16 @@ test("registration says whether the panels are installed, only with the preview 
     };
     assert.equal(await register(), false, "nothing installed");
 
-    const { PANEL_MODS, PANELS_LAYOUT, daemonsPath } = await import("../src/server/herdr-panels/names.ts");
-    const { daemonEntry, upsertDaemon } = await import("../src/server/herdr-panels/daemons.ts");
-    const { writeFileSync } = await import("node:fs");
-    for (const mod of Object.values(PANEL_MODS).filter((name) => name !== PANEL_MODS.data)) {
-      mkdirSync(join(appHome, "mods", mod), { recursive: true });
-      writeFileSync(join(appHome, "mods", mod, "main.js"), "// mod\n");
-    }
-    mkdirSync(join(appHome, "layouts"), { recursive: true });
-    writeFileSync(join(appHome, "layouts", `${PANELS_LAYOUT}.json`), "{}\n");
-    mkdirSync(join(appHome, "mods", PANEL_MODS.data), { recursive: true });
-    writeFileSync(daemonsPath(appHome), upsertDaemon(null, daemonEntry(process.env, ["/bin/mctl"], "k")));
+    // The real installer on a copy of the shipped files, so the status reads what Setup writes.
+    const { installHerdrPanels } = await import("../src/server/herdr-panels/install.ts");
+    const { panelMods } = await import("../src/server/herdr-panels/mods.ts");
+    const fixture = (name: string): string => readFileSync(join(import.meta.dirname, "fixtures", "herdr-app", name), "utf8");
+    for (const dir of ["layouts", "mods/sheet-tabs"]) mkdirSync(join(appHome, dir), { recursive: true });
+    writeFileSync(join(appHome, "layouts", "main.json"), fixture("main.layout.json"));
+    writeFileSync(join(appHome, "mods", "sheet-tabs", "main.js"), fixture("sheet-tabs.main.js"));
+    writeFileSync(join(appHome, "keys.json"), fixture("keys.json"));
+    const installed = installHerdrPanels({ env: process.env, home: "/unused", mctlArgv: () => ["/bin/mctl"], boardKey: () => "k".repeat(64), panelMods });
+    assert.equal(installed.ok, true, JSON.stringify(installed));
     assert.equal(await register(), true, "installed with the preview on");
 
     assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "herdr-workers", enabled: false }).ok, true);

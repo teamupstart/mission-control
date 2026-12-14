@@ -1,0 +1,228 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { panelMods } from "../src/server/herdr-panels/mods.ts";
+import { PANEL_MODS, SHARED } from "../src/server/herdr-panels/names.ts";
+import { asKind, daemonsJson, failed, json, loadPanel, need, profile, settle, treeOf, type Reply } from "./helpers/herdr-panels-harness.ts";
+
+const status = panelMods().find((m) => m.name === PANEL_MODS.status)!;
+const GLOBAL = { running: 1, waiting: 0, blocked: 0, queued: 0, ready: 0, slots: { used: 1, ceiling: 20 } };
+
+/** An exec handler that answers each mctl call from a queue per subcommand; an empty queue hangs, as a long poll does. */
+function router(routes: { tree?: Array<Reply | Promise<Reply>>; status?: Array<Reply | Promise<Reply>> }, calls: string[][] = []) {
+  return (argv: string[]) => {
+    calls.push(argv);
+    const queue = argv.includes("tree") ? routes.tree : argv.includes("status") ? routes.status : undefined;
+    return queue?.shift() as Reply | Promise<Reply> | undefined;
+  };
+}
+
+test("port, label and tone come from the daemon profile", () => {
+  const { helpers } = loadPanel(status);
+  assert.equal(helpers.portOf("http://127.0.0.1:7317"), "7317");
+  assert.equal(helpers.portOf("http://localhost:7417/dashboard"), "7417");
+  assert.equal(helpers.portOf("http://example.com/"), "");
+  assert.equal(helpers.portOf(""), "");
+  assert.deepEqual(helpers.barModel(profile("prod")), { title: "Mission Control", port: ":7317", label: "prod", tone: "neutral" });
+  assert.deepEqual(helpers.barModel(profile("dev")), { title: "Mission Control", port: ":7417", label: "dev", tone: "amber" });
+  assert.equal(helpers.barModel(null).label, "");
+});
+
+test("health words map to green, red and gray", () => {
+  const { helpers } = loadPanel(status);
+  const tones = (health: unknown) => helpers.healthDots(health).map((d: { tone: string }) => d.tone);
+  assert.deepEqual(tones({ daemonState: "up", foreman: "running" }), ["ok", "ok"]);
+  assert.deepEqual(tones({ daemonState: "down", foreman: "stopped" }), ["bad", "bad"]);
+  assert.deepEqual(tones({ daemonState: "up", foreman: "off" }), ["ok", "off"]);
+  assert.deepEqual(tones({ daemonState: "up", foreman: "unknown" }), ["ok", "off"]);
+  assert.deepEqual(tones(null), ["off", "off"]);
+  assert.deepEqual(helpers.healthDots({ daemonState: "up", foreman: "stopped" }).map((d: { word: string }) => d.word), ["up", "stopped"]);
+  const t = { done: "G", blocked: "R", unknown: "Y" };
+  assert.deepEqual(["ok", "bad", "off"].map((tone) => helpers.toneColor(t, tone)), ["G", "R", "Y"]);
+});
+
+test("Foreman's word comes from the status reading: off, running, stopped, else unknown", () => {
+  const { helpers } = loadPanel(status);
+  assert.equal(helpers.foremanState({ foreman: { enabled: false, running: false } }), "off");
+  assert.equal(helpers.foremanState({ foreman: { enabled: true, running: true } }), "running");
+  assert.equal(helpers.foremanState({ global: { foreman: { enabled: true, running: false } } }), "stopped");
+  assert.equal(helpers.foremanState(GLOBAL), "unknown");
+  assert.equal(helpers.foremanState(null), "unknown");
+});
+
+test("a toast fires once per new revision and never for the first load", () => {
+  const { helpers } = loadPanel(status);
+  const first = helpers.newAlerts(null, [need()]);
+  assert.deepEqual(first.alerts, [], "opening the window must not replay old requests");
+  assert.deepEqual(first.keys, ["t1:r1"]);
+  assert.deepEqual(helpers.newAlerts(first.keys, [need()]).alerts, [], "the same revision is not new");
+  const next = helpers.newAlerts(first.keys, [need(), need({ revision: "r2" }), need({ taskId: "t2" })]);
+  assert.deepEqual(next.alerts.map((n: { taskId: string; revision: string }) => `${n.taskId}:${n.revision}`), ["t1:r2", "t2:r1"]);
+  assert.deepEqual(helpers.newAlerts(first.keys, [need({ revision: "r2", alert: false })]).alerts, [], "a row the person is looking at already is not toasted");
+});
+
+test("retries back off, doubling from a few seconds up to a minute", () => {
+  const { helpers } = loadPanel(status);
+  assert.deepEqual([1, 2, 3, 4, 10].map(helpers.backoffMs), [3000, 6000, 12000, 24000, 60000]);
+});
+
+test("the selected daemon defaults to prod when present, else the first, and is written to shared state", async () => {
+  const both = loadPanel(status, { daemons: daemonsJson(profile("dev"), profile("prod")) });
+  await settle();
+  assert.equal(both.store.get(SHARED.daemon), "prod");
+  assert.deepEqual(both.execs[0]?.slice(0, 1), ["/bin/mctl-prod"]);
+
+  const devOnly = loadPanel(status, { daemons: daemonsJson(profile("dev")) });
+  await settle();
+  assert.equal(devOnly.store.get(SHARED.daemon), "dev");
+
+  const remembered = loadPanel(status, { daemons: daemonsJson(profile("prod"), profile("dev")), shared: new Map([[SHARED.daemon, "dev"]]) });
+  await settle();
+  assert.equal(remembered.store.get(SHARED.daemon), "dev", "a stored choice survives a restart");
+});
+
+test("it polls the tree, writes the shared keys and the badge, and toasts only what is new", async () => {
+  const calls: string[][] = [];
+  const reads = { tree: [json(treeOf([need()], [], 4)), json(treeOf([need(), need({ taskId: "t2", revision: "r1" })], [], 5)), json(treeOf([need(), need({ taskId: "t2", revision: "r1" })], [], 6))], status: [json(GLOBAL)] };
+  const p = loadPanel(status, { daemons: daemonsJson(profile("prod")), exec: router(reads, calls) });
+  await settle();
+  const tree = p.store.get(SHARED.tree) as { daemon: string; tree: { seq: number }; error: unknown };
+  assert.equal(tree.daemon, "prod");
+  assert.equal(tree.tree.seq, 6);
+  assert.equal(tree.error, null);
+  assert.equal(p.store.get(SHARED.needs), 2);
+  assert.deepEqual(p.badges.at(-1), "2");
+  // The first reading was seen already; the second added one request; the third repeated it.
+  assert.equal(p.notified.length, 1);
+  assert.equal(p.notified[0]!.title, "Needs you");
+  assert.equal(p.notified[0]!.level, "warning");
+  assert.deepEqual(p.sounds, ["blocked"]);
+  assert.deepEqual(calls.filter((c) => c.includes("tree")).map((c) => c.slice(1)), [
+    ["herdr", "tree"], ["herdr", "tree", "--since", "4"], ["herdr", "tree", "--since", "5"], ["herdr", "tree", "--since", "6"],
+  ]);
+});
+
+test("a toast click opens the Inbox on that request", async () => {
+  const reads = { tree: [json(treeOf([asKind("plan")], [], 1)), json(treeOf([asKind("plan"), need({ taskId: "t9" })], [], 2))] };
+  const p = loadPanel(status, { daemons: daemonsJson(profile("prod")), exec: router(reads) });
+  await settle();
+  const action = p.notified[0]!.action as { name: string };
+  assert.match(action.name, /^mission-control-status\.open-inbox:/);
+  p.sendCommand(action.name.slice("mission-control-status.".length));
+  await settle();
+  assert.equal(p.store.get(SHARED.focusRequest), "rv1");
+  assert.deepEqual(p.ran, [
+    ["layout.show", { id: "panel" }],
+    ["layout.select", { stack: "panel-body", child: "inbox" }],
+  ]);
+  p.ran.length = 0;
+  p.sendCommand("something-else");
+  await settle();
+  assert.deepEqual(p.ran, [], "another command is not ours");
+});
+
+test("a failed read shows the sentence for its reason, drops the tree and the badge, and retries later", async () => {
+  const reads = { tree: [json(treeOf([need()], [], 1)), failed("unreachable", "the daemon did not answer")] };
+  const p = loadPanel(status, { daemons: daemonsJson(profile("prod")), exec: router(reads) });
+  await settle();
+  const state = p.store.get(SHARED.tree) as { tree: unknown; error: { title: string; detail: string } };
+  assert.equal(state.tree, null, "a stale tree never looks live");
+  assert.deepEqual(state.error, { title: "Mission Control isn't running.", detail: "Open it and this panel fills in on its own." });
+  assert.equal(p.store.get(SHARED.needs), 0);
+  assert.equal(p.badges.at(-1), null);
+  assert.equal(p.afters.at(-1)?.ms, 3000, "it waits before it asks again");
+});
+
+test("health is read every few seconds while the window shows, and an unreachable daemon reads as down", async () => {
+  const hidden = loadPanel(status, { daemons: daemonsJson(profile("prod")), visible: false, exec: router({ status: [json(GLOBAL)] }) });
+  await settle();
+  assert.equal(hidden.execs.filter((c) => c.includes("status")).length, 0, "nothing polls while the window is hidden");
+
+  const up = loadPanel(status, { daemons: daemonsJson(profile("prod")), exec: router({ status: [json({ ...GLOBAL, foreman: { enabled: true, running: false } })] }) });
+  await settle();
+  assert.deepEqual(up.store.get(SHARED.health), { daemon: "prod", daemonState: "up", foreman: "stopped", url: "http://127.0.0.1:7317", detail: null });
+  assert.equal(up.afters.some((a) => a.ms === 5000), true);
+
+  const down = loadPanel(status, { daemons: daemonsJson(profile("prod")), exec: router({ status: [failed("unreachable", "no answer at :7317")] }) });
+  await settle();
+  const health = down.store.get(SHARED.health) as { daemonState: string; foreman: string; detail: string };
+  assert.equal(health.daemonState, "down");
+  assert.equal(health.foreman, "unknown");
+  assert.equal(health.detail, "no answer at :7317");
+
+  // `mctl status --json` says nothing at all when the daemon is down: exit 1, empty stdout and stderr.
+  const silent = loadPanel(status, { daemons: daemonsJson(profile("prod")), exec: router({ status: [{ code: 1, stdout: "", stderr: "" }] }) });
+  await settle();
+  const said = silent.store.get(SHARED.health) as { daemonState: string; detail: string };
+  assert.deepEqual([said.daemonState, said.detail], ["down", "Mission Control isn't running."]);
+});
+
+test("switching daemon resets the shared state, cancels the old poll and polls only the new daemon", async () => {
+  let release!: (reply: Reply) => void;
+  const prodRead = new Promise<Reply>((resolve) => (release = resolve));
+  const calls: string[][] = [];
+  const exec = (argv: string[]) => {
+    calls.push(argv);
+    if (!argv.includes("tree")) return undefined;
+    if (argv[0] === "/bin/mctl-prod") return prodRead;
+    return argv.includes("--since") ? undefined : json(treeOf([need({ taskId: "d1" })], [], 9));
+  };
+  const p = loadPanel(status, { daemons: daemonsJson(profile("prod"), profile("dev")), exec });
+  await settle();
+  assert.equal(p.store.get(SHARED.daemon), "prod");
+  p.render();
+  assert.deepEqual(p.drawn.filter((id) => id.startsWith("toggle-")), ["toggle-prod", "toggle-dev"]);
+
+  p.handlers.get("toggle-dev")!({}, p.cx);
+  await settle();
+  assert.equal(p.store.get(SHARED.daemon), "dev");
+  const afterSwitch = p.store.get(SHARED.tree) as { daemon: string; tree: { seq: number } };
+  assert.equal(afterSwitch.daemon, "dev");
+  assert.equal(afterSwitch.tree.seq, 9);
+  assert.equal(p.store.get(SHARED.needs), 1);
+
+  // The old poll answers late: it is stale, so nothing of prod's reaches the shared state.
+  release(json(treeOf([need({ taskId: "p1" }), need({ taskId: "p2" })], [], 99)));
+  await settle();
+  assert.equal((p.store.get(SHARED.tree) as { daemon: string }).daemon, "dev");
+  assert.equal(p.store.get(SHARED.needs), 1);
+  assert.equal(p.notified.length, 0, "the first reading of the new daemon is not toasted either");
+  assert.deepEqual(calls.filter((c) => c[0] === "/bin/mctl-prod" && c.includes("tree")).length, 1, "prod is not polled again");
+  assert.equal((p.store.get(SHARED.health) as { daemon: string }).daemon, "dev");
+});
+
+test("the toggle shows only with two daemons, and the bar names the selected one", async () => {
+  const one = loadPanel(status, { daemons: daemonsJson(profile("prod")) });
+  await settle();
+  one.render();
+  assert.equal(one.drawn.some((id) => id.startsWith("toggle-")), false);
+  assert.ok(one.texts().includes("Mission Control"));
+  assert.ok(one.texts().includes(":7317"));
+  assert.ok(one.texts().includes("prod"));
+
+  const two = loadPanel(status, { daemons: daemonsJson(profile("dev"), profile("prod")), shared: new Map([[SHARED.daemon, "dev"]]) });
+  await settle();
+  two.render();
+  assert.ok(two.texts().includes(":7417"));
+  assert.ok(two.texts().includes("dev"));
+});
+
+test("a click on a dot toggles a one-line detail", async () => {
+  const p = loadPanel(status, { daemons: daemonsJson(profile("prod")), exec: router({ status: [failed("unreachable", "no answer at :7317")] }) });
+  await settle();
+  p.render();
+  assert.equal(p.texts().includes("no answer at :7317"), false);
+  p.handlers.get("dot-daemon")!({}, p.cx);
+  p.render();
+  assert.ok(p.texts().includes("no answer at :7317"), "the daemon's last error");
+  p.handlers.get("dot-daemon")!({}, p.cx);
+  p.render();
+  assert.equal(p.texts().includes("no answer at :7317"), false);
+});
+
+test("a check run starts nothing", async () => {
+  const p = loadPanel(status, { daemons: daemonsJson(profile("prod")), checking: true });
+  await settle();
+  assert.equal(p.execs.length, 0);
+  assert.doesNotThrow(() => p.render());
+});

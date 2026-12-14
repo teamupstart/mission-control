@@ -1,7 +1,6 @@
 import {
   ACHIEVEMENTS_FLAG_ID,
   COPILOT_FLAG_ID,
-  HEADLESS_MODE_FLAG_ID,
   INBOX_TITLE_BAR_FLAG_ID,
   SETUP_TOURS_FLAG_ID,
   TRUSTED_FOLDERS_FLAG_ID,
@@ -92,12 +91,5 @@ export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
     title: "Set up every package for agents",
     body: "In a session that can start subagents, /setup now covers every code package of a repository in one run. You choose the patterns agents follow in each package, and the session records them in that package's AGENTS.md.",
     action: { label: "Open Skills settings", target: "settings/skills" },
-  },
-  {
-    id: "herdr-app-new-task-agent-model",
-    introducedIn: "2.6.0",
-    featureFlag: HEADLESS_MODE_FLAG_ID,
-    title: "Choose the agent and model from the Herdr app",
-    body: "The Herdr app's New task dialog now offers the dashboard's Agent, Model and After work choices. Picking a model keeps the agent it belongs to, and anything left at Default follows your settings.",
   },
 ];

@@ -51,7 +51,7 @@ import {
   workerLaunchSections,
 } from "./launcher.ts";
 import { noticeText, type Notice } from "./notices.ts";
-import { ADDED_COMMAND, toggleLatestBand, withLaunchBand, type BandElements } from "./launch-band.ts";
+import { ADDED_COMMAND, toggleBand, withLaunchBand, type BandElements } from "./launch-band.ts";
 import { trustToasts } from "./trust-notice.ts";
 import { createPoller, type Poller } from "./poller.ts";
 import { INITIAL_STATUS } from "./status.ts";
@@ -496,7 +496,7 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   on("command.run", { command: LAUNCHER_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : ""));
-  on("command.run", { command: ADDED_COMMAND.name }, async ($) => (launcherToolReady() ? toggleLatestBand($) : { text: "Mission Control's Headless mode is off, so there is nothing to show." }));
+  on("command.run", { command: ADDED_COMMAND.name }, async ($, e) => (launcherToolReady() ? toggleBand($, typeof e.args === "string" ? e.args : "") : { text: "Mission Control's Headless mode is off, so there is nothing to show." }));
   on("command.run", { command: CONTROL_DISPATCH_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : "", false));
 
   on("turn.complete", async ($, e, next) => {

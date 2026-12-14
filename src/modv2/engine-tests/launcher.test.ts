@@ -1097,7 +1097,7 @@ test("/mission-control-added opens and closes the band from the keyboard, with n
   await drawnTwice($, clock, props, BAND_LINE);
   const ui = await $.ui.mount(props);
   // Collapsed, the line names the command, so a person on the classic renderer knows how to open it.
-  expect(await ui.find({ type: "Text", text: /\/mission-control-added to read/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /\/mission-control-added 1 to read/ })).toBeDefined();
   expect(await ui.find({ type: "Text", text: "Always run the tests." })).toBeUndefined();
   const run = () => $.command.run({ command: "mission-control-added", args: "" });
   expect(JSON.stringify(await run())).toMatch(/Showing what Mission Control added/);
@@ -1151,6 +1151,25 @@ test("/mission-control-added leaves an older task's band alone when the newest t
   workerRead.current = { status: 409, body: { error: "gone", code: "session_not_live" } };
   const second = await runFlow($, clock, ["toolu_3", "toolu_4"], "mc-2");
   await drawnTwice($, clock, row("toolu_4", { confirm: "mc-2" }, { output: second.confirmed }), BAND_LINE);
+  expect(JSON.stringify(await $.command.run({ command: "mission-control-added", args: "" }))).toMatch(/could not be read/);
+  // A number names a task: the first task's own command still opens its own band.
+  expect(JSON.stringify(await $.command.run({ command: "mission-control-added", args: "1" }))).toMatch(/Showing what Mission Control added/);
+  expect(JSON.stringify(await $.command.run({ command: "mission-control-added", args: "9" }))).toMatch(/Usage/);
+  const ui = await $.ui.mount(row("toolu_2", { confirm: "mc-1" }, { output: first.confirmed }));
+  expect(await ui.find({ type: "Text", text: "Always run the tests." })).toBeDefined();
+  await ui.unmount();
+});
+
+test("a task that started without a named worker is still the newest, and the bare command changes no older band", async ($, on) => {
+  workerRead.current = { status: 200, body: LAUNCH };
+  const started = { ...STARTED };
+  const { clock } = world(on, REGISTRATION, undefined, 0, {}, started);
+  promptEnters(on);
+  const first = await runFlow($, clock);
+  await drawnTwice($, clock, row("toolu_2", { confirm: "mc-1" }, { output: first.confirmed }), BAND_LINE);
+  delete started.workerSessionId;
+  const second = await runFlow($, clock, ["toolu_3", "toolu_4"], "mc-2");
+  expect(await drawn($, row("toolu_4", { confirm: "mc-2" }, { output: second.confirmed }), BAND_LINE)).toBe(false);
   expect(JSON.stringify(await $.command.run({ command: "mission-control-added", args: "" }))).toMatch(/could not be read/);
   const ui = await $.ui.mount(row("toolu_2", { confirm: "mc-1" }, { output: first.confirmed }));
   expect(await ui.find({ type: "Text", text: "Always run the tests." })).toBeUndefined();

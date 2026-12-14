@@ -50,12 +50,12 @@ test("nothing sent and nothing wrong means nothing to show", () => {
 
 test("collapsed, the band shows the line and no section text; open, every text word for word with problems first", () => {
   const sections = [sent, skipped, degraded, absent];
-  const closed = flat(drawBand(els, sections, false, () => undefined));
+  const closed = flat(drawBand(els, sections, false, () => undefined, 1));
   assert.ok(closed.includes(SHOW_BAND));
   assert.ok(!closed.includes("Always run the tests."));
   assert.ok(!closed.includes("partial shaping"));
 
-  const open = flat(drawBand(els, sections, true, () => undefined));
+  const open = flat(drawBand(els, sections, true, () => undefined, 1));
   assert.ok(open.includes(HIDE_BAND));
   assert.ok(open.includes("Always run the tests."));
   assert.ok(open.includes("partial shaping"));
@@ -64,20 +64,20 @@ test("collapsed, the band shows the line and no section text; open, every text w
 
 test("a skipped section's text is never drawn", () => {
   const withText = section({ id: "s", label: "Skipped one", state: "skipped", text: "never delivered" });
-  assert.ok(!flat(drawBand(els, [sent, withText], true, () => undefined)).includes("never delivered"));
+  assert.ok(!flat(drawBand(els, [sent, withText], true, () => undefined, 1)).includes("never delivered"));
 });
 
-test("the collapsed line names the keyboard command, the open one does not, and a surface without buttons opens by state", () => {
-  assert.ok(flat(drawBand(els, [sent], false, () => undefined)).includes("/" + ADDED_COMMAND.name + " to read"));
-  assert.ok(!flat(drawBand(els, [sent], true, () => undefined)).includes(ADDED_COMMAND.name));
+test("each band's line names its own task's command, to read when closed and to hide when open; a surface without buttons opens by state", () => {
+  assert.ok(flat(drawBand(els, [sent], false, () => undefined, 3)).includes("/" + ADDED_COMMAND.name + " 3 to read"));
+  assert.ok(flat(drawBand(els, [sent], true, () => undefined, 2)).includes("/" + ADDED_COMMAND.name + " 2 to hide"));
   const plain: BandElements = { Box: els.Box, Text: els.Text };
-  assert.ok(!flat(drawBand(plain, [sent], false, () => undefined)).includes("Always run the tests."));
-  assert.ok(flat(drawBand(plain, [sent], true, () => undefined)).includes("Always run the tests."));
+  assert.ok(!flat(drawBand(plain, [sent], false, () => undefined, 1)).includes("Always run the tests."));
+  assert.ok(flat(drawBand(plain, [sent], true, () => undefined, 1)).includes("Always run the tests."));
 });
 
 test("the toggle's press runs the callback", () => {
   let pressed = 0;
-  const tree = drawBand(els, [sent], false, () => { pressed += 1; }) as Node;
+  const tree = drawBand(els, [sent], false, () => { pressed += 1; }, 1) as Node;
   const button = (tree.props.children as Node[])[0]!;
   (button.props.onPress as () => void)();
   assert.equal(pressed, 1);
@@ -85,7 +85,7 @@ test("the toggle's press runs the callback", () => {
 
 test("a section longer than the inbox card's display budget is drawn in full when open", () => {
   const long = "x".repeat(LAUNCH_SECTION_CHAR_BUDGET + 500) + "THE-END";
-  const out = flat(drawBand(els, [section({ text: long })], true, () => undefined));
+  const out = flat(drawBand(els, [section({ text: long })], true, () => undefined, 1));
   assert.ok(out.includes(long));
   assert.ok(!out.includes("cut here"));
 });

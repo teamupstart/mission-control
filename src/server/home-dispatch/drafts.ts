@@ -42,10 +42,12 @@ import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 /**
  * How long a started confirm waits for the launch to bind the worker's session. `TaskManager.dispatch`
  * returns before the launch has made the session, so the id is read back from the task row, polled
- * until it appears. A launch that has not bound one by then answers without it: the task still
+ * until it appears. The wait stays well inside the mod's 10 second request deadline, because a
+ * confirm that outlasts it reads as a failure for a task that has already started. A launch that
+ * has not bound one by then answers without it: the task still
  * started, and the home session simply draws no band for it.
  */
-export let WORKER_BIND_WAIT_MS = 10_000;
+export let WORKER_BIND_WAIT_MS = 4_000;
 const WORKER_BIND_POLL_MS = 100;
 /** For tests: a short wait, so the unbound case does not take the production wait. */
 export function setWorkerBindWaitMs(ms: number): void {

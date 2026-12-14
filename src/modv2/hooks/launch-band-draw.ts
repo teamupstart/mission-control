@@ -22,10 +22,12 @@ import { LAUNCH_HEADING, summaryTokens } from "./inbox-launch.ts";
 export const ADDED_COMMAND = {
   name: "mission-control-added",
   description: "Show or hide what Mission Control added to the latest task it started",
-  argumentHint: "",
+  argumentHint: "[task number]",
   isTerminalOnly: true,
 } as const;
-export const ADDED_HINT = `  /${ADDED_COMMAND.name} to read`;
+/** The command that opens or closes the band of the nth started task (1 is the oldest still recorded); bare, the newest. */
+export const addedCommandFor = (ordinal: number): string => `/${ADDED_COMMAND.name} ${ordinal}`;
+export const addedHint = (ordinal: number, open: boolean): string => `  ${addedCommandFor(ordinal)} to ${open ? "hide" : "read"}`;
 
 export const SHOW_BAND = "Show what was added";
 export const HIDE_BAND = "Hide what was added";
@@ -58,23 +60,23 @@ export interface BandElements {
   Button?: ElementConstructor<ButtonProps>;
 }
 
-function lineChildren(els: BandElements, sections: readonly HomeDispatchLaunchContextSection[], open: boolean): RenderChildren[] {
+function lineChildren(els: BandElements, sections: readonly HomeDispatchLaunchContextSection[], open: boolean, ordinal: number): RenderChildren[] {
   const tokens: PaneSpan[] = summaryTokens(sections);
   return [
     els.Text({ dimColor: true, children: open ? "▾ " : "▸ " }),
     els.Text({ dimColor: true, bold: true, children: LAUNCH_HEADING }),
     ...tokens.map((part) => els.Text({ ...(part.role === "waiting" ? { color: BRAND.amber } : { dimColor: true }), children: part.text })),
-    ...(open ? [] : [els.Text({ dimColor: true, children: ADDED_HINT })]),
+    els.Text({ dimColor: true, children: addedHint(ordinal, open) }),
   ];
 }
 
 /** The band: its line, and under it, when open, the problems and then each section's text word for word and in full: nothing is cut, so the whole launch text can be read. */
-export function drawBand(els: BandElements, sections: readonly HomeDispatchLaunchContextSection[], open: boolean, onToggle: () => void): unknown {
+export function drawBand(els: BandElements, sections: readonly HomeDispatchLaunchContextSection[], open: boolean, onToggle: () => void, ordinal: number): unknown {
   // Opening needs no button: the keyboard command opens it too, so a surface without buttons can show it.
   const shown = open;
   const line = els.Button !== undefined
-    ? els.Button({ key: "launch-band-toggle", label: shown ? HIDE_BAND : SHOW_BAND, onPress: onToggle, children: lineChildren(els, sections, shown) })
-    : els.Box({ key: "launch-band-line", flexDirection: "row", children: lineChildren(els, sections, shown) });
+    ? els.Button({ key: "launch-band-toggle", label: shown ? HIDE_BAND : SHOW_BAND, onPress: onToggle, children: lineChildren(els, sections, shown, ordinal) })
+    : els.Box({ key: "launch-band-line", flexDirection: "row", children: lineChildren(els, sections, shown, ordinal) });
   const lines: RenderChildren[] = [line];
   if (shown) {
     const ordered = orderedSections(sections);

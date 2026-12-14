@@ -117,7 +117,7 @@ beforeEach(() => {
   dispatchResult = { ok: true };
   dispatchSessionId = "worker-sess-1";
   dispatchBind = "now";
-  drafts.setWorkerBindWaitMs(10_000);
+  drafts.setWorkerBindWaitMs(4_000);
   dispatchGate = null;
   // Starting a task would launch a real agent; record the call instead.
   mock.method(tasks, "dispatch", async (id: string, opts: unknown) => {

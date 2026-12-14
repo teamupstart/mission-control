@@ -35,7 +35,7 @@ export type SectionReader = (workerSessionId: string) => Promise<readonly HomeDi
 const reading = new Set<string>();
 
 async function readOnce($: EngineInterface, workerSessionId: string, readSections: SectionReader): Promise<void> {
-  if (reading.has(workerSessionId)) return;
+  if (workerSessionId === "" || reading.has(workerSessionId)) return;
   reading.add(workerSessionId);
   try {
     const sections = await readSections(workerSessionId).catch(() => null);
@@ -47,9 +47,13 @@ async function readOnce($: EngineInterface, workerSessionId: string, readSection
   }
 }
 
-/** Records the worker a started task got, keyed by the call that started it. Display only: a failure never reaches the call. */
+/**
+ * Records a started task under the call that started it. `workerSessionId` is `""` when the daemon named
+ * no session: the task still counts as the newest started one, with nothing to read. Display only: a
+ * failure never reaches the call.
+ */
 export async function recordWorkerSession($: EngineInterface, toolUseId: string, workerSessionId: string): Promise<void> {
-  if (toolUseId === "" || workerSessionId === "") return;
+  if (toolUseId === "") return;
   await update($, bandAtom, (stored) => withWorker(stored, toolUseId, workerSessionId)).catch(() => undefined);
 }
 
@@ -64,7 +68,8 @@ export async function withLaunchBand($: EngineInterface, ui: BandElements, row: 
     if (view.isExpanded || view.isRunning || view.isErrored || view.isInterrupted) return row;
     const stored = await read($, bandAtom);
     const worker = stored.workers[view.toolUseId];
-    if (worker === undefined) return row;
+    // No worker: the call was not recorded, or the task started without the daemon naming a session.
+    if (worker === undefined || worker === "") return row;
     const sections = stored.contexts[worker];
     if (sections === undefined) {
       void readOnce($, worker, readSections);
@@ -72,7 +77,7 @@ export async function withLaunchBand($: EngineInterface, ui: BandElements, row: 
     }
     if (sections === null || !hasSomethingToShow(sections)) return row;
     const open = stored.open.includes(view.toolUseId);
-    const band = drawBand(ui, sections, open, () => void update($, bandAtom, (s) => withToggledBand(s, view.toolUseId)).catch(() => undefined)) as RenderElement;
+    const band = drawBand(ui, sections, open, () => void update($, bandAtom, (s) => withToggledBand(s, view.toolUseId)).catch(() => undefined), Object.keys(stored.workers).indexOf(view.toolUseId) + 1) as RenderElement;
     return ui.Box({ key: "mission-control-launch", flexDirection: "column", children: [row, band] }) as RenderElement;
   } catch {
     return row;
@@ -80,26 +85,32 @@ export async function withLaunchBand($: EngineInterface, ui: BandElements, row: 
 }
 
 export const NOTHING_ADDED = "No task started in this session has anything from Mission Control to show yet.";
-export const STILL_READING = "Mission Control is still reading what it added to the latest task. Try again in a moment.";
-export const LATEST_UNAVAILABLE = "What Mission Control added to the latest task could not be read, so there is nothing to show for it.";
-export const BAND_OPENED = "Showing what Mission Control added to the latest task, under its row.";
-export const BAND_CLOSED = "Hid what Mission Control added to the latest task.";
+export const STILL_READING = "Mission Control is still reading what it added to that task. Try again in a moment.";
+export const UNAVAILABLE = "What Mission Control added to that task could not be read, so there is nothing to show for it.";
+export const BAND_OPENED = "Showing what Mission Control added to that task, under its row.";
+export const BAND_CLOSED = "Hid what Mission Control added to that task.";
+export const usageLine = (count: number): string => `Usage: /${"mission-control-added"} [task number from 1 to ${count}]. With no number it acts on the newest task.`;
 
 /**
- * `/mission-control-added`: opens or closes the band of the newest started task. The keyboard path for
- * a terminal that takes no mouse clicks. When the newest task has nothing to show yet (still being
- * read, failed, or empty) it says so and leaves every older task's band as it was.
+ * `/mission-control-added [n]`: opens or closes the band of the nth started task (the number each band's
+ * own line names), or of the newest when none is given. The keyboard path for a terminal that takes no
+ * mouse clicks. A task still being read, or with nothing to show, is said so and no other band changes.
  */
-export async function toggleLatestBand($: EngineInterface): Promise<{ text: string }> {
+export async function toggleBand($: EngineInterface, args: string): Promise<{ text: string }> {
   try {
     const stored = await read($, bandAtom);
-    const latest = Object.keys(stored.workers).at(-1);
-    if (latest === undefined) return { text: NOTHING_ADDED };
-    const sections = stored.contexts[stored.workers[latest]!];
+    const tasks = Object.keys(stored.workers);
+    if (tasks.length === 0) return { text: NOTHING_ADDED };
+    const word = args.trim();
+    if (word !== "" && !/^[1-9]\d*$/.test(word)) return { text: usageLine(tasks.length) };
+    const picked = word === "" ? tasks.at(-1) : tasks[Number(word) - 1];
+    if (picked === undefined) return { text: usageLine(tasks.length) };
+    const worker = stored.workers[picked]!;
+    const sections = worker === "" ? null : stored.contexts[worker];
     if (sections === undefined) return { text: STILL_READING };
-    if (sections === null || !hasSomethingToShow(sections)) return { text: LATEST_UNAVAILABLE };
-    const wasOpen = stored.open.includes(latest);
-    await update($, bandAtom, (s) => withToggledBand(s, latest));
+    if (sections === null || !hasSomethingToShow(sections)) return { text: UNAVAILABLE };
+    const wasOpen = stored.open.includes(picked);
+    await update($, bandAtom, (s) => withToggledBand(s, picked));
     return { text: wasOpen ? BAND_CLOSED : BAND_OPENED };
   } catch {
     return { text: NOTHING_ADDED };

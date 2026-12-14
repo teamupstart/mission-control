@@ -566,7 +566,8 @@ export async function launcherTool($: EngineInterface, input: Record<string, unk
   const code = confirmCodeFrom(input);
   const run = code === undefined ? await proposeTask($, wiring, input) : await confirmTask($, wiring, code);
   await recordCall($, input, run.call, run.proposal);
-  if (run.workerSessionId) await recordWorker($, input, run.workerSessionId);
+  // A started task is recorded even when the daemon named no session, so it is still the newest one.
+  if (run.call.type === "confirmed" && run.call.ok && run.call.started) await recordWorker($, input, run.workerSessionId ?? "");
   return run.text;
 }
 

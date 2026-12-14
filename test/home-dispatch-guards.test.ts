@@ -9,7 +9,11 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const oracle = JSON.parse(readFileSync(join(root, "test/fixtures/route-surface.json"), "utf8")) as Record<string, string>;
+const {
+  "POST /voice/listener/form-activity": formActivity,
+  "POST /voice/listener/form-coverage": formCoverage,
+  ...oracle
+} = JSON.parse(readFileSync(join(root, "test/fixtures/route-surface.json"), "utf8")) as Record<string, string>;
 
 test("guard 2: the route oracle's Focus and terminal entries are the ones `main` recorded", () => {
   // Copied from `main`'s oracle before headless mode. Changing one is a Focus change and must
@@ -34,6 +38,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // POST /dispatch/tasks/:taskId/intent-stop-asking and POST /dispatch/tasks/:taskId/adopt-intent.
   assert.equal(dispatch.length, 19);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
+  // Pin the two private capture additions explicitly so the historical digest still checks all other routes.
+  const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
+  assert.equal(formActivity, voiceDisabled, "POST /voice/listener/form-activity");
+  assert.equal(formCoverage, voiceDisabled, "POST /voice/listener/form-coverage");
   // The entries outside /dispatch include the 418 `main` records, plus the four flag-gated routes
   // of task shaping (the three /api/shaping routes, refreshed when one last changed, and
   // `GET /api/tasks/:id/shaping`), the three flag-gated session control request routes

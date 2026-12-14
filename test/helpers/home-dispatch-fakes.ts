@@ -19,6 +19,7 @@ import type { AddressInfo } from "node:net";
 import { z, type ZodType } from "zod";
 import { CATALOG_SCHEMAS } from "../../src/shared/home-dispatch-catalog.ts";
 import { ResidentProfileCreatedSchema, ResidentProfileDefaultsAnswerSchema } from "../../src/shared/home-dispatch-resident-profiles.ts";
+import { OpenAckStatusSchema, OpenTargetListSchema } from "../../src/shared/home-dispatch-open.ts";
 import { SessionListSchema } from "../../src/shared/home-dispatch-sessions.ts";
 import { NewResidentProfileSettingsSchema, residentNewProfileDefaults } from "../../src/shared/residents.ts";
 import { DispatchIntentAdoptSchema, DispatchIntentStopAskingSchema, IntentEditSchema } from "../../src/shared/protocol.ts";
@@ -281,6 +282,8 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "GET /dispatch/sessions": json({ sessions: [] }),
   "GET /dispatch/sessions/stream": () => ({ raw: `data: ${JSON.stringify({ type: "snapshot", sessions: [] })}\n\n`, contentType: "text/event-stream" }),
   "GET /dispatch/catalog/:name": json({ kinds: [{ slug: "ship", name: "ship", default: true }] }),
+  "GET /dispatch/open-targets": json({ targets: [] }),
+  "GET /dispatch/open-acks/:nonce": json({ acknowledged: false }),
   "GET /dispatch/inbox": json(CANNED_INBOX),
   "POST /dispatch/answers": json(CANNED_RECEIPT),
   "GET /dispatch/config": json(CANNED_CONFIG),
@@ -322,6 +325,8 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "GET /dispatch/sessions": SessionListSchema,
   "GET /dispatch/sessions/stream": null,
   "GET /dispatch/catalog/:name": z.union(Object.values(CATALOG_SCHEMAS) as unknown as [ZodType, ZodType]),
+  "GET /dispatch/open-targets": OpenTargetListSchema,
+  "GET /dispatch/open-acks/:nonce": OpenAckStatusSchema,
   "GET /dispatch/inbox": HomeDispatchInboxSchema,
   "POST /dispatch/answers": HomeDispatchReceiptSchema,
   "GET /dispatch/config": HomeDispatchConfigSchema,

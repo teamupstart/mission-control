@@ -34,6 +34,25 @@ export interface PickItem {
  */
 export type Picker = (prompt: string, items: readonly PickItem[]) => Promise<number | null>;
 
+/**
+ * What `mctl open` can do with a link on this machine. Tests inject one that records its calls; the
+ * real one is `systemOpener`. Absent on `CliIo` means nothing can open a link, so the link is printed.
+ */
+export interface LinkOpener {
+  /** True when the Mission Control desktop app is running on this machine. */
+  desktopRunning: () => Promise<boolean>;
+  /**
+   * Hands the link to the running desktop app, carrying `ack` as a one-time word the app's window
+   * posts back to its daemon. False when the app could not be asked; true only means it was asked,
+   * so the caller waits for the word before it believes the app followed the link.
+   */
+  openInDesktop: (link: string, ack: string) => Promise<boolean>;
+  /** False in a remote shell or with no display, where a browser would have nowhere to open. */
+  canOpenBrowser: () => boolean;
+  /** Opens the link in the default browser. False when the opener failed. */
+  openInBrowser: (link: string) => Promise<boolean>;
+}
+
 /** Where a command writes and what it was started with, so tests drive it without a process. */
 export interface CliIo {
   stdout: (text: string) => void;
@@ -65,6 +84,10 @@ export interface CliIo {
   edit?: (initial: string) => Promise<string | null>;
   /** Reads all of stdin as written. Absent means this process cannot read it. */
   readStdin?: () => Promise<string>;
+  /** How long `mctl open` waits for the desktop app to acknowledge a link, in ms; 3000 when absent. */
+  ackTimeoutMs?: number;
+  /** How `mctl open` shows a link. Absent means nothing can open one. */
+  opener?: LinkOpener;
   /** The HTTP client a daemon-calling command uses; the global `fetch` when absent. Tests inject their own. */
   fetch?: (url: string, init?: RequestInit) => Promise<Response>;
 }

@@ -1,6 +1,7 @@
 import { runCli } from "./index.ts";
 import type { WatchSeam } from "./commands/types.ts";
 import { createWatchSeam } from "./watch-seam.ts";
+import { systemOpener } from "./open/system-opener.ts";
 import { canPick, terminalPicker, type PickerStreams } from "./present/picker.ts";
 import { editInEditor, editorCommand, terminalAsk } from "./present/prompt.ts";
 
@@ -81,6 +82,7 @@ process.exitCode = await runCli(process.argv.slice(2), {
   env: process.env,
   cwd: process.cwd(),
   stdinIsTty: process.stdin.isTTY === true,
+  opener: systemOpener(process.env),
   ...(interactive
     ? { pick: terminalPicker({ stdin: process.stdin as unknown as PickerStreams["stdin"], stderr: (text) => void process.stderr.write(text), ...(process.stderr.columns > 0 ? { columns: process.stderr.columns } : {}) }) }
     : {}),

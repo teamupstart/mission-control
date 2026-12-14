@@ -66,7 +66,7 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { AchievementsPage } from "./achievements/AchievementsPage.tsx";
 import { achievementsShown } from "@shared/achievements.ts";
 import { isAchievementsRoute } from "./achievements/telemetry.ts";
@@ -2744,6 +2744,24 @@ export function App(): React.JSX.Element {
     if (!voiceFocusFleet.current.some((s) => s.id === sessionId)) setFilter("");
     openSessionOnFleet(sessionId);
   }, [openSessionOnFleet]);
+  // `mctl open` links here (`#/fleet?session=` or `#/fleet?task=`). The item is acted on once the
+  // stream has delivered it, then the address goes back to plain `#/fleet` so a reload or Back does
+  // not reopen it. A link to an item this daemon does not hold stays in the address and does nothing.
+  const fleetLinkSession = route.page === "fleet" ? route.session : undefined;
+  const fleetLinkTask = route.page === "fleet" ? route.task : undefined;
+  // Like the routes `mctl open` reads, the links it prints are headless mode's: with the flag off
+  // a link is left in the address and does nothing.
+  const headlessModeOn = resolveFeatureFlag(HEADLESS_MODE_FLAG_ID, featureFlags);
+  useEffect(() => {
+    if (!headlessModeOn) return;
+    if (fleetLinkSession !== undefined && sessions.some((s) => s.id === fleetLinkSession)) {
+      openSessionFromDock(fleetLinkSession);
+      replace({ page: "fleet" });
+    } else if (fleetLinkTask !== undefined && tasks.some((t) => t.id === fleetLinkTask)) {
+      openTaskEditor(fleetLinkTask);
+      replace({ page: "fleet" });
+    }
+  }, [headlessModeOn, fleetLinkSession, fleetLinkTask, sessions, tasks, openSessionFromDock, openTaskEditor, replace]);
   // Copilot's footer hands ongoing work to Sidekick (R2.2): open its live session, or launch it
   // through the dashboard's own Launch, the click that can give it its session-control grant.
   // Copilot never launches Sidekick itself.

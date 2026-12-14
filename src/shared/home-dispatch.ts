@@ -766,6 +766,10 @@ export const HOME_DISPATCH_ROUTES = [
   // `mctl get`: the named values each option accepts, read from the registry that owns them
   // (`src/shared/home-dispatch-catalog.ts`).
   { method: "GET", path: "/dispatch/catalog/:name", owner: "P10" },
+  // `mctl open`: the sessions, tasks and resident profiles a link can open (`src/shared/home-dispatch-open.ts`).
+  { method: "GET", path: "/dispatch/open-targets", owner: "P10" },
+  // `mctl open`: whether the desktop app followed a link, by the one-time word it carried.
+  { method: "GET", path: "/dispatch/open-acks/:nonce", owner: "P10" },
   { method: "GET", path: "/dispatch/inbox", owner: "P4" },
   { method: "POST", path: "/dispatch/answers", owner: "P4" },
   { method: "GET", path: "/dispatch/config", owner: "P4" },

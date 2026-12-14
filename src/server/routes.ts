@@ -105,6 +105,7 @@ import { sessionControlAuthorization, workflowDecisionAuthorization, type Author
 import { WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
 import { hostIsLoopback, trustedLoopbackJsonRequest } from "./loopback.ts";
 import { parseBody } from "./http-body.ts";
+import { openAckPostHandler } from "./home-dispatch/open-acks.ts";
 import { changeRepositoryTrust, WorkflowTrustChangeSchema } from "./home-dispatch/trust.ts";
 import {
   localPlanAuthorityContext,
@@ -2126,6 +2127,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.use("/api/pipelines/*", conductorHidden);
   app.use("/ingest/conductor", conductorHidden);
   app.use("/mcp/pipelines/*", conductorHidden);
+
+  // The desktop app's window says it followed a link from `mctl open` (`home-dispatch/open-acks.ts`).
+  app.post("/api/open-ack", openAckPostHandler);
 
   app.get("/api/health", (c) =>
     c.json({

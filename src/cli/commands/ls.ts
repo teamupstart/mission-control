@@ -157,6 +157,14 @@ export const command: CommandSpec = {
       wide, color, now: (io.now ?? Date.now)(), maxWidth: io.columns,
     });
     io.stdout(`${lines.join("\n")}\n`);
+    const waiting = rows.filter((row) => row.needsYou);
+    if (waiting.length > 0 && io.stdoutIsTty === true) {
+      // The inbox is answered in Mission Control, so the marker points at the hand-off.
+      // The id, quoted for a shell: a name can hold spaces and can be shared, an id is neither.
+      const first = waiting[0]!;
+      const quoted = "'" + first.sessionId.replace(/'/g, "'\\''") + "'";
+      io.stderr(waiting.length + (waiting.length === 1 ? " session needs" : " sessions need") + " you, starting with " + first.name + ". Run `mctl open " + quoted + "` to answer in Mission Control.\n");
+    }
     if (dropped.length > 0) io.stderr(`mctl ls: ${io.columns} columns is too narrow for -o wide; left out ${dropped.join(", ")}. Widen the terminal or use --json.\n`);
     return 0;
   },

@@ -64,7 +64,7 @@ Filters combine as AND. `--repo`, `--state` and `--provider` may be repeated, an
 - `--json` (or `-o json`) prints `{"sessions": [...]}` and nothing else on stdout. Every row carries `sessionId`, `taskId` (absent for an ad-hoc session), `kind` (`task`, `resident` or `ad-hoc`), `name`, `state`, `agent`, `provider`, `runtime`, `needsYou` and, when known, `callSign`, `model`, `task`, `repoRoot`, `repoName`, `branch`, `effort`, `costUsd`, `contextPct`, `startedAt` and `lastActivityAt`. The shape is `SessionListSchema` in `src/shared/home-dispatch-sessions.ts`; a later release only adds fields.
 - `--no-color` forces plain output on a terminal.
 
-An empty result prints one line on stdout and exits 0. With no filters it reads `No live sessions. Start one with `mctl run`, or from Dispatch in Mission Control.` With filters it names them and suggests dropping one.
+On a terminal, when a row needs you, a line on stderr says how many, names the first, and gives `mctl open '<session id>'` (the id, quoted, so a name with spaces or one that is shared still opens that row), because the inbox is answered in Mission Control. An empty result prints one line on stdout and exits 0. With no filters it reads `No live sessions. Start one with `mctl run`, or from Dispatch in Mission Control.` With filters it names them and suggests dropping one.
 
 ### Watching
 
@@ -84,6 +84,58 @@ An empty result prints one line on stdout and exits 0. With no filters it reads 
 | 0 | The list was printed, including an empty one; or a watch was ended with Ctrl-C. |
 | 1 | The daemon did not answer, refused the token, has headless mode off, or answered something this `mctl` cannot read. |
 | 2 | An unknown flag or value, an unknown state or provider, `--here` outside a repository (with or without `--watch`), or `--watch` without a terminal and without `--json`. |
+
+## mctl open
+
+```
+mctl open [<target>] [--print] [--json]
+```
+
+Open a session, task or resident profile in Mission Control.
+
+`mctl open` is the hand-off for everything the CLI leaves to the dashboard, above all the attention inbox: no command answers, approves or withdraws an inbox item, so a row marked `needs you` in `mctl ls` points here. It resolves one item, builds the dashboard link to that item's own view, and shows it in the Mission Control desktop app when that is running, otherwise in the default browser.
+
+### Targets
+
+A target is a call sign, session name, task title or resident profile name (exact, any letter case) or a full id. A task's title keeps resolving to its session once a session works it. It resolves over sessions first, then tasks (the backlog included), then resident profiles, from `GET /dispatch/open-targets`, which the daemon builds from the registries that own them. A task that has a session is that session, and a resident's task is its profile, so nothing is listed twice.
+
+A name that more than one item answers to, of the same kind or of different kinds, is ambiguous: every match is listed with its kind, state and id, and the command exits 2. Give the id of the one you mean.
+
+With no target, a terminal gets the picker over every item, and anything else exits 2 naming `<target>`.
+
+### Links
+
+| Item | Opens |
+| --- | --- |
+| Session | the fleet with that session selected: `#/fleet?session=<id>` |
+| Task | the task's editor over the fleet: `#/fleet?task=<id>` |
+| Resident profile | the profile's page: `#/residents/<id>` |
+
+The link is on the daemon's own origin, such as `http://127.0.0.1:7317/#/fleet?session=<id>`, and follows `MISSION_PORT`. The dashboard acts on a session or task link once the item has arrived, then rewrites the address to plain `#/fleet`, so a reload does not reopen it. A link to an item the daemon does not hold opens nothing, and so does any of these links while the headless-mode preview is off. The desktop app follows only links of these shapes on its own origin. The hand-off to the app is acknowledged: the link carries a one-time word, the app's window posts it to the daemon it is connected to (`POST /api/open-ack`), and `mctl` reads it back (`GET /dispatch/open-acks/:nonce`) for up to three seconds. An app that serves a different daemon than the one `mctl` reads (`MISSION_PORT`) drops the link and never acknowledges it, so `mctl` falls back to the browser instead of reporting the app. Acknowledgements live in daemon memory for a minute.
+
+### Flags
+
+| Flag | Meaning |
+| --- | --- |
+| `--print` | Print the link and open nothing. stdout carries only the link. |
+| `--json` | Print `{"target": {"kind", "id", "name"}, "link", "opened"}` and nothing else on stdout. `opened` is `desktop`, `browser` or `none`. The shape is `OpenResultSchema` in `src/shared/home-dispatch-open.ts`. |
+
+### Where the link opens
+
+1. If the desktop app is running (macOS only; found by its executable, whatever arguments it was launched with), the link goes to it.
+2. Otherwise the default browser opens it (`open` on macOS, `xdg-open` on Linux). A launcher that is still running after a moment, as `xdg-open` can be while its browser stays open, counts as handed over.
+3. If nothing can open a link, because the shell is remote (`SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY` is set) or a Linux session has no `DISPLAY` or `WAYLAND_DISPLAY`, the link is printed on stdout and the command exits 0.
+
+A confirmation (`Opened Granite in your browser.`) goes to stderr.
+
+### Exit codes
+
+| Code | When |
+| --- | --- |
+| 0 | The link was opened, or printed because nothing could open it, or `--print`. |
+| 1 | The daemon did not answer, refused the token, has headless mode off, answered something this `mctl` cannot read, or there is nothing to open. |
+| 2 | An unknown flag, no target without a terminal, an unknown name (with a did-you-mean), or an ambiguous name. |
+| 130 | The picker was cancelled. |
 
 ## Naming things
 
@@ -127,7 +179,7 @@ With no target:
 - On a terminal (stdin and stdout both terminals), a picker lists the eligible items. Type to filter, arrows to move, Enter to choose, Esc or Ctrl-C to cancel. Cancelling exits 130 and no action route is called.
 - Anywhere else the command exits 2 and names the missing argument. It never waits for input.
 
-Each command supplies its own eligibility, so a future `complete` would offer only sessions that can be completed. No registered command consumes the target resolver or the picker yet; the commands that act on one session arrive in later tasks, and `complete` here is an example. The picker draws on stderr and opens only when stdin, stdout and stderr are all terminals; stdout carries data only. Rows that would read the same also show the session id. Lines are cut to the terminal width.
+Each command supplies its own eligibility, so a future `complete` would offer only sessions that can be completed. `mctl open` uses the picker, with its own list from `resolve/open-target.ts`, because it also opens tasks and resident profiles. No registered command consumes `resolve/target.ts` yet; the commands that act on one session arrive in later tasks, and `complete` here is an example. The picker draws on stderr and opens only when stdin, stdout and stderr are all terminals; stdout carries data only. Rows that would read the same also show the session id. Lines are cut to the terminal width.
 
 ### Unknown commands and flags
 

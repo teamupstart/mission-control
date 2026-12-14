@@ -49,7 +49,7 @@ const EXTRAS_PATHS = [
 ];
 const EXTRAS_ROUTES = new Set(EXTRAS_PATHS);
 const concrete = (path: string) =>
-  path.replace(":id", "draft-1").replace(":runId", "run-1").replace(":action", "pause").replace(":taskId", "task-1").replace(":name", "kinds");
+  path.replace(":id", "draft-1").replace(":runId", "run-1").replace(":action", "pause").replace(":taskId", "task-1").replace(":name", "kinds").replace(":nonce", "0123456789abcdef0123");
 const call = (route: { method: string; path: string }, headers: Record<string, string>) =>
   app.request(concrete(route.path), { method: route.method, headers });
 
@@ -58,7 +58,7 @@ test("the registered /dispatch routes are exactly the declared table", () => {
     .filter((route) => route.path.startsWith("/dispatch/") && route.method !== "ALL")
     .map((route) => `${route.method} ${route.path}`).sort();
   assert.deepEqual(registered, HOME_DISPATCH_ROUTES.map((route) => `${route.method} ${route.path}`).sort());
-  assert.equal(HOME_DISPATCH_ROUTES.length, 24);
+  assert.equal(HOME_DISPATCH_ROUTES.length, 26);
 });
 
 test("flag off: every route answers the disabled 404, even with a token, and the capability is absent", async () => {
@@ -78,6 +78,8 @@ const FILLED = new Set([
   "/dispatch/sessions",
   "/dispatch/sessions/stream",
   "/dispatch/catalog/:name",
+  "/dispatch/open-targets",
+  "/dispatch/open-acks/:nonce",
   "/dispatch/inbox",
   "/dispatch/answers",
   "/dispatch/config",
@@ -206,4 +208,38 @@ test("GET /dispatch/catalog/:name answers each catalog in its shared schema, and
   assert.deepEqual(kinds.kinds.filter((k) => k.default).map((k) => k.slug), ["ship"]);
   assert.equal((await app.request("/dispatch/catalog/nope", { headers: authed })).status, 404);
   assert.equal((await app.request("/dispatch/catalog/kinds", { headers: loopback })).status, 401);
+});
+
+// `mctl open`: the daemon builds the list of sessions, tasks and resident profiles a link can open.
+test("GET /dispatch/open-targets answers in its shared schema behind the token and the flag", async () => {
+  const { OpenTargetListSchema } = await import("../src/shared/home-dispatch-open.ts");
+  setFlag(true);
+  try {
+    const res = await app.request("/dispatch/open-targets", { headers: authed });
+    assert.equal(res.status, 200);
+    assert.ok(OpenTargetListSchema.safeParse(await res.json()).success);
+    assert.equal((await app.request("/dispatch/open-targets", { headers: loopback })).status, 401);
+  } finally {
+    setFlag(false);
+  }
+  assert.equal((await app.request("/dispatch/open-targets", { headers: authed })).status, 404);
+});
+
+// `mctl open`: the desktop window acknowledges a link it followed, and `mctl` reads that back.
+test("POST /api/open-ack is what GET /dispatch/open-acks/:nonce reports, behind the flag and the pattern", async () => {
+  const nonce = "0123456789abcdef0123";
+  const post = (body: unknown) => app.request("/api/open-ack", { method: "POST", headers: { ...loopback, "content-type": "application/json" }, body: JSON.stringify(body) });
+  const read = async (word: string) => ((await (await app.request("/dispatch/open-acks/" + word, { headers: authed })).json()) as { acknowledged: boolean }).acknowledged;
+  assert.equal((await post({ nonce })).status, 404, "flag off: the window's post is refused");
+  setFlag(true);
+  try {
+    assert.equal(await read(nonce), false);
+    assert.equal((await post({ nonce: "short" })).status, 400);
+    assert.equal((await post({ nonce })).status, 204);
+    assert.equal(await read(nonce), true);
+    assert.equal(await read("fedcba9876543210fedc"), false, "another word was never acknowledged");
+    assert.equal((await app.request("/dispatch/open-acks/" + nonce, { headers: loopback })).status, 401);
+  } finally {
+    setFlag(false);
+  }
 });

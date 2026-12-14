@@ -60,6 +60,10 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/main/startup-handover.ts": [
     { operation: "spawnSync", command: "executable", contract: "fixed-os-utility", reason: "Launch Services hands a launch to this account's installed app before the locator snapshot exists" },
   ],
+  "src/cli/open/system-opener.ts": [
+    { operation: "spawn", command: "executable", contract: "fixed-os-utility", reason: "mctl open hands a link to Launch Services or xdg-open at their fixed OS paths without waiting for the browser they start; a failing launcher means the link is printed instead" },
+    { operation: "execFile", command: "executable", contract: "fixed-os-utility", reason: "mctl open asks pgrep, at its fixed OS path, whether the desktop app is running; a missing tool means it is not" },
+  ],
   "src/main/mctl-shim.ts": [
     { operation: "execFile", command: "executable", contract: "fixed-os-utility", reason: "Spotlight, at its fixed OS path, says where a moved app is; the answer is only a place to look and a missing tool means no extra place is tried" },
   ],

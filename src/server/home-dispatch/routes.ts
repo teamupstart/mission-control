@@ -8,6 +8,8 @@ import { sendHandler, transcriptHandler, transcriptStreamHandler } from "./chat.
 import { configHandler } from "./config.ts";
 import { confirmDraftHandler, createDraftHandler, updateDraftHandler } from "./drafts.ts";
 import { inboxHandler } from "./inbox.ts";
+import { openAckStatusHandler } from "./open-acks.ts";
+import { openTargetsHandler } from "./open-targets.ts";
 import { intentAdoptHandler, intentEditHandler, intentReadHandler, intentStopAskingHandler } from "./intent.ts";
 import { launchContextHandler } from "./launch-context.ts";
 import { dispatchOptionsHandler } from "./options.ts";
@@ -41,6 +43,8 @@ export function registerHomeDispatchRoutes(
   app.get("/dispatch/sessions", sessionListHandler(deps));
   app.get("/dispatch/sessions/stream", sessionStreamHandler(deps));
   app.get("/dispatch/catalog/:name", catalogHandler(deps));
+  app.get("/dispatch/open-targets", openTargetsHandler(deps));
+  app.get("/dispatch/open-acks/:nonce", openAckStatusHandler(deps));
   app.get("/dispatch/inbox", inboxHandler(deps));
   app.post("/dispatch/answers", answersHandler(deps));
   app.get("/dispatch/config", configHandler(deps));

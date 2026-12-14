@@ -349,11 +349,11 @@ test("the summary lists the profile, and hints name only commands help lists", a
   assert.equal(r.code, 0, r.err);
   for (const label of ["Name", "Mode", "Role", "Provider", "Model", "Repository", "Loop", "Caps"]) assert.match(r.out, new RegExp(`^  ${label}\\s`, "m"), label);
   assert.match(r.out, /^Created resident profile Doc Gardener$/m);
-  // `resident start` and `open` are later tasks, so no hint names them yet; any `mctl x` a hint
-  // does name must be a command the help lists.
+  // `resident start` is a later task, so no hint names it yet; any `mctl x` a hint does name
+  // (`mctl open` since it landed) must be a command the help lists.
   const listed = new Set(usageText().split("\n").map((l) => /^ {2}(\S+)/.exec(l)?.[1]).filter(Boolean));
   for (const [, name] of r.out.matchAll(/mctl (\w+)/g)) assert.ok(listed.has(name), `hint names ${name}`);
-  assert.doesNotMatch(r.out, /mctl open|mctl resident start/);
+  assert.doesNotMatch(r.out, /mctl resident start/);
   const control = await run(daemon(), ["Doc Gardener", "--persona", "architect", "--control-sessions"]);
   assert.match(control.out, /A launch grants it only when you approve session control for that launch/);
 });

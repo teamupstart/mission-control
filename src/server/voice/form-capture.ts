@@ -116,6 +116,15 @@ export class FormCaptures {
   report(owner: string, revision: string, id: string, held: boolean, sample: VoiceFormActivity) {
     if (this.stream !== sample.stream || sample.atUs < sample.onsetUs || !this.subscription) return false;
     let capture = this.captures.get(id);
+    if (sample.phase === "invalidated") {
+      if (sample.onsetUs < this.subscription.sinceUs) return false;
+      // An acknowledgement may have been lost. A terminal or unseen capture
+      // is already absent from future reservations.
+      if (!capture || capture.update.phase === "final" || capture.update.phase === "invalidated") return true;
+      if (sample.sequence <= capture.wireSequence) return false;
+      this.invalidate(capture);
+      return true;
+    }
     if (!capture) {
       if (sample.phase !== "start" || sample.sequence !== 1 || sample.atUs !== sample.onsetUs ||
           sample.onsetUs < this.subscription.sinceUs) return false;
@@ -138,10 +147,6 @@ export class FormCaptures {
     }
     if (sample.phase === "words" && sample.atUs <= (capture.wordsThroughUs ?? -1)) {
       capture.wireSequence = sample.sequence;
-      return true;
-    }
-    if (sample.phase === "invalidated") {
-      this.invalidate(capture);
       return true;
     }
     if (sample.phase !== "words") {

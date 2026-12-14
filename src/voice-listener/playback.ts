@@ -8,8 +8,10 @@ import type { VoiceListenerVocabulary } from "../shared/voice-custom-words.ts";
 type Segment = { samples: Float32Array; capture?: CaptureBounds; onset?: number; formOnset?: number; formPause?: () => void };
 type Preview = { preview: "ready" } | { preview: "audio"; onset: number; samples?: Float32Array };
 type FormCapture = { sequence: number; sentSequence?: number; decoding: boolean; reportFailed: boolean };
+type FormInvalidation = Pick<VoiceFormActivity, "onsetUs" | "atUs" | "sequence">;
 type FormChannel = { stream: string; revision: string; pending: number; drained: Promise<void>; closed: boolean;
-  unprovenThroughUs: number; checks: Map<string, VoiceFormCheck>; captures: Map<number, FormCapture> };
+  unprovenThroughUs: number; checks: Map<string, VoiceFormCheck>; captures: Map<number, FormCapture>;
+  failedInvalidations: Map<number, FormInvalidation> };
 export type ObserveRecording = (sample: Preview) => void;
 type Step = IteratorResult<Segment | null, void>;
 interface SpeechPreview {
@@ -70,6 +72,15 @@ export async function playRecording(client: ListenerClient,
   function noteReportGap(feed: FormChannel, capture: FormCapture | undefined) {
     feed.unprovenThroughUs = Math.max(feed.unprovenThroughUs, segments.hostNowUs?.() ?? Infinity);
     if (capture) capture.reportFailed = true;
+  }
+  async function sendFormInvalidation(feed: FormChannel, { onsetUs, atUs, sequence }: FormInvalidation, signal = lifetime.signal) {
+    if (await client.formReport({ stream: feed.stream, onsetUs, atUs, phase: "invalidated", sequence }, feed.revision, signal)) {
+      feed.failedInvalidations.delete(onsetUs);
+    } else {
+      // The daemon may still reserve this capture even after local retirement.
+      feed.failedInvalidations.set(onsetUs, { onsetUs, atUs, sequence });
+      noteReportGap(feed, undefined);
+    }
   }
   function retireFormCapture(feed: FormChannel | undefined, onsetUs: number) {
     const capture = feed?.captures.get(onsetUs);
@@ -165,14 +176,12 @@ export async function playRecording(client: ListenerClient,
       if (formChannel?.stream !== channel?.stream || formChannel?.revision !== captureRevision) {
         if (formChannel) formChannel.closed = true;
         formChannel = channel ? { stream: channel.stream, revision: captureRevision, pending: 0, drained: Promise.resolve(),
-          unprovenThroughUs: -Infinity, closed: false, checks: new Map(), captures: new Map() } : undefined;
+          unprovenThroughUs: -Infinity, closed: false, checks: new Map(), captures: new Map(), failedInvalidations: new Map() } : undefined;
       }
       const feed = formChannel;
       let form: RecordingFormObserver | undefined;
       if (feed) {
         if (channel?.check) feed.checks.set(channel.check.id, channel.check);
-        const invalidate = (onsetUs: number, sequence: number) =>
-          client.formReport({ stream: feed.stream, onsetUs, atUs: onsetUs, phase: "invalidated", sequence }, captureRevision, lifetime.signal);
         const enqueue = (send: () => Promise<unknown>) => {
           feed.pending++;
           feed.drained = feed.drained.then(async () => {
@@ -194,7 +203,7 @@ export async function playRecording(client: ListenerClient,
               // The failed flag suppresses its remaining queued activity.
               if (sequence !== undefined) {
                 const { onsetUs } = report;
-                enqueue(() => invalidate(onsetUs, sequence + 1));
+                enqueue(() => sendFormInvalidation(feed, { onsetUs, atUs: onsetUs, sequence: sequence + 1 }));
               }
             }
             return;
@@ -202,22 +211,36 @@ export async function playRecording(client: ListenerClient,
           enqueue(async () => {
             if (capture?.reportFailed) return;
             if ("coverage" in report) {
-              // The queue has settled the preceding activity. A later check
-              // can confirm once its whole window follows any lost capture.
-              const gap = report.openedUs <= feed.unprovenThroughUs || [...feed.captures.values()].some(item => item.reportFailed);
+              // Retry cleanup when a fresh window would otherwise prove coverage.
+              // Give the whole batch the same time budget as one form report.
+              if (report.coverage && report.openedUs > feed.unprovenThroughUs && feed.failedInvalidations.size) {
+                const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(1000)]);
+                for (const invalidation of feed.failedInvalidations.values()) {
+                  if (signal.aborted || feed.closed) break;
+                  await sendFormInvalidation(feed, invalidation, signal);
+                }
+                noteReportGap(feed, undefined);
+              }
+              const gap = feed.failedInvalidations.size > 0 || report.openedUs <= feed.unprovenThroughUs ||
+                [...feed.captures.values()].some(item => item.reportFailed);
               const coverage = !gap && report.coverage ? { ...report.coverage,
                 fromUs: Math.max(report.coverage.fromUs, feed.unprovenThroughUs + 1) } : null;
               await client.formReport({ ...report, coverage }, captureRevision, lifetime.signal);
               return;
             }
             if (capture) capture.sentSequence = report.sequence;
+            if (report.phase === "invalidated") {
+              await sendFormInvalidation(feed, report);
+              return;
+            }
             if (!await client.formReport(report, captureRevision, lifetime.signal)) {
               const overflowed = capture?.reportFailed;
               noteReportGap(feed, capture);
-              if (!overflowed && report.phase !== "invalidated") {
+              if (!overflowed) {
                 // The next sequence invalidates whether the daemon received
                 // the failed report or detects a sequence gap.
-                await invalidate(report.onsetUs, report.sequence + 1);
+                const { onsetUs } = report;
+                await sendFormInvalidation(feed, { onsetUs, atUs: onsetUs, sequence: report.sequence + 1 });
               }
             }
           });
@@ -267,10 +290,9 @@ export async function playRecording(client: ListenerClient,
       const pause = formPause && setImmediate(formPause);
       let formSequence: number | undefined;
       const invalidateForm = async () => {
-        if (form && formOnset !== undefined && formSequence !== undefined) {
+        if (feed && formOnset !== undefined && formSequence !== undefined) {
           await drainFormReports();
-          await client.formReport({ stream: form.stream, onsetUs: formOnset, atUs: formOnset,
-            phase: "invalidated", sequence: formSequence + 1 }, captureRevision, lifetime.signal);
+          await sendFormInvalidation(feed, { onsetUs: formOnset, atUs: formOnset, sequence: formSequence + 1 });
         }
       };
       let result: Recognition | undefined;

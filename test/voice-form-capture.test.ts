@@ -743,11 +743,11 @@ for (const beyondRelease of [false, true]) {
   });
 }
 
-for (const scenario of ["live", "completed", "lost invalidation"] as const) {
+for (const scenario of ["live", "completed", "lost invalidation", "lost invalidation acknowledgement"] as const) {
   const completed = scenario === "completed";
-  const lost = scenario === "lost invalidation";
+  const lost = scenario.startsWith("lost");
   test(completed ? "Sherpa invalidates an acknowledged private capture when the detector returns an overlong segment"
-    : lost ? "Sherpa reports unavailable coverage when an overlong capture's invalidation is lost"
+    : lost ? "Sherpa recovers later deadline coverage after an overlong capture's " + scenario
       : "Sherpa invalidates an acknowledged private capture when ongoing speech exceeds the segment limit", { timeout: 8000 }, async t => {
     if (lost) t.mock.timers.enable({ apis: ["setTimeout"] });
     const f = fixture(t);
@@ -758,7 +758,7 @@ for (const scenario of ["live", "completed", "lost invalidation"] as const) {
     // buffer's lead-in allowance. In the live case, speech crosses that
     // allowance with enough trailing quiet to distinguish discard from EOF.
     const voicedWindows = completed ? Math.floor(30_000_000 / frameUs) + 1 : 960;
-    const quietWindows = completed ? 0 : lost ? 256 : 64;
+    const quietWindows = completed ? 0 : lost ? 640 : 64;
     const pcm = new Float32Array(WINDOW * (voicedWindows + quietWindows));
     pcm.fill(0.25, 0, WINDOW * voicedWindows);
     let completedSegments = 0;
@@ -769,8 +769,8 @@ for (const scenario of ["live", "completed", "lost invalidation"] as const) {
     const dropInvalidation = deferred();
     t.after(dropInvalidation.resolve);
     let invalidationInFlight = false;
-    let checking: ReturnType<typeof voiceStateStore.beginFormDeadlineCheck> | undefined;
-    let offered: VoiceFormCheck | undefined;
+    const checks: ReturnType<typeof voiceStateStore.beginFormDeadlineCheck>[] = [];
+    const offers: VoiceFormCheck[] = [];
     let uploads = 0;
     const client = new ListenerClient("http://localhost", join(home, "token"), async (url, init) => {
       const path = new URL(url).pathname;
@@ -780,49 +780,78 @@ for (const scenario of ["live", "completed", "lost invalidation"] as const) {
       if (lost && report?.phase === "invalidated" && !invalidationInFlight) {
         invalidationInFlight = true;
         await dropInvalidation.promise;
+        if (scenario === "lost invalidation acknowledgement") {
+          const response = await app.request(url, init);
+          assert.deepEqual(await response.json(), { accepted: true });
+          acknowledged.push(report);
+          throw new Error("lost Sherpa invalidation acknowledgement after daemon acceptance");
+        }
         throw new Error("lost Sherpa invalidation before daemon receipt");
+      }
+      if (scenario === "lost invalidation" && report?.phase === "invalidated" && attempted.length === 3) {
+        throw new Error("the first cleanup retry also fails before daemon receipt");
       }
       if (path === "/voice/utterances") uploads++;
       if (path === "/voice/listener/form-coverage") coverageReports.push(JSON.parse(String(init.body)));
       const response = await app.request(url, init);
       if (report && (await response.clone().json()).accepted) acknowledged.push(report);
-      if (path === "/voice/listener/directive" && checking && !offered) {
+      if (path === "/voice/listener/directive" && offers.length < checks.length) {
         const next: VoiceListenerDirective = await response.clone().json();
-        offered = next.formCapture?.check;
+        if (next.formCapture?.check) offers.push(next.formCapture.check);
       }
       return response;
     });
     await playRecording(client, signal => recordingSegments(pcm, detector, signal, () => {
       f.move(frameUs);
-      if (invalidationInFlight && !checking) {
+      if (invalidationInFlight && !checks.length) {
         // Open on the first fresh frame, while the invalidation is in flight.
         // The restarted detector covers this whole window, so the report gap
         // must be what makes it unavailable.
-        checking = voiceStateStore.beginFormDeadlineCheck(f.now() + 2_000_000);
+        checks.push(voiceStateStore.beginFormDeadlineCheck(f.now() + 2_000_000));
         dropInvalidation.resolve();
+      }
+      if (lost && coverageReports.length === checks.length && checks.length > 0 &&
+          checks.length < (scenario === "lost invalidation" ? 4 : 3) &&
+          f.now() > (attempted[1]?.atUs ?? Infinity) + 7_000_000) {
+        // Wait for the ordinary detector to finish discarding its replayed
+        // context, then open each fresh window after the last coverage attempt.
+        checks.push(voiceStateStore.beginFormDeadlineCheck(f.now() + 100_000));
       }
       return f.now();
     }), async () => assert.fail("an overlong command must not reach final recognition"));
 
     if (completed) assert.equal(completedSegments, 1, "segmentation reads the completed overlong result");
     const [start, invalidated] = attempted;
-    assert.deepEqual(attempted.map(report => report.phase), ["start", "invalidated"], "Sherpa attempts one invalidation");
-    assert.deepEqual(acknowledged.map(report => report.phase), lost ? ["start"] : ["start", "invalidated"]);
     assert.ok(start && invalidated);
     assert.equal(invalidated.onsetUs, start.onsetUs);
     const elapsedUs = invalidated.atUs - start.atUs;
     assert.ok(elapsedUs >= 30_000_000 && elapsedUs <= voicedWindows * frameUs,
       "the capture is invalidated as soon as the overlong segment is discarded");
-    assert.deepEqual(f.events.map(event => event.phase), lost ? ["start"] : ["start", "invalidated"]);
     if (lost) {
-      assert.ok(offered && checking);
-      assert.equal(coverageReports.length, 1);
-      assert.equal(coverageReports[0]?.id, offered.id);
-      assert.equal(coverageReports[0]?.coverage, null, "the lost invalidation leaves a coverage gap");
-      assert.deepEqual(await Promise.race([checking, Promise.resolve("pending")]), { kind: "unavailable" });
+      const count = scenario === "lost invalidation" ? 4 : 3;
+      assert.deepEqual(await Promise.race([checks[1], Promise.resolve("pending")]), { kind: "unavailable" },
+        "a later deadline cannot confirm a discarded capture while cleanup is unconfirmed");
+      assert.equal(checks.length, count);
+      assert.equal(offers.length, count);
+      assert.deepEqual(coverageReports.map(report => report.id), offers.map(check => check.id));
+      assert.equal(coverageReports[0]?.coverage, null, "the affected window is unavailable");
+      assert.equal(coverageReports[1]?.coverage, null, "a later window cannot confirm an unretired capture");
+      assert.ok(coverageReports.at(-1)?.coverage, "a fresh check proves coverage after cleanup succeeds");
+      assert.equal(new Set(coverageReports.map(report => report.stream)).size, 1);
+      assert.deepEqual(await Promise.all(checks.map(check => Promise.race([check, Promise.resolve("pending")]))), [
+        ...Array.from({ length: count - 1 }, () => ({ kind: "unavailable" })),
+        { kind: "confirmed", captureIds: [] },
+      ]);
+      assert.deepEqual(attempted.slice(2), Array.from({ length: count - 2 }, () => invalidated),
+        "Sherpa retries the original invalidation without advancing its sequence");
+      assert.deepEqual(acknowledged.map(report => report.phase), scenario === "lost invalidation"
+        ? ["start", "invalidated"] : ["start", "invalidated", "invalidated"]);
     } else {
-      assert.equal(f.events[0]?.id, f.events[1]?.id);
+      assert.deepEqual(attempted, acknowledged);
+      assert.deepEqual(acknowledged.map(report => report.phase), ["start", "invalidated"]);
     }
+    assert.deepEqual(f.events.map(event => event.phase), ["start", "invalidated"]);
+    assert.equal(f.events[0]?.id, f.events[1]?.id);
     assert.equal(uploads, 0);
     assert.deepEqual(queued("Steve"), []);
   });

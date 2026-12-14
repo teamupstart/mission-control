@@ -8,6 +8,7 @@ import { processIdentity } from "./update-lock.mjs";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { CHECK_SUPERVISOR_MARKER, OPERATOR_SATELLITES } from "../src/shared/owned-runtime.mjs";
+import { SERVICE_LABELS, SERVICE_MARKER_KEY } from "./launchd-service.mjs";
 
 export const APP_ID = "com.mission-control.app";
 export const LAUNCH_TIMEOUT_MS = 25_000;
@@ -556,6 +557,9 @@ export async function inspectAppLaunches(
     // Read once per job; only the bundle comparison below differs between bundles.
     const pid = Number(/^\s*pid = (\d+)\s*$/m.exec(text)?.[1]);
     const managed = /^\s*managed_by = com\.apple\.runningboard\s*$/m.test(text);
+    // The opt-in background service runs this bundle as Node under launchd, and the updater suspends it
+    // around the swap, so its own two jobs are not a launch conflict. Any other job still is.
+    if (isOwnServiceJob(label, text)) return;
     for (const [index, bundle] of bundles.entries()) {
       if (!jobLaunchesBundle(text, bundle)) continue;
       if (managed && registered(registrations, bundle, pid)) continue;
@@ -580,6 +584,11 @@ export async function inspectAppLaunches(
     jobs: jobs[index].sort(),
     unregistered: candidates[index].filter(appInstance).map((row) => row.pid),
   }));
+}
+
+/** One of the two jobs `mctl service install` writes: our label and the ownership marker in its environment. */
+export function isOwnServiceJob(label, text) {
+  return SERVICE_LABELS.includes(label) && text.includes(SERVICE_MARKER_KEY);
 }
 
 const quote = (value) => `'${value.replace(/'/g, "'\\''")}'`;

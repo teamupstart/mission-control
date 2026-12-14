@@ -1611,7 +1611,7 @@ test("two overlapping setups share one install sequence: the stale build is unin
   }
 });
 
-test("an unexpected setup argument is reported with usage, and only --service is explained as the Foreman service", async () => {
+test("an unexpected setup argument is reported with usage, and --service installs nothing without --yes", async () => {
   const r = await rig();
   try {
     const typo = await r.run("setup", "--of");
@@ -1619,8 +1619,10 @@ test("an unexpected setup argument is reported with usage, and only --service is
     assert.match(typo.err, /unexpected argument --of\nusage: mctl setup/);
     assert.doesNotMatch(typo.err, /Foreman/, "a typo is not blamed on the Foreman service");
     const service = await r.run("setup", "--service");
-    assert.equal(service.code, 2);
-    assert.match(service.err, /unexpected argument --service \(the Foreman service is not available in this build\)/);
+    assert.equal(service.code, 1);
+    assert.match(service.out, /at every login, with no window open/);
+    assert.match(service.err, /Re-run with --service --yes/);
+    assert.equal((await r.run("setup", "--yes")).code, 2, "--yes alone is a usage error");
     assert.equal((await r.run("setup", "--off", "--of")).code, 2);
   } finally {
     await r.cleanup();

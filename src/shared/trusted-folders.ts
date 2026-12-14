@@ -58,6 +58,47 @@ export interface TrustGrantChangesResult {
   lists: Record<TrustedFolderGrant, string[]>;
 }
 
+/**
+ * `POST /api/trust/repositories`: one repository to trust with the Add repositories set. The
+ * daemon resolves the path to its main checkout, so a worktree or a subdirectory trusts the
+ * repository that owns it.
+ */
+export const TrustedRepositoryAddSchema = z.strictObject({
+  path: z.string().trim().min(1, "Name a repository.").max(4096),
+});
+export type TrustedRepositoryAdd = z.infer<typeof TrustedRepositoryAddSchema>;
+
+/** What `POST /api/trust/repositories` answers once the write has committed. */
+export interface TrustedRepositoryWriteResult {
+  /** The main checkout the path resolved to, as stored. */
+  repoRoot: string;
+  /** The lists that gained the entry; empty when every one already covered the repository. */
+  changed: TrustedFolderGrant[];
+}
+
+/**
+ * The trusted folder the Dispatch trust card may offer for one repository: the deepest indexed
+ * directory that covers it, already validated the way `POST /api/trust/folders` validates one,
+ * so the card never offers a folder the daemon would refuse.
+ */
+export interface TrustedFolderOffer {
+  /** The folder's resolved path, to send to `POST /api/trust/folders`. */
+  path: string;
+  /** `path` as the operator reads it: `~/...` under the home directory. */
+  displayPath: string;
+  /** Indexed repositories under the folder, or null when the repository scan could not answer. */
+  repoCount: number | null;
+}
+
+/** `GET /api/trust/repositories?path=`: what the Dispatch trust card may offer for one repository. */
+export interface TrustedRepositoryOffer {
+  repoRoot: string;
+  /** Which of the three lists already cover the repository, by any entry. */
+  grants: Record<TrustedFolderGrant, boolean>;
+  /** Null when no indexed directory covers it, or the one that does could not be trusted. */
+  folder: TrustedFolderOffer | null;
+}
+
 /** One indexed repository a trusted folder covers. `firstSeenAt` stays null until phase 5. */
 export interface TrustedFolderCoveredRepo {
   path: string;

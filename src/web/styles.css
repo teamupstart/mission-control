@@ -14139,6 +14139,43 @@ select:not([multiple]) option:focus-visible {
 .dispatch-error .settings-link {
   color: inherit;
 }
+/* The one non-refusal line the refusal slot prints: an outcome the operator just caused
+   ("Trusted. ..."), in body tone so it does not read as a failure. */
+.dispatch-notice {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+/* The Dispatch trust card (trusted-folders preview): missing trust fixed in place. It sits above
+   the form's buttons, outside the Backlog details fold, so it stays visible while that fold is
+   collapsed. It borrows the autopilot row's bounded shape and the attention tint of a held task -
+   a hold to fix, not an error. */
+.dispatch-trust-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid color-mix(in oklab, var(--attention) 28%, var(--border-soft));
+  border-radius: 8px;
+  background: color-mix(in oklab, var(--attention) 6%, var(--panel));
+}
+.dispatch-trust-reason,
+.dispatch-trust-refusal {
+  margin: 0;
+  font-size: 12.5px;
+}
+.dispatch-trust-refusal {
+  color: var(--danger-soft);
+}
+.dispatch-trust-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.dispatch-trust-actions .btn[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: progress;
+}
 .modal-foot {
   display: flex;
   align-items: center;
@@ -47508,3 +47545,10 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   border-top: 1px solid var(--border-soft);
 }
 .copilot-foot-note { flex: 1 1 0; min-width: 0; color: var(--muted); font-size: 12.5px; }
+
+.background-service { margin-top: 16px; }
+.background-service-head { display: flex; align-items: center; gap: 8px; }
+.background-service-head h3 { margin: 0; }
+.background-service-note { color: var(--muted); font-size: 12px; }
+.background-service-actions { display: flex; gap: 8px; margin: 8px 0; }
+.background-service-consent li { margin-bottom: 8px; }

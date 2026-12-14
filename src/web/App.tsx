@@ -6717,6 +6717,7 @@ export function App(): React.JSX.Element {
           personas={personas}
           workflowSummaries={workflowSummaries}
           foremanEnabled={foreman.config?.enabled ?? false}
+          backlogTrust={backlogTrust}
           harnessesRevision={harnessesRevision}
           stackingDefault={settingsStatus?.shipping.stacking}
           pipelinesRevision={

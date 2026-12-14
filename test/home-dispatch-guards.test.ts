@@ -200,12 +200,18 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/ui/config adds operatorName and the one-time upgrade marker namePromptSeen.
   // PUT /api/ui/name-prompt accepts an answer only while onboarding is pending.
   // POST /api/whats-new/:id/ack refuses unknown cards.
-  // Trusted folders adds GET, POST and DELETE /api/trust/folders and POST /api/trust/grants,
-  // which answer 404 with `trusted-folders` off.
+  // Trusted folders adds GET, POST and DELETE /api/trust/folders, which answer 404 with
+  // `trusted-folders` off.
+  // The Dispatch trust card adds GET and POST /api/trust/repositories, which answer 404 with
+  // `trusted-folders` off.
+  // The Trust pane's grant changes add POST /api/trust/grants, which answers 404 with
+  // `trusted-folders` off.
+  // The background service adds GET /api/service, whose body is host-dependent (fields only), and the
+  // POST /api/service/{install,restart,uninstall} routes, which refuse a non-loopback request with 403.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 601);
+  assert.equal(others.length, 607);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "10e8d403822a2a8a74374116de3ef8f0c3c0b1bb99ae1cdf680f19b36dfed97c");
+    "84cd8f507411ee43ab2db0d4c776467c6c2243e5ccb047a143c87533603b79b5");
 });
 
 function sourceFiles(dir: string): string[] {

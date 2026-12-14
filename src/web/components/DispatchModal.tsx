@@ -28,7 +28,7 @@ import {
   pickableAgentTypes,
   visibleAgentTypes,
 } from "@shared/harness-capabilities.ts";
-import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { GEMINI_INTEGRATION_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { modelLabel, providerModelDefault } from "@shared/model.ts";
 import { ADVISOR_CHOICE_LABELS, resolveLaunchAdvisor, type AdvisorResolution } from "@shared/advisor.ts";
 import {
@@ -88,7 +88,14 @@ import {
   taskUpdatePatch,
   type DispatchDraft,
 } from "../lib/task-draft.ts";
-import { stackEdgeLabel } from "../lib/backlog-copy.ts";
+import { backlogTrustNoticeText, stackEdgeLabel, type BacklogTrustView } from "../lib/backlog-copy.ts";
+import {
+  autopilotWouldJudge,
+  dispatchAutopilotTrustHold,
+  draftReposListed,
+  resolveTrustDraft,
+} from "../lib/dispatch-trust.ts";
+import { useRepositoryTrustOffers } from "../useRepositoryTrustOffers.ts";
 import { formatScheduledFor } from "../lib/schedules.ts";
 import { repoLeaf } from "../lib/format.ts";
 import {
@@ -111,6 +118,7 @@ import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { DeleteButton } from "./DeleteButton.tsx";
 import { LabelChips, ScheduleSwitch } from "./session-bits.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { DispatchTrustCard } from "./DispatchTrustCard.tsx";
 import { GRILL_FIRST_TIP } from "../lib/grill-first.ts";
 import { DispatchModeToggle } from "./DispatchModeToggle.tsx";
 import { DispatchPersonaField, dispatchPersonaSummary } from "./DispatchPersonaField.tsx";
@@ -174,6 +182,9 @@ import { StandingInstructionsNote } from "./StandingInstructionsNote.tsx";
 import type { EnsembleStrategyId } from "@shared/ensemble.ts";
 import { supportsManagedPipelineHost, type PipelineLaunchRuntime } from "@shared/pipeline.ts";
 import { CONDUCTOR_INTEGRATION_ENABLED } from "@shared/conductor-integration.ts";
+
+/** How long the repository fields must stay unchanged before an unlisted path is judged. */
+const TRUST_HOLD_SETTLE_MS = 500;
 
 /** The runtime-specific provider contract shown where a pipeline launch is chosen. */
 export function pipelineDispatchConstraint(runtime: PipelineLaunchRuntime | null): string {
@@ -239,6 +250,24 @@ function freshDispatchDraft(repoRoot = readLastDispatchRepo()): DispatchDraft {
 interface DispatchRefusal {
   message: string;
   fix: WorkflowLaunchFix | null;
+  /**
+   * The task row was saved and only its launch was refused ("saved, but ..."), so a trust
+   * write from the Dispatch trust card leaves a task to launch from the backlog rather than a
+   * draft to send again.
+   */
+  saved: boolean;
+  /**
+   * The primary repository of the draft that was submitted, as it was submitted. The Dispatch
+   * trust card trusts this one, not whatever the repository field holds now: the field commits
+   * on every keystroke, and an edit after the refusal must not turn the card into a request per
+   * key for text nobody submitted.
+   */
+  repoRoot: string | null;
+  /**
+   * `notice` for the one line this slot prints that is not a refusal: the Dispatch trust card's
+   * "Trusted." follow-up, which reports an outcome and must not read as a failure.
+   */
+  tone: "refusal" | "notice";
 }
 
 interface TourDispatchSlot {
@@ -661,6 +690,7 @@ function DispatchDraftOwner({
   personas = [],
   workflowSummaries = [],
   foremanEnabled = false,
+  backlogTrust = null,
   harnessesRevision = 0,
   pipelinesRevision = "count:0",
   stackingDefault = STACKING_SHIPPED_DEFAULT,
@@ -697,6 +727,11 @@ function DispatchDraftOwner({
   workflowSummaries?: WorkflowSummary[];
   /** Whether the completion detector needed by an after-work Workflow is running. */
   foremanEnabled?: boolean;
+  /**
+   * Foreman's loaded posture (`App`'s `backlogTrust`), for the Dispatch trust card's autopilot
+   * hold. Null until both Foreman reads land, so the card never guesses at a hold.
+   */
+  backlogTrust?: BacklogTrustView | null;
   /**
    * `MissionState.harnessesRevision`. Forwarded to the modal so a change to the per-harness
    * defaults re-reads them WHILE THE MODAL IS OPEN - the read used to happen only on open,
@@ -1171,6 +1206,7 @@ function DispatchDraftOwner({
         onOpenEnvironmentFix={onOpenEnvironmentFix}
         workflowSummaries={workflowSummaries}
         foremanEnabled={foremanEnabled}
+        backlogTrust={backlogTrust}
         harnessesRevision={harnessesRevision}
         pipelinesRevision={pipelinesRevision}
         stackingDefault={stackingDefault}
@@ -1205,6 +1241,7 @@ function DispatchDraftOwner({
         onOpenEnvironmentFix={onOpenEnvironmentFix}
         workflowSummaries={workflowSummaries}
         foremanEnabled={foremanEnabled}
+        backlogTrust={backlogTrust}
         harnessesRevision={harnessesRevision}
         pipelinesRevision={pipelinesRevision}
         stackingDefault={stackingDefault}
@@ -1229,6 +1266,7 @@ function DispatchDraftOwner({
       onOpenEnvironmentFix={onOpenEnvironmentFix}
       workflowSummaries={workflowSummaries}
       foremanEnabled={foremanEnabled}
+      backlogTrust={backlogTrust}
       harnessesRevision={harnessesRevision}
       pipelinesRevision={pipelinesRevision}
       stackingDefault={stackingDefault}
@@ -1278,6 +1316,7 @@ function DispatchModal({
   onOpenEnvironmentFix,
   workflowSummaries = [],
   foremanEnabled = false,
+  backlogTrust = null,
   harnessesRevision = 0,
   pipelinesRevision = "count:0",
   stackingDefault = STACKING_SHIPPED_DEFAULT,
@@ -1311,6 +1350,8 @@ function DispatchModal({
   onOpenEnvironmentFix?: (check: EnvironmentCheckId) => void;
   workflowSummaries?: WorkflowSummary[];
   foremanEnabled?: boolean;
+  /** Foreman's loaded posture, for the Dispatch trust card's autopilot hold. */
+  backlogTrust?: BacklogTrustView | null;
   /**
    * `MissionState.harnessesRevision`. Watched so the "Default - …" labels re-read when the
    * defaults change under an open modal, rather than only when the modal is reopened.
@@ -1350,6 +1391,16 @@ function DispatchModal({
   const tourInputRef = useTourTargetRef<HTMLLabelElement>("see-work:dispatch-input");
   const tourWorkflowRef = useTourTargetRef<HTMLDivElement>("see-work:dispatch-workflow");
   const tourSubmitRef = useTourTargetRef<HTMLButtonElement>("see-work:dispatch-submit");
+  // Where focus goes once a Dispatch trust card leaves with the button that was pressed: the
+  // control that takes the step the card cleared. The primary after a Live-delivery refusal,
+  // since the next press dispatches; Add to backlog after an autopilot hold, never the primary,
+  // so a key press after trusting cannot launch an agent the operator meant to shelve.
+  const primaryButtonRef = useRef<HTMLButtonElement | null>(null);
+  const shelveButtonRef = useRef<HTMLButtonElement | null>(null);
+  const setPrimaryButton = useCallback((element: HTMLButtonElement | null) => {
+    primaryButtonRef.current = element;
+    tourSubmitRef(element);
+  }, [tourSubmitRef]);
   // The workflows tour reads the same two surfaces under its own namespace, so each element
   // carries one merged callback rather than choosing which tour may spotlight it.
   const workflowsTourModalRef = useTourTargetRef<HTMLElement>("workflows:dispatch-modal");
@@ -1475,8 +1526,8 @@ function DispatchModal({
    * here answers with a sentence alone.
    */
   const [error, setError] = useState<DispatchRefusal | null>(null);
-  const fail = (message: string, fix?: WorkflowLaunchFix): void =>
-    setError({ message, fix: fix ?? null });
+  const fail = (message: string, fix?: WorkflowLaunchFix, saved = false, repoRoot: string | null = null): void =>
+    setError({ message, fix: fix ?? null, saved, tone: "refusal", repoRoot });
   // Read out of state once, so the door's label, its tooltip and what it opens are the same
   // answer rather than three reads a later refusal could land between.
   const errorFix = error?.fix ?? null;
@@ -1591,6 +1642,44 @@ function DispatchModal({
   // Voice addressing: the Advanced fold's call sign, checked against who else answers to a name.
   const voiceNames = useFeatureFlag(VOICE_FLAG);
   const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
+  // The Dispatch trust card (`DispatchTrustCard`): missing trust fixed in place rather than by a
+  // trip to Settings. Off, the Live-delivery refusal keeps its Grant it in Trust door.
+  const trustedFoldersOn = useFeatureFlag(TRUSTED_FOLDERS_FLAG_ID);
+  // The repositories that would keep this draft from being taken by backlog autopilot, asked
+  // before submit so the card can offer the grant while the operator is still here. Never a
+  // reason to disable a control: "Add to backlog" still files the task, held, as it always did.
+  //
+  // A repository the picker lists is read at once. Any other path is read only after the
+  // repository fields have stopped changing for `TRUST_HOLD_SETTLE_MS`: the field commits on
+  // every keystroke, and reading each partial path would start a git-backed daemon read per key.
+  //
+  // The hold is then judged on the main checkouts the daemon resolved the paths to, the roots a
+  // trust grant names and a filed task carries, so the grant the card writes always clears it:
+  // a linked worktree outside its main checkout is never covered by the grant on that checkout.
+  // A path the daemon refuses is not a repository and raises no card.
+  const draftReposKnown = draftReposListed(draft, repos);
+  const draftRepoKey = [draft.repoRoot.trim(), ...attachedRepoRoots(draft)].join("\n");
+  const [settledRepoKey, setSettledRepoKey] = useState(draftRepoKey);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettledRepoKey(draftRepoKey), TRUST_HOLD_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [draftRepoKey]);
+  const draftReposJudged = draftReposKnown || settledRepoKey === draftRepoKey;
+  const autopilotJudges = trustedFoldersOn && backlogCompatible && !tourDemo && !ensembleMode
+    && autopilotWouldJudge(draft, backlogTrust, editing?.scheduleId ?? null);
+  const trustOffers = useRepositoryTrustOffers(
+    autopilotJudges && draftReposJudged ? draftRepoKey.split("\n") : [],
+    // The folder offer's count and validity depend on the indexed repositories as well as the
+    // allowlist, so a rescan that changes the list reads the offers again too.
+    [backlogTrust?.repoAllowlist.join("\n") ?? "", repos.join("\n")].join("\u0000"),
+  );
+  const resolvedTrustDraft = autopilotJudges && draftReposJudged ? resolveTrustDraft(draft, trustOffers) : null;
+  const autopilotTrustMissing = resolvedTrustDraft
+    ? dispatchAutopilotTrustHold(resolvedTrustDraft.draft, backlogTrust, editing?.scheduleId ?? null)
+    : null;
+  // A Live-delivery refusal for this repository is answered by the trust card, not the door.
+  // A refusal that names no submitted repository keeps the door, so it is never left unanswered.
+  const repoTrustCardShown = trustedFoldersOn && errorFix === "workflow-repo-trust" && Boolean(error?.repoRoot);
   const voiceRoster = useContext(VoiceRosterContext);
   const callSignRoster = useMemo(
     () => rosterWithout(voiceRoster, editing ? taskSpokenNameKey(editing.id) : null),
@@ -2908,10 +2997,10 @@ function DispatchModal({
     // keeps the modal open with the fields intact so you can retry.
     if (!r.ok) fail(editing
       ? `${dispatchNow ? "Could not save task; dispatch was not attempted" : "Could not save task"}: ${r.error ?? "save rejected"}`
-      : r.error ?? "dispatch failed", r.fix);
+      : r.error ?? "dispatch failed", r.fix, false, submitted.repoRoot.trim());
     else if (launched && !launched.ok) {
       if (pinChange && r.task) update({ dependencies: r.task.dependencies.map(dependencyInputOf) });
-      fail(`saved, but ${launched.error ?? "could not dispatch"}`, launched.fix);
+      fail(`saved, but ${launched.error ?? "could not dispatch"}`, launched.fix, true, submitted.repoRoot.trim());
     }
     else onSubmitted(submitted, pinChange ? r.task : undefined);
   }
@@ -3948,8 +4037,52 @@ function DispatchModal({
             standing in a modal and the grant is three navigations away; and it closes the form
             first, since the destination is a full page this dialog would otherwise sit over.
             The draft survives that close, so coming back finds the launch exactly as typed. */}
-        {!tourDemo && error && (
-          <p className="dispatch-error">
+        {/* With the trusted-folders preview on, a refusal for a repository Live delivery is not
+            granted in gets the trust card in place of the door: the grant is made here and the
+            operator stays on the launch they typed. Trusting clears a refusal that saved
+            nothing, so the next press dispatches; a saved task is left to launch from the
+            backlog. The machine-wide Live delivery switch keeps its door to Settings. */}
+        {/* The autopilot hold, offered before submit. Here rather than under the autopilot
+            switch it is about: that switch lives in the Backlog details fold, which is usually
+            collapsed, and a card folded away is no offer. Deliberately not keyed by the
+            repository: trusting the first of several missing repositories moves this same card
+            to the next, so keyboard focus stays on it instead of being handed off as if the card
+            had left. It leaves once Foreman's allowlist re-reads and covers them all, and a
+            Live-delivery refusal card for the same draft already writes the same grants. */}
+        {autopilotTrustMissing && !(error && repoTrustCardShown) && (
+          <DispatchTrustCard
+            repoRoot={autopilotTrustMissing[0]!}
+            offer={resolvedTrustDraft?.offers.get(autopilotTrustMissing[0]!)}
+            reason={backlogTrustNoticeText(autopilotTrustMissing)}
+            missingCount={autopilotTrustMissing.length}
+            returnFocusTo={shelveButtonRef}
+            fallbackFocusTo={intentRef}
+            onTrusted={() => {}}
+          />
+        )}
+        {!tourDemo && error && repoTrustCardShown && error.repoRoot && (
+          <DispatchTrustCard
+            repoRoot={error.repoRoot}
+            reason={`${error.message}.`}
+            returnFocusTo={primaryButtonRef}
+            fallbackFocusTo={intentRef}
+            onTrusted={() => {
+              // Only while the refusal this write answered is still the one shown. Dispatch stays
+              // available while the write is in flight, so a newer submit may already have
+              // replaced it, and a late answer must not erase that newer outcome.
+              const answered = error;
+              setError((current) => current !== answered ? current
+                : answered.saved
+                  ? { message: "Trusted. The saved task can launch from the backlog.", fix: null, saved: true, tone: "notice", repoRoot: null }
+                  : null);
+            }}
+          />
+        )}
+        {!tourDemo && error && !repoTrustCardShown && (
+          <p
+            className={error.tone === "notice" ? "dispatch-notice" : "dispatch-error"}
+            role={error.tone === "notice" ? "status" : undefined}
+          >
             {error.message}
             {errorFix && onOpenLaunchFix && (
               <>
@@ -4000,6 +4133,7 @@ function DispatchModal({
         {!tourDemo && !ensembleMode && backlogCompatible && (
           <Tooltip label={pinPreviewRequired ? pinPreviewHint : editing ? "Keep it in the backlog" : "Shelve it without launching an agent"}>
             <button
+              ref={shelveButtonRef}
               className="btn btn-ghost"
               onClick={() => void submit(false)}
               disabled={
@@ -4055,7 +4189,7 @@ function DispatchModal({
             }
           >
             <button
-              ref={tourSubmitRef}
+              ref={setPrimaryButton}
               data-dialog-default
               className={`btn btn-primary${selectedDependenciesUnmet && !editing ? " btn-wait" : ""}`}
               onClick={() => void submit(true)}

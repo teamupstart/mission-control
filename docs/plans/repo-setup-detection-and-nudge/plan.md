@@ -8,7 +8,7 @@
 | Base | `main` at `97de065a5` (v2 mod PR 9 of 9, [#2154](https://github.com/teamupstart/mission-control/pull/2154)), database schema 131 (`CURRENT_DATABASE_SCHEMA_VERSION` in `src/server/db.ts`). No setup check, setup task, nudge or `.agents/repo-facts.json` reader exists. |
 | Reused, not redesigned | Task creation (`TaskManager.create` and the shared repository and policy preparation), the `ship` kind and its contract, the after-work workflow and its Pull Request action, the home-session rules and `/dispatch` route table, the registration answer's additive blocks, `insideWorkTree`, `mainRepoRoot`, `sourceRef`, the `repository-files` gatherer and its facts definition, the dispatch form's per-repository note pattern, and the required-skill dispatch gate. |
 | Not done here | No code. Phase 1 (the skill), FR-06 steps 3 to 5, the headless API wrappers and any CODEOWNERS edit are out of scope (section 9). |
-| Revision | 11. Answers repair round 7 of the Plan Validation workflow. What each revision changed is recorded in `phased-plan.md` sections 1 and 2 and in each phase file's audit record. |
+| Revision | 12. Answers repair round 7 of the Plan Validation workflow. What each revision changed is recorded in `phased-plan.md` sections 1 and 2 and in each phase file's audit record. |
 
 ## 1. The answer in brief
 
@@ -307,7 +307,7 @@ Absent whenever the view's `show` is false or the registration conditions in 4.5
 |---|---|---|
 | `POST /dispatch/repo-setup` | `{ sessionId, choice: "start" \| "later" \| "never" }` | 200 `{ choice, outcome: "filed" \| "existing" \| "recorded", receipt, task?: { id, title } }`, where `existing` returns the open setup task instead of filing another. 409 and 503 share one refusal shape, `{ error, kind, url?, task?, receipt }`. With 409, `kind` is `set-up`, `open-pr` or `no-commits`. With 503 it is `unavailable`: the pull request check could not answer, the setup skill is off, or `start` before phase 2. `task` is present when a filed task's launch was refused (4.3). Every answer carries its receipt, which the surface shows as it is. 404 with the flag off. |
 
-`reset` is dashboard-only. The repository is always the stored session's, never the body's.
+`reset` is dashboard-only. The repository is always the stored session's, never the body's. Every write from this route emits `repo_setup_changed { repoRoot }`, as `POST /api/repos/setup` does, so an open dashboard form refetches (4.5).
 
 **What Ife's side needs:**
 

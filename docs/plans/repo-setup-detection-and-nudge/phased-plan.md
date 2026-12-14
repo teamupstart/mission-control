@@ -28,7 +28,7 @@ Read on `main` at `97de065a5`. Each finding is the reason for a choice in a phas
 | Home dispatch's `fileTask` is private, and `createTaskFromDispatch` repeats it | Phase 2 extracts one shared helper |
 | Shared code cannot render a skill invocation | Phase 2's `repoSetupTaskIntent` takes the rendered invocation from the server |
 | Receipt wording is needed by both surfaces and both routes | Phase 1 owns `repoSetupReceipt`; no later phase writes its own wording |
-| Plan Validation repair rounds 1 to 30 (revisions 4 to 28 and 30 to 36) | Each phase file's audit record names the steps they changed; those steps are the current text. |
+| Plan Validation repair rounds 1 to 31 (revisions 4 to 28 and 30 to 37) | Each phase file's audit record names the steps they changed; those steps are the current text. |
 
 ## 3. Size and phase count
 
@@ -104,4 +104,4 @@ Each phase runs its focused tests and the gates its file names. CI runs the full
 - Each submitted decision is applied: D1 in phase 1 (routes and registration); D2 in phases 3 and 4 (no per-window memory, and one row life per process); D3 in phase 4; D4 and D5 in section 4; D6 in phase 1 (`facts-stale` declared, never produced); D7 is this index; D8 in phase 2 (steps 2 and 5).
 - Every consumer follows its producer: phases 2, 3 and 4 start after phase 1 and read only its shapes, and phases 3 and 4 merge after phase 2.
 - Phases 3 and 4 merge in either order, because they share no file.
-- The final state matches the plan with no undocumented cleanup. Default-on and retirement of the flag are later pull requests by the feature-flag rule.
+- The final state matches the plan with no undocumented cleanup.

@@ -673,19 +673,21 @@ the folder and compares it with what the card shows:
 
 The outcomes, in the order they are checked:
 
-- If the check cannot be made (the request fails, or the new scan stalls or is refused), nothing
-  is trusted, the card keeps the offer it showed and says the scope could not be confirmed and
-  why. It asks you to try again only when the failure may clear (no answer, a server error, a
-  timeout or a rate limit).
+- If the request itself fails (no answer, or the daemon refuses it), nothing is trusted, the card
+  keeps the offer it showed and says the scope could not be confirmed and why. It asks you to try
+  again only when the failure may clear (no answer, a server error, a timeout or a rate limit).
+  A new scan that stalls or is refused does not fail the request: the daemon answers with the
+  folder's count unknown, and the count rules below decide.
 - If the folder is no longer offered, nothing is trusted and the card says so.
-- If the card showed a count but the scan cannot count the folder it now names, whether that is
-  the same folder or a different one, nothing is trusted, the card keeps the offer it showed and
-  says the folder could not be counted.
+- If the card showed a count but the scan cannot count the folder it now names (including a scan
+  that stalled or was refused), whether that is the same folder or a different one, nothing is
+  trusted, the card keeps the offer it showed and says the folder could not be counted.
 - If the scan names a different folder or a different count, nothing is trusted, and the card
   shows the new offer to press again.
 - If it names the same folder with the same count, the folder is trusted. That includes a folder
   the card showed without a count (**Trust ~/code**, because the daemon could not count it) that
-  the scan still cannot count: no count was offered, so there is none to contradict.
+  the scan still cannot count, for example because it stalled again: no count was offered, so
+  there is none to contradict.
 
 The comparison is made when you press, and trusting the folder is a separate request after it. A
 repository that lands in the folder in between, or at any time afterwards, is trusted too: a

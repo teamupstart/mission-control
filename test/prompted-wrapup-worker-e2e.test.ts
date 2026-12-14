@@ -424,12 +424,21 @@ test("a queued Foreman send holds daemon admission through its drain refund with
         grantedId = request.liveWork.id;
         return (_incoming, res) => {
           grant = res;
+          res.once("close", () => {
+            if (grant !== res) return;
+            grant = null;
+            order.push("grant disconnected before release");
+          });
           res.writeHead(200, { [FOREMAN_LIVE_REMAINING_MS_HEADER]: "10000" });
           res.write("\n");
         };
       }
-      order.push(request.liveWork.id === grantedId && grant ? "release" : "unowned release");
-      grant?.end();
+      if (request.liveWork.id === grantedId && grant && !grant.destroyed) {
+        const response = grant;
+        grant = null;
+        order.push("release");
+        response.end();
+      } else order.push("unowned release");
       released = true;
       return { status: 204, json: null };
     }
@@ -439,7 +448,7 @@ test("a queued Foreman send holds daemon admission through its drain refund with
     if (path.endsWith("/queue")) return { status: 200, json: queue };
     if (path.endsWith("/state")) {
       const patch = JSON.parse(raw) as { state: WorkItem["state"]; sendAttempts: number };
-      order.push(`${patch.state}:${patch.sendAttempts}:${grant ? "owned" : "unowned"}`);
+      order.push(`${patch.state}:${patch.sendAttempts}:${grant && !grant.destroyed ? "owned" : "unowned"}`);
       item.state = patch.state;
       item.sendAttempts = patch.sendAttempts;
       return { status: 200, json: item };
@@ -478,6 +487,7 @@ test("automatic queue wrap-up holds daemon admission until its answer is saved",
   let grant: ServerResponse | undefined;
   let grantedId: string | undefined;
   let expired = false;
+  let sentText: string | undefined;
   const stub = await startStub((req, url, raw) => {
     const path = url.pathname;
     if (path === "/api/foreman/config") return { status: 200, json: cfg({
@@ -492,12 +502,21 @@ test("automatic queue wrap-up holds daemon admission until its answer is saved",
         grantedId = liveWork.id;
         return (_incoming, res) => {
           grant = res;
+          res.once("close", () => {
+            if (grant !== res) return;
+            grant = undefined;
+            order.push("grant disconnected before release");
+          });
           res.writeHead(200, { [FOREMAN_LIVE_REMAINING_MS_HEADER]: "10000" });
           res.write("\n");
         };
       }
-      order.push(liveWork.id === grantedId ? "release" : "unowned release");
-      grant?.end();
+      if (liveWork.id === grantedId && grant && !grant.destroyed) {
+        const response = grant;
+        grant = undefined;
+        order.push("release");
+        response.end();
+      } else order.push("unowned release");
       return { status: 204, json: null };
     }
     if (path === "/api/sessions") return { status: 200, json: [session] };
@@ -511,15 +530,21 @@ test("automatic queue wrap-up holds daemon admission until its answer is saved",
     }
     if (path.endsWith("/inject")) {
       order.push("inject");
+      sentText = (JSON.parse(raw) as { text: string }).text;
       expired = true;
     }
-    if (path.endsWith("/queue/wrapup") && req.method === "PUT") order.push(grant ? "owned answer" : "unowned answer");
+    if (path.endsWith("/queue/wrapup") && req.method === "PUT") {
+      order.push(grant && !grant.destroyed ? "owned answer" : "unowned answer");
+      queue.wrapupAnswer = (JSON.parse(raw) as { answer: string }).answer;
+    }
     return { status: 200, json: null };
   });
   t.after(stub.close);
   const output = await runWorker({ port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 15_000,
-    until: () => order.includes("release") || order.includes("unowned answer") });
+    until: () => order.some(event => ["release", "unowned release", "unowned answer", "grant disconnected before release"].includes(event)) });
   assert.deepEqual(order, ["acquire", "mark", "inject", "owned answer", "release"], output);
+  assert.ok(sentText, "the worker submitted a nonempty wrap-up");
+  assert.equal(queue.wrapupAnswer, sentText);
   assert.equal(readFileSync(fake.log, "utf8"), "", output);
 });
 

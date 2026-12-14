@@ -203,9 +203,24 @@ export async function runCodexSdkOneShot(
       config: opts.thinking === "off" ? { ...CLIENT_CONFIG, model_reasoning_effort: "none" } : CLIENT_CONFIG,
       env,
     };
+    const admitTurn = () => {
+      liveRun.assertCanStart();
+      beforeTurn?.();
+    };
     const client = deps.createClient
       ? deps.createClient(clientOptions)
-      : new Codex(clientOptions);
+      : new Codex({
+        ...clientOptions,
+        // The SDK has no pre-spawn hook. Its executor copies this env synchronously
+        // immediately before spawn, after the stream's async output-schema preparation.
+        // Keep the guard inside the executor so the SDK still cleans up the schema on refusal.
+        env: new Proxy(env, {
+          ownKeys(target) {
+            admitTurn();
+            return Reflect.ownKeys(target);
+          },
+        }),
+      });
 
     // The same posture the exec transport spells out in argv: no project rules, read-only,
     // never prompt for approval, no shell, and a working directory outside any checkout. A
@@ -231,10 +246,7 @@ export async function runCodexSdkOneShot(
     const run = runWithProviderEvents(thread, withSystemPrompt(prompt, opts.systemPrompt), {
       signal: opts.signal ? AbortSignal.any([controller.signal, opts.signal]) : controller.signal,
       ...(opts.schema ? { outputSchema: opts.schema } : {}),
-    }, "fail", () => {
-      liveRun.assertCanStart();
-      beforeTurn?.();
-    });
+    }, "fail", deps.createClient ? admitTurn : () => liveRun.assertCanStart());
     const result = opts.timeoutMs
       ? await withTimeout(run, opts.timeoutMs, controller)
       : await run;

@@ -6997,6 +6997,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         actor: promptActor(origin, c.req.raw.headers),
         operationId: resolveOperationContext(c.req.raw.headers).operationId ?? undefined,
       });
+      if (sent.code === LIVE_RUN_DRAINING_CODE) return c.json(sent, 409);
       return c.json(
         {
           ok: sent.ok,

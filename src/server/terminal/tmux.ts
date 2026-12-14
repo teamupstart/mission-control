@@ -405,8 +405,8 @@ export function tmuxMultiplexer(exec: TerminalExec = defaultExec): Multiplexer {
       );
     } finally {
       if (!pasted?.ok) {
-        // A refusal before paste never reached -d either.
-        await cmd(tmuxScopedArgs(t.session, ["delete-buffer", "-b", buf]), "tmux delete-buffer failed");
+        // A refusal before paste never reached -d either. Cleanup must not mask it.
+        await cmd(tmuxScopedArgs(t.session, ["delete-buffer", "-b", buf]), "tmux delete-buffer failed").catch(() => {});
       }
     }
     return pasted;

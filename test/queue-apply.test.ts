@@ -15,6 +15,7 @@ import type { ForemanConfig } from "../src/shared/protocol.ts";
 import { LIVE_RUN_DRAINING_CODE } from "../src/shared/daemon-protocol.ts";
 import type { Session, SessionQueue, WorkItem } from "../src/shared/types.ts";
 import { mkMuxHandle } from "./helpers/session-fixture.ts";
+import { deferred } from "./helpers/deferred.ts";
 import { QueueManager } from "../src/server/queue.ts";
 import type { Registry } from "../src/server/registry.ts";
 
@@ -903,6 +904,30 @@ test("auto-wrapup retires the drain BEFORE typing, then records what it sent", a
   assert.deepEqual(fake.order, ["mark", "inject", "answer"]);
   assert.deepEqual(fake.injected, ["Commit this work, push the branch, and open a PR."]);
   assert.deepEqual(fake.wrapupAnswers, ["Commit this work, push the branch, and open a PR."], "the card must not re-offer this");
+});
+
+test("auto-wrapup does not finish until the daemon acknowledges its saved answer", async () => {
+  const fake = mkFake();
+  const recording = deferred();
+  const acknowledge = deferred();
+  const save = fake.setWrapupAnswer;
+  fake.setWrapupAnswer = async (...args) => {
+    await save(...args);
+    recording.resolve();
+    await acknowledge.promise;
+  };
+  let finished = false;
+  const result = autoWrapup(fake).then(out => { finished = true; return out; });
+  try {
+    await Promise.race([recording.promise, result]);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    // The worker releases its live-run admission when applyQueueAction returns.
+    assert.equal(finished, false, "the worker must await the answer acknowledgement");
+  } finally {
+    acknowledge.resolve();
+    await result;
+  }
+  assert.equal((await result).kind, "done");
 });
 
 test("a wrap-up whose send fails degrades to the human, and never retries", async () => {

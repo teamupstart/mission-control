@@ -151,22 +151,22 @@ function discovered(name: string): DiscoveredSession {
   } as DiscoveredSession;
 }
 
-function stopHook(registry: InstanceType<typeof Registry>, name: string): void {
+function stopHook(registry: InstanceType<typeof Registry>, name: string, sessionId = `agent:${name}`): void {
   registry.applyHook({
     agent: "claude",
     event: "Stop",
-    sessionId: `agent:${name}`,
+    sessionId,
     cwd: `/repo/${name}`,
     transcriptPath: null,
     env: { tmuxPane: `%${name}` },
   });
 }
 
-function userPromptHook(registry: InstanceType<typeof Registry>, name: string): void {
+function userPromptHook(registry: InstanceType<typeof Registry>, name: string, sessionId = `agent:${name}`): void {
   registry.applyHook({
     agent: "claude",
     event: "UserPromptSubmit",
-    sessionId: `agent:${name}`,
+    sessionId,
     cwd: `/repo/${name}`,
     transcriptPath: null,
     env: { tmuxPane: `%${name}` },
@@ -241,12 +241,17 @@ test("live expiry during terminal buffer preparation keeps the unsent outbox row
   assert.equal(f.manager.hasInFlightTerminalWork(), false);
 });
 
-async function directTimedTerminal(t: TestContext, name: string) {
+async function enableTerminalDrainHolds(t: TestContext) {
   const { liveRun } = await import("../src/server/live-run.ts");
-  const { injectPromptForRuntime } = await import("../src/server/sdk/deliver.ts");
   const deadline = Object.getOwnPropertyDescriptor(liveRun, "deadline")!;
   Object.defineProperty(liveRun, "deadline", { value: Number.MAX_SAFE_INTEGER });
   t.after(() => { Object.defineProperty(liveRun, "deadline", deadline); });
+  return liveRun;
+}
+
+async function directTimedTerminal(t: TestContext, name: string) {
+  const liveRun = await enableTerminalDrainHolds(t);
+  const { injectPromptForRuntime } = await import("../src/server/sdk/deliver.ts");
   const f = terminalFixture(name, async () => assert.fail("no outbox delivery"));
   t.after(() => f.manager.stop());
   const inject = (paste: (text: string, beforePaste?: () => void) => Promise<PasteResult>) => {
@@ -311,10 +316,34 @@ test("a second terminal sharing the conversation cannot settle the submitting te
     { ...discovered(owner), agentSessionId: f.key },
     { ...discovered(other), agentSessionId: f.key },
   ]);
-  assert.equal(f.registry.getSession(`terminal:${other}`)?.agentSessionId, f.key);
+  const siblingId = `terminal:${other}`;
+  assert.equal(f.registry.getSession(siblingId)?.agentSessionId, f.key);
+  userPromptHook(f.registry, other, f.key);
+  assert.equal(f.registry.getSession(siblingId)?.state, "working");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  stopHook(f.registry, other, f.key);
+  assert.equal(f.registry.getSession(siblingId)?.state, "idle");
   assert.equal(f.manager.hasInFlightTerminalWork(), true);
   userPromptHook(f.registry, owner);
   stopHook(f.registry, owner);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
+test("pickup evidence still settles an outbox row with a retained terminal submission", async (t) => {
+  await enableTerminalDrainHolds(t);
+  const name = "pickup-with-retained-submit";
+  const f = terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: false }), 10_000);
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  f.manager.submit(f.id, "await terminal pickup");
+  await until(() => f.injected.length === 1, "the unverified paste");
+  assert.equal(listPendingTurns(f.key)[0]?.state, "sending");
+
+  assert.ok(f.manager.retainTerminalSubmission(f.id, Date.now()));
+  userPromptHook(f.registry, name);
+  assert.equal(f.registry.getSession(f.id)?.state, "working");
+  assert.equal(listPendingTurns(f.key).length, 0, "the retained submission did not hide pickup");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the work is still active");
+  stopHook(f.registry, name);
   assert.equal(f.manager.hasInFlightTerminalWork(), false);
 });
 

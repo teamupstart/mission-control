@@ -969,10 +969,6 @@ export class PendingTurnManager {
     }
     this.removeTerminalDrainBoundaries(key, boundary =>
       boundary.sessionId === session.id && this.terminalBoundarySettled(session, boundary));
-    if (this.terminalDrainBoundaries.has(key)) {
-      this.cancelIdleTimer(key);
-      return;
-    }
     const candidate = this.pickup.get(key);
     if (candidate && candidate.sessionId !== session.id && session.state !== "exited") {
       candidate.ownershipUncertain = true;
@@ -993,6 +989,12 @@ export class PendingTurnManager {
       ) {
         this.completePickup(session.id, candidate.turn);
       }
+      return;
+    }
+    // A retained direct submission blocks the next dequeue, not the observation that
+    // settles a paste already awaiting pickup.
+    if (this.terminalDrainBoundaries.has(key)) {
+      this.cancelIdleTimer(key);
       return;
     }
     this.scheduleDrain(key);

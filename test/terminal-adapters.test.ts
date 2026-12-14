@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { weztermSocketFixture } from "./helpers/wezterm-socket.ts";
 import type { TerminalExec } from "../src/server/terminal/exec.ts";
 import { executableLocator } from "../src/server/executables/locator.ts";
+import { LiveRunDraining } from "../src/server/live-run.ts";
 import { stubRun, type RunResult } from "../src/server/util/exec.ts";
 import { binEnv, resolveBin, TMUX_BIN, WEZTERM_BIN } from "../src/server/terminal/bin.ts";
 import { TMUX_ADDRESS_FORMAT } from "../src/server/terminal/tmux-target.ts";
@@ -88,6 +89,19 @@ test("a command round-trips through the shell encoding, apostrophes included", (
   // is all a caller inspecting its own command needs.
   assert.deepEqual(shellWords("plain words  here"), ["plain", "words", "here"]);
   assert.deepEqual(shellWords(""), []);
+});
+
+test("tmux preserves a refused paste when best-effort buffer cleanup fails", async () => {
+  const drain = new LiveRunDraining();
+  const calls: string[] = [];
+  const tmux = tmuxMultiplexer(async (_bin, args, opts) => {
+    if (args[0] === "paste-buffer") opts?.beforeSpawn?.();
+    calls.push(args[0]!);
+    if (args[0] === "delete-buffer") throw new Error("cleanup unavailable");
+    return stubRun({ code: 0 });
+  });
+  await assert.rejects(tmux.write.paste(MUX, "not admitted", () => { throw drain; }), error => error === drain);
+  assert.deepEqual(calls, ["load-buffer", "delete-buffer"]);
 });
 
 test("every key renders into each backend's own convention", async () => {

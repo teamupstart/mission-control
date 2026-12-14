@@ -173,6 +173,17 @@ test("the inject route distinguishes a late driver drain refusal without attachi
   assert.equal(claimInjectionEcho(id, PACKET), undefined);
 });
 
+test("the send route preserves a late SDK drain refusal", async () => {
+  const { app, id } = harness(async () => { throw new LiveRunDraining(); });
+  const response = await app.request(`/api/sessions/${id}/send`, {
+    method: "POST",
+    headers: HEADERS,
+    body: JSON.stringify({ text: PACKET, submit: true }),
+  });
+  assert.equal(response.status, 409);
+  assert.partialDeepStrictEqual(await response.json(), { ok: false, code: LIVE_RUN_DRAINING_CODE });
+});
+
 for (const expiresBeforePaste of [true, false]) test(
   expiresBeforePaste ? "expiry during terminal paste preparation refuses the write" : "an admitted terminal paste finishes submission during drain",
   async (t) => {

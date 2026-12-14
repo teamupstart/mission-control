@@ -1349,3 +1349,68 @@ test("a fresh read that answers with an unknown count cannot confirm a shown cou
   await expect(shown).toBeVisible();
   await expect(card.getByRole("button", { name: `Trust ${code}`, exact: true })).toHaveCount(0);
 });
+
+/** Answer every press-time fresh offer read for beta with `folder`, and count those reads. */
+async function stubFreshOffer(page: Page, folder: { path: string; displayPath: string; repoCount: number | null } | null) {
+  const reads = { count: 0 };
+  await page.route(
+    (url) => url.pathname === "/api/trust/repositories" && url.searchParams.get("fresh") === "1",
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      reads.count += 1;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ repoRoot: beta, grants: { foreman: false, workflows: false, inspector: false }, folder }),
+      });
+    },
+  );
+  return reads;
+}
+
+test("a fresh read that offers a different folder shows it to press and trusts nothing", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await turnOnTrustedFolders(dashboard, daemon);
+  const other = join(dirname(code), "elsewhere-folder");
+  const reads = await stubFreshOffer(dashboard, { path: other, displayPath: other, repoCount: 2 });
+
+  const dialog = await fillDispatch(dashboard, beta, "Add a changelog entry for the new flag.");
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  const shown = card.getByRole("button", { name: FOLDER_BUTTON });
+  await expect(shown).toBeVisible();
+
+  await shown.click();
+
+  // Same count, different folder: still a different scope, so nothing is written.
+  await expect(card.getByRole("alert")).toContainText(`${other} now covers 2 repositories, so nothing was trusted yet`);
+  await expect(card.getByRole("button", { name: `Trust ${other} (2 repositories)` })).toBeVisible();
+  await expect(shown).toHaveCount(0);
+  expect(reads.count).toBe(1);
+  expect(await allowlists(daemon)).toEqual({ foreman: [], workflows: [], inspector: [] });
+});
+
+test("a fresh read that no longer offers the folder says so and trusts nothing", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await turnOnTrustedFolders(dashboard, daemon);
+  const reads = await stubFreshOffer(dashboard, null);
+
+  const dialog = await fillDispatch(dashboard, beta, "Add a changelog entry for the new flag.");
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  const shown = card.getByRole("button", { name: FOLDER_BUTTON });
+  await expect(shown).toBeVisible();
+
+  await shown.click();
+
+  await expect(card.getByRole("alert")).toHaveText("That folder can no longer be offered, so nothing was trusted.");
+  // The folder button leaves with the offer; trusting the repository alone is still offered.
+  await expect(card.getByRole("button")).toHaveCount(1);
+  await expect(card.getByRole("button")).toHaveAccessibleName("Trust only this repository");
+  expect(reads.count).toBe(1);
+  expect(await allowlists(daemon)).toEqual({ foreman: [], workflows: [], inspector: [] });
+});

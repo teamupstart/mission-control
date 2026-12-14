@@ -328,6 +328,39 @@ for (const terminal of [true, false]) {
   });
 }
 
+test("an invalidation received before its start blocks reopening and keeps ordinary final-only delivery", async t => {
+  const f = fixture(t);
+  await config({ backend: "fluidaudio", listeningMode: "always-on", cancelWindow: { enabled: false } });
+  await hello();
+  const grant = await directive();
+  const { stream } = grant.formCapture!;
+  f.move(1000);
+  const onset = f.now();
+  assert.equal(await activity(grant.revision, sample(stream, onset, 2, "invalidated")), true);
+  assert.equal(await activity(grant.revision, sample(stream, onset, 1, "start")), false);
+  assert.equal(f.events.length, 0, "the subscriber never saw this retired capture");
+  const check = voiceStateStore.beginFormDeadlineCheck(f.now() + 1000);
+  const offer = (await directive()).formCapture?.check;
+  assert.ok(offer);
+  f.move(2000);
+  assert.equal(await coverage(stream, offer, { fromUs: onset, throughUs: f.now() }), true);
+  assert.deepEqual(await check, { kind: "confirmed", captureIds: [] });
+  assert.deepEqual(await (await final(grant.revision, "Steve ordinary final", randomUUID(), onset)).json(), { accepted: true });
+  assert.deepEqual(f.events.map(event => [event.phase, event.capability]), [["final", "final-only"]]);
+  assert.deepEqual(queued("Steve"), ["ordinary final"]);
+
+  f.move(2000);
+  assert.equal(await activity(grant.revision, sample(stream, f.now(), 1, "start")), true);
+  assert.deepEqual(await (await final(grant.revision, "Steve another final", randomUUID(), f.now())).json(), { accepted: true });
+  for (let index = 0; index < 63; index++) {
+    f.move(2000);
+    assert.equal(await activity(grant.revision, sample(stream, f.now(), 1, "start")), true);
+  }
+  assert.equal((await directive()).formCapture?.stream, stream, "capacity can evict the other terminal record");
+  assert.equal(await activity(grant.revision, sample(stream, onset, 1, "start")), false,
+    "ordinary final-only delivery and capacity pressure preserve the late-start guard");
+});
+
 test("an unresolved capture expires at 310 seconds while its listener stays authorized", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = fixture(t);
@@ -1004,6 +1037,81 @@ for (const discarded of [false, true]) {
     assert.equal(uploads, discarded ? 0 : 1);
   });
 }
+
+test("Sherpa withholds queued coverage while a discard waits for invalidation", { timeout: 8000 }, async t => {
+  const f = fixture(t);
+  t.after(async () => config({ backend: "fluidaudio" }));
+  await config({ backend: "sherpa-onnx", showTranscript: false });
+  const unblock = deferred();
+  const decoding = deferred();
+  t.after(unblock.resolve);
+  const reports: VoiceFormCoverage[] = [];
+  const onsetUs = f.now() + 1000;
+  let pausedInFlight = false;
+  let batch = 0;
+  let affected: Promise<unknown> | undefined;
+  let fresh: Promise<unknown> | undefined;
+  const client = new ListenerClient("http://localhost", join(home, "token"), async (url, init) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith("/form-activity") && JSON.parse(String(init.body)).phase === "pause") {
+      pausedInFlight = true;
+      await unblock.promise;
+    }
+    if (path.endsWith("/form-coverage")) reports.push(JSON.parse(String(init.body)));
+    assert.notEqual(path, "/voice/utterances", "discarded recognition does not upload a final");
+    return app.request(url, init);
+  });
+  const playing = playRecording(client, () => ({
+    exhausted: false,
+    hostNowUs: f.now,
+    async next({ form }) {
+      assert.ok(form);
+      switch (batch++) {
+        case 0:
+          f.move(1000);
+          form.activity("start", onsetUs, onsetUs);
+          await until(() => f.events.length === 1, "the daemon sees the speech start");
+          affected = voiceStateStore.beginFormDeadlineCheck(f.now() + 10_000);
+          return { done: false, value: null };
+        case 1: {
+          const check = form.checks.values().next().value;
+          assert.ok(check);
+          f.move(20_000);
+          form.activity("pause", onsetUs, f.now());
+          await until(() => pausedInFlight, "pause holds up the report queue");
+          form.cover(check, { fromUs: check.openedUs, throughUs: f.now() });
+          return { done: false, value: { samples: new Float32Array(WINDOW), formOnset: onsetUs } };
+        }
+        case 2:
+          assert.equal(f.events.at(-1)?.phase, "invalidated");
+          f.move(1000);
+          fresh = voiceStateStore.beginFormDeadlineCheck(f.now() + 10_000);
+          return { done: false, value: null };
+        case 3: {
+          const check = form.checks.values().next().value;
+          assert.ok(check);
+          f.move(20_000);
+          form.cover(check, { fromUs: check.openedUs, throughUs: f.now() });
+          return { done: true, value: undefined };
+        }
+        default: return assert.fail("unexpected batch after confirmation");
+      }
+    },
+  }), async () => {
+    decoding.resolve();
+    return { text: " ", tokens: [], timestamps: [], durations: [] };
+  });
+  await decoding.promise;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  unblock.resolve();
+  await playing;
+  assert.equal(reports[0]?.coverage, null, "queued coverage must not confirm while cleanup is pending");
+  assert.ok(reports[1]?.coverage, "a check opened after cleanup confirms normally");
+  assert.deepEqual(await affected, { kind: "unavailable" });
+  assert.deepEqual(await fresh, { kind: "confirmed", captureIds: [] });
+  assert.deepEqual(f.events.map(event => event.phase), ["start", "pause", "invalidated"]);
+  assert.equal(new Set(f.events.map(event => event.id)).size, 1);
+});
 
 test("Sherpa's negotiated detector reports two pauses during a stalled preview without changing final decoding", async t => {
   const f = fixture(t, claimFinal);

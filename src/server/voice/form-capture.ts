@@ -37,6 +37,7 @@ type Capture = {
   speaking: boolean;
   wordsThroughUs?: number;
   wireSequence: number;
+  retainUntilUs?: number;
   timer?: unknown;
   claimed?: boolean;
 };
@@ -79,8 +80,11 @@ export class FormCaptures {
 
   private add(owner: string, revision: string | undefined, update: FormCaptureUpdate) {
     if (this.captures.size >= MAX_CAPTURES) {
-      // Evict only terminal entries. An overflow of unresolved captures is a lost stream.
-      const terminal = [...this.captures.values()].find(({ update }) => update.phase === "final" || update.phase === "invalidated");
+      // Keep unseen retirements through the capture timeout, even if an
+      // ordinary final arrives. A late start must not open that identity.
+      const now = this.now();
+      const terminal = [...this.captures.values()].find(({ update, retainUntilUs }) =>
+        (update.phase === "final" || update.phase === "invalidated") && (retainUntilUs ?? 0) <= now);
       if (terminal) this.remove(terminal);
       else {
         this.reset();
@@ -90,7 +94,7 @@ export class FormCaptures {
     }
     const capture: Capture = { owner, revision, openedUs: update.atUs, update,
       boundaryUs: update.atUs, speaking: update.phase === "start", wireSequence: 0 };
-    capture.timer = this.schedule(() => this.invalidate(capture), CAPTURE_TIMEOUT_MS);
+    if (update.phase === "start") capture.timer = this.schedule(() => this.invalidate(capture), CAPTURE_TIMEOUT_MS);
     this.captures.set(update.id, capture);
     return capture;
   }
@@ -118,9 +122,18 @@ export class FormCaptures {
     let capture = this.captures.get(id);
     if (sample.phase === "invalidated") {
       if (sample.onsetUs < this.subscription.sinceUs) return false;
-      // An acknowledgement may have been lost. A terminal or unseen capture
-      // is already absent from future reservations.
-      if (!capture || capture.update.phase === "final" || capture.update.phase === "invalidated") return true;
+      // A request may overtake its in-flight start. Remember the retirement
+      // without publishing an event for a capture the subscriber never saw.
+      if (!capture) {
+        const now = this.now();
+        const retired = this.add(owner, revision, { id, onsetUs: sample.onsetUs, atUs: now,
+          sequence: 0, phase: "invalidated", speech: "ended", held, releaseVerified: false,
+          capability: "activity", replacement: false });
+        if (!retired) return false;
+        retired.retainUntilUs = now + CAPTURE_TIMEOUT_MS * 1000;
+        return true;
+      }
+      if (capture.update.phase === "final" || capture.update.phase === "invalidated") return true;
       if (sample.sequence <= capture.wireSequence) return false;
       this.invalidate(capture);
       return true;
@@ -177,10 +190,10 @@ export class FormCaptures {
     if (!this.subscription) return false;
     const previous = this.captures.get(id);
     if (previous?.update.phase === "final") return previous.claimed === true;
-    if (previous?.update.phase === "invalidated") return false;
+    if (previous?.update.phase === "invalidated" && previous.update.sequence > 0) return false;
     const update: FormCaptureUpdate = { id, onsetUs, atUs: this.now(), text,
       phase: "final", speech: "ended", sequence: (previous?.update.sequence ?? 0) + 1, held, releaseVerified: held,
-      capability: activityCapable && previous ? "activity" : "final-only",
+      capability: activityCapable && previous && previous.update.sequence > 0 ? "activity" : "final-only",
       replacement: replacesWords(previous?.update.text, text) };
     const capture = previous ?? this.add(owner, revision, update);
     if (!capture) return false;

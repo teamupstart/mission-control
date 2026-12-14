@@ -11,7 +11,7 @@ type FormCapture = { sequence: number; sentSequence?: number; decoding: boolean;
 type FormInvalidation = Pick<VoiceFormActivity, "onsetUs" | "atUs" | "sequence">;
 type FormChannel = { stream: string; revision: string; pending: number; drained: Promise<void>; closed: boolean;
   unprovenThroughUs: number; checks: Map<string, VoiceFormCheck>; captures: Map<number, FormCapture>;
-  failedInvalidations: Map<number, FormInvalidation> };
+  pendingInvalidations: number; failedInvalidations: Map<number, FormInvalidation> };
 export type ObserveRecording = (sample: Preview) => void;
 type Step = IteratorResult<Segment | null, void>;
 interface SpeechPreview {
@@ -176,19 +176,22 @@ export async function playRecording(client: ListenerClient,
       if (formChannel?.stream !== channel?.stream || formChannel?.revision !== captureRevision) {
         if (formChannel) formChannel.closed = true;
         formChannel = channel ? { stream: channel.stream, revision: captureRevision, pending: 0, drained: Promise.resolve(),
-          unprovenThroughUs: -Infinity, closed: false, checks: new Map(), captures: new Map(), failedInvalidations: new Map() } : undefined;
+          unprovenThroughUs: -Infinity, closed: false, checks: new Map(), captures: new Map(),
+          pendingInvalidations: 0, failedInvalidations: new Map() } : undefined;
       }
       const feed = formChannel;
       let form: RecordingFormObserver | undefined;
       if (feed) {
         if (channel?.check) feed.checks.set(channel.check.id, channel.check);
-        const enqueue = (send: () => Promise<unknown>) => {
+        const enqueue = (send: () => Promise<unknown>, invalidates = false) => {
           feed.pending++;
+          if (invalidates) feed.pendingInvalidations++;
           feed.drained = feed.drained.then(async () => {
             try {
               if (!feed.closed) await send();
             } finally {
               feed.pending--;
+              if (invalidates) feed.pendingInvalidations--;
             }
           });
         };
@@ -203,7 +206,7 @@ export async function playRecording(client: ListenerClient,
               // The failed flag suppresses its remaining queued activity.
               if (sequence !== undefined) {
                 const { onsetUs } = report;
-                enqueue(() => sendFormInvalidation(feed, { onsetUs, atUs: onsetUs, sequence: sequence + 1 }));
+                enqueue(() => sendFormInvalidation(feed, { onsetUs, atUs: onsetUs, sequence: sequence + 1 }), true);
               }
             }
             return;
@@ -213,7 +216,8 @@ export async function playRecording(client: ListenerClient,
             if ("coverage" in report) {
               // Retry cleanup when a fresh window would otherwise prove coverage.
               // Give the whole batch the same time budget as one form report.
-              if (report.coverage && report.openedUs > feed.unprovenThroughUs && feed.failedInvalidations.size) {
+              if (!feed.pendingInvalidations && report.coverage && report.openedUs > feed.unprovenThroughUs &&
+                  feed.failedInvalidations.size) {
                 const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(1000)]);
                 for (const invalidation of feed.failedInvalidations.values()) {
                   if (signal.aborted || feed.closed) break;
@@ -221,7 +225,7 @@ export async function playRecording(client: ListenerClient,
                 }
                 noteReportGap(feed, undefined);
               }
-              const gap = feed.failedInvalidations.size > 0 || report.openedUs <= feed.unprovenThroughUs ||
+              const gap = feed.pendingInvalidations > 0 || feed.failedInvalidations.size > 0 || report.openedUs <= feed.unprovenThroughUs ||
                 [...feed.captures.values()].some(item => item.reportFailed);
               const coverage = !gap && report.coverage ? { ...report.coverage,
                 fromUs: Math.max(report.coverage.fromUs, feed.unprovenThroughUs + 1) } : null;
@@ -243,7 +247,7 @@ export async function playRecording(client: ListenerClient,
                 await sendFormInvalidation(feed, { onsetUs, atUs: onsetUs, sequence: report.sequence + 1 });
               }
             }
-          });
+          }, "phase" in report && report.phase === "invalidated");
         };
         const number = (sample: VoiceFormActivity) => {
           const capture = feed.captures.get(sample.onsetUs) ?? { sequence: 0, decoding: false, reportFailed: false };
@@ -300,9 +304,14 @@ export async function playRecording(client: ListenerClient,
       };
       const invalidateForm = async () => {
         if (!feed || formOnset === undefined || formSequence === undefined) return;
-        await drainCapture();
-        if (formCapture?.sentSequence !== undefined) {
-          await sendFormInvalidation(feed, { onsetUs: formOnset, atUs: formOnset, sequence: formSequence + 1 });
+        feed.pendingInvalidations++;
+        try {
+          await drainCapture();
+          if (formCapture?.sentSequence !== undefined) {
+            await sendFormInvalidation(feed, { onsetUs: formOnset, atUs: formOnset, sequence: formSequence + 1 });
+          }
+        } finally {
+          feed.pendingInvalidations--;
         }
       };
       let result: Recognition | undefined;

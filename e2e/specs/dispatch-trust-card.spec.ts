@@ -1300,6 +1300,7 @@ test("a repository cloned after the last scan is counted when the folder button 
     const current = card.getByRole("button", { name: `Trust ${code} (3 repositories)` });
     await expect(current).toBeVisible();
     await expect(card.getByRole("alert")).toContainText("now covers 3 repositories, so nothing was trusted yet");
+    await shoot(dashboard, card, "folder-scope-changed");
     expect(await allowlists(daemon)).toEqual({ foreman: [], workflows: [], inspector: [] });
 
     await current.click();

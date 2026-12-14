@@ -486,7 +486,10 @@ let checkpointer: WalCheckpointer | undefined;
 //      Inspector observations `observed_default_branch` and `observed_head_repository`.
 //      The draft table starts empty and existing Inspector rows need a fresh GitHub observation.
 // 144: record whether the installation predates the name prompt, even with no UI preferences.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 144;
+// 145: `workflow_recovery_notes`, a new empty table recording that a run's owning session was told
+//      about one stop (run, phase, round), so the hidden recovery note is sent once, across restarts.
+// 146: a live resident's latest saved schedule revision, separate from its launch revision.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 146;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1913,6 +1916,17 @@ function createSchemaObjects(d: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_workflow_expired_receipts_binding
       ON workflow_expired_submission_receipts(binding_id);
 
+    -- One row per stop of a run whose session was sent the recovery note (flag
+    -- workflow-session-recovery). The primary key IS the dedupe: the same run, phase and round
+    -- can be claimed once, however often the run is re-evaluated or the daemon restarts.
+    CREATE TABLE IF NOT EXISTS workflow_recovery_notes (
+      run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+      phase TEXT NOT NULL,
+      round INTEGER NOT NULL,
+      sent_at INTEGER NOT NULL,
+      PRIMARY KEY (run_id, phase, round)
+    );
+
     CREATE TABLE IF NOT EXISTS workflow_repository_workloads (
       id TEXT PRIMARY KEY REFERENCES workflow_llm_calls(id) ON DELETE CASCADE,
       attempt_id TEXT NOT NULL REFERENCES workflow_node_attempts(id) ON DELETE CASCADE,
@@ -3102,6 +3116,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       control_conversation_id TEXT,
       control_cwd             TEXT,
       control_episode_id      TEXT,
+      control_surface         TEXT,
       mcp_snapshot_at         INTEGER,
       mcp_return_count        INTEGER,
       handoff                 TEXT,
@@ -4747,6 +4762,9 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "resident_runs", "control_conversation_id", "TEXT");
   addColumn(d, "resident_runs", "control_cwd", "TEXT");
   addColumn(d, "resident_runs", "control_episode_id", "TEXT");
+  // Which surface granted the run's control: 'desktop' (a Launch click) or 'cli'. NULL reads as
+  // 'desktop' on a run that has a grant, because that was the only surface before this column.
+  addColumn(d, "resident_runs", "control_surface", "TEXT");
   // When the run's MCP snapshot was taken. NULL on a run launched before snapshots existed,
   // which keeps the native MCP behaviour it launched with; set (even for an empty set) on
   // every run since, which starts exactly its snapshot.
@@ -6674,6 +6692,7 @@ function migrate(d: DatabaseSync): void {
   migrateRunIntentAdoptions(d);
   migrateSystemResidents(d);
   migrateResidentTurnOrigin(d);
+  addColumn(d, "resident_runs", "schedule_revision", "INTEGER");
   addColumn(d, "resident_runs", "handoff", "TEXT");
   addColumn(d, "resident_runs", "returned_message", "TEXT");
   addColumn(d, "resident_runs", "retained_messages", "TEXT");
@@ -7019,9 +7038,8 @@ function migrateIntentProposals(d: DatabaseSync): void {
 /**
  * Schema 135: system residents (C5 and C6 in `docs/plans/copilot/phased-plan.md`).
  *
- * - `resident_profile_overrides`: one row per system resident the operator customized, the
- *   overrides as canonical JSON (`ResidentProfileOverridesSchema`). Only system residents accept
- *   them; Reset to defaults deletes the row. `revision` counts writes of the row itself.
+ * - `resident_profile_overrides`: one row per customized built-in, stored as canonical JSON.
+ *   System residents accept full overrides. Other built-ins accept schedule-only overrides.
  * - `resident_runs.system_live_slot`: the profile id on a system resident's open run, NULL on
  *   every other run and cleared when the run ends or fails. The partial unique index is what
  *   refuses a second live run of a system resident, whichever launch path asks.

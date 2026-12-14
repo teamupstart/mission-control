@@ -9,6 +9,7 @@ import { admitWorkStart } from "./voice/direct-answer-playback.ts";
 import { deliveredAnswerLevel, operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
 import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { completeAndCloseHandler } from "./complete-and-close.ts";
 import { episodeEnded, episodeForTask, episodeHistory } from "./managed-episodes.ts";
 import { recoveryViews, recoveryViewsFor, type RecoveryDiffWorker } from "./recovery/worker.ts";
 import type { ManagedReturnCoordinator } from "./recovery/return.ts";
@@ -21,7 +22,8 @@ import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } 
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { staleRecoveryMarker } from "./workflows/recovery-notifier.ts";
 import { AgentEnvironmentSaveSchema, FeatureFlagIntentSchema } from "@shared/protocol.ts";
 import { applyFeatureFlagIntent, disabledFeatureResponse, featureEnabled, getFeatureFlagsConfig, requireFeature } from "./feature-flags/index.ts";
 import { editIntent } from "./intent/edit.ts";
@@ -49,6 +51,7 @@ import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
 import { registerCallHoldRoutes } from "./voice/held-routes.ts";
 import type { VoiceDecider } from "./voice/decide.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
+import { dispatchForm, dispatchSubmissionDigest, preparedDispatchOperation, VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER } from "@shared/voice-form-targets.ts";
 import { taskShapingForReads } from "./shaping/reads.ts";
 import { ensureResidentState, readResidentStateFile } from "./residents/state.ts";
 import { PAUSED_SESSION_REASON } from "@shared/pause.ts";
@@ -104,6 +107,7 @@ import { sessionControlAuthorization, workflowDecisionAuthorization, type Author
 import { WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
 import { hostIsLoopback, trustedLoopbackJsonRequest } from "./loopback.ts";
 import { parseBody } from "./http-body.ts";
+import { openAckPostHandler } from "./home-dispatch/open-acks.ts";
 import { changeRepositoryTrust, WorkflowTrustChangeSchema } from "./home-dispatch/trust.ts";
 import {
   localPlanAuthorityContext,
@@ -167,6 +171,7 @@ import { settingsRefreshDomain } from "@shared/session-settings-metadata.ts";
 import { typedSettings, type SettingsOwners } from "./session-settings-owners.ts";
 import { InvalidSettingValue } from "./settings-dispatcher.ts";
 import { registerSessionSettingsRoutes } from "./session-settings.ts";
+import { residentLoopSettings } from "./residents/settings.ts";
 import type { Context, MiddlewareHandler } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { TypeOf, ZodTypeAny } from "zod";
@@ -503,7 +508,7 @@ import {
   interruptUnsupportedWhy,
   workQueueBlockedReason,
 } from "@shared/harness-capabilities.ts";
-import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS } from "@shared/types.ts";
+import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS, type AgentType } from "@shared/types.ts";
 import {
   STANDING_INSTRUCTIONS_MAX_KEY_LENGTH,
   STANDING_INSTRUCTIONS_MAX_LENGTH,
@@ -2098,7 +2103,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.use("*", copilotToolGate(registry));
 
   // Headless mode (FR-05): every `/dispatch/*` route, gated by the `headless-mode` flag.
-  registerHomeDispatchRoutes(app, deps, requireLoopback);
+  registerHomeDispatchRoutes(app, deps, requireLoopback, {
+    check: (data) => checkDispatch(data),
+    create: (data) => createTaskFromDispatch(data, undefined, undefined, true),
+  });
   // Headless setup for the desktop app: one readiness read and the setup actions, gated by the same flag.
   registerHeadlessSetupRoutes(app);
   registerBackgroundServiceRoutes(app);
@@ -2125,6 +2133,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.use("/api/pipelines/*", conductorHidden);
   app.use("/ingest/conductor", conductorHidden);
   app.use("/mcp/pipelines/*", conductorHidden);
+
+  // The desktop app's window says it followed a link from `mctl open` (`home-dispatch/open-acks.ts`).
+  app.post("/api/open-ack", openAckPostHandler);
 
   app.get("/api/health", (c) =>
     c.json({
@@ -5712,6 +5723,17 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const { env, sessionId, cwd, kind, title, body, decisions, snoozable, revises } = parsed.data;
     const session = registry.findSessionByEnv(env, sessionId, cwd);
     if (!session) return c.json({ error: "no matching session" }, 404);
+    // A recovery question names the offer it was built from. If the run has moved on since the
+    // agent read it (the operator acted in the dashboard, or a push changed the Inspector
+    // verdict), no card opens: an obsolete decision must never reach the inbox.
+    // Only a `request_input` question can be one: a diff or plan review that quotes the marker is not.
+    const stale = featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID) && kind === "input"
+      ? staleRecoveryMarker(body, workflowManager())
+      : null;
+    if (stale) {
+      return c.json({ error: "Already handled: the workflow run no longer offers what this question asks about."
+        + " Nothing was shown to the human. Read the run again with get_workflow_run.", code: "recovery_offer_stale" }, 409);
+    }
     // How this ask waits, decided once here and said in the response. `call` is the long poll;
     // `message` returns the receipt for the MCP child to hand the agent at once.
     const wait = decideWaitMode({
@@ -7699,6 +7721,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       {registry, tasks, terminalLauncher, workflows, ensembles, sdkSessions});
     return c.json(result, result.ok ? 200 : "missing" in result ? 404 : 409);
   });
+
+  app.post("/api/sessions/:id/complete-and-close", completeAndCloseHandler(app, (id) => registry.getSession(id)));
 
   app.post("/api/sessions/:id/kill", async (c) => {
     const session = registry.getSession(c.req.param("id"));
@@ -10396,6 +10420,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     removeCompanion: id => registry.emitQuestionEvent({ type: "voice_card_remove", id }),
     open: (windowId, review) => registry.emitQuestionEvent({ type: "voice_open_question", windowId, sessionId: review.sessionId, reviewId: review.id }),
     dictate: (windowId, target, text, capture, interim) => registry.emitQuestionEvent({ type: "voice_dictation", windowId, target, text, capture, interim }),
+    requestForm: (windowId, reference, channel) => registry.emitVoiceFormRequest(windowId, reference, channel),
     probeDictation: (windowId, sequence) => registry.emitQuestionEvent({ type: "voice_dictation_probe", windowId, sequence }),
     confirmFocus: (windowId, sequence) => registry.emitQuestionEvent({ type: "voice_confirm_focus", windowId, sequence }),
     focusSession: event => registry.emitQuestionEvent(event),
@@ -10483,9 +10508,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   }, settingsChanged);
   const workflowDefaults = workflowDefaultSettings(workflowManager, applyWorkflowPreferences, settingsChanged);
   const pipelineRuntime = pipelineRuntimeSetting(applyPipelineLaunchRuntime);
-  registerSessionSettingsRoutes(app, registry, authorizeSessionSettings, () => [
+  registerSessionSettingsRoutes(app, registry, authorizeSessionSettings, caller => [
     ...getTypedSettings(), ...specialized, ...workflowDefaults, pipelineRuntime,
     ...taskSourceSettings({ read: getTaskSourcesConfig, apply: applyTaskSourceSettings, changed: settingsChanged }),
+    ...(residents ? residentLoopSettings(residents, registry, caller) : []),
   ]);
 
   app.get("/api/storage/reconciles", (c) => {
@@ -10680,21 +10706,23 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
   }
 
-  async function createTaskFromDispatch(
+  type DispatchRefusal = { ok: false; status: 400 | 404 | 409 | 503; body: Record<string, unknown> };
+  type CheckedDispatch = {
+    ok: true;
+    repoRoot: string;
+    extraRepoRoots: string[];
+    agent: AgentType;
+    creationPolicy: ReturnType<typeof tasks.prepareCreationPolicy>;
+  };
+
+  /**
+   * Every check a dispatch meets before a task exists, in the order the dispatch form meets
+   * them. `createTaskFromDispatch` runs it and then files the task; `mctl run --dry-run` runs it
+   * alone, so a preview and a real run can never disagree about what is refused.
+   */
+  async function checkDispatch(
     data: TypeOf<typeof DispatchSchema>,
-    workUnit?: TaskWorkUnitSource,
-    /**
-     * A write that must land with the task row or not at all: run inside the transaction that
-     * creates the task, and a throw from it rolls the task back. Only for a backlog task, so
-     * nothing is launched before the transaction commits; `tasks.create` does publish the task
-     * to the registry inside it, so a rolled-back creation removes that entry again.
-     */
-    alongside?: (task: Task) => void,
-    operatorRequest = false,
-  ): Promise<{ ok: true; task: Task } | { ok: false; status: 400 | 404 | 409 | 503; body: Record<string, unknown> }> {
-    if (alongside && !data.backlog) {
-      throw new Error("createTaskFromDispatch: a write alongside the task row needs a backlog task, so nothing launches before it commits");
-    }
+  ): Promise<CheckedDispatch | DispatchRefusal> {
     const prepared = await prepareTaskRepositories({
       primary: data.repoRoot,
       extras: data.extraRepoRoots,
@@ -10736,6 +10764,34 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         ?? grillFirstDispatchBlock({ kind: data.kind, agent, grillFirst });
       if (planBlock) return { ok: false, status: 409, body: { error: planBlock } };
     }
+    return { ok: true, repoRoot, extraRepoRoots, agent, creationPolicy };
+  }
+
+  const inactiveVoiceSubmission = { error: "Voice submission is no longer pending. Review your draft and send again." };
+
+  async function createTaskFromDispatch(
+    data: TypeOf<typeof DispatchSchema>,
+    workUnit?: TaskWorkUnitSource,
+    /**
+     * A write that must land with the task row or not at all: run inside the transaction that
+     * creates the task, and a throw from it rolls the task back. Only for a backlog task, so
+     * nothing is launched before the transaction commits; `tasks.create` does publish the task
+     * to the registry inside it, so a rolled-back creation removes that entry again.
+     */
+    alongside?: (task: Task) => void,
+    operatorRequest = false,
+    authorizeWrite?: () => boolean,
+  ): Promise<{ ok: true; task: Task } | DispatchRefusal> {
+    if (alongside && !data.backlog) {
+      throw new Error("createTaskFromDispatch: a write alongside the task row needs a backlog task, so nothing launches before it commits");
+    }
+    const checked = await checkDispatch(data);
+    if (!checked.ok) return checked;
+    if (authorizeWrite && !authorizeWrite()) {
+      return { ok: false, status: 409, body: inactiveVoiceSubmission };
+    }
+    const { repoRoot, extraRepoRoots, agent, creationPolicy } = checked;
+    const { workflowId } = creationPolicy;
     try {
       const create = () => tasks.create(
         { ...data, agent, repoRoot, extraRepoRoots, workflowId },
@@ -10768,14 +10824,34 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   }
 
   app.post("/api/tasks", async (c) => {
+    const voiceClaim = c.req.header(VOICE_FORM_CLAIM_HEADER);
     const parsed = await parseBody(c, DispatchSchema);
-    if (!parsed.ok) return parsed.res;
-    const created = await createTaskFromDispatch(parsed.data, undefined, undefined, sessionControlCallerRefusal(c) === null);
+    if (!parsed.ok) return voiceClaim === undefined ? parsed.res : c.json({ error: parsed.error, confirmedRefusal: true }, 400);
+    const operatorRequest = sessionControlCallerRefusal(c) === null;
+    if (voiceClaim !== undefined && (!operatorRequest || !trustedLoopbackJsonRequest(c))) {
+      return c.json({ error: "forbidden", confirmedRefusal: true }, 403);
+    }
+    const requestedOperation = c.req.header(VOICE_FORM_OPERATION_HEADER);
+    const voiceSubmission = voiceClaim !== undefined &&
+      requestedOperation === preparedDispatchOperation(parsed.data.backlog, parsed.data.dependencies?.length ?? 0, requestedOperation)
+      ? registry.voiceRouter?.formOwner?.beginNativeSubmission(dispatchForm.id, voiceClaim,
+        (action, binding) => action.operation === requestedOperation && binding?.target === dispatchForm.id &&
+          binding.submissionDigest === dispatchSubmissionDigest(parsed.data))
+      : undefined;
+    if (voiceClaim !== undefined && !voiceSubmission) {
+      return c.json({ ...inactiveVoiceSubmission, confirmedRefusal: true }, 409);
+    }
+    const created = await createTaskFromDispatch(parsed.data, undefined, undefined, operatorRequest, voiceSubmission?.commit);
     // Call sign: one the operator chose on the form, never the one a dispatch allocates.
     if (created.ok && created.task.callSign && parsed.data.callSign && achievementOperatorRequest(c)) {
       noteAchievementSignal({ type: "achieved", key: "call-sign" });
     }
-    return created.ok ? c.json(created.task) : c.json(created.body, created.status);
+    if (created.ok) return c.json(created.task);
+    if (voiceSubmission) {
+      voiceSubmission.refuse();
+      return c.json({ ...created.body, confirmedRefusal: true }, created.status);
+    }
+    return c.json(created.body, created.status);
   });
 
   /** Why an existing task's armed Workflow refuses its dispatch, or null when nothing does. */

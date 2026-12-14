@@ -111,3 +111,22 @@ export function workflowActionPath(request: z.infer<typeof WorkflowActionRequest
   }
   return `/api/workflow-runs/${encodeURIComponent(request.runId)}/${request.action}`;
 }
+
+/**
+ * The `get_workflow_run` result when the run detail is too large for MCP.
+ *
+ * Keeps the daemon's `recoveryChoices` when the oversized body carries them: they are small and
+ * bounded, and a stopped run with a big detail must not lose the thing the operator is asked
+ * about. A body that is not JSON, or has no choices, yields the plain fallback and never throws.
+ */
+export function workflowRunTooLargeResult(body: string): string {
+  let recoveryChoices: unknown;
+  try {
+    recoveryChoices = (JSON.parse(body) as { recoveryChoices?: unknown } | null)?.recoveryChoices;
+  } catch { /* not JSON: no choices to keep */ }
+  return JSON.stringify({
+    code: "workflow_run_detail_too_large",
+    error: "Workflow run detail is too large for MCP. Open this run in the Mission Control dashboard to inspect its details and recovery actions.",
+    ...(recoveryChoices ? { recoveryChoices } : {}),
+  });
+}

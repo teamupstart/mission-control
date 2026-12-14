@@ -4543,6 +4543,7 @@ export type ServerEvent =
   | { type: "voice_answer"; reviewId: string; answer: import("./voice-answers.ts").VoiceAnswer | null; voiceServerTime?: number; voiceStreamStartedAt?: number }
   | { type: "voice_open_question"; windowId: string; reviewId: string; sessionId: string }
   | { type: "voice_dictation"; windowId: string; target: string; text: string; capture: string; interim: boolean }
+  | { type: "voice_form_request"; windowId: string; reference: string; channel?: import("./voice-form-targets.ts").FormRequestChannel }
   | { type: "voice_dictation_probe"; windowId: string; sequence: number }
   | { type: "voice_confirm_focus"; windowId: string; sequence: number }
   | { type: "voice_open_inbox"; windowId: string; dictation?: { target: string; capture: string } }

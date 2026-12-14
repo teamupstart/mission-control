@@ -12,9 +12,11 @@ import { AGENT_TYPES, SESSION_RUNTIMES } from "./types.ts";
  * What a row's state reads. The harness states of a live session, plus the two a session reaches
  * once it left the fleet: `ended` (the harness exited) and `recoverable` (its managed episode can
  * still be resumed). `ended` and `recoverable` appear only when the request asks for `all`.
+ * `backlog` is a task that has no session yet (saved, or waiting on another task) and appears only
+ * when the request asks for `tasks`.
  */
 export const SESSION_ROW_STATES = [
-  "starting", "idle", "working", "awaiting_input", "awaiting_review", "stopping", "ended", "recoverable",
+  "starting", "idle", "working", "awaiting_input", "awaiting_review", "stopping", "ended", "recoverable", "backlog",
 ] as const;
 export type SessionRowState = (typeof SESSION_ROW_STATES)[number];
 
@@ -43,7 +45,8 @@ export const SessionRowSchema = z.object({
   agent: z.enum(AGENT_TYPES),
   /** The harness display name, such as `Claude Code`. */
   provider: z.string().min(1),
-  runtime: z.enum(SESSION_RUNTIMES),
+  /** Absent for a task that has no session yet. */
+  runtime: z.enum(SESSION_RUNTIMES).optional(),
   model: z.string().optional(),
   /** The task title for a task-backed session, the profile name for a resident; absent when ad hoc. */
   task: z.string().optional(),
@@ -61,6 +64,12 @@ export const SessionRowSchema = z.object({
   lastActivityAt: z.number().int().nonnegative().optional(),
   /** True while the session holds an open attention-inbox item. */
   needsYou: z.boolean(),
+  /** Whether the dashboard offers Complete & close, and Kill, for this session. Absent from an older daemon. */
+  canComplete: z.boolean().optional(),
+  canKill: z.boolean().optional(),
+  /** Why one is not offered, in words that end the sentence "<name> ...". */
+  completeRefusal: z.string().optional(),
+  killRefusal: z.string().optional(),
 });
 export type SessionRow = z.infer<typeof SessionRowSchema>;
 
@@ -77,6 +86,8 @@ export type SessionList = z.infer<typeof SessionListSchema>;
  */
 export const SessionListQuerySchema = z.object({
   all: z.boolean().optional(),
+  /** Also list tasks that have no session yet, one row each, with the task's id as `sessionId`. */
+  tasks: z.boolean().optional(),
   here: z.string().min(1).optional(),
   repo: z.array(z.string().min(1)).optional(),
   state: z.array(z.enum(SESSION_ROW_STATES)).optional(),

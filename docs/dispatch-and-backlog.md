@@ -83,6 +83,29 @@ older build with no precomputed run identity can still bind once when a child in
 inside a projected provider worktree. A discovered child can confirm a matching prebound identity,
 but cannot replace it with a different run.
 
+## Filling Dispatch by voice
+
+With [Voice form fill](voice.md#voice-form-fill-preview) enabled, say “Dispatch” outside
+an editor. You can continue with the task in the same breath. Dispatch identifies a resumed
+draft and fills **Repo**, **Task**, **Kind** (also called “ship type”) and explicitly spoken
+**Labels**. Say “label it auth” to add a new label. Only indexed primary repositories are
+offered. Additional repositories, attachments and advanced controls stay manual.
+
+A highlighted field needs clarification. Say the correction or edit it yourself. Manual
+changes take precedence over a reply already in flight. Say “send it” on its own for
+**Dispatch now** or **Schedule after dependencies**, whichever the draft shows. Say
+“Add to backlog” on its own when that button is available. The normal keyboard shortcut
+and buttons still work.
+
+“Dispatch fix login in demo repo, kind bugfix, and send it” can start a two-second
+countdown when the draft is ready. See
+[how to stop or correct a voice submission](voice.md#stopping-or-correcting-a-submission).
+
+If Dispatch cannot confirm a submission, the retained draft
+cannot submit again. Check Fleet and the backlog for the original task, then clear the draft
+before starting a new one. A confirmed refusal leaves the draft available to retry.
+Voice fill remains scoped to the ordinary single-task draft.
+
 ## The guided pass
 
 The form has eight controls, and for most dispatches five of them are already right. Guided

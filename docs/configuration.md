@@ -747,7 +747,32 @@ writes the same Foreman, Workflows and GitHub Inspector grants **Add repositorie
 YOLO merges. A list that already covers the repository through a folder is left alone. If the
 daemon cannot yet say which folder to offer, the card offers only the repository and keeps asking,
 on the same backoff, while it is shown; the folder button appears once the daemon answers. A
-closed form stops asking. The card
+closed form stops asking. Pressing the folder button first asks the daemon for a fresh scan of
+the folder and compares it with what the card shows:
+
+The outcomes, in the order they are checked:
+
+- If the request itself fails (no answer, or the daemon refuses it), nothing is trusted, the card
+  keeps the offer it showed and says the scope could not be confirmed and why. It asks you to try
+  again only when the failure may clear (no answer, a server error, a timeout or a rate limit).
+  A new scan that stalls or is refused does not fail the request: the daemon answers with the
+  folder's count unknown, and the count rules below decide.
+- If the folder is no longer offered, nothing is trusted and the card says so.
+- If the card showed a count but the scan cannot count the folder it now names (including a scan
+  that stalled or was refused), whether that is the same folder or a different one, nothing is
+  trusted, the card keeps the offer it showed and says the folder could not be counted.
+- If the scan names a different folder or a different count, nothing is trusted, and the card
+  shows the new offer to press again.
+- If it names the same folder with the same count, the folder is trusted. That includes a folder
+  the card showed without a count (**Trust ~/code**, because the daemon could not count it) that
+  the scan still cannot count, for example because it stalled again: no count was offered, so
+  there is none to contradict.
+
+The comparison is made when you press, and trusting the folder is a separate request after it. A
+repository that lands in the folder in between, or at any time afterwards, is trusted too: a
+trusted folder covers whatever it holds, which is what trusting a folder means.
+
+The card
 never disables or blocks a dispatch: you can still send or shelve the task untrusted. A refusal
 from the daemon is shown inside the card. The routes are `GET /api/trust/repositories?path=`, which
 answers which grants already cover the repository and the folder it may offer, and

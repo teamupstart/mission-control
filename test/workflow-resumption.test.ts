@@ -2482,6 +2482,9 @@ test("a resubmission waits while the blocked check's worktree lease is still liv
   const accepted = await h.manager.resubmit(h.runId, { requestId: "cleanup-live-3", evidence: [] });
   assert.equal(accepted.ok, true, accepted.ok === false ? accepted.message : "");
   assert.equal(h.store.latestSubmission(h.runId)?.round, 2);
+  // The accepted resubmission starts a round in the background. Stop the manager so that work has
+  // settled before the file closes the database, as every sibling test here does.
+  await h.manager.stop();
 });
 
 /**

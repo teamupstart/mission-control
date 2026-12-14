@@ -140,7 +140,12 @@ export function renderPicker(prompt: string, state: PickerState, columns?: numbe
   if (visible.length === 0) lines.push("  (nothing matches)");
   for (const [row, { item }] of visible.slice(start, start + MAX_ROWS).entries()) {
     const mark = start + row === state.cursor ? ">" : " ";
-    lines.push(`${mark} ${item.label}${item.detail ? `  ${item.detail}` : ""}`);
+    // A long name must not push the session id past the edge, but only a row whose detail leads with
+    // an id needs the room reserved: any other row keeps its whole name, which is what tells it apart.
+    // The label keeps a third of the width at most on a row that shows an id.
+    const labelRoom = columns === undefined || !item.detail?.startsWith("id ") ? undefined : Math.max(8, Math.floor((columns - 5) / 3));
+    const label = labelRoom === undefined ? item.label : truncate(item.label, labelRoom);
+    lines.push(`${mark} ${label}${item.detail ? `  ${item.detail}` : ""}`);
   }
   lines.push("  type to filter, arrows to move, Enter to choose, Esc to cancel");
   // One column short of the width: a line that fills the last column can wrap on some terminals.

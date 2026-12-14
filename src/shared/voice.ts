@@ -46,6 +46,9 @@ export const VOICE_PREFIX_RECOVERY_FLAG = "voice-prefix-recovery" as const;
  */
 export const VOICE_CARD_FILL_FLAG = "voice-card-fill" as const;
 
+/** Explicit permission to fill registered forms while Voice is on. */
+export const VOICE_FORM_FILL_FLAG = "voice-form-fill" as const;
+
 /**
  * Voiced audio an Always-on phrase must hold before its first live preview, while
  * `VOICE_FIRST_PREVIEW_HOLD_FLAG` is on. 300 ms is the knee the phantom-filler scout measured:
@@ -115,8 +118,8 @@ export const REPLY_FILING_MODES = ["unspoken", "always"] as const;
 export type ReplyFilingMode = (typeof REPLY_FILING_MODES)[number];
 
 /**
- * Which requests can file a Reply: those delivered by voice; those plus typed requests whose start
- * or final line was spoken; or every delivered operator request with a confirmed final.
+ * Which requests can file a Reply: those delivered by voice (the default); those plus typed requests
+ * whose start or final line was spoken; or every delivered operator request with a confirmed final.
  */
 export const REPLY_SCOPES = ["voice", "voice-and-cued", "all"] as const;
 export type ReplyScope = (typeof REPLY_SCOPES)[number];
@@ -170,7 +173,7 @@ const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
   liveCaptions: spokenReplyFields.liveCaptions.default(false),
   holdDuringCalls: spokenReplyFields.holdDuringCalls.default(true),
   replyFiling: spokenReplyFields.replyFiling.default("unspoken"),
-  replyScope: spokenReplyFields.replyScope.default("voice-and-cued"),
+  replyScope: spokenReplyFields.replyScope.default("voice"),
   replyRetentionDays: spokenReplyFields.replyRetentionDays.default(REPLY_RETENTION_DAYS.default),
   answerLength: spokenReplyFields.answerLength.default("brief"),
 }).prefault({});

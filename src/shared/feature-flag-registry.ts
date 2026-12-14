@@ -1,6 +1,6 @@
 import { ENTERPRISE_PACKAGES_FLAG } from "./enterprise-packages.ts";
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
-import { VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
+import { VOICE_FORM_FILL_FLAG, VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
 import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPEAKER_OVERLAY_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
@@ -34,6 +34,7 @@ export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as 
 export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
+export const RESIDENT_LOOP_SETTINGS_FLAG_ID = "resident-loop-settings" as const;
 
 /**
  * The one owner of the resident model fallback preview's id. While it is on, a resident profile
@@ -53,6 +54,12 @@ export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
 export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
+/**
+ * The one owner of the workflow session recovery preview's id: the daemon's hidden note, the
+ * `recoveryChoices` on `get_workflow_run` and the withdrawal of a stale question all gate on it.
+ * See `docs/workflows.md#recovery-from-a-session-preview`.
+ */
+export const WORKFLOW_SESSION_RECOVERY_FLAG_ID = "workflow-session-recovery" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 /**
@@ -199,6 +206,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Each decision must be confirmed by the operator in the desktop app.",
     keywords: ["workflow", "intent", "decision", "review"],
+  },
+  {
+    id: WORKFLOW_SESSION_RECOVERY_FLAG_ID,
+    label: "Workflow recovery from sessions",
+    description: "When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows.",
+    stage: "preview",
+    sessionSetting: "The session may only run a move you chose, on its own runs unless Control other sessions is enabled for it.",
+    keywords: ["workflow", "recovery", "blocked", "grant rounds", "adopt clean head", "session", "request input"],
   },
   {
     id: "storage-ledger",
@@ -360,6 +375,15 @@ export const FEATURE_FLAGS = [
     keywords: ["residents", "fallback", "usage limit", "harness", "model", "codex", "exhausted"],
   },
   {
+    id: RESIDENT_LOOP_SETTINGS_FLAG_ID,
+    label: "Resident loop settings",
+    description: "Expose resident active hours and wake cadence to session settings. Apply saved schedule edits to live residents.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can give residents access to live schedule edits.",
+    keywords: ["resident", "loop", "active hours", "wake interval", "schedule"],
+  },
+  {
     id: HEADLESS_MODE_FLAG_ID,
     label: "Headless mode",
     description: "Dispatch work to Mission Control from a Claude Code terminal session.",
@@ -433,6 +457,19 @@ export const FEATURE_FLAGS = [
     sessionSetting: "read-write",
     keywords: ["voice", "call sign", "filler", "noise", "um", "prefix", "dropped", "unrouted", "opening name",
       "first five words", "phantom", "push-to-talk", "who is this for"],
+  },
+  {
+    id: VOICE_FORM_FILL_FLAG,
+    label: "Voice form fill",
+    description:
+      "Requires Voice addressing. Say “Dispatch” outside an editor to fill a single task. On pauses, model providers can receive " +
+      "your speech, task description, labels, kind and repository choices. Voice recognizes the opening keyword and complete " +
+      "standalone send commands locally. If you pause before finishing a send command, a provider may receive the partial speech. " +
+      "Inferred sends show a two-second countdown you can stop.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can consent to sharing draft fields and speech with model providers.",
+    keywords: ["voice", "dispatch", "form", "fill", "dictation", "draft"],
   },
   {
     id: VOICE_CARD_FILL_FLAG,

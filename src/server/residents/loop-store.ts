@@ -271,7 +271,7 @@ export function residentWakePresentation(message: TranscriptMessage, conversatio
   return row.message_id === message.id && row.message_ts === message.ts
     ? expected.slice(residentWakeMarker(row.run_id, row.seq).length + 1) : null;
 }
-export function settleResidentClaim(row: ResidentIteration, delivery: "sent" | "released" | "unconfirmed", at: number): void {
+export function settleResidentClaim(row: ResidentIteration, delivery: "sent" | "released" | "unconfirmed", at: number, retryAt = at + 1000): void {
   inResidentTransaction(() => {
     const changed = openDb().prepare(`UPDATE resident_iterations SET delivery = ?, sent_at = ?
       WHERE run_id = ? AND seq = ? AND delivery = 'claimed'`).run(delivery, delivery === "sent" ? at : null, row.run_id, row.seq);
@@ -284,7 +284,7 @@ export function settleResidentClaim(row: ResidentIteration, delivery: "sent" | "
     if (delivery !== "released") openDb().prepare("UPDATE resident_runs SET iteration = iteration + 1 WHERE id = ?").run(row.run_id);
     if (delivery === "unconfirmed") pauseResident(row.run_id, "wake delivery unconfirmed");
     if (delivery === "released") openDb().prepare(`UPDATE resident_runs SET loop_state = 'waiting', next_wake_at = ?
-      WHERE id = ? AND ended_at IS NULL AND loop_state = 'working'`).run(at + 1000, row.run_id);
+      WHERE id = ? AND ended_at IS NULL AND loop_state = 'working'`).run(retryAt, row.run_id);
   });
 }
 export function pruneResidentLoop(at: number): void {

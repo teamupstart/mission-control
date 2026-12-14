@@ -19,6 +19,7 @@ import type { WorkflowManagerOptions } from "../src/server/workflows/manager.ts"
 import type { WorkflowBinding, WorkflowCompletionPolicy, WorkflowInspectorGateState } from "../src/shared/workflow.ts";
 import type { LlmRunner } from "../src/shared/llm.ts";
 import { tempDir } from "./temp-root.mjs";
+import { WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 
 const home = tempDir("mission-mcp-workflow-");
 const successfulActions = new Set<string>();
@@ -33,6 +34,7 @@ const port = reservedAddress.port;
 await new Promise<void>((resolve, reject) => reservation.close((err) => err ? reject(err) : resolve()));
 process.env.MISSION_PORT = String(port);
 
+const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
@@ -1223,6 +1225,77 @@ test("MCP retries readiness with new proof, overrides gaps, and recovers failed 
   assert.equal(recovery.readiness?.status, "ready");
   assert.equal(recovery.status, "running");
   assert.equal(f.control.captures, captures, "mapping recovery reuses immutable evidence without live recapture");
+});
+
+test("get_workflow_run returns recovery choices only with the preview flag on, for runs the caller may read", async (t) => {
+  const f = await fixture(t);
+  const own = f.seed(f.caller.id);
+  const setFlag = overrideFeatureFlag(t, WORKFLOW_SESSION_RECOVERY_FLAG_ID, false);
+  assert.equal("recoveryChoices" in (await f.call("get_workflow_run", { runId: own.run.id })), false, "flag off adds no field");
+
+  setFlag(true);
+  const detail = await f.call("get_workflow_run", { runId: own.run.id });
+  const choices = detail.recoveryChoices;
+  assert.equal(choices.runId, own.run.id);
+  assert.equal(choices.choices[0].mode, "session");
+  assert.match(choices.choices[0].label, /Grant \d+ more rounds?/);
+  assert.equal(choices.ask.options.at(-1).label, "Leave blocked");
+  assert.ok(JSON.stringify(detail).length < STDIO_DEFAULT_MAX_BUFFER_SIZE - 64 * 1024);
+
+  // The exact request the choice carries runs through the existing action route, exactly once.
+  const request = choices.choices[0].request;
+  const first = await f.call("trigger_workflow_action", { request });
+  assert.equal(first.idempotent, false);
+  assert.equal((await f.call("trigger_workflow_action", { request })).idempotent, true, "a lost-response retry does not run it twice");
+  assert.equal(f.store.getRun(own.run.id)?.maxRepairRounds, 1 + request.parameters.rounds);
+  assert.equal(f.store.listEvents(own.run.id).filter((event) => event.kind === "repair_rounds_granted").length, 1);
+  // Once it moved, the stale stop offers nothing: the agent reports it as already handled.
+  const after = await f.call("get_workflow_run", { runId: own.run.id });
+  assert.notEqual(after.recoveryChoices?.key, choices.key);
+
+  // A read-only grant sees the run but is offered no runnable choice and no question to answer.
+  const other0 = f.seed();
+  f.registry.setSessionControlEnabled(f.caller.id, false);
+  f.registry.setSessionControlEnabled(f.caller.id, true, "read");
+  const viewed = await f.call("get_workflow_run", { runId: other0.run.id });
+  assert.equal(viewed.run.id, other0.run.id);
+  assert.equal("recoveryChoices" in viewed, false, "read-only callers get no executable request");
+  f.registry.setSessionControlEnabled(f.caller.id, false, "read");
+  f.registry.setSessionControlEnabled(f.caller.id, true);
+
+  // Permissions are unchanged: another session's run is not readable, so not offered either.
+  const other = f.seed();
+  f.registry.setSessionControlEnabled(f.caller.id, false);
+  await f.call("get_workflow_run", { runId: other.run.id }, /Control other sessions|session control/i);
+  await f.call("trigger_workflow_action", { request: { ...request, runId: other.run.id } }, /Control other sessions|session control/i);
+});
+
+test("an oversized stopped run keeps its recovery choices in the too-large fallback, only with the flag on", async (t) => {
+  const f = await fixture(t);
+  const { run } = f.seed(f.caller.id);
+  const evidence = { patch: '"\\'.repeat(300_000) };
+  for (let round = 3; round <= 7; round++) {
+    const id = randomUUID();
+    f.store.createRepairSubmission({ id, runId: run.id, round, triggerSource: "manual", triggerKey: id,
+      context: {}, evidence, now: Date.now() });
+  }
+  f.store.blockForRoundLimit(f.store.getRun(run.id)!);
+  const read = async () => {
+    const result = await f.client.callTool({ name: "get_workflow_run", arguments: { runId: run.id } });
+    assert.equal(result.isError, true);
+    return JSON.parse((result.content as Array<{ text: string }>)[0]!.text);
+  };
+  const setFlag = overrideFeatureFlag(t, WORKFLOW_SESSION_RECOVERY_FLAG_ID, false);
+  const off = await read();
+  assert.equal(off.code, "workflow_run_detail_too_large");
+  assert.equal("recoveryChoices" in off, false);
+
+  setFlag(true);
+  const on = await read();
+  assert.equal(on.code, "workflow_run_detail_too_large");
+  assert.equal(on.recoveryChoices.runId, run.id);
+  assert.equal(on.recoveryChoices.choices[0].mode, "session");
+  assert.ok(Buffer.byteLength(JSON.stringify(on)) < 32_000, "the fallback stays small");
 });
 
 test("valid-state scenarios successfully execute every advertised MCP workflow action", () => {

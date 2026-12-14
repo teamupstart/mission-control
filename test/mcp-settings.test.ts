@@ -493,6 +493,8 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       const found = await call(claude, { operation: "find", query: "replies in the inbox" }) as { matches: Array<{ key: string }> };
       for (const key of keys) assert.ok(found.matches.some(match => match.key === key), key);
       const before = getVoiceConfig().spokenReplies;
+      // Nothing in this suite chooses a scope, so the read is the default: spoken requests only.
+      assert.equal((await call(claude, { ...get, key: "voice.spokenReplies.replyScope" }) as { value: unknown }).value, "voice");
       for (const key of keys) {
         const read = await call(claude, { ...get, key }) as { value: unknown };
         assert.equal(read.value, before[key.slice("voice.spokenReplies.".length) as keyof typeof before], key);

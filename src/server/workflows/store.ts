@@ -636,6 +636,7 @@ export const WORKFLOW_TABLES = [
   "workflow_expired_submission_receipts",
   "workflow_expired_review_owners",
   "workflow_runs",
+  "workflow_recovery_notes",
   "workflow_submissions",
   "workflow_repository_artifacts",
   "workflow_repository_manifest_objects",
@@ -9972,6 +9973,35 @@ export class WorkflowStore {
           ORDER BY id DESC LIMIT 1
         ) WHERE event_kind='binding_reattached'`).get(runId);
     return row ? { priorNoteKey: String(row.priorNoteKey), noteKey: String(row.noteKey) } : null;
+  }
+
+  /**
+   * Claim the one recovery note for a stop of a run. `true` exactly once per (run, phase, round),
+   * across restarts: the primary key is the dedupe, so a re-evaluated run answers `false`.
+   */
+  claimRecoveryNote(runId: string, phase: string, round: number, now = Date.now()): boolean {
+    return this.transact(db => db.prepare(
+      "INSERT OR IGNORE INTO workflow_recovery_notes (run_id, phase, round, sent_at) VALUES (?, ?, ?, ?)",
+    ).run(runId, phase, round, now).changes === 1);
+  }
+
+  /**
+   * Whether the run has already recorded this request id on an event or a submission trigger.
+   * Reads the tables, not the 200-event page a run detail carries, so a retry on a long run still
+   * finds the grant it made.
+   */
+  runRecordedRequest(runId: string, requestId: string): boolean {
+    return this.transact(db =>
+      db.prepare("SELECT 1 FROM workflow_events WHERE run_id=? AND json_valid(payload_json) AND json_extract(payload_json, '$.requestId') = ? LIMIT 1").get(runId, requestId) !== undefined
+      // A trigger key is the request id itself or ends `:<request id>`; never a mere substring.
+      || db.prepare("SELECT 1 FROM workflow_submissions WHERE run_id=? AND (trigger_key = ? OR substr(trigger_key, -(length(?) + 1)) = ':' || ?) LIMIT 1").get(runId, requestId, requestId, requestId) !== undefined);
+  }
+
+  /** Whether this stop's note has already been queued. */
+  recoveryNoteRecorded(runId: string, phase: string, round: number): boolean {
+    return this.transact(db => db.prepare(
+      "SELECT 1 FROM workflow_recovery_notes WHERE run_id=? AND phase=? AND round=?",
+    ).get(runId, phase, round) !== undefined);
   }
 
   releaseUnusedRepositoryClaims(runId: string): void {

@@ -8,8 +8,10 @@ import test, { before, describe, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { serve } from "@hono/node-server";
 import type { FormCaptureSubscriber, FormCaptureUpdate } from "../src/server/voice/form-capture.ts";
+import { VoiceFormOwner } from "../src/server/voice/form-owner.ts";
 import { voiceHostTimeUs } from "../src/server/voice/host-clock.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "../src/shared/voice-custom-words.ts";
+import { dispatchForm, dispatchVoiceAction, type FormState } from "../src/shared/voice-form-targets.ts";
 import {
   VOICE_FORM_CAPTURE_HEADER, VOICE_FORM_CAPTURE_VERSION, VOICE_FORM_COVERAGE_ACK_TIMEOUT_MS, VOICE_FORM_ONSET_HEADER, VOICE_HELD_REVISION_HEADER,
   VOICE_HELLO_LAPSE_MS, VOICE_LISTENER_ID_HEADER, VOICE_LISTENER_PROTOCOL_VERSION,
@@ -654,8 +656,24 @@ test("four pending deadline checks can confirm and settling one frees a slot", a
 });
 
 for (const mode of ["direct", "daemon-directed"] as const) {
-  test(mode + " pauses retain one held capture and cannot bypass key-up or audio cutoff", async t => {
-    const f = fixture(t, claimFinal);
+  test(mode + " pauses retain one capture and Dispatch claims the command only after key-up", async t => {
+    const { createVoiceFormService } = await import("../src/server/voice/form-conversation.ts");
+    const { VoiceFormProviders } = await import("../src/server/voice/form-providers.ts");
+    const windowId = randomUUID();
+    const requests: string[] = [];
+    const service = createVoiceFormService({ providers: new VoiceFormProviders({
+      decisionSettings: () => ({ preference: "off", saved: {}, env: {} }),
+      model: () => null,
+    }) });
+    const owner = new VoiceFormOwner({
+      enabled: () => true, current: () => ({ windowId, focused: true, cards: [], formTargets: [dispatchForm.id] }),
+      confirm: async () => true, protected: () => false, editorClaimed: () => false,
+      open: scope => service.open(scope), request: (_window, reference) => requests.push(reference),
+      nowUs: () => voiceStateStore.hostNowUs(),
+      cover: (deadline, signal) => voiceStateStore.beginFormDeadlineCheck(deadline, signal),
+    });
+    const f = fixture(t, update => owner.receive(update));
+    t.after(() => owner.dispose());
     await config({ listeningMode: "push-to-talk", backend: "fluidaudio", showTranscript: false, muted: false });
     applyFeatureFlagIntent({ kind: "flag", id: "voice-local-holds", enabled: mode === "direct" });
     t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "voice-local-holds", enabled: false }); });
@@ -663,6 +681,23 @@ for (const mode of ["direct", "daemon-directed"] as const) {
     assert.equal((await shell(f.now())).status, 200);
     const armed = await directive();
     assert.equal(!!armed.localHold, mode === "direct");
+    assert.equal(owner.receive({ id: "opening", onsetUs: f.now(), atUs: f.now(), phase: "final", speech: "ended",
+      text: "Dispatch", capability: "activity", sequence: 1, held: false, releaseVerified: false, replacement: false }), true);
+    await until(() => requests.length === 1, "Dispatch opens");
+    const opening = requests.shift()!;
+    const binding = owner.exchange({ kind: "take", reference: opening, windowId });
+    assert.ok(binding && binding !== true && binding.kind === "open");
+    const fields = dispatchForm.fields;
+    const draft: FormState = {
+      snapshot: { formId: dispatchForm.id, version: 4, fields: [
+        { ...fields.repository, id: "repository", version: 1, value: "demo", options: [{ id: "demo", label: "Demo" }] },
+        { ...fields.kind, id: "kind", version: 2, value: "ship", options: [{ id: "ship", label: "Ship" }] },
+        { ...fields.intent, id: "intent", version: 3, value: "Fix login" },
+        { ...fields.labels, id: "labels", version: 4, value: "" },
+      ] },
+      actions: [dispatchVoiceAction("dispatch", true)],
+    };
+    assert.equal(owner.exchange({ kind: "snapshot", reference: opening, windowId, instance: binding.instance, ...draft }), true);
     f.move(10_000);
     const press = f.now();
     let revision: string;
@@ -686,7 +721,7 @@ for (const mode of ["direct", "daemon-directed"] as const) {
     const premature = new AbortController();
     const id = randomUUID();
     let responded = false;
-    const attempt = final(revision, "Steve held words", id, onset, f.now(), undefined, premature.signal)
+    const attempt = final(revision, "send it", id, onset, f.now(), undefined, premature.signal)
       .then(response => { responded = true; return response; });
     if (mode === "daemon-directed") {
       await new Promise<void>(resolve => setImmediate(resolve));
@@ -700,7 +735,7 @@ for (const mode of ["direct", "daemon-directed"] as const) {
     const release = f.now();
     if (mode === "daemon-directed") assert.equal((await shell(f.now(), undefined, release)).status, 200);
     const localRelease = mode === "direct" ? release : undefined;
-    const clipped = await final(revision, "Steve held words", id, onset, release + 1000, localRelease);
+    const clipped = await final(revision, "send it", id, onset, release + 1000, localRelease);
     assert.deepEqual(await clipped.json(), { accepted: false });
     assert.equal(clipped.headers.get(VOICE_RELEASE_TIME_HEADER), String(release / 1000));
     assert.equal(f.events.at(-1)?.phase, "pause");
@@ -709,7 +744,7 @@ for (const mode of ["direct", "daemon-directed"] as const) {
     // pass the tail sample so the release cutoff is the only reason to refuse it.
     f.move(2_000);
     const previous = f.events.slice();
-    const words: VoiceFormActivity = { stream, onsetUs: onset, sequence: 5, phase: "words", atUs: release + 1000, text: "Steve held preview" };
+    const words: VoiceFormActivity = { stream, onsetUs: onset, sequence: 5, phase: "words", atUs: release + 1000, text: "submit" };
     assert.equal(await activity(revision, words), false, "private words beyond key-up are refused");
     assert.deepEqual(f.events, previous);
     const inBounds = { ...words, atUs: release - 1000 };
@@ -718,10 +753,18 @@ for (const mode of ["direct", "daemon-directed"] as const) {
       ...previous.at(-1), phase: "words", atUs: inBounds.atUs, sequence: words.sequence, text: words.text,
     }]);
 
-    assert.deepEqual(await (await final(revision, "Steve held words", id, onset, release - 1000, localRelease)).json(), { accepted: true });
+    assert.deepEqual(requests, [], "the recognized preview still cannot execute before the final");
+    assert.deepEqual(await (await final(revision, "send it", id, onset, release - 1000, localRelease)).json(), { accepted: true });
     assert.equal(f.events.at(-1)?.phase, "final");
     assert.equal(f.events.at(-1)?.releaseVerified, true);
     assert.equal(new Set(f.events.map(event => event.id)).size, 1);
+    assert.equal(requests.length, 1);
+    const execution = owner.exchange({ kind: "take", reference: requests[0]!, windowId });
+    assert.ok(execution && execution !== true && execution.kind === "execute");
+    const claim = { kind: "claim" as const, reference: execution.attempt, windowId, instance: execution.instance, ...draft,
+      binding: { target: "dispatch" as const, submissionDigest: "a".repeat(64) } };
+    assert.equal(owner.exchange(claim), true);
+    assert.equal(owner.exchange(claim), undefined);
   });
 }
 
@@ -795,6 +838,7 @@ for (const beyondRelease of [false, true]) {
     // speech uses the later window on which the detector confirms the onset.
     const delayWindows = 1;
     const uploads: { speechOnset: string | null; formOnset: string | null; accepted: boolean }[] = [];
+    const probes: { speechOnset: number; formOnset: string | null }[] = [];
     let pressed = false;
     let releaseUs: number | undefined;
     let ordinaryId: string | undefined;
@@ -804,6 +848,12 @@ for (const beyondRelease of [false, true]) {
         pressed = true;
         f.move(10_000);
         assert.equal((await shell(f.now(), f.now())).status, 200);
+      }
+      if (request.pathname === "/voice/listener/speech") {
+        const event = JSON.parse(String(init.body));
+        if (event.phase !== "finish") probes.push({
+          speechOnset: event.speechStartUs, formOnset: new Headers(init.headers).get(VOICE_FORM_ONSET_HEADER),
+        });
       }
       if (request.pathname !== "/voice/utterances") return app.request(url, init);
       const wire = new Headers(init.headers);
@@ -837,6 +887,8 @@ for (const beyondRelease of [false, true]) {
     assert.deepEqual(f.events.map(event => event.phase), ["start", "final"]);
     assert.ok(start?.onsetUs !== undefined && settled && releaseUs !== undefined);
     const ordinaryOnset = start.onsetUs + frameUs;
+    assert.ok(probes.length > 0);
+    for (const probe of probes) assert.deepEqual(probe, { speechOnset: ordinaryOnset, formOnset: String(start.onsetUs) });
     assert.equal(settled.id, beyondRelease ? ordinaryId : start.id,
       beyondRelease ? "the final uses the ordinary ID when the private onset is beyond key-up" : "the authorized final settles the private capture");
     assert.equal(settled.onsetUs, beyondRelease ? ordinaryOnset : start.onsetUs);

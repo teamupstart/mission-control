@@ -1016,6 +1016,9 @@ export function useEventStream(): MissionState {
         case "voice_dictation":
           if (msg.windowId === windowId) window.dispatchEvent(new CustomEvent("voice-dictation", { detail: msg }));
           break;
+        case "voice_form_request":
+          if (msg.windowId === windowId) window.dispatchEvent(new CustomEvent("voice-form-request", { detail: msg }));
+          break;
         case "voice_dictation_probe":
           if (msg.windowId === windowId) window.dispatchEvent(new CustomEvent("voice-dictation-probe", { detail: msg }));
           break;

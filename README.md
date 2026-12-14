@@ -266,6 +266,9 @@ preferences through their Settings owners. Trust grants, credentials and actions
 confirmation stay with the operator. Turn off access in Trust to revoke it for running sessions.
 [Skills and settings](docs/skills-and-settings.md#let-a-session-change-the-theme)
 
+With the [Resident loop settings preview](docs/residents.md#resident-loop-settings-preview), a
+resident can find profiles by name and change its own active hours and default wake cadence.
+
 ## Mission Control skills
 
 On a new installation, Mission Control enables its shipped skills for Claude Code, Codex,

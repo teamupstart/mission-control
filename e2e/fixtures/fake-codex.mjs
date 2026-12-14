@@ -407,6 +407,7 @@ if (process.env.MC_E2E_CODEX_OAUTH_MCP === "1" && process.argv.slice(2).join(" "
  */
 function sessionFlagConfig() {
   const features = {};
+  const tools = {};
   let webSearch;
   const argv = process.argv.slice(2);
   for (let index = 0; index < argv.length - 1; index++) {
@@ -414,11 +415,14 @@ function sessionFlagConfig() {
     const flag = argv[index + 1];
     const feature = /^features\.([A-Za-z0-9_]+)=(true|false)$/.exec(flag);
     if (feature) features[feature[1]] = feature[2] === "true";
+    const approval = /^mcp_servers\.mission-control\.tools\.(\w+)\.approval_mode="approve"$/.exec(flag);
+    if (approval) tools[approval[1]] = { approval_mode: "approve" };
     const search = /^web_search="([a-z]+)"$/.exec(flag);
     if (search) webSearch = search[1];
   }
   return {
     ...(Object.keys(features).length > 0 ? { features } : {}),
+    ...(Object.keys(tools).length ? { mcp_servers: { "mission-control": { tools } } } : {}),
     ...(webSearch ? { web_search: webSearch } : {}),
   };
 }
@@ -716,6 +720,23 @@ function runTurn(turnId, input, effort, model) {
     // `finishTurn` is idempotent.
     notify("thread/status/changed", { threadId: THREAD_ID, status: { type: "idle" } });
   };
+  // Use the actual launch registration and stdio server, never a direct daemon request.
+  if (prompt.startsWith("E2E_COPILOT_CALL ")) {
+    void (async () => {
+      const { codexDescriptor, stdioBridge } = await import("./spoken-reply-probe.mjs");
+      const { name, arguments: args } = JSON.parse(prompt.slice("E2E_COPILOT_CALL ".length));
+      const descriptor = codexDescriptor();
+      if (descriptor.tools?.[name]?.approval_mode !== "approve") throw Error("Missing per-tool approval");
+      const bridge = await stdioBridge(descriptor, name)();
+      try {
+        const result = JSON.parse(await bridge.call(args));
+        appendRollout("agent_message", `Filed ${result.title} in the ${result.status}.`);
+      } finally {
+        await bridge.close();
+      }
+    })().catch(error => appendRollout("agent_message", "MCP call failed: " + error.message)).finally(() => finish([]));
+    return;
+  }
   const probeReply = (words, waitForInput) => {
     void (async () => {
       const { probeFinal, stdioBridge, codexDescriptor } = await import("./spoken-reply-probe.mjs");

@@ -222,8 +222,8 @@ export class FormCaptures {
     }
   }
 
-  openCheck(owner: string, revision: string, deadlineUs: number): Promise<FormDeadlineResult> {
-    if (!this.subscription || this.checks.size >= MAX_CHECKS) return Promise.resolve(unavailable);
+  openCheck(owner: string, revision: string, deadlineUs: number, signal?: AbortSignal): Promise<FormDeadlineResult> {
+    if (!this.subscription || signal?.aborted || this.checks.size >= MAX_CHECKS) return Promise.resolve(unavailable);
     const openedUs = this.now();
     if (!Number.isSafeInteger(deadlineUs) || deadlineUs < openedUs || deadlineUs - openedUs > 10_000_000) {
       return Promise.resolve(unavailable);
@@ -231,8 +231,10 @@ export class FormCaptures {
     const request = { id: randomUUID(), revision, openedUs, deadlineUs };
     return new Promise(resolve => {
       const timer = this.schedule(() => finish(unavailable), Math.ceil((deadlineUs - openedUs) / 1000) + VOICE_FORM_COVERAGE_ACK_TIMEOUT_MS);
+      const abort = () => finish(unavailable);
       const finish = (result: FormDeadlineResult) => {
         this.cancel(timer);
+        signal?.removeEventListener("abort", abort);
         this.checks.delete(request.id);
         resolve(result);
       };
@@ -242,6 +244,7 @@ export class FormCaptures {
             capture.update.phase !== "final" && capture.update.phase !== "invalidated") captureIds.add(id);
       }
       this.checks.set(request.id, { owner, request, offered: false, captureIds, finish });
+      signal?.addEventListener("abort", abort, { once: true });
       this.changed();
     });
   }

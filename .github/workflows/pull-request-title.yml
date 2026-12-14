@@ -2,11 +2,15 @@ name: Pull request title
 
 # Release Please reads the commit subject GitHub creates from a merged pull request. Validate the
 # title on every event that can change that subject, including a title edit after an earlier green
-# check. `pull_request_target` loads this workflow from the trusted base branch, and the script is
-# also checked out from the base SHA, so a pull request cannot weaken its own gate. A new validator
-# starts running only after the pull request that introduced it has landed on the base branch.
+# check. This runs on `pull_request`, not `pull_request_target`: GitHub restricts the latter on
+# public repositories unless an Actions policy allows it, and a restricted run ends in
+# `startup_failure` with no jobs. The validator script is still checked out from the base SHA, so a
+# pull request cannot change the script that judges its title. The workflow file itself now comes
+# from the pull request's merge commit, so a pull request can edit this file to skip the check.
+# That is accepted: the title job needs no secrets and only `contents: read`, and the Release
+# workflow rechecks every subject that lands on `main`.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize, reopened]
 
 permissions:

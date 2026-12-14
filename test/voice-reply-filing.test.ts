@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { claimNextPendingTurn, createPendingTurn, openDb, retireDeliveredPendingTurnKey } from "../src/server/db.ts";
+import { claimNextPendingTurn, createPendingTurn, getAppConfig, openDb, retireDeliveredPendingTurnKey, setAppConfig } from "../src/server/db.ts";
+import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
 import type { AnnouncementJob } from "../src/server/voice/speech.ts";
 import { REPLY_DAY_MS, REPLY_IN_CONVERSATION, REPLY_IN_INBOX, REPLY_MORE_IN_INBOX } from "../src/shared/voice-replies.ts";
 import { announcementKey } from "../src/shared/voice-announcements.ts";
@@ -206,8 +207,27 @@ test("the outcome deadline files a line that never settles, and a restart files 
   assert.equal(state("restart"), "filed");
 });
 
-test("scope: each value admits exactly its requests (R8)", async t => {
+test("an unset scope reads as spoken requests only: a typed request whose line was handed off files nothing, a spoken one files", async t => {
   const f = await fixture(t);
+  // Nothing stored for the scope, as on an install that never chose one.
+  const stored = getVoiceConfig();
+  const { replyScope: _unset, ...unset } = stored.spokenReplies;
+  setAppConfig(APP_CONFIG_ENTRIES.voice, { ...stored, spokenReplies: unset });
+  assert.equal("replyScope" in (getAppConfig(APP_CONFIG_ENTRIES.voice) as { spokenReplies: object }).spokenReplies, false);
+  assert.equal(getVoiceConfig().spokenReplies.replyScope, "voice");
+  request(f, "typed-cued-default", { kind: "work", channel: "typed" });
+  openDb().prepare("INSERT INTO voice_announcements (event_key, claimed_at, handed_at) VALUES (?, 1, 2)")
+    .run(announcementKey.final("session:" + f.sessionId, "typed-cued-default"));
+  assert.equal(play(f.jobs.at(-1)!, "finished"), REPLY_IN_CONVERSATION, "out of scope: the cue says the conversation");
+  assert.equal(state("typed-cued-default"), undefined, "handed off, but typed: no Reply");
+  request(f, "spoken-default", { kind: "work", channel: "voice" });
+  assert.equal(play(f.jobs.at(-1)!, "finished"), REPLY_IN_INBOX);
+  assert.equal(state("spoken-default"), "filed");
+  assert.deepEqual(listed(f), ["spoken-default"]);
+});
+
+test("scope: each value admits exactly its requests (R8)", async t => {
+  const f = await fixture(t, { replyScope: "voice-and-cued" });
   const typedCue = (id: string) => {
     request(f, id, { kind: "work", channel: "typed" });
     return f.jobs.at(-1)!;

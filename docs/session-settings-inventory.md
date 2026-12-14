@@ -173,6 +173,7 @@ follow the dashboard's feature and build gates.
 | Trust and workflow matrix | 3 | Protected and operational | Staging rows, batch grants and Check arming are operator controls. |
 | Topbar and app preferences | 3 | Read/write and operational | Away stall detection and its three thresholds use Away config. Away presence, Keep Awake, pause, focus and priority are live machine actions. Expanded Board columns and view overrides belong to the window that created them. A session supplies no dashboard window identity. |
 | Library and resident configuration | 3 | Protected and operational | Resident skill paths choose instructions loaded into future sessions. MCP commands, env values, profiles, permissions and Library definitions have dedicated authority and lifecycle flows. |
+| Resident loop schedule | 3 | Read/write for the owning resident, read-only otherwise | With `resident-loop-settings` enabled, `residents.<profile-id>.loopSchedule` exposes active hours and default wake cadence. Profile revisions version the replacement. Built-in self-edits save schedule-only overrides on their shipped defaults. |
 
 ## Implementation decisions
 

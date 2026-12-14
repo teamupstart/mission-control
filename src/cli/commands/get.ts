@@ -117,6 +117,7 @@ export const command: CommandSpec = {
   name: "get",
   summary: "List the named values commands accept",
   usage: USAGE,
+  completion: { flags: SPECS, positionals: [{ values: CATALOG_NAMES }] },
   owner: "P10",
   implemented: true,
   run: async (argv, io: CliIo) => {

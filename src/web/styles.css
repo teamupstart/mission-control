@@ -13925,6 +13925,33 @@ button.dispatch-guided-rung .dispatch-guided-num {
   opacity: 0.4;
   cursor: not-allowed;
 }
+.dispatch-voice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding-block: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.dispatch-voice strong { color: var(--fg); }
+.dispatch-voice small {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--panel);
+  font-family: var(--mono);
+}
+.dispatch-voice-warning { color: var(--attention); }
+.dispatch-voice-submission {
+  border-top: 1px solid var(--border);
+  justify-content: space-between;
+}
+.dispatch-modal [data-voice-unsure] {
+  outline: 2px solid var(--attention);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
 .dispatch-body {
   display: flex;
   flex-direction: column;

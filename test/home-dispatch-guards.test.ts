@@ -12,6 +12,7 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const {
   "POST /voice/listener/form-activity": formActivity,
   "POST /voice/listener/form-coverage": formCoverage,
+  "POST /api/voice/forms": formExchange,
   ...oracle
 } = JSON.parse(readFileSync(join(root, "test/fixtures/route-surface.json"), "utf8")) as Record<string, string>;
 
@@ -35,14 +36,22 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   const isDispatch = (key: string) => key.split(" ")[1]?.startsWith("/dispatch/") === true;
   const dispatch = Object.keys(oracle).filter(isDispatch);
   // 17 (with `GET /dispatch/sessions` and its live form `GET /dispatch/sessions/stream`), plus editable intent's GET and POST /dispatch/tasks/:taskId/intent, its
-    // POST /dispatch/tasks/:taskId/intent-stop-asking and POST /dispatch/tasks/:taskId/adopt-intent, and
-    // `GET /dispatch/catalog/:name` for `mctl get`.
-  assert.equal(dispatch.length, 22);
+  // POST /dispatch/tasks/:taskId/intent-stop-asking and POST /dispatch/tasks/:taskId/adopt-intent, and
+  // `GET /dispatch/catalog/:name` for `mctl get`, and `GET /dispatch/residents/profile-defaults` and
+  // `POST /dispatch/residents/profiles` for `mctl resident create`,
+  // `GET /dispatch/open-targets` and `GET /dispatch/open-acks/:nonce` for `mctl open`, and `POST /dispatch/run` and `GET /dispatch/runs/:taskId` for `mctl run`,
+  // and `GET /dispatch/runs/:taskId/events` for `mctl run --watch`.
+  // The two routes of `mctl complete` and `mctl kill` (`GET /dispatch/sessions/:id/end-plan` and
+  // `POST /dispatch/sessions/:id/end`).
+  // `GET /dispatch/residents/profiles` and `POST /dispatch/residents/profiles/:id/launch` for `mctl resident ls` and `start`.
+  // `GET /dispatch/workers/:workerSessionId/launch-context` for a headless dispatcher reading a worker's launch context.
+  assert.equal(dispatch.length, 34);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
-  // Pin the two private capture additions explicitly so the historical digest still checks all other routes.
+  // Pin the private capture and form routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
   assert.equal(formActivity, voiceDisabled, "POST /voice/listener/form-activity");
   assert.equal(formCoverage, voiceDisabled, "POST /voice/listener/form-coverage");
+  assert.equal(formExchange, voiceDisabled, "POST /api/voice/forms");
   // The entries outside /dispatch include the 418 `main` records, plus the four flag-gated routes
   // of task shaping (the three /api/shaping routes, refreshed when one last changed, and
   // `GET /api/tasks/:id/shaping`), the three flag-gated session control request routes
@@ -220,10 +229,14 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The background service adds GET /api/service, whose body is host-dependent (fields only), and the
   // POST /api/service/{install,restart,uninstall} routes, which refuse a non-loopback request with 403.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 608);
+  assert.equal(others.length, 610);
+  // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
+  // answers 404 with headless mode off.
+  // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
+  // dialog's confirm button, which answers 404 for an unknown session.
   // The automation spend validator now lists voice:form-fill among its accepted roles.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "7063add84d6f197d9149dd560f2454643b578726455497c3e5575821eecb8226");
+    "080bcd1214c57990591dced171a3dcee808bfc8d650b323c98c367051f15cef5");
 });
 
 function sourceFiles(dir: string): string[] {

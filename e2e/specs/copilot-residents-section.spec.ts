@@ -76,6 +76,11 @@ test("Copilot's daily wake starts without active hours and a chosen schedule per
   await startCopilot(daemon);
   await page.goto(`${daemon.baseURL}/#/residents/${encodeURIComponent(PROFILE_ID)}`);
   const editor = copilotEditor(page);
+  const sources = editor.getByRole("region", { name: "MCP servers" });
+  await expect(sources.getByRole("radio", { name: "All native sources (not pinned)" })).toBeChecked();
+  await expect(sources.getByRole("checkbox", { name: "Disable claude.ai connectors" })).not.toBeChecked();
+  await capture(sources, "copilot-native-default");
+  await sources.getByRole("radio", { name: "Pinned at launch" }).check();
   const hours = editor.getByRole("region", { name: "Active hours", exact: true });
   const toggle = hours.getByRole("checkbox", { name: "Sleep outside active hours" });
   await expect(toggle).not.toBeChecked();
@@ -87,6 +92,7 @@ test("Copilot's daily wake starts without active hours and a chosen schedule per
   )).overrides.schedule?.enabled).toBe(true);
   await page.reload();
   await expect(toggle).toBeChecked();
+  await expect(sources.getByRole("radio", { name: "Pinned at launch" })).toBeChecked();
 });
 
 test("the flag on starts Copilot, shown only in its own section of the Residents page", async ({ dashboard: page, daemon }) => {

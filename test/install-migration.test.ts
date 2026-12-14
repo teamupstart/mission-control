@@ -465,3 +465,48 @@ test('relocation accepts the former canonical identity and normalization to the 
   assert.equal((await runMigration(plan, f.ports, {policy: f.policy})).committed, true);
   assert.equal(migrationReceipt(f.stateDirectory).repo, CANONICAL_REPO);
 });
+
+// The opt-in background service on the relocation (protocol 1) transaction: same order as in place.
+const SERVICE_JOBS = ['com.mission-control.foreman', 'com.mission-control.daemon'];
+function withService(f: ReturnType<typeof fixture>) {
+  const ports = f.ports as unknown as Record<string, unknown>;
+  const at = (label: string) => f.events.push(label + ':' + (readMigrationJournal(f.stateDirectory, f.policy)?.service?.state ?? 'none'));
+  Object.assign(ports, {
+    suspendService: async () => { f.events.push('service-stop'); return {jobs: SERVICE_JOBS, failures: []}; },
+    stopService: async () => { at('service-stop-recorded'); return {ok: true, failures: []}; },
+    resumeService: async () => { at('service-start'); return {ok: true, failures: []}; },
+    waitForBundle: async () => { at('bundle-empty'); },
+  });
+}
+
+test('relocation stops and records the service before the waits and restarts it from the target before launch', async (t) => {
+  const f = fixture(t);
+  withService(f);
+  const result = await runMigration(f.plan, f.ports, {policy: f.policy});
+  assert.equal(result.committed, true, result.error);
+  assert.deepEqual(f.events, ['parent-gone', 'service-stop', 'bundle-empty:stopped', 'daemon-gone', 'service-start:restarted-from-target', 'launch-target', 'ready']);
+});
+
+test('a failed relocation stops the service before the rollback and starts it from the retained source before it reopens', async (t) => {
+  const f = fixture(t);
+  withService(f);
+  f.ports.waitForReady = async () => { throw new Error('target exited'); };
+  const result = await runMigration(f.plan, f.ports, {policy: f.policy});
+  assert.equal(result.committed, false);
+  assert.deepEqual(f.events.slice(f.events.indexOf('launch-target')), ['launch-target',
+    'service-stop-recorded:restarted-from-target', 'stop-target', 'service-start:restarted-from-source', 'launch-source']);
+  assert.equal(readMigrationJournal(f.stateDirectory, f.policy)?.service?.state, 'restarted-from-source');
+});
+
+test('crash recovery of an uncommitted relocation stops the recorded jobs and starts them from the source', async (t) => {
+  const f = fixture(t);
+  withService(f);
+  f.ports.checkpoint = (stage) => { if (stage === 'target-launched') throw Object.assign(new Error('crash'), {migrationCrash: true}); };
+  await assert.rejects(runMigration(f.plan, f.ports, {policy: f.policy}), /crash/);
+  f.events.length = 0;
+  f.ports.checkpoint = undefined;
+  const journal = await recoverMigration(f.stateDirectory, f.ports, {policy: f.policy});
+  assert.equal(journal?.stage, 'restored');
+  assert.deepEqual(f.events.filter((e) => e.startsWith('service-') || e === 'launch-source'),
+    ['service-stop-recorded:restarted-from-target', 'service-start:restarted-from-source', 'launch-source']);
+});

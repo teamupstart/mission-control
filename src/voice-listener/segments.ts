@@ -173,7 +173,7 @@ export function recordingSegments(samples: Float32Array, createVad: (endOfSpeech
             // At the endpoint, playback already has the complete segment to decode.
             if (preview && detected) {
               speechStartUs = previewOnset;
-              await preview.update(speechStartUs, samples.subarray(pendingStart, offset));
+              await preview.update(speechStartUs, samples.subarray(pendingStart, offset), formActivity?.onsetUs);
             }
             observe?.({ preview: "audio", onset: previewOnset,
               samples: vad.isEmpty() ? samples.subarray(pendingStart, offset) : undefined });

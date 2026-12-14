@@ -14,7 +14,24 @@ const framingFailures = [
   "no response",
 ] as const;
 
-async function fixture(mode: "success" | "vendor-error" | "wrong-cwd" | "wrong-initial-cwd" | "lost-turn" | "ack-only" | "stuck-turn" | typeof framingFailures[number]) {
+type FixtureMode = "success" | "vendor-error" | "wrong-cwd" | "wrong-initial-cwd" | "lost-turn" | "ack-only" | "stuck-turn"
+  | "reported-worktree" | "reload-fallback" | "effort-fallback" | "missing-settings"
+  | "oversized-supported-efforts" | "oversized-disabled-efforts" | typeof framingFailures[number];
+
+const fixtureSessionId = "factory-fixture-session";
+const fixtureModels = [
+  {
+    id: "fixture-model", displayName: "Fixture Model",
+    supportedReasoningEfforts: ["low", "medium", "high"], disabledReasoningEfforts: ["medium"],
+  },
+  {
+    id: "custom:fixture-model-0", displayName: "Custom Fixture Model", supportedReasoningEfforts: ["none"],
+  },
+  { id: "fixture-disabled", displayName: "Disabled Fixture Model", disabled: true },
+  { id: "fixture-legacy", displayName: "Fixture Model Without Effort Metadata" },
+];
+
+async function fixture(mode: FixtureMode) {
   const root = await realpath(tempDir("factory-sdk-"));
   const cwd = join(root, "checkout");
   const home = join(root, "home");
@@ -35,14 +52,14 @@ assert.deepEqual(process.argv.slice(2), [
 ]);
 
 const mode = ${JSON.stringify(mode)};
-const sessionId = "factory-fixture-session";
+const sessionId = ${JSON.stringify(fixtureSessionId)};
 const session = { messages: [] };
-const settings = { modelId: "fixture-model", reasoningEffort: "low" };
+const defaults = { modelId: "fixture-model", reasoningEffort: "low" };
+let settings = defaults;
 let initialized = false;
-const models = [{
-  id: "fixture-model", displayName: "Fixture Model", shortDisplayName: "Fixture",
-  modelProvider: "anthropic", supportedReasoningEfforts: ["low"], defaultReasoningEffort: "low",
-}];
+const models = ${JSON.stringify(fixtureModels)};
+if (mode === "oversized-supported-efforts") models[0].supportedReasoningEfforts = Array(65).fill("low");
+if (mode === "oversized-disabled-efforts") models[0].disabledReasoningEfforts = Array(65).fill("medium");
 
 createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params, factoryApiVersion, factoryProtocolVersion } = JSON.parse(line);
@@ -79,17 +96,30 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       console.log(JSON.stringify({ jsonrpc: "2.0", method: "droid.session_notification", params: {} }));
       result = { models };
       break;
-    case "droid.initialize_session":
+    case "droid.initialize_session": {
       initialized = true;
       assert.equal(params.cwd, process.cwd());
       assert.equal(params.autoRejectPermissionRequests, true);
-      result = { sessionId, session, settings };
+      const model = models.find(({ id }) => id === (params.modelId ?? defaults.modelId));
+      settings = {
+        modelId: model?.id ?? defaults.modelId,
+        reasoningEffort: mode === "effort-fallback" ? defaults.reasoningEffort
+          : params.reasoningEffort ?? model?.supportedReasoningEfforts?.[0] ?? defaults.reasoningEffort,
+      };
+      result = {
+        sessionId, session, settings,
+        worktree: mode === "reported-worktree" ? { path: process.cwd() } : undefined,
+      };
       break;
+    }
     case "droid.load_session":
       assert.equal(params.sessionId, sessionId);
       assert.equal(params.autoRejectPermissionRequests, true);
-      result = { session, settings, cwd: mode === "wrong-cwd" || (initialized && mode === "wrong-initial-cwd")
-        ? process.env.HOME : process.cwd() };
+      result = {
+        session,
+        settings: mode === "missing-settings" ? undefined : mode === "reload-fallback" ? defaults : settings,
+        cwd: mode === "wrong-cwd" || (initialized && mode === "wrong-initial-cwd") ? process.env.HOME : process.cwd(),
+      };
       break;
     case "droid.add_user_message": {
       assert.equal(params.queuePlacement, "end_of_turn");
@@ -133,7 +163,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 `, { mode: 0o700 });
   return {
     options: { cwd, home, executable, apiKey: testKey },
-    async calls(): Promise<Array<{ method: string; pid: number }>> {
+    async calls(): Promise<Array<{ method: string; params: Record<string, unknown>; pid: number }>> {
       const raw = await readFile(tracePath, "utf8");
       return raw.trim().split("\n").map((line) => JSON.parse(line));
     },
@@ -149,7 +179,7 @@ test("discovers models and opens and resumes through Droid's stdio protocol", as
   });
   const { options, calls } = await fixture("success");
   const models = await listFactoryModels(options);
-  assert.deepEqual(models.map(({ id }) => id), ["fixture-model"]);
+  assert.deepEqual(models, fixtureModels);
   await probeFactorySession(options);
   const requests = await calls();
   assert.deepEqual(requests.map(({ method }) => method), [
@@ -159,7 +189,122 @@ test("discovers models and opens and resumes through Droid's stdio protocol", as
   ]);
   const children = new Set(requests.map(({ pid }) => pid));
   assert.equal(children.size, 3);
+  for (const { params } of requests) {
+    assert.equal(Object.hasOwn(params, "modelId"), false);
+    assert.equal(Object.hasOwn(params, "reasoningEffort"), false);
+  }
   for (const pid of children) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+});
+
+test("selects and verifies a catalog model and reasoning effort in the same child before sending a turn", async () => {
+  const { options, calls } = await fixture("reported-worktree");
+  const outcome = await withFactorySession({ ...options, model: "fixture-model", reasoningEffort: "high" },
+    ({ sendText }) => sendText("offline turn"));
+  assert.equal(outcome, "completed");
+  const requests = await calls();
+  assert.deepEqual(requests.map(({ method }) => method), [
+    "droid.list_models", "droid.initialize_session", "droid.add_user_message", "droid.close_session",
+  ]);
+  assert.deepEqual(requests[1]?.params, {
+    machineId: "default", cwd: options.cwd, autoRejectPermissionRequests: true, disableBuiltinSkills: true,
+    modelId: "fixture-model", reasoningEffort: "high",
+  });
+  assert.equal(new Set(requests.map(({ pid }) => pid)).size, 1);
+});
+
+test("allows a model-only catalog custom ID and an effort-only selection on Droid's default model", async () => {
+  const { options, calls } = await fixture("success");
+  assert.equal(await withFactorySession({ ...options, model: "custom:fixture-model-0" }, async ({ id }) => id), fixtureSessionId);
+  assert.equal(await withFactorySession({ ...options, reasoningEffort: "high" }, async ({ id }) => id), fixtureSessionId);
+  const initializations = (await calls()).filter(({ method }) => method === "droid.initialize_session");
+  assert.deepEqual(initializations.map(({ params }) => [params.modelId, params.reasoningEffort]), [
+    ["custom:fixture-model-0", undefined], [undefined, "high"],
+  ]);
+});
+
+test("rejects unavailable model IDs and reasoning efforts without opening a session", async (t) => {
+  const unavailable = [
+    { model: "" },
+    { model: "FIXTURE-MODEL" },
+    { model: "custom:unknown" },
+    { model: "fixture-disabled" },
+    { model: "fixture-legacy", reasoningEffort: "low" },
+    { model: "fixture-model", reasoningEffort: "max" },
+    { model: "fixture-model", reasoningEffort: "medium" },
+  ];
+  for (const selection of unavailable) {
+    await t.test(JSON.stringify(selection), async () => {
+      const { options, calls } = await fixture("success");
+      let entered = false;
+      await assert.rejects(withFactorySession({ ...options, ...selection }, async () => { entered = true; }),
+        /unavailable/);
+      assert.equal(entered, false);
+      const requests = await calls();
+      assert.deepEqual(requests.map(({ method }) => method), ["droid.list_models"]);
+      for (const { pid } of requests) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    });
+  }
+});
+
+test("checks an effort-only selection against the effective model's policy", async () => {
+  const { options, calls } = await fixture("success");
+  let entered = false;
+  await assert.rejects(withFactorySession({ ...options, reasoningEffort: "medium" }, async () => { entered = true; }),
+    /The selected reasoning effort is unavailable for the Factory model/);
+  assert.equal(entered, false);
+  assert.deepEqual((await calls()).map(({ method }) => method), [
+    "droid.list_models", "droid.initialize_session", "droid.load_session", "droid.close_session",
+  ]);
+});
+
+test("rejects oversized supported or disabled effort lists from Droid", async (t) => {
+  for (const mode of ["oversized-supported-efforts", "oversized-disabled-efforts"] as const) {
+    await t.test(mode, async () => {
+      const { options, calls } = await fixture(mode);
+      await assert.rejects(listFactoryModels(options), /Factory model discovery failed/);
+      assert.deepEqual((await calls()).map(({ method }) => method), ["droid.list_models"]);
+    });
+  }
+});
+
+test("rejects missing or changed settings in the session that would run the turn", async (t) => {
+  for (const mode of ["reload-fallback", "effort-fallback", "missing-settings"] as const) {
+    await t.test(mode, async () => {
+      const { options, calls } = await fixture(mode);
+      let entered = false;
+      await assert.rejects(withFactorySession({ ...options, model: "custom:fixture-model-0", reasoningEffort: "none" },
+        async () => { entered = true; }), /Droid did not confirm the requested Factory model settings/);
+      assert.equal(entered, false);
+      const requests = await calls();
+      assert.deepEqual(requests.map(({ method }) => method), [
+        "droid.list_models", "droid.initialize_session", "droid.load_session", "droid.close_session",
+      ]);
+    });
+  }
+});
+
+test("keeps unpinned probes compatible with a Droid response that omits session settings", async () => {
+  const { options } = await fixture("missing-settings");
+  await probeFactorySession(options);
+});
+
+test("checks explicit pins on resume without changing the stored session settings", async () => {
+  const { options, calls } = await fixture("success");
+  const resume = { ...options, resumeId: fixtureSessionId, model: "fixture-model" };
+  const restored = await withFactorySession({ ...resume, reasoningEffort: "low" }, async ({ id }) => id);
+  assert.equal(restored, fixtureSessionId);
+  let entered = false;
+  await assert.rejects(withFactorySession({ ...resume, reasoningEffort: "high" }, async () => { entered = true; }),
+    /Droid did not confirm the requested Factory model settings/);
+  assert.equal(entered, false);
+  const requests = await calls();
+  assert.deepEqual(requests.map(({ method }) => method), [
+    "droid.list_models", "droid.load_session", "droid.close_session",
+    "droid.list_models", "droid.load_session", "droid.close_session",
+  ]);
+  for (const { params } of requests.filter(({ method }) => method === "droid.load_session")) {
+    assert.deepEqual(params, { sessionId: fixtureSessionId, autoRejectPermissionRequests: true, disableBuiltinSkills: true });
+  }
 });
 
 test("refuses missing credentials or executable before talking to Droid", async () => {

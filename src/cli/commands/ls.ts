@@ -1,4 +1,3 @@
-import { isAbsolute, resolve } from "node:path";
 import { AGENT_IDENTITY } from "../../shared/agent.ts";
 import {
   NOT_IN_REPOSITORY_CODE,
@@ -10,6 +9,7 @@ import { AGENT_TYPES, type AgentType } from "../../shared/types.ts";
 import { parseArgs, type FlagSpec } from "../args.ts";
 import { readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
 import { matchChoice, type Choice } from "../present/choices.ts";
+import { absolutePath } from "../resolve/named.ts";
 import { emitJson, usageError } from "../present/output.ts";
 import { colorFor } from "../present/style.ts";
 import { sessionTable } from "./ls-table.ts";
@@ -55,10 +55,7 @@ const notInRepositoryMessage = (cwd: string): string =>
  * somewhere else and would resolve `./packages/app` against its own directory.
  */
 function repoFilterValue(value: string, io: Pick<CliIo, "cwd" | "env">): string {
-  if (!repoFilterIsPath(value)) return value;
-  const home = io.env.HOME ?? io.env.USERPROFILE;
-  const expanded = home && (value === "~" || value.startsWith("~/")) ? home + value.slice(1) : value;
-  return isAbsolute(expanded) ? expanded : resolve(io.cwd, expanded);
+  return repoFilterIsPath(value) ? absolutePath(value, io) : value;
 }
 
 /** Where to start a session: the command the series is building, and the dashboard that works today. */
@@ -74,6 +71,7 @@ export const command: CommandSpec = {
   name: "ls",
   summary: "List the live sessions Mission Control knows",
   usage: USAGE,
+  completion: { flags: SPECS, values: { output: { values: ["wide"] } } },
   owner: "P10",
   implemented: true,
   run: async (argv, io: CliIo) => {
@@ -157,6 +155,14 @@ export const command: CommandSpec = {
       wide, color, now: (io.now ?? Date.now)(), maxWidth: io.columns,
     });
     io.stdout(`${lines.join("\n")}\n`);
+    const waiting = rows.filter((row) => row.needsYou);
+    if (waiting.length > 0 && io.stdoutIsTty === true) {
+      // The inbox is answered in Mission Control, so the marker points at the hand-off.
+      // The id, quoted for a shell: a name can hold spaces and can be shared, an id is neither.
+      const first = waiting[0]!;
+      const quoted = "'" + first.sessionId.replace(/'/g, "'\\''") + "'";
+      io.stderr(waiting.length + (waiting.length === 1 ? " session needs" : " sessions need") + " you, starting with " + first.name + ". Run `mctl open " + quoted + "` to answer in Mission Control.\n");
+    }
     if (dropped.length > 0) io.stderr(`mctl ls: ${io.columns} columns is too narrow for -o wide; left out ${dropped.join(", ")}. Widen the terminal or use --json.\n`);
     return 0;
   },

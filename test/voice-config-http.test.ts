@@ -316,6 +316,31 @@ test("the schema upgrade replaces only the stored legacy default and preserves l
   assert.equal(read(), '{"hotkey":"ctrl+alt+m"}', "selecting the old chord after upgrading survives restart");
 });
 
+test("the schema upgrade keeps every stored reply scope, a voice-and-cued chosen before it included; only an unset scope reads as voice", t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  upgradeDatabaseToCurrentSchema(db);
+  const save = db.prepare("INSERT OR REPLACE INTO app_config(key, value) VALUES ('voice', ?)");
+  const read = () => String(db.prepare("SELECT value FROM app_config WHERE key = 'voice'").get()!.value);
+  // A deliberate selection and a default an earlier save wrote look the same, so each stored value
+  // is the operator's and survives the upgrade byte for byte.
+  const stored = [
+    '{"muted":true,"spokenReplies":{"reports":false,"replyScope":"voice-and-cued","replyRetentionDays":3}}',
+    '{"spokenReplies":{"replyScope":"all"}}',
+    '{"spokenReplies":{"replyScope":"voice"}}',
+    '{"spokenReplies":{"reports":true}}',
+  ];
+  for (const value of stored) {
+    save.run(value);
+    // From before the voice-config rewrite (schema 63), so every voice-row migration runs over it.
+    db.exec("PRAGMA user_version = 62");
+    upgradeDatabaseToCurrentSchema(db);
+    assert.equal(read(), value, value);
+  }
+  const scope = (value: string) => VoiceConfigSchema.parse(JSON.parse(value)).spokenReplies.replyScope;
+  assert.deepEqual(stored.map(scope), ["voice-and-cued", "all", "voice", "voice"], "chosen scopes kept; the unset one is the new default");
+});
+
 const readProviderRevision = async () => {
   const read = await json("/api/voice/config", "GET", undefined, { "x-voice-provider-revision": "read" });
   return (await read.json() as { providerRevision: string }).providerRevision;

@@ -6,7 +6,9 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
 [Resident names on cards](residents.md#finding-a-resident) (`resident-card-names`),
 [Resident model fallback](residents.md#model-fallback-preview) (`resident-model-fallback`),
+[Resident loop settings](residents.md#resident-loop-settings-preview) (`resident-loop-settings`, opt-in),
 [Voice addressing](voice.md) (`voice`),
+[Voice form fill](voice.md#voice-form-fill-preview) (`voice-form-fill`),
 [Voice first-preview hold](voice.md#first-preview-hold-preview) (`voice-first-preview-hold`),
 [Voice prefix recovery](voice.md#prefix-recovery-preview) (`voice-prefix-recovery`) and
 [Voice card fill without a name](voice.md#card-fill-without-a-name-preview) (`voice-card-fill`) and
@@ -16,6 +18,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Speaker overlay](voice.md#speaker-overlay-preview) (`voice-speaker-overlay`) and
 [Task proposal card](headless-mode.md#the-task-proposal-card-preview) (`task-proposal-card`) and
 [Spoken answer length](voice.md#spoken-answer-length-preview) (`voice-answer-length`) and
+[Workflow recovery from sessions](workflows.md#recovery-from-a-session-preview) (`workflow-session-recovery`) and
 [Achievements](achievements.md) (`achievements`) and
 [Copilot](copilot.md) (`copilot`) and
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`) and
@@ -47,6 +50,11 @@ See [Pull Request workflow phases](workflows.md#pull-request-actions).
 
 **Enterprise package recommendations** (`enterprise-packages`) lists packages under each coding
 agent in Setup. Organizations can deploy their own [JSON catalog](enterprise-packages.md).
+
+**Voice form fill** needs Voice addressing and an explicit choice on its own switch.
+Enable all and Alpha updates leave it off. Only the operator can opt in to sending speech,
+the four eligible Dispatch fields and available choices to model providers. Turning off either
+flag stops active filling in every window and leaves the draft available for manual editing.
 
 ## What's new cards
 
@@ -333,6 +341,7 @@ authority require an operator. Each new feature flag declares its session policy
 | `pooled-ignored-sweep` | default-on | Ignored file sweep on native lease return and check reuse | [Worktree sweep](worktrees-and-checks.md#ignored-file-sweep) |
 | `lease-owned-slot-state` | preview | Native pool slots keep only their prepared layer between leases: every other top-level ignored entry is deleted at return and before a reused slot's next lease, the prepared-layer record and its self-healing, the skipped legacy Go scan for checks, the main checkout's Git-ignored `.env` files copied into every lease as lease output, and **Rebuild layer** with each slot's layer in Settings > Worktrees; automatic rebuild and replacement of lease-free quarantined slots, quarantined slots left out of pool capacity, the archive hold for task slots and the pool rebuild notice; and proved check runs reporting their own result when hand-back fails. On, it takes precedence over `pooled-ignored-sweep` for native slots; disposable Git checkouts keep the sweep. Off, native slots follow the sweep, quarantines wait for an operator, stored layer records and rebuild history are kept | [Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state-preview) |
 | `workflow-decision-recording` | preview | Direct decision recording in the desktop run's Intent tab and its write endpoint | [Workflow decisions](workflows.md#operator-decision-cutoff) |
+| `workflow-session-recovery` | preview | A hidden note to the session that owns a blocked or spent workflow run, the `recoveryChoices` on `get_workflow_run`, and the withdrawal of the session's open question once the dashboard acts first. Off, no note is sent and no new field appears | [Recovery from a session](workflows.md#recovery-from-a-session-preview) |
 | `bug-fix-inspector` | preview | Built-in Bug Fix Inspector profile discovery and new launches | [Residents](residents.md#built-in-residents) |
 | `inspector-review-recovery` | opt-in preview | One operator grant per exhausted GitHub pull request | [Inspector review allowance](inspector-and-shipping.md#recover-an-exhausted-review-allowance-preview) |
 | `headless-mode` | preview | Dispatch from a Claude Code terminal session | [Feature flags](#feature-flags) (above) |

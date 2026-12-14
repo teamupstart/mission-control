@@ -469,6 +469,8 @@ export class VoiceStateStore {
   private readonly formCaptures = new FormCaptures(() => this.hostNowUs(), (fn, ms) => this.schedule(fn, ms),
     timer => (this.deps.clearTimer ?? clearTimeout)(timer as NodeJS.Timeout), () => this.publish());
 
+  get formCaptureActive() { return this.formCaptures.active; }
+
   subscribeFormCapture(receive: FormCaptureSubscriber) {
     return this.formCaptures.subscribe(receive);
   }
@@ -479,6 +481,10 @@ export class VoiceStateStore {
       ? listener.formActivity ? "activity" : "final-only" : "unavailable";
   }
 
+  formCaptureOwner() {
+    return this.captureListener()?.ownerId ?? undefined;
+  }
+
   private formCheckRevision() {
     if (!this.formCaptures.active || this.formCaptureCapability() !== "activity") return;
     const directive = this.directive();
@@ -486,10 +492,10 @@ export class VoiceStateStore {
     if (directive.capture && directive.captureRevision && this.lastDirective?.issuedHostUs !== undefined) return directive.captureRevision;
   }
 
-  beginFormDeadlineCheck(deadlineUs: number): Promise<FormDeadlineResult> {
+  beginFormDeadlineCheck(deadlineUs: number, signal?: AbortSignal): Promise<FormDeadlineResult> {
     const revision = this.formCheckRevision();
     const owner = this.captureListener()?.ownerId;
-    return owner && revision ? this.formCaptures.openCheck(owner, revision, deadlineUs) : Promise.resolve({ kind: "unavailable" });
+    return owner && revision ? this.formCaptures.openCheck(owner, revision, deadlineUs, signal) : Promise.resolve({ kind: "unavailable" });
   }
 
   formCaptureDirective(owner: string | undefined, offer = false) {
@@ -525,6 +531,10 @@ export class VoiceStateStore {
 
   invalidateFormCapture(revision: string | undefined, onsetUs?: number) {
     if (this.formCaptures.active) this.formCaptures.invalidateRevision(this.formRevision(revision), onsetUs);
+  }
+
+  formCaptureId(owner: string | undefined, submitted: string | undefined, onset: number | string) {
+    return JSON.stringify([owner, this.formRevision(submitted), onset]);
   }
 
   // Called only after the ordinary endpoint verifies the capture and (for a hold) the release.

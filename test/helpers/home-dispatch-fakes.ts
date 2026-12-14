@@ -18,7 +18,16 @@ import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { z, type ZodType } from "zod";
 import { CATALOG_SCHEMAS } from "../../src/shared/home-dispatch-catalog.ts";
+import { CliResidentLaunchAnswerSchema, ResidentProfileCreatedSchema, ResidentProfileDefaultsAnswerSchema, ResidentRosterAnswerSchema } from "../../src/shared/home-dispatch-resident-profiles.ts";
+import { OpenAckStatusSchema, OpenTargetListSchema } from "../../src/shared/home-dispatch-open.ts";
+import { RunAnswerSchema, RunStatusSchema } from "../../src/shared/home-dispatch-run.ts";
+import {
+  SessionEndPlanSchema,
+  SessionEndRequestSchema,
+  SessionEndResultSchema,
+} from "../../src/shared/home-dispatch-end.ts";
 import { SessionListSchema } from "../../src/shared/home-dispatch-sessions.ts";
+import { NewResidentProfileSettingsSchema, residentNewProfileDefaults } from "../../src/shared/residents.ts";
 import { DispatchIntentAdoptSchema, DispatchIntentStopAskingSchema, IntentEditSchema } from "../../src/shared/protocol.ts";
 import {
   HOME_DISPATCH_ROUTES,
@@ -266,12 +275,42 @@ const CANNED_INTENT_CHANGE = {
   id: 1, objectiveVersion: 2, objective: "Fix logging", origin: "operator_edit", actor: "mctl", clicked: true, createdAt: 1_700_000_004_000,
 };
 
+const CANNED_PROFILE_CREATED = {
+  profile: {
+    id: "profile-1", name: "Doc Gardener", revision: 1, archivedAt: null, createdAt: 1_700_000_006_000, updatedAt: 1_700_000_006_000,
+    settings: NewResidentProfileSettingsSchema.parse({ identity: { name: "Doc Gardener" }, instructions: { markdown: "Tend the docs." } }),
+  },
+};
+/** What `mctl run` reads back: a started task and where its launch stands. */
+const CANNED_RUN_PLAN = {
+  kind: { value: "ship", label: "ship", default: true },
+  repo: { path: "/work/repo", name: "repo" },
+  afterWork: { value: null, label: "None", default: true },
+  provider: { value: "claude", label: "Claude Code", default: true },
+  model: { value: null, label: "harness default", default: true },
+  effort: { value: null, label: "harness default", default: true },
+};
+const CANNED_RUN_TASK = { id: "task-1", title: "Fix logging", callSign: "Granite" };
+const CANNED_RUN_ANSWER = { preview: false, plan: CANNED_RUN_PLAN, task: CANNED_RUN_TASK };
+const CANNED_RUN_END = { key: "end:done", at: 1, kind: "end", outcome: "done" };
+const CANNED_RUN_STATUS = { outcome: "running", taskStatus: "running", task: CANNED_RUN_TASK };
+
 /** One canned, schema-valid reply for every `/dispatch/*` route. */
 export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "POST /dispatch/sessions": json(CANNED_REGISTRATION),
   "GET /dispatch/sessions": json({ sessions: [] }),
   "GET /dispatch/sessions/stream": () => ({ raw: `data: ${JSON.stringify({ type: "snapshot", sessions: [] })}\n\n`, contentType: "text/event-stream" }),
+  "GET /dispatch/sessions/:id/end-plan": json({
+    action: "kill", sessionId: "session-1", name: "Nova", eligible: true, resident: false, managedEpisode: false,
+    dependents: [], killsTerminalHome: false, hasWorktrees: false, retroOffered: false, completeOffered: false, scout: false,
+  }),
+  "POST /dispatch/sessions/:id/end": json({ ok: true, action: "kill", sessionId: "session-1", name: "Nova", outcome: "killed", message: "Killed Nova." }),
   "GET /dispatch/catalog/:name": json({ kinds: [{ slug: "ship", name: "ship", default: true }] }),
+  "GET /dispatch/open-targets": json({ targets: [] }),
+  "GET /dispatch/open-acks/:nonce": json({ acknowledged: false }),
+  "POST /dispatch/run": json(CANNED_RUN_ANSWER),
+  "GET /dispatch/runs/:taskId": json(CANNED_RUN_STATUS),
+  "GET /dispatch/runs/:taskId/events": () => ({ raw: "data: " + JSON.stringify(CANNED_RUN_END) + "\n\n", contentType: "text/event-stream" }),
   "GET /dispatch/inbox": json(CANNED_INBOX),
   "POST /dispatch/answers": json(CANNED_RECEIPT),
   "GET /dispatch/config": json(CANNED_CONFIG),
@@ -282,11 +321,19 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "GET /dispatch/readiness": json(CANNED_READINESS),
   "GET /dispatch/residents": json(CANNED_RESIDENTS),
   "POST /dispatch/residents/:runId/:action": json({}),
+  "GET /dispatch/residents/profile-defaults": json({ defaults: residentNewProfileDefaults() }),
+  "POST /dispatch/residents/profiles": json(CANNED_PROFILE_CREATED),
+  "GET /dispatch/residents/profiles": json({ profiles: [] }),
+  "POST /dispatch/residents/profiles/:id/launch": json({
+    state: "launched", profileId: "profile-1", profileName: "Doc Gardener", revision: 1, runId: "run-1", taskId: "task-1",
+    callSign: "Nova", mode: "on-call", repository: null, controlSessions: false, controlSurface: null, error: null,
+  }),
   "GET /dispatch/tasks/:taskId/transcript": json(CANNED_TRANSCRIPT),
   // The stream carries the existing `transcriptStreamHandler`'s frames. P2 serves only its idle
   // ping; the phase that reads the stream (P9, P10) overrides it with real frames.
   "GET /dispatch/tasks/:taskId/transcript/stream": () => ({ raw: "event: ping\ndata: \n\n", contentType: "text/event-stream" }),
   "GET /dispatch/tasks/:taskId/launch-context": json({ sessionId: "session-1", bytes: 0, sections: [] }),
+  "GET /dispatch/workers/:workerSessionId/launch-context": json({ sessionId: "session-1", bytes: 0, sections: [] }),
   "POST /dispatch/tasks/:taskId/send": json({ ok: true, at: 1_700_000_003_000 }),
   "GET /dispatch/tasks/:taskId/intent": json({
     goal: CANNED_INTENT_GOAL, history: [CANNED_INTENT_CHANGE], opening: "Fix logging", steering: [],
@@ -310,7 +357,15 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "POST /dispatch/sessions": HomeSessionRegistrationAnswerSchema,
   "GET /dispatch/sessions": SessionListSchema,
   "GET /dispatch/sessions/stream": null,
+  "GET /dispatch/sessions/:id/end-plan": SessionEndPlanSchema,
+  "POST /dispatch/sessions/:id/end": SessionEndResultSchema,
   "GET /dispatch/catalog/:name": z.union(Object.values(CATALOG_SCHEMAS) as unknown as [ZodType, ZodType]),
+  "GET /dispatch/open-targets": OpenTargetListSchema,
+  "GET /dispatch/open-acks/:nonce": OpenAckStatusSchema,
+  "POST /dispatch/run": RunAnswerSchema,
+  "GET /dispatch/runs/:taskId": RunStatusSchema,
+  // A stream, not a JSON answer: its frames are checked against `RunWatchEventSchema` in `mctl-run-watch.test.ts`.
+  "GET /dispatch/runs/:taskId/events": null,
   "GET /dispatch/inbox": HomeDispatchInboxSchema,
   "POST /dispatch/answers": HomeDispatchReceiptSchema,
   "GET /dispatch/config": HomeDispatchConfigSchema,
@@ -321,9 +376,14 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "GET /dispatch/readiness": CodexReadinessSchema,
   "GET /dispatch/residents": HomeDispatchResidentsSchema,
   "POST /dispatch/residents/:runId/:action": HomeDispatchResidentActionResultSchema,
+  "GET /dispatch/residents/profile-defaults": ResidentProfileDefaultsAnswerSchema,
+  "POST /dispatch/residents/profiles": ResidentProfileCreatedSchema,
+  "GET /dispatch/residents/profiles": ResidentRosterAnswerSchema,
+  "POST /dispatch/residents/profiles/:id/launch": CliResidentLaunchAnswerSchema,
   "GET /dispatch/tasks/:taskId/transcript": HomeDispatchTranscriptSchema,
   "GET /dispatch/tasks/:taskId/transcript/stream": null,
   "GET /dispatch/tasks/:taskId/launch-context": HomeDispatchLaunchContextSchema,
+  "GET /dispatch/workers/:workerSessionId/launch-context": HomeDispatchLaunchContextSchema,
   "POST /dispatch/tasks/:taskId/send": HomeDispatchSendResultSchema,
   "GET /dispatch/tasks/:taskId/intent": HomeDispatchIntentReadSchema,
   "POST /dispatch/tasks/:taskId/intent": HomeDispatchIntentEditResultSchema,
@@ -334,6 +394,7 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
 /** The request body each POST route accepts. The fake answers 400 to one that does not parse. */
 export const ROUTE_REQUEST_SCHEMAS: Partial<Record<FakeRouteKey, ZodType>> = {
   "POST /dispatch/sessions": HomeSessionRegistrationSchema,
+  "POST /dispatch/sessions/:id/end": SessionEndRequestSchema,
   "POST /dispatch/answers": HomeDispatchAnswerRequestSchema,
   "POST /dispatch/dispatch-options": HomeDispatchOptionsRequestSchema,
   "POST /dispatch/drafts": HomeDispatchDraftCreateSchema,

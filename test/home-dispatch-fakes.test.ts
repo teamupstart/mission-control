@@ -28,6 +28,7 @@ const BODIES: Partial<Record<FakeRouteKey, unknown>> = {
     sessionId: FAKE_SESSION_ID, harness: "claude", cwd: "/fake/repo", clientVersion: "2.1.329", source: "startup",
     entrypoint: null, interactive: true, beforeFirstPrompt: true, launcherDisabled: false,
   },
+  "POST /dispatch/sessions/:id/end": { action: "kill" },
   "POST /dispatch/answers": { action: "answer", taskId: "mc-91c2", reviewId: "review-1", sessionId: FAKE_SESSION_ID, option: "Keep" },
   "POST /dispatch/dispatch-options": { sessionId: FAKE_SESSION_ID, cwd: "/fake/repo", entry: "command" },
   "POST /dispatch/drafts": { sessionId: FAKE_SESSION_ID, kind: "ship" },

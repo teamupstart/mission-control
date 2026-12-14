@@ -131,23 +131,84 @@ export const HOME_DISPATCH_MIN_MOD_API = 1;
 
 export type DispatchIntent = "now" | "backlog";
 
-const NAMES_MISSION_CONTROL = /\bmission[ -]control\b|\bmc\b/i;
-const SCHEDULE_WORD = /\b(?:schedule|backlog|later|queue|park)\b/i;
-const RUN_VERB = /\b(?:run|start|kick\s+off|send|dispatch|hand|delegate)\b/i;
+const NAMES_MISSION_CONTROL = /\bmission[ -]control\b|\bmc\b/gi;
+const SCHEDULE_WORD = /\b(?:schedule|backlog|later|queue|park)\b/gi;
+const RUN_VERB = /\b(?:run|start|kick\s+off|send|dispatch|hand|delegate)\b/gi;
+const WORD = /[\p{L}\p{N}_'-]+/gu;
+
+/** The most words that may sit between the Mission Control name and its trigger word. */
+export const DISPATCH_INTENT_MAX_WORD_GAP = 6;
+
+/** Drops text that quotes or mentions things instead of asking: fenced code, inline code and `>` quoted lines. */
+function withoutQuotedText(prompt: string): string {
+  // Fences are block-level: an opener starts a line (up to three spaces in), and only a line of the
+  // same marker, at least as long, followed by nothing but whitespace closes it. An unclosed fence
+  // runs to the end. A backtick opener cannot carry a backtick in its info string, so ```a``` is inline.
+  const kept: string[] = [];
+  let fence: { marker: string; length: number } | null = null;
+  for (const line of prompt.split("\n")) {
+    if (fence) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (close && close[1]![0] === fence.marker && close[1]!.length >= fence.length) fence = null;
+      continue;
+    }
+    const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (open && !(open[1]![0] === "`" && open[2]!.includes("`"))) {
+      fence = { marker: open[1]![0]!, length: open[1]!.length };
+      continue;
+    }
+    if (!/^\s*>/.test(line)) kept.push(line);
+  }
+  // Inline code opens and closes with backtick runs of equal length; an unmatched run stays as text.
+  return kept.join("\n").replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, " ");
+}
+
+/** Whether a name is handed work: it follows in/into/to/via/through (and an article), an ask-style verb, or it opens the sentence as an address. */
+function addressed(sentence: string, start: number, end: number): boolean {
+  const before = sentence.slice(0, start);
+  if (/\b(?:in|into|to|via|through|ask|tell|have|let)\s+(?:(?:the|my|our|your|a)\s+)?$/i.test(before)) return true;
+  // "Put this on the Mission Control backlog": a filing verb, then on, then the backlog as the destination.
+  if (/\b(?:put|add|file|save|park|queue|move|place|list)\b.*\bon\s+(?:(?:the|my|our|your)\s+)?$/i.test(before) && /^(?:['’]s)?\s*backlog\b/i.test(sentence.slice(end))) return true;
+  // "Schedule this as a Mission Control task": the task-filing phrase.
+  if (/\bas\s+(?:(?:a|an|the|my|our|your)\s+)?$/i.test(before) && /^\s+(?:task|ticket|job|item|todo)\b/i.test(sentence.slice(end))) return true;
+  // "Use Mission Control to run this": an explicit hand-off.
+  if (/\buse\s+(?:(?:the|my|our|your)\s+)?$/i.test(before) && /^\s*to\b/i.test(sentence.slice(end))) return true;
+  return before.trim() === "" && /^\s*,/.test(sentence.slice(end));
+}
+
+/** Whether a name and a trigger in one sentence sit within the word gap of each other, in either order. */
+function nearby(sentence: string, trigger: RegExp): boolean {
+  const spans = (re: RegExp): Array<[number, number]> => [...sentence.matchAll(re)].map((m) => [m.index, m.index + m[0].length]);
+  const names = spans(NAMES_MISSION_CONTROL);
+  const triggers = spans(trigger);
+  for (const [ns, ne] of names) {
+    if (!addressed(sentence, ns, ne)) continue;
+    for (const [ts, te] of triggers) {
+      const between = ne <= ts ? sentence.slice(ne, ts) : te <= ns ? sentence.slice(te, ns) : "";
+      if ((between.match(WORD)?.length ?? 0) <= DISPATCH_INTENT_MAX_WORD_GAP) return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Whether a prompt asks to run a task in Mission Control now or to save it for later (7.20).
  *
- * Pure and case-insensitive: it names Mission Control (`mission control`, `mission-control`,
- * or `MC` as a whole word), and then a schedule word gives `backlog`, else a run verb gives
- * `now`, else null. It lives here, in browser-safe shared code, because the mod runs it on the
- * prompt as typed and sends nothing to the daemon. P3 owns it; the home-session rules in
+ * Pure and case-insensitive. Fenced code, inline code and `>` quoted lines are ignored. The rest is
+ * split into sentences on `.`, `!` or `?` followed by whitespace, and on newlines (so periods in
+ * file names and versions stay inside a sentence). A sentence matches only when it names
+ * Mission Control (`mission control`, `mission-control`, or `MC` as a whole word) as the place the
+ * work goes (after in, into, to, via, through, ask, tell, have or let, or as an opening address
+ * such as "Mission Control, run this") and has a trigger word at most {@link DISPATCH_INTENT_MAX_WORD_GAP} words away, in either order. A schedule word gives
+ * `backlog`, else a run verb gives `now`, else null. Work that merely concerns Mission Control, such
+ * as building it, does not match. It lives here, in browser-safe shared code, because the mod runs it
+ * on the prompt as typed and sends nothing to the daemon. P3 owns it; the home-session rules in
  * `src/server/home-dispatch/sessions.ts` re-export it.
  */
 export function dispatchIntentFor(prompt: string): DispatchIntent | null {
-  if (!NAMES_MISSION_CONTROL.test(prompt)) return null;
-  if (SCHEDULE_WORD.test(prompt)) return "backlog";
-  if (RUN_VERB.test(prompt)) return "now";
+  const sentences = withoutQuotedText(prompt).split(/[.!?]+(?=\s|$)|\n+/);
+  if (sentences.some((sentence) => nearby(sentence, SCHEDULE_WORD))) return "backlog";
+  if (sentences.some((sentence) => nearby(sentence, RUN_VERB))) return "now";
   return null;
 }
 
@@ -766,6 +827,20 @@ export const HOME_DISPATCH_ROUTES = [
   // `mctl get`: the named values each option accepts, read from the registry that owns them
   // (`src/shared/home-dispatch-catalog.ts`).
   { method: "GET", path: "/dispatch/catalog/:name", owner: "P10" },
+  // `mctl open`: the sessions, tasks and resident profiles a link can open (`src/shared/home-dispatch-open.ts`).
+  { method: "GET", path: "/dispatch/open-targets", owner: "P10" },
+  // `mctl open`: whether the desktop app followed a link, by the one-time word it carried.
+  { method: "GET", path: "/dispatch/open-acks/:nonce", owner: "P10" },
+  // `mctl run`: create and start a task through the dashboard's checks, and read where it stands
+  // (`src/shared/home-dispatch-run.ts`).
+  { method: "POST", path: "/dispatch/run", owner: "P13" },
+  { method: "GET", path: "/dispatch/runs/:taskId", owner: "P13" },
+  // `mctl run --watch`: the task's timeline as server-sent events (`src/shared/home-dispatch-run-watch.ts`).
+  { method: "GET", path: "/dispatch/runs/:taskId/events", owner: "P13" },
+  // `mctl complete` and `mctl kill`: the facts the Kill and Complete dialogs state, and the one
+  // action that runs the dashboard's own routes (`src/shared/home-dispatch-end.ts`).
+  { method: "GET", path: "/dispatch/sessions/:id/end-plan", owner: "P10" },
+  { method: "POST", path: "/dispatch/sessions/:id/end", owner: "P10" },
   { method: "GET", path: "/dispatch/inbox", owner: "P4" },
   { method: "POST", path: "/dispatch/answers", owner: "P4" },
   { method: "GET", path: "/dispatch/config", owner: "P4" },
@@ -776,9 +851,18 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "GET", path: "/dispatch/readiness", owner: "P7" },
   { method: "GET", path: "/dispatch/residents", owner: "P9" },
   { method: "POST", path: "/dispatch/residents/:runId/:action", owner: "P9" },
+  // `mctl resident create`: the defaults a new profile takes, and the dashboard's own create
+  // (`src/shared/home-dispatch-resident-profiles.ts`).
+  { method: "GET", path: "/dispatch/residents/profile-defaults", owner: "P10" },
+  { method: "POST", path: "/dispatch/residents/profiles", owner: "P10" },
+  // `mctl resident ls` and `mctl resident start`: the roster with live status, and the dashboard's launch.
+  { method: "GET", path: "/dispatch/residents/profiles", owner: "P10" },
+  { method: "POST", path: "/dispatch/residents/profiles/:id/launch", owner: "P10" },
   { method: "GET", path: "/dispatch/tasks/:taskId/transcript", owner: "P9" },
   { method: "GET", path: "/dispatch/tasks/:taskId/transcript/stream", owner: "P9" },
   { method: "GET", path: "/dispatch/tasks/:taskId/launch-context", owner: "P9" },
+  // The same sections, for a worker named by its session id (what a headless dispatcher holds).
+  { method: "GET", path: "/dispatch/workers/:workerSessionId/launch-context", owner: "P9" },
   { method: "POST", path: "/dispatch/tasks/:taskId/send", owner: "P9" },
   // The editable intent's `mctl` door (docs/plans/editable-intent, phase 1).
   { method: "GET", path: "/dispatch/tasks/:taskId/intent", owner: "editable-intent" },

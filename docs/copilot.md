@@ -346,8 +346,12 @@ other key is refused, and those stay yours to edit in its profile. A wake turn c
 
 ## Connectors
 
-Copilot has no connectors or other MCP servers by default. You add them in its profile's MCP
-section on the Residents page. Before its first call to a connector, Copilot asks you once through
+On Claude Code, Copilot defaults to [all native sources](residents.md#all-native-sources),
+including plugin servers and claude.ai connectors. Under **Residents → Copilot → MCP servers**,
+choose **Pinned at launch** with inheritance off and no servers selected for Mission Control
+alone. Existing selections and explicit source overrides survive upgrades.
+
+Before its first call to a connector, Copilot asks you once through
 the inbox whether it may use it and what for. When you agree, it records the grant in its learner
 record and does not ask again. Grants are listed under **Connectors you allowed** in What Copilot
 knows about you, where **Forget** removes one, so Copilot asks again next time.
@@ -364,11 +368,12 @@ sees them.
   refused at call time. Instead Copilot runs with no connectors at all, on every turn, and the
   Codex tools that reach outside its sandbox are switched off.
 
-If you need connectors, use Copilot on Claude Code. The daemon keeps the primary's pinned
-connector definitions and secrets separate from Codex, including when Copilot starts directly
-on fallback. Returning to Claude Code uses those saved values even if you edited a server
-in the meantime. To pick up edits, restart Copilot on the updated configuration. If a secret
-or the original connector snapshot is missing, review the MCP settings and restart Copilot.
+The fallback reason explains why connectors are unavailable. Returning to Claude Code loads
+its current native sources again. Mission Control saves selected custom servers, or the whole
+set in pinned mode, separately for return, including when Copilot starts directly on Codex.
+Those definitions and secrets never go to Codex. A missing snapshot, missing credential or
+conflict with a native server blocks the return. Review the MCP settings and restart Copilot
+to pick up edits to the saved set.
 
 ## Copilot and Sidekick
 
@@ -409,6 +414,13 @@ cannot write files or reach the network, so they cannot reach the daemon. Its th
 the launch is refused unless Codex reports a read-only sandbox with no network. Its Mission MCP
 tools are the same fixed list, it has no connectors, and its conversation never continues in a
 terminal. A shell can still read files, which a Copilot on Claude Code cannot do.
+
+The private Codex configuration excludes the user’s MCP tables, including approvals saved
+in Setup. On launch and resume Mission Control sets and checks per-tool approvals for the
+restricted Mission Control server only. This lets `create_task`, `spoken_reply` and
+`request_input` reach the daemon on your turns. The daemon still checks the signed caller,
+the requested action and the wake restriction. Changing the native source mode does not grant
+these approvals.
 
 Codex tools that reach outside the sandbox by their own design start switched off, whatever your
 Codex configuration says: apps, plugins, the browser, computer use, local automation, sub-agents
@@ -471,7 +483,7 @@ publish plans or drive workflows. Its own Mission MCP server enforces the same l
 offers only those tools, refuses any other call, and sends no request until the session's
 credential is readable, so no call can arrive unidentified. Its launch and every resume
 pre-approve those tools, so none waits on a permission answer when Mission Control does not set a
-permission mode at dispatch. It has no connectors or other MCP servers unless you add them, and a
+permission mode at dispatch. Claude Code loads native connectors by default. A
 wake never calls one (see [Connectors](#connectors)).
 
 On Claude Code it also has none of its harness's built-in tools: no shell, no file reads or edits,

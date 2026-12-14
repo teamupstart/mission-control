@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 
@@ -608,6 +608,22 @@ async function settlePage(page: Page): Promise<void> {
   }
 }
 
+/**
+ * A third repository added to the indexed folder mid-test, under a name no other case in this
+ * worker has used: the folder and the bare origins beside it are shared by the worker's cases,
+ * and seeding a reused name pushes to an origin an earlier case already filled. Removed, origin
+ * and all, by `removeIndexedRepo` so later cases see two repositories again.
+ */
+let addedRepos = 0;
+function addIndexedRepo(): string {
+  addedRepos += 1;
+  return seedRepo(code, ["epsilon", process.pid, addedRepos].join("-"));
+}
+function removeIndexedRepo(repo: string): void {
+  rmSync(repo, { recursive: true, force: true });
+  rmSync(join(dirname(code), "origins", basename(repo) + ".git"), { recursive: true, force: true });
+}
+
 async function armAutopilot(daemon: DaemonHandle): Promise<void> {
   await api(daemon, "/api/foreman/config", {
     enabled: true,
@@ -1042,4 +1058,431 @@ test("an allowlist that changes and changes back leaves one retry chain, not two
   await expect.poll(() => betaReads).toBe(4);
   await settlePage(dashboard);
   expect(betaReads).toBe(4);
+});
+
+test("a rescan that changes the repository list while the card is open reads the folder offer again", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await turnOnTrustedFolders(dashboard, daemon);
+  // The form reads the daemon's last scan at once and a fresh rescan behind it. The rescan is held
+  // until the card has drawn from the first list, so the list then changes under an open form.
+  let releaseRescan!: () => void;
+  const rescanHeld = new Promise<void>((resolve) => { releaseRescan = resolve; });
+  let rescans = 0;
+  await dashboard.route(
+    (url) => url.pathname === "/api/repos" && url.searchParams.get("rescan") === "1",
+    async (route) => {
+      rescans += 1;
+      if (rescans === 1) await rescanHeld;
+      await route.fallback();
+    },
+  );
+  const betaOfferReads: number[] = [];
+  dashboard.on("response", (response) => {
+    const url = new URL(response.url());
+    if (url.pathname === "/api/trust/repositories" && url.searchParams.get("path") === beta) {
+      betaOfferReads.push(response.status());
+    }
+  });
+
+  const dialog = await fillDispatch(dashboard, beta, "Add a changelog entry for the new flag.");
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  await expect(card.getByRole("button", { name: FOLDER_BUTTON })).toBeVisible();
+  expect(betaOfferReads).toEqual([200]);
+
+  // A third repository lands in the indexed folder; the held rescan then answers with it. It is
+  // removed afterwards because the folder is shared with this worker's other cases.
+  const epsilon = addIndexedRepo();
+  try {
+    releaseRescan();
+    await expect(card.getByRole("button", { name: `Trust ${code} (3 repositories)` })).toBeVisible();
+    expect(betaOfferReads).toEqual([200, 200]);
+    await expect(card.getByRole("button", { name: FOLDER_BUTTON })).toHaveCount(0);
+    await expect(dialog.getByRole("button", { name: "Add to backlog" })).toBeEnabled();
+  } finally {
+    removeIndexedRepo(epsilon);
+  }
+});
+
+test("a refresh that fails keeps the offer already shown, and its retry updates it", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await dashboard.clock.install();
+  await turnOnTrustedFolders(dashboard, daemon);
+  // As above, the form's rescan is held so the repository list changes under an open card. The
+  // refresh that change triggers answers 503 once; its retry then reaches the daemon.
+  let releaseRescan!: () => void;
+  const rescanHeld = new Promise<void>((resolve) => { releaseRescan = resolve; });
+  let rescans = 0;
+  await dashboard.route(
+    (url) => url.pathname === "/api/repos" && url.searchParams.get("rescan") === "1",
+    async (route) => {
+      rescans += 1;
+      if (rescans === 1) await rescanHeld;
+      await route.fallback();
+    },
+  );
+  let betaReads = 0;
+  await dashboard.route(
+    (url) => url.pathname === "/api/trust/repositories",
+    async (route) => {
+      const path = new URL(route.request().url()).searchParams.get("path");
+      if (route.request().method() !== "GET" || path !== beta) return route.fallback();
+      betaReads += 1;
+      if (betaReads !== 2) return route.fallback();
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "could not tell whether it is a git repository" }),
+      });
+    },
+  );
+  const betaAnswers: number[] = [];
+  dashboard.on("response", (response) => {
+    const url = new URL(response.url());
+    if (url.pathname === "/api/trust/repositories" && url.searchParams.get("path") === beta) {
+      betaAnswers.push(response.status());
+    }
+  });
+
+  // Time stands still from here; only the step below moves it.
+  await dashboard.clock.pauseAt(Date.now() + 1_000);
+  const dialog = await fillDispatch(dashboard, beta, "Add a changelog entry for the new flag.");
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  await expect(card.getByRole("button", { name: FOLDER_BUTTON })).toBeVisible();
+  expect(betaAnswers).toEqual([200]);
+
+  const epsilon = addIndexedRepo();
+  try {
+    releaseRescan();
+    await expect.poll(() => betaAnswers).toEqual([200, 503]);
+    await settlePage(dashboard);
+    // The failed refresh keeps the offer the card already shows rather than hiding the card.
+    await expect(card.getByRole("button", { name: FOLDER_BUTTON })).toBeVisible();
+    await expect(card).toContainText(`${basename(beta)} is not trusted for Foreman`);
+
+    // One retry interval later the retry reaches the daemon and the card takes its answer.
+    await dashboard.clock.runFor(1_000);
+    await expect(card.getByRole("button", { name: `Trust ${code} (3 repositories)` })).toBeVisible();
+    expect(betaAnswers).toEqual([200, 503, 200]);
+  } finally {
+    removeIndexedRepo(epsilon);
+  }
+});
+
+test("pressing a folder button whose count is out of date trusts nothing until the new scope is confirmed", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await dashboard.clock.install();
+  await turnOnTrustedFolders(dashboard, daemon);
+  let releaseRescan!: () => void;
+  const rescanHeld = new Promise<void>((resolve) => { releaseRescan = resolve; });
+  let rescans = 0;
+  await dashboard.route(
+    (url) => url.pathname === "/api/repos" && url.searchParams.get("rescan") === "1",
+    async (route) => {
+      rescans += 1;
+      if (rescans === 1) await rescanHeld;
+      await route.fallback();
+    },
+  );
+  // beta's offer reads: 1 the first offer, 2 the refresh after the index change (fails, so the
+  // card keeps the old count), 3 the first press's re-read (fails), 4 the second press's re-read,
+  // 5 the third press's re-read (unchanged, so it trusts), then the refresh the grant causes.
+  let betaReads = 0;
+  await dashboard.route(
+    (url) => url.pathname === "/api/trust/repositories",
+    async (route) => {
+      const path = new URL(route.request().url()).searchParams.get("path");
+      if (route.request().method() !== "GET" || path !== beta) return route.fallback();
+      betaReads += 1;
+      if (betaReads !== 2 && betaReads !== 3) return route.fallback();
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "could not tell whether it is a git repository" }),
+      });
+    },
+  );
+
+  // Time stands still, so no retry interferes with the presses below.
+  await dashboard.clock.pauseAt(Date.now() + 1_000);
+  const dialog = await fillDispatch(dashboard, beta, "Add a changelog entry for the new flag.");
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  const stale = card.getByRole("button", { name: FOLDER_BUTTON });
+  await expect(stale).toBeVisible();
+
+  const epsilon = addIndexedRepo();
+  try {
+    releaseRescan();
+    await expect.poll(() => betaReads).toBe(2);
+    await settlePage(dashboard);
+    // The card still says two repositories, though the folder now holds three.
+    await expect(stale).toBeVisible();
+
+    await stale.click();
+    await expect(card.getByRole("alert")).toContainText("Could not confirm what");
+    expect(await allowlists(daemon)).toEqual({ foreman: [], workflows: [], inspector: [] });
+
+    await stale.click();
+    const current = card.getByRole("button", { name: `Trust ${code} (3 repositories)` });
+    await expect(current).toBeVisible();
+    await expect(card.getByRole("alert")).toContainText("now covers 3 repositories, so nothing was trusted yet");
+    expect(await allowlists(daemon)).toEqual({ foreman: [], workflows: [], inspector: [] });
+
+    expect(betaReads).toBe(4);
+    await current.click();
+    await expect.poll(() => allowlists(daemon)).toEqual({ foreman: [code], workflows: [code], inspector: [code] });
+  } finally {
+    removeIndexedRepo(epsilon);
+  }
+});
+
+test("the Live-delivery card reads its folder offer again when the repository list changes", async ({
+  dashboard,
+  daemon,
+}) => {
+  await turnOnTrustedFolders(dashboard, daemon);
+  let releaseRescan!: () => void;
+  const rescanHeld = new Promise<void>((resolve) => { releaseRescan = resolve; });
+  let rescans = 0;
+  await dashboard.route(
+    (url) => url.pathname === "/api/repos" && url.searchParams.get("rescan") === "1",
+    async (route) => {
+      rescans += 1;
+      if (rescans === 1) await rescanHeld;
+      await route.fallback();
+    },
+  );
+
+  const dialog = await fillDispatch(dashboard, alpha, "Bump the lint config.");
+  await dialog.getByRole("button", { name: "Dispatch now" }).click();
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  await expect(card).toContainText("This workflow uses Live delivery, which is not granted for this repository.");
+  await expect(card.getByRole("button", { name: FOLDER_BUTTON })).toBeVisible();
+
+  const epsilon = addIndexedRepo();
+  try {
+    releaseRescan();
+    await expect(card.getByRole("button", { name: `Trust ${code} (3 repositories)` })).toBeVisible();
+  } finally {
+    removeIndexedRepo(epsilon);
+  }
+});
+
+test("a repository cloned after the last scan is counted when the folder button is pressed", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await turnOnTrustedFolders(dashboard, daemon);
+  // The form's own rescan on open has answered before the clone, so nothing has scanned since.
+  const formRescan = dashboard.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname === "/api/repos" && url.searchParams.get("rescan") === "1";
+  });
+  const dialog = await fillDispatch(dashboard, beta, "Add a changelog entry for the new flag.");
+  await formRescan;
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  const shown = card.getByRole("button", { name: FOLDER_BUTTON });
+  await expect(shown).toBeVisible();
+
+  const epsilon = addIndexedRepo();
+  try {
+    // The card still says two; the press checks against a new scan and finds three.
+    await shown.click();
+    const current = card.getByRole("button", { name: `Trust ${code} (3 repositories)` });
+    await expect(current).toBeVisible();
+    await expect(card.getByRole("alert")).toContainText("now covers 3 repositories, so nothing was trusted yet");
+    await shoot(dashboard, card, "folder-scope-changed");
+    expect(await allowlists(daemon)).toEqual({ foreman: [], workflows: [], inspector: [] });
+
+    await current.click();
+    await expect.poll(() => allowlists(daemon)).toEqual({ foreman: [code], workflows: [code], inspector: [code] });
+  } finally {
+    removeIndexedRepo(epsilon);
+  }
+});
+
+test("a fresh read that answers with an unknown count cannot confirm a shown count, and trusts nothing", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await turnOnTrustedFolders(dashboard, daemon);
+  // The press-time read succeeds, but the daemon's fresh scan could not count the folder: the
+  // offer comes back with `repoCount: null`, which cannot confirm the two the card shows.
+  let freshReads = 0;
+  await dashboard.route(
+    (url) => url.pathname === "/api/trust/repositories" && url.searchParams.get("fresh") === "1",
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      freshReads += 1;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          repoRoot: beta,
+          grants: { foreman: false, workflows: false, inspector: false },
+          folder: { path: code, displayPath: code, repoCount: null },
+        }),
+      });
+    },
+  );
+
+  const dialog = await fillDispatch(dashboard, beta, "Add a changelog entry for the new flag.");
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  const shown = card.getByRole("button", { name: FOLDER_BUTTON });
+  await expect(shown).toBeVisible();
+
+  await shown.click();
+
+  await expect(card.getByRole("alert")).toContainText(`Could not confirm what ${code} covers right now, so nothing was trusted`);
+  expect(freshReads).toBe(1);
+  expect(await allowlists(daemon)).toEqual({ foreman: [], workflows: [], inspector: [] });
+  // The card keeps the count it can stand behind rather than adopting an unknown one.
+  await expect(shown).toBeVisible();
+  await expect(card.getByRole("button", { name: `Trust ${code}`, exact: true })).toHaveCount(0);
+});
+
+/** Answer every press-time fresh offer read for beta with `folder`, and count those reads. */
+async function stubFreshOffer(page: Page, folder: { path: string; displayPath: string; repoCount: number | null } | null) {
+  const reads = { count: 0 };
+  await page.route(
+    (url) => url.pathname === "/api/trust/repositories" && url.searchParams.get("fresh") === "1",
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      reads.count += 1;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ repoRoot: beta, grants: { foreman: false, workflows: false, inspector: false }, folder }),
+      });
+    },
+  );
+  return reads;
+}
+
+test("a fresh read that offers a different folder shows it to press and trusts nothing", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await turnOnTrustedFolders(dashboard, daemon);
+  const other = join(dirname(code), "elsewhere-folder");
+  const reads = await stubFreshOffer(dashboard, { path: other, displayPath: other, repoCount: 2 });
+
+  const dialog = await fillDispatch(dashboard, beta, "Add a changelog entry for the new flag.");
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  const shown = card.getByRole("button", { name: FOLDER_BUTTON });
+  await expect(shown).toBeVisible();
+
+  await shown.click();
+
+  // Same count, different folder: still a different scope, so nothing is written.
+  await expect(card.getByRole("alert")).toContainText(`${other} now covers 2 repositories, so nothing was trusted yet`);
+  await expect(card.getByRole("button", { name: `Trust ${other} (2 repositories)` })).toBeVisible();
+  await expect(shown).toHaveCount(0);
+  expect(reads.count).toBe(1);
+  expect(await allowlists(daemon)).toEqual({ foreman: [], workflows: [], inspector: [] });
+});
+
+test("a fresh read that no longer offers the folder says so and trusts nothing", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await turnOnTrustedFolders(dashboard, daemon);
+  const reads = await stubFreshOffer(dashboard, null);
+
+  const dialog = await fillDispatch(dashboard, beta, "Add a changelog entry for the new flag.");
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  const shown = card.getByRole("button", { name: FOLDER_BUTTON });
+  await expect(shown).toBeVisible();
+
+  await shown.click();
+
+  await expect(card.getByRole("alert")).toHaveText("That folder can no longer be offered, so nothing was trusted.");
+  // The folder button leaves with the offer; trusting the repository alone is still offered.
+  await expect(card.getByRole("button")).toHaveCount(1);
+  await expect(card.getByRole("button")).toHaveAccessibleName("Trust only this repository");
+  expect(reads.count).toBe(1);
+  expect(await allowlists(daemon)).toEqual({ foreman: [], workflows: [], inspector: [] });
+});
+
+test("a folder shown without a count is trusted as shown when the fresh scan still cannot count it", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await turnOnTrustedFolders(dashboard, daemon);
+  // Every offer read, the first and the press-time fresh one, reports the folder uncounted.
+  let reads = 0;
+  await dashboard.route(
+    (url) => url.pathname === "/api/trust/repositories" && url.searchParams.get("path") === beta,
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      reads += 1;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          repoRoot: beta,
+          grants: { foreman: false, workflows: false, inspector: false },
+          folder: { path: code, displayPath: code, repoCount: null },
+        }),
+      });
+    },
+  );
+
+  const dialog = await fillDispatch(dashboard, beta, "Add a changelog entry for the new flag.");
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  const uncounted = card.getByRole("button", { name: `Trust ${code}`, exact: true });
+  await expect(uncounted).toBeVisible();
+
+  await uncounted.click();
+
+  // No count was offered, so none is contradicted: the folder the card named is trusted.
+  await expect.poll(() => allowlists(daemon)).toEqual({ foreman: [code], workflows: [code], inspector: [code] });
+  expect(reads).toBeGreaterThanOrEqual(2);
+});
+
+test("a press-time read the daemon refuses shows its reason and does not ask to try again", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await turnOnTrustedFolders(dashboard, daemon);
+  // The preview turned off while the dialog was open: the gate answers the same on every press.
+  await dashboard.route(
+    (url) => url.pathname === "/api/trust/repositories" && url.searchParams.get("fresh") === "1",
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      await route.fulfill({
+        status: 404,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "This feature is disabled.", feature: "trusted-folders" }),
+      });
+    },
+  );
+
+  const dialog = await fillDispatch(dashboard, beta, "Add a changelog entry for the new flag.");
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  const shown = card.getByRole("button", { name: FOLDER_BUTTON });
+  await expect(shown).toBeVisible();
+
+  await shown.click();
+
+  const alert = card.getByRole("alert");
+  await expect(alert).toHaveText(
+    `Could not confirm what ${code} covers right now, so nothing was trusted. The daemon answered: This feature is disabled.`,
+  );
+  await expect(alert).not.toContainText("Try again");
+  expect(await allowlists(daemon)).toEqual({ foreman: [], workflows: [], inspector: [] });
 });

@@ -1,4 +1,4 @@
-import { isAbsolute, resolve } from "node:path";
+import { isAbsolute, sep } from "node:path";
 import {
   AFTER_WORK_DEFAULT,
   AFTER_WORK_NONE,
@@ -126,6 +126,19 @@ function isPathSyntax(input: string): boolean {
 }
 
 /**
+ * `input` as an absolute path with its `..` segments left in place. `resolve()` would collapse
+ * `link/..` to the link's parent as text, but the filesystem follows the link first, so the daemon
+ * (which resolves through symlinks) must receive the segments as typed. `~` expands to the home directory.
+ */
+export function absolutePath(input: string, io: Pick<CliIo, "env" | "cwd">): string {
+  const home = io.env.HOME ?? io.env.USERPROFILE ?? "";
+  const expanded = home && (input === "~" || input.startsWith("~/")) ? home + input.slice(1) : input;
+  if (isAbsolute(expanded)) return expanded;
+  // Joined with the platform separator `isAbsolute` is judged by, never through `resolve()` or `join()`, which collapse `..`.
+  return io.cwd.replace(/[\\/]+$/, "") + sep + expanded;
+}
+
+/**
  * A repository by name (slug or display name, exact catalog matches first, so a repository called
  * `.tools` is found by name), or by a path in explicit path syntax. The daemon resolves a path to
  * its repository root through symlinks and says which catalog repository that is.
@@ -138,9 +151,7 @@ export async function resolveRepo(io: Pick<CliIo, "env" | "fetch" | "cwd">, inpu
   if (byName.ok) return { ok: true, value: byName.choice };
   if (!isPathSyntax(input)) return { ok: false, message: byName.message, code: 2 };
 
-  const home = io.env.HOME ?? "";
-  const expanded = input === "~" ? home : input.startsWith("~/") ? resolve(home, input.slice(2)) : input;
-  const absolute = isAbsolute(expanded) ? resolve(expanded) : resolve(io.cwd, expanded);
+  const absolute = absolutePath(input, io);
   const resolved = await readCatalog(io, "repos", { path: absolute });
   if (!resolved.ok) return resolved;
   const match = choices.find((c) => c.path === resolved.value.pathMatch);

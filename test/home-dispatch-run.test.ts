@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, mock, test } from "node:test";
+import { mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Above the imports: `openDb` refuses a state dir this file did not name.
@@ -24,6 +25,8 @@ const { ensureToken } = await import("../src/server/auth.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
 const { patchWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 const shared = await import("../src/shared/home-dispatch-run.ts");
+const { SessionListSchema } = await import("../src/shared/home-dispatch-sessions.ts");
+const watch = await import("../src/shared/home-dispatch-run-watch.ts");
 const { CONDUCTOR_UNAVAILABLE_DETAIL } = await import("../src/shared/conductor-integration.ts");
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
@@ -142,4 +145,218 @@ test("a catalog read in flight keeps the slugs another request issued while it s
   const stored = getAppConfig(APP_CONFIG_ENTRIES.dispatchCatalogSlugs) ?? {};
   assert.equal(stored.personas?.["p-1"], "reviewer", "the slug issued meanwhile is not overwritten");
   for (const row of shown.repos) assert.equal(stored.repos?.[row.path], row.slug, "a repository slug that was shown is stored");
+});
+
+// ---- the rest of the dispatch form: shelve, dependencies, priority, labels, repositories, call sign ----
+
+const other = join(home, "other-repo");
+mkdirSync(other, { recursive: true });
+execFileSync("git", ["init", "-q", other]);
+
+test("a shelved run files a backlog task with its priority, labels, call sign and dependency, and names what it waits on", async () => {
+  const dependency = tasks.create({ repoRoot: repo, intent: "migrate the billing tables", kind: "scout", backlog: true, enabled: false, workflowId: null });
+  const res = await post("/dispatch/run", {
+    prompt: "ship the report",
+    repo,
+    kind: "scout",
+    workflowId: null,
+    shelve: true,
+    priority: "high",
+    labels: ["billing", " Billing ", "q4"],
+    dependsOn: [dependency.id],
+    callSign: "Sable Fox",
+  });
+  assert.equal(res.status, 200, await res.clone().text());
+  const answer = shared.RunAnswerSchema.parse(await res.json());
+  assert.equal(answer.shelved, true);
+  assert.deepEqual(answer.waitingOn?.map((entry) => entry.id), [dependency.id]);
+  const task = registry.getTask(answer.task!.id)!;
+  assert.equal(task.status, "backlog");
+  assert.equal(task.priority, "high");
+  assert.deepEqual(task.labels, ["billing", "q4"], "labels are normalized the way the dashboard does");
+  assert.equal(task.callSign, "Sable Fox");
+  assert.equal(task.dependencies.length, 1);
+  assert.deepEqual([answer.plan.priority?.label, answer.plan.labels, answer.plan.callSign], ["High", ["billing", "q4"], "Sable Fox"]);
+});
+
+test("a task with an unmet dependency is created waiting even when it was not shelved", async () => {
+  const dependency = tasks.create({ repoRoot: repo, intent: "a prerequisite", kind: "scout", backlog: true, enabled: false, workflowId: null });
+  const res = await post("/dispatch/run", { prompt: "after the prerequisite", repo, kind: "scout", workflowId: null, dependsOn: [dependency.id] });
+  assert.equal(res.status, 200, await res.clone().text());
+  const answer = shared.RunAnswerSchema.parse(await res.json());
+  assert.equal(answer.shelved, undefined);
+  assert.equal(answer.waitingOn?.length, 1);
+  assert.equal(registry.getTask(answer.task!.id)?.status, "backlog", "a waiting task holds in the backlog until its dependency is met");
+});
+
+test("a second repository is attached to the task", async () => {
+  const res = await post("/dispatch/run", { prompt: "touch both", repo, attach: [other], kind: "scout", workflowId: null, shelve: true });
+  assert.equal(res.status, 200, await res.clone().text());
+  const answer = shared.RunAnswerSchema.parse(await res.json());
+  assert.deepEqual(answer.plan.attached?.map((entry) => entry.name), ["other-repo"]);
+  assert.equal(registry.getTask(answer.task!.id)?.extraRepos?.length, 1);
+});
+
+test("a call sign an unfinished task holds is refused with the dashboard's reason, and nothing is created", async () => {
+  tasks.create({ repoRoot: repo, intent: "holds a name", kind: "scout", backlog: true, enabled: false, workflowId: null, callSign: "Granite Owl" });
+  const before = registry.listTasks().length;
+  const res = await post("/dispatch/run", { prompt: "x", repo, kind: "scout", workflowId: null, shelve: true, callSign: "granite  owl" });
+  assert.equal(res.status, 400);
+  const refusal = shared.RunRefusalSchema.parse(await res.json());
+  assert.equal(refusal.code, "invalid");
+  assert.match(refusal.error, /the call sign “granite owl” is already in use\. It can be heard as Granite Owl, which another agent answers to\./);
+  assert.equal(registry.listTasks().length, before);
+});
+
+test("a call sign a finished task held is free to use again", async () => {
+  const finished = tasks.create({ repoRoot: repo, intent: "held a name once", kind: "scout", backlog: true, enabled: false, workflowId: null, callSign: "Copper Finch" });
+  registry.upsertTask({ ...registry.getTask(finished.id)!, status: "done" });
+  const res = await post("/dispatch/run", { prompt: "reuse the name", repo, kind: "scout", workflowId: null, shelve: true, callSign: "Copper Finch" });
+  assert.equal(res.status, 200, await res.clone().text());
+  const answer = shared.RunAnswerSchema.parse(await res.json());
+  assert.equal(registry.getTask(answer.task!.id)?.callSign, "Copper Finch");
+});
+
+test("a dependency whose pull request already merged leaves nothing to wait on", async () => {
+  registry.upsertTask(mkTask({ id: "landed", title: "Landed work", status: "running", repoRoot: repo, worktreePath: join(home, "wt-landed") }));
+  registry.applyDiscovery([
+    {
+      syntheticId: "landed-session", agent: "claude", name: "agent-landed", nameSource: "process", cwd: join(home, "wt-landed"),
+      gitBranch: "feat/landed", gitRoot: repo, repoRoot: repo, pid: 100, tty: null, terminals: [], startedAt: 0,
+    },
+  ]);
+  registry.applyHook({ agent: "claude", event: "Stop", sessionId: "landed-episode", cwd: join(home, "wt-landed"), transcriptPath: null, env: {} });
+  registry.upsertTask({ ...registry.getTask("landed")!, sessionId: "landed-session" });
+  registry.bindTaskToWorkEpisode("landed", "landed-session");
+  registry.reconcilePrs(
+    new Map([
+      [
+        "landed-session",
+        {
+          url: "https://github.com/example/repo/pull/9", number: 9, state: "merged" as const, checks: "passing" as const, branch: "feat/landed",
+          agentSessionId: "landed-episode", episodeId: registry.workEpisodeForSession("landed-session")!.episodeId, createdAt: registry.workEpisodeForSession("landed-session")!.startedAt, mergedAt: Date.now(),
+          headSha: "h", worktreeHeadSha: "h",
+        },
+      ],
+    ]),
+    new Set(),
+  );
+  const res = await post("/dispatch/run", { prompt: "after the landed work", repo, kind: "scout", workflowId: null, shelve: true, dependsOn: ["landed"] });
+  assert.equal(res.status, 200, await res.clone().text());
+  const answer = shared.RunAnswerSchema.parse(await res.json());
+  const live = registry.getTask(answer.task!.id)!;
+  assert.ok(live.dependencies[0]?.satisfiedAt, "the edge was met when it was drawn");
+  assert.equal(answer.waitingOn, undefined, "a met dependency is not named as something the task waits on");
+});
+
+test("an unknown dependency or Persona is refused before anything is created", async () => {
+  const before = registry.listTasks().length;
+  const dependency = await post("/dispatch/run", { prompt: "x", repo, kind: "scout", workflowId: null, shelve: true, dependsOn: ["no-such-task"] });
+  assert.equal(dependency.status, 400);
+  assert.match(shared.RunRefusalSchema.parse(await dependency.json()).error, /no task has the id no-such-task/);
+  const persona = await post("/dispatch/run", { prompt: "x", repo, kind: "scout", workflowId: null, shelve: true, personaId: "no-such-persona" });
+  assert.equal(persona.status, 400);
+  assert.match(shared.RunRefusalSchema.parse(await persona.json()).error, /no Persona has the id no-such-persona/);
+  assert.equal(registry.listTasks().length, before);
+});
+
+test("the sessions list names a task with no session when asked, and only then", async () => {
+  const task = tasks.create({ repoRoot: repo, intent: "a held task with no session", kind: "scout", backlog: true, enabled: false, workflowId: null, callSign: "Quiet Heron" });
+  const plain = await app.request("/dispatch/sessions?all=1", { headers: { ...headers, "x-harness-surface": "cli" } });
+  const without = (await plain.json()) as { sessions: Array<{ taskId?: string }> };
+  assert.equal(without.sessions.some((entry) => entry.taskId === task.id), false);
+  const asked = await app.request("/dispatch/sessions?all=1&tasks=1", { headers: { ...headers, "x-harness-surface": "cli" } });
+  const parsed = SessionListSchema.parse(await asked.json());
+  const found = parsed.sessions.find((entry) => entry.taskId === task.id);
+  assert.ok(found, "a backlog task is listed when asked");
+  assert.deepEqual([found.name, found.state, found.sessionId], ["Quiet Heron", "backlog", task.id]);
+});
+
+test("the events route streams a task's timeline and closes after the ending", async () => {
+  const missing = await app.request("/dispatch/runs/no-such-task/events", { headers });
+  assert.equal(missing.status, 404);
+  const task = tasks.create({ repoRoot: repo, intent: "a task that failed", kind: "scout", backlog: true, enabled: false, workflowId: null });
+  registry.upsertTask({ ...registry.getTask(task.id)!, status: "failed", error: "worktree is dirty", updatedAt: Date.now(), completedAt: Date.now() });
+  const res = await app.request("/dispatch/runs/" + task.id + "/events", { headers });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type") ?? "", /text\/event-stream/);
+  // The stream ends on its own once the ending is sent, so reading the whole body terminates.
+  const events = (await res.text()).split("\n").filter((l) => l.startsWith("data:")).map((l) => watch.RunWatchEventSchema.parse(JSON.parse(l.slice(5))));
+  assert.deepEqual(events.map((e) => e.kind), ["state", "end"]);
+  const last = events.at(-1)!;
+  assert.deepEqual(last.kind === "end" && [last.outcome, last.reason], ["failed", "worktree is dirty"]);
+});
+
+test("the events route is behind the headless-mode flag and the token", async () => {
+  const noToken = await app.request("/dispatch/runs/x/events", { headers: { host: headers.host } });
+  assert.equal(noToken.status, 401);
+  assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "headless-mode", enabled: false }).ok, true);
+  const off = await app.request("/dispatch/runs/x/events", { headers });
+  assert.equal(off.status, 404);
+  assert.equal(((await off.json()) as { feature?: string }).feature, "headless-mode");
+});
+
+test("the live facts keep only this task's reports, runs and questions, and the stream sends each event once", async () => {
+  const { liveRunWatchFacts } = await import("../src/server/home-dispatch/run-watch.ts");
+  const dispatchedAt = Date.now() - 10_000;
+  const task = tasks.create({ repoRoot: repo, intent: "a watched task", kind: "scout", backlog: true, enabled: false, workflowId: null });
+  const base = { ...registry.getTask(task.id)!, status: "running" as const, sessionId: "sess-mine", dispatchedAt, updatedAt: Date.now() };
+  registry.upsertTask(base);
+  const report = (id: string, createdAt: number) => ({ id, title: id, body: id, createdAt });
+  const run = (id: string, sessionId: string, startedAt?: number) =>
+    ({ id, sessionId, startedAt, workflowId: "wf", workflowName: "Flow", status: "running", updatedAt: dispatchedAt + 1 });
+  const reviews = [{ id: "q-old", title: "old", createdAt: dispatchedAt - 1 }, { id: "q-new", title: "new", createdAt: dispatchedAt + 1 }];
+  const sessions = new Map([["sess-mine", { state: "running", prUrl: "https://github.com/acme/app/pull/7", prNumber: 7 }]]);
+  const deps = {
+    registry: {
+      getTask: (id: string) => (id === task.id ? registry.getTask(id) : undefined),
+      getSession: (id: string) => sessions.get(id),
+      actionablePendingReviews: (sessionId: string) => (sessionId === "sess-mine" ? reviews : []),
+      subscribe: () => () => {},
+    },
+    reports: { listForSession: (sessionId: string) => (sessionId === "sess-mine" ? [report("before", dispatchedAt - 1), report("after", dispatchedAt + 1)] : [report("other", dispatchedAt + 1)]) },
+    workflows: { runs: () => [run("mine", "sess-mine", dispatchedAt + 2), run("stale", "sess-mine", dispatchedAt - 5), run("theirs", "sess-other", dispatchedAt + 2), run("unstamped", "sess-mine")] },
+  } as unknown as Parameters<typeof liveRunWatchFacts>[0];
+
+  const facts = liveRunWatchFacts(deps, task.id)!;
+  assert.deepEqual(facts.reports.map((r) => r.id), ["after"], "a report from before the dispatch is not this run's");
+  assert.deepEqual(facts.runs.map((r) => r.id).sort(), ["mine", "unstamped"], "another session's run and one that began before the dispatch are left out");
+  assert.deepEqual(facts.pending.map((r) => r.id), ["q-new"], "a question from before the dispatch is not this run's");
+  assert.deepEqual(facts.session, { state: "running", prUrl: "https://github.com/acme/app/pull/7", prNumber: 7 });
+  assert.equal(liveRunWatchFacts(deps, "no-such-task"), null);
+});
+
+test("an open stream sends a later change without resending earlier events, and closes when the task is deleted", async () => {
+  const task = tasks.create({ repoRoot: repo, intent: "a task watched live", kind: "scout", backlog: true, enabled: false, workflowId: null });
+  registry.upsertTask({ ...registry.getTask(task.id)!, status: "running", updatedAt: Date.now() });
+  const res = await app.request("/dispatch/runs/" + task.id + "/events", { headers });
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  const read = async (until: (seen: string) => boolean) => {
+    while (!until(text)) {
+      const chunk = await reader.read();
+      if (chunk.done) return false;
+      text += decoder.decode(chunk.value);
+    }
+    return true;
+  };
+  const parsed = () => text.split("\n").filter((l) => l.startsWith("data:")).map((l) => watch.RunWatchEventSchema.parse(JSON.parse(l.slice(5))));
+  const kinds = () => parsed().map((e) => e.kind);
+  assert.equal(await read((seen) => seen.includes("data:")), true);
+  assert.deepEqual(kinds(), ["state"]);
+  // A later change wakes the loop; the state event already sent is not sent again.
+  registry.upsertTask({ ...registry.getTask(task.id)!, status: "failed", error: "worktree is dirty", updatedAt: Date.now() + 1, completedAt: Date.now() + 1 });
+  assert.equal(await read((seen) => seen.includes('"kind":"end"')), true);
+  const keys = parsed().map((e) => e.key);
+  assert.equal(new Set(keys).size, keys.length, "no event is sent twice");
+  assert.equal(kinds().at(-1), "end");
+  assert.equal((await reader.read()).done, true, "the stream closes after the ending");
+
+  const doomed = tasks.create({ repoRoot: repo, intent: "a task deleted mid-watch", kind: "scout", backlog: true, enabled: false, workflowId: null });
+  registry.upsertTask({ ...registry.getTask(doomed.id)!, status: "running", updatedAt: Date.now() });
+  const second = (await app.request("/dispatch/runs/" + doomed.id + "/events", { headers })).body!.getReader();
+  assert.equal((await second.read()).done, false);
+  registry.removeTask(doomed.id);
+  for (;;) if ((await second.read()).done) break;
 });

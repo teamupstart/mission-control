@@ -22,6 +22,7 @@ import {
   type ResidentPersonaSnapshot,
   type ResidentProfile,
   type ResidentProfileRevision,
+  type ResidentControlSurface,
   type ResidentRun,
   type StoredResidentSettings,
   preserveUnknownResidentSettings,
@@ -70,6 +71,7 @@ interface RunRow {
   created_at: number;
   ended_at: number | null;
   control_authorized_at: number | null;
+  control_surface: string | null;
   control_conversation_id: string | null;
   control_cwd: string | null;
   control_episode_id: string | null;
@@ -543,10 +545,27 @@ function effectiveBuiltinSettings(builtin: { id: string; settings: ResidentProfi
   if (!isSystemResident(builtin)) return builtin.settings;
   const overrides = readResidentProfileOverrides(builtin.id);
   if (!overrides) return builtin.settings;
-  const resolved = resolveProfileOverrides(builtin.settings, overrides.overrides);
+  const resolved = resolveStoredOverrides(builtin.settings, overrides.overrides, getResidentProfile(builtin.id));
   if (resolved.ok) return resolved.settings;
   console.error(`[residents] the overrides of ${builtin.id} no longer apply to this build's defaults (${resolved.error}); it runs its defaults until they are corrected or reset`);
   return builtin.settings;
+}
+
+// Older editors omitted the source mode when it matched the then-current default.
+// Only a saved revision tells us whether a selection or inheritance edit was native
+// or pinned. Preserve that context on upgrade and when an unrelated edit is saved.
+function resolveStoredOverrides(
+  defaults: ResidentProfileRevision,
+  overrides: ResidentProfileOverrides,
+  current: ResidentProfile | null,
+) {
+  const mcp = overrides.mcp;
+  if (current && mcp && mcp.nativeSources === undefined && (mcp.selected !== undefined || mcp.inheritDefaults !== undefined)) {
+    return resolveProfileOverrides(defaults, {
+      ...overrides, mcp: { ...mcp, nativeSources: current.settings.mcp.nativeSources },
+    });
+  }
+  return resolveProfileOverrides(defaults, overrides);
 }
 
 /**
@@ -649,7 +668,7 @@ export function writeResidentProfileOverrides(input: {
       if ((stored?.revision ?? 0) !== input.expectedOverridesRevision) return { status: "stale", profile: current };
     }
     const overrides = input.overrides === null ? null : compactProfileOverrides(input.overrides);
-    const resolved = overrides === null ? { ok: true as const, settings: input.defaults } : resolveProfileOverrides(input.defaults, overrides);
+    const resolved = overrides === null ? { ok: true as const, settings: input.defaults } : resolveStoredOverrides(input.defaults, overrides, current);
     if (!resolved.ok) return { status: "invalid", profile: current, error: resolved.error };
     const problem = overrides === null ? null : input.problem?.(resolved.settings) ?? null;
     if (problem) return { status: "invalid", profile: current, error: problem };
@@ -679,7 +698,7 @@ const RUN_SELECT = `
   SELECT u.id, u.profile_id, u.profile_revision, u.task_id, u.launch_request_id, u.launch_input,
          u.launch_state, u.launch_error, u.persona_snapshot, u.run_instructions, u.created_at,
          u.ended_at, u.workspace_dir, u.loop_state, u.iteration, u.last_seq, u.next_wake_at,
-         u.consumed_generation, u.pause_reason, u.wake_reason, u.run_requested_at, u.control_authorized_at,
+         u.consumed_generation, u.pause_reason, u.wake_reason, u.run_requested_at, u.control_authorized_at, u.control_surface,
          u.control_conversation_id, u.control_cwd, u.control_episode_id, u.execution_slot,
          u.fallback_reason, u.usage_exhausted_at, r.settings_json
     FROM resident_runs u
@@ -750,6 +769,7 @@ function rowToRun(row: RunRow): StoredResidentRun | null {
         cwd: row.control_cwd,
         episodeId: row.control_episode_id,
       },
+      ...(row.control_authorized_at !== null ? { controlSurface: row.control_surface === "cli" ? ("cli" as const) : ("desktop" as const) } : {}),
       executionSlot,
       fallbackReason: executionSlot === "fallback" ? row.fallback_reason : null,
       ...(executionSlot === "primary" && row.fallback_reason ? { fallbackProblem: row.fallback_reason } : {}),
@@ -1422,9 +1442,9 @@ export function commitResidentMove(source: ResidentRun, target: ResidentRun, ide
     AND json_extract(handoff, '$.settled') IS NULL`).run(target.id, source.id);
   if (!result.changes) throw new Error("The resident move is no longer pending");
   if (identity) {
-    const copied = d.prepare(`UPDATE resident_runs SET control_authorized_at = ?
+    const copied = d.prepare(`UPDATE resident_runs SET control_authorized_at = ?, control_surface = ?
       WHERE id = ? AND control_authorized_at IS NULL AND json_extract(handoff, '$.revoked') IS NULL`)
-      .run(source.control.authorizedAt, target.id);
+      .run(source.control.authorizedAt, source.controlSurface ?? "desktop", target.id);
     if (!copied.changes || !recordResidentRunControlGrant(target.id, identity)) throw new Error("Resident grant changed during handoff");
   }
   if (isSystemResident(source)) {
@@ -1454,13 +1474,13 @@ export function commitResidentMove(source: ResidentRun, target: ResidentRun, ide
  * Record that the daemon consumed this run's desktop Launch click. Once per run, and only while it
  * is still pending: the click is consumed between the reservation and the task.
  */
-export function recordResidentRunControlAuthorized(id: string, at: number): boolean {
+export function recordResidentRunControlAuthorized(id: string, at: number, surface: ResidentControlSurface = "desktop"): boolean {
   const info = openDb()
     .prepare(
-      `UPDATE resident_runs SET control_authorized_at = ?
+      `UPDATE resident_runs SET control_authorized_at = ?, control_surface = ?
         WHERE id = ? AND launch_state = 'pending' AND control_authorized_at IS NULL`,
     )
-    .run(at, id);
+    .run(at, surface, id);
   return info.changes > 0;
 }
 
@@ -1492,7 +1512,7 @@ export function clearResidentRunControl(id: string): boolean {
     .prepare(
       `UPDATE resident_runs
           SET control_authorized_at = NULL, control_conversation_id = NULL, control_cwd = NULL,
-              control_episode_id = NULL
+              control_episode_id = NULL, control_surface = NULL
         WHERE id = ? AND (control_authorized_at IS NOT NULL OR control_conversation_id IS NOT NULL
           OR control_cwd IS NOT NULL OR control_episode_id IS NOT NULL)`,
     )

@@ -2,16 +2,21 @@ import { parseArgs, type FlagSpec } from "../args.ts";
 import { postDaemon, readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
 import { matchChoice, type Choice } from "../present/choices.ts";
 import { emitJson, usageError } from "../present/output.ts";
+import { printable, watchRun } from "../run-watch.ts";
+import type { RunWatchLine } from "../../shared/home-dispatch-run-watch.ts";
 import {
   failNamed,
   readCatalog,
   resolveEffort,
   resolveModel,
+  resolvePersona,
   resolveProvider,
   resolveRepo,
   resolveWorkflow,
   type Named,
 } from "../resolve/named.ts";
+import { resolveTarget } from "../resolve/target.ts";
+import { isAbsolute, resolve as resolvePath } from "node:path";
 import { AFTER_WORK_DEFAULT, AFTER_WORK_NONE } from "../../shared/home-dispatch-catalog.ts";
 import {
   RUN_STEP_LABELS,
@@ -24,8 +29,9 @@ import {
   type RunStatus,
   type RunTask,
 } from "../../shared/home-dispatch-run.ts";
-import { TASK_KIND_INFO } from "../../shared/task.ts";
-import { TASK_KINDS, type TaskKind } from "../../shared/types.ts";
+import { PRIORITY_LABELS, TASK_KIND_INFO, TASK_PRIORITIES } from "../../shared/task.ts";
+import { TASK_KINDS, type TaskKind, type TaskPriority } from "../../shared/types.ts";
+import { editorCommand } from "../present/prompt.ts";
 import type { CliIo, CommandSpec } from "./types.ts";
 
 // `mctl run`: creates and starts a task at once, with no confirmation. The CLI sends only what the
@@ -34,18 +40,28 @@ import type { CliIo, CommandSpec } from "./types.ts";
 // kept here. After creating, it waits for the session to be confirmed running.
 
 const USAGE =
-  "mctl run <prompt> [--kind <kind>] [--after-work <workflow|none>] [--agent <provider>] [--model <model>] [--effort <effort>] [--repo <name|path>] [--dry-run] [--json] [--timeout <seconds>]";
+  "mctl run [<prompt> | -f <file> | -] [--shelve] [--depends-on <task>]... [--priority <priority>] [--label <label>]... [--kind <kind>] [--after-work <workflow|none>] [--agent <provider>] [--model <model>] [--effort <effort>] [--repo <name|path>]... [--here] [--persona <name>] [--name <call sign>] [--dry-run] [--watch] [--json] [--no-color] [--timeout <seconds>]";
 
 const SPECS: readonly FlagSpec[] = [
+  { name: "file", short: "f", takesValue: true },
   { name: "kind", takesValue: true },
   { name: "after-work", takesValue: true },
   { name: "agent", takesValue: true },
   { name: "model", takesValue: true },
   { name: "effort", takesValue: true },
-  { name: "repo", takesValue: true },
+  { name: "repo", takesValue: true, repeatable: true },
+  { name: "depends-on", takesValue: true, repeatable: true },
+  { name: "priority", takesValue: true },
+  { name: "label", takesValue: true, repeatable: true },
+  { name: "persona", takesValue: true },
+  { name: "name", takesValue: true },
   { name: "timeout", takesValue: true },
+  { name: "here", takesValue: false },
+  { name: "shelve", takesValue: false },
   { name: "dry-run", takesValue: false },
   { name: "json", takesValue: false },
+  { name: "watch", takesValue: false },
+  { name: "no-color", takesValue: false },
 ];
 
 /** How long a launch may take before `mctl run` stops waiting: exit 3, the task keeps starting. */
@@ -101,26 +117,57 @@ async function resolveEffortOfAny(io: CliIo, input: string): Promise<Named<Choic
   return match.ok ? { ok: true, value: match.choice } : { ok: false, message: match.message, code: 2 };
 }
 
-/** The repository to run in: `--repo`, else the one holding the working directory, else a picker on a terminal. */
-async function resolveRunRepo(io: CliIo, flag: string | undefined): Promise<Named<{ path: string }> | { ok: false; code: 130 }> {
-  if (flag !== undefined) {
-    const repo = await resolveRepo(io, flag);
-    return repo.ok ? { ok: true, value: { path: repo.value.path } } : repo;
-  }
+/** The workspace repository holding the working directory, or null when it is in none. */
+async function hereRepo(io: CliIo): Promise<Named<{ path: string } | null>> {
   const catalog = await readCatalog(io, "repos");
   if (!catalog.ok) return catalog;
   const here = catalog.value.repos.find((repo) => repo.default);
-  if (here) return { ok: true, value: { path: here.path } };
-  const interactive = io.stdinIsTty && io.stdoutIsTty === true && io.pick !== undefined;
-  if (!interactive) {
-    return { ok: false, code: 2, message: `${io.cwd} is not inside a workspace repository. Name one with --repo <name|path>; \`mctl get repos\` lists them` };
+  return { ok: true, value: here ? { path: here.path } : null };
+}
+
+const NOT_IN_REPO = (cwd: string): string =>
+  `${cwd} is not inside a workspace repository. Name one with --repo <name|path>; \`mctl get repos\` lists them`;
+
+interface RunRepos {
+  path: string;
+  attached: string[];
+}
+
+/**
+ * The repositories to run in. The first `--repo`, or the repository holding the working directory
+ * when `--here` is given, is primary; every other one is attached. With neither flag the primary is
+ * the repository holding the working directory, else a picker on a terminal.
+ */
+async function resolveRunRepos(io: CliIo, flags: readonly string[], here: boolean): Promise<Named<RunRepos> | { ok: false; code: 130 }> {
+  const named: string[] = [];
+  for (const flag of flags) {
+    const repo = await resolveRepo(io, flag);
+    if (!repo.ok) return repo;
+    if (named.includes(repo.value.path)) return { ok: false, code: 2, message: `--repo ${flag} names ${repo.value.label}, which is already named` };
+    named.push(repo.value.path);
   }
+  if (here) {
+    const holder = await hereRepo(io);
+    if (!holder.ok) return holder;
+    if (holder.value === null) return { ok: false, code: 2, message: NOT_IN_REPO(io.cwd) };
+    if (named.includes(holder.value.path)) return { ok: false, code: 2, message: `--here is ${holder.value.path}, which --repo also names` };
+    return { ok: true, value: { path: holder.value.path, attached: named } };
+  }
+  if (named.length > 0) return { ok: true, value: { path: named[0]!, attached: named.slice(1) } };
+
+  const holder = await hereRepo(io);
+  if (!holder.ok) return holder;
+  if (holder.value) return { ok: true, value: { path: holder.value.path, attached: [] } };
+  const interactive = io.stdinIsTty && io.stdoutIsTty === true && io.pick !== undefined;
+  if (!interactive) return { ok: false, code: 2, message: NOT_IN_REPO(io.cwd) };
+  const catalog = await readCatalog(io, "repos");
+  if (!catalog.ok) return catalog;
   if (catalog.value.repos.length === 0) {
     return { ok: false, code: 1, message: "Mission Control has no workspace repositories to run in" };
   }
   const index = await io.pick!("Which repository is this for?", catalog.value.repos.map((repo) => ({ label: repo.name, detail: repo.path })));
   if (index === null) return { ok: false, code: 130 };
-  return { ok: true, value: { path: catalog.value.repos[index]!.path } };
+  return { ok: true, value: { path: catalog.value.repos[index]!.path, attached: [] } };
 }
 
 /** One shell word: left bare when it is plainly safe, else single-quoted, so a path with spaces stays one argument. */
@@ -130,21 +177,123 @@ export function shellQuote(word: string): string {
 
 const mark = (setting: { label: string; default: boolean }): string => (setting.default ? `${setting.label} (default)` : setting.label);
 
+/** What the daemon said about the task beyond the form's settings. */
+export interface RunOutcomeNotes {
+  /** The task was saved to the backlog (or, for a preview, would be). */
+  shelved?: boolean;
+  /** The tasks the new task still waits on. */
+  waitingOn?: ReadonlyArray<{ id: string; name: string }>;
+}
+
+const namesOf = (list: ReadonlyArray<{ name: string }>): string => list.map((entry) => entry.name).join(", ");
+
 /** The summary, one setting a line, each marked when nobody chose it. */
-export function summaryLines(plan: RunPlan, task: RunTask | undefined, preview: boolean, prompt: string): string[] {
+export function summaryLines(plan: RunPlan, task: RunTask | undefined, preview: boolean, prompt: string, notes: RunOutcomeNotes = {}): string[] {
   const where = task?.branch ? `${plan.repo.name} @ ${task.branch}` : plan.repo.name;
-  const heading = preview
-    ? `Preview: would start "${prompt.split("\n")[0]!.slice(0, 80)}". Nothing was created.`
-    : `Started "${task?.title ?? prompt.split("\n")[0]!.slice(0, 80)}"${task?.callSign ? ` as ${task.callSign}` : ""}`;
-  return [
-    heading,
-    `  kind        ${mark(plan.kind)}`,
-    `  repository  ${where}`,
-    `  after work  ${mark(plan.afterWork)}`,
-    `  provider    ${mark(plan.provider)}`,
-    `  model       ${mark(plan.model)}`,
-    `  effort      ${mark(plan.effort)}`,
-  ];
+  const firstLine = prompt.split("\n")[0]!.slice(0, 80);
+  const called = task?.callSign ? ` as ${task.callSign}` : "";
+  const title = task?.title ?? firstLine;
+  let heading: string;
+  // With dependencies the daemon decides at creation whether the task waits, so a preview does not predict a start.
+  const verb = notes.shelved ? "save to the backlog" : plan.dependsOn?.length ? "create" : "start";
+  if (preview) heading = `Preview: would ${verb} "${firstLine}". Nothing was created.`;
+  else if (notes.shelved) heading = `Saved "${title}" to the backlog${called}. Nothing was started`;
+  else if (notes.waitingOn?.length) heading = `Created "${title}"${called}, waiting on ${namesOf(notes.waitingOn)}. It starts when they finish`;
+  else heading = `Started "${title}"${called}`;
+  const lines = [heading, `  kind        ${mark(plan.kind)}`, `  repository  ${where}`];
+  if (plan.attached?.length) lines.push(`  also in     ${namesOf(plan.attached)}`);
+  lines.push(`  after work  ${mark(plan.afterWork)}`, `  provider    ${mark(plan.provider)}`, `  model       ${mark(plan.model)}`, `  effort      ${mark(plan.effort)}`);
+  if (plan.persona) lines.push(`  persona     ${plan.persona.label}`);
+  if (plan.priority) lines.push(`  priority    ${plan.priority.label}`);
+  if (plan.labels?.length) lines.push(`  labels      ${plan.labels.join(", ")}`);
+  if (plan.callSign && !task?.callSign) lines.push(`  call sign   ${plan.callSign}`);
+  if (preview && plan.dependsOn?.length) lines.push(`  depends on  ${namesOf(plan.dependsOn)}`);
+  return lines;
+}
+
+/** The comment lines the editor opens with; they are removed from what the person saves. */
+const EDITOR_TEMPLATE = [
+  "",
+  "# Describe the task above. Lines that start with # are removed, as in a git commit message.",
+  "# An empty description aborts: nothing is created.",
+  "",
+].join("\n");
+
+/** What an editor session saved, without its comment lines or the blank lines around the rest. */
+export function stripComments(text: string): string {
+  return text
+    .split(/\r?\n/)
+    .filter((line) => !line.startsWith("#"))
+    .join("\n")
+    .trim();
+}
+
+/** A prompt in hand, the editor to open for one (after the names are checked), or the exit code to stop with. */
+type PromptRead = { ok: true; prompt: string } | { ok: true; editor: string } | { ok: false; code: 1 | 2 };
+
+/**
+ * The task's description: the positional prompt, `-f <file>`, or `-` for piped stdin; with none, an
+ * editor on a terminal. More than one source is a usage error. A file or stdin is sent as it is, so
+ * the description equals the input; only an empty one is refused.
+ */
+async function readPrompt(io: CliIo, positionals: readonly string[], file: string | undefined): Promise<PromptRead> {
+  const dash = positionals.includes("-");
+  const typed = positionals.filter((word) => word !== "-");
+  const refuse = (message: string): PromptRead => {
+    usageError(io, "run", message, USAGE);
+    return { ok: false, code: 2 };
+  };
+  if (typed.length > 1) return refuse(`unexpected argument ${typed[1]}. Quote the prompt so it is one argument`);
+  const given = [typed.length > 0 ? "the <prompt> argument" : null, file !== undefined ? "-f <file>" : null, dash ? "-" : null].filter((source) => source !== null);
+  if (given.length > 1) return refuse(`give the prompt one way only, not ${given.join(" and ")}`);
+
+  if (typed.length === 1) {
+    const prompt = typed[0]!.trim();
+    return prompt === "" ? refuse("missing <prompt>. Say what the task should do") : { ok: true, prompt };
+  }
+  if (file !== undefined) {
+    if (!io.readFile) return refuse("this mctl cannot read a file here");
+    let text: string;
+    try {
+      text = await io.readFile(isAbsolute(file) ? file : resolvePath(io.cwd, file));
+    } catch (error) {
+      return refuse(`cannot read ${file}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return text.trim() === "" ? refuse(`${file} is empty. Say what the task should do`) : { ok: true, prompt: text };
+  }
+  if (dash) {
+    if (io.stdinIsTty) return refuse("`-` reads the prompt from piped stdin, but stdin is a terminal. Pipe it in, or give the prompt as an argument");
+    if (!io.readStdin) return refuse("this mctl cannot read stdin here");
+    const text = await io.readStdin();
+    return text.trim() === "" ? refuse("stdin is empty. Say what the task should do") : { ok: true, prompt: text };
+  }
+
+  if (!(io.stdinIsTty && io.stdoutIsTty === true)) return refuse("missing <prompt>. Give it as an argument, with -f <file>, or with - to read stdin");
+  const editor = editorCommand(io.env);
+  if (editor === null || !io.edit) return refuse("missing <prompt>. Give it as an argument, or set VISUAL or EDITOR to write it in an editor");
+  return { ok: true, editor };
+}
+
+/** Opens the editor on the template and answers what was saved, or the exit code of an aborted one. */
+async function editPrompt(io: CliIo, editor: string): Promise<{ ok: true; prompt: string } | { ok: false; code: 1 }> {
+  const saved = await io.edit!(EDITOR_TEMPLATE);
+  if (saved === null) {
+    io.stderr(`mctl run: the editor (${editor}) did not finish cleanly. Nothing was created\n`);
+    return { ok: false, code: 1 };
+  }
+  const prompt = stripComments(saved);
+  if (prompt === "") {
+    io.stderr("mctl run: the description is empty, so nothing was created\n");
+    return { ok: false, code: 1 };
+  }
+  return { ok: true, prompt };
+}
+
+/** A priority by slug or display name, from the dashboard's own values. */
+function resolvePriority(input: string): Named<{ slug: TaskPriority }> {
+  const choices: Choice[] = TASK_PRIORITIES.map((slug) => ({ slug, label: PRIORITY_LABELS[slug] }));
+  const match = matchChoice("priority", input, choices);
+  return match.ok ? { ok: true, value: { slug: match.slug as TaskPriority } } : { ok: false, message: match.message, code: 2 };
 }
 
 /** Next steps that name only commands `mctl --help` lists, so a hint never points at a stub. */
@@ -166,14 +315,37 @@ export const command: CommandSpec = {
   owner: "P13",
   implemented: true,
   run: async (argv, io: CliIo) => {
+    const session: Submission = { fromEditor: false, prompt: "", accepted: false };
+    const code = await runCommand(argv, io, session);
+    // A description written in the editor outlives a refusal, so the person can retry with `-f`.
+    if (session.fromEditor && !session.accepted && io.saveDraft) {
+      const kept = await io.saveDraft(session.prompt);
+      if (kept !== null) io.stderr(`mctl run: your description is kept at ${kept}. Retry with -f ${kept}\n`);
+    }
+    return code;
+  },
+};
+
+/** What the editor produced and whether the daemon took the task, so a refused draft is kept. */
+interface Submission {
+  /** True when the description came from the editor, the only source a person cannot retype from a file. */
+  fromEditor: boolean;
+  /** The description that was submitted: the editor's text without its comment lines. */
+  prompt: string;
+  /** True once the daemon answered without refusing, a dry run included. A refusal leaves it false. */
+  accepted: boolean;
+}
+
+async function runCommand(argv: readonly string[], io: CliIo, session: Submission): Promise<number> {
+  {
     const parsed = parseArgs(argv, SPECS);
     if (!parsed.ok) return usageError(io, "run", parsed.message, USAGE);
     const { flags, values, positionals } = parsed.args;
     const json = flags.has("json");
     const dryRun = flags.has("dry-run");
-    if (positionals.length > 1) return usageError(io, "run", `unexpected argument ${positionals[1]}. Quote the prompt so it is one argument`, USAGE);
-    const prompt = positionals[0]?.trim() ?? "";
-    if (prompt === "") return usageError(io, "run", "missing <prompt>. Say what the task should do", USAGE);
+    const watch = flags.has("watch") && !dryRun;
+    const source = await readPrompt(io, positionals, values.get("file")?.[0]);
+    if (!source.ok) return source.code;
     let waitSeconds = DEFAULT_WAIT_SECONDS;
     const timeoutFlag = values.get("timeout")?.[0];
     if (timeoutFlag !== undefined) {
@@ -183,7 +355,7 @@ export const command: CommandSpec = {
     }
 
     // Names first, all of them, so a typo is reported before the daemon is asked to create anything.
-    const request: RunRequest = { prompt, repo: "" };
+    const request: RunRequest = { prompt: "sending", repo: "" };
     const stop = (failure: Extract<Named<unknown>, { ok: false }>) => failNamed(io, "run", USAGE, failure);
 
     const kindInput = values.get("kind")?.[0];
@@ -221,47 +393,120 @@ export const command: CommandSpec = {
       request.effort = effort.value.slug;
     }
 
-    const repo = await resolveRunRepo(io, values.get("repo")?.[0]);
-    if (!repo.ok) {
-      if (repo.code === 130) {
+    const priorityInput = values.get("priority")?.[0];
+    if (priorityInput !== undefined) {
+      const priority = resolvePriority(priorityInput);
+      if (!priority.ok) return stop(priority);
+      request.priority = priority.value.slug;
+    }
+    const labels = values.get("label");
+    if (labels) request.labels = [...labels];
+    const personaInput = values.get("persona")?.[0];
+    if (personaInput !== undefined) {
+      const persona = await resolvePersona(io, personaInput);
+      if (!persona.ok) return stop(persona);
+      request.personaId = persona.value.id;
+    }
+    const callSign = values.get("name")?.[0];
+    if (callSign !== undefined) request.callSign = callSign;
+
+    const dependsOn: string[] = [];
+    for (const input of values.get("depends-on") ?? []) {
+      const target = await resolveTarget(
+        io,
+        {
+          command: "run",
+          usage: USAGE,
+          argument: "--depends-on <task>",
+          noun: "task",
+          tasks: true,
+          eligible: (row) => row.taskId !== undefined,
+          refusal: () => "is not a task, so nothing can wait on it",
+        },
+        input,
+      );
+      if (!target.ok) return target.code;
+      const id = target.row.taskId!;
+      if (!dependsOn.includes(id)) dependsOn.push(id);
+    }
+    if (dependsOn.length > 0) request.dependsOn = dependsOn;
+
+    const repos = await resolveRunRepos(io, values.get("repo") ?? [], flags.has("here"));
+    if (!repos.ok) {
+      if (repos.code === 130) {
         io.stderr("mctl run: cancelled\n");
         return 130;
       }
-      return stop(repo as Extract<Named<unknown>, { ok: false }>);
+      return stop(repos as Extract<Named<unknown>, { ok: false }>);
     }
-    request.repo = repo.value.path;
+    request.repo = repos.value.path;
+    if (repos.value.attached.length > 0) request.attach = repos.value.attached;
+    if (flags.has("shelve")) request.shelve = true;
     if (dryRun) request.dryRun = true;
+
+    // The editor opens last, so a mistyped name never costs the person a description they wrote.
+    let prompt: string;
+    if ("editor" in source) {
+      const edited = await editPrompt(io, source.editor);
+      if (!edited.ok) return edited.code;
+      prompt = edited.prompt;
+      session.fromEditor = true;
+      session.prompt = edited.prompt;
+    } else {
+      prompt = source.prompt;
+    }
+    request.prompt = prompt;
 
     const sent = await postDaemon(io, "/dispatch/run", request, RUN_TIMEOUT_MS);
     if (!sent.ok) {
       const refusal = RunRefusalSchema.safeParse(sent.body);
       if (!refusal.success) {
+        // With no answer the task may exist, and the request has no idempotency key: a retry hint could create a second one.
+        if (sent.status === null) session.accepted = true;
         io.stderr(`mctl run: ${sent.problem}${sent.status === null ? ". The task may have been created; run `mctl ls` to check" : ""}\n`);
         return 1;
       }
       const { error, code, fix } = refusal.data;
       const hint = fix ? `. Fix it with \`mctl trust grant ${shellQuote(request.repo)}\`` : "";
       // A script that asked for JSON gets the refusal as its one object, with the exit code unchanged.
-      if (json) emitJson(io, { outcome: "refused", reason: error, ...(fix ? { fix } : {}) } satisfies RunResult);
+      // Under --watch no task exists to watch, so the watch stream stays empty: the reason is on stderr.
+      if (json && !watch) emitJson(io, { outcome: "refused", reason: error, ...(fix ? { fix } : {}) } satisfies RunResult);
       if (code === "invalid") return usageError(io, "run", `${error}. Nothing was created`, USAGE);
       io.stderr(`mctl run: ${error}${hint}. Nothing was created\n`);
       return 1;
     }
     const answer = RunAnswerSchema.safeParse(sent.body);
     if (!answer.success) {
+      // The daemon said yes but the body cannot be read: the task may exist, so no draft retry hint that could duplicate it.
+      session.accepted = true;
       io.stderr(`mctl run: ${UNREADABLE_ANSWER_PROBLEM}\n`);
       return 1;
     }
-    const { plan, task, preview } = answer.data;
+    // The daemon answered without refusing, a preview included: there is nothing to retry, so no draft is kept.
+    session.accepted = true;
+    const { plan, task, preview, shelved, waitingOn } = answer.data;
     if (preview || !task) {
       if (json) emitJson(io, { outcome: "preview", plan } satisfies RunResult);
-      else io.stdout(summaryLines(plan, undefined, true, prompt).join("\n") + "\n");
+      else io.stdout(summaryLines(plan, undefined, true, prompt, { shelved: request.shelve === true }).join("\n") + "\n");
+      return 0;
+    }
+    // Saved to the backlog, or waiting on another task: nothing launches now, so there is nothing to wait for.
+    if (shelved === true || (waitingOn?.length ?? 0) > 0) {
+      const notes: RunOutcomeNotes = { ...(shelved === true ? { shelved: true } : {}), ...(waitingOn?.length ? { waitingOn } : {}) };
+      const name = nameOf(task);
+      if (json) {
+        emitJson(io, { outcome: shelved === true ? "saved" : "waiting", ...(name ? { name } : {}), task, plan, ...(waitingOn?.length ? { waitingOn } : {}) } satisfies RunResult);
+        return 0;
+      }
+      io.stdout(summaryLines(plan, task, false, prompt, notes).join("\n") + "\n");
+      const steps = await nextSteps(name);
+      if (steps.length > 0) io.stdout(`\nNext: ${steps.join(", ")}\n`);
       return 0;
     }
 
-    return await waitForRunning(io, { plan, task, prompt, json, waitSeconds });
-  },
-};
+    return await waitForRunning(io, { plan, task, prompt, json, waitSeconds, watch, noColor: flags.has("no-color") });
+  }
+}
 
 interface Waiting {
   plan: RunPlan;
@@ -269,6 +514,9 @@ interface Waiting {
   prompt: string;
   json: boolean;
   waitSeconds: number;
+  /** Keep watching the task after it starts, until it ends. */
+  watch: boolean;
+  noColor: boolean;
 }
 
 async function waitForRunning(io: CliIo, wait: Waiting): Promise<number> {
@@ -281,12 +529,14 @@ async function waitForRunning(io: CliIo, wait: Waiting): Promise<number> {
   let interrupted = false;
   let wake: (() => void) | undefined;
   const interrupt = new Promise<void>((resolve) => { wake = resolve; });
-  // Ctrl-C also cancels a status request still in flight, so a late answer cannot turn a detach into a success.
-  const detach = new AbortController();
-  const stopListening = io.onInterrupt?.(() => { interrupted = true; detach.abort(); wake?.(); });
+  // Ctrl-C cancels the request in flight, not just the wait for it.
+  const inFlight = new AbortController();
+  const stopListening = io.onInterrupt?.(() => { interrupted = true; inFlight.abort(); wake?.(); });
 
   let task = wait.task;
   let status: RunStatus | null = null;
+  /** Why the latest status read failed, until one succeeds again. */
+  let readProblem: string | null = null;
   let frame = 0;
   let drew = false;
   const clearSpinner = () => {
@@ -295,28 +545,45 @@ async function waitForRunning(io: CliIo, wait: Waiting): Promise<number> {
   };
   try {
     for (;;) {
-      // Bounded by what is left of the window, so a slow answer cannot hold a short --timeout open.
-      const left = Math.max(1, deadline - clock());
-      const reading = await readDaemon(io, "/dispatch/runs/" + encodeURIComponent(task.id), Math.min(STATUS_TIMEOUT_MS, left), detach.signal);
-      if (interrupted) break;
+      // A read never outlives the wait: it is bounded by what is left of it, and Ctrl-C abandons it.
+      const readStart = clock();
+      const left = Math.max(deadline - readStart, 1);
+      const read = readDaemon(io, `/dispatch/runs/${encodeURIComponent(task.id)}`, Math.min(STATUS_TIMEOUT_MS, left), inFlight.signal);
+      const reading = await Promise.race([read, interrupt.then(() => null)]);
+      // Detached, or the wait ran out while the read was out: that answer belongs to a wait that is over.
+      if (reading === null || interrupted || clock() > deadline) break;
       if (reading.ok) {
-        const read = RunStatusSchema.safeParse(reading.body);
-        if (read.success) {
-          status = read.data;
-          task = read.data.task;
+        const parsedStatus = RunStatusSchema.safeParse(reading.body);
+        if (parsedStatus.success) {
+          readProblem = null;
+          status = parsedStatus.data;
+          task = parsedStatus.data.task;
           if (status.outcome !== "starting") break;
+        } else {
+          readProblem = UNREADABLE_ANSWER_PROBLEM;
         }
       } else if (reading.status === 404) {
         clearSpinner();
         // Headless mode turned off mid-wait is the daemon's feature gate, not a missing task: the task goes on.
         const body = reading.body as { feature?: unknown } | null;
         if (body?.feature === "headless-mode") {
-          if (json) emitJson(io, { outcome: "starting", ...(nameOf(task) ? { name: nameOf(task) } : {}), task, plan } satisfies RunResult);
+          if (wait.watch && json) emitJson(io, { line: "outcome", outcome: "starting", ...(nameOf(task) ? { name: nameOf(task) } : {}), taskId: task.id, reason: reading.problem } satisfies RunWatchLine);
+          else if (json) emitJson(io, { outcome: "starting", ...(nameOf(task) ? { name: nameOf(task) } : {}), task, plan } satisfies RunResult);
           io.stderr(`mctl run: ${reading.problem}. ${nameOf(task) ?? "The task"} was created and keeps starting\n`);
           return 1;
         }
+        // Under `--watch --json` stdout is watch lines only, so the loss ends with an outcome line.
+        if (wait.watch && json) {
+          emitJson(io, { line: "outcome", outcome: "stream_lost", ...(nameOf(task) ? { name: nameOf(task) } : {}), taskId: task.id, reason: "the daemon no longer has the task" } satisfies RunWatchLine);
+        }
         io.stderr(`mctl run: the daemon no longer has ${nameOf(task) ?? "the task"}\n`);
         return 1;
+      } else {
+        // A transient failure is retried within the wait; one that lasts to the end is reported below.
+        // A read that used up the time left in the wait was cut off by the deadline: that is the end of the
+        // wait (exit 3), not a daemon error. One that failed sooner than that, such as a refused connection, is real.
+        const cutByDeadline = left < STATUS_TIMEOUT_MS && clock() - readStart >= left - 50;
+        if (!cutByDeadline) readProblem = reading.problem;
       }
       if (interrupted || clock() >= deadline) break;
       if (spin) {
@@ -325,7 +592,8 @@ async function waitForRunning(io: CliIo, wait: Waiting): Promise<number> {
         drew = true;
       }
       await Promise.race([sleep(POLL_MS), interrupt]);
-      if (interrupted) break;
+      // The sleep may cross the deadline: stop there, never poll again on a spent budget.
+      if (interrupted || clock() >= deadline) break;
     }
   } finally {
     stopListening?.();
@@ -333,9 +601,33 @@ async function waitForRunning(io: CliIo, wait: Waiting): Promise<number> {
   }
 
   const name = nameOf(task);
+  // Ctrl-C wins over a read problem: the operator detached, and the documented answer is exit 130 below.
+  if (readProblem !== null && !interrupted && (status === null || status.outcome === "starting")) {
+    // The task was accepted: a script still needs its id, so the JSON result carries it with the read failure.
+    // Under `--watch --json` every stdout line is a watch line, so the failure ends with an outcome line.
+    if (wait.watch && json) emitJson(io, { line: "outcome", outcome: "starting", ...(name ? { name } : {}), taskId: task.id, reason: readProblem } satisfies RunWatchLine);
+    else if (json) emitJson(io, { outcome: "starting", ...(name ? { name } : {}), task, plan, reason: readProblem } satisfies RunResult);
+    io.stderr(`mctl run: ${readProblem}. ${name ?? "The task"} was created and may still be starting. Check it with \`mctl ls\`\n`);
+    return 1;
+  }
   const result = (outcome: RunResult["outcome"], extra: Partial<RunResult> = {}): RunResult => ({ outcome, ...(name ? { name } : {}), task, plan, ...extra });
   const state = status?.taskStatus ?? "starting";
 
+  // A task that ended between two polls (`finished`) can still have After work running, and its ending is
+  // the stream's to report, so a watch opens the stream for it as it does for a running task.
+  if (wait.watch && (status?.outcome === "running" || status?.outcome === "finished")) {
+    // The timeline replaces the one-object result, so `--json` stays one event per line.
+    if (!json) io.stdout(summaryLines(plan, task, false, wait.prompt).join("\n") + "\n\n");
+    const openListed = (await import("./index.ts")).findCommand("open")?.implemented === true;
+    return await watchRun(io, { task, name: name ?? "the task", json, noColor: wait.noColor, openListed });
+  }
+  // Under `--watch --json` every stdout line is a watch line, so a launch that never reached the
+  // timeline ends with a schema-valid outcome instead of the one-object result.
+  const stopped = (outcome: Extract<RunWatchLine, { line: "outcome" }>["outcome"], reason?: string) => {
+    if (!json || !wait.watch) return false;
+    emitJson(io, { line: "outcome", outcome, ...(name ? { name } : {}), taskId: task.id, ...(reason ? { reason } : {}) } satisfies RunWatchLine);
+    return true;
+  };
   if (status?.outcome === "running") {
     if (json) {
       emitJson(io, result("running"));
@@ -357,16 +649,17 @@ async function waitForRunning(io: CliIo, wait: Waiting): Promise<number> {
   }
   if (status?.outcome === "refused") {
     const reason = status.reason ?? "the dispatch was refused";
-    if (json) emitJson(io, result("refused", { reason }));
-    io.stderr(`mctl run: ${reason}\n${name ?? "The task"} is ${state}. Nothing is running for it\n`);
+    if (!stopped("refused", reason) && json) emitJson(io, result("refused", { reason }));
+    io.stderr(`mctl run: ${printable(reason)}\n${name ?? "The task"} is ${state}. Nothing is running for it\n`);
     return 1;
   }
   const step = status?.step;
-  if (json) emitJson(io, result("starting", step ? { step } : {}));
   if (interrupted) {
+    if (!stopped("detached") && json) emitJson(io, result("starting", step ? { step } : {}));
     io.stderr(`mctl run: detached. ${name ?? "The task"} keeps starting. Check it with \`mctl ls\`\n`);
     return 130;
   }
+  if (!stopped("starting", `not confirmed running within ${wait.waitSeconds}s`) && json) emitJson(io, result("starting", step ? { step } : {}));
   io.stderr(
     `mctl run: ${name ?? "The task"} is still starting after ${wait.waitSeconds}s${step ? ` (${RUN_STEP_LABELS[step]})` : ""}. ` +
       "It keeps starting in the background. Check it with `mctl ls`, or wait longer next time with --timeout\n",

@@ -179,7 +179,7 @@ With no target:
 - On a terminal (stdin and stdout both terminals), a picker lists the eligible items. Type to filter, arrows to move, Enter to choose, Esc or Ctrl-C to cancel. Cancelling exits 130 and no action route is called.
 - Anywhere else the command exits 2 and names the missing argument. It never waits for input.
 
-Each command supplies its own eligibility, so a future `complete` would offer only sessions that can be completed. `mctl open` uses the picker, with its own list from `resolve/open-target.ts`, because it also opens tasks and resident profiles. No registered command consumes `resolve/target.ts` yet; the commands that act on one session arrive in later tasks, and `complete` here is an example. The picker draws on stderr and opens only when stdin, stdout and stderr are all terminals; stdout carries data only. Rows that would read the same also show the session id. Lines are cut to the terminal width.
+Each command supplies its own eligibility. `mctl complete` and `mctl kill` use the resolver and the picker, so each offers only the sessions it may act on; see [mctl complete and mctl kill](#mctl-complete-and-mctl-kill). `mctl open` uses the picker, with its own list from `resolve/open-target.ts`, because it also opens tasks and resident profiles. The picker draws on stderr and opens only when stdin, stdout and stderr are all terminals; stdout carries data only. Rows that would read the same also show the session id. Lines are cut to the terminal width.
 
 ### Unknown commands and flags
 
@@ -221,10 +221,10 @@ List the named values commands accept.
 ## mctl resident create
 
 ```
-mctl resident create [name] [--description <text>] [--persona <name>] [--instructions-file <path|->] [--mode loop|on-call] [--agent <provider>] [--model <model>] [--effort <level>] [--repo <name|path>]... [--cadence <90s|5m|2h>] [--max-iterations <n>] [--max-spend <usd>] [--control-sessions] [--json] [--no-color]
+mctl resident create [name] [--description <text>] [--persona <name>] [--instructions-file <path|->] [--mode loop|on-call] [--agent <provider>] [--model <model>] [--effort <level>] [--repo <name|path>]... [--cadence <90s|5m|2h>] [--max-iterations <n>] [--max-spend <usd>] [--control-sessions] [--start] [--json] [--no-color]
 ```
 
-Write a new [resident profile](residents.md#resident-profiles) without leaving the terminal. `mctl resident` lists its subcommands; `create` is the one so far, and editing or archiving a profile stays in the dashboard.
+Write a new [resident profile](residents.md#resident-profiles) without leaving the terminal. `mctl resident` lists its subcommands: `create`, [`start`](#mctl-resident-start) and [`ls`](#mctl-resident-ls). Editing or archiving a profile stays in the dashboard.
 
 | Flag | What it sets |
 | --- | --- |
@@ -237,7 +237,8 @@ Write a new [resident profile](residents.md#resident-profiles) without leaving t
 | `--repo` | A workspace repository, by name or by a path in explicit path syntax. Repeat it to attach more; the first is the default repository. |
 | `--cadence` | How often a loop wakes the resident: a number and a unit, `90s`, `5m` or `2h`. |
 | `--max-iterations`, `--max-spend` | The rolling 24 hour iteration and dollar caps. `--max-spend` accepts `50` or `$50`. |
-| `--control-sessions` | Allows the profile to control other sessions. See below. |
+| `--control-sessions` | Allows the profile to control other sessions. See below. With `--start`, it also grants it at launch. |
+| `--start` | Starts the resident right after the profile is created. See below. |
 
 A profile needs a role: a Persona, instructions, or both.
 
@@ -256,34 +257,55 @@ Esc or Ctrl-C at a prompt exits 130 with nothing written. Without a terminal it 
 
 A profile may hold fields that give a resident more reach or more spend than the default. The summary calls out each one in plain words, in the needs-you accent color on a terminal:
 
-- `--control-sessions`: *This profile allows control of other sessions.* This saves the permission only. It grants nothing to a running resident: a launch grants it, and only a launch that asks for it.
+- `--control-sessions`: *This profile allows control of other sessions.* This saves the permission only. It grants nothing to a running resident: a launch grants it, and only a launch that asks for it with `mctl resident start --control-sessions`. (With `--start` the sentence is shortened to the first line, and the launch is reported in the started summary.)
 - A `--max-spend` or `--max-iterations` above the default: *Its spend cap is raised above the default: $50.00 per rolling 24 hours, where the default is $20.00.* Both values are shown. The default is read from the daemon.
 
 ### Output
 
-The summary lists the profile's name, mode, role source, provider, model, repository, loop and caps. It then hints at the next step. A hint names only a command that `mctl --help` lists when it prints, so `mctl resident start <name>` and `mctl open <name>` (to edit board presence, active hours, MCP servers, compaction and voice in the dashboard) appear once those commands exist. `--json` prints the created profile and nothing else, shaped by `ResidentProfileSchema` in `src/shared/residents.ts`; a later release only adds fields.
+The summary lists the profile's name, mode, role source, provider, model, repository, loop and caps. It then hints at the next step (omitted with `--start`, which takes it). A hint names only a command that `mctl --help` lists when it prints, so `mctl resident start <name>` and `mctl open <name>` (to edit board presence, active hours, MCP servers, compaction and voice in the dashboard) appear once those commands exist. `--json` prints the created profile and nothing else, shaped by `ResidentProfileSchema` in `src/shared/residents.ts`; a later release only adds fields.
 
 The command reads `GET /dispatch/residents/profile-defaults` and writes through `POST /dispatch/residents/profiles`, both behind the headless-mode preview flag and the CLI token. Their shapes are in `src/shared/home-dispatch-resident-profiles.ts`.
+
+### Create and start in one step
+
+`--start` creates the profile and then starts it, like `mctl resident start` with no other flag, and reports both steps: the created summary, then the started summary. With `--start` the created summary leaves the launch to the started summary: it drops the *saves the permission only and grants nothing* sentence (with `--control-sessions` it says only *This profile allows control of other sessions.*) and the `Next:` hints, because the next step is already taken. The profile's default repository is used. Passing `--control-sessions` with `--start` sets the profile permission and grants it at launch. With `--json`, stdout carries one object, `{ "created": <profile>, "started": <launch answer> }`.
+
+If the resident is still starting when the wait ends, the command exits 3 and says the profile was kept and the first run is still starting; it does not suggest starting again, because that would launch a second one. Check it with `mctl resident ls`. If the daemon stops answering mid-wait, the launch may have begun, so the command exits 3 with "its launch could not be confirmed" and the same advice, never a "did not start".
+
+If the start fails, the profile still exists. The command exits 1 and says so: *the profile Night Owl was created and kept, but it did not start: <reason>*, with a hint to start it later. With `--json` the object is `{ "created": <profile>, "started": null, "error": "<reason>" }`.
 
 ### Exit codes
 
 | Code | When |
 | --- | --- |
-| 0 | The profile was created. |
-| 1 | The daemon did not answer, refused the token or has headless mode off; the daemon refused the profile, such as a name that is already taken; or the editor saved no instructions. |
+| 0 | The profile was created (and started, with `--start`). |
+| 1 | The daemon did not answer, refused the token or has headless mode off; the daemon refused the profile, such as a name that is already taken; or the editor saved no instructions; or, with `--start`, the profile was created but did not start. |
 | 2 | An unknown flag or name, a value that is not a number or duration, a value the daemon rejects as out of range, a model from another provider, or a name or role missing without a terminal. |
+| 3 | With `--start`, the profile was created and its first run is still starting after two minutes, or the daemon stopped answering and the launch could not be confirmed. Check it with `mctl resident ls`. |
 | 130 | A prompt or picker was cancelled. |
-
 
 ## mctl run
 
 ```
-mctl run <prompt> [--kind <kind>] [--after-work <workflow|none>] [--agent <provider>] [--model <model>] [--effort <effort>] [--repo <name|path>] [--dry-run] [--json] [--timeout <seconds>]
+mctl run [<prompt> | -f <file> | -] [--shelve] [--depends-on <task>]... [--priority <priority>] [--label <label>]... [--kind <kind>] [--after-work <workflow|none>] [--agent <provider>] [--model <model>] [--effort <effort>] [--repo <name|path>]... [--here] [--persona <name>] [--name <call sign>] [--dry-run] [--watch] [--json] [--no-color] [--timeout <seconds>]
 ```
 
 Create and start a task.
 
-`mctl run "fix the flaky login test"` creates the task and starts it at once, with no confirmation, the way the Dispatch form's Start does. Quote the prompt so it is one argument. A missing prompt is exit 2, even on a terminal: `run` never asks for it. Long prompts, the backlog, more than one repository, a Persona and a call sign are not part of this command yet.
+`mctl run "fix the flaky login test"` creates the task and starts it at once, with no confirmation, the way the Dispatch form's Start does. Quote the prompt so it is one argument. The full Dispatch form is here too, so a long brief, the backlog, dependencies, more than one repository, a Persona and a call sign can all be set from a script.
+
+### Where the prompt comes from
+
+| Source | Meaning |
+| --- | --- |
+| `<prompt>` | The prompt as one argument. It is trimmed. |
+| `-f <file>` | The prompt is the file's contents. A relative path is read from the working directory. |
+| `-` | The prompt is piped stdin. |
+| none, on a terminal | The editor named by `VISUAL`, else `EDITOR`, opens on a template. Lines that start with `#` are removed, as in a git commit message, and so are the blank lines around the rest. An empty result aborts with exit 1 and nothing is created. |
+
+A file or stdin is sent as it is, so the description equals the input. Giving more than one source is a usage error (exit 2). With no prompt and no terminal, `mctl run` exits 2 and names `-f <file>` and `-`; it never waits for input. `-` on a terminal is also exit 2, because there is no pipe to read. The editor opens after every name has been checked, so a mistyped flag never costs a description you wrote.
+
+When the daemon refuses a description written in the editor, nothing is lost: `mctl run` saves the description it submitted (comment lines already removed) to a private temporary file and prints `mctl run: your description is kept at <path>. Retry with -f <path>` on stderr. The file is written only after a refusal, never for a task that was accepted or a description that was empty, and it stays on disk until you remove it.
 
 ### What is sent, and who decides the rest
 
@@ -296,9 +318,18 @@ Create and start a task.
 | `--agent <provider>` | The provider that runs the task, such as `claude` or `codex`. See `mctl get models`. |
 | `--model <model>` | A model of that provider. With no `--agent`, any provider's model is accepted by name and the daemon checks it against the provider the kind will run on. |
 | `--effort <effort>` | A reasoning effort the provider offers. |
-| `--repo <name\|path>` | The repository: its short name, or a path inside it. |
+| `--repo <name\|path>` | The repository: its short name, or a path inside it. Repeatable: the first is primary and the rest are attached, so each repository that changes gets its own pull request, as in the dashboard. |
+| `--here` | Make the repository holding the working directory primary. Every `--repo` is then attached. |
+| `--shelve` | Save the task to the backlog instead of starting it. The summary says it was saved and the command does not wait. |
+| `--depends-on <task>` | A task this one waits on, by call sign, title, session name or id. Repeatable. Backlog tasks resolve too. See Dependencies below. |
+| `--priority <priority>` | The task's priority: `low`, `med`, `high` or `blocker`, or the names Low, Medium, High and Blocker. |
+| `--label <label>` | A label. Repeatable. Labels are trimmed, de-duplicated without regard to case and capped, as in the dashboard. |
+| `--persona <name>` | The Library Persona whose guidance the task launches with, by slug or name. See `mctl get personas`. A kind that cannot carry a Persona is refused with the dashboard's reason. |
+| `--name <call sign>` | The task's call sign. A call sign another unfinished task already holds (compared without regard to case or spacing) is refused, using the dashboard's "can be heard as" wording. A name reserved for voice commands or practice is refused with the dashboard's reason when the task is created. The voice roster of residents is not checked. |
 | `--dry-run` | Resolve and validate, print the summary marked as a preview and create nothing. |
-| `--json` | Print one JSON object instead of the summary. |
+| `--watch` | After the task starts, keep a timeline on screen until it ends. See [Watching the task](#watching-the-task). Ignored with `--dry-run`. |
+| `--json` | Print one JSON object instead of the summary. With `--watch`, one JSON line per event and a final outcome object. |
+| `--no-color` | Plain output on a terminal. |
 | `--timeout <seconds>` | How long to wait for the session to start (`90`, `90s` or `2m`). The default is 90 seconds and the longest is one hour. |
 
 Outside a workspace repository and without `--repo`, a terminal gets the repository picker (Esc or Ctrl-C cancels it with exit 130) and a script exits 2 naming `--repo`.
@@ -315,37 +346,188 @@ Names resolve through the shared resolver, so an unknown kind, workflow, provide
 
 A refusal the operator can fix by changing a flag is exit 2. A refusal that is the daemon's policy, such as trust, is exit 1. Both say `Nothing was created`.
 
+### Dependencies
+
+`--depends-on` resolves each task through the same resolver every task-taking command uses: a call sign, title or session name in any letter case, or a full id. A task that has a call sign can still be named by its title. A name or title two tasks share lists them and exits 2; an unknown one exits 2 with a did-you-mean. The summary and the did-you-mean name a task by its call sign when it has one. A task whose dependencies are not all met is created waiting. The summary names what it waits on, `mctl run` does not wait for a launch and it exits 0. A dependency that is already met does not hold the task, and it starts as usual.
+
 ### Waiting for the launch
 
-After creating, `mctl run` waits until the session is confirmed running or the dispatch refuses. On a terminal, a spinner on stderr names the launch step the daemon reports (preparing the worktree, starting the agent, waiting for the session, handing over the task). Without a terminal there is no spinner and no prompt. Each status read is bounded by the time left in the wait window. Ctrl-C during the wait detaches, cancelling a read in flight: it says the task keeps starting and exits 130.
+After creating a task that starts now, `mctl run` waits until the session is confirmed running or the dispatch refuses. On a terminal, a spinner on stderr names the launch step the daemon reports (preparing the worktree, starting the agent, waiting for the session, handing over the task). Without a terminal there is no spinner and no prompt. Each status read is bounded by the time left in the wait window, and an answer that arrives after the wait is over is not used. Ctrl-C during the wait detaches, cancelling a read in flight: it says the task keeps starting and exits 130.
+
+### Watching the task
+
+`mctl run "fix the flaky login test" --watch` starts the task as above, prints the summary, and then keeps a compact timeline until the task ends, the way a deploy command does. Each line is a label and what happened:
+
+```
+state         running
+report        Reproduced the failure: The login spec waits on a stale cookie.
+after work    No Mistakes Review: running (review, round 1/15)
+pull request  #42 https://github.com/acme/app/pull/42
+needs you     Which database should the test use?. Run `mctl open Granite` to answer it, or answer it in the attention inbox in Mission Control
+done          Granite finished
+```
+
+- **Source.** The timeline comes from the daemon's event stream (`GET /dispatch/runs/:taskId/events`, behind the headless-mode flag and the CLI token). It is a projection of what the daemon already holds for the task: its state, the status reports the agent posted, the After work run, the pull request and open questions. Only the task this `mctl run` started is watched, and the agent's conversation is not streamed.
+- **Reconnecting.** If the stream drops or goes silent, `mctl` says `reconnecting (attempt 1, retry in 1s)` on stderr, retries with the same backoff `mctl ls --watch` uses (doubling from one second to thirty), and says `event stream resumed`. The daemon sends the whole timeline on every connection and every event has a stable key, so a resumed watch prints no line twice. After about a dozen failed attempts it stops with exit 1 and says the task keeps running.
+- **Needs you.** An attention-inbox item for the task, or an After work run waiting on the operator, prints one accented line with the `mctl open <name>` hint, and the watch continues. Until `mctl open` is a listed command the line adds `, or answer it in the attention inbox in Mission Control`, so the operator always has a working path; once it is listed the line ends after the hint. `mctl run` never answers, approves or withdraws an item.
+- **Ending.** The ending is the last line. A task counts as done only when the After work it armed has finished too; another workflow bound to the same session, or any workflow for a task started with `--after-work none`, does not hold the watch open or decide its exit. An After work run that failed or was cancelled ends the watch with exit 1 even while the task itself is still running, since a failed delivery workflow can leave it running for good. A refusal before any task exists (a usage error, a refused dispatch) prints no JSON line because there is no task to name. A task that finishes before the launch wait notices (`finished`) is still watched, and its ending comes from the stream. A failed After work, a failed task, a cancelled task and an agent session that ended before the task finished (`killed`) each exit 1 with the reason on stderr, also under `--json`, where stdout still carries only JSON lines.
+- **Ctrl-C** detaches: it says the task keeps running and exits 130. It sends nothing that changes the task.
+- **Timeout.** `--timeout` still bounds the launch wait, including each status poll: an answer that arrives after the deadline is not accepted. A task not yet running by then exits 3, as without `--watch`.
+- **Terminal safety.** Text relayed from the agent or a workflow is shown as one printable line: line breaks and control characters become spaces, with or without colour.
+
+With `--json`, stdout carries only JSON lines, valid against `RunWatchLineSchema` in `src/shared/home-dispatch-run-watch.ts`. The launch summary object is not printed; the first line is the first event. A later release only adds fields.
+
+| `line` | Fields |
+| --- | --- |
+| `event` | `event`: one of `state`, `report`, `workflow`, `pr`, `attention`, `end` (each with a stable `key` and `at`), or a `connection` note (`reconnecting`, `resumed`) that `mctl` adds itself. |
+| `outcome` | Always last. `outcome` is `done`, `failed`, `killed` or `cancelled` (the task's ending), or one of `detached` (Ctrl-C), `refused` (the launch was refused), `starting` (the launch was not confirmed in time, exit 3) and `stream_lost` (the event stream could not be read; the task keeps running, exit 1). Also `taskId`, `name`, `reason` (when there is one) and `pr` (when there was one). |
 
 ### Output
 
 On success it prints a short summary on stdout: the task's title and call sign, then the kind, repository (with the branch once the worktree exists), After work, provider, model and effort. A setting nobody chose is marked `(default)`. Next-step hints follow and name only commands `mctl --help` lists.
 
+A saved task reads `Saved "<title>" to the backlog`, and a waiting one reads `Created "<title>", waiting on <names>`. Attached repositories, a Persona, a priority, labels and a call sign each add a line when they were set.
+
 `--dry-run` prints the same summary under a `Preview:` line and exits 0 without creating anything.
 
-`--json` prints one object on one line and nothing else on stdout. The shape is `RunResultSchema` in `src/shared/home-dispatch-run.ts`; a later release only adds fields:
+`--json` prints one object on one line and nothing else on stdout, once the daemon has answered the request: for a preview, a created task, a saved or waiting task, a launch that was refused or is still starting, or a refusal before anything was created (`refused` with `reason`, and `fix` for a trust refusal, and no `plan`). A failure before the daemon answered (an unreachable daemon, a refused token, a usage error, an unknown name) prints no JSON: stdout is empty, the reason is on stderr, and the exit code says which kind of failure it was. A script reads the exit code first and the object only on a result exit. The shape is `RunResultSchema` in `src/shared/home-dispatch-run.ts`; a later release only adds fields:
 
 | Field | Meaning |
 | --- | --- |
-| `outcome` | `running`, `finished` (it launched and has already ended), `starting`, `refused` or `preview`. A request refused before the daemon resolved anything is `refused` with `reason` (and `fix` for a trust refusal) and no `plan`. |
+| `outcome` | `running`, `finished` (it launched and has already ended), `starting`, `refused`, `preview`, `saved` (shelved) or `waiting` (created, waiting on other tasks). A request refused before the daemon resolved anything is `refused` with `reason` (and `fix` for a trust refusal) and no `plan`. |
 | `name` | The call sign, else the task's title. Absent for a preview. |
 | `task` | `{ id, title, callSign?, branch? }`. Absent for a preview. |
-| `plan` | Absent only for a refusal before resolution. The resolved `kind`, `repo`, `afterWork`, `provider`, `model` and `effort`. Each setting has `value`, `label` and `default` (true when nobody chose it). |
-| `reason` | The daemon's reason, as it gave it, when the outcome is `refused`. |
+| `plan` | Absent only for a refusal before resolution. The resolved `kind`, `repo`, `afterWork`, `provider`, `model` and `effort`. Each setting has `value`, `label` and `default` (true when nobody chose it). It also carries `attached`, `priority`, `labels`, `persona`, `callSign` and `dependsOn` when they were set. |
+| `waitingOn` | `[{ id, name }]`, the tasks a `saved` or `waiting` task waits on. |
+| `reason` | The daemon's reason, as it gave it, when the outcome is `refused`. With outcome `starting` and exit 1, why the status reads kept failing: the task was accepted, so its `task` is here for the script to check. |
 | `step` | The launch step in progress when the outcome is `starting`. |
 
 ### Exit codes
 
 | Code | When |
 | --- | --- |
-| 0 | The session is confirmed running (or the task already finished), or `--dry-run` validated the request. |
-| 1 | The daemon did not answer, refused the token, or has headless mode off. The dispatch was refused, before or after the task was created: the daemon's reason is printed as given, and after creation so is the task's state. |
-| 2 | A usage error: no prompt, an unknown flag, an unknown name, or a request the dashboard's rules refuse. Outside a repository, a script without `--repo`. |
+| 0 | The session is confirmed running (or the task already finished), `--dry-run` validated the request, or the task was saved (`--shelve`) or created waiting (`--depends-on`). With `--watch`, the task finished and so did its After work. |
+| 1 | The daemon did not answer, refused the token, or has headless mode off. An editor session ended with an empty description or an error. The dispatch was refused, before or after the task was created: the daemon's reason is printed as given, and after creation so is the task's state. With `--watch`, the task failed, was cancelled or killed, its After work failed, or the event stream could not be reopened. |
+| 2 | A usage error: no prompt or more than one source, an unknown flag, an unknown name, or a request the dashboard's rules refuse. Outside a repository, a script without `--repo`. |
 | 3 | The task was accepted but not confirmed running within the wait window. It keeps starting. Check it with `mctl ls`; `--timeout` changes the window. |
-| 130 | The repository picker was cancelled, or Ctrl-C detached from the wait. |
+| 130 | The repository picker was cancelled, or Ctrl-C detached from the wait or from the watch. |
+
+## mctl complete and mctl kill
+
+```
+mctl complete [<session>] [-y|--yes] [--outcome <text>] [--unblock-dependents] [--close-without-report] [--retro] [--json] [--no-color]
+mctl kill [<session>] [-y|--yes] [--json] [--no-color]
+```
+
+End a session from the terminal exactly as the dashboard does. `mctl complete` is the dashboard's **Complete & close**: it marks the session's task done, then closes the session. `mctl kill` is its **Kill**: it terminates the agent, and a task-backed session's task settles as failed. Residents are ended with these two commands; there is no separate resident stop.
+
+Each command resolves its target through the [shared target resolver](#naming-things): a call sign, a session name (exact, any letter case) or a full id. With no target, a terminal gets a picker that lists **only the sessions the command may act on**, and anything else exits 2.
+
+Eligibility is the dashboard's, decided in the daemon by one rule (`src/shared/session-end-actions.ts`) that the action bar and the dialogs read too. `mctl complete` is offered for a task-backed session, a resident, and a managed session (which ends through its episode). `mctl kill` is offered for every live session except a managed one. An ended session is offered neither. A target that is not eligible exits 1 with the reason the dashboard gives:
+
+```
+mctl complete: scratch has no Mission Control task, so there is nothing to mark done. Use `mctl kill` to close it
+mctl kill: Moss is a managed session, which Kill does not end. Use `mctl complete` to end it
+```
+
+### The confirmation
+
+On a terminal the command prints what the matching dashboard dialog tells the operator, on stderr, then asks `[y/N]`. The default is no: Enter, any other answer and end of input change nothing. The sentences are the dialogs' own (`src/shared/session-end-copy.ts`), so the two cannot drift.
+
+`mctl kill` states what the Kill dialog states: that the agent process ends and whether its terminal home closes; what happens to the worktrees (returned automatically when clean, published and unused, otherwise kept under the retention window); and, for a task-backed session, that the task will settle as failed, which blocks every task waiting on it. It lists each blocked task by title and suggests `mctl complete <name>` when completing is offered.
+
+`mctl complete` states what the Complete dialog states: that the task is marked done and the session closed, what happens to the worktrees, what completing does to the task's pull request (it leaves it as it is and never merges or closes it), and each task waiting on this one, which stays blocked until a pull request from this work is merged. For a resident it also describes the retro, which completing skips.
+
+`-y` or `--yes` skips the prompt anywhere. With no terminal (stdin or stdout is not one) and no `--yes`, the command exits 2 naming `--yes` and requests nothing.
+
+### The Complete dialog's choices
+
+Every choice the Complete dialog offers is a flag, and with no flag the dialog's default applies.
+
+| Dialog choice | Flag | Default |
+| --- | --- | --- |
+| Outcome (optional) | `--outcome <text>` | `completed` |
+| Unblock the tasks waiting on this | `--unblock-dependents` | off, as the dialog never pre-ticks it |
+| Close without report (a scout whose report cannot be archived) | `--close-without-report` | off |
+| Run a retro first | `--retro` | off |
+
+A managed session ends through its episode, which records no outcome and unblocks nothing, so `--outcome`, `--unblock-dependents` and `--close-without-report` are refused for it. The prompt states how it will end (`Completed` or `Ended without shipping`) and is worded as the dialog's button is; if delivery changes while the prompt waits, the command shows the new end and asks again.
+
+`--retro` does what the dialog's button does: it asks the session to run its retro and leaves the task open and the session alive, so it takes none of the other choices. Its prompt shows the retro's effects and asks to run it, not to complete. Run `mctl complete` again once the retro is through.
+
+A scout whose report cannot be verified is refused first, as in the dialog, with the problems found. On a terminal the command then asks a second question, `Close <name> without a report? [y/N]`, which `--yes` does not answer. Without a terminal it exits 1 and names `--close-without-report`.
+
+### Output
+
+The result is one line on stdout naming the outcome, such as `Completed Phase 1: foundations and closed Nova.` or `Killed Nova. Phase 1: foundations will settle as failed.` With `--json` stdout carries the result object alone (`SessionEndResultSchema` in `src/shared/home-dispatch-end.ts`: `ok`, `action`, `sessionId`, `name`, `outcome` of `killed`, `completed`, `ended` or `retro`, `task`, `message`). The warning, the prompts and every error go to stderr.
+
+### Daemon routes
+
+Both commands sit behind the `headless-mode` preview flag. They read `GET /dispatch/sessions` (each row carries `canComplete`, `canKill` and the reason when not), then `GET /dispatch/sessions/:id/end-plan?action=kill|complete` for the facts the dialog states, then make one call, `POST /dispatch/sessions/:id/end`. The daemon runs the dashboard's own routes in the dialog's order (`/api/tasks/:id/complete` then `/api/sessions/:id/kill`, `/api/managed-episodes/:id/end`, `/api/sessions/:id/retro`), so the CLI keeps no copy of a default or a rule.
+
+### Exit codes
+
+| Code | When |
+| --- | --- |
+| 0 | The action was accepted. |
+| 1 | The daemon did not answer, refused the token or has headless mode off; the target is not eligible; the prompt was declined; the daemon refused the action; or a scout needs `--close-without-report`. |
+| 2 | An unknown flag, an unknown or ambiguous target, no target without a terminal, or no `--yes` without a terminal. |
+| 130 | The picker or a prompt was cancelled. |
+
+
+## mctl resident start
+
+```
+mctl resident start [<profile>] [--repo <name|path> | --no-repo] [--instructions-file <path|->] [--control-sessions] [--json] [--no-color]
+```
+
+Launch a [resident](residents.md) from its profile, the way **Launch resident** does in the dashboard. The launch pins the profile's current revision, so editing the profile afterwards changes the next launch and not this run. The command waits until the resident is running or refused.
+
+| Flag | What it does |
+| --- | --- |
+| `<profile>` | The profile, by name (exact, any letter case), by its name's slug such as `agent-shepherd`, or by full id. A miss exits 2 with a did-you-mean and the valid names. An archived profile is not on the roster, so its name does not resolve. With no name on a terminal a picker opens; without one it exits 2. |
+| `--repo` | Run in this workspace repository, by name or a path in explicit path syntax, in place of the profile's default repository. |
+| `--no-repo` | Run in a private working directory, with no repository. It cannot be combined with `--repo`. |
+| `--instructions-file` | Instructions for this run only, from a file or from stdin with `-`. They are not saved on the profile. |
+| `--control-sessions` | Give this launch session control. See below. |
+
+With neither `--repo` nor `--no-repo` the daemon uses the profile's own default repository and attachments. The CLI keeps no copy of that default.
+
+### Session control takes two keys
+
+A running resident controls other sessions only when both keys are present: the profile allows it (**Control other sessions**, under **Authority**), and this launch passes `--control-sessions`. It is the command-line equivalent of the desktop **Launch** click, and the daemon records that the CLI granted it, distinct from a desktop click. The flag is never implied by a default, a config value or an environment variable.
+
+- **Without the flag**, the resident starts without session control even when its profile allows it. The summary says so and names the flag.
+- **With the flag on a profile that does not allow it**, the launch is refused before anything starts, exit 1, with the reason and how to allow it on the profile. No launch request is sent.
+- **With both**, the summary says *Session control is granted* in plain words, in the needs-you accent color on a terminal, and `--json` reports `controlSessions: true` and `controlSurface: "cli"`. `controlSessions` turns true only once the daemon has applied the grant; until then `controlPending` is true and the summary says the grant is not active yet.
+- **A resident that would start on its fallback model** cannot be granted control, so `--control-sessions` is refused before it launches, with the reason.
+
+### Output
+
+While it waits on a terminal, a spinner draws on stderr. Without a terminal on stdin, stdout and stderr, or with `--json`, nothing animates and no escape sequence is written. The summary names the resident by its profile name and call sign, and lists the profile revision it pinned, its mode, its repository and whether it has session control. It points at `mctl complete` or `mctl kill` to end the resident once those commands exist; there is no `resident stop`. `--json` prints the launch answer and nothing else, shaped by `CliResidentLaunchAnswerSchema` in `src/shared/home-dispatch-resident-profiles.ts`; a later release only adds fields.
+
+The command reads `GET /dispatch/residents/profiles` and launches through `POST /dispatch/residents/profiles/:id/launch`, the dashboard's own launch called in process with the same validation and eligibility. A launch that is still starting is replayed with the same request id until it settles or two minutes pass (then exit 3). The wait is bounded by that deadline: no request is sent after it, and the last sleep is cut to the time left.
+
+### Exit codes
+
+| Code | When |
+| --- | --- |
+| 0 | The resident is running. |
+| 1 | The daemon did not answer, refused the token or has headless mode off; the daemon refused the launch (a harness that cannot run, or a failed start); or `--control-sessions` was passed for a profile that does not allow it. |
+| 2 | An unknown flag, an unknown profile or repository, `--repo` with `--no-repo`, an unreadable instructions file, or no profile name without a terminal. |
+| 3 | The resident was accepted but not running after two minutes, as for `mctl run`, or the daemon stopped answering and the launch could not be confirmed. It may keep starting. Check it with `mctl resident ls`. |
+| 130 | The picker was cancelled. |
+
+## mctl resident ls
+
+```
+mctl resident ls [--json] [--no-color]
+```
+
+List resident profiles, built-in and custom, with what each is doing now. Columns: `NAME`, `MODE` (`loop` or `on call`), `PROVIDER`, `MODEL`, `REPOSITORY`, `KIND` (`built-in` or `custom`), `STATUS` and `NEXT WAKE`. Status is `running`, `standing by` (idle until its next wake), `paused` or `not running`, drawn in state colors on a terminal. A looping resident that is standing by shows when it next wakes, such as `in 5m`. Flexible columns are truncated with an ellipsis to fit the terminal and a row never wraps. Custom profiles come first, then built-ins, each by name.
+
+`--json` prints `{ "profiles": [...] }` shaped by `ResidentRosterAnswerSchema`: for each profile its id, name, `builtIn`, pinned `revision`, `mode`, `agent`, `model`, `repository` path, `allowsSessionControl`, `status`, `nextWakeAt`, and the live `runId` and `taskId`. An archived profile is not listed. With no profiles it prints one line and exits 0. Exit 1 means the daemon did not answer, refused the token or has headless mode off, and 2 an unknown flag or argument.
 
 ## The shared presentation layer
 
-Commands draw through `src/cli/present/`, so none keeps its own copy: `table.ts` (width-fitting tables), `style.ts` (colors, the needs-you accent and the plain-output rule), `time.ts` (relative times), `output.ts` (JSON emission and usage errors), `choices.ts` (exact-name matching with a did-you-mean), `suggest.ts` (the one nearest-word rule) and `picker.ts` (the terminal picker). `src/cli/args.ts` reads flags, and `src/cli/daemon-read.ts` makes the daemon read and words each failure. A new command adds to these files and does not add a second implementation.
+Commands draw through `src/cli/present/`, so none keeps its own copy: `table.ts` (width-fitting tables), `style.ts` (colors, the needs-you accent and the plain-output rule), `spinner.ts` (the stderr spinner), `time.ts` (relative times), `output.ts` (JSON emission and usage errors), `choices.ts` (exact-name matching with a did-you-mean), `suggest.ts` (the one nearest-word rule) and `picker.ts` (the terminal picker) and `prompt.ts` (the `[y/N]` question). `src/cli/args.ts` reads flags, and `src/cli/daemon-read.ts` makes the daemon read and words each failure. A new command adds to these files and does not add a second implementation.

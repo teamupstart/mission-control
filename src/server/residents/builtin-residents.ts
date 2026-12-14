@@ -101,9 +101,8 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
         triggers: ["harness-unavailable", "provider-exhausted"],
       },
     },
-    // No connectors and no other MCP servers by default (R2.11): only Mission Control's own,
-    // which a gate narrows to Copilot's tool list.
-    mcp: { nativeSources: "pinned", inheritDefaults: false, selected: [] },
+    // Native on Claude. Keep Mission-only as the base when an operator opts into pinning.
+    mcp: { nativeSources: "all", inheritDefaults: false, selected: [] },
     // At most one wake a day: the delay bounds are not overridable, so this clamp holds.
     loop: {
       enabled: true,
@@ -128,8 +127,7 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
   },
   "agent-shepherd": {
     identity: { referenceName: "Shepherd" },
-    // Preserve this shipped profile’s existing server set when reconciling an upgrade.
-    mcp: { nativeSources: "pinned" },
+    mcp: { nativeSources: "all" },
     execution: SONNET_EXTRA_HIGH_EXECUTION,
     board: { colorId: "amber", label: null, pin: true },
     loop: { enabled: true, spendCapUsd: 40 },
@@ -214,11 +212,3 @@ export const BUILTIN_RESIDENTS: readonly BuiltinResident[] = builtinResidentsFro
   BUILTIN_RESIDENT_SOURCES,
   BUILTIN_RESIDENT_SETTINGS,
 );
-
-export function builtinResidentsForFallbackPreview(enabled: boolean): readonly BuiltinResident[] {
-  if (!enabled) return BUILTIN_RESIDENTS;
-  // Automatic handoffs require a pinned set so both harnesses can verify the same servers.
-  return BUILTIN_RESIDENTS.map((profile) => profile.id === builtinResidentProfileId("sidekick")
-    ? { ...profile, settings: { ...profile.settings, mcp: { ...profile.settings.mcp, nativeSources: "pinned" } } }
-    : profile);
-}

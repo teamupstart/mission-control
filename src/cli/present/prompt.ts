@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import type { CliIo } from "../commands/types.ts";
 
 /**
  * The two prompts a command draws on a terminal besides the picker: one line of text, and a
@@ -10,6 +11,22 @@ import { createInterface } from "node:readline";
  * a command opens either only when stdin and stdout are terminals, so neither can hang a script.
  * The question and the editor draw on stderr and the terminal; stdout stays data.
  */
+
+/** The answer to a `[y/N]` question: only an explicit yes proceeds. */
+export type Confirmation = "yes" | "no" | "cancelled";
+
+/** `y` or `yes` in any letter case is a yes. Anything else, the empty default included, is a no. */
+export function parseYesNo(answer: string): "yes" | "no" {
+  const text = answer.trim().toLowerCase();
+  return text === "y" || text === "yes" ? "yes" : "no";
+}
+
+/** Asks `question [y/N]` on stderr. The default is no. `null` from the terminal means it was cancelled. */
+export async function confirm(io: Pick<CliIo, "ask">, question: string): Promise<Confirmation> {
+  if (!io.ask) return "cancelled";
+  const answer = await io.ask(question + " [y/N] ");
+  return answer === null ? "cancelled" : parseYesNo(answer);
+}
 
 /** What the line prompt reads and writes. A test passes fakes. */
 export interface AskStreams {

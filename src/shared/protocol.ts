@@ -10582,3 +10582,17 @@ export { ScheduleNextIterationSchema as ScheduleNextIterationRequestSchema } fro
 /** Skill-source mutations share one validated config contract. */
 export { UpdateResidentSkillSourcesSchema } from "./resident-skills.ts";
 export const RescanResidentSkillsSchema = z.object({}).strict();
+
+/**
+ * Complete a session's task and close the session: the one operation behind the Complete dialog's
+ * confirm button and `mctl complete`. The daemon owns the sequence (record the task, then stop the
+ * session unless completion already requested the stop) and the outcome default (`completed`), so
+ * neither surface keeps a copy. The choices are the dialog's: an optional note, whether to unblock
+ * the tasks waiting on this one, and the second confirmation for a scout with no verifiable report.
+ */
+export const CompleteAndCloseSchema = z.object({
+  outcome: z.string().optional(),
+  satisfyDependents: z.boolean().optional(),
+  confirmIncompleteScout: z.boolean().optional(),
+});
+export type CompleteAndClose = z.infer<typeof CompleteAndCloseSchema>;

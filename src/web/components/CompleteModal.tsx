@@ -2,6 +2,14 @@ import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { episodeDeliveryLabel, sessionEndActions } from "../lib/session-end-actions.ts";
 import { useState } from "react";
 import { taskHasWorktrees } from "@shared/task-repos.ts";
+import {
+  COMPLETE_NO_TASK_TEXT,
+  COMPLETE_TASK_TAIL,
+  SCOUT_WARNING_NOTE,
+  SCOUT_WARNING_TITLE,
+  completeSatisfyWhy,
+  completeWorktreeText,
+} from "@shared/session-end-copy.ts";
 import { managedEndDisposition, type Session, type Task } from "@shared/types.ts";
 import { api } from "../lib/api.ts";
 import { retroBackstopOffer, retroOutcome, type ResidentRetroContext } from "../lib/retro-offer.ts";
@@ -139,34 +147,21 @@ export function CompleteModal({
     if (!task) return;
     setBusy(true);
     setError(null);
-    // An outcome is useful context, not permission to finish. Keep the wire contract's
-    // non-empty outcome by supplying the plain status when the operator has nothing to
-    // add; callers that do have a result still preserve it verbatim.
-    const completed = await api.completeTask(
-      task.id,
-      outcome.trim() || "completed",
-      undefined,
-      satisfy,
-      undefined,
-      activeScoutWarning !== null,
-    );
+    // The daemon owns the sequence and the outcome default: it records the task, then closes the
+    // session unless completion already requested the stop.
+    const completed = await api.completeAndClose(session.id, {
+      outcome: outcome.trim(),
+      satisfyDependents: satisfy,
+      confirmIncompleteScout: activeScoutWarning !== null,
+    });
+    setBusy(false);
     if (!completed.ok) {
-      setBusy(false);
       if (completed.confirmIncompleteScout && completed.problems?.length) {
         setScoutWarning({ sessionId: session.id, taskId: task.id, problems: completed.problems });
         return;
       }
       setScoutWarning(null);
       setError(completed.error ?? "could not complete the task");
-      return;
-    }
-    // The task is recorded before the agent stop is requested, and the order matters: a stop
-    // that fails must not leave the outcome unwritten, because the row would then settle
-    // as `failed` through the session-went-away path and lose what was just typed.
-    const killed = completed.sessionClosureRequested ? { ok: true } : await api.kill(session.id);
-    setBusy(false);
-    if (!killed.ok) {
-      setError(`task marked done, but the session could not be closed: ${killed.error ?? "failed"}`);
       return;
     }
     onCompleted?.();
@@ -252,15 +247,8 @@ export function CompleteModal({
           ) : task ? (
             <>
               <p className="complete-task">
-                Marks <strong>{task.title}</strong> done, then closes this session.{" "}
-                After verified departure, eligible quarantined pool slots and their local work are removed.
-                {taskDetails && taskHasWorktrees(taskDetails) && (
-                  <>
-                    {" "}Other task-owned worktrees follow retention. The retention
-                    window starts when the last tracked session using the worktrees leaves.
-                    Automatic cleanup requires clean worktrees with commits published to origin.
-                  </>
-                )}
+                Marks <strong>{task.title}</strong> {COMPLETE_TASK_TAIL}{" "}
+                {completeWorktreeText(Boolean(taskDetails && taskHasWorktrees(taskDetails)))}
               </p>
 
               <label className="complete-field">
@@ -305,11 +293,7 @@ export function CompleteModal({
               )}
               {dependents.length > 0 && (
                 <p className="complete-satisfy-why">
-                  {!satisfy
-                    ? "They stay blocked until a pull request from this work is merged."
-                    : session.prState === "open"
-                      ? "This session has an open pull request. Those tasks will be cut from the default branch, which does not contain its unmerged commits."
-                      : "Mission Control has not seen a merge for this work, so those tasks may be cut from a branch without its commits."}
+                  {completeSatisfyWhy(satisfy, session.prState)}
                 </p>
               )}
               {dependents.length > 0 && (
@@ -325,16 +309,15 @@ export function CompleteModal({
             </>
           ) : (
             <p className="complete-none">
-              This session has no Mission Control task, so there is nothing to mark done.
-              Use Kill to close it.
+              {COMPLETE_NO_TASK_TEXT}
             </p>
           )}
 
           {activeScoutWarning && (
             <div className="complete-warning" role="alert">
-              <strong>No submitted scout report is ready to archive.</strong>
+              <strong>{SCOUT_WARNING_TITLE}</strong>
               <p>{activeScoutWarning.join("; ")}</p>
-              <p>Close only if you do not need a verified report. Cleanup may still preserve report files already in the checkout.</p>
+              <p>{SCOUT_WARNING_NOTE}</p>
             </div>
           )}
           {error && <p className="complete-error">{error}</p>}

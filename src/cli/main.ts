@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { runCli } from "./index.ts";
 import type { WatchSeam } from "./commands/types.ts";
 import { createWatchSeam } from "./watch-seam.ts";
@@ -88,6 +91,17 @@ process.exitCode = await runCli(process.argv.slice(2), {
     process.on("SIGINT", handler);
     return () => void process.off("SIGINT", handler);
   },
+  readFile: (path) => readFile(path, "utf8"),
+  saveDraft: async (text) => {
+    try {
+      const dir = await mkdtemp(join(tmpdir(), "mctl-draft-"));
+      const file = join(dir, "TASK.md");
+      await writeFile(file, text, { mode: 0o600 });
+      return file;
+    } catch {
+      return null;
+    }
+  },
   ...(interactive
     ? { pick: terminalPicker({ stdin: process.stdin as unknown as PickerStreams["stdin"], stderr: (text) => void process.stderr.write(text), ...(process.stderr.columns > 0 ? { columns: process.stderr.columns } : {}) }) }
     : {}),
@@ -96,6 +110,7 @@ process.exitCode = await runCli(process.argv.slice(2), {
   // Only a piped stdin is read to its end: a terminal has no end, and reading it would hang.
   ...(process.stdin.isTTY === true ? {} : { readStdin: readAllStdin }),
   stdoutIsTty: process.stdout.isTTY === true,
+  stderrIsTty: process.stderr.isTTY === true,
   ...(process.stdout.isTTY === true && process.stdout.columns > 0 ? { columns: process.stdout.columns } : {}),
   ...(process.stdout.isTTY === true && process.stdout.rows > 0 ? { rows: process.stdout.rows } : {}),
   watch: withLazySignal(createWatchSeam({

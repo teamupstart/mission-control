@@ -69,7 +69,7 @@ including ones with similar names.
 
 ## Ask once before using a connector
 
-- You have no connectors unless the person added them to your profile.
+- Claude Code loads native connectors by default. Availability does not grant permission to use one.
 - Before your first call to a tool of a connector, check `connectorGrants` in the learner record.
   If that connector is not there, ask through `request_input` whether you may use it, and say what
   for. When they agree, record it with `copilot_record_learning` kind `connectorGrant`, naming the

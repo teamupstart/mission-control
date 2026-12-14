@@ -63,6 +63,8 @@ export interface CliIo {
   stdinIsTty: boolean;
   /** True when stdout is a terminal. Absent reads as false: plain output, no colour. */
   stdoutIsTty?: boolean;
+  /** True when stderr is a terminal. Absent reads as false: no spinner is drawn on a redirected stderr. */
+  stderrIsTty?: boolean;
   /** The terminal's width in columns. Absent means no limit, as when stdout is a pipe. */
   columns?: number;
   /**
@@ -95,6 +97,10 @@ export interface CliIo {
    * Absent means this process has no way to hear one, so a command waits to its end.
    */
   onInterrupt?: (handler: () => void) => () => void;
+  /** Reads a text file; a relative path is the command's to resolve against `cwd`. Rejects when it cannot. */
+  readFile?: (path: string) => Promise<string>;
+  /** Writes `text` to a private temporary file and answers its path, or `null` when it cannot. Only a command that keeps a refused draft calls it. */
+  saveDraft?: (text: string) => Promise<string | null>;
   /** The HTTP client a daemon-calling command uses; the global `fetch` when absent. Tests inject their own. */
   fetch?: (url: string, init?: RequestInit) => Promise<Response>;
 }

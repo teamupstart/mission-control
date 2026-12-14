@@ -46,7 +46,7 @@ refused on save and at launch. Leave the Persona at **No Persona** to run a resi
 profile instructions alone. The Persona dropdown also ends in **Create a new Persona**, which
 opens a blank Persona in the Library.
 
-With the headless-mode preview on, `mctl resident create` writes a new profile from a terminal and takes the same defaults and checks; see [mctl resident create](cli.md#mctl-resident-create).
+With the headless-mode preview on, `mctl resident create` writes a new profile from a terminal and takes the same defaults and checks; see [mctl resident create](cli.md#mctl-resident-create). `mctl resident start` launches one and `mctl resident ls` lists the roster with live status; see [mctl resident start](cli.md#mctl-resident-start) and [mctl resident ls](cli.md#mctl-resident-ls).
 
 Every save writes a new, immutable **revision**, compare-and-set on the revision the editor
 opened, so two windows cannot overwrite each other silently. **Archive** removes a profile from
@@ -94,7 +94,7 @@ Mission Control installs these optional profiles. Choose **Launch** to start one
 
 | Resident | What it does |
 |---|---|
-| Agent Shepherd | Watches the backlog and running tasks and unblocks stuck work. It removes dependencies on work that already shipped and grants repair rounds while a workflow still finds real bugs. It keeps reviewers within the task's original intent. Decisions only a human can make go to you through `request_input`. Its default voice reference name is **Shepherd**. It runs Claude Code with Sonnet 5.5 at extra-high effort, and **Control other sessions** is on |
+| Agent Shepherd | Watches the backlog and running tasks and unblocks stuck work. It removes dependencies on work that already shipped and grants repair rounds while a workflow still finds real bugs. It keeps reviewers within the task's original intent. Decisions only a human can make go to you through `request_input`. Its default voice reference name is **Shepherd**. It runs Claude Code with Sonnet 5.5 at extra-high effort, uses [all native sources](#all-native-sources) by default, and **Control other sessions** is on |
 | Bug Fix Inspector | Helps improve Mission Control over time by checking recent logs, sessions, and workflows for bugs affecting users. Its default voice reference name is **Bugfix**. It runs Claude Sonnet 5.5 at extra-high effort, waits 45 minutes between automatic passes, and has a $20 spend cap per rolling 24 hours. A desktop Launch click grants read-only access to other sessions and workflows. The grant cannot steer sessions or change their workflows. It resumes inspection from a separate checkpoint for each source after an outage. |
 | Sidekick | The project manager on call. Its role is the built-in **Sidekick** Persona, and its own profile instructions ship empty. It knows what work is in progress and what is in the backlog, answers questions about their status, and helps the operator plan and schedule new work. It may run scouts and sub-agents through Mission Control and schedule work when an outcome the operator set needs it. Before it communicates with anyone else on the operator's behalf it asks the operator through `request_input`, and it asks again for ongoing authorization unless that is saved in its notes. Its default voice reference name is **Sidekick**. It runs Claude Code with Sonnet 5.5 at extra-high effort, uses [all native sources](#all-native-sources) by default, runs [on call](#on-call-residents), and **Control other sessions** is on |
 
@@ -117,10 +117,14 @@ extra-high effort** when Claude reports an account usage or spend limit during a
 fallback requires Codex. Sidekick, Agent Shepherd, and Bug Fix Inspector require Claude Code
 for their initial launch.
 
-While the preview is on, new Sidekick launches pin their MCP sources so the daemon can
-verify the same servers on both harnesses. Turning the preview off restores all native sources
-for new Sidekick launches, including Claude-native plugins and claude.ai connectors. A running
-Sidekick keeps its launch revision until you use **Restart on new profile**.
+Sidekick, Agent Shepherd and Copilot default to [all native sources](#all-native-sources)
+whether the fallback preview is on or off. Sidekick and Agent Shepherd load each harness's
+own sources and logins. [Copilot's fallback](copilot.md#connectors) is Mission Control only.
+Bug Fix Inspector keeps its pinned set. Upgrades leave existing runs on their launch revision
+and leave duplicates untouched. Use **Restart on new profile** to adopt updated defaults.
+Copilot keeps explicit overrides. If an older server selection or inheritance change omitted
+the source mode, Mission Control preserves the mode from the saved profile revision.
+Resetting its overrides restores the shipped defaults.
 See [Model fallback](#model-fallback-preview) for the sandbox and MCP requirements and how the
 resident returns to Claude.
 
@@ -520,6 +524,10 @@ control for one conversation, as it can for any session, and that grant ends at 
   restarts first, that launch is not granted and needs a new Launch click.
 - **Until you turn it off.** Choose **Off** in the session control menu to revoke it. A restart
   does not bring it back.
+- **From the terminal, with the flag.** `mctl resident start <profile> --control-sessions` is the
+  command-line equivalent of the Launch click. It grants control only when the profile allows it
+  and the flag is passed; without the flag the resident starts without control. The run records
+  that the CLI granted it. See [mctl resident start](cli.md#mctl-resident-start).
 - **Launched anywhere else, it starts without control.** Before you launch from the browser
   dashboard, Dispatch says the launch will not carry control. A desktop app attached to a daemon
   it did not start cannot pass the click on either. Dispatch still closes as soon as that launch
@@ -1144,7 +1152,7 @@ a native login or harness-specific options such as tool filters blocks the move.
 In either mode, selected custom servers must authorize the destination harness and keep their
 scoped credentials. A missing secret or a conflicting name can prevent takeover. The launch
 error or daemon log names the problem and the existing run stays available. [Copilot](copilot.md#model-fallback)
-uses a connector-free Codex fallback. Its pinned primary set is available only on return to
+uses a connector-free Codex fallback. Its custom or pinned servers are available only on return to
 Claude Code, so custom servers used exclusively there need only authorize Claude Code.
 
 If a move to the fallback or a return to the primary leaves the resident without access, open the replacement

@@ -774,6 +774,12 @@ export const HOME_DISPATCH_ROUTES = [
   // (`src/shared/home-dispatch-run.ts`).
   { method: "POST", path: "/dispatch/run", owner: "P13" },
   { method: "GET", path: "/dispatch/runs/:taskId", owner: "P13" },
+  // `mctl run --watch`: the task's timeline as server-sent events (`src/shared/home-dispatch-run-watch.ts`).
+  { method: "GET", path: "/dispatch/runs/:taskId/events", owner: "P13" },
+  // `mctl complete` and `mctl kill`: the facts the Kill and Complete dialogs state, and the one
+  // action that runs the dashboard's own routes (`src/shared/home-dispatch-end.ts`).
+  { method: "GET", path: "/dispatch/sessions/:id/end-plan", owner: "P10" },
+  { method: "POST", path: "/dispatch/sessions/:id/end", owner: "P10" },
   { method: "GET", path: "/dispatch/inbox", owner: "P4" },
   { method: "POST", path: "/dispatch/answers", owner: "P4" },
   { method: "GET", path: "/dispatch/config", owner: "P4" },
@@ -788,6 +794,9 @@ export const HOME_DISPATCH_ROUTES = [
   // (`src/shared/home-dispatch-resident-profiles.ts`).
   { method: "GET", path: "/dispatch/residents/profile-defaults", owner: "P10" },
   { method: "POST", path: "/dispatch/residents/profiles", owner: "P10" },
+  // `mctl resident ls` and `mctl resident start`: the roster with live status, and the dashboard's launch.
+  { method: "GET", path: "/dispatch/residents/profiles", owner: "P10" },
+  { method: "POST", path: "/dispatch/residents/profiles/:id/launch", owner: "P10" },
   { method: "GET", path: "/dispatch/tasks/:taskId/transcript", owner: "P9" },
   { method: "GET", path: "/dispatch/tasks/:taskId/transcript/stream", owner: "P9" },
   { method: "GET", path: "/dispatch/tasks/:taskId/launch-context", owner: "P9" },

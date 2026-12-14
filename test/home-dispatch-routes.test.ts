@@ -42,6 +42,7 @@ const EXTRAS_PATHS = [
   "/dispatch/residents/:runId/:action",
   "/dispatch/residents/profile-defaults",
   "/dispatch/residents/profiles",
+  "/dispatch/residents/profiles/:id/launch",
   "/dispatch/tasks/:taskId/transcript",
   "/dispatch/tasks/:taskId/transcript/stream",
   "/dispatch/tasks/:taskId/launch-context",
@@ -58,7 +59,7 @@ test("the registered /dispatch routes are exactly the declared table", () => {
     .filter((route) => route.path.startsWith("/dispatch/") && route.method !== "ALL")
     .map((route) => `${route.method} ${route.path}`).sort();
   assert.deepEqual(registered, HOME_DISPATCH_ROUTES.map((route) => `${route.method} ${route.path}`).sort());
-  assert.equal(HOME_DISPATCH_ROUTES.length, 28);
+  assert.equal(HOME_DISPATCH_ROUTES.length, 33);
 });
 
 test("flag off: every route answers the disabled 404, even with a token, and the capability is absent", async () => {
@@ -82,6 +83,9 @@ const FILLED = new Set([
   "/dispatch/open-acks/:nonce",
   "/dispatch/run",
   "/dispatch/runs/:taskId",
+  "/dispatch/runs/:taskId/events",
+  "/dispatch/sessions/:id/end-plan",
+  "/dispatch/sessions/:id/end",
   "/dispatch/inbox",
   "/dispatch/answers",
   "/dispatch/config",
@@ -125,7 +129,8 @@ test("a flag change takes effect on the next request, in both directions, with n
 test("the pane extras routes and their capability follow headless mode alone", async () => {
   const capabilities = async () => ((await (await app.request("/api/health", { headers: loopback })).json()) as { capabilities: string[] }).capabilities;
   const extras = HOME_DISPATCH_ROUTES.filter((r) => EXTRAS_ROUTES.has(r.path));
-  assert.equal(extras.length, EXTRAS_PATHS.length);
+  // A path may serve two methods (the profile roster reads and creates), so compare the paths, not the routes.
+  assert.deepEqual(new Set(extras.map((r) => r.path)), EXTRAS_ROUTES);
 
   setFlag(true);
   assert.ok((await capabilities()).includes(DAEMON_PROTOCOL_CAPABILITIES.homeDispatchPaneExtras));

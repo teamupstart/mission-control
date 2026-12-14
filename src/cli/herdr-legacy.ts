@@ -1,4 +1,5 @@
 import { daemonBaseUrl } from "../mod/daemon-link.ts";
+import { ResidentRosterAnswerSchema } from "../shared/home-dispatch-resident-profiles.ts";
 import { HomeDispatchForemanSchema, HomeDispatchInboxSchema, type HomeDispatchForeman, type HomeDispatchInbox } from "../shared/home-dispatch.ts";
 import { buildHerdrTree, treeResidents, type ResidentRosterLike } from "../shared/herdr-tree-build.ts";
 import { HERDR_TREE_WAIT_MS, type HerdrRequestText, type HerdrTree } from "../shared/herdr-tree.ts";
@@ -39,21 +40,33 @@ export async function readForeman(io: Pick<CliIo, "env" | "fetch">): Promise<Hom
   return parsed.success ? parsed.data : null;
 }
 
+/** The resident workers for the tree, and whether this daemon can launch one. */
+export interface LegacyResidents {
+  residents: HerdrTree["residents"];
+  canStart: boolean;
+}
+
 /**
- * The resident profiles from `/api/residents/profiles`, which every headless daemon serves. An older
- * daemon has no roster route, so none is read as running and none can be launched from the panel.
+ * The resident roster. A daemon with `mctl resident ls` serves it at `/dispatch/residents/profiles`
+ * with each profile's live status and next wake, and takes `mctl resident start`, so that is read
+ * first. A daemon older than that lists only the profiles at `/api/residents/profiles`: none is read
+ * as running and none can be launched from the panel.
  */
-export async function readResidents(io: Pick<CliIo, "env" | "fetch">): Promise<HerdrTree["residents"]> {
+export async function readResidents(io: Pick<CliIo, "env" | "fetch">): Promise<LegacyResidents> {
+  const roster = await readDaemon(io, "/dispatch/residents/profiles", READ_TIMEOUT_MS);
+  const parsed = roster.ok ? ResidentRosterAnswerSchema.safeParse(roster.body) : null;
+  if (parsed?.success) return { residents: treeResidents(parsed.data.profiles), canStart: true };
+
   const read = await readDaemon(io, "/api/residents/profiles", READ_TIMEOUT_MS);
-  if (!read.ok || !Array.isArray(read.body)) return [];
-  const roster = read.body.flatMap((entry): ResidentRosterLike[] => {
+  if (!read.ok || !Array.isArray(read.body)) return { residents: [], canStart: false };
+  const profiles = read.body.flatMap((entry): ResidentRosterLike[] => {
     const profile = entry as { id?: unknown; name?: unknown; archivedAt?: unknown; settings?: { execution?: { agent?: unknown; model?: unknown } } } | null;
     if (!profile || typeof profile.id !== "string" || typeof profile.name !== "string" || typeof profile.settings?.execution?.agent !== "string") return [];
     if (typeof profile.archivedAt === "number") return [];
     const model = profile.settings.execution.model;
     return [{ id: profile.id, name: profile.name, agent: profile.settings.execution.agent, model: typeof model === "string" ? model : null, status: "not-running", nextWakeAt: null }];
   });
-  return treeResidents(roster.sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : 1)));
+  return { residents: treeResidents(profiles.sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : 1))), canStart: false };
 }
 
 /** A small stable counter from the tree's content, so two separate `mctl` runs agree on "unchanged". */
@@ -69,9 +82,9 @@ function seqOf(tree: Omit<HerdrTree, "seq">): number {
  * board route to settle one inline, and `mctl` is refused plans and reviews, so the row points at
  * the dashboard instead of offering buttons that would fail. Sessions are empty for the same reason.
  */
-export function legacyTree(inbox: HomeDispatchInbox, dashboardUrl: string, residents: HerdrTree["residents"] = []): HerdrTree {
+export function legacyTree(inbox: HomeDispatchInbox, dashboardUrl: string, { residents, canStart }: LegacyResidents = { residents: [], canStart: false }): HerdrTree {
   const items = inbox.items.map((item) => (item.pending ? { ...item, pending: { ...item.pending, dashboardOnly: true } } : item));
-  const tree = buildHerdrTree({ ...inbox, items }, [], { show: () => null, waitingSince: () => null }, { seq: 0, dashboardUrl, residents, canStartResidents: false });
+  const tree = buildHerdrTree({ ...inbox, items }, [], { show: () => null, waitingSince: () => null }, { seq: 0, dashboardUrl, residents, canStartResidents: canStart });
   const { seq: _seq, ...rest } = tree;
   return { ...rest, seq: seqOf(rest) };
 }

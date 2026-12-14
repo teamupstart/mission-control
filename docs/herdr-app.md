@@ -160,9 +160,11 @@ Mission Control app is installed. When the daemon predates the `/dispatch/herdr`
 falls back to what every headless daemon serves: the tree and a request's text come from
 `/dispatch/inbox`, and Foreman in `mctl status --json` comes from `/api/foreman/status`. Requests
 show as answered in the dashboard (no inline buttons), sessions are not listed, and answering
-inline, opening a session, the New task form and its options, and launching a resident report that
-Mission Control needs updating. Its Residents tab lists the profiles from `/api/residents/profiles`,
-all as available. A daemon that has the routes never takes this path.
+inline, opening a session, the New task form and its options, and report that Mission Control needs
+updating. Residents come from the roster route behind `mctl resident ls` (`/dispatch/residents/profiles`)
+when the daemon has it, with live status, next run and a working Run. A daemon older than that lists
+the profiles from `/api/residents/profiles`, all as available, and launching one reports that
+Mission Control needs updating. A daemon that has the routes never takes this path.
 
 ## Claude sessions inside the app
 

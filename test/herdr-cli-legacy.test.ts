@@ -42,7 +42,7 @@ const PROFILE = (id: string, name: string, over: Record<string, unknown> = {}) =
 const PROFILES = [PROFILE("r2", "Zed"), PROFILE("r1", "Alpha", { settings: { execution: { agent: "claude", model: null }, loop: { enabled: false } } }), PROFILE("r3", "Old", { archivedAt: 5 })];
 
 /** An older daemon: the router's own plain-text 404 for every `/dispatch/herdr` route. */
-function olderDaemon(inbox: unknown = INBOX, foreman: unknown = { enabled: true, running: false }, unknownRoute: Response = new Response("404 Not Found", { status: 404 })) {
+function olderDaemon(inbox: unknown = INBOX, foreman: unknown = { enabled: true, running: false }, unknownRoute: Response = new Response("404 Not Found", { status: 404 }), roster: unknown = null) {
   const out: string[] = [];
   const err: string[] = [];
   const urls: string[] = [];
@@ -56,6 +56,7 @@ function olderDaemon(inbox: unknown = INBOX, foreman: unknown = { enabled: true,
       urls.push(url);
       const path = new URL(url).pathname;
       if (path === "/dispatch/inbox") return new Response(JSON.stringify(inbox), { status: 200 });
+      if (path === "/dispatch/residents/profiles" && roster !== null) return new Response(JSON.stringify(roster), { status: 200 });
       if (path === "/api/residents/profiles") return new Response(JSON.stringify(PROFILES), { status: 200 });
       if (path === "/api/foreman/status") return new Response(JSON.stringify(foreman), { status: 200 });
       return unknownRoute.clone();
@@ -150,4 +151,15 @@ test("the tree lists the resident workers from the profiles route, by name, with
   ]);
   assert.equal(tree.canStartResidents, false, "an older daemon has no `mctl resident start` to call");
   assert.equal(tree.groups[0]!.tasks[0]!.agent, "claude", "a task carries its harness for the row's icon");
+});
+
+test("a daemon with the resident roster shows each resident's live status and next run, and can launch them", async () => {
+  const entry = (id: string, name: string, status: string, nextWakeAt: number | null) =>
+    ({ id, name, builtIn: false, revision: 1, mode: "loop", agent: "claude", model: "Sonnet", repository: null, allowsSessionControl: false, status, nextWakeAt, runId: null, taskId: null });
+  const roster = { profiles: [entry("r1", "Tech Lead", "standing-by", 1_900_000_000_000), entry("r2", "PR watcher", "not-running", null)] };
+  const run = olderDaemon(INBOX, undefined, undefined, roster);
+  assert.equal(await runCli(["herdr", "tree"], run.io), 0);
+  const tree = HerdrTreeSchema.parse(JSON.parse(run.out.join("")));
+  assert.deepEqual(tree.residents.map((r) => [r.name, r.status, r.nextWakeAt]), [["Tech Lead", "standing-by", 1_900_000_000_000], ["PR watcher", "not-running", null]]);
+  assert.equal(tree.canStartResidents, true, "mctl resident start works on a daemon that serves the roster");
 });

@@ -91,6 +91,4 @@ All exit criteria in plan section 6.1, plus: the contract commit is separate and
 
 - 2026-12-12, phasing: the receipt sentences moved into this phase's `repoSetupReceipt`. Phases 3 and 4 then show the same words, and phase 2 adds only the task title.
 - 2026-12-12, phasing: `POST /api/repos/setup` answers `{ view, outcome, receipt, task? }`, not a bare view, so phase 3 can show the filed task (plan 4.2 updated).
-- 2026-12-12, phasing: `GET /api/repos/setup/never` added here, so phase 3 stays browser-only.
-- 2026-12-12, phasing: the registration check has a 500 ms budget because the launcher waits about 1.5 s for the answer.
 - 2026-12-13, Plan Validation repair rounds 1 to 10 and 14 to 16, each recorded in `phased-plan.md` section 2: they changed section 4 and steps 2 (contract), 3 (check), 4 (migration), 5 (state and readers), 6 (routes), 9 (home route) and 12 (docs), and the tests in section 7. The steps above are the current text.

@@ -23,7 +23,7 @@ Not here: any server or shared contract change (phases 1 and 2 own them), the re
 - The modal shell supplies the content inset (`.modal { --modal-inset }`, `AGENTS.md`), so a note inside the body needs no inset of its own. This phase adds no modal.
 - The status-notice rule (`AGENTS.md`, reference `src/web/components/VoiceCardView.tsx`) decides by what a surface draws; plan 4.4 applies it to the note and to each receipt (step 3).
 - Settings > Dispatch is `src/web/components/DispatchSettingsPanel.tsx` (category `dispatch` in `src/shared/settings-registry.ts`). The never list is operational state read from `GET /api/repos/setup/never`, not a `mission_settings` setting, so the setting-onboarding contract does not apply. Confirm the settings inventory tests agree.
-- Copy is phase 1's `repoSetupCopy` and `repoSetupReceipt`. The words in plan 4.7 must not be used.
+- Copy is phase 1's `repoSetupCopy` and `repoSetupReceipt`, shown unchanged; the machine-setup phrases plan 4.7 lists ("Setup" alone, "Open Setup", "Fix in Setup" and the rest) appear nowhere in the note.
 - `useFeatureFlag(REPO_SETUP_FLAG_ID)` gates every piece. With the flag off, nothing renders and nothing is fetched.
 - E2E rules: no `data-testid`, select by role and label, fake agents only (`e2e/README.md`). Refusal cases use a fixture with a github.com `origin` and a fake `gh` on the daemon's `PATH` (added beside the fake agents if needed) that answers from a file the spec writes, for filing and launch; the rest use a fixture with no GitHub remote, so the lookup is skipped.
 
@@ -66,7 +66,6 @@ Browser only. It consumes phase 1's routes and event and phase 2's `start`, and 
   - with the fake `gh` listing a setup pull request at filing, Start shows the 409 `open-pr` receipt with its pull request link only;
   - with none at filing and one at launch, Start shows the launch refusal (409 `open-pr` with `url` and `task`) with the task's Open link and the pull request link;
   - with the fake `gh` failing at launch, the 503 `unavailable` receipt shows the task's Open link and no pull request link; failing at filing, the 503 receipt has no link;
-  - receipts with any link stay on click, and the linkless 503 hides on click;
   - with two forms open on one repository, after the first form's setup task fails to launch, the first keeps its refusal receipt and no controls, and the second shows the note again without a reload, also when its read is held back (a delayed `GET /api/repos/setup` through `page.route`) until after the failure event, and when the task's `agent-setup` label was removed before it failed; then, with the cause cleared, the second form's Start files and launches task B, and the spec retries the failed task through `POST /api/tasks/:id/requeue` (back to the backlog beside B, as plan 4.3 allows) and `/dispatch`: its recheck finds B open and fails it, and a third open form keeps the note hidden while the first two keep their receipts;
   - this spec verifies the shared receipt rendering and dismissal rule; phase 2's route tests own each individual refusal response, `not-applicable` and `no-commits` included, which render through the linkless path checked above;
   - a set-up fixture, a plain directory and flag off show nothing.
@@ -86,4 +85,4 @@ Phase 4 renders the same copy and receipts from the same shared functions. Nothi
 
 - 2026-12-12, phasing: this phase starts on phase 1 and merges after phase 2, so D5's date holds while phase 2 is in review. The 503 "unavailable" receipt covers the interval.
 - 2026-12-12, phasing: the never list reads phase 1's `GET /api/repos/setup/never`, so this phase adds no route.
-- 2026-12-13, Plan Validation repair rounds 5 to 7, 10 to 13 and 15 to 17, each recorded in `phased-plan.md` section 2: they changed section 4, steps 3 (receipts and their dismissal) and 7 (docs), and the spec cases in section 7. The steps above are the current text.
+- 2026-12-13, Plan Validation repair rounds 5 to 7, 10 to 13, 15 to 17 and 20, each recorded in `phased-plan.md` section 2: they changed section 4, steps 3 (receipts and their dismissal) and 7 (docs), and the spec cases in section 7. The steps above are the current text.

@@ -1,4 +1,5 @@
 import { AGENT_IDENTITY } from "./agent.ts";
+import type { ResidentRosterEntry } from "./home-dispatch-resident-profiles.ts";
 import type { HomeDispatchInbox, HomeDispatchInboxItem, InboxState } from "./home-dispatch.ts";
 import type {
   HerdrTaskLabel,
@@ -190,26 +191,12 @@ export function requestOf(item: HomeDispatchInboxItem, waitingSince: number): He
   };
 }
 
-/** The parts of a resident profile the Residents tab reads, so a daemon's list and a CLI's read share one mapping. */
-export interface ResidentProfileLike {
-  id: string;
-  name: string;
-  archivedAt: number | null;
-  settings: { execution: { agent: HerdrTreeResident["agent"]; model: string | null }; loop: { enabled: boolean } };
-}
+/** The roster entry's fields the Residents tab reads. */
+export type ResidentRosterLike = Pick<ResidentRosterEntry, "id" | "name" | "agent" | "model" | "status" | "nextWakeAt">;
 
-/** The resident workers as the tree lists them: archived profiles are gone, the rest by name. */
-export function treeResidents(profiles: readonly ResidentProfileLike[]): HerdrTreeResident[] {
-  return profiles
-    .filter((profile) => profile.archivedAt === null)
-    .map((profile) => ({
-      id: profile.id,
-      name: profile.name,
-      agent: profile.settings.execution.agent,
-      model: profile.settings.execution.model ?? null,
-      active: profile.settings.loop.enabled,
-    }))
-    .sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : 1));
+/** The resident workers as the tree lists them, in the roster's own order. */
+export function treeResidents(roster: readonly ResidentRosterLike[]): HerdrTreeResident[] {
+  return roster.map(({ id, name, agent, model, status, nextWakeAt }) => ({ id, name, agent, model, status, nextWakeAt }));
 }
 
 /** Where the tree is read from: the change it is at, and the dashboard. */
@@ -218,6 +205,8 @@ export interface TreeContext {
   dashboardUrl: string;
   /** The resident workers, which the inbox does not list until one has a request open. */
   residents?: readonly HerdrTreeResident[];
+  /** False for a daemon that cannot launch a resident. Absent means it can. */
+  canStartResidents?: boolean;
 }
 
 /**
@@ -233,7 +222,7 @@ export function buildHerdrTree(
   inbox: HomeDispatchInbox,
   sessions: readonly Session[],
   facts: TreeFacts,
-  { seq, dashboardUrl, residents = [] }: TreeContext,
+  { seq, dashboardUrl, residents = [], canStartResidents = true }: TreeContext,
 ): HerdrTree {
   const byTask = new Map<string, Session[]>();
   for (const session of sessions) {
@@ -304,5 +293,5 @@ export function buildHerdrTree(
     }];
   });
 
-  return { seq, needsYou, groups: ordered, residents: [...residents], dashboardUrl };
+  return { seq, needsYou, groups: ordered, residents: [...residents], canStartResidents, dashboardUrl };
 }

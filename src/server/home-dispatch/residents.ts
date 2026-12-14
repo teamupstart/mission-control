@@ -136,7 +136,7 @@ function rosterStatus(run: ResidentRunSummary | undefined): ResidentRosterStatus
  * its newest live run. One row per profile, never per run, so a name is one line in the roster.
  * An archived profile is not in the registry's catalog, so it is not listed and cannot be started.
  */
-export const rosterHandler: AppHandler = (deps) => async (c) => {
+export function residentRoster(deps: HomeDispatchDeps): ResidentRosterEntry[] {
   const newest = new Map<string, ResidentRunSummary>();
   for (const run of deps.registry.listResidentRuns()) {
     const seen = newest.get(run.profileId);
@@ -162,7 +162,12 @@ export const rosterHandler: AppHandler = (deps) => async (c) => {
     };
   });
   profiles.sort((a, b) => Number(a.builtIn) - Number(b.builtIn) || a.name.localeCompare(b.name));
-  const body: ResidentRosterAnswer = { profiles };
+  return profiles;
+}
+
+/** `GET /dispatch/residents/profiles`: the roster, one row per profile. */
+export const rosterHandler: AppHandler = (deps) => async (c) => {
+  const body: ResidentRosterAnswer = { profiles: residentRoster(deps) };
   return c.json(body);
 };
 

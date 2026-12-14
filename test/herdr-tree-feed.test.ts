@@ -12,6 +12,7 @@ const treeWith = (title: string): HerdrTree => ({
   seq: 99,
   needsYou: [],
   residents: [],
+  canStartResidents: true,
   groups: [{ name: title, kind: "repo", tasks: [] }] as unknown as HerdrTree["groups"],
   dashboardUrl: "http://127.0.0.1:7317/",
 });

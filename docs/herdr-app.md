@@ -66,15 +66,22 @@ layout and this daemon's entry in `daemons.json` are present.
 ### The Sessions panel
 
 Three tabs, each with its count: **Running** (running work, plus what waits on you, is blocked or
-failed, each with a mark), **Backlog** (queued and shelved) and **Residents** (the resident workers,
-with their model and whether the loop is on). Ready work is finished and has no tab. Running shows
-an accent dot while something waits on you, and the panel opens on the tab you used last.
+failed), **Backlog** (queued and shelved) and **Residents**. Ready work is finished and has no tab.
+Running shows an accent dot while something waits on you, and the panel opens on the tab you used last.
 
 A row leads with its harness's icon (Herdr's own `icons/claude.svg`, `codex.svg`, `gemini.svg` and
-`pi.svg`) with a state dot, then the title, then one muted line: repository, branch, time running and
-cost. A click focuses the task's Herdr terminal, or opens it through `mctl herdr open`. A task with
-no session to show, such as every task on a daemon older than the Herdr routes, opens the dashboard.
-Nothing appears on hover.
+`pi.svg`) with a state dot, then the title with one pill at the right, then one muted line:
+repository, branch, time running and cost. The pill is `working` or `idle` while a task runs, and
+`needs you`, `blocked` or `failed` in its place when the person owes it attention. A click focuses
+the task's Herdr terminal, or opens it through `mctl herdr open`. A task with no session to show,
+such as every task on a daemon older than the Herdr routes, opens the dashboard. Nothing appears on
+hover.
+
+The Residents tab lists the residents with a live run first (a `working`, `idle` or `paused` pill,
+the model and "next run in 12m"), then the ones available to run, each with a green **Run**. Run,
+and every row of the **New resident** list beside **New task**, call `mctl resident start <id>`,
+which launches the profile with its saved settings. The roster comes from the tree, which reads it
+as `mctl resident ls` does. Run controls for a live run (run now, pause) are not in the panel yet.
 
 ### Labelled installs
 
@@ -108,8 +115,9 @@ Mission Control app is installed. When the daemon predates the `/dispatch/herdr`
 falls back to what every headless daemon serves: the tree and a request's text come from
 `/dispatch/inbox`, and Foreman in `mctl status --json` comes from `/api/foreman/status`. Requests
 show as answered in the dashboard (no inline buttons), sessions are not listed, and answering
-inline, opening a session, the New task form and its options report that Mission Control needs
-updating. A daemon that has the routes never takes this path.
+inline, opening a session, the New task form and its options, and launching a resident report that
+Mission Control needs updating. Its Residents tab lists the profiles from `/api/residents/profiles`,
+all as available. A daemon that has the routes never takes this path.
 
 ## Claude sessions inside the app
 

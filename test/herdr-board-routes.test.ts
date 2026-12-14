@@ -294,3 +294,16 @@ test("registration says whether the panels are installed, only with Headless mod
     else process.env.HERDR_APP_HOME = previous;
   }
 });
+
+test("the tree lists the registry's resident profiles with their roster status, and a task carries its harness", async () => {
+  const { ResidentProfileRevisionSchema } = await import("../src/shared/residents.ts");
+  const settings = ResidentProfileRevisionSchema.parse({ identity: { name: "Tech Lead" }, workspace: { defaultRepoRoot: "/work/mc" } });
+  registry.upsertResidentProfile({ id: "p-tech-lead", name: "Tech Lead", revision: 1, archivedAt: null, createdAt: 1, updatedAt: 1, settings } as never);
+  addTask("t-agent");
+  const tree = await treeOf();
+  const lead = tree.residents.find((resident) => resident.id === "p-tech-lead");
+  assert.deepEqual(lead && { name: lead.name, status: lead.status, nextWakeAt: lead.nextWakeAt }, { name: "Tech Lead", status: "not-running", nextWakeAt: null });
+  assert.equal(tree.canStartResidents, true);
+  const task = tree.groups.flatMap((group) => group.tasks).find((candidate) => candidate.id === "t-agent");
+  assert.equal(task?.agent, "claude");
+});

@@ -15,12 +15,13 @@ const task = (id: string, label: string, state: string, over: Record<string, unk
     agent: "claude", costUsd: null, startedAt: null, branch: null, sessions: [], ...over,
   });
 const group = (name: string, root: string | null, tasks: unknown[]) => ({ kind: "repo", id: name, name, root, tasks });
-const resident = (id: string, over: Record<string, unknown> = {}) => ({ id, name: `Resident ${id}`, agent: "codex", model: "GPT-5", active: true, ...over });
+const resident = (id: string, over: Record<string, unknown> = {}) =>
+  ({ id, name: `Resident ${id}`, agent: "codex", model: "GPT-5", status: "not-running", nextWakeAt: null, ...over });
 
-async function open(groups: unknown[], options: { exec?: ExecHandler; cwd?: string | null; shared?: Map<string, unknown>; residents?: unknown[] } = {}) {
+async function open(groups: unknown[], options: { exec?: ExecHandler; cwd?: string | null; shared?: Map<string, unknown>; residents?: unknown[]; canStartResidents?: boolean } = {}) {
   const shared = options.shared ?? new Map<string, unknown>();
   shared.set(SHARED.daemon, "prod");
-  if (!shared.has(SHARED.tree)) shared.set(SHARED.tree, { daemon: "prod", tree: treeOf([], groups, 1, options.residents ?? []), error: null, at: 1 });
+  if (!shared.has(SHARED.tree)) shared.set(SHARED.tree, { daemon: "prod", tree: treeOf([], groups, 1, options.residents ?? [], options.canStartResidents ?? true), error: null, at: 1 });
   const p = loadPanel(sessions, { daemons: daemonsJson(profile("prod")), shared, cwd: options.cwd ?? null, exec: options.exec });
   await settle();
   p.render();
@@ -110,9 +111,7 @@ test("choosing a tab shows its rows and is remembered", async () => {
   assert.deepEqual(first.drawn.filter((id) => id.startsWith("task-")), ["task-a4"]);
   first.handlers.get("tab-residents")!({}, first.cx);
   first.render();
-  assert.deepEqual(first.drawn.filter((id) => id.startsWith("resident-")), ["resident-r1", "resident-r2"]);
-  assert.ok(first.texts().includes("GPT-5 · loop on"));
-  assert.ok(first.texts().includes("loop off"));
+  assert.deepEqual(first.drawn.filter((id) => id.startsWith("available-")), ["available-r1", "available-r2"]);
   assert.deepEqual(first.trace.filter(([name]) => name === "image").map(([, path]) => path), ["icons/codex.svg", "icons/codex.svg"]);
 
   const again = await open(groups, { shared, residents: [resident("r1")] });
@@ -190,4 +189,105 @@ test("a daemon that cannot be read says which one and what to do; another daemon
   await settle();
   unset.render();
   assert.ok(unset.texts().includes("Mission Control isn't set up for this Herdr."));
+});
+
+const now = () => Date.now();
+
+test("a task shows one pill: working or idle while it runs, and what needs you instead of those", async () => {
+  const { helpers } = loadPanel(sessions);
+  assert.deepEqual(helpers.pillOf(task("x", "Running", "running")), { text: "working", attention: false });
+  assert.deepEqual(helpers.pillOf(task("x", "Running", "running", { status: "idle" })), { text: "idle", attention: false });
+  assert.deepEqual(helpers.pillOf(task("x", "Failed", "failed")), { text: "failed", attention: true });
+  assert.deepEqual(helpers.pillOf(task("x", "Needs you", "waiting")), { text: "needs you", attention: true });
+  assert.equal(helpers.pillOf(task("x", "Backlog", "queued")), null, "a queued task is neither working nor idle");
+
+  const p = await open([group("a", "/w/a", [task("w", "Running", "running"), task("i", "Running", "running", { status: "idle" }), task("f", "Failed", "failed")])]);
+  assert.deepEqual(p.drawn.filter((id) => id.startsWith("state-") || id.startsWith("needs-")), ["state-w", "state-i", "needs-f"]);
+  assert.ok(p.texts().includes("working") && p.texts().includes("idle") && p.texts().includes("failed"));
+});
+
+test("residents split into those with a live run and those free to run, and a run says when it next wakes", () => {
+  const { helpers } = loadPanel(sessions);
+  const list = [
+    resident("a", { status: "standing-by", nextWakeAt: now() + 12 * 60_000 }),
+    resident("b"),
+    resident("c", { status: "running" }),
+    resident("d", { status: "paused" }),
+  ];
+  const segments = helpers.residentSegments(list);
+  assert.deepEqual(segments.running.map((r: { id: string }) => r.id), ["a", "c", "d"]);
+  assert.deepEqual(segments.available.map((r: { id: string }) => r.id), ["b"]);
+  assert.match(helpers.residentFacts(list[0], now()), /^GPT-5 · next run in 1[12]m$/);
+  assert.equal(helpers.residentFacts(list[2], now()), "GPT-5 · running now");
+  assert.equal(helpers.residentFacts(list[3], now()), "GPT-5 · paused");
+  assert.equal(helpers.residentFacts(list[1], now()), "GPT-5", "an available resident only names its model");
+  assert.deepEqual(helpers.residentSegments(undefined), { running: [], available: [] });
+});
+
+test("the Residents tab draws the running ones with their pill and next run, above those available to run", async () => {
+  const p = await open([], {
+    residents: [resident("a", { status: "standing-by", nextWakeAt: now() + 5 * 60_000 }), resident("b", { agent: "claude", model: null })],
+  });
+  p.handlers.get("tab-residents")!({}, p.cx);
+  p.render();
+  assert.deepEqual(p.drawn.filter((id) => id.startsWith("segment-")), ["segment-running", "segment-available"]);
+  assert.deepEqual(p.drawn.filter((id) => id.startsWith("resident-") || id.startsWith("available-")), ["resident-a", "available-b"]);
+  assert.ok(p.texts().includes("idle"), "a resident waiting for its wake is idle");
+  assert.ok(p.texts().some((text) => /^GPT-5 · next run in [45]m$/.test(text)));
+  assert.ok(p.drawn.includes("run-b"));
+  assert.equal(p.drawn.includes("run-a"), false, "a running resident has no Run");
+});
+
+test("Run launches a resident by its id through mctl resident start, and says it started", async () => {
+  const p = await open([], { residents: [resident("r-7", { name: "Tech Lead" })], exec: (argv) => (argv.includes("start") ? json({ state: "launched" }) : undefined) });
+  p.handlers.get("tab-residents")!({}, p.cx);
+  p.render();
+  p.handlers.get("run-r-7")!({}, p.cx);
+  await settle();
+  assert.deepEqual(p.execs.filter((argv) => argv.includes("start")), [["/bin/mctl-prod", "resident", "start", "r-7", "--json"]]);
+  assert.equal(p.notified[0]!.title, "Started Tech Lead");
+});
+
+test("a resident mctl cannot start says why", async () => {
+  const p = await open([], { residents: [resident("r-7", { name: "Tech Lead" })], exec: () => ({ code: 1, stdout: "", stderr: "mctl resident start: that profile is archived" }) });
+  p.handlers.get("tab-residents")!({}, p.cx);
+  p.render();
+  p.handlers.get("run-r-7")!({}, p.cx);
+  await settle();
+  assert.equal(p.notified[0]!.title, "Couldn't start Tech Lead");
+  assert.match(String(p.notified[0]!.body), /archived/);
+});
+
+test("on an older daemon Run asks to update Mission Control and does not call mctl", async () => {
+  const p = await open([], { residents: [resident("r-7")], canStartResidents: false });
+  p.handlers.get("tab-residents")!({}, p.cx);
+  p.render();
+  p.handlers.get("run-r-7")!({}, p.cx);
+  await settle();
+  assert.equal(p.execs.some((argv) => argv.includes("start")), false);
+  assert.equal(p.notified[0]!.title, "Update Mission Control");
+});
+
+test("New resident lists the residents free to run, launches one on a click, and Back returns to the tab", async () => {
+  const p = await open([group("a", "/w/a", [task("a1", "Running", "running")])], {
+    residents: [resident("r-1", { status: "running" }), resident("r-2", { name: "PR watcher" })],
+    exec: (argv) => (argv.includes("start") ? json({ state: "launched" }) : undefined),
+  });
+  p.handlers.get("new-resident")!({}, p.cx);
+  p.render();
+  assert.ok(p.texts().includes("Launch a resident"));
+  assert.deepEqual(p.drawn.filter((id) => id.startsWith("available-")), ["available-r-2"], "one already running is not offered");
+  assert.equal(p.drawn.some((id) => id.startsWith("tab-")), false, "the tab bar gives way to the list");
+
+  p.handlers.get("run-r-2")!({}, p.cx);
+  await settle();
+  assert.deepEqual(p.execs.filter((argv) => argv.includes("start")), [["/bin/mctl-prod", "resident", "start", "r-2", "--json"]]);
+  p.render();
+  assert.ok(p.drawn.includes("task-a1"), "after a launch the panel is back on its tab");
+
+  p.handlers.get("new-resident")!({}, p.cx);
+  p.render();
+  p.handlers.get("picker-back")!({}, p.cx);
+  p.render();
+  assert.ok(p.drawn.includes("task-a1"));
 });

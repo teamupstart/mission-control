@@ -197,7 +197,8 @@ export const json = (value: unknown): Reply => ({ code: 0, stdout: JSON.stringif
 export const failed = (reason: string, error: string): Reply => ({ code: 1, stdout: JSON.stringify({ ok: false, reason, error }), stderr: `mctl: ${error}` });
 
 /** A tree with the given needs and groups. */
-export const treeOf = (needsYou: unknown[] = [], groups: unknown[] = [], seq = 1, residents: unknown[] = []) => ({ seq, needsYou, groups, residents, dashboardUrl: "http://127.0.0.1:7317/" });
+export const treeOf = (needsYou: unknown[] = [], groups: unknown[] = [], seq = 1, residents: unknown[] = [], canStartResidents = true) =>
+  ({ seq, needsYou, groups, residents, canStartResidents, dashboardUrl: "http://127.0.0.1:7317/" });
 
 export const QUESTION = { reviewId: "rv1", kind: "question", question: "Which store?", options: ["Redis", "Postgres"], allowsText: true, revisionHash: null, summary: null };
 export const need = (over: Record<string, unknown> = {}) => ({

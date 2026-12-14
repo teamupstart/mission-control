@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { HOME_DISPATCH_STAGE_TONES, InboxStateSchema } from "./home-dispatch.ts";
+import { RESIDENT_ROSTER_STATUSES } from "./home-dispatch-resident-profiles.ts";
 import { AGENT_TYPES, TASK_KINDS } from "./types.ts";
 
 /**
@@ -150,10 +151,13 @@ export type HerdrTreeNeed = z.infer<typeof HerdrTreeNeedSchema>;
 export const HerdrTreeResidentSchema = z.object({
   id: z.string().min(1),
   name: z.string(),
-  agent: z.enum(AGENT_TYPES),
+  /** The harness, which picks the row's icon; a harness the panel has no icon for gets a dot. */
+  agent: z.string(),
   model: z.string().nullable(),
-  /** Whether its loop is switched on. */
-  active: z.boolean(),
+  /** The roster's status: a live run is `running`, `standing-by` until its next wake, or `paused`. */
+  status: z.enum(RESIDENT_ROSTER_STATUSES),
+  /** When a looping resident next wakes, in epoch milliseconds. */
+  nextWakeAt: z.number().nullable(),
 });
 export type HerdrTreeResident = z.infer<typeof HerdrTreeResidentSchema>;
 
@@ -164,6 +168,8 @@ export const HerdrTreeSchema = z.object({
   groups: z.array(HerdrTreeGroupSchema),
   /** The resident workers, for the Residents tab. Absent from an older daemon's answer. */
   residents: z.array(HerdrTreeResidentSchema).default([]),
+  /** Whether the daemon can launch a resident (`mctl resident start`). An older daemon cannot. */
+  canStartResidents: z.boolean().default(true),
   /** The dashboard's address, which a request's link (a dashboard path) is opened against. */
   dashboardUrl: z.string().min(1),
 });

@@ -643,11 +643,14 @@ export const HomeDispatchQuestionSchema = z.object({
 /**
  * An agent the launcher chip may run a task on now. `defaultModel` is the friendly name of the model
  * it would run on when none is picked (`null` when the harness decides). The kind's own agent is first.
+ * `models` is the agent's shipped catalog, the one a named model is checked against when filing, for a
+ * surface that cannot import `launcherModels` (the Herdr app's New task dialog). Absent from an older daemon.
  */
 export const HomeDispatchAgentChoiceSchema = z.object({
   value: z.enum(AGENT_TYPES),
   label: z.string(),
   defaultModel: z.string().nullable(),
+  models: z.array(z.object({ value: z.string(), label: z.string() })).optional(),
 });
 export type HomeDispatchAgentChoice = z.infer<typeof HomeDispatchAgentChoiceSchema>;
 

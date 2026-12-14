@@ -145,8 +145,9 @@ test("the tree lists the resident workers from the profiles route, by name, with
   assert.equal(await runCli(["herdr", "tree"], run.io), 0);
   const tree = HerdrTreeSchema.parse(JSON.parse(run.out.join("")));
   assert.deepEqual(tree.residents, [
-    { id: "r1", name: "Alpha", agent: "claude", model: null, active: false },
-    { id: "r2", name: "Zed", agent: "codex", model: "GPT-5", active: true },
+    { id: "r1", name: "Alpha", agent: "claude", model: null, status: "not-running", nextWakeAt: null },
+    { id: "r2", name: "Zed", agent: "codex", model: "GPT-5", status: "not-running", nextWakeAt: null },
   ]);
+  assert.equal(tree.canStartResidents, false, "an older daemon has no `mctl resident start` to call");
   assert.equal(tree.groups[0]!.tasks[0]!.agent, "claude", "a task carries its harness for the row's icon");
 });

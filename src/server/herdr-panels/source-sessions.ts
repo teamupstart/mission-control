@@ -1,8 +1,10 @@
 /**
  * The Sessions mod: the selected daemon's work in three tabs (Running, Backlog, Residents), read
  * from the tree the Status mod keeps in Herdr's shared state. A row leads with its harness icon and
- * a state dot, then the title, then one muted line of facts. A click jumps to the task's terminal,
- * or opens the dashboard when the task has none; nothing expands and nothing pops up on hover.
+ * a state dot, then the title and a state pill, then one muted line of facts. A click jumps to the
+ * task's terminal, or opens the dashboard when the task has none; nothing pops up on hover. The
+ * Residents tab lists the running residents (with their next run) above the ones available to run,
+ * each with a green Run that calls `mctl resident start`.
  * Plain JavaScript in a raw string; no backticks and no template placeholders.
  */
 
@@ -80,10 +82,36 @@ function placeOf(entry, now) {
   return [entry.repo, entry.task.branch, ageOf(entry.task, now), costOf(entry.task)].filter(Boolean).join(" · ");
 }
 
-// A resident's muted line: the model it runs on and whether its loop is on.
-function residentLine(resident) {
-  return [resident.model, resident.active ? "loop on" : "loop off"].filter(Boolean).join(" · ");
+// The one pill at a row's right end: what needs the person outranks what the worker is doing.
+// A task that is not running (a backlog entry) has none.
+function pillOf(task) {
+  if (needsYouMark(task)) return { text: task.label === "Needs you" ? "needs you" : task.label.toLowerCase(), attention: true };
+  if (task.label === "Running") return { text: task.status === "idle" ? "idle" : "working", attention: false };
+  return null;
 }
+
+// The residents with a live run, and the ones free to run, each in the roster's order.
+function residentSegments(residents) {
+  const list = Array.isArray(residents) ? residents : [];
+  return {
+    running: list.filter((r) => r.status !== "not-running"),
+    available: list.filter((r) => r.status === "not-running"),
+  };
+}
+
+const RESIDENT_PILLS = { running: "working", "standing-by": "idle", paused: "paused" };
+
+// A running resident's muted line: its model and when it next runs.
+function residentWhen(resident, now) {
+  if (resident.status === "running") return "running now";
+  if (resident.status === "paused") return "paused";
+  if (typeof resident.nextWakeAt !== "number") return "standing by";
+  const ms = resident.nextWakeAt - now;
+  return ms <= 0 ? "waking now" : "next run in " + spanOf(ms);
+}
+
+const residentFacts = (resident, now) =>
+  [resident.model, resident.status === "not-running" ? "" : residentWhen(resident, now)].filter(Boolean).join(" · ");
 
 function tabFromStorage(raw) {
   return TABS.some((tab) => tab.id === raw) ? raw : DEFAULT_TAB;
@@ -95,6 +123,8 @@ export default class MissionControlSessions extends View {
   init(_props, cx) {
     this.profiles = [];
     this.tab = tabFromStorage(localStorage.getItem("tab"));
+    // The "launch a resident" list that New resident opens in place of the tab's rows.
+    this.picking = false;
     if (checking()) return;
     cx.spawn(async (cx) => {
       this.profiles = await loadProfiles();
@@ -110,6 +140,21 @@ export default class MissionControlSessions extends View {
     this.tab = id;
     localStorage.setItem("tab", id);
     cx.notify();
+  }
+
+  // Launches a resident with its saved settings through mctl resident start, by profile id.
+  startResident(cx, resident, tree) {
+    if (tree && tree.canStartResidents === false) {
+      notify({ title: "Update Mission Control", body: "This Mission Control is too old to launch a resident from here.", level: "warning" });
+      return;
+    }
+    this.picking = false;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const got = await runMctl(this.profile(), ["resident", "start", resident.id, "--json"], CALL_TIMEOUT_MS);
+      if (got.ok) notify({ title: "Started " + resident.name, body: "It appears under Running in a moment.", level: "info" });
+      else notify({ title: "Couldn't start " + resident.name, body: got.error || troubleFor(got).title, level: "warning" });
+    });
   }
 
   open(cx, task, tree) {
@@ -153,11 +198,17 @@ export default class MissionControlSessions extends View {
       .child(div().absolute().bottom(0).right(0).size(8).rounded(4).border_1().border_color(t.surface).bg(color));
   }
 
+  // A small outlined word at a row's right end.
+  pill(t, id, text, color) {
+    return div().id(id).flex_none().px(6).rounded(5).border_1().border_color(color).text_size(11).text_color(color).child(text);
+  }
+
   // A row: an accent edge when it waits on the person, the harness icon with its state dot, the
   // title, one muted line of facts and, for a run with stages, the stage chain.
   row(t, entry, tree) {
     const task = entry.task;
     const needs = needsYouMark(task);
+    const pill = pillOf(task);
     return h_flex()
       .id("task-" + task.id)
       .pr(8)
@@ -174,20 +225,74 @@ export default class MissionControlSessions extends View {
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(h_flex().gap(8).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(13).font_medium().text_color(t.foreground).child(task.title))
-          .when(needs, (el) => el.child(div().id("needs-" + task.id).flex_none().px(6).rounded(5).border_1()
-            .border_color(t.blocked).text_size(11).text_color(t.blocked).child(task.label === "Needs you" ? "needs you" : task.label.toLowerCase()))))
+          .when(Boolean(pill), (el) => el.child(this.pill(t, (pill.attention ? "needs-" : "state-") + task.id, pill.text,
+            pill.attention ? t.blocked : statusColor(t, task.status)))))
         .child(div().truncate().text_size(11.5).text_color(t.dim).child(placeOf(entry, Date.now())))
         .when(task.stages.length > 0, (el) => el.child(this.pipeline(t, task))));
   }
 
-  // A resident: its harness icon, lit when its loop is on, its name and the model it runs.
-  residentRow(t, resident) {
+  // A running resident: its harness icon, its name with a state pill, and its model with the next run.
+  residentRow(t, resident, now) {
+    const color = resident.status === "paused" ? t.idle || t.dim : t.working;
     return h_flex().id("resident-" + resident.id).pr(8).py(6).gap(8).flex_none().items_start()
       .child(div().w(3).h(30).flex_none())
-      .child(this.badge(t, "r-" + resident.id, resident.agent, resident.active ? t.working : t.idle || t.dim))
+      .child(this.badge(t, "r-" + resident.id, resident.agent, color))
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(h_flex().gap(8).items_center()
+          .child(div().flex_1().min_w(0).truncate().text_size(13).font_medium().text_color(t.foreground).child(resident.name))
+          .child(this.pill(t, "state-r-" + resident.id, RESIDENT_PILLS[resident.status] || resident.status, color)))
+        .child(div().truncate().text_size(11.5).text_color(t.dim).child(residentFacts(resident, now))));
+  }
+
+  // A resident free to run: the same row, with a green Run that launches it with its saved settings.
+  availableRow(t, resident, tree) {
+    const canStart = !(tree && tree.canStartResidents === false);
+    return h_flex().id("available-" + resident.id).pr(8).py(6).gap(8).flex_none().items_center()
+      .child(div().w(3).h(30).flex_none())
+      .child(this.badge(t, "a-" + resident.id, resident.agent, t.idle || t.dim))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().truncate().text_size(13).font_medium().text_color(t.foreground).child(resident.name))
-        .child(div().truncate().text_size(11.5).text_color(t.dim).child(residentLine(resident))));
+        .child(div().truncate().text_size(11.5).text_color(t.dim).child(residentFacts(resident, Date.now()))))
+      .child(h_flex().id("run-" + resident.id).h(24).px(10).flex_none().items_center().rounded(6).cursor_pointer()
+        .text_size(12).font_medium().bg(t.done).text_color(t.background).opacity(canStart ? 1 : 0.45)
+        .hover((st) => st.opacity(0.88))
+        .on_click((_e, cx) => this.startResident(cx, resident, tree))
+        .child("Run"));
+  }
+
+  // A small heading over a segment of rows.
+  segment(t, id, label, count) {
+    return h_flex().id("segment-" + id).px(8).h(26).gap(6).flex_none().items_center().text_size(11).font_medium().text_color(t.dim)
+      .child(div().child(label)).child(div().child(String(count)));
+  }
+
+  // The Residents tab: those running, then those available to run.
+  residentRows(t, residents, tree) {
+    const segments = residentSegments(residents);
+    const now = Date.now();
+    const rows = [];
+    if (segments.running.length > 0) {
+      rows.push(this.segment(t, "running", "Running", segments.running.length));
+      for (const resident of segments.running) rows.push(this.residentRow(t, resident, now));
+    }
+    if (segments.available.length > 0) {
+      rows.push(this.segment(t, "available", "Available to run", segments.available.length));
+      for (const resident of segments.available) rows.push(this.availableRow(t, resident, tree));
+    }
+    return rows;
+  }
+
+  // New resident: the profiles that are free to run, one click each. Back returns to the tab.
+  picker(t, residents, tree) {
+    const available = residentSegments(residents).available;
+    const rows = [
+      h_flex().id("picker-head").px(8).h(30).gap(8).flex_none().items_center()
+        .child(div().flex_1().text_size(12.5).font_medium().text_color(t.foreground).child("Launch a resident"))
+        .child(button(t, "picker-back", "Back", false, (cx) => { this.picking = false; cx.notify(); })),
+    ];
+    if (available.length === 0) rows.push(note(t, "Every resident is already running."));
+    for (const resident of available) rows.push(this.availableRow(t, resident, tree));
+    return rows;
   }
 
   // The tab bar: each tab with its count, and an accent dot on Running while something waits on the person.
@@ -217,8 +322,9 @@ export default class MissionControlSessions extends View {
     const residents = tree && Array.isArray(tree.residents) ? tree.residents : [];
     const counts = { running: buckets.running.length, backlog: buckets.backlog.length, residents: residents.length };
     const waiting = buckets.running.some((entry) => needsYouMark(entry.task));
-    const rows = [];
-    if (this.tab === "residents") for (const resident of residents) rows.push(this.residentRow(t, resident));
+    let rows = [];
+    if (this.picking) rows = this.picker(t, residents, tree);
+    else if (this.tab === "residents") rows = this.residentRows(t, residents, tree);
     else for (const entry of buckets[this.tab]) rows.push(this.row(t, entry, tree));
     if (tree && rows.length === 0) rows.push(note(t, TABS.find((tab) => tab.id === this.tab).empty));
     return v_flex()
@@ -228,9 +334,11 @@ export default class MissionControlSessions extends View {
       .bg(t.surface)
       .child(h_flex().flex_none().pr(12).items_center()
         .child(div().flex_1().child(heading(t, "Sessions", null, null)))
-        .child(button(t, "new-task", "New task", false, () => openNewTask())))
+        .child(h_flex().gap(6)
+          .child(button(t, "new-resident", "New resident", false, (cx) => { this.picking = true; cx.notify(); }))
+          .child(button(t, "new-task", "New task", false, () => openNewTask()))))
       .when(!tree, (el) => el.child(treeProblem(t, this.profiles, profile, state)))
-      .when(Boolean(tree), (el) => el.child(this.tabBar(t, counts, waiting)))
+      .when(Boolean(tree) && !this.picking, (el) => el.child(this.tabBar(t, counts, waiting)))
       .child(v_flex().id("sessions-list").flex_1().min_h(0).px(8).overflow_y_scrollbar().children(rows));
   }
 }

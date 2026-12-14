@@ -1,7 +1,6 @@
 import { daemonBaseUrl } from "../mod/daemon-link.ts";
 import { HomeDispatchForemanSchema, HomeDispatchInboxSchema, type HomeDispatchForeman, type HomeDispatchInbox } from "../shared/home-dispatch.ts";
-import { AGENT_TYPES } from "../shared/types.ts";
-import { buildHerdrTree, treeResidents, type ResidentProfileLike } from "../shared/herdr-tree-build.ts";
+import { buildHerdrTree, treeResidents, type ResidentRosterLike } from "../shared/herdr-tree-build.ts";
 import { HERDR_TREE_WAIT_MS, type HerdrRequestText, type HerdrTree } from "../shared/herdr-tree.ts";
 import { readDaemon } from "./daemon-read.ts";
 import type { CliIo } from "./commands/types.ts";
@@ -40,23 +39,21 @@ export async function readForeman(io: Pick<CliIo, "env" | "fetch">): Promise<Hom
   return parsed.success ? parsed.data : null;
 }
 
-/** The resident workers from `/api/residents/profiles`, which every headless daemon serves; none when it will not say. */
+/**
+ * The resident profiles from `/api/residents/profiles`, which every headless daemon serves. An older
+ * daemon has no roster route, so none is read as running and none can be launched from the panel.
+ */
 export async function readResidents(io: Pick<CliIo, "env" | "fetch">): Promise<HerdrTree["residents"]> {
   const read = await readDaemon(io, "/api/residents/profiles", READ_TIMEOUT_MS);
   if (!read.ok || !Array.isArray(read.body)) return [];
-  const profiles = read.body.flatMap((entry): ResidentProfileLike[] => {
-    const profile = entry as Partial<ResidentProfileLike> | null;
-    const execution = profile?.settings?.execution;
-    const agent = AGENT_TYPES.find((candidate) => candidate === execution?.agent);
-    if (!profile || typeof profile.id !== "string" || typeof profile.name !== "string" || !agent) return [];
-    return [{
-      id: profile.id,
-      name: profile.name,
-      archivedAt: typeof profile.archivedAt === "number" ? profile.archivedAt : null,
-      settings: { execution: { agent, model: typeof execution?.model === "string" ? execution.model : null }, loop: { enabled: profile.settings?.loop?.enabled === true } },
-    }];
+  const roster = read.body.flatMap((entry): ResidentRosterLike[] => {
+    const profile = entry as { id?: unknown; name?: unknown; archivedAt?: unknown; settings?: { execution?: { agent?: unknown; model?: unknown } } } | null;
+    if (!profile || typeof profile.id !== "string" || typeof profile.name !== "string" || typeof profile.settings?.execution?.agent !== "string") return [];
+    if (typeof profile.archivedAt === "number") return [];
+    const model = profile.settings.execution.model;
+    return [{ id: profile.id, name: profile.name, agent: profile.settings.execution.agent, model: typeof model === "string" ? model : null, status: "not-running", nextWakeAt: null }];
   });
-  return treeResidents(profiles);
+  return treeResidents(roster.sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : 1)));
 }
 
 /** A small stable counter from the tree's content, so two separate `mctl` runs agree on "unchanged". */
@@ -74,7 +71,7 @@ function seqOf(tree: Omit<HerdrTree, "seq">): number {
  */
 export function legacyTree(inbox: HomeDispatchInbox, dashboardUrl: string, residents: HerdrTree["residents"] = []): HerdrTree {
   const items = inbox.items.map((item) => (item.pending ? { ...item, pending: { ...item.pending, dashboardOnly: true } } : item));
-  const tree = buildHerdrTree({ ...inbox, items }, [], { show: () => null, waitingSince: () => null }, { seq: 0, dashboardUrl, residents });
+  const tree = buildHerdrTree({ ...inbox, items }, [], { show: () => null, waitingSince: () => null }, { seq: 0, dashboardUrl, residents, canStartResidents: false });
   const { seq: _seq, ...rest } = tree;
   return { ...rest, seq: seqOf(rest) };
 }

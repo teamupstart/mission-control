@@ -533,8 +533,10 @@ folder such as `~/code` instead of one repository at a time.
 
 In **Settings > Trust**, **Add repositories** lists repositories under one group per indexed
 directory that exists, each with a **Trust every repository in …** switch. Turning it on trusts
-the whole directory. Repositories the folder covers stay listed in their group as "trusted by
-folder" and can no longer be picked, and **N available** counts only the ones that can. Typing a
+the whole directory. Repositories the trusted folders give all three grants stay listed in their
+group as "trusted by folder" and can no longer be picked; one a folder grants only partly stays
+pickable for the grants it lacks (see below), and one with its own row is listed as "in the
+matrix". **N available** counts only the ones that can be picked. Typing a
 folder path into the path field trusts that folder and indexes it in one step. Only a repository
 root (a work tree's top level, a linked worktree's included, or a bare repository) is added as a
 repository; any other folder is trusted as a folder, including one inside another repository's
@@ -583,8 +585,11 @@ The folder row's remove button and switching its group off ask first. Folder tru
 sent one at a time, so their answers are applied in order. The confirmation covers every
 repository the folder covers, including ones listed under a trusted folder inside it. It names
 which lose all trust, which lose some grants (and which grants), and which keep every grant,
-from grants of their own or another trusted folder. It offers
-**Stop trusting …**, **Keep each as its own grant instead** and **Cancel**. Settings search finds
+from grants of their own or another trusted folder. It always offers **Stop trusting …** and
+**Cancel**. It adds **Keep each as its own grant instead** only when that would change something
+and can be done safely: the list of covered repositories is known (not after a scan that failed),
+at least one listed repository would lose a grant, and the entry is not one too broad to be
+allowed today. Settings search finds
 the folder groups as **Trusted folders**.
 
 Trusting a folder writes its resolved path once into the **Foreman**, **Workflows** and **GitHub

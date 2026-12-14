@@ -13,16 +13,7 @@ When a person starts a task in the dashboard for a repository that has not run s
 
 ## 3. Scope and non-goals
 
-In scope:
-
-- `src/web/components/RepoSetupNote.tsx` and its place in `DispatchModal.tsx`;
-- the receipt;
-- the never list with Ask again in `DispatchSettingsPanel.tsx`;
-- the API client functions;
-- the `repo_setup_changed` refetch;
-- styles;
-- one Playwright spec and one static markup test;
-- the docs paragraph.
+In scope: `src/web/components/RepoSetupNote.tsx` and its place in `DispatchModal.tsx`, the receipt, the never list with Ask again in `DispatchSettingsPanel.tsx`, the API client functions, the `repo_setup_changed` refetch, styles, one Playwright spec and one static markup test, and the docs paragraph.
 
 Not here: any server or shared contract change (phases 1 and 2 own them), the resident and ensemble dispatch forms, the board, the task detail, and the CLI (phase 4).
 

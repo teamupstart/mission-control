@@ -13,7 +13,7 @@ The `repository-files` gatherer gains an entry point that answers, for any repos
 
 ## 3. Scope and non-goals
 
-In scope: the `repo-setup` preview flag; `src/shared/repo-setup.ts`; `checkRepositorySetup` in `src/server/shaping/builtin/repository-files.ts`, with the tree helpers moved to `src/server/util/git-tree.ts`; `src/server/repo-setup/state.ts`; the `repo_setup_prompts` migration; `GET /api/repos/setup`, `POST /api/repos/setup` (`later`, `never`, `reset`) and `GET /api/repos/setup/never`; the `repo_setup_changed` event; the registration answer's `repoSetup` block; `POST /dispatch/repo-setup` (`later`, `never`); test fakes; `docs/repo-setup.md` and the gatherer section of `docs/task-shaping.md`.
+In scope: steps 1 to 12 below: the flag, the shared contract, the check in the gatherer with the tree helpers moved to `src/server/util/git-tree.ts`, state and both tables, the three `/api` routes, the event, the registration block, `POST /dispatch/repo-setup` (`later`, `never`), fakes and docs.
 
 Not here: filing the setup task and the `start` choice (phase 2), any dashboard component (phase 3), any `src/modv2/` file (phase 4), any change to the gatherer's shaping behavior (`callRepositoryFiles`, its options and its reply), and producing `facts-stale` (declared only, D6).
 

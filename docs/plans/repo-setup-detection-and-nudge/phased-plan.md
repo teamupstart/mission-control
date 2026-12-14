@@ -11,7 +11,7 @@ The implementation index for [the repository setup plan](plan.md). Each phase is
 
 ## 1. Source and decisions
 
-- Source: `docs/plans/repo-setup-detection-and-nudge/plan.md`, managed plan `a6d193a9-cfda-4c6e-a929-de6a63e46143`. Revision 2 was approved as filed. Revision 3 recorded the decisions below, added the phase files, and was approved in review `68cf487e-b816-4cfb-8b50-cfa9c9542506`. Revisions 4 to 23 answer the Plan Validation workflow's repair rounds; the last row of section 2 lists each round's changes.
+- Source: `docs/plans/repo-setup-detection-and-nudge/plan.md`, managed plan `a6d193a9-cfda-4c6e-a929-de6a63e46143`. Revision 2 was approved as filed. Revision 3 recorded the decisions below, added the phase files, and was approved in review `68cf487e-b816-4cfb-8b50-cfa9c9542506`. Revisions 4 to 24 answer the Plan Validation workflow's repair rounds; the last row of section 2 lists each round's changes.
 - Decisions D1 to D7, submitted on 2026-12-12 in review `c88741fd-72c6-4685-9d94-ad31dfd91a3b`, are in `plan.md` section 10, and the requirements in `plan.md` section 3. This index applies them unchanged: Ife builds phase 4 (D3), the cut order is 3a, 2, 3b, 4 (D4), and all four phases target about 2026-12-23 (D5).
 
 ## 2. What the repository showed during phasing
@@ -28,7 +28,7 @@ Read on `main` at `97de065a5`. Each finding is the reason for a choice in a phas
 | Home dispatch's `fileTask` in `drafts.ts` is private, and the dashboard's `createTaskFromDispatch` repeats the same sequence | Phase 2 extracts one helper both callers share instead of a third copy |
 | Shared code cannot render a skill invocation | Phase 2's `repoSetupTaskIntent` takes the rendered invocation from the server |
 | Receipt wording is needed by both surfaces and both routes | Phase 1 owns `repoSetupReceipt`; no later phase writes its own wording |
-| Plan Validation repair rounds 1 to 18 (revisions 4 to 23); each phase file's audit record names the steps they changed | Rounds 1 to 3: the gatherer check, previous-run signals, no-commit checkouts, full pages. 4 to 8: setup-task identity, the lookups, refusal shapes, the push target, receipts, the stage condition, the workflow, surface sync, doc owners, choices, the filing lock. 9 to 18: stale rows, overlaps, the remote default, Start answers and their order, the draft line, a fake `gh`, the initiating form, events by identity, the cross-surface pass, Ask again, the `HEAD` fallback, reachable Starts, closed pull requests, no-commit dismissals, one copy contract, requeue and its lock, the row's life. |
+| Plan Validation repair rounds 1 to 19 (revisions 4 to 24); each phase file's audit record names the steps they changed | Rounds 1 to 3: the gatherer check, previous-run signals, no-commit checkouts, full pages. 4 to 8: setup-task identity, the lookups, refusal shapes, the push target, receipts, the stage condition, the workflow, surface sync, doc owners, choices, the filing lock. 9 to 19: stale rows, overlaps, the remote default, Start answers and their order, the draft line, a fake `gh`, the initiating form, events by identity, the cross-surface pass, Ask again, the `HEAD` fallback, reachable Starts, closed pull requests, no-commit dismissals, one copy contract, requeue and its lock on every launch, the row's life and retry, the first step without GitHub. |
 
 ## 3. Size and phase count
 
@@ -36,10 +36,10 @@ Estimated non-test production lines across shared contracts, migrations, server 
 
 | Phase | Estimate | Main parts |
 |---|---|---|
-| 1 | 450 to 600 | Contract schemas and copy (about 150), the gatherer's setup check with tree and blob reads (about 140), migration, state and view fold (about 90), three `/api` routes, the home route and the registration block (about 120), event, flag, docs |
-| 2 | 400 to 550 | Shared filing helper and filer (about 160), previous-run lookup over Mission Control's record and the four signals, with the launch recheck (about 140), intent builder (about 60), stage check (about 60), route wiring and docs |
-| 3 | 350 to 500 | Note component and choices (about 200), Settings list (about 90), client functions, styles and docs |
-| 4 | 250 to 400 | Row model (about 90), drawing and composition (about 80), choice posts and toasts (about 70), memory and docs |
+| 1 | 450 to 600 | Contract and copy (150), the check (140), migration, state and view (90), routes and the registration block (120), event, flag, docs |
+| 2 | 400 to 550 | Filing helper and filer (160), previous-run lookup and launch recheck (140), intent (60), stage checks (60), routes, docs |
+| 3 | 350 to 500 | Note and choices (200), Settings list (90), client, styles, docs |
+| 4 | 250 to 400 | Row model (90), drawing (80), choice posts and toasts (70), memory, docs |
 | Total | 1,450 to 2,050 | Assumes the helpers named in each phase file are reused as found |
 
 Why four phases and not fewer:
@@ -101,7 +101,7 @@ Each phase runs its focused tests and the gates its file names. CI runs the full
 ## 7. Final audit
 
 - Every requirement in plan section 3 has exactly one owner: R1, R2, R4, R5, R11 and R12 in phase 1; R6, R7 and R8 in phase 2; R3 across phases 1 (copy and state), 3 and 4 (surfaces); R9 in phase 4 and section 5 of the plan; R10 in this index and plan section 7.
-- Each submitted decision is applied: D1 in phase 1 (routes and registration); D2 in phases 3 and 4 (no per-window memory, and drawing once per process); D3 in phase 4; D4 and D5 in section 4; D6 in phase 1 (`facts-stale` declared, never produced); D7 is this index.
+- Each submitted decision is applied: D1 in phase 1 (routes and registration); D2 in phases 3 and 4 (no per-window memory, and one row life per process); D3 in phase 4; D4 and D5 in section 4; D6 in phase 1 (`facts-stale` declared, never produced); D7 is this index.
 - Every consumer follows its producer: phases 2, 3 and 4 start after phase 1 and read only its shapes, and phases 3 and 4 merge after phase 2.
 - Phases 3 and 4 merge in either order, because they share no file.
 - The final state matches the plan with no undocumented cleanup. Default-on and retirement of the flag are later pull requests by the feature-flag rule.

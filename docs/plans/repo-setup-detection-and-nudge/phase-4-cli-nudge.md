@@ -13,22 +13,14 @@ A Claude Code session started in a repository that has not run setup shows one r
 
 ## 3. Scope and non-goals
 
-In scope:
-
-- a pure row model and its drawing in `src/modv2/hooks/`;
-- the row's place in the `AbovePrompt` render;
-- the three buttons and their posts;
-- the toasts;
-- once-per-process memory;
-- engine and unit tests;
-- the docs paragraph in `docs/headless-mode.md`.
+In scope: a pure row model and its drawing in `src/modv2/hooks/`, its place in the `AbovePrompt` render, the three buttons and their posts, the toasts, the per-process row state, engine and unit tests, and the docs paragraph in `docs/headless-mode.md`.
 
 Not here: any daemon, route or shared contract change (phases 1 and 2), the banner card's three rows, the start menu's rows, `mctl`, and `src/mod/` (the retired v1 mod).
 
 ## 4. Repository findings and inherited contracts
 
 - `src/modv2/hooks/register.ts` handles `ui.render` for `AbovePrompt` by composing the banner tree and the launcher band into one `Box`. The row is a third child there, under the band.
-- `src/modv2/hooks/trust-notice.ts` is the pattern: a pure mapping from a registration block to what is shown, with `register.ts` remembering per session what was already shown (`liveOffShown`). A `/clear` re-registers with a new session id, so "once per process" memory lives in the mod, not in the session.
+- `src/modv2/hooks/trust-notice.ts` is the pattern: a pure mapping from a registration block to what is shown, with `register.ts` remembering per session what was already shown (`liveOffShown`). A `/clear` re-registers with a new session id, so the per-process row state lives in the mod, not in the session.
 - Buttons with hotkeys exist (the band's `1 Open`, the menu's digits). The start menu holds `1` to `6` and the banner holds `i`, so the row uses `s`, `l` and `n`. Toasts (`$.ui.toast`) have no actions.
 - The launcher's start dialog opens for about 1.5 s on a fresh start (`launcher.ts`, `launcher-model.ts`). The row must not draw while it is open. It disappears at the first prompt, using the same signal the launcher and banner use for "before the first prompt".
 - Daemon calls go through the v2 daemon helper (`src/modv2/hooks/daemon.ts`), which sends `x-harness-token` and `x-harness-surface: mod`. `/dispatch/` is already in `src/mod/allowed-calls.json`. The build's allowed-call scan (`scripts/build-modv2.ts`, `scripts/mod-calls.mjs`), the smoke check and `mctl doctor`'s `mod-calls` check stay green with no list change.
@@ -43,14 +35,14 @@ Not here: any daemon, route or shared contract change (phases 1 and 2), the bann
 
 1. **Model.** `src/modv2/hooks/repo-setup-row.ts` holds pure functions.
    - `repoSetupRowModel(answer, state)` returns the row or null.
-   - One per-process row state: `waiting` (a block arrived), `shown`, then `gone` (the first prompt or a choice), never left in the process. The row is returned on every render while `shown`, so a render after a dashboard Start still draws it; it is null with no block, while the start dialog is open, and once `gone`, so a `/clear` never redraws it.
+   - One per-process row state: `waiting` (a block arrived), `shown`, then `gone` (the first prompt, or a choice the daemon answered), never left in the process. The row is returned on every render while `shown`, so a render after a dashboard Start still draws it; it is null with no block, while the start dialog is open, and once `gone`, so a `/clear` never redraws it.
    - Labels are `repoSetupCopy`'s `start`, `later` and `never` for the block's `repoName` and `reasons`, unchanged after the hotkey letter; the line is the block's `line`, fitted to `bodyColumns`.
 2. **Draw.** A `Box` with the line and three `Button`s with hotkeys `s`, `l` and `n`, in theme roles only (warning for the line, plain for buttons), readable with `NO_COLOR`.
 3. **Compose.** In the `AbovePrompt` handler in `register.ts`, append the row under the banner and launcher. When only the row exists, return it alone. When none exists, call `next(e)`.
 4. **Choices.**
-   - Each button posts `{ sessionId, choice }` to `/dispatch/repo-setup` through the daemon helper and toasts the answer's `receipt` (or the refusal's).
-   - It sets `gone`, so the row leaves at once.
-   - A failed or unreachable daemon toasts one line naming the failure and leaves the row, so the person can try again.
+   - Each button posts `{ sessionId, choice }` to `/dispatch/repo-setup` through the daemon helper.
+   - An answer (200, or a 409 or 503 refusal, each with its `receipt`) toasts the receipt and sets `gone`, so the row leaves at once.
+   - A transport failure (no answer, a timeout, or a body without a receipt) toasts one line naming it and leaves the row `shown`, so the person can press again.
 5. **Memory.** Keep the row state in the mod's process state, alongside `liveOffShown`. A resume, fork or compact start never draws the row, because the daemon omits the block for those.
 6. **Docs.** Add the row to `docs/headless-mode.md`, in the start-up section (phase 1 adds only the link to `docs/repo-setup.md` there): what it says, its keys, and that Not now quiets the repository for 7 days across the dashboard and the CLI.
 
@@ -68,6 +60,7 @@ Mod only. An older daemon never sends `repoSetup`, so the row never draws. Nothi
 - `src/modv2/engine-tests/repo-setup.test.ts`, with the phase 1 fakes:
   - the row draws from a registration answer;
   - each key posts its choice and toasts the receipt;
+  - a transport failure leaves the row `shown` with its toast, and pressing the key again with the daemon answering posts once more, toasts the receipt and sets `gone`;
   - a 409 `open-pr` toasts its receipt;
   - a 503 toasts the unavailable receipt;
   - `/clear` does not redraw;
@@ -89,4 +82,4 @@ The last phase. Default-on and retirement of the `repo-setup` flag are later pul
 
 - 2026-12-12, phasing: this phase starts on phase 1 and merges after phase 2 (D5 needs the early start). The 503 "unavailable" receipt covers the interval.
 - 2026-12-12, phasing: every `src/modv2/` change stays in this phase and with its builder (D3); phases 1 and 2 add only daemon and shared code and test fakes.
-- 2026-12-13, Plan Validation repair rounds 4, 7, 9, 13 and 16 to 18, each recorded in `phased-plan.md` section 2: they changed step 6 (docs), the engine tests and the by-hand check in section 7. The steps above are the current text.
+- 2026-12-13, Plan Validation repair rounds 4, 7, 9, 13 and 16 to 19, each recorded in `phased-plan.md` section 2: they changed step 6 (docs), the engine tests and the by-hand check in section 7. The steps above are the current text.

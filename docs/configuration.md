@@ -529,8 +529,58 @@ always warns and skips. See [workflow behavior](workflows.md#local-coderabbit-co
 ## Trusted folders (preview)
 
 Turn on **Trusted folders** (`trusted-folders`) in **Settings > Feature flags** to trust a whole
-folder such as `~/code` instead of one repository at a time. This phase adds the daemon side
-only; the Trust pane gains its folder controls in a later release.
+folder such as `~/code` instead of one repository at a time.
+
+In **Settings > Trust**, **Add repositories** lists repositories under one group per indexed
+directory that exists, each with a **Trust every repository in …** switch. Turning it on trusts
+the whole directory. Repositories the folder covers stay listed in their group as "trusted by
+folder" and can no longer be picked, and **N available** counts only the ones that can. Typing a
+folder path into the path field trusts that folder and indexes it in one step. Only a repository
+root (a work tree's top level, a linked worktree's included, or a bare repository) is added as a
+repository; any other folder is trusted as a folder, including one inside another repository's
+work tree, such as `~/code` under a dotfiles repository at home. The daemon's refusal sentence
+appears under the field when it cannot be trusted, and the path stays there to fix. Repositories outside
+every indexed directory keep the plain list.
+
+The **Trusted** matrix draws each trusted folder as one row, collapsed by default: its path (its
+resolved path on hover), how many indexed repositories it covers, dashed **folder** pills for
+Foreman, Workflows and GitHub Inspector, and "per repo" under YOLO merges. Opening the row lists
+the covered repositories under it. A dashed cell is the folder's grant and is not a toggle; a
+solid cell is the repository's own grant and toggles as on any row, so a covered repository's
+YOLO merges cell is one click. A folder entry saved before the broad-entry check existed is drawn
+amber and offers only removal, and a folder whose path now resolves somewhere else says where.
+The filter matches folder paths and the repositories nested under them, and opens a folder whose
+repository matches. YOLO on a covered repository whose folder grants GitHub Inspector is not
+flagged as a blind spot, and the ‡ Commands note names each trusted folder once.
+
+A folder entry can hold fewer than the three grants, for example one saved through Foreman's own
+allowlist. Its group's switch then reads off and its repositories stay pickable for the grants
+they lack; switching it on completes the entry. A repository counts as trusted by folder only
+when the folders covering it give it all three.
+
+While the preview is on, every Trust write to the Foreman, Workflows or GitHub Inspector allowlist
+(an add, a cell click, removing a row, Grant the review) is sent to `POST /api/trust/grants` as
+entries to add and entries to remove, never as a replacement list. The daemon applies them to
+the lists as it holds them, all in one transaction, under the same broad-entry refusal and
+500-entry cap as every other writer. So no write from this page, another tab or another client
+can drop an entry saved meanwhile, such as a folder's. A refused change writes nothing, and the
+pane shows the daemon's sentence; the write can be tried again. With the preview off, Trust
+writes each list whole, as before.
+
+Until the pane has a folder view read against each of the three allowlists as it currently holds
+them, it cannot tell a folder entry from a repository or say which grants a folder gives. That
+covers the first read, and any change to any one list since the view was read: a new entry, or a
+path already in one list added to another. Every control that writes a grant is paused
+meanwhile, and the pane says why. A failed read, the first or a refresh, is retried every few
+seconds until one answers.
+
+The folder row's remove button and switching its group off ask first. Folder trust writes are
+sent one at a time, so their answers are applied in order. The confirmation covers every
+repository the folder covers, including ones listed under a trusted folder inside it. It names
+which lose all trust, which lose some grants (and which grants), and which keep every grant,
+from grants of their own or another trusted folder. It offers
+**Stop trusting …**, **Keep each as its own grant instead** and **Cancel**. Settings search finds
+the folder groups as **Trusted folders**.
 
 Trusting a folder writes its resolved path once into the **Foreman**, **Workflows** and **GitHub
 Inspector** allowlists, the same grants **Add repositories** gives one repository. Every
@@ -567,7 +617,7 @@ its answer carries `repositoryScanError`: the covered repositories are then unkn
 Removing a folder whose path now resolves to another folder removes only the entry you named.
 Removal goes by the stored entry, not by what the path holds today, so a trusted folder that has
 since become a Git repository can still be removed; Shipping's list is never changed. The routes are `GET`, `POST` and
-`DELETE /api/trust/folders`; with the flag off they answer 404, and folder entries already stored
+`DELETE /api/trust/folders` and `POST /api/trust/grants`; with the flag off they answer 404, and folder entries already stored
 are still honoured. Sessions cannot change trusted folders: `mission_settings` refuses the
 `trust.folders` key for reads and writes.
 

@@ -7,7 +7,14 @@
 // into one sorted table of repos, and spotting the dangerous combinations, is arithmetic -
 // no React, no fetch - so it lives here where a render test can drive it without stubbing anything.
 
-import { TRUSTED_FOLDER_GRANTS } from "@shared/trusted-folders.ts";
+import { cwdAllowlisted, stripTrailingSlash } from "@shared/allowlist.ts";
+import { RESOLVE_REPO_NOT_A_REPOSITORY } from "@shared/protocol.ts";
+import {
+  TRUSTED_FOLDER_GRANTS,
+  indexedRootFor,
+  type TrustedFolderGrant,
+  type TrustedFolderView,
+} from "@shared/trusted-folders.ts";
 
 /**
  * The four allowlists a row is read from, by the grant each one confers.
@@ -166,12 +173,256 @@ export function checksArmedReading(
  * matrix. Moved here from `ForemanSettingsPanel` when the three panels stopped editing
  * repo lists - the Trust add row is its one remaining consumer.
  */
-export function candidateRepos(repos: readonly string[], present: readonly string[]): string[] {
-  return repos.filter((r) => !present.includes(r));
+export function candidateRepos(
+  repos: readonly string[],
+  present: readonly string[],
+  folders: readonly TrustedFolderView[] = [],
+): string[] {
+  // A repository trusted folders give every default grant already holds what an add would
+  // write, so it is not one to add: it is listed in its group as "trusted by folder" instead.
+  // One a folder grants only some of them stays pickable, so the missing grants can be added.
+  return repos.filter((r) => !present.includes(r) && fullyCoveredBy(r, folders) === null);
 }
 
 /** Which matrix column a cell belongs to, keyed by the grant it toggles. */
 export type GrantColumn = "foreman" | "workflows" | "inspector" | "merge";
+
+// ---- trusted folders (`trusted-folders` preview) ----------------------------------------
+//
+// A trusted folder is one entry in the Foreman, Workflows and GitHub Inspector allowlists, and
+// the shared prefix matcher already lets it cover every repository beneath it. The matrix must
+// therefore stop drawing that entry as a repository, and must draw a covered repository's cell
+// as granted even though the repository's own path is in no list. These helpers do that
+// arithmetic, from the daemon's `TrustedFolderView`s, by the same matcher the gates use.
+
+/** The trusted folder a repository is drawn under: the deepest one covering it, or null. */
+export function coverage(repo: string, folders: readonly TrustedFolderView[]): TrustedFolderView | null {
+  const root = indexedRootFor(repo, folders.map((f) => f.path));
+  return root === null ? null : folders.find((f) => f.path === root) ?? null;
+}
+
+/** Which of a folder's grants reach `repo`: from ANY folder that covers it, as the gates see it. */
+function folderGrantsFor(repo: string, folders: readonly TrustedFolderView[]): Record<TrustedFolderGrant, boolean> {
+  const covering = folders.filter((f) => cwdAllowlisted(repo, [f.path]));
+  return Object.fromEntries(
+    TRUSTED_FOLDER_GRANTS.map((grant) => [grant, covering.some((f) => f.grants[grant])]),
+  ) as Record<TrustedFolderGrant, boolean>;
+}
+
+/**
+ * The trusted folder `path` sits under (`coverage`) when the folders covering it together give
+ * it EVERY grant a folder gives, or null. A folder entry can hold fewer than three (one stored
+ * before the folder routes, in one list only), and a repository it alone covers still lacks the
+ * rest, so it is not "trusted by folder" in the sense that matters to adding it.
+ */
+export function fullyCoveredBy(path: string, folders: readonly TrustedFolderView[]): TrustedFolderView | null {
+  const grants = folderGrantsFor(path, folders);
+  return TRUSTED_FOLDER_GRANTS.every((g) => grants[g]) ? coverage(path, folders) : null;
+}
+
+/**
+ * Where one cell's grant comes from. `own`: the repository's own entry in that list, which a
+ * click revokes. `folder`: only a trusted folder grants it, so the cell is not a toggle. `off`:
+ * nothing grants it.
+ */
+export type CellSource = "own" | "folder" | "off";
+
+/**
+ * A matrix row once trusted folders are taken into account. The four booleans it inherits are
+ * the EFFECTIVE grants, own entry or folder, which is what `mergeBlindSpots` and
+ * `checkExecutionGrants` must read: YOLO on a repository whose folder grants GitHub Inspector is
+ * not a blind spot. `source` says which cells the repository holds itself.
+ */
+export interface TrustMatrixRow extends TrustRow {
+  source: Record<GrantColumn, CellSource>;
+  /** The trusted folder this row is nested under (`coverage`), or null for a top-level row. */
+  folder: string | null;
+  /**
+   * A repository first seen since the operator last looked. Every row carries it; it is false
+   * until the new-arrival phase fills it from `coveredRepos[].firstSeenAt` and draws its tag.
+   */
+  isNew: boolean;
+}
+
+/** One trusted folder's row in the matrix, with the repositories nested under it. */
+export interface TrustFolderRow {
+  folder: TrustedFolderView;
+  rows: TrustMatrixRow[];
+}
+
+/** The matrix: trusted folders first, each with its nested rows, then the top-level rows. */
+export interface TrustMatrix {
+  folders: TrustFolderRow[];
+  rows: TrustMatrixRow[];
+}
+
+/**
+ * Lay the matrix out over the four lists and the trusted folders.
+ *
+ * A folder entry is dropped from the repository rows: it is drawn as its folder row instead.
+ * Every repository a folder covers, from the folder's indexed `coveredRepos` and from the
+ * repositories with grants of their own, is nested under the deepest folder covering it, with
+ * each cell marked `own`, `folder` or `off`. Everything else is a top-level row, exactly as
+ * `trustRows` draws it, so with no trusted folders the matrix is today's.
+ */
+export function trustMatrix(lists: TrustLists, folders: readonly TrustedFolderView[]): TrustMatrix {
+  const folderEntries = new Set(folders.map((f) => stripTrailingSlash(f.path)));
+  const own = trustRows(lists).filter((r) => !folderEntries.has(stripTrailingSlash(r.repo)));
+  const ownByRepo = new Map(own.map((r) => [r.repo, r]));
+
+  const toRow = (repo: string): TrustMatrixRow => {
+    const held = ownByRepo.get(repo) ?? { repo, foreman: false, workflows: false, inspector: false, merge: false };
+    const byFolder = folderGrantsFor(repo, folders);
+    const sourceOf = (col: GrantColumn): CellSource =>
+      held[col] ? "own" : col !== "merge" && byFolder[col] ? "folder" : "off";
+    const source: Record<GrantColumn, CellSource> = {
+      foreman: sourceOf("foreman"),
+      workflows: sourceOf("workflows"),
+      inspector: sourceOf("inspector"),
+      merge: sourceOf("merge"),
+    };
+    return {
+      repo,
+      foreman: source.foreman !== "off",
+      workflows: source.workflows !== "off",
+      inspector: source.inspector !== "off",
+      merge: source.merge !== "off",
+      source,
+      folder: coverage(repo, folders)?.path ?? null,
+      // No first-seen data yet: every `firstSeenAt` is null until the new-arrival phase.
+      isNew: false,
+    };
+  };
+
+  const repos = new Set<string>([
+    ...own.map((r) => r.repo),
+    ...folders.flatMap((f) => f.coveredRepos.map((c) => c.path)),
+  ]);
+  const all = [...repos].filter((r) => !folderEntries.has(stripTrailingSlash(r))).sort().map(toRow);
+  return {
+    folders: [...folders]
+      .sort((a, b) => a.path.localeCompare(b.path))
+      .map((folder) => ({ folder, rows: all.filter((r) => r.folder === folder.path) })),
+    rows: all.filter((r) => r.folder === null),
+  };
+}
+
+/** Every repository row in the matrix, nested or not. */
+export function allMatrixRows(matrix: TrustMatrix): TrustMatrixRow[] {
+  return [...matrix.folders.flatMap((f) => f.rows), ...matrix.rows];
+}
+
+/** The trusted folders whose Workflows grant arms check execution, for the ‡ note. */
+export function folderCheckExecutionGrants(
+  folders: readonly TrustFolderRow[],
+  checksArmed: boolean,
+): TrustedFolderView[] {
+  if (!checksArmed) return [];
+  return folders.filter((f) => f.folder.grants.workflows).map((f) => f.folder);
+}
+
+/** What stopping trust in a folder does to one repository that loses some grants but not all. */
+export interface PartialRevoke {
+  repo: string;
+  /** The folder grants it loses; it keeps the rest, from its own entries or another folder. */
+  grants: TrustedFolderGrant[];
+}
+
+/**
+ * What stopping trust in `folder` does to EVERY repository it covers, wherever the matrix nests
+ * it: one under a deeper trusted folder is affected too when that folder grants less. Each one
+ * either loses all trust, loses some grants and keeps others (its own entries, YOLO merges
+ * included, or another folder's), or loses nothing because its own entries or other folders
+ * already give it every grant this folder gave.
+ */
+export function folderRevokeImpact(
+  folder: TrustedFolderView,
+  rows: readonly TrustMatrixRow[],
+  folders: readonly TrustedFolderView[],
+): { lose: string[]; partial: PartialRevoke[]; keep: string[] } {
+  const others = folders.filter((f) => f.path !== folder.path);
+  const impact = { lose: [] as string[], partial: [] as PartialRevoke[], keep: [] as string[] };
+  for (const row of [...rows].sort((a, b) => a.repo.localeCompare(b.repo))) {
+    if (!cwdAllowlisted(row.repo, [folder.path])) continue;
+    const byOthers = folderGrantsFor(row.repo, others);
+    const after = (col: GrantColumn): boolean =>
+      row.source[col] === "own" || (col !== "merge" && byOthers[col]);
+    const lost = TRUSTED_FOLDER_GRANTS.filter((g) => row[g] && !after(g));
+    if (lost.length === 0) impact.keep.push(row.repo);
+    else if ((["foreman", "workflows", "inspector", "merge"] as const).some(after)) impact.partial.push({ repo: row.repo, grants: lost });
+    else impact.lose.push(row.repo);
+  }
+  return impact;
+}
+
+/** One indexed directory, as far as grouping needs it (`IndexedDirectoryView`). */
+export interface IndexedRoot {
+  /** The directory as configured, which the group header prints. */
+  path: string;
+  /** Its resolved path, which repositories are compared against. */
+  resolved: string;
+}
+
+/** One indexed directory's group in **Add repositories**. */
+export interface AddGroup {
+  root: IndexedRoot;
+  /** The trusted folder entry that IS this directory, whatever grants it holds, or null. */
+  folder: TrustedFolderView | null;
+  /**
+   * Whether the switch reads on: trusted folders give this directory, and so every repository
+   * in it, all three grants. A directory whose own entry holds only some of them reads off, and
+   * switching it on completes the entry.
+   */
+  on: boolean;
+  /**
+   * A trusted folder above this directory that completes its grants when its own entry does
+   * not, so switching this group off would not stop trust. The switch is held on, or null.
+   */
+  coveredBy: TrustedFolderView | null;
+  /** Repositories in this directory that can still be picked. */
+  candidates: string[];
+  /** Repositories in this directory a trusted folder already covers. */
+  covered: string[];
+  /**
+   * Repositories in this directory that are neither: they hold a row in the matrix already, with
+   * grants of their own, under a folder that covers them only partly or none. Listed so the group
+   * still says what is in the directory; their missing grants are cells on their row.
+   */
+  inMatrix: string[];
+}
+
+/**
+ * Group the add pane's repositories under the indexed directory holding each (the deepest, as
+ * `indexedRootFor` picks), with the trusted folder state each group's switch shows. A candidate
+ * outside every indexed directory is `ungrouped`, and keeps today's flat list.
+ */
+export function addGroups(
+  repos: readonly string[],
+  roots: readonly IndexedRoot[],
+  candidates: readonly string[],
+  folders: readonly TrustedFolderView[],
+): { groups: AddGroup[]; ungrouped: string[] } {
+  const groups = new Map<string, AddGroup>();
+  for (const root of [...roots].sort((a, b) => a.resolved.localeCompare(b.resolved))) {
+    const key = stripTrailingSlash(root.resolved);
+    if (groups.has(key)) continue;
+    const folder = folders.find((f) => stripTrailingSlash(f.path) === key) ?? null;
+    const on = fullyCoveredBy(key, folders) !== null;
+    const selfFull = folder !== null && TRUSTED_FOLDER_GRANTS.every((g) => folder.grants[g]);
+    const coveredBy = on && !selfFull ? coverage(key, folders.filter((f) => f !== folder)) : null;
+    groups.set(key, { root, folder, on, coveredBy, candidates: [], covered: [], inMatrix: [] });
+  }
+  const pickable = new Set(candidates);
+  const ungrouped: string[] = [];
+  for (const repo of repos) {
+    const root = indexedRootFor(repo, [...groups.keys()]);
+    const group = root === null ? null : groups.get(root)!;
+    if (fullyCoveredBy(repo, folders) !== null) group?.covered.push(repo);
+    else if (pickable.has(repo)) (group ? group.candidates : ungrouped).push(repo);
+    else group?.inMatrix.push(repo);
+  }
+  return { groups: [...groups.values()], ungrouped };
+}
 
 /**
  * The grants a repository receives the moment it is added to Trust.
@@ -207,8 +458,29 @@ export function addRepositoriesPatch(repos: readonly string[], lists: TrustLists
   };
 }
 
-/** What `/api/repos/resolve` said about one requested path, reduced to what an add needs. */
-export type ResolvedRepo = { ok: true; repoRoot: string } | { ok: false; error: string };
+/**
+ * What `/api/repos/resolve` said about one requested path, reduced to what an add needs.
+ * `path` is the canonical form of what was asked about, re-rooted onto the repository: it
+ * equals `repoRoot` for a work tree's top level (a linked worktree's included) or a bare
+ * repository, and differs only for a subdirectory inside a work tree.
+ */
+export type ResolvedRepo =
+  | { ok: true; repoRoot: string; path?: string }
+  /** `reason` is the resolver's stable code for "no repository holds this path". */
+  | { ok: false; error: string; reason?: typeof RESOLVE_REPO_NOT_A_REPOSITORY };
+
+/**
+ * Whether a typed path names a FOLDER to trust rather than a repository to add, while the
+ * trusted-folders preview is on. A repository root is a repository. Anything else is a folder:
+ * a directory no repository holds (`/api/repos/resolve` refuses it with the `not-a-repository` reason),
+ * and a directory inside another repository's work tree, such as `~/code` under a dotfiles
+ * repository at home, which the daemon trusts as a folder. Any other refusal (a check that did
+ * not finish, a dropped connection) is reported as the repository error it is.
+ */
+export function typedPathIsFolder(res: ResolvedRepo): boolean {
+  if (!res.ok) return res.reason === RESOLVE_REPO_NOT_A_REPOSITORY;
+  return res.path !== undefined && stripTrailingSlash(res.path) !== stripTrailingSlash(res.repoRoot);
+}
 
 /** How one batch add sorts its requests before anything is written. */
 export interface BatchAddPlan {
@@ -226,19 +498,28 @@ export interface BatchAddPlan {
  * A request is refused when it did not resolve, or when its canonical root is already in the
  * matrix (`present`). Two requests that resolve to the same root are one repository: the
  * second adds nothing and is not an error, since it names a repo that is being added.
+ *
+ * A root trusted folders give every default grant is refused too: it already holds them, and
+ * its YOLO merges cell is one click on its nested row. One a folder grants only partly is added,
+ * which gives it the grants it lacks.
  */
 export function planBatchAdd(
   asked: readonly string[],
   resolved: readonly ResolvedRepo[],
   present: ReadonlySet<string>,
+  folders: readonly TrustedFolderView[] = [],
 ): BatchAddPlan {
   const plan: BatchAddPlan = { roots: [], refused: [], errors: [] };
   resolved.forEach((res, i) => {
+    const folder = res.ok ? fullyCoveredBy(res.repoRoot, folders) : null;
     if (!res.ok) {
       plan.errors.push(`${asked[i]}: ${res.error}`);
       plan.refused.push(i);
     } else if (present.has(res.repoRoot)) {
       plan.errors.push(`${res.repoRoot} is already in the matrix.`);
+      plan.refused.push(i);
+    } else if (folder) {
+      plan.errors.push(`${res.repoRoot} is already trusted by ${folder.displayPath}.`);
       plan.refused.push(i);
     } else if (!plan.roots.includes(res.repoRoot)) {
       plan.roots.push(res.repoRoot);

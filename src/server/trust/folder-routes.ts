@@ -3,8 +3,10 @@ import { TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { ForemanConfig } from "@shared/protocol.ts";
 import type { SettingsRefreshDomain } from "@shared/session-settings-metadata.ts";
 import {
+  TrustGrantChangesSchema,
   TrustedFolderAddSchema,
   TrustedFolderRemoveSchema,
+  type TrustGrantChangesResult,
   type TrustedFolderWriteResult,
 } from "@shared/trusted-folders.ts";
 import { requireFeature } from "../feature-flags/index.ts";
@@ -12,7 +14,7 @@ import { getForemanConfig } from "../foreman/config.ts";
 import { parseBody } from "../http-body.ts";
 import { trustedLoopbackJsonRequest } from "../loopback.ts";
 import { isScanUnavailable, listRepos } from "../repos.ts";
-import { listTrustedFolders, trustFolder, untrustFolder, type TrustedFolderWrite } from "./folders.ts";
+import { changeGrants, grantLists, listTrustedFolders, trustFolder, untrustFolder, type TrustedFolderWrite } from "./folders.ts";
 
 /**
  * What a trusted-folder write runs once it has committed: the same post-save effects the
@@ -27,7 +29,8 @@ export interface TrustedFolderRouteDeps {
 }
 
 /**
- * `GET`, `POST` and `DELETE /api/trust/folders`, behind the `trusted-folders` preview: 404
+ * `GET`, `POST` and `DELETE /api/trust/folders`, and `POST /api/trust/grants`, behind the
+ * `trusted-folders` preview: 404
  * `{ error: "This feature is disabled.", feature: "trusted-folders" }` while it is off. Writes are
  * the dashboard's, like every other config write; sessions cannot reach them, and
  * `mission_settings` refuses `trust.folders`. A refusal answers 400 with its sentence, a list that
@@ -62,6 +65,22 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
     if (repos instanceof Response) return repos;
     const before = getForemanConfig();
     return answer(c, untrustFolder(parsed.data.path, { keepRepositories: parsed.data.keepRepositories, repos }), before);
+  });
+
+  // Trust's repository grant writes, as additions and removals applied to the lists as the daemon
+  // holds them, in one transaction - never a whole list from the page, which could drop an entry
+  // another client saved since the page read it (`changeGrants`).
+  app.post("/api/trust/grants", gate, async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
+    const parsed = await parseBody(c, TrustGrantChangesSchema, { strict: true });
+    if (!parsed.ok) return parsed.res;
+    const before = getForemanConfig();
+    const write = changeGrants(parsed.data.changes);
+    if (!write.ok) return c.json({ error: write.error }, write.status);
+    if (write.changed.includes("foreman")) deps.foremanSaved(before, getForemanConfig());
+    if (write.changed.includes("inspector")) deps.inspectorSaved();
+    for (const grant of write.changed) deps.emitSettingsConfigChanged(grant);
+    return c.json({ lists: grantLists() } satisfies TrustGrantChangesResult);
   });
 
   async function answer(c: Context, write: TrustedFolderWrite, foremanBefore: ForemanConfig): Promise<Response> {

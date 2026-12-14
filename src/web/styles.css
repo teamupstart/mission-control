@@ -28298,6 +28298,8 @@ button.sc-row:focus-visible {
 .trust-add-error,
 .trust-add-waiting {
   margin: 0;
+  /* A refusal names a path, which has no spaces to wrap at in this narrow pane. */
+  overflow-wrap: anywhere;
 }
 .trust-new-tag {
   flex: none;
@@ -28438,7 +28440,8 @@ button.sc-row:focus-visible {
 .settings-grant.is-armed .settings-grant-dot {
   background: var(--attention);
 }
-.settings-grant:hover:not(:disabled) {
+/* A pill that is not a control (a folder's grant, a legend) keeps its border on hover. */
+.settings-grant:hover:not(:disabled, .is-folder, .is-static, .trust-default) {
   border-color: var(--dim);
 }
 .settings-grant:disabled {
@@ -28478,6 +28481,231 @@ button.sc-row:focus-visible {
    repository grant - Inspector, Shipping and Foreman. */
 .trust-summary {
   margin-top: 8px;
+}
+
+/* ---- Trusted folders (`trusted-folders` preview) ----
+   A trusted folder is one allowlist entry covering every repository beneath it, so it is drawn
+   as one thing: a group with a switch in Add repositories, and one collapsible row in the
+   matrix. What a folder grants is dashed rather than solid, so a cell the folder gives reads
+   differently from a cell the repository holds itself and can revoke with a click. */
+.trust-folders-hint {
+  margin-top: 6px;
+}
+.trust-folder-glyph {
+  flex: none;
+  color: var(--dim);
+}
+.trust-group + .trust-group,
+.trust-group + li:not(.trust-group) {
+  border-top: 1px solid var(--border);
+}
+.trust-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 12px;
+  background: var(--bg-2);
+  border-bottom: 1px solid var(--border-soft);
+}
+.trust-group-head.is-trusted {
+  background: color-mix(in oklab, var(--idle) 7%, var(--bg-2));
+}
+.trust-group-head.is-trusted .trust-folder-glyph {
+  color: var(--idle);
+}
+.trust-group-path {
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.trust-group-count {
+  font-size: 11px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.trust-group-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.trust-group-list .trust-pick {
+  padding-left: 24px;
+}
+.trust-pick.is-covered {
+  cursor: default;
+  color: var(--muted);
+}
+/* No checkbox, so the name is pushed past where one would be: names line up down the group. */
+.trust-group-list .trust-pick.is-covered {
+  padding-left: calc(24px + 13px + 10px);
+}
+.trust-pick.is-covered:hover {
+  background: transparent;
+}
+.trust-pick.is-covered .trust-pick-hint {
+  color: var(--idle);
+}
+/* In the matrix already, not trusted by the folder: a plain note, not the grant's green. */
+.trust-pick.is-in-matrix .trust-pick-hint {
+  color: var(--dim);
+}
+/* The group's switch: the keep-awake switch's shape, in the grant's own green. */
+.trust-folder-switch {
+  position: relative;
+  flex: none;
+  margin-left: auto;
+  width: 30px;
+  height: 18px;
+  padding: 0;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+  transition:
+    background 0.14s ease,
+    border-color 0.14s ease;
+}
+.trust-folder-switch[aria-checked="true"] {
+  background: color-mix(in oklab, var(--idle) 45%, var(--panel));
+  border-color: var(--idle);
+}
+.trust-folder-switch:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.trust-folder-switch:focus-visible {
+  outline: 2px solid var(--working);
+  outline-offset: 1px;
+}
+.trust-folder-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--fg);
+  transition: left 0.14s ease;
+}
+.trust-folder-switch[aria-checked="true"] .trust-folder-knob {
+  left: 14px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .trust-folder-knob {
+    transition: none;
+  }
+}
+/* The folder row: a tinted band, so it reads as a heading over the rows nested under it. */
+.trust-folder-c {
+  background: var(--bg-2);
+}
+.trust-folder-c.is-trap {
+  background: color-mix(in oklab, var(--attention) 7%, var(--bg-2));
+}
+.trust-folder-toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 4px 2px 0;
+  font: inherit;
+  color: var(--fg);
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.trust-folder-toggle:hover .trust-repo-path {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.trust-folder-toggle:focus-visible {
+  outline: 2px solid var(--working);
+  outline-offset: 1px;
+}
+.trust-folder-caret {
+  flex: none;
+  width: 10px;
+  font-size: 10px;
+  color: var(--dim);
+}
+.trust-folder-toggle .trust-repo-path {
+  font-weight: 600;
+}
+.trust-folder-count {
+  flex: none;
+  font-size: 11px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.trust-per-repo {
+  font-size: 11px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+/* A nested repository sits under its folder's name, past the caret and the glyph. */
+.trust-repo.is-nested {
+  padding-left: 38px;
+}
+.trust-folder-warn,
+.trust-folder-empty {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+  margin: 0;
+  padding: 7px 14px 7px 38px;
+  border-top: 1px solid var(--border-soft);
+  border-radius: 0;
+}
+.settings-grant.is-folder {
+  color: var(--idle);
+  border: 1px dashed color-mix(in oklab, var(--idle) 55%, transparent);
+  background: transparent;
+  cursor: default;
+}
+.settings-grant.is-folder .settings-grant-dot {
+  background: color-mix(in oklab, var(--idle) 65%, transparent);
+}
+.settings-grant.is-folder.is-armed {
+  color: var(--attention);
+  border-color: color-mix(in oklab, var(--attention) 55%, transparent);
+}
+.settings-grant.is-folder.is-armed .settings-grant-dot {
+  background: var(--attention);
+}
+.settings-grant.is-static {
+  cursor: default;
+}
+/* The revoke confirmation, drawn beside the control that opened it. */
+.trust-revoke {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 12px;
+  /* A folder path has no spaces to wrap at, and the add pane is narrow. */
+  overflow-wrap: anywhere;
+}
+.trust-group .trust-revoke {
+  margin: 8px 10px;
+}
+.trust-revoke p {
+  margin: 0;
+}
+.trust-revoke-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+.trust-folder-error {
+  margin: 8px 12px;
 }
 
 /* ---- tooltip (reusable, see components/Tooltip.tsx) ---- */

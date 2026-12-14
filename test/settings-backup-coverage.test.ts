@@ -356,6 +356,15 @@ test("the Trust matrix declares every persisted grant source", () => {
   ));
 });
 
+test("Trusted folders declares the allowlists a folder is written to and the index it joins", () => {
+  // A trusted folder is one entry in the Foreman, Workflows and GitHub Inspector allowlists
+  // (never Shipping's), and a typed folder outside the index is indexed in the same write.
+  const folders = ALL_SETTINGS_CONTROLS.find((control) => control.id === "trusted-folders");
+  assert.deepEqual(folders?.backup, backupDomains("foreman", "workflow-policy", "inspector", "repo-index"));
+  assert.equal(folders?.featureFlag, "trusted-folders");
+  assert.equal(folders?.anchor, "trust/folders");
+});
+
 function compileTimeCoverageContracts(): void {
   // @ts-expect-error app_config callers must use a classified descriptor, not a string key.
   getAppConfig("ui");

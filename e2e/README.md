@@ -162,6 +162,19 @@ memory mount or a runner short of disk would otherwise put a "Disk space is runn
 banner over the layout geometry specs measure. Specs about that warning set their own floor.
 See [Test temp directories](../docs/test-temp-dirs.md#the-e2e-root-lives-in-memory-on-linux).
 
+Copilot and Achievements are on by default, and each runs background work every spec would
+otherwise share: Copilot a fake model session whose task and session every `/api/tasks` and
+`/api/sessions` read would see, Achievements a tracker whose ribbons and level-up dialog can land
+over what a spec clicks. So every fixture daemon's fresh database starts with both switched off,
+through `MISSION_FEATURE_FLAGS_SEED` (`FIXTURE_FEATURE_FLAGS_SEED` in `fixtures/daemon.ts`,
+[configuration](../docs/configuration.md#configuration)). They are stored as an operator's off
+is, so the Feature flags panel lists them as switched off and Enable all asks before turning them
+on. A spec about either switches it on. A spec about what an untouched install gets, or about the
+Feature flags panel itself, sets `test.use({ shippedFlagDefaults: true })`, which seeds nothing.
+A spec about the first enable's backfill seeds its history through `startOnHistory` in
+`fixtures/achievements.ts`. Guided tours in Setup is not seeded: a spec that starts a tour from
+the sidebar's Help & tours links calls `pinSidebarTourLinks` in `fixtures/tours.ts`.
+
 The native-probe fixture test asserts the production one-second probe request separately from
 its bounded child execution budget. It verifies JavaScript refusal and status classification,
 including a stalled test worker, without making host scheduling part of that contract.

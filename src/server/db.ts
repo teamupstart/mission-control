@@ -33,6 +33,7 @@ import { dirname } from "node:path";
 import { WORKFLOW_STEERING_LIMITS, type WorkflowOperatorAnswer, type WorkflowSteeringNote } from "@shared/workflow.ts";
 import { RELEASED_CARDS } from "./whats-new-release.ts";
 import { freshUiConfigSeed } from "./ui-config-seed.ts";
+import { freshFeatureFlagsSeed } from "./feature-flags/seed.ts";
 import {
   APP_CONFIG_ENTRIES,
   type AppConfigEntry,
@@ -641,6 +642,13 @@ function createAppConfig(d: DatabaseSync): void {
   // this runs first inside, so it opens none of its own.
   d.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
     .run(APP_CONFIG_ENTRIES.inspector.key, JSON.stringify({ enabled: true, mode: "live" }));
+  // A deployment's first-run feature-flag choices (`MISSION_FEATURE_FLAGS_SEED`), stored as the
+  // panel would store them. Only here, so an existing install's choices are never touched.
+  const flagsSeed = freshFeatureFlagsSeed();
+  if (flagsSeed) {
+    d.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
+      .run(APP_CONFIG_ENTRIES.featureFlags.key, JSON.stringify(flagsSeed));
+  }
   // Even hidden features predate this install. Leave future releases unseen.
   const seen = RELEASED_CARDS.map(card => card.id);
   if (seen.length) {

@@ -104,7 +104,15 @@ export class VoiceFormConversation {
       this.#close(exhausted);
       return Promise.resolve(exhausted);
     }
-    if (!newWords && !snapshotChanged && speech.length > 0) return Promise.resolve({ kind: "no-speech" });
+    if (!newWords && !snapshotChanged && speech.length > 0) {
+      // An unchanged resend can retry unaccepted speech once no live request or patch owns it.
+      const owned = this.#pending || this.#provisional || (this.#active && !this.#active.signal.aborted);
+      const retriesUnaccepted = !owned && parsed.data.speech.some(update => {
+        const entry = this.#speech.get(update.sequence);
+        return entry?.revision === update.revision && entry.text === update.text && entry.text !== (entry.acceptedText ?? "");
+      });
+      if (!retriesUnaccepted) return Promise.resolve({ kind: "no-speech" });
+    }
 
     this.#turn++;
     this.supersede();
@@ -164,15 +172,12 @@ export class VoiceFormConversation {
     this.#pending = undefined;
     const controller = new AbortController();
     this.#active = controller;
-    void this.#resolve(request, controller.signal).then(result => {
-      request.resolve(this.#closed ?? (controller.signal.aborted ? { kind: "superseded" } : result));
-    }, () => {
-      request.resolve(this.#closed ?? (controller.signal.aborted
-        ? { kind: "superseded" } : { kind: "manual", reason: "providers-unavailable" }));
-    }).finally(() => {
+    const finish = (result: VoiceFormTurnResult) => {
       this.#active = undefined;
+      request.resolve(this.#closed ?? (controller.signal.aborted ? { kind: "superseded" } : result));
       this.#drain();
-    });
+    };
+    void this.#resolve(request, controller.signal).then(finish, () => finish({ kind: "manual", reason: "providers-unavailable" }));
   }
 
   async #resolve(request: PendingTurn, signal: AbortSignal): Promise<VoiceFormTurnResult> {

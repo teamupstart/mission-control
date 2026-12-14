@@ -256,7 +256,53 @@ test("an older receipt cannot acknowledge a newer turn at the same snapshot vers
   form.dispose();
 });
 
-test("explicit supersession invalidates a delivered receipt and preserves unacknowledged speech for retry", async () => {
+test("a resend retries unaccepted speech immediately after the provider chain fails", async t => {
+  const entered = deferred();
+  const fail = deferred();
+  const contexts: string[] = [];
+  const rig = fixture({ prepare: async () => ({
+    credential: "fixture",
+    async run(context) {
+      contexts.push(context);
+      if (contexts.length === 1) {
+        entered.resolve();
+        await fail.promise;
+        throw new Error("connection lost");
+      }
+      return { text: JSON.stringify(patch), model: "haiku" };
+    },
+  }) });
+  const form = rig.open();
+  t.after(() => { fail.resolve(); form.dispose(); });
+  const draft = snapshot(3);
+  const words = "fix the login bug";
+  const speech = [say(1, words, 2)];
+
+  const first = form.turn(draft, speech);
+  await entered.promise;
+  assert.deepEqual(await form.turn(draft, speech), { kind: "no-speech" });
+  assert.equal(contexts.length, 1);
+  fail.resolve();
+  assert.deepEqual(await first, { kind: "manual", reason: "providers-unavailable" });
+
+  const older = form.turn(draft, [say(1, words, 1)]);
+  const conflict = form.turn(draft, [say(1, "different words", 2)]);
+  const pendingRetry = form.turn(draft, speech);
+  assert.deepEqual(await older, { kind: "no-speech" });
+  assert.deepEqual(await conflict, { kind: "no-speech" });
+  const retry = reply(await pendingRetry);
+  assert.deepEqual(retry.patch, patch);
+  assert.equal(contexts.length, 2);
+  assert.equal(contexts[1], contexts[0]);
+  assert.deepEqual(JSON.parse(contexts[1]!), {
+    form: draft, speech: [{ sequence: 1, status: "new", text: words }],
+  });
+  assert.equal(form.accept(retry.receipt), true);
+  assert.deepEqual(await form.turn(draft, speech), { kind: "no-speech" });
+  assert.equal(contexts.length, 2);
+});
+
+test("explicit supersession invalidates a delivered receipt and lets unchanged unacknowledged speech retry", async () => {
   const contexts: string[] = [];
   const supersededPatch = { ...patch, set: { kind: "other" }, submitIntent: { wants: true, confidence: 1 } };
   const rig = fixture({
@@ -271,14 +317,16 @@ test("explicit supersession invalidates a delivered receipt and preserves unackn
   const form = rig.open();
   const draft = snapshot(3);
   const words = "fix the login bug";
-  const first = reply(await form.turn(draft, [say(1, words)]));
+  const speech = [say(1, words)];
+  const first = reply(await form.turn(draft, speech));
   assert.deepEqual(first.patch, supersededPatch);
+  assert.deepEqual(await form.turn(draft, speech), { kind: "no-speech" });
 
   form.supersede();
   assert.equal(form.accept(first.receipt), false);
   assert.equal(contexts.length, 1);
 
-  const retry = reply(await form.turn(draft, []));
+  const retry = reply(await form.turn(draft, speech));
   assert.notEqual(retry.receipt.turn, first.receipt.turn);
   assert.deepEqual(retry.patch, patch);
   assert.equal(contexts.length, 2);
@@ -310,8 +358,10 @@ test("the newest pause coalesces in-flight speech, rejects stale receipts and ig
   const pending = form.turn(snapshot(), [say(1, "wrong words")]);
   await entered.promise;
   const replaced = form.turn(snapshot(1), [say(2, "don't drop me")]);
+  const duplicate = form.turn(snapshot(1), [say(2, "don't drop me")]);
   const latest = form.turn(snapshot(2), [say(1, "corrected", 1), say(3, "last phrase")]);
   assert.equal(firstSignal.aborted, true);
+  assert.deepEqual(await duplicate, { kind: "no-speech" });
   assert.equal((await pending).kind, "superseded");
   assert.equal((await replaced).kind, "superseded");
   const result = reply(await latest);

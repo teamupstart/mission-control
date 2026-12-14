@@ -537,7 +537,7 @@ export const FEATURE_FLAGS = [
     id: ACHIEVEMENTS_FLAG_ID,
     label: "Achievements",
     description: "Earn achievements and Mission Control levels for using the app, counted on this machine from what you have already done.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["achievements", "levels", "goals", "progress"],
   },

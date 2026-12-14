@@ -57,6 +57,10 @@ function assertDefaultOn(id: string): void {
   }
 }
 
+test("Achievements default on and keep an explicit off", () => {
+  assertDefaultOn(registry.ACHIEVEMENTS_FLAG_ID);
+});
+
 test("Copilot defaults on and keeps an explicit off", () => {
   assertDefaultOn(registry.COPILOT_FLAG_ID);
 });

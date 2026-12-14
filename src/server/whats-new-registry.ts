@@ -1,4 +1,4 @@
-import { COPILOT_FLAG_ID, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
 
 // One entry per approved announcement, in display order. Never change or reuse an id.
@@ -16,5 +16,13 @@ export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
     featureFlag: COPILOT_FLAG_ID,
     title: "Ask Copilot how to do anything",
     body: "Copilot, Mission Control's built-in guide, now runs for everyone. Open its tab at the bottom of the page or press Shift+C, and it answers with links to the docs. To switch it off, use Copilot under Settings > Feature flags > Advanced.",
+  },
+  {
+    id: "achievements-default-on",
+    introducedIn: "2.6.0",
+    featureFlag: ACHIEVEMENTS_FLAG_ID,
+    title: "Track your achievements",
+    body: "Achievements and your Mission Control level are now on, counted on this machine from what you have already done and never sent through telemetry. Open the ✦ in the title bar to see your track, or hide them in Settings > Achievements.",
+    action: { label: "Open Achievements settings", target: "settings/achievements" },
   },
 ];

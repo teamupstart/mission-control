@@ -22,7 +22,7 @@ Mission Control's product reference is organized by feature below.
 - [Pipelines (external SDLC engines)](pipelines.md)
 - [Archives](archives.md)
 - [Attention, alerts, and away mode](attention-and-alerts.md)
-- [Achievements](achievements.md): the built-in catalogue, levels, tracking and backfill, behind the `achievements` preview.
+- [Achievements](achievements.md): the built-in catalogue, levels, tracking and backfill, on by default behind the `achievements` flag.
 - [Outcome ledger](outcome-ledger.md): one recorded learning outcome per finished task, its read-only routes and the contract headless mode reads, behind the `outcome-ledger` preview.
 - [The Library and the Line](library-and-line.md)
 - [Workflows, Personas, and session actions](workflows.md)

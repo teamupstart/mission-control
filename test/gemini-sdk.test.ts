@@ -1180,7 +1180,32 @@ test("a resident's clear starts a new process, since its credentials served the 
 
 const UNAVAILABLE = new Fail(-32603, "Internal error", { details: "That mode is unavailable here." });
 
-test("a launch mode agy refuses continues in a stricter mode, and the first settled turn says so", async () => {
+test("the opening prompt waits for agy to acknowledge Auto, without launching in bypass", async (t) => {
+  const server = new FakeAcp(replies({
+    "session/set_mode": HOLD,
+    "session/prompt": { stopReason: "end_turn" },
+  }));
+  t.after(() => server.close());
+  const opening = launch(server, { permissionMode: "auto", prompt: "Check the worktree" });
+  // Observe a launch failure even if an assertion fails before we release the mode reply.
+  void opening.catch(() => {});
+
+  await until(() => server.calls("session/set_mode").length === 1, "the Auto request");
+  const mode = server.calls("session/set_mode")[0]!;
+  assert.deepEqual(mode.params, { sessionId: SESSION, modeId: "auto" });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(server.calls("session/prompt").length, 0, "a sent request is not an acknowledgement");
+
+  server.answer(mode.id as number, {});
+  const { handle, connected } = await opening;
+  assert.deepEqual(connected.args, []);
+  assert.deepEqual(server.calls("session/prompt").map((call) => call.params), [
+    { sessionId: SESSION, prompt: [{ type: "text", text: "Check the worktree" }] },
+  ]);
+  await handle.stop();
+});
+
+test("Auto refused at launch keeps Default for the opening turn and reports the reason when it settles", async (t) => {
   for (const [label, overrides] of [
     ["refused by set_mode", { "session/set_mode": UNAVAILABLE }],
     [
@@ -1191,30 +1216,42 @@ test("a launch mode agy refuses continues in a stricter mode, and the first sett
           sessionId: SESSION,
           modes: {
             currentModeId: "default",
-            availableModes: (NEW_SESSION.modes as { availableModes: Array<{ id: string }> }).availableModes.filter((m) => m.id !== "accept-edits"),
+            availableModes: (NEW_SESSION.modes as { availableModes: Array<{ id: string }> }).availableModes.filter((m) => m.id !== "auto"),
           },
         },
       },
     ],
   ] as const) {
-    let server!: FakeAcp;
-    server = new FakeAcp(replies(overrides as Record<string, Reply>));
-    const { handle, events } = await launch(server, { permissionMode: "acceptEdits" });
-    await until(() => kinds(events, "bound").length === 1, "bound");
-    // The note waits for the first turn to settle, where the card shows it.
-    assert.equal(settledWith(events, /kept/), false, label);
-    server.replies["session/prompt"] = acceptAndHold(() => server);
-    await handle.send({ text: "go" });
-    server.finishPrompt();
-    await until(() => settledWith(events, /^agy kept Default approvals instead of Accept edits: /), `the degrade note (${label})`);
-    const note = states(events).at(-1)!.activity!;
-    assert.match(note, label === "not offered" ? /does not offer that mode here/ : /unavailable here/);
+    await t.test(label, async () => {
+      const server = new FakeAcp(replies(overrides as Record<string, Reply>));
+      server.replies["session/prompt"] = acceptAndHold(() => server);
+      const { handle, events, connected } = await launch(server, { permissionMode: "auto", prompt: "go" });
+      try {
+        assert.deepEqual(connected.args, []);
+        assert.deepEqual(server.calls("session/set_mode").map((call) => call.params),
+          label === "not offered" ? [] : [{ sessionId: SESSION, modeId: "auto" }]);
+        assert.equal(server.calls("session/prompt").length, 1);
+        await until(() => kinds(events, "bound").length === 1, "the bound mode");
+        assert.equal(events.find((event) => event.kind === "bound")?.permissionMode, "default");
+        assert.equal(settledWith(events, /kept/), false);
+        assert.equal(kinds(events, "permission_mode_fallback").length, 0);
+        server.finishPrompt();
+        const notice = label === "not offered"
+          ? /^agy kept Default approvals instead of Auto: .*does not offer that mode here/
+          : /^agy kept Default approvals instead of Auto: .*unavailable here/;
+        await until(() => settledWith(events, notice), "the approval mode notice");
+        assert.match(events.find((event) => event.kind === "permission_mode_fallback")?.message ?? "", notice);
+      } finally {
+        await handle.stop();
+      }
+    });
   }
 });
 
 test("a refused mode that would leave the session LESS restrictive fails the launch", async () => {
   const server = new FakeAcp(replies({ "session/set_mode": UNAVAILABLE }));
-  await assert.rejects(launch(server, { permissionMode: "plan" }), /could not switch this session to Plan approvals/);
+  await assert.rejects(launch(server, { permissionMode: "plan", prompt: "Review the worktree" }), /could not switch this session to Plan approvals/);
+  assert.equal(server.calls("session/prompt").length, 0);
   assert.equal(server.closed, true);
 });
 

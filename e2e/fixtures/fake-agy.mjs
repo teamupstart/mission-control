@@ -685,6 +685,9 @@ function serveAcp() {
       case "session/set_mode": {
         const session = known(params.sessionId);
         if (!session) return fail(-32002, `Session not found: ${params.sessionId}`);
+        if (state.rejectAutoMode && params.modeId === "auto") {
+          return fail(-32603, "Auto approvals are unavailable for this workspace.");
+        }
         session.mode = params.modeId;
         ok({});
         return update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: params.modeId });

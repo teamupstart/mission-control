@@ -1404,7 +1404,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
       // An embedded session changes mode live through ACP's `session/set_mode`, which the
       // picker reaches through the driver, not this field.
       liveControl: null,
-      onDispatch: "acceptEdits",
+      onDispatch: "auto",
       // No terminal launch: the driver renders the mode itself.
       launchArgs: null,
     },

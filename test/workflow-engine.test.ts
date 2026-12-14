@@ -3325,6 +3325,10 @@ test(`restart preserves the judge pause before recovering a parallel judge's ${i
       status: "blocked", currentPhase: "judge_repair_limit", gateState: { nodeId: "p2", maxRounds: 1 },
     });
     assert.equal(store.getSubmission(submissionId)?.status, "running");
+    assert.equal(store.getAttempt(interrupted.id)?.state, "running");
+    const held = manager.run(runId);
+    assert.equal(held.kind, "found");
+    assert.deepEqual(held.detail.summary.recovery?.operations, ["cancel"]);
     assert.ok(!store.listReceipts(submissionId).some(({ sourceAttemptId }) => sourceAttemptId === paused.id));
 
     assert.ok(manager.setNodesDisabled(runId, { requestId: "skip-paused-judge", nodeIds: ["p2"], disabled: true }).ok);

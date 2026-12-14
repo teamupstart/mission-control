@@ -399,6 +399,23 @@ export function resolveVoiceDecision(
 }
 
 export class VoiceRouter {
+  formOwner?: import("./form-owner.ts").VoiceFormOwner;
+  stopFormCapture?: () => void;
+
+  formEditorClaimed() {
+    // An activity onset may differ from the ordinary speech detector's onset.
+    // Never promote a phrase that has already written an editor preview.
+    return Array.from(this.dictationCaptures.values()).some(capture => capture.field !== undefined);
+  }
+
+  formSpeechProtected(text: string) {
+    const state = this.state();
+    if (isUnaddressedInboxCommand(text, state) || parseVoiceVerbCommand(text, state.roster)) return true;
+    if (!state.backend || !state.roster.length) return false;
+    const decision = routeUtterance({ text, id: "probe", words: [], capturedAt: Date.now(), backend: state.backend }, state);
+    return decision.kind === "addressed" || decision.kind === "needs-model" || decision.kind === "suggest";
+  }
+
   readonly forms = new VoicePlanForms();
   private readonly inboxRequests = new Map<string, { claimed: boolean; timer: NodeJS.Timeout; finish(result: InboxActionResult): void }>();
   /**
@@ -407,6 +424,7 @@ export class VoiceRouter {
    */
   private readonly focusRequests = new Map<string, FocusRequest>();
   readonly openCards = new VoiceOpenCards(() => {
+    this.formOwner?.reconcile();
     for (const item of this.open.values()) {
       if (!item.answer) continue;
       const owner = this.openCards.footerOwner(item.answer.reviewId);
@@ -427,6 +445,8 @@ export class VoiceRouter {
   private readonly dictationCaptures = new Map<string, {
     field?: { windowId: string; target: string };
     boundSequence: number;
+    formKey?: string;
+    activityKey?: string;
     timeout: ReturnType<typeof setTimeout>;
   }>();
   private probeSequence = 0;
@@ -642,13 +662,19 @@ export class VoiceRouter {
       .reverse().sort((a, b) => offsetUs(b, time) - offsetUs(a, time));
   }
 
-  async probeDictationCapture(key: string, authorized: () => boolean, preview?: string): Promise<boolean> {
+  async probeDictationCapture(key: string, authorized: () => boolean, preview?: string, activityKey?: string): Promise<boolean> {
     const capture = this.dictationCaptures.get(key);
     if (!capture) return false;
+    // Remember the activity onset even if the listener loses its form stream
+    // before a later preview. Either identity can already belong to a form.
+    capture.activityKey ??= activityKey;
+    const blocked = () => this.formOwner?.blocksPreview(capture.formKey ?? key) ||
+      (capture.activityKey !== undefined && this.formOwner?.claimed(capture.activityKey));
+    if (blocked()) return false;
     const sequence = ++this.probeSequence;
     capture.timeout.refresh();
     const field = await this.resolveDictation();
-    if (!field || !authorized() || this.dictationCaptures.get(key) !== capture || sequence < capture.boundSequence) return false;
+    if (!field || !authorized() || blocked() || this.dictationCaptures.get(key) !== capture || sequence < capture.boundSequence) return false;
     if (!capture.field) this.releaseSpeechReservation(key);
     capture.field = field;
     capture.boundSequence = sequence;
@@ -665,7 +691,7 @@ export class VoiceRouter {
    * `held` marks an onset inside a push-to-talk hold. Its transcript is posted only after key-up,
    * which can come a full hold after the onset, so a countdown it reserves waits that long too.
    */
-  speechStarted(key: string, onsetUs: number, options: { held?: boolean; direct?: boolean } = {}): void {
+  speechStarted(key: string, onsetUs: number, options: { held?: boolean; direct?: boolean; formKey?: string } = {}): void {
     const ageMs = (this.hostNowUs() - onsetUs) / 1000;
     if (this.dictationCaptures.has(key) || onsetUs <= this.expiredDictationThroughUs || ageMs < -MAX_CAPTURE_CLOCK_SKEW_MS) return;
     const { captureSeconds, holdLimitMs: holdLimit = VOICE_LEGACY_HOLD_MS } = this.state();
@@ -679,7 +705,7 @@ export class VoiceRouter {
       this.dictationCaptures.delete(key);
     }, holdLimit + resultTimeout);
     timeout.unref();
-    this.dictationCaptures.set(key, { boundSequence: 0, timeout });
+    this.dictationCaptures.set(key, { boundSequence: 0, formKey: options.formKey, timeout });
     if (ageMs < 0 || ageMs > (options.direct ? holdLimit : ONSET_TRANSIT_MS) || this.speechCaptures.has(key) || this.speechCaptures.size >= HISTORY_LIMIT) return;
     const time = { openedAt: Date.now() - ageMs, openedAtHostUs: onsetUs };
     for (const action of this.actionsAt(time)) {
@@ -2593,6 +2619,7 @@ export class VoiceRouter {
   }
 
   reset(): void {
+    this.stopFormCapture?.();
     // What a resend can reach next starts as it does when the daemon starts.
     this.clearActionsAndHistory("daemon-start");
     this.epochStart = this.clockSampleAt = performance.now();

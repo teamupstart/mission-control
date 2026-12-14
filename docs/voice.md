@@ -200,6 +200,41 @@ snapshot omits the `voice` field. The dashboard redirects both `#/voice/pill` an
 view is open. It also hides the Voice settings category, the Voice setup family, and the
 Call sign and Reference name fields. Saved names become available again when the flag is on.
 
+## Voice form fill (preview)
+
+Enable **Voice addressing** and **Voice form fill** in Settings > Feature flags.
+In the foreground dashboard, outside a text field, say “Dispatch fix login in demo repo,
+kind bugfix, label it auth”. Always-on and push-to-talk both work. The keyword opens the
+[ordinary single-task draft](dispatch-and-backlog.md#filling-dispatch-by-voice) locally.
+Once it opens, continue speaking through the form's autofocus. A listener without activity
+reports shows **Final speech only** and fills after each completed phrase.
+
+On a pause, Voice sends the form conversation, eligible field values and current choices
+(including repository paths) to a capable provider. Fixed choices can use the Voice
+decision provider. Free text uses a signed-in subscription runner. Automatic can try
+both decision APIs, a named API stays exclusive among APIs, and Off skips those APIs.
+A model tag identifies the last accepted response. If a provider fails, Voice tries the
+next eligible provider. If none can answer or the conversation reaches its limit,
+finish manually. Attachments, dependency details and advanced settings stay out of the
+request. Speech and draft exchanges live in memory for this form only.
+
+A focused editor still receives ordinary dictation before activation. Voice practice,
+Inbox and focus commands keep their own routing. Closing Dispatch, changing windows,
+disconnecting, muting or disabling either preview ends filling. Review and submit by
+hand. Standalone “send it”, “submit” and the visible action names are reserved locally
+and do not send the draft.
+
+### Registering a voice form
+
+Declare a unique ID, whole-word keywords, eligible field metadata and action IDs in
+`src/shared/voice-form-targets.ts`. Offer the target from its existing dashboard owner
+only while eligible. Bind `useVoiceFormAdapter` to the mounted instance with live choices,
+updates through its validators, disclosure of affected fields and current button states.
+The daemon uses one capture subscriber and one foreground owner. A window receives
+a single-use reference over SSE and exchanges its projection and acknowledged edits via
+`POST /api/voice/forms`. Keep data out of snapshots, the Line and event payloads.
+Teardown releases the binding without clearing the draft.
+
 ## Listening from the desktop app
 
 Enable Voice addressing and its required previews in Settings. In Setup, download the speech

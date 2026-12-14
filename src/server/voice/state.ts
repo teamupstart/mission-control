@@ -469,6 +469,8 @@ export class VoiceStateStore {
   private readonly formCaptures = new FormCaptures(() => this.hostNowUs(), (fn, ms) => this.schedule(fn, ms),
     timer => (this.deps.clearTimer ?? clearTimeout)(timer as NodeJS.Timeout), () => this.publish());
 
+  get formCaptureActive() { return this.formCaptures.active; }
+
   subscribeFormCapture(receive: FormCaptureSubscriber) {
     return this.formCaptures.subscribe(receive);
   }
@@ -525,6 +527,10 @@ export class VoiceStateStore {
 
   invalidateFormCapture(revision: string | undefined, onsetUs?: number) {
     if (this.formCaptures.active) this.formCaptures.invalidateRevision(this.formRevision(revision), onsetUs);
+  }
+
+  formCaptureId(owner: string | undefined, submitted: string | undefined, onset: number | string) {
+    return JSON.stringify([owner, this.formRevision(submitted), onset]);
   }
 
   // Called only after the ordinary endpoint verifies the capture and (for a hold) the release.

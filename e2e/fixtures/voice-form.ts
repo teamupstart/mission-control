@@ -1,0 +1,62 @@
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Page } from "@playwright/test";
+import type { DaemonHandle } from "./daemon.ts";
+import { expect } from "./test.ts";
+import { voiceHostTimeUs } from "../../src/server/voice/host-clock.ts";
+import { LISTENER_HELLO, voiceToken } from "./voice.ts";
+
+export function formTurns(daemon: DaemonHandle) {
+  const path = join(daemon.home, "form-turns.jsonl");
+  return existsSync(path) ? readFileSync(path, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
+}
+
+export function releaseTurn(daemon: DaemonHandle) {
+  writeFileSync(join(daemon.home, "form-release"), "");
+}
+
+export function offered(page: Page) {
+  return page.waitForResponse(response => response.url().endsWith("/api/voice/open-cards") &&
+    response.ok() && response.request().postDataJSON().formTargets?.includes("dispatch"));
+}
+
+export async function activityListener(daemon: DaemonHandle) {
+  const headers = { "content-type": "application/json", "x-harness-token": voiceToken(daemon),
+    "x-voice-listener-id": crypto.randomUUID(), "x-voice-form-capture": "1" };
+  const post = async (route: string, body: unknown, extra = {}) => {
+    const result = await fetch(daemon.baseURL + "/voice/" + route, {
+      method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(body),
+    });
+    expect(result.ok, route).toBe(true);
+    return result;
+  };
+  await post("listener/hello", LISTENER_HELLO);
+  const response = await fetch(daemon.baseURL + "/voice/listener/directive", { headers });
+  const { revision, formCapture } = await response.json();
+  const query = "?revision=" + encodeURIComponent(revision);
+  let onsetUs = voiceHostTimeUs();
+  let capturedAt = Date.now();
+  let sequence = 0;
+  const activity = async (phase: "start" | "pause" | "words", text?: string) => {
+    const result = await post("listener/form-activity" + query, {
+      stream: formCapture.stream, sequence: ++sequence, onsetUs, atUs: sequence === 1 ? onsetUs : voiceHostTimeUs(), phase, text,
+    });
+    expect((await result.json()).accepted, phase).toBe(true);
+  };
+  await activity("start");
+  return {
+    activity,
+    async nextCapture() {
+      onsetUs = voiceHostTimeUs();
+      capturedAt = Date.now();
+      sequence = 0;
+      await activity("start");
+    },
+    async final(text: string) {
+      const result = await post("utterances" + query, { id: crypto.randomUUID(), capturedAt, text, backend: LISTENER_HELLO.backend },
+        { "x-voice-capture-start-host-us": String(onsetUs), "x-voice-capture-end-host-ms": String(Math.ceil(voiceHostTimeUs() / 1000)),
+          "x-voice-speech-start-host-us": String(onsetUs), "x-voice-form-onset-us": String(onsetUs) });
+      expect((await result.json()).accepted).toBe(true);
+    },
+  };
+}

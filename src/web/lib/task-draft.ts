@@ -142,6 +142,30 @@ export function parseLabelInput(raw: string): string[] {
   return normalizeLabels(raw.split(/[,\n]/));
 }
 
+/** New labels need a spoken label request and a corresponding whole phrase.
+ * Keep earlier labels unless the speaker asked to remove or replace them. */
+export function voiceLabelInput(current: string, proposed: string, speech: string): string | undefined {
+  const request = /\b(?:labels?|tags?)\b([\s\S]*)/iu.exec(speech);
+  if (!request) return;
+  const words = (text: string) => " " + text.toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, " ").trim() + " ";
+  const spoken = words(request[1]!);
+  const next = parseLabelInput(proposed);
+  const existing = parseLabelInput(current);
+  if (next.some(label => !existing.includes(label) &&
+    (!words(label).trim() || !spoken.includes(words(label))))) return;
+  // Bind destructive verbs to the label noun. "Label it auth and remove
+  // dead code" describes a task, not a request to discard earlier labels.
+  const prefix = speech.slice(0, request.index).trimEnd();
+  if (/\b(?:clear|replace|change|remove|delete|only)(?:\s+(?:the|all|existing|current))*$/iu.test(prefix) ||
+      /^\s+(?:it\s+)?(?:only|instead)\b/iu.test(request[1]!)) return next.join(", ");
+  const removal = /\b(?:remove|delete)\s+(?:the\s+)?([^,.!?]+)$/iu.exec(prefix);
+  if (removal && existing.some(label => words(label) === words(removal[1]!))) {
+    return existing.filter(label => words(label) !== words(removal[1]!)).join(", ");
+  }
+  if (!next.length) return;
+  return parseLabelInput([...existing, ...next].join(", ")).join(", ");
+}
+
 /** The Grill me first pin a task holds, as the form reads it: none on a kind that lacks it. */
 function grillFirstPin(task: Task): boolean | undefined {
   return isGrillFirstTaskKind(task.kind) ? task.grillFirst ?? false : undefined;

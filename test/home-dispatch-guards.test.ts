@@ -206,8 +206,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `trusted-folders` off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   assert.equal(others.length, 602);
+  // The automation spend validator now lists voice:form-fill among its accepted roles.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "d160db200d1003775ef0d118338b17876b2b45e8235cae1d6ffd30228f1cf995");
+    "39568a00eaf6b9f0683d7a4ee3dea695d2bd05e4309ec84f4392ddda2ba6818d");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -210,8 +210,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // POST /api/service/{install,restart,uninstall} routes, which refuse a non-loopback request with 403.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   assert.equal(others.length, 607);
+  // The automation spend validator now lists voice:form-fill among its accepted roles.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "84cd8f507411ee43ab2db0d4c776467c6c2243e5ccb047a143c87533603b79b5");
+    "3a50dbacfb7fdcb456d6bdc7678f60c9f0f26235e774c3f2ae333745c32fe6e0");
 });
 
 function sourceFiles(dir: string): string[] {

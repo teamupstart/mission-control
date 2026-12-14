@@ -36,7 +36,8 @@ import type { WorkflowGateStanding } from "@shared/shipping.ts";
 import { samePlanPublicationContext, type PlanPublicationContext } from "@shared/plan-publication.ts";
 import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "@shared/builtin-workflow.ts";
 import { continuationSource, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
-import type { AgentType, Session, Task } from "@shared/types.ts";
+import { resolveSessionRuntime } from "@shared/harness-capabilities.ts";
+import type { AgentType, Session, SessionRuntime, Task } from "@shared/types.ts";
 import { agentActive, hasBlocker, isAwaiting, reportBucket, settledIdle } from "@shared/session.ts";
 import { taskRepoStatuses, type TaskRepoRef } from "@shared/task-repos.ts";
 import type {
@@ -186,7 +187,8 @@ import { QueueManager } from "../queue.ts";
 import { automaticWrapupBlock } from "../foreman/wrapup-eligibility.ts";
 import { isPaused } from "@shared/pause.ts";
 import { getForemanConfig } from "../foreman/config.ts";
-import { harnessFor, sessionMessages } from "../harness/index.ts";
+import { getHarnessesConfig } from "../harnesses.ts";
+import { foremanCompleteSupported, sessionMessages } from "../harness/index.ts";
 import type { JobExecution } from "../llm/jobs.ts";
 import type { StructuredAttemptObserver } from "../llm/structured.ts";
 import {
@@ -1380,11 +1382,11 @@ export class WorkflowManager {
     if (!detail || !detail.workflow.currentVersionId) {
       return { message: "Choose a published workflow" };
     }
-    const harness = harnessFor(agent);
     if (!getForemanConfig().enabled) {
       return { message: "Turn on Foreman before dispatching a task with an after-work workflow" };
     }
-    if (!harness.hooks || !harness.workQueue) {
+    const runtime = resolveSessionRuntime(agent, getHarnessesConfig().sessionRuntime[agent]).runtime;
+    if (!foremanCompleteSupported(agent, runtime)) {
       return {
         message: `${AGENT_IDENTITY[agent].label} cannot detect the Foreman Complete boundary required by after-work workflows`,
       };
@@ -7437,7 +7439,12 @@ export class WorkflowManager {
     deliveryMode: WorkflowBinding["deliveryMode"],
   ): WorkflowRuntimeRefusal | null {
     if (transferForNote(noteKeyFor(session))) return EXTERNAL_TRANSFER_HOLD;
-    const message = this.bindingPolicyIssue({ triggerMode, deliveryMode }, session.cwd, session.repoRoot, [session.agent]);
+    const message = this.bindingPolicyIssue(
+      { triggerMode, deliveryMode },
+      session.cwd,
+      session.repoRoot,
+      [{ agent: session.agent, runtime: session.runtime }],
+    );
     return message ? { ok: false, reason: "unsupported_mode", message } : null;
   }
 
@@ -7447,15 +7454,20 @@ export class WorkflowManager {
     repoRoot: string,
     agents: AgentType[],
   ): string | null {
+    const configuredRuntimes = getHarnessesConfig().sessionRuntime;
+    const targets = agents.map((agent) => ({
+      agent,
+      runtime: resolveSessionRuntime(agent, configuredRuntimes[agent]).runtime,
+    }));
     return externalWorkflowModeIssue(modes, featureEnabled(ENSEMBLE_LIVE_REVIEW_FLAG_ID))
-      ?? this.bindingPolicyIssue(modes, repoRoot, repoRoot, agents);
+      ?? this.bindingPolicyIssue(modes, repoRoot, repoRoot, targets);
   }
 
   private bindingPolicyIssue(
     { triggerMode, deliveryMode }: Pick<WorkflowBinding, "triggerMode" | "deliveryMode">,
     cwd: string | null,
     repoRoot: string | null,
-    agents: AgentType[],
+    targets: readonly { agent: AgentType; runtime: SessionRuntime }[],
   ): string | null {
     if (deliveryMode === "live") {
       const block = liveDeliveryLaunchBlock(getWorkflowPolicy(), cwd, repoRoot);
@@ -7465,10 +7477,9 @@ export class WorkflowManager {
     }
     if (triggerMode === "foreman_complete") {
       if (!getForemanConfig().enabled) return "Enable Foreman for Foreman Complete, then retry.";
-      for (const agent of agents) {
-        const harness = harnessFor(agent);
-        if (!harness.hooks || !harness.workQueue) {
-          return `Foreman Complete requires hooks and a work queue. Choose a compatible agent instead of ${agent}, or a Manual workflow.`;
+      for (const target of targets) {
+        if (!foremanCompleteSupported(target.agent, target.runtime)) {
+          return `Foreman Complete requires a work queue and completion boundary detection (hooks or an embedded driver). Choose a compatible agent instead of ${target.agent}, or a Manual workflow.`;
         }
       }
     }

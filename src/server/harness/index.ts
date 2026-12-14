@@ -4,7 +4,7 @@ import { claudeAdvisorEnvironment } from "./claude/advisor-environment.ts";
 import { piHooks } from "./pi/hooks.ts";
 import { claudeResumeTools, codexResumeTools, geminiResumeTools, piResumeTools } from "./resume-tools.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
-import type { AgentType, PermissionMode, Session } from "@shared/types.ts";
+import type { AgentType, PermissionMode, Session, SessionRuntime } from "@shared/types.ts";
 import { HARNESS_CAPABILITIES } from "@shared/harness-capabilities.ts";
 import { MODEL_CATALOG } from "@shared/model.ts";
 import { resolveBinSpec } from "./bin.ts";
@@ -405,6 +405,31 @@ export async function resumeArgvFor(
 }
 
 /**
+ * Whether this harness on `runtime` can detect the Foreman Complete boundary.
+ *
+ * The capability-only half of `foremanAutomationAuthorized`, shared with Workflow launch
+ * and binding guards so pre-session dispatch checks and live-session checks agree on the
+ * same two-arm rule:
+ *
+ *  - Embedded (`sdk`) sessions are instrumented by construction through the driver's
+ *    `state` / `turn_done` stream, so `harness.hooks` is the wrong question; they need a
+ *    work queue and a driver that can surface requests (`answersRequests`).
+ *  - Terminal (`terminal`) sessions need a work queue and a hook spec (`harness.hooks`).
+ */
+export function foremanCompleteSupported(agent: AgentType, runtime: SessionRuntime): boolean {
+  const harness = HARNESSES[agent];
+  if (!harness.workQueue) return false;
+  if (harness.workQueue.runtimes && !harness.workQueue.runtimes.includes(runtime)) return false;
+  // An embedded session is instrumented by construction - but Foreman must also be able to
+  // ANSWER it, and a driver that cannot surface its harness's questions would hand back a
+  // session stopped somewhere nobody can reach. `answersRequests` is where that is declared;
+  // see `SdkSpec`. A build with no driver for this harness answers false here too, which is
+  // the honest reading of a stored `sdk` runtime it can no longer serve.
+  if (runtime === "sdk") return harness.sdk?.answersRequests === true;
+  return harness.hooks !== null;
+}
+
+/**
  * Whether Foreman may automate this session.
  *
  * TWO ARMS, split by RUNTIME rather than by agent, and the split is the whole of it: the
@@ -430,17 +455,10 @@ export async function resumeArgvFor(
  * The human-visible half of the same decision is `workQueueBlockedReason`.
  */
 export function foremanAutomationAuthorized(session: Session): boolean {
-  const harness = HARNESSES[session.agent];
-  if (!harness.workQueue) return false;
-  if (harness.workQueue.runtimes && !harness.workQueue.runtimes.includes(session.runtime)) return false;
-  // An embedded session is instrumented by construction - but Foreman must also be able to
-  // ANSWER it, and a driver that cannot surface its harness's questions would hand back a
-  // session stopped somewhere nobody can reach. `answersRequests` is where that is declared;
-  // see `SdkSpec`. A build with no driver for this harness answers false here too, which is
-  // the honest reading of a stored `sdk` runtime it can no longer serve.
-  if (session.runtime === "sdk") return harness.sdk?.answersRequests === true;
-  if (!harness.hooks) return false;
-  return harness.hooks.scope === "machine" || session.hooksSeen;
+  if (!foremanCompleteSupported(session.agent, session.runtime)) return false;
+  if (session.runtime === "sdk") return true;
+  const hooks = HARNESSES[session.agent].hooks;
+  return hooks !== null && (hooks.scope === "machine" || session.hooksSeen);
 }
 
 /**

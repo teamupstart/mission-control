@@ -580,6 +580,18 @@ export interface LlmStructuredOutputSpec {
  * from. That is not hypothetical - it had fused two different real cards onto one headless
  * run's uuid before `headlessEnv()` existed. Test: `claude-cli-headless-env.test.ts`.
  */
+/** Prepared, subscription-only, tool-free turn transport. Context is supplied by the form owner. */
+export interface LlmFormConversation {
+  credential: string;
+  run(prompt: string, options: {
+    model: string;
+    systemPrompt: string;
+    schema: Record<string, unknown>;
+    signal: AbortSignal;
+    timeoutMs: number;
+  }): Promise<{ text: string; model: string }>;
+}
+
 export interface LlmRunner {
   id: LlmRunnerId;
   /** Human-facing name, for the settings panel. */
@@ -605,6 +617,9 @@ export interface LlmRunner {
    * before sending the turn. If start throws, the transport must not launch.
    */
   withReviewResumeStart?(start: () => void): LlmRunner["run"];
+
+  /** No-utterance account probe. Only qualified transports expose a prepared form call. */
+  prepareFormConversation?(signal: AbortSignal): Promise<LlmFormConversation | "signed-out" | null>;
 
   /**
    * Optional: continue ONE conversation, keyed by `threadKey`.

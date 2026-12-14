@@ -481,6 +481,10 @@ export class VoiceStateStore {
       ? listener.formActivity ? "activity" : "final-only" : "unavailable";
   }
 
+  formCaptureOwner() {
+    return this.captureListener()?.ownerId ?? undefined;
+  }
+
   private formCheckRevision() {
     if (!this.formCaptures.active || this.formCaptureCapability() !== "activity") return;
     const directive = this.directive();
@@ -488,10 +492,10 @@ export class VoiceStateStore {
     if (directive.capture && directive.captureRevision && this.lastDirective?.issuedHostUs !== undefined) return directive.captureRevision;
   }
 
-  beginFormDeadlineCheck(deadlineUs: number): Promise<FormDeadlineResult> {
+  beginFormDeadlineCheck(deadlineUs: number, signal?: AbortSignal): Promise<FormDeadlineResult> {
     const revision = this.formCheckRevision();
     const owner = this.captureListener()?.ownerId;
-    return owner && revision ? this.formCaptures.openCheck(owner, revision, deadlineUs) : Promise.resolve({ kind: "unavailable" });
+    return owner && revision ? this.formCaptures.openCheck(owner, revision, deadlineUs, signal) : Promise.resolve({ kind: "unavailable" });
   }
 
   formCaptureDirective(owner: string | undefined, offer = false) {

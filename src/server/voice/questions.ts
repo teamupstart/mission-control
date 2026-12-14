@@ -32,7 +32,7 @@ export interface VoiceQuestions {
   removeCompanion(id: string): void;
   open(windowId: string, review: ReviewItem): void;
   dictate?(windowId: string, target: string, text: string, capture: string, interim: boolean): void;
-  requestForm?(windowId: string, reference: string): void;
+  requestForm?(windowId: string, reference: string, channel?: import("@shared/voice-form-targets.ts").FormRequestChannel): void;
   probeDictation?(windowId: string, sequence: number): void;
   confirmFocus(windowId: string, sequence: number): void;
   /** Ask one dashboard window to open a session's conversation with the caret in its message box. */

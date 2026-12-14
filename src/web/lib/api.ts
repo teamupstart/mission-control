@@ -24,6 +24,7 @@ import type { HeardLogPage, HeardLogStatus } from "@shared/voice-heard-log.ts";
 import type { CallHoldList } from "@shared/voice-call-holds.ts";
 import { VOICE_PRACTICE_TOUR_ID, type VoicePracticeAgent, type VoicePracticeLeftover } from "@shared/voice-practice.ts";
 import { VOICE_DASHBOARD_CONFIRM_MS } from "@shared/voice-answers.ts";
+import { VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER, type DispatchOperation } from "@shared/voice-form-targets.ts";
 import type { VoiceConfig, VoiceConfigPatch, VoiceIndicatorId, VoiceInputDevice, VoiceModelState, VoicePlaybackWaitResponse, VoiceProviderIntent, VoiceRevision, VoiceState } from "@shared/voice.ts";
 import type { VoiceDecisionKeyReport, VoiceKeyProvider } from "@shared/voice-decide.ts";
 import {
@@ -293,6 +294,9 @@ export interface AssignResult extends ActionResult {
  * workflow.
  */
 export interface DispatchResult extends ActionResult {
+  id?: Task["id"];
+  /** The dispatch service knows the rejected request created no task. */
+  confirmedRefusal?: true;
   fix?: WorkflowLaunchFix;
 }
 
@@ -2749,7 +2753,8 @@ export const api = {
   /** One review by id, settled or not: the earlier version a revised plan form links to. */
   review: (id: string) => readJson<ReviewItem>(`/api/reviews/${encodeURIComponent(id)}`),
   // --- dispatch (agents) ---
-  dispatch: (input: DispatchInput) => post<DispatchResult>(`/api/tasks`, input),
+  dispatch: (input: DispatchInput, voice?: { claim: string; operation: DispatchOperation }) => request<DispatchResult>("POST", "/api/tasks", input,
+    voice ? { headers: { [VOICE_FORM_CLAIM_HEADER]: voice.claim, [VOICE_FORM_OPERATION_HEADER]: voice.operation } } : undefined),
   /**
    * A tour's own task family, addressed by tour id.
    *

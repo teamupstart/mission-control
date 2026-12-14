@@ -1048,12 +1048,15 @@ function runHeadlessSdk() {
         while (!existsSync(join(homedir(), "form-release"))) await new Promise(resolve => setTimeout(resolve, 25));
       }
       const repo = form.fields.find(field => field.id === "repository");
-      const set = last.includes("switch repository")
+      const set = last.startsWith("submission fixture ")
+        ? { repository: repo.options[0]?.id, intent: last.replace(/^submission fixture /, "").replace(/ and send it$/, "") }
+        : last.includes("switch repository")
         ? { repository: repo.options.find(option => option.id !== repo.value)?.id, intent: "Fix login" }
         : last.includes("kind chat") ? { kind: "chat", intent: "Review the login flow" }
         : last.includes("label") ? { labels: "auth", intent: "Model description", repository: repo.options[0]?.id }
         : last.includes("scout") ? { kind: "scout" } : { intent: last };
-      const patch = { set, unsure: last.includes("label") ? ["kind"] : [], submitIntent: { wants: true, confidence: 1 } };
+      const patch = { set, unsure: last.includes("label") ? ["kind"] : [],
+        submitIntent: { wants: last.endsWith(" and send it"), confidence: 1 } };
       emit({ type: "result", subtype: "success", is_error: false, session_id: SESSION_ID,
         result: JSON.stringify(patch), structured_output: patch, modelUsage: { "fixture-haiku": {} } });
       process.exit(0);

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
+import type { VoiceFormCheck, VoiceListenerDirective } from "../../src/shared/voice.ts";
 import type { DaemonHandle } from "./daemon.ts";
 import { expect } from "./test.ts";
 import { voiceHostTimeUs } from "../../src/server/voice/host-clock.ts";
@@ -46,8 +47,19 @@ export async function activityListener(daemon: DaemonHandle) {
   await activity("start");
   return {
     activity,
-    async nextCapture() {
-      onsetUs = voiceHostTimeUs();
+    async check() {
+      const response = await fetch(daemon.baseURL + "/voice/listener/directive", { headers });
+      const directive: VoiceListenerDirective = await response.json();
+      return directive.formCapture?.check;
+    },
+    async acknowledge(check: VoiceFormCheck) {
+      await expect.poll(() => voiceHostTimeUs()).toBeGreaterThanOrEqual(check.deadlineUs);
+      const response = await post("listener/form-coverage", { stream: formCapture.stream, ...check,
+        coverage: { fromUs: check.openedUs, throughUs: voiceHostTimeUs() } });
+      return (await response.json()).accepted;
+    },
+    async nextCapture(startedAtUs = voiceHostTimeUs()) {
+      onsetUs = startedAtUs;
       capturedAt = Date.now();
       sequence = 0;
       await activity("start");

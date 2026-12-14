@@ -319,7 +319,7 @@ The row stays exactly as Claude Code draws it when:
 - Headless mode is off now, even for a band read earlier in the same terminal (a row already on screen redraws when the mode is turned off);
 - the read failed (the daemon is down, the session is not live, the answer is one this build cannot read) or came back with nothing sent and nothing wrong.
 
-The first draw of a row starts the read, and the same row redraws with the band when it lands. `test/modv2-launch-band.test.ts` covers the drawing and `src/modv2/engine-tests/launcher.test.ts` runs the tool, the daemon read and the hook, including each case above. `test/home-dispatch-drafts.test.ts` covers the daemon setting `workerSessionId` only when the task started.
+The read starts while the confirming tool call is still running, and the call waits for it for up to two seconds, so the row's first completed draw already has the band and the terminal's history keeps it. A daemon slower than that is not waited for: the row draws as Claude Code draws it, and a fullscreen row redraws with the band when the read lands (the command reads it on demand either way). `test/modv2-launch-band.test.ts` covers the drawing and `src/modv2/engine-tests/launcher.test.ts` runs the tool, the daemon read and the hook, including each case above. `test/home-dispatch-drafts.test.ts` covers the daemon setting `workerSessionId` only when the task started.
 
 ## The packaged app
 

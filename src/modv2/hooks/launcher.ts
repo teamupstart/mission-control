@@ -5,7 +5,7 @@ import type { ChipSlot } from "@shared/headless-shortcuts.ts";
 import { launcherMenuRows } from "@shared/launcher-menu.ts";
 import type { TaskKind } from "@shared/types.ts";
 import { fetchWorkerLaunchContext, type DaemonResult } from "../../mod/client.ts";
-import { recordWorkerSession } from "./launch-band.ts";
+import { readLaunchContextNow, recordWorkerSession } from "./launch-band.ts";
 import { confirmDraft, type FlowSession } from "../../mod/flows/routes.ts";
 import { createDaemonFetcher, type DaemonFetcher } from "./daemon.ts";
 import { LAUNCHER_BUSY, LAUNCHER_FLAG_OFF, LAUNCHER_UNAVAILABLE, registrationFailedLine } from "./launcher-command.ts";
@@ -567,7 +567,11 @@ export async function launcherTool($: EngineInterface, input: Record<string, unk
   const run = code === undefined ? await proposeTask($, wiring, input) : await confirmTask($, wiring, code);
   await recordCall($, input, run.call, run.proposal);
   // A started task is recorded even when the daemon named no session, so it is still the newest one.
-  if (run.call.type === "confirmed" && run.call.ok && run.call.started) await recordWorker($, input, run.workerSessionId ?? "");
+  if (run.call.type === "confirmed" && run.call.ok && run.call.started) {
+    await recordWorker($, input, run.workerSessionId ?? "");
+    // Read what was added while the call is still running, so the row's first completed draw has its band.
+    if (run.workerSessionId) await readLaunchContextNow($, run.workerSessionId, (id) => workerLaunchSections($, id));
+  }
   return run.text;
 }
 

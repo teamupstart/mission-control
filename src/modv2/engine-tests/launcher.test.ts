@@ -1045,7 +1045,7 @@ test("a band opens to each section's text, problems first, and closes again", as
   await ui.unmount();
 });
 
-test("the band appears on the same mounted row when the read lands, and is gone once Headless mode is off", async ($, on) => {
+test("the read is done while the tool runs, so the row's first draw has the band; a slow daemon is not waited for", async ($, on) => {
   workerRead.paths = [];
   workerRead.current = { status: 200, body: LAUNCH };
   const path = "/dispatch/workers/worker-1/launch-context?session=s1";
@@ -1053,14 +1053,22 @@ test("the band appears on the same mounted row when the read lands, and is gone 
   const registration = { ...REGISTRATION };
   const { clock } = world(on, registration, undefined, 0, holds, STARTED);
   promptEnters(on);
-  const { confirmed } = await runFlow($, clock);
-  const ui = await $.ui.mount(row("toolu_2", { confirm: "mc-1" }, { output: confirmed }));
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.tool.run({ tool: TOOL, tool_use_id: "toolu_1", ...FIRST });
+  await $.prompt.submit({ text: "yes", origin: { kind: "composer" } });
+  // The confirm holds on the daemon's read; the call answers after the wait, not when the daemon does.
+  const confirming = $.tool.run({ tool: TOOL, tool_use_id: "toolu_2", confirm: "mc-1" });
   await holds[path].reached;
-  // The daemon has not answered: the row is as it was.
+  await clock.advance(2_500);
+  const confirmed = resultText(await confirming);
+  const props = row("toolu_2", { confirm: "mc-1" }, { output: confirmed });
+  const ui = await $.ui.mount(props);
+  // The first completed draw has no band yet: the daemon had not answered.
   expect(await ui.find({ type: "Text", text: BAND_LINE })).toBeUndefined();
   holds[path].release();
   await clock.settle();
-  // The very same mounted row redraws with the band, with no fresh mount.
+  // The same mounted row gains it when the read lands (a fullscreen, which can redraw).
   expect(await ui.find({ type: "Text", text: BAND_LINE })).toBeDefined();
   await ui.unmount();
 
@@ -1069,6 +1077,18 @@ test("the band appears on the same mounted row when the read lands, and is gone 
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
   expect(await drawn($, row("toolu_2", { confirm: "mc-1" }, { output: confirmed }), BAND_LINE)).toBe(false);
+});
+
+test("a task whose daemon answers in time has its band on the row's very first draw", async ($, on) => {
+  workerRead.paths = [];
+  workerRead.current = { status: 200, body: LAUNCH };
+  const { clock } = world(on, REGISTRATION, undefined, 0, {}, STARTED);
+  promptEnters(on);
+  const { confirmed } = await runFlow($, clock);
+  // The read happened inside the tool call, before any row was drawn.
+  expect(workerRead.paths.length).toBe(1);
+  expect(await drawn($, row("toolu_2", { confirm: "mc-1" }, { output: confirmed }), BAND_LINE)).toBe(true);
+  expect(workerRead.paths.length).toBe(1);
 });
 
 test("an opened band shows a section longer than the inbox card's display budget in full", async ($, on) => {
@@ -1109,15 +1129,14 @@ test("/mission-control-added prints the details from the keyboard, with no click
   await ui.unmount();
 });
 
-test("/mission-control-added reads a task whose row was only ever drawn expanded", async ($, on) => {
+test("/mission-control-added prints a task whose row was only ever drawn expanded, with no second read", async ($, on) => {
   workerRead.paths = [];
   workerRead.current = { status: 200, body: LAUNCH };
   const { clock } = world(on, REGISTRATION, undefined, 0, {}, STARTED);
   promptEnters(on);
   const { confirmed } = await runFlow($, clock);
-  // Ctrl+O draws the raw row, which never asks for the read.
-  await drawn($, row("toolu_2", { confirm: "mc-1" }, { output: confirmed, isExpanded: true }), BAND_LINE);
-  expect(workerRead.paths).toEqual([]);
+  // Ctrl+O draws the raw row, with no band.
+  expect(await drawn($, row("toolu_2", { confirm: "mc-1" }, { output: confirmed, isExpanded: true }), BAND_LINE)).toBe(false);
   const printed = JSON.stringify(await $.command.run({ command: "mission-control-added", args: "" }));
   expect(printed).toMatch(/Always run the tests\./);
   expect(printed).not.toMatch(/still reading/);

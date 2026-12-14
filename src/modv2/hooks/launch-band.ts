@@ -32,19 +32,51 @@ export interface BandRow {
 /** Reads one worker's sections, or `null` when it cannot be read. */
 export type SectionReader = (workerSessionId: string) => Promise<readonly HomeDispatchLaunchContextSection[] | null>;
 
-const reading = new Set<string>();
+/** The reads under way, by worker, so a second asker waits for the one already running instead of starting another. */
+const reading = new Map<string, Promise<void>>();
 
-async function readOnce($: EngineInterface, workerSessionId: string, readSections: SectionReader): Promise<void> {
-  if (workerSessionId === "" || reading.has(workerSessionId)) return;
-  reading.add(workerSessionId);
+function readOnce($: EngineInterface, workerSessionId: string, readSections: SectionReader): Promise<void> {
+  if (workerSessionId === "") return Promise.resolve();
+  const running = reading.get(workerSessionId);
+  if (running !== undefined) return running;
+  const started = (async () => {
+    try {
+      const sections = await readSections(workerSessionId).catch(() => null);
+      await update($, bandAtom, (stored) => withContext(stored, workerSessionId, sections));
+    } catch {
+      // Display only: the row stays as it is.
+    } finally {
+      reading.delete(workerSessionId);
+    }
+  })();
+  reading.set(workerSessionId, started);
+  return started;
+}
+
+/**
+ * How long the tool run waits for a started task's read before it answers. A classic terminal prints a
+ * finished row to its own history, where a band that arrives later cannot be added, so the read is
+ * done while the call is still running, and the row's first completed draw already has its band. Past
+ * this the call answers anyway (the read goes on, and a fullscreen or a later redraw gains the band).
+ */
+export const FIRST_DRAW_WAIT_MS = 2_000;
+
+async function settleWithin($: EngineInterface, work: Promise<void>, ms: number): Promise<void> {
+  let timer: { cancel: () => void } | undefined;
+  const deadline = new Promise<void>((resolve) => {
+    timer = $.clock.after(ms, () => resolve());
+  });
   try {
-    const sections = await readSections(workerSessionId).catch(() => null);
-    await update($, bandAtom, (stored) => withContext(stored, workerSessionId, sections));
-  } catch {
-    // Display only: the row stays as it is.
+    await Promise.race([work, deadline]);
   } finally {
-    reading.delete(workerSessionId);
+    timer?.cancel();
   }
+}
+
+/** Reads a started task's launch context now, within `FIRST_DRAW_WAIT_MS`, so its row is drawn with the band the first time. */
+export async function readLaunchContextNow($: EngineInterface, workerSessionId: string, readSections: SectionReader): Promise<void> {
+  if (workerSessionId === "") return;
+  await settleWithin($, readOnce($, workerSessionId, readSections), FIRST_DRAW_WAIT_MS).catch(() => undefined);
 }
 
 /**
@@ -72,6 +104,7 @@ export async function withLaunchBand($: EngineInterface, ui: BandElements, row: 
     if (worker === undefined || worker === "") return row;
     const sections = stored.contexts[worker];
     if (sections === undefined) {
+      // Normally read already, when the tool ran (`readLaunchContextNow`). A row that missed it asks now.
       void readOnce($, worker, readSections);
       return row;
     }

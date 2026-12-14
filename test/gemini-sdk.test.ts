@@ -1810,6 +1810,31 @@ test("a late echo of the opening Auto mode cannot restore it after an unconfirme
   assert.deepEqual(kinds(events.slice(beforeLateEcho), "permission_mode"), []);
 });
 
+test("an echo of the last confirmed mode cannot survive an unconfirmed config write from an unknown mode", async (t) => {
+  let autoWrites = 0;
+  const server = new FakeAcp(replies({
+    "session/new": { ...RECORDED_NEW_SESSION, sessionId: SESSION },
+    "session/set_config_option": ({ value }: Record<string, unknown>) =>
+      value === "auto" && ++autoWrites === 2 ? HOLD : { configOptions: [{ id: "mode", currentValue: value }] },
+  }));
+  const { handle, events } = await launch(server);
+  t.after(() => handle.stop());
+  assert.equal(await handle.setPermissionMode!("auto"), "reported");
+  assert.equal(await handle.setPermissionMode!("plan"), "reported");
+  server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+  await until(() => events.findLast(event => event.kind === "permission_mode")?.mode === null, "the superseded Auto report cleared Plan");
+
+  const refused = assert.rejects(handle.setPermissionMode!("auto"), /Antigravity did not confirm the active mode in its response/);
+  const pending = server.calls("session/set_config_option").at(-1)!;
+  server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "plan" });
+  server.answer(pending.id as number, {});
+  await refused;
+  assert.equal(handle.getEffectivePermissionMode?.(), null);
+
+  assert.equal(await handle.setPermissionMode!("auto"), "reported");
+  assert.equal(handle.getEffectivePermissionMode?.(), "auto");
+});
+
 test("closing the ACP connection rejects a pending mode config request before its deadline", { timeout: 1000 }, async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const server = new FakeAcp(replies({ "session/set_config_option": HOLD }));
@@ -1827,29 +1852,43 @@ test("closing the ACP connection rejects a pending mode config request before it
   assert.equal(client.ended, true);
 });
 
-test("a late reply to a timed-out mode config request cannot overwrite a later confirmation", { timeout: 5000 }, async (t) => {
-  const server = new FakeAcp(replies({
-    "session/new": { ...RECORDED_NEW_SESSION, sessionId: SESSION },
-    "session/set_config_option": HOLD,
-  }));
-  const { handle, events } = await launch(server);
-  t.after(() => handle.stop());
-  await assert.rejects(handle.setPermissionMode!("auto"), /Antigravity did not acknowledge the mode change/);
-  const expired = server.calls("session/set_config_option")[0]!;
+for (const [description, method, lateReply, invalidates] of [
+  ["config reply reporting Auto", "session/set_config_option", { configOptions: [{ id: "mode", currentValue: "auto" }] }, true],
+  ["empty legacy acknowledgement", "session/set_mode", {}, true],
+  ["config reply reporting Plan", "session/set_config_option", { configOptions: [{ id: "mode", currentValue: "plan" }] }, false],
+  ["explicit ACP refusal", "session/set_config_option", new Fail(-32602, "Mode unavailable"), false],
+] as const) {
+  test(`a late ${description} from a timed-out Auto write ${invalidates ? "clears" : "preserves"} confirmed Plan`, { timeout: 5000 }, async (t) => {
+    const server = new FakeAcp(replies({
+      "session/new": { ...(method === "session/set_mode" ? NEW_SESSION : RECORDED_NEW_SESSION), sessionId: SESSION },
+      "session/set_mode": HOLD,
+      "session/set_config_option": ({ value }: Record<string, unknown>) =>
+        value === "auto" ? HOLD : { configOptions: [{ id: "mode", currentValue: value }] },
+    }));
+    const { handle, events } = await launch(server);
+    t.after(() => handle.stop());
+    await assert.rejects(handle.setPermissionMode!("auto"), /Antigravity did not acknowledge the mode change/);
+    const expired = server.calls(method)[0]!;
 
-  const plan = handle.setPermissionMode!("plan");
-  const pending = server.calls("session/set_config_option")[1]!;
-  assert.deepEqual(pending.params, { sessionId: SESSION, configId: "mode", value: "plan" });
-  server.answer(pending.id as number, { configOptions: [{ id: "mode", currentValue: "plan" }] });
-  assert.equal(await plan, "reported");
-  await until(() => events.findLast(e => e.kind === "permission_mode")?.mode === "plan", "confirmed Plan");
-  const beforeLateReply = kinds(events, "permission_mode");
+    assert.equal(await handle.setPermissionMode!("plan"), "reported");
+    await until(() => events.findLast(e => e.kind === "permission_mode")?.mode === "plan", "confirmed Plan");
+    const beforeLateReply = events.length;
 
-  server.answer(expired.id as number, { configOptions: [{ id: "mode", currentValue: "auto" }] });
-  const barrier = server.request("test/barrier", {});
-  await until(() => server.responseTo(barrier) !== undefined, "the pump processed the expired reply");
-  assert.deepEqual(kinds(events, "permission_mode"), beforeLateReply);
-});
+    server.answer(expired.id as number, lateReply);
+    const barrier = server.request("test/barrier", {});
+    await until(() => server.responseTo(barrier) !== undefined, "the pump processed the expired reply");
+    assert.deepEqual(kinds(events.slice(beforeLateReply), "permission_mode"),
+      invalidates ? [{ kind: "permission_mode", mode: null }] : []);
+    if (invalidates) {
+      server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "plan" });
+      const echo = server.request("test/barrier", {});
+      await until(() => server.responseTo(echo) !== undefined, "the pump processed the uncorrelated Plan echo");
+      assert.deepEqual(kinds(events.slice(beforeLateReply), "permission_mode"), [{ kind: "permission_mode", mode: null }]);
+      assert.equal(await handle.setPermissionMode!("plan"), "reported");
+      await until(() => events.findLast(e => e.kind === "permission_mode")?.mode === "plan", "Plan reconfirmed by a fresh write");
+    }
+  });
+}
 
 test("a legacy runtime that cannot confirm a retry directs the operator to a fresh session", async (t) => {
   const unsupported = new Fail(-32601, "Method not found");

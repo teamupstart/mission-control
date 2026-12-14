@@ -26,6 +26,7 @@ await (await import("./helpers/managed-resume-fixture.ts")).managedResumeFixture
 const { TerminalLaunchError } = await import("../src/server/terminal/launch-error.ts");
 
 import type { RouteDeps } from "../src/server/routes.ts";
+import { deferred } from "./helpers/deferred.ts";
 import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import { tempDir } from "./temp-root.mjs";
 const { buildApp } = await import("../src/server/routes.ts");
@@ -51,6 +52,7 @@ type ReviewManager = import("../src/server/reviews.ts").ReviewManager;
 type TaskManager = import("../src/server/tasks.ts").TaskManager;
 type QueueManager = import("../src/server/queue.ts").QueueManager;
 type Session = import("../src/shared/types.ts").Session;
+type PermissionMode = import("../src/shared/types.ts").PermissionMode;
 
 after(() => {
   if (previousClaudeBin === undefined) delete process.env.MISSION_CLAUDE_BIN;
@@ -751,10 +753,24 @@ for (const [outcome, mode, refusal, error] of [
   test(`an SDK mode ${outcome} returns the newer driver observation`, async (t) => {
     const registry = new Registry();
     const supervisor = new RealSdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
-    t.after(() => supervisor.stopAll());
     const events = new EventStream();
+    const held = deferred();
+    const resume = deferred();
+    let effective: PermissionMode | null = "default";
+    t.after(() => {
+      resume.resolve();
+      return supervisor.stopAll();
+    });
     const driver: import("../src/server/harness/types.ts").LaunchedSdkSession = {
-      events,
+      events: (async function* () {
+        for await (const event of events) {
+          if (event.kind === "turn_done") {
+            held.resolve();
+            await resume.promise;
+          }
+          yield event;
+        }
+      })(),
       acceptedPromptFingerprint: null,
       async send() { return "started"; },
       async sendIfIdle() { return "started"; },
@@ -764,16 +780,13 @@ for (const [outcome, mode, refusal, error] of [
       setEffort: null,
       setModel: null,
       clearContext: null,
+      getEffectivePermissionMode: () => effective,
       async setPermissionMode() {
-        await new Promise<void>(resolve => {
-          const unsubscribe = registry.subscribe(event => {
-            if (event.type === "session_upsert" && event.session.id === id && event.session.permissionMode === mode) {
-              unsubscribe();
-              resolve();
-            }
-          });
-          events.emit({ kind: "permission_mode", mode });
-        });
+        events.emit({ kind: "turn_done", usage: null });
+        events.emit({ kind: "permission_mode", mode: "auto" });
+        effective = mode;
+        if (mode !== "auto") events.emit({ kind: "permission_mode", mode });
+        await held.promise;
         if (refusal) throw new Error(refusal);
         return "reported";
       },
@@ -800,6 +813,7 @@ for (const [outcome, mode, refusal, error] of [
     assert.deepEqual(await result.json(), error ? { ok: false, error, mode } : { ok: true, mode });
     assert.equal(registry.getSession(id)?.permissionMode, mode);
     assert.equal(getSdkSession(id)?.permissionMode, error ? "default" : "auto");
+    resume.resolve();
   });
 }
 

@@ -1175,6 +1175,8 @@ export interface SdkSessionHandle {
    */
   /** Return "reported" when the driver publishes effective mode through its event stream. */
   setPermissionMode: ((mode: PermissionMode) => Promise<void | "reported">) | null;
+  /** Latest runtime observation for the bound conversation, even while events are queued. */
+  getEffectivePermissionMode?(): PermissionMode | null;
   setEffort: ((effort: ThinkingLevel) => Promise<void>) | null;
   /** Direct selection for drivers that need no delivery scope. */
   setModel: SdkModelSelector | null;

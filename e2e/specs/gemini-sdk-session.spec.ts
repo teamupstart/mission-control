@@ -444,14 +444,18 @@ for (const [scenario, reportedMode, label, error, screenshot] of [
   });
 }
 
-for (const [method, modeConfig, autoTimesOut, screenshot] of [
-  ["session/set_mode", false, true, "unknown-mode-after-timed-out-auto"],
-  ["session/set_config_option", true, true, "unknown-mode-after-timed-out-config-auto"],
-  ["session/set_config_option", true, false, "unknown-mode-after-superseded-config-auto"],
+for (const [method, modeConfig, autoTimesOut, delayedReply, screenshot] of [
+  ["session/set_mode", false, true, false, "unknown-mode-after-timed-out-auto"],
+  ["session/set_config_option", true, true, false, "unknown-mode-after-timed-out-config-auto"],
+  ["session/set_config_option", true, false, false, "unknown-mode-after-superseded-config-auto"],
+  ["session/set_config_option", true, true, true, "unknown-mode-after-expired-config-reply"],
 ] as const) {
-  test(`the Gemini picker treats delayed Auto reports after a ${autoTimesOut ? "timed-out" : "successful"} ${method} write as ambiguous`, async ({ dashboard: page, daemon }) => {
+  test(`the Gemini picker treats ${delayedReply ? "an expired Auto reply" : "delayed Auto notifications"} after a ${autoTimesOut ? "timed-out" : "successful"} ${method} write as ambiguous`, async ({ dashboard: page, daemon }) => {
     writeFileSync(join(daemon.recordDir, "fake-agy-state.json"), JSON.stringify({
-      lateAutoAfterTimeout: autoTimesOut, lateAutoAfterReply: !autoTimesOut, modeConfig,
+      lateAutoAfterTimeout: autoTimesOut && !delayedReply,
+      lateAutoAfterReply: !autoTimesOut,
+      lateAutoWriteReply: delayedReply,
+      modeConfig,
     }));
     const { task, session } = await dispatchGeminiInAcceptEdits(page, daemon);
     const savedMode = () => withDaemonDb(daemon, db =>
@@ -495,6 +499,7 @@ for (const [method, modeConfig, autoTimesOut, screenshot] of [
     expect(savedMode()).toBe("plan");
     await head.getByRole("button", { name: "permissions", exact: true }).click();
     await expect(menu.getByRole("menuitemradio").filter({ hasText: /^auto/i })).toHaveAttribute("aria-checked", "false");
+    await expect(menu.getByRole("menuitemradio").filter({ hasText: /^plan/i })).toHaveAttribute("aria-checked", "false");
     await shoot(page, screenshot);
   });
 }
@@ -577,34 +582,49 @@ test("the Gemini picker keeps the mode unknown after an echo of the opening mode
   await shoot(page, "unknown-mode-after-opening-mode-echo");
 });
 
-test("the Gemini picker clears an old Auto echo when the Plan config reply is empty", async ({ dashboard: page, daemon }) => {
-  writeFileSync(join(daemon.recordDir, "fake-agy-state.json"), JSON.stringify({
-    modeConfig: true, emptyPlanReplyAfterAutoEcho: true,
-  }));
-  const { task, session } = await dispatchGeminiInAcceptEdits(page, daemon);
-  await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
-  const head = page.locator("header.detail-head");
-  const menu = page.getByRole("menu", { name: "Permission mode" });
-  const select = async (current: string, mode: RegExp) => {
-    await head.getByRole("button", { name: current, exact: true }).click();
-    const response = page.waitForResponse(r => r.url().endsWith("/mode") && r.request().method() === "POST");
-    await menu.getByRole("menuitemradio").filter({ hasText: mode }).click();
-    return response;
-  };
-  expect((await select("accept edits", /^auto/i)).status()).toBe(200);
-  await expect(menu).toBeHidden();
+for (const [current, target, screenshot] of [
+  ["auto", "plan", "unknown-mode-after-auto-echo"],
+  ["plan", "auto", "unknown-mode-after-plan-echo"],
+] as const) {
+  test(`the Gemini picker clears an old ${current} echo when the ${target} config reply is empty`, async ({ dashboard: page, daemon }) => {
+    writeFileSync(join(daemon.recordDir, "fake-agy-state.json"), JSON.stringify({
+      modeConfig: true, emptyModeReplyAfterEcho: target, lateAutoAfterReply: current === "plan",
+    }));
+    const { task, session } = await dispatchGeminiInAcceptEdits(page, daemon);
+    await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
+    const head = page.locator("header.detail-head");
+    const menu = page.getByRole("menu", { name: "Permission mode" });
+    const select = async (displayed: string, mode: RegExp) => {
+      await head.getByRole("button", { name: displayed, exact: true }).click();
+      const response = page.waitForResponse(r => r.url().endsWith("/mode") && r.request().method() === "POST");
+      await menu.getByRole("menuitemradio").filter({ hasText: mode }).click();
+      return response;
+    };
+    expect((await select("accept edits", /^auto/i)).status()).toBe(200);
+    await expect(menu).toBeHidden();
+    if (current === "plan") {
+      expect((await select("auto", /^plan/i)).status()).toBe(200);
+      await expect(menu).toBeHidden();
+      const detail = page.locator(".console-detail");
+      const composer = detail.getByPlaceholder(/^Reply to this session/);
+      await composer.fill("Continue checking the workspace");
+      await composer.press("Enter");
+      await expect(detail.getByText("agy answered: Continue checking the workspace")).toBeVisible();
+      await expect(head.getByRole("button", { name: "permissions", exact: true })).toBeVisible();
+    }
 
-  const unconfirmed = await select("auto", /^plan/i);
-  expect(unconfirmed.status()).toBe(409);
-  const error = "Antigravity did not confirm the active mode in its response.";
-  expect(await unconfirmed.json()).toEqual({ ok: false, mode: null, error });
-  await expect(head.getByRole("button", { name: "permissions", exact: true })).toBeVisible();
-  await expect(menu.getByText(error)).toBeVisible();
-  await expect(menu.getByRole("menuitemradio").filter({ hasText: /^auto/i })).toHaveAttribute("aria-checked", "false");
-  expect(withDaemonDb(daemon, db =>
-    db.prepare("SELECT permission_mode FROM sdk_sessions WHERE id = ?").get(session.id)?.permission_mode)).toBe("auto");
-  await shoot(page, "unknown-mode-after-auto-echo");
-});
+    const unconfirmed = await select(current === "plan" ? "permissions" : current, new RegExp(`^${target}`, "i"));
+    expect(unconfirmed.status()).toBe(409);
+    const error = "Antigravity did not confirm the active mode in its response.";
+    expect(await unconfirmed.json()).toEqual({ ok: false, mode: null, error });
+    await expect(head.getByRole("button", { name: "permissions", exact: true })).toBeVisible();
+    await expect(menu.getByText(error)).toBeVisible();
+    await expect(menu.getByRole("menuitemradio").filter({ hasText: new RegExp(`^${current}`, "i") })).toHaveAttribute("aria-checked", "false");
+    expect(withDaemonDb(daemon, db =>
+      db.prepare("SELECT permission_mode FROM sdk_sessions WHERE id = ?").get(session.id)?.permission_mode)).toBe(current);
+    await shoot(page, screenshot);
+  });
+}
 
 test("the Gemini picker refuses delayed Auto confirmation after a successful legacy Plan switch", async ({ dashboard: page, daemon }) => {
   writeFileSync(join(daemon.recordDir, "fake-agy-state.json"), JSON.stringify({ legacyModeOnly: true, delayedAutoDuplicate: true }));

@@ -426,6 +426,10 @@ function serveAcp() {
 
   async function runPrompt(sessionId, text) {
     const session = sessions.get(sessionId);
+    if (session.finishAutoWrite && session.mode === "plan") {
+      session.finishAutoWrite();
+      session.finishAutoWrite = null;
+    }
     const delayedMode = session.delayedModeReport ??
       ((state.lateAutoAfterTimeout || state.lateAutoAfterReply) && session.mode === "plan" ? "auto" : null);
     if (delayedMode) {
@@ -784,15 +788,22 @@ function serveAcp() {
             session.delayedModeReport = session.mode;
             session.mode = "plan";
             return ok({});
-          } else if (state.emptyPlanReplyAfterAutoEcho && params.value === "plan") {
+          } else if (state.emptyModeReplyAfterEcho === params.value &&
+              (params.value !== "auto" || session.mode === "plan")) {
             update(params.sessionId, { sessionUpdate: "config_option_update", configOptions: configOptions(session) });
-            session.mode = "plan";
+            session.mode = params.value;
             return ok({});
           } else if (state.autoRetryMode !== undefined && params.value === "auto") {
             if (state.autoRetryMode === null) return ok({});
             update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
             await new Promise(resolve => setTimeout(resolve, 50));
             session.mode = state.autoRetryMode;
+          } else if (state.lateAutoWriteReply && params.value === "auto") {
+            session.finishAutoWrite = () => {
+              session.mode = "auto";
+              ok({ configOptions: configOptions(session) });
+            };
+            return;
           } else if (state.lateAutoAfterTimeout && params.value === "auto") {
             session.mode = "auto";
             return;

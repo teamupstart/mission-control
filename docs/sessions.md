@@ -727,6 +727,8 @@ stay on disk. Mission Control omits their historical messages and model metadata
   A late echo of the pre-write mode leaves the mode unknown after an unconfirmed config write,
   including when the opening reply supplied that mode.
   A report matching the last confirmed mode restores the display after a delayed notification.
+  If a timed-out write later replies with a different mode or without confirming the mode,
+  the picker shows an unknown mode until it can confirm the effective mode again.
   After an unconfirmed switch, any subsequent selection in that conversation requires
   Antigravity to report the active mode in its reply. Returning to a mode selected through
   `session/set_mode` also requires that reply, since a delayed duplicate can still report

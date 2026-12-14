@@ -80,6 +80,7 @@ interface Waiter {
 export class AppServerClient {
   private nextId = 1;
   private readonly waiting = new Map<number, Waiter>();
+  private readonly lateResults = new Map<number, (result: unknown) => void>();
   private closed = false;
 
   /**
@@ -112,20 +113,25 @@ export class AppServerClient {
    * Call one method and resolve with its result.
    *
    * Rejects on a JSON-RPC error or connection closure. A caller may set a deadline for an
-   * individual operation. A late reply to that request is ignored, and the transport stays open.
+   * individual operation. The transport stays open after a timeout.
    * By default a request waits for its reply however long the peer takes.
    * Use onResult to apply a reply in receive order with notifications. If it throws, the
    * request rejects.
+   * onLateResult observes a successful reply after a timeout without settling the request
+   * again. Supply it only for writes that could still take effect after the deadline.
    */
   request<R>(method: string, params: unknown, options?: {
     timeoutMs?: number;
     onResult?: (result: R) => void;
+    onLateResult?: (result: R) => void;
   }): Promise<R> {
     if (this.closed) return Promise.reject(new Error(`the ${method} connection has closed`));
     const id = this.nextId++;
+    const onLateResult = options?.onLateResult;
     return new Promise<R>((resolve, reject) => {
       const timer = options?.timeoutMs === undefined ? undefined : setTimeout(() => {
         this.waiting.delete(id);
+        if (onLateResult) this.lateResults.set(id, result => onLateResult(result as R));
         reject(new AppServerRequestTimeoutError(this.peer, method));
       }, options.timeoutMs);
       this.waiting.set(id, {
@@ -193,6 +199,7 @@ export class AppServerClient {
       this.closed = true;
       const waiters = [...this.waiting.entries()];
       this.waiting.clear();
+      this.lateResults.clear();
       for (const [, waiter] of waiters) {
         clearTimeout(waiter.timer);
         waiter.reject(
@@ -216,7 +223,12 @@ export class AppServerClient {
     }
     if (typeof msg.id !== "number") return;
     const waiter = this.waiting.get(msg.id);
-    if (!waiter) return;
+    if (!waiter) {
+      const onLateResult = this.lateResults.get(msg.id);
+      this.lateResults.delete(msg.id);
+      if (!msg.error) onLateResult?.(msg.result);
+      return;
+    }
     this.waiting.delete(msg.id);
     clearTimeout(waiter.timer);
     if (msg.error) {

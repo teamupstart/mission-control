@@ -556,6 +556,13 @@ export function geminiCompactedSeed(summary: string): string {
   ].join("\n\n");
 }
 
+interface GeminiModeState {
+  current: string | null;
+  confirmed: string | null;
+  targets: Set<string>;
+  unconfirmedTargets: Set<string>;
+}
+
 /**
  * One embedded Gemini session: one `agy acp` process, one ACP session at a time.
  *
@@ -591,16 +598,17 @@ class GeminiSdkSession implements SdkSessionHandle {
   private controlActive = false;
   private recoveryError: Error | null = null;
   private modelOptions: ((reply: AcpConfigResponse) => void) | null = null;
-  private currentModeId: string | null = null;
   private requiresModeResponse = false;
   /** Prior writes can still produce notifications without a matching request id. */
-  private modeWrites: { targets: Set<string>; unconfirmedTargets: Set<string>; confirmed: string | null } = {
+  private modeWrites: GeminiModeState = {
+    current: null,
     targets: new Set(),
     unconfirmedTargets: new Set(),
     confirmed: null,
   };
   private onModeReport: ((modeId: string) => void) | null = null;
   private boundSessionId: string | null = null;
+  private boundModeState: GeminiModeState | null = null;
   private activity: string | null = null;
   /** A launch-time explanation, shown the first time the card settles. */
   private notice: string | null = null;
@@ -744,9 +752,13 @@ class GeminiSdkSession implements SdkSessionHandle {
     const modes = opened?.modes ?? null;
     const modeOption = modeConfigOption(opened);
     // Seed the new conversation before the model and billing work can yield to live updates.
-    this.currentModeId = modeOption?.currentValue || modes?.currentModeId || null;
     this.requiresModeResponse = modeOption !== undefined;
-    this.modeWrites = { targets: new Set(), unconfirmedTargets: new Set(), confirmed: null };
+    this.modeWrites = {
+      current: modeOption?.currentValue || modes?.currentModeId || null,
+      targets: new Set(),
+      unconfirmedTargets: new Set(),
+      confirmed: null,
+    };
     const currentModel = opened?.models?.currentModelId ?? null;
     let defaultEffort: ThinkingLevel | null;
     this.config = { ...this.config, selectedModels: new Set() };
@@ -811,17 +823,32 @@ class GeminiSdkSession implements SdkSessionHandle {
   private async selectMode(target: string): Promise<string | null> {
     const sessionId = this.requireSession();
     if (this.onModeReport) throw new Error("An Antigravity mode change is already in progress.");
-    const previouslyWritten = this.modeWrites.targets.has(target);
+    const writes = this.modeWrites;
+    const previouslyWritten = writes.targets.has(target);
     if (!this.requiresModeResponse && this.currentModeId === target &&
         (!previouslyWritten || this.modeWrites.confirmed === target)) return target;
     // Even a confirmed legacy write can leave a duplicate notification in flight.
     const requiresModeResponse = this.requiresModeResponse || previouslyWritten;
-    const modeBeforeWrite = this.currentModeId;
+    const modeBeforeWrite = this.currentModeId ?? writes.confirmed;
     let acknowledged = false;
     let sawReport = false;
     const confirmLegacyMode = () => {
-      this.modeWrites.targets.add(target);
-      this.modeWrites.confirmed = target;
+      writes.targets.add(target);
+      writes.confirmed = target;
+    };
+    const onLateResult = (reply: AcpConfigResponse) => {
+      if (this.stopped || this.retired.has(sessionId)) return;
+      const lastMode = writes.current ?? writes.confirmed;
+      const reportedMode = modeConfigOption(reply)?.currentValue;
+      if (lastMode === null || lastMode === reportedMode) return;
+      // The expired write may have taken effect after a later selection. Its reply
+      // cannot confirm a selection, and echoes of either mode cannot settle the conflict.
+      writes.targets.add(lastMode);
+      writes.targets.add(target);
+      if (typeof reportedMode === "string" && Object.hasOwn(MODE_LABELS, reportedMode)) {
+        writes.targets.add(reportedMode);
+      }
+      this.observeMode(null, { conversation: writes });
     };
     // Mode notifications carry no RPC id. A different mode can be an earlier switch's
     // delayed report, so wait for the requested mode or use the latest report at the deadline.
@@ -844,13 +871,13 @@ class GeminiSdkSession implements SdkSessionHandle {
           sessionId, configId: "mode", value: target,
         }, {
           timeoutMs: MODE_REQUEST_TIMEOUT_MS,
+          onLateResult,
           onResult: reply => {
             const modeId = modeConfigOption(reply)?.currentValue;
             if (typeof modeId !== "string" || !modeId) {
               throw new UnconfirmedModeError("Antigravity did not confirm the active mode in its response.");
             }
             // This reply supersedes unconfirmed writes. Notifications can still arrive from them.
-            const writes = this.modeWrites;
             for (const pending of writes.unconfirmedTargets) writes.targets.add(pending);
             writes.unconfirmedTargets.clear();
             writes.targets.add(target);
@@ -863,7 +890,10 @@ class GeminiSdkSession implements SdkSessionHandle {
         });
         return confirmed;
       }
-      await this.client.request(ACP_METHODS.sessionSetMode, { sessionId, modeId: target }, { timeoutMs: MODE_REQUEST_TIMEOUT_MS });
+      await this.client.request(ACP_METHODS.sessionSetMode, { sessionId, modeId: target }, {
+        timeoutMs: MODE_REQUEST_TIMEOUT_MS,
+        onLateResult,
+      });
       acknowledged = true;
       if (sawReport && this.currentModeId === target) {
         confirmLegacyMode();
@@ -913,24 +943,36 @@ class GeminiSdkSession implements SdkSessionHandle {
     }
   }
 
-  private observeMode(modeId: string | null, options?: { preserveConfirmation: true }): void {
-    if (!options?.preserveConfirmation && modeId !== this.modeWrites.confirmed) this.modeWrites.confirmed = null;
-    if (modeId === this.currentModeId) return;
-    this.currentModeId = modeId;
-    if (this.boundSessionId === this.sessionId) this.publishMode();
+  private get currentModeId(): string | null {
+    return this.modeWrites.current;
   }
 
-  private publishMode(): void {
-    const mode = this.config.permissionMode === "bypassPermissions"
+  private observeMode(modeId: string | null, options?: {
+    preserveConfirmation?: true;
+    conversation?: GeminiModeState;
+  }): void {
+    const writes = options?.conversation ?? this.modeWrites;
+    if (!options?.preserveConfirmation && modeId !== writes.confirmed) writes.confirmed = null;
+    if (modeId === writes.current) return;
+    writes.current = modeId;
+    if (writes === this.modeWrites && this.boundSessionId === this.sessionId) this.publishMode();
+  }
+
+  getEffectivePermissionMode = (): PermissionMode | null => {
+    return this.config.permissionMode === "bypassPermissions"
       ? "bypassPermissions"
-      : permissionModeFromAcp(this.currentModeId) ?? null;
-    this.out.emit({ kind: "permission_mode", mode });
+      : permissionModeFromAcp((this.boundModeState ?? this.modeWrites).current) ?? null;
+  };
+
+  private publishMode(): void {
+    this.out.emit({ kind: "permission_mode", mode: this.getEffectivePermissionMode() });
   }
 
   /** Tell the daemon which agy conversation this card is. */
   bind(cleared = false): void {
     const sessionId = this.requireSession();
     this.boundSessionId = sessionId;
+    this.boundModeState = this.modeWrites;
     this.recoveryError = null;
     const transcript = agyTranscriptPath(sessionId);
     const permissionMode = geminiAcpMode(this.config.permissionMode)
@@ -1339,8 +1381,9 @@ class GeminiSdkSession implements SdkSessionHandle {
       // committed only once it has the launch's model and mode. A refusal puts the old
       // conversation back exactly as it was and retires the replacement instead: the card
       // still names the old one, so the next prompt must go there, in its own mode.
+      const modeBeforeClear = this.currentModeId;
       const kept = {
-        sessionId: retiring, config: this.config, modelId: this.modelId, currentModeId: this.currentModeId,
+        sessionId: retiring, config: this.config, modelId: this.modelId,
         requiresModeResponse: this.requiresModeResponse, modeWrites: this.modeWrites, notice: this.notice,
       };
       this.sessionId = created.sessionId;
@@ -1348,6 +1391,7 @@ class GeminiSdkSession implements SdkSessionHandle {
         await this.configure(created);
       } catch (err) {
         Object.assign(this, kept);
+        if (this.currentModeId !== modeBeforeClear) this.publishMode();
         this.retired.add(created.sessionId);
         throw err;
       }
@@ -1518,9 +1562,9 @@ class GeminiSdkSession implements SdkSessionHandle {
         this.pendingStandingInstructions = old.pendingStandingInstructions;
         this.sessionId = old.sessionId;
         this.modelId = old.modelId;
-        this.currentModeId = old.currentModeId;
         this.requiresModeResponse = old.requiresModeResponse;
         this.modeWrites = old.modeWrites;
+        if (this.currentModeId !== old.currentModeId) this.publishMode();
         this.notice = old.notice;
         this.tools.clear();
       }

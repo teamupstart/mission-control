@@ -8,7 +8,7 @@
 | Base | `main` at `97de065a5` (v2 mod PR 9 of 9, [#2154](https://github.com/teamupstart/mission-control/pull/2154)), database schema 131 (`CURRENT_DATABASE_SCHEMA_VERSION` in `src/server/db.ts`). No setup check, setup task, nudge or `.agents/repo-facts.json` reader exists. |
 | Reused, not redesigned | Task creation, the `ship` kind and its Pull Request action, the home-session rules and `/dispatch` routes, the registration answer's additive blocks, the git helpers, the `repository-files` gatherer and its facts definition, the dispatch form's note pattern, and the required-skill gate (section 2). |
 | Not done here | No code. Phase 1 (the skill), FR-06 steps 3 to 5, the headless API wrappers and any CODEOWNERS edit are out of scope (section 9). |
-| Revision | 28. Answers repair round 23 of the Plan Validation workflow. What each revision changed is recorded in `phased-plan.md` sections 1 and 2 and in each phase file's audit record. |
+| Revision | 29. Records decision D8 (GitHub only in v1); revisions 4 to 28 answered the Plan Validation workflow's repair rounds. What each revision changed is recorded in `phased-plan.md` sections 1 and 2 and in each phase file's audit record. |
 
 ## 1. The answer in brief
 
@@ -17,7 +17,7 @@
 - **The setup task is a `ship` task.** Its contract already says implement, verify and stop, and Mission Control owns commit, push and the draft pull request; a new kind would add cost and no guarantee (4.3). Before any model turn the daemon refuses a second setup task, or one while a previous run's pull request is open.
 - **Dashboard.** A note in the new-task form, beside the standing-instructions note, for each attached repository that needs setup: "Start agent setup", "Not now" (7 days) and "Never for this repository". It never changes the user's own task: it files a separate one.
 - **CLI.** A row above the Claude Code prompt, drawn by the v2 mod from an optional `repoSetup` block on the registration answer, with the same three choices posted to one new `/dispatch/repo-setup` route. Section 5 is the contract Ife builds against (D3).
-- **Four pull requests, all by about 2026-12-23 (D5).** 3a (check, state, contract and read routes) first; then 2 (setup task), 3b (dashboard nudge) and 4 (CLI nudge) build in parallel, and 3b and 4 merge after 2. If time forces a cut, the order is 3a, 2, 3b, 4 and the cut comes from the end (D4).
+- **Four pull requests, all by about 2026-12-23 (D5).** 3a first; then 2, 3b and 4 in parallel, with 3b and 4 merging after 2; a forced cut drops from the end (D4). Q1 carries the staleness stamp (D6) and other git hosts (D8).
 
 ## 2. What exists today
 
@@ -47,7 +47,7 @@ Read on `main` at `97de065a5`, not assumed.
 Two consequences shape the design:
 
 - **The spec's mechanism, kept and adapted to D1.** FR-03 section 8 puts the check "in the Mission Control repository-files gatherer that already reads the facts file". As shipped, that gatherer reads only configured paths, is off by default and runs only inside shaping, so the check is a second entry point with fixed paths that the D1 triggers call (4.1). Section 8 is marked PROPOSED; Deepak should see this.
-- **The live spec lags two decisions.** FR-03 v4 still marks Q9 and Q10 PROPOSED. The brief records that Jordan decided both on 2026-12-11 ("with the defaults"). This plan treats them as decided; the spec text is Deepak's to update.
+- **The live spec lags two decisions.** FR-03 v4 still marks Q9 and Q10 PROPOSED. The brief records that Jordan decided both on 2026-12-11 ("with the defaults"). This plan treats them as decided; the spec text is Deepak's to update, along with D8 (GitHub only in v1, other hosts an open question for Q1).
 
 ## 3. Requirements
 
@@ -58,7 +58,7 @@ Two consequences shape the design:
 | R3 | The nudge offers a separate setup task next to the user's own task, never opens a pull request by itself, is dismissible, and is not the stalled-workflow nudge. | Brief; FR-03 section 8 |
 | R4 | A dismissal is stored per repository in Mission Control local state and keeps the nudge quiet for 7 days. | Q9, decided by Jordan 2026-12-11 |
 | R5 | No nudge for a directory that is not a git checkout; a "never ask for this repository" choice. | Q10, decided by Jordan 2026-12-11 |
-| R6 | The setup task runs the setup skill on the repository, as kind `ship` unless a better kind is justified; Mission Control opens a draft pull request (on GitHub; Start needs a GitHub origin, 4.3). | Brief; FR-03 section 4 |
+| R6 | The setup task runs the setup skill on the repository, as kind `ship` unless a better kind is justified; Mission Control opens a draft pull request (v1 is GitHub only, D8). | Brief; FR-03 section 4 |
 | R7 | The setup task first checks for an open pull request from a previous run and stops if one exists (no mass pull requests). | Brief; FR-02 2a.4 and section 5; FR-03 sections 4 and 8 |
 | R8 | The setup task never pushes to a default branch. | Brief; FR-03 section 2 step 6 |
 | R9 | Phase 4 is buildable by Jordan or Ife, with what Ife's side needs stated. | Brief |
@@ -175,7 +175,7 @@ This answers FR-03 Q6: `ship`, with no special casing of repository task skills,
    - its head branch starts with `harness/set-up-agent-context-in-`, the prefix Mission Control's git-fallback branch name (`harness/<slugify(title)>-<id>`) gives a setup task; a native lease names its own branch, which the other signals cover;
    - it adds, changes or deletes a setup file: `AGENTS.md` or `CLAUDE.md` at any depth, `.agents/repo-facts.json`, or anything under `.agents/memory/` (`isRepoSetupPath` in `src/shared/repo-setup.ts`). These are the only files the setup skill writes (FR-03 sections 2 and 3; assumption A3), and a setup run that changed nothing ends with no pull request (Foreman's empty-diff rule). So every open pull request a previous setup run produced changes at least one of them, from any machine, on any branch name, with or without the marker. This signal alone carries the guarantee; the other three name the run more precisely.
 
-   A match gives 409 `{ kind: "open-pr", url }`, nothing filed. If `gh` fails or times out for a GitHub repository, or returns 1000 pull requests (the list may be cut), the answer is 503 with the reason and nothing is filed: refusing is cheap, a duplicate pull request is not. With `origin` missing or not on GitHub, Mission Control has no supported way to see another machine's or host's setup pull request, so the answer is `unknown` and it fails closed: 503 with "Agent setup needs a GitHub origin to check for an earlier setup pull request", nothing filed ("No GitHub origin" below).
+   A match gives 409 `{ kind: "open-pr", url }`, nothing filed. If `gh` fails or times out for a GitHub repository, or returns 1000 pull requests (the list may be cut), the answer is 503 with the reason and nothing is filed: refusing is cheap, a duplicate pull request is not. v1 is GitHub only (D8): with `origin` missing or not on GitHub, Mission Control has no supported way to see another machine's or host's setup pull request, so the answer is `unknown` and it fails closed: 503 with "Agent setup needs a GitHub origin to check for an earlier setup pull request", nothing filed ("No GitHub origin" below).
 5. **Skill gate.** The setup skill must be enabled for the harness the task will run, through the required-skill pattern (`skillInvocationForAgent`): "Enable Skills and the setup skill before starting an agent setup task."
 6. **File.** `TaskManager.create` with kind `ship`, title `Set up agent context in {repoName}`, the task label `agent-setup`, an explicit `workflowId`: the operator's `ship` default (`taskDefaultWorkflowId` in `src/shared/task.ts`) when that workflow's current version has a session-action stage whose `completion.kind` is `pull_request`, and otherwise the built-in No-Mistakes Review (`NO_MISTAKES_REVIEW_WORKFLOW_ID` in `src/shared/builtin-workflow.ts`), so every setup task has a Pull Request action to open the draft pull request R6 promises, and the intent below. Then add its `repo_setup_tasks` row. With `start`, dispatch it through the same path the dashboard and `drafts.ts` use. What a refused launch leaves behind is in the refusal table below.
 
@@ -201,7 +201,7 @@ Every Start answer, 200, 409 or 503, carries `receipt` from `repoSetupReceipt`, 
 
 **Draft.** Whatever the workflow and `alwaysDraftPr`, phase 2 step 5 asks for a draft at creation and fails the stage on a setup pull request that is not one.
 
-**No GitHub origin.** Step 4 fails closed at filing and at every launch, so no setup task starts without one; the receipt says why, and Never quiets the nudge for such a repository. If `origin` changes after launch, the Pull Request stage still fails first, before any push, with "Agent setup opens its draft pull request on GitHub only; the changes are on the task branch", parking the run in Runs, Needs you.
+**No GitHub origin (D8).** v1 is GitHub only. Step 4 fails closed at filing and at every launch, so no setup task starts without one; the nudge still shows, the receipt says why, and Never quiets it. If `origin` changes after launch, the Pull Request stage's GitHub check stops the run before any push (phase 2 step 5). Other hosts are a Q1 question for Deepak.
 
 **Never pushing to a default branch (R8).** No kind has a git-level push guard today, and this plan does not add one: it would apply to every kind and needs its own design (section 9). The guarantee rests on five things:
 
@@ -377,6 +377,7 @@ Exit: the engine tests in section 5 pass; the bundle's allowed-call scan and `mc
 | Wed 12-16 to Tue 12-22 | 3b built from the 3a contract, merged after phase 2 (Jordan) |
 | Wed 12-16 to Wed 12-23 | Phase 4 built from the 3a contract, merged after phase 2 (Ife, D3) |
 | Fri 12-18 to Mon 12-28 | Deepak out (section 11) |
+| Q1 | Carries: the staleness stamp (D6) and other git hosts (D8), both with Deepak |
 
 ## 8. Dependencies and assumptions
 
@@ -398,6 +399,7 @@ Exit: the engine tests in section 5 pass; the bundle's allowed-call scan and `mc
 - `mctl` commands for the nudge (`mctl run` is still a stub).
 - Registering a `repository-files` gatherer by default, and anything Upstart-specific.
 - Updating the Commonroom spec, which is Deepak's (section 2 lists what it should say).
+- Setup for a repository whose `origin` is missing or not on GitHub: v1 is GitHub only (D8); other hosts are settled with Deepak in Q1.
 
 ## 10. Decisions
 
@@ -430,6 +432,8 @@ Adopted on 2026-12-12 in review `c88741fd-72c6-4685-9d94-ad31dfd91a3b`. The alte
 | D5 | What merges by about 2026-12-23 | All four phases. Not the recommended option: phase 4 must start when the 3a contract merges (target 2026-12-16) for this to hold. |
 | D6 | "Facts older than the standards version" | Ship the three presence checks in v1, declare `facts-stale` in the contract, and settle a stamp with Deepak in Q1 (recommended). |
 | D7 | After approval | Create the phased implementation plan: `phased-plan.md` and four phase files beside this plan, one task per phase. |
+
+D8, decided by Jordan on 2026-12-14 in review `6598bdda-1000-4849-bf92-de06fdae6d7a`: GitHub only in v1. Start refuses a repository whose `origin` is missing or not on GitHub (4.3), the nudge still shows, and other hosts are settled with Deepak in Q1.
 
 ## 11. Risks
 

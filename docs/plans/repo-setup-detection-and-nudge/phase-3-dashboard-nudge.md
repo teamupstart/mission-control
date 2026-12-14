@@ -83,6 +83,5 @@ Phase 4 renders the same copy and receipts from the same shared functions. Nothi
 
 ## 10. Cross-phase audit record
 
-- 2026-12-12, phasing: this phase starts on phase 1 and merges after phase 2, so D5's date holds while phase 2 is in review. The 503 "unavailable" receipt covers the interval.
 - 2026-12-12, phasing: the never list reads phase 1's `GET /api/repos/setup/never`, so this phase adds no route.
 - 2026-12-13, Plan Validation repair rounds 5 to 7, 10 to 13, 15 to 17, 20 and 23, each recorded in `phased-plan.md` section 2: they changed section 4, steps 3 (receipts and their dismissal) and 7 (docs), and the spec cases in section 7. The steps above are the current text.

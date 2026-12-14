@@ -22,7 +22,6 @@ import { readCheckProcessOwners } from './update-process-owners.mjs';
 import {
   appendFileSync,
   existsSync,
-  readFileSync,
   mkdirSync,
   realpathSync,
   renameSync,
@@ -30,9 +29,9 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { BUNDLE_COPY_ARGUMENTS } from "./app-bundle-swap.mjs";
-import { DAEMON_LABEL, plistExecutable, plistPathFor, resumeService, suspendService } from "./launchd-service.mjs";
+import { resumeService, suspendService } from "./launchd-service.mjs";
 import { readMigrationJson, validateMigrationPlan, updateMigrationReceipt, runMigration, recoverMigration, readMigrationJournal } from "./install-migration.mjs";
 import { migrationRuntimePorts } from "./migration-runtime.mjs";
 import { fileURLToPath } from "node:url";
@@ -45,6 +44,8 @@ import {
 export const UPDATE_OUTCOME_SCHEMA = 1;
 const PARENT_EXIT_TIMEOUT_MS = 120_000;
 const PARENT_POLL_MS = 250;
+/** The most often the progress dialog is redrawn for a changed text. */
+export const PROGRESS_REDRAW_MS = 2000;
 
 /**
  * How long the build may take before it is treated as hung.
@@ -207,6 +208,7 @@ export function realApplyOperations(
   logPath,
   installTimeoutMs = INSTALL_TIMEOUT_MS,
   displayProgress = showUpdateProgress,
+  clock = {now: Date.now, setTimeout, clearTimeout},
 ) {
   const mac = realMacAppOps(dirname(logPath));
   let closeProgress = null;
@@ -216,15 +218,32 @@ export function realApplyOperations(
   let lastWaiting = '';
   let requestPath = null;
   let requestPoll = null;
+  // Every redraw closes the native dialog and opens a new one, so a text that changes often would flash it. A
+  // changed text redraws at most once per PROGRESS_REDRAW_MS and the dialog always ends on the latest text. A
+  // person's own request to see progress (`revealProgress`) is never delayed.
+  let lastDraw = Number.NEGATIVE_INFINITY;
+  let redrawTimer = null;
+  const cancelRedraw = () => { if (redrawTimer !== null) { clock.clearTimeout(redrawTimer); redrawTimer = null; } };
   const revealProgress = () => {
+    cancelRedraw();
     closeProgress?.();
     progressHidden = false;
+    lastDraw = clock.now();
     closeProgress = displayProgress(progressMessage, undefined, () => { progressHidden = true; });
+  };
+  const scheduleRedraw = () => {
+    const wait = lastDraw + PROGRESS_REDRAW_MS - clock.now();
+    if (wait <= 0) { revealProgress(); return; }
+    // One pending redraw reads the latest text when it fires, so later changes need no second timer.
+    if (redrawTimer === null) {
+      redrawTimer = clock.setTimeout(() => { redrawTimer = null; if (!progressHidden && closeProgress) revealProgress(); }, wait);
+      redrawTimer.unref?.();
+    }
   };
   const progress = (message, nonce) => {
     if (message !== progressMessage) {
       progressMessage = message;
-      if (!progressHidden) revealProgress();
+      if (!progressHidden) scheduleRedraw();
     }
     if (nonce && !requestPath) {
       requestPath = updateProgressRequestPath(dirname(logPath), nonce);
@@ -238,7 +257,9 @@ export function realApplyOperations(
     return () => {
       if (requestPoll) { clearInterval(requestPoll); requestPoll = null; }
       if (requestPath) { rmSync(requestPath, {force: true}); requestPath = null; }
-      closeProgress?.(); closeProgress = null; progressMessage = ""; progressHidden = false;
+      // A redraw still pending when progress closes must never reopen it.
+      cancelRedraw();
+      closeProgress?.(); closeProgress = null; progressMessage = ""; progressHidden = false; lastDraw = Number.NEGATIVE_INFINITY;
     };
   };
   const log = (line) => {
@@ -375,15 +396,9 @@ export function realApplyOperations(
     resumeService: async (labels, appPath) => {
       if (!labels?.length) return;
       try {
-        // The jobs follow the app: when the installed bundle's binary is not the one a plist names, rewrite it.
-        const home = process.env.HOME;
-        let paths = {};
-        try {
-          const old = plistExecutable(readFileSync(plistPathFor(home, DAEMON_LABEL), "utf8"));
-          const executable = old ? join(appPath, "Contents", "MacOS", basename(old)) : null;
-          if (executable && existsSync(executable)) paths = { executable, appRoot: join(appPath, "Contents", "Resources", "app"), stateDir: dirname(logPath) };
-        } catch { /* keep the plists as they are */ }
-        const resumed = await resumeService({ home, labels, ...paths });
+        // The jobs follow the app: when the installed bundle's binary is not the one a plist names, the plist is
+        // rewritten for it, keeping the port and state home it already had.
+        const resumed = await resumeService({ home: process.env.HOME, labels, appPath });
         for (const failed of resumed.failures ?? []) log(`could not restart the background service job ${failed.label}: ${failed.message}`);
       } catch (error) { log(`could not restart the background service: ${error?.message ?? error}`); }
     },
@@ -404,7 +419,7 @@ export async function runApplyUpdate(args, ops = realApplyOperations(args.logPat
     // from MCP env settings in a second, unbounded temp handoff after it is consumed.
     const privateManifest = join(dirname(dirname(fileURLToPath(import.meta.url))), "migration-plan.json");
     if (resolve(args.migrationPlan) === privateManifest) rmSync(privateManifest, {force: true});
-    const ports = ops.migrationPorts?.(handoff) ?? migrationRuntimePorts(handoff);
+    const ports = ops.migrationPorts?.(handoff) ?? migrationRuntimePorts({...handoff, log: ops.log});
     ops.setProcessOwners?.(handoff.processOwners);
     const stopTarget = ports.stopTarget;
     ports.stopTarget = async (journal) => {
@@ -435,6 +450,10 @@ export async function runApplyUpdate(args, ops = realApplyOperations(args.logPat
       // bundle - see `inspectAppLaunches` for why that matters to the readiness window.
       await waitForSource();
       await ops.preflightAll([plan.source, plan.target]);
+    };
+    // The transaction stops the background service between the two: its jobs run from inside the bundle and
+    // launchd keeps them alive, so this wait cannot succeed while they run.
+    ports.waitForBundle = async () => {
       await ops.waitForBundle(plan.source);
       await ops.waitForBundle(plan.target);
       await ops.preflightAll([plan.source, plan.target]);

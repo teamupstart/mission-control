@@ -124,6 +124,12 @@ if (process.env.NODE_TEST_CONTEXT) {
   // state dir, instead of starting blind.
   process.env.MISSION_TEST_STATE = JSON.stringify(captured);
 
+  // No test worker, and no child it spawns, reaches the developer's real launchd: the update helper's real
+  // operations stop and start the background service, and a test that ran them once could stop a live one.
+  // `/usr/bin/false` answers every call with a failure (nothing loaded, nothing bootstrapped). A test that
+  // scripts launchd sets `MISSION_LAUNCHCTL_BIN` to its own fake, and an explicit value is never replaced.
+  if (!process.env.MISSION_LAUNCHCTL_BIN) process.env.MISSION_LAUNCHCTL_BIN = "/usr/bin/false";
+
   // The LOWEST-priority alias, on purpose. `envVar("HOME")` reads MISSION_ then FLEET_ then
   // HARNESS_, so seeding MISSION_HOME here would outrank the 128 files that name
   // HARNESS_HOME themselves - and an early attempt at this did exactly that, stealing the

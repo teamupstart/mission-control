@@ -13,6 +13,7 @@ export interface MigrationJournal {
   failure?: string;
   inventory: unknown; targetProcess: ProcessRecord | null;
   retainedSwap?: {path: string; pid: number; revision: string} | null;
+  service?: {state: 'stopped' | 'restarted-from-target' | 'restarted-from-source'; jobs: string[]};
 }
 export interface MigrationPolicy { home?: string; systemDirectory?: string }
 export const MIGRATION_PROTOCOL: number;
@@ -21,6 +22,8 @@ export const MIGRATION_ACK: string;
 export const MIGRATION_LAUNCH: string;
 export const MIGRATION_STAGES: string[];
 export const MIGRATION_TIMEOUT_MS: number;
+export const SERVICE_STATES: readonly string[];
+export const SERVICE_STOP_ADVICE: string;
 export function readMigrationJson(path: string): any;
 export function atomicMigrationJson(path: string, value: unknown): void;
 export function receiptDigest(receipt: InstallReceipt): string;
@@ -41,7 +44,14 @@ export function withMigrationLock<T>(stateDirectory: string, action: (owner: Pro
 export interface MigrationPorts {
   helperReady?(journal: MigrationJournal): void | Promise<void>;
   inventory?: unknown; checkpoint?: (stage: string) => void;
-  waitForParent(): Promise<void>; waitForDaemonExit(): Promise<void>;
+  waitForParent(): Promise<void>; waitForDaemonExit(journal?: MigrationJournal): Promise<void | boolean>;
+  /** Waits for the bundle to empty, after the service has been stopped. Optional: `waitForParent` may do both. */
+  waitForBundle?(): Promise<void>;
+  /** The background service. All optional: a port set without them leaves the service alone. */
+  suspendService?(): Promise<{jobs: string[]; failures: Array<{label: string; message: string}>}>;
+  stopService?(labels: readonly string[]): Promise<{ok: boolean; failures: Array<{label: string; message: string}>}>;
+  resumeService?(labels: readonly string[], appPath: string): Promise<{ok: boolean; failures: Array<{label: string; message: string}>} | void>;
+  log?: (line: string) => void;
   launchTarget(plan: MigrationPlan): Promise<ProcessRecord>; waitForReady(journal: MigrationJournal): Promise<void>;
   stopTarget(journal: MigrationJournal): Promise<void>; launchSource(source: string): Promise<void>;
 }

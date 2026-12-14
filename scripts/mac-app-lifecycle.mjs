@@ -156,9 +156,10 @@ const registered = (rows, bundle, pid) => rows.some((row) => row.id === APP_ID &
  * this only when such a process exists (see `inspectAppLaunches` for why that budget matters).
  *
  * The environment can hold credentials (a dispatched MCP server's carries its daemon bearer).
- * It is tested for the one flag and discarded, never stored, returned, logged or put in an error.
+ * It is tested for the one flag and for the background service's ownership marker (`SERVICE_MARKER_KEY`) and
+ * discarded, never stored, returned, logged or put in an error: only two booleans leave.
  *
- * Returns pid -> {nodeMode, argv}. A pid missing from the map was no longer running; one whose
+ * Returns pid -> {nodeMode, argv, service}. A pid missing from the map was no longer running; one whose
  * arguments could not be read is not Node mode, which keeps it the caller's conservative answer.
  */
 function readProcessModes(ops, pids) {
@@ -167,7 +168,9 @@ function readProcessModes(ops, pids) {
     const record = ops.processArguments ? ops.processArguments(pid) : null;
     if (record === undefined) continue;
     const flag = record?.env.find((entry) => entry.startsWith("ELECTRON_RUN_AS_NODE="));
-    modes.set(pid, {nodeMode: Boolean(flag && flag.length > "ELECTRON_RUN_AS_NODE=".length), argv: record?.argv ?? []});
+    // Like the flag, the background service's ownership marker is tested for and discarded: only the boolean leaves.
+    const service = Boolean(record?.env.some((entry) => entry.startsWith(`${SERVICE_MARKER_KEY}=`)));
+    modes.set(pid, {nodeMode: Boolean(flag && flag.length > "ELECTRON_RUN_AS_NODE=".length), argv: record?.argv ?? [], service});
   }
   return modes;
 }
@@ -643,6 +646,14 @@ async function poll(ops, timeout, check, message) {
   throw new Error(typeof message === "function" ? message() : message);
 }
 
+/** Which of the service's two jobs a Node-mode process is, from the script it runs; null for anything else. */
+function serviceRole(argv) {
+  const script = basename(argv[1] ?? "");
+  if (script === "index.mjs") return "daemon";
+  if (script === "foreman-worker.mjs") return "Foreman worker";
+  return null;
+}
+
 /**
  * One unowned bundle holder, for a person. `mode` is its `readProcessModes` entry, when the last
  * poll read one; `parent` is its parent's row from the same snapshot. The command line is tested
@@ -656,11 +667,15 @@ async function describeBundleHolder(row, bundle, ops, mode, parent) {
     if (result.code === 0) args = result.stdout;
   } catch { /* The executable still identifies a helper below. */ }
   const orphaned = row.ppid === 1 ? " whose parent already exited" : "";
+  // The service's own jobs are what launchd keeps alive inside the bundle, and launchd is their parent (pid 1), so
+  // "whose parent already exited" would hide the one fact a person can act on. The marker identifies them.
+  const role = mode?.nodeMode && mode.service ? serviceRole(mode.argv) : null;
+  if (role) return `pid ${row.pid} (the background service ${role} running under launchd is still running; turn the service off, retry the update, then turn it back on)`;
   if (args.includes(CHECK_SUPERVISOR_MARKER)) return `pid ${row.pid} (a workflow check${orphaned} is still running)`;
   // Name who started it, which is what a person can act on: the terminal session or tool that
   // runs a script on this app's runtime, not the app itself.
-  if (mode?.nodeMode) return orphaned || !parent
-    ? `pid ${row.pid} (a script on Mission Control's bundled Node${orphaned || " whose parent could not be identified"} is still running)`
+  if (mode?.nodeMode) return row.ppid === 1 || !parent
+    ? `pid ${row.pid} (a script on Mission Control's bundled Node${row.ppid === 1 ? " whose parent is launchd" : " whose parent could not be identified"} is still running)`
     : `pid ${row.pid} (a script ${basename(parent.executable)} runs on Mission Control's bundled Node is still running)`;
   return `pid ${row.pid} (${basename(row.executable)}${orphaned} is still running)`;
 }
@@ -695,6 +710,9 @@ export async function waitForBundleExit(bundle, ops, timeout = 120_000, onWaitin
     return candidates.find((owner) => owner.fingerprint === fingerprint);
   };
   const describe = (row) => `${row.pid} (${row.executable}; ${row.work}; parent ${row.ppid}; state ${row.state})`;
+  // No scheduler state: it flips between polls, every text change closes and reopens the native dialog, and a
+  // person cannot act on it.
+  const describeWaiting = (row) => `${row.pid} (${row.executable}; ${row.work}; parent ${row.ppid})`;
   let timedOut = false;
   try {
     await poll(ops, timeout, async (budget) => {
@@ -723,7 +741,7 @@ export async function waitForBundleExit(bundle, ops, timeout = 120_000, onWaitin
           signalled.set(signalKey, {signal, at: ops.now()});
         } catch { /* Reinspect exit/identity on the next poll; report a persistent blocker. */ }
       }
-      if (remaining.length) onWaiting?.(`Waiting for background work to stop: ${remaining.map(describe).join(", ")}. Mission Control is cleaning up owned work and will reopen automatically.`);
+      if (remaining.length) onWaiting?.(`Waiting for background work to stop: ${remaining.map(describeWaiting).join(", ")}. Mission Control is cleaning up owned work and will reopen automatically.`);
       return remaining.length === 0;
     }, () => { timedOut = true; return "Mission Control bundle processes did not exit."; });
   } catch (error) {
@@ -732,7 +750,9 @@ export async function waitForBundleExit(bundle, ops, timeout = 120_000, onWaitin
     const holders = await Promise.all(named.map((row) => ownerOf(row)
       ? `pid ${describe(row)}` : describeBundleHolder(row, bundle, ops, modes.get(row.pid), snapshot.find((parent) => parent.pid === row.ppid))));
     const more = remaining.length - named.length;
-    const unverified = named.some((row) => !ownerOf(row)) ? "; work ownership could not be verified" : "";
+    // A service job is identified by its marker, so it is never reported as unverified.
+    const identified = (row) => ownerOf(row) || (modes.get(row.pid)?.nodeMode && modes.get(row.pid).service && serviceRole(modes.get(row.pid).argv));
+    const unverified = named.some((row) => !identified(row)) ? "; work ownership could not be verified" : "";
     throw new Error(`Mission Control bundle processes did not exit: ${holders.join("; ")}${more ? `; and ${more} more` : ""}${unverified}. Mission Control will reopen the previous build automatically.`);
   }
 }

@@ -17,6 +17,7 @@ import { APP_BUNDLE_NAME, BUNDLE_COPY_ARGUMENTS, SYSTEM_APPS_DIR, reserveRenamed
 import { inspectInstallDirectory, installDirectoryProblem } from "./install-destination.mjs";
 import { acquireHelperLock, releaseHelperLock, realHelperLockOperations, parseClaimEntryName, HELPER_LOCK_DIR_NAME } from "./update-lock.mjs";
 import { sanitizeDiagnostic } from "./update-diagnostic.mjs";
+import { DAEMON_LABEL, FOREMAN_LABEL, SERVICE_LABELS } from "./launchd-service.mjs";
 
 export const MIGRATION_PROTOCOL = 1;
 export const MIGRATION_JOURNAL = "install-migration.json";
@@ -24,6 +25,13 @@ export const MIGRATION_ACK = "install-migration-ready.json";
 export const MIGRATION_LAUNCH = "install-migration-launch.json";
 export const MIGRATION_STAGES = ["prepared", "target-staged", "target-ready", "receipt-committed", "repair-required", "complete", "restored", "target-launching", "source-backed-up", "target-staging"];
 export const MIGRATION_TIMEOUT_MS = 120_000;
+/**
+ * Where the opt-in background service is, as this attempt left it. The journal records the jobs the attempt
+ * stopped and which build they were last started from, so a restore or a crash recovery stops exactly what the
+ * attempt started and starts it again from whichever app is installed, and the startup check can tell the
+ * service's daemon from any other one on the port.
+ */
+export const SERVICE_STATES = ["stopped", "restarted-from-target", "restarted-from-source"];
 const NONCE = /^[a-f0-9]{64}$/;
 const SHA = /^[a-f0-9]{40}$/;
 const MAX_JOURNAL_BYTES = 256 * 1024;
@@ -269,6 +277,7 @@ export function readMigrationJournal(stateDirectory, policy) {
   validateMigrationPlan(journal.plan, policy);
   const processRecord = (record) => record && Number.isInteger(record.pid) && record.pid > 0 && typeof record.identity === "string" && record.identity.length > 0 && record.identity.length < 8192;
   if (journal.plan.stateDirectory !== realpathSync(stateDirectory) || !MIGRATION_STAGES.includes(journal.stage) || !processRecord(journal.owner) || !["helper", "recovery"].includes(journal.ownerRole) || (journal.targetProcess !== null && !processRecord(journal.targetProcess)) || !validRepairs(journal.repairs)) throw new Error("Invalid migration journal.");
+  if (journal.service !== undefined && !validServiceRecord(journal.service)) throw new Error("Invalid background service record in the migration journal.");
   const retained = journal.retainedSwap;
   if (retained !== undefined && retained !== null) {
     if (journal.plan.kind !== "in-place" || !Number.isSafeInteger(retained.pid) || retained.pid < 1 ||
@@ -277,6 +286,71 @@ export function readMigrationJournal(stateDirectory, policy) {
     if (retained.path !== paths.previous && retained.path !== paths.failed) throw new Error("Invalid retained swap path.");
   }
   return journal;
+}
+
+/** A journal naming a job this product does not own, or a state it never writes, is refused rather than acted on. */
+function validServiceRecord(service) {
+  return service !== null && typeof service === "object" && SERVICE_STATES.includes(service.state) && Array.isArray(service.jobs) &&
+    service.jobs.length <= SERVICE_LABELS.length && new Set(service.jobs).size === service.jobs.length &&
+    service.jobs.every((label) => SERVICE_LABELS.includes(label));
+}
+
+const JOB_NAMES = {[DAEMON_LABEL]: "daemon", [FOREMAN_LABEL]: "Foreman"};
+export const SERVICE_STOP_ADVICE = "Turn the background service off (Settings > Setup > Background service, or mctl service uninstall), retry the update, then turn it back on.";
+const jobNames = (failures) => failures.map((failure) => `the background service ${JOB_NAMES[failure.label] ?? failure.label}`).join(" and ");
+
+function persistJournal(journal) {
+  atomicMigrationJson(join(journal.plan.stateDirectory, MIGRATION_JOURNAL), journal);
+}
+
+/**
+ * The attempt's first stop: ask launchd which of the service's jobs are loaded, boot them out, and record them
+ * durably BEFORE anything waits for the bundle or the daemon port. A job that will not stop is still recorded (the
+ * rollback starts it again) and fails the attempt with a message that names it and says how to clear it.
+ */
+async function stopServiceFirst(journal, ports) {
+  if (!ports.suspendService) return;
+  const { jobs, failures } = await ports.suspendService();
+  journal.service = { state: "stopped", jobs: [...jobs] };
+  persistJournal(journal);
+  ports.checkpoint?.("service-stopped");
+  if (failures.length) throw new Error(`${jobNames(failures)} did not stop. ${SERVICE_STOP_ADVICE}`);
+}
+
+/**
+ * Before a rollback waits on the bundle: stop what this attempt started from the new build, and only that. Never
+ * asks launchd what is installed, so with no recorded job it asks nothing.
+ */
+async function stopServiceForRestore(journal, ports) {
+  const service = journal.service;
+  if (!service?.jobs.length || service.state !== "restarted-from-target" || !ports.stopService) return;
+  const { failures } = await ports.stopService(service.jobs);
+  if (failures.length) throw new Error(`${jobNames(failures)} did not stop. ${SERVICE_STOP_ADVICE}`);
+  service.state = "stopped";
+  persistJournal(journal);
+}
+
+/**
+ * Start the recorded jobs from `appPath`. The state is written first: a crash after launchd has started a job but
+ * before the record would leave a service running from a build nothing knew about. A refusal is reported and never
+ * fails the attempt - the app attaches to the service and loads a job that is missing.
+ */
+async function startService(journal, ports, appPath, state) {
+  const service = journal.service;
+  if (!service?.jobs.length || !ports.resumeService) return;
+  service.state = state;
+  persistJournal(journal);
+  const resumed = await ports.resumeService(service.jobs, appPath);
+  for (const failure of resumed?.failures ?? []) ports.log?.(`could not start the background service job ${failure.label}: ${failure.message}`);
+}
+
+/** A committed attempt leaves a healthy service alone: only a job that is not loaded is loaded, from the new app. */
+async function settleCommittedService(journal, ports) {
+  const service = journal.service;
+  if (!service?.jobs.length || !ports.resumeService) return;
+  if (service.state === "stopped") return startService(journal, ports, journal.plan.target, "restarted-from-target");
+  const resumed = await ports.resumeService(service.jobs, journal.plan.target);
+  for (const failure of resumed?.failures ?? []) ports.log?.(`could not start the background service job ${failure.label}: ${failure.message}`);
 }
 
 function validRepairs(repairs) {
@@ -456,7 +530,11 @@ export async function runMigration(plan, ports, { policy, lock } = {}) {
     try {
       await ports.helperReady?.(journal);
       await ports.waitForParent();
-      await ports.waitForDaemonExit();
+      // The app is gone. The service's jobs run from inside the bundle and launchd keeps them alive, so neither
+      // wait below can succeed until they are stopped.
+      await stopServiceFirst(journal, ports);
+      await ports.waitForBundle?.();
+      await ports.waitForDaemonExit(journal);
       if (plan.kind === "in-place") journal.retainedSwap = stageInPlaceTarget(plan, publish);
       else if (plan.kind === "rename") stageRenameTarget(plan, publish);
       else stageMigrationTarget(plan, { policy, checkpoint: ports.checkpoint });
@@ -464,6 +542,8 @@ export async function runMigration(plan, ports, { policy, lock } = {}) {
       // A crash after spawning but before recording the PID must never look like
       // an attempt that did not launch. The target also publishes its own identity.
       validateMigrationTarget(plan);
+      // The new build is in place: its service comes back before the app does, so the app attaches to it.
+      await startService(journal, ports, plan.target, "restarted-from-target");
       publish("target-launching");
       journal.targetProcess = await ports.launchTarget(plan);
       ports.checkpoint?.("target-launched");
@@ -500,12 +580,23 @@ export async function runMigration(plan, ports, { policy, lock } = {}) {
       catch { /* Diagnostics must not prevent rollback; restoration still writes durable state. */ }
       try { await restoreMigration(journal, ports, policy, error); }
       catch (recoveryError) {
+        // The previous app was never replaced (the bundle never emptied, a job would not stop): it must not be left
+        // without the service this attempt took away from it.
+        await restartServiceFromUntouchedSource(journal, ports);
         const message = recordMigrationRecoveryFailure(journal, `${String(error.message ?? error)} Recovery failed: ${String(recoveryError.message ?? recoveryError)}`);
         return {committed: false, journal, error: message};
       }
       return { committed: false, journal, error: String(error.message ?? error) };
     }
   }, lock);
+}
+
+async function restartServiceFromUntouchedSource(journal, ports) {
+  try {
+    if (journal.service?.state === "stopped" && existsSync(journal.plan.source) && sameSourceBundle(journal.plan)) {
+      await startService(journal, ports, journal.plan.source, "restarted-from-source");
+    }
+  } catch { /* The app loads a missing job when it opens. */ }
 }
 
 function recordMigrationRecoveryFailure(journal, message) {
@@ -543,6 +634,7 @@ export async function restoreMigration(journal, ports, policy, cause = journal.f
   if (receiptDigest(migrationReceipt(plan.stateDirectory)) !== receiptDigest(plan.oldReceipt)) throw new Error("The receipt changed. Recovery left both bundles untouched; inspect the installation before retrying.");
   requireUnchangedSource(plan);
   // The port must prove PID plus start/command identity before signalling anything.
+  await stopServiceForRestore(journal, ports);
   await ports.stopTarget(journal);
   requireUnchangedSource(plan);
   if (ownsMigrationTarget(plan)) rmSync(plan.target, { recursive: true, force: true });
@@ -556,6 +648,7 @@ export async function restoreMigration(journal, ports, policy, cause = journal.f
     message: migrationRollbackMessage("The personal installation did not commit.", cause, "The retained system app and previous receipt are unchanged. Check the update log, then prepare the update again."),
   });
   requireUnchangedSource(plan);
+  await startService(journal, ports, plan.source, "restarted-from-source");
   await ports.launchSource(plan.source);
 }
 
@@ -563,6 +656,7 @@ async function restoreInPlace(journal, ports, cause) {
   const {plan} = journal;
   validateMigrationPlan(plan);
   if (!receiptUnchanged(plan)) throw new Error("The receipt changed; recovery preserved all material");
+  await stopServiceForRestore(journal, ports);
   await ports.stopTarget(journal);
   let current = null;
   try { current = inspectBundle(plan.target).digest; } catch { /* Interrupted rename may leave no destination. */ }
@@ -579,6 +673,8 @@ async function restoreInPlace(journal, ports, cause) {
   atomicMigrationJson(join(plan.stateDirectory, "update-outcome.json"), {schema: 1, result: "failure",
     targetVersion: plan.targetIdentity.version, recordedAt: new Date().toISOString(),
     message: migrationRollbackMessage("The update did not commit.", cause, "The previous app and exact installation receipt were preserved.")});
+  // The restored app's service starts while the journal can still record it, and before the app reopens.
+  await startService(journal, ports, plan.source, "restarted-from-source");
   // Older apps cannot parse protocol 2. Archive only after verified restoration and
   // durable outcome, before launching the old reader. Keep backup and diagnostics.
   ensureBackupDirectory(plan);
@@ -596,8 +692,16 @@ export async function recoverMigration(stateDirectory, ports, { policy, lock } =
     if (!owner.identity) throw new Error("Could not identify the recovery owner.");
     await ports.helperReady?.(journal);
     await ports.waitForParent?.();
-    await ports.waitForDaemonExit?.();
-    if (!migrationIsCommitted(journal, migrationReceipt(stateDirectory))) {
+    const committed = migrationIsCommitted(journal, migrationReceipt(stateDirectory));
+    // An attempt that did not commit stops what it started from the new build before anything waits on the bundle.
+    // A committed one leaves its running service alone.
+    if (!committed) {
+      try { await stopServiceForRestore(journal, ports); }
+      catch (error) { throw new Error(recordMigrationRecoveryFailure(journal, `Recovery failed: ${String(error.message ?? error)}`)); }
+    }
+    await ports.waitForBundle?.();
+    await ports.waitForDaemonExit?.(journal);
+    if (!committed) {
       if (["receipt-committed", "repair-required"].includes(journal.stage)) throw new Error("The committed personal receipt changed. Reinstall the personal app; do not restore the older system runtime.");
       try { await restoreMigration(journal, ports, policy); }
       catch (error) { throw new Error(recordMigrationRecoveryFailure(journal, `Recovery failed: ${String(error.message ?? error)}`)); }
@@ -605,6 +709,7 @@ export async function recoverMigration(stateDirectory, ports, { policy, lock } =
     }
     validateMigrationTarget(journal.plan);
     if (journal.plan.kind === "rename") retireRenameSource(journal.plan);
+    await settleCommittedService(journal, ports);
     journal.owner = owner;
     journal.ownerRole = "recovery";
     journal.stage = journal.plan.kind === "in-place" ? "complete" : "receipt-committed";
@@ -681,6 +786,7 @@ async function restoreRename(journal, ports, cause) {
   const {plan} = journal;
   validateMigrationPlan(plan);
   if (!receiptUnchanged(plan) || !sameSourceBundle(plan) || inspectBundle(plan.source).digest !== plan.sourceDigest) throw new Error("The old-name installation changed; recovery preserved both apps");
+  await stopServiceForRestore(journal, ports);
   await ports.stopTarget(journal);
   if (lstatSync(plan.target, {throwIfNoEntry: false})) {
     const expectedIdentity = migrationTargetDirectoryIdentity(plan);
@@ -692,6 +798,7 @@ async function restoreRename(journal, ports, cause) {
   atomicMigrationJson(join(plan.stateDirectory, "update-outcome.json"), {schema: 1, result: "failure",
     targetVersion: plan.targetIdentity.version, recordedAt: new Date().toISOString(),
     message: migrationRollbackMessage("The app-name migration did not commit.", cause, "The previous app and exact receipt are unchanged.")});
+  await startService(journal, ports, plan.source, "restarted-from-source");
   ensureBackupDirectory(plan);
   renameSync(join(plan.stateDirectory, MIGRATION_JOURNAL), join(dirname(plan.backup), "restored-journal.json"));
   rmSync(join(plan.stateDirectory, MIGRATION_ACK), {force: true});

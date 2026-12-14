@@ -307,6 +307,34 @@ test('enrollment refuses a different managed destination without changing either
   assert.equal(readFileSync(join(f.stateDirectory, 'keep-state'), 'utf8'), 'untouched operator fixture');
 });
 
+test('the command-line installer asks the person to quit, stops the service, waits for the bundle, and frees the state lock before the restarted daemon needs it', async t => {
+  const f = fixture(t);
+  await installBinary(f.args, f.ports);
+  nextRelease(f);
+  const ports = replacementPorts(t, f);
+  t.mock.method(console, 'log', (message: string) => { ports.events.push('say:' + String(message).slice(0, 4)); });
+  ports.acquireState = () => { ports.events.push('probe-acquire'); return () => { ports.events.push('probe-release'); }; };
+  Object.assign(ports.runtime, {
+    suspendService: async () => { ports.events.push('service-stop'); return {jobs: ['com.mission-control.foreman', 'com.mission-control.daemon'], failures: []}; },
+    resumeService: async () => { ports.events.push('service-start'); return {ok: true, failures: []}; },
+  });
+  await installBinary(f.args, ports);
+  // The probe of the state lock is held across the swap and let go before either app's service starts, so the
+  // restarted daemon can take the lock.
+  assert.deepEqual(ports.events, ['say:Quit', 'service-stop', 'probe-acquire', 'probe-release', 'service-start', 'launch']);
+});
+test('when the daemon on the port is the restarted service the installer takes no probe of the state lock, which that daemon holds', async t => {
+  const f = fixture(t);
+  await installBinary(f.args, f.ports);
+  nextRelease(f);
+  const ports = replacementPorts(t, f);
+  let probes = 0;
+  ports.acquireState = () => { probes += 1; return () => {}; };
+  ports.runtime.waitForDaemonExit = (async () => true) as never;
+  await installBinary(f.args, ports);
+  assert.equal(probes, 0, 'an accepted service daemon legitimately holds the lock');
+  // The ordinary path, where a probe is taken, is pinned by the installer-order test above.
+});
 test('unreadable, newer, foreign and symlink receipts never authorize replacement', t => {
   const f = fixture(t); const path = join(f.stateDirectory, 'install-receipt.json');
   for (const value of ['broken', JSON.stringify({schema: 999}), JSON.stringify({schema: 1, repo: 'foreign/repo'})]) {

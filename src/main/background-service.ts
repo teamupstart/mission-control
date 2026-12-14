@@ -3,10 +3,10 @@ import { dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BASE_URL, resolveStateDir } from "@shared/harness-runtime.mjs";
 import {
-  DAEMON_LABEL, classifyPlist, installService, installedEndpoint, plistPathFor, restartService, resumeService, serviceStatus, uninstallService,
+  DAEMON_LABEL, classifyPlist, installService, installedEndpoint, plistExecutable, plistPathFor, restartService, resumeService, serviceStatus, uninstallService,
   type AppPaths, type InstallResult, type Launchd, type ServiceStatus,
 } from "../../scripts/launchd-service.mjs";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { daemonBaseUrl } from "../mod/daemon-link.ts";
 
 /**
@@ -20,6 +20,8 @@ export interface ServiceEnv {
   home?: string;
   /** Tests replace launchctl. */
   ld?: Launchd;
+  /** The app this process is running from, when it is an installed bundle: a service whose app is gone follows it. */
+  appPath?: string;
   /** Whether the daemon answers on its port; tests replace it. */
   health?: () => Promise<boolean>;
 }
@@ -100,8 +102,23 @@ export async function installBackgroundService(e: ServiceEnv, options: { replace
   return installService({ home: serviceHome(e), ...app.app, ...(e.ld ? { ld: e.ld } : {}), ...(options.replaceLegacy ? { replaceLegacy: true } : {}) });
 }
 
-/** Load an installed job that is not loaded, leaving a running one alone: a healthy daemon is not restarted for a missing Foreman. */
-export const loadMissingServiceJobs = (e: ServiceEnv) => resumeService({ home: serviceHome(e), ...(e.ld ? { ld: e.ld } : {}) });
+/**
+ * Load an installed job that is not loaded, leaving a running one alone: a healthy daemon is not restarted for a missing Foreman.
+ *
+ * This is also how a service that an update left stopped heals itself when the installed app opens. When the app the
+ * jobs name no longer exists (the app was renamed or moved), they are pointed at this app first, keeping their port and
+ * state home. An app is never taken over from a live one: a plist whose app still exists is loaded as it is.
+ */
+export const loadMissingServiceJobs = (e: ServiceEnv) => {
+  const home = serviceHome(e);
+  let appPath: string | undefined;
+  try {
+    const text = readFileSync(plistPathFor(home, DAEMON_LABEL), "utf8");
+    const executable = plistExecutable(text);
+    if (e.appPath && classifyPlist(text) === "owned" && executable && !existsSync(executable)) appPath = e.appPath;
+  } catch { /* nothing installed */ }
+  return resumeService({ home, ...(e.ld ? { ld: e.ld } : {}), ...(appPath ? { appPath } : {}) });
+};
 export const uninstallBackgroundService = (e: ServiceEnv) => uninstallService({ home: serviceHome(e), ...(e.ld ? { ld: e.ld } : {}) });
 export const restartBackgroundService = (e: ServiceEnv) => restartService({ home: serviceHome(e), ...(e.ld ? { ld: e.ld } : {}) });
 

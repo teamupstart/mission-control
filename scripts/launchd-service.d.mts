@@ -35,4 +35,6 @@ export function installService(options: AppPaths & { home: string; ld?: Launchd;
 export function uninstallService(options: { home: string; ld?: Launchd; sleep?: (ms: number) => Promise<void> }): Promise<{ ok: boolean; removed: string[]; failures: JobFailure[] }>;
 export function restartService(options: { home: string; ld?: Launchd }): Promise<{ ok: boolean; failures: JobFailure[] }>;
 export function suspendService(options: { home: string; ld?: Launchd; sleep?: (ms: number) => Promise<void>; failures?: JobFailure[] }): Promise<string[]>;
-export function resumeService(options: { home: string; labels?: readonly string[]; ld?: Launchd } & Partial<AppPaths>): Promise<{ ok: boolean; failures: JobFailure[] }>;
+export function resumeService(options: { home: string; labels?: readonly string[]; ld?: Launchd; appPath?: string }): Promise<{ ok: boolean; failures: JobFailure[] }>;
+export function stopServiceJobs(options: { labels: readonly string[]; ld?: Launchd; sleep?: (ms: number) => Promise<void> }): Promise<{ ok: boolean; failures: JobFailure[] }>;
+export function retargetedExecutable(text: string | null, appPath: string): string | null;

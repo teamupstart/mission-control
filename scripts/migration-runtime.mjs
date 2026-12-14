@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import { createConnection } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { processIdentity, processIsAlive } from "./update-lock.mjs";
+import { DAEMON_LABEL, launchd, resumeService, stopServiceJobs, suspendService } from "./launchd-service.mjs";
 import {
   MIGRATION_ACK, MIGRATION_LAUNCH, MIGRATION_JOURNAL, MIGRATION_TIMEOUT_MS, atomicMigrationJson,
   readMigrationJson, readMigrationJournal, migrationIsCommitted, migrationReceipt,
@@ -53,6 +54,43 @@ export function migrationPortOccupied(port) {
 }
 
 /**
+ * Whether the one daemon on the port is the background service's, restarted from the new build by this attempt.
+ *
+ * All of these must hold, and nothing else is accepted: the journal records that this attempt restarted the jobs from
+ * the new build; the pid answering `/api/health` is the pid launchd runs for the daemon job; and that process runs from
+ * inside the new app. A daemon from any other app, one started by hand, or the previous build's service fails one.
+ */
+export async function serviceDaemonOwnsPort({ journal, port, mac = realMacAppOps(), ld = launchd(), probe = fetch }) {
+  const service = journal?.service;
+  if (service?.state !== "restarted-from-target" || !service.jobs.includes(DAEMON_LABEL)) return false;
+  try {
+    const response = await probe(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(1000) });
+    if (!response.ok) return false;
+    const health = await response.json();
+    if (health?.service !== "mission-control" || health.ok !== true || !Number.isInteger(health.pid)) return false;
+    const job = await ld.print(DAEMON_LABEL);
+    if (!job.loaded || job.pid !== health.pid) return false;
+    const processes = await mac.run("/bin/ps", ["-axww", "-o", "pid=,ppid=,stat=,comm="]);
+    if (processes.code !== 0) return false;
+    const root = `${canonicalPath(journal.plan.target)}/Contents/`;
+    return parseAppProcesses(processes.stdout).some((row) => row.pid === health.pid && !/[TZUX]/.test(row.state) && canonicalPath(row.executable).startsWith(root));
+  } catch { return false; }
+}
+
+function canonicalPath(path) {
+  try { return realpathSync(path); } catch { return path; }
+}
+
+/**
+ * Whether anything else holds the daemon port. With a service restarted from the new build recorded, the port is also
+ * not held while that daemon is still starting (free) or is the one `serviceDaemonOwnsPort` accepts.
+ */
+export async function daemonPortBlocked(options) {
+  if (!(await migrationPortOccupied(options.port))) return false;
+  return !(await serviceDaemonOwnsPort(options));
+}
+
+/**
  * Open the migration app, giving the launchd sweep the migration's own budget.
  *
  * The sweep (`assertSafeAppLaunch`) is the expensive step, and a step that runs out of time
@@ -71,11 +109,26 @@ async function openMigrationApp(bundle, args, mac, stateDirectory = process.env.
   if (result.code !== 0) throw new Error("LaunchServices could not open the migration app.");
 }
 
-export function migrationRuntimePorts({ parent, port, inventory, checkpoint, timeout = MIGRATION_TIMEOUT_MS, mac = realMacAppOps() }) {
+export function migrationRuntimePorts({ parent, port, inventory, checkpoint, timeout = MIGRATION_TIMEOUT_MS, mac = realMacAppOps(), ld = launchd(), home = process.env.HOME, log, probe }) {
   return {
-    inventory, checkpoint,
+    inventory, checkpoint, log,
+    // The background service's jobs, as the transaction asks for them. The first stop is the only one that asks
+    // launchd what is installed; a restore stops only what the journal recorded.
+    suspendService: async () => { const failures = []; return { jobs: await suspendService({ home, ld, failures }), failures }; },
+    stopService: (labels) => stopServiceJobs({ labels, ld }),
+    resumeService: (labels, appPath) => resumeService({ home, labels, ld, appPath }),
     waitForParent: () => boundedMigrationWait(() => !sameMigrationProcess(parent), "The system app did not exit before migration. Close it and retry.", {timeout}),
-    waitForDaemonExit: () => boundedMigrationWait(async () => !await migrationPortOccupied(port), "A background Mission Control daemon is still running. Stop it, then retry the update.", {timeout}),
+    // Resolves true when the port is held by the service's own daemon, restarted from the new build, which the
+    // caller must not treat as a daemon to wait out.
+    waitForDaemonExit: async (journal) => {
+      let accepted = false;
+      await boundedMigrationWait(async () => {
+        if (!(await migrationPortOccupied(port))) return true;
+        accepted = await serviceDaemonOwnsPort({ journal, port, mac, ld, ...(probe ? { probe } : {}) });
+        return accepted;
+      }, "A background Mission Control daemon is still running. Stop it, then retry the update.", {timeout});
+      return accepted;
+    },
     launchTarget: async (plan) => {
       await openMigrationApp(plan.target, ["--mission-migration", plan.nonce], mac, plan.stateDirectory);
       let launched;
@@ -170,7 +223,8 @@ export function verifyMigrationAssets(bundle) {
 export const MIGRATION_IN_PROGRESS_NOTICE = "Mission Control is installing an update. It will reopen on its own when the update finishes.";
 
 /** The main entry calls this before its ordinary single-instance/redirect decision. */
-export async function migrationStartupGate({ stateDirectory, runningBundle, nonce, port, policy, timeout = MIGRATION_TIMEOUT_MS }) {
+/** `verifyAssets` and `portCheck` (launchd, process table, health probe) are seams for tests; production uses the defaults. */
+export async function migrationStartupGate({ stateDirectory, runningBundle, nonce, port, policy, timeout = MIGRATION_TIMEOUT_MS, verifyAssets = verifyMigrationAssets, portCheck = {} }) {
   if (!existsSync(join(stateDirectory, MIGRATION_JOURNAL))) {
     if (nonce) throw new Error("The migration launch has no matching transaction.");
     return { proceed: true, committed: false, fresh: false };
@@ -218,8 +272,12 @@ export async function migrationStartupGate({ stateDirectory, runningBundle, nonc
     if (realpathSync(runningBundle) !== join(realpathSync(dirname(plan.target)), basename(plan.target))) throw new Error("The migration target resolves to another app.");
     recordMigrationLaunch(plan);
     if (!sameMigrationProcess(journal.owner)) throw new Error("The migration helper exited. Reopen the system app to recover the interrupted update.");
-    verifyMigrationAssets(plan.target);
-    if (await migrationPortOccupied(port)) throw new Error("A previous daemon still owns the runtime port. Migration readiness was refused.");
+    verifyAssets(plan.target);
+    // With the service restarted from this build the daemon may still be binding the port; any other daemon on it is
+    // refused, so wait out only the service's own startup.
+    if (journal.service?.state === "restarted-from-target") {
+      await boundedMigrationWait(async () => !(await daemonPortBlocked({ journal, port, ...portCheck })), "A previous daemon still owns the runtime port. Migration readiness was refused.", { timeout });
+    } else if (await migrationPortOccupied(port)) throw new Error("A previous daemon still owns the runtime port. Migration readiness was refused.");
     const identity = processIdentity(process.pid);
     if (!identity) throw new Error("The personal app could not prove its process identity.");
     atomicMigrationJson(join(stateDirectory, MIGRATION_ACK), {

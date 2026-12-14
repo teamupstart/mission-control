@@ -203,6 +203,9 @@ test("no folder offered any more is withdrawn, carrying the offer without one", 
 test("an uncounted fresh scan cannot confirm a count the card showed", () => {
   assert.deepEqual(folderPressOutcome(folderAt("/work/code", 2), freshOffer(folderAt("/work/code", null))),
     { kind: "unconfirmed", reason: null, transient: true, reachedDaemon: true });
+  // A different folder that cannot be counted is unconfirmed too, not a changed offer to press.
+  assert.deepEqual(folderPressOutcome(folderAt("/work/code", 2), freshOffer(folderAt("/work/other", null))),
+    { kind: "unconfirmed", reason: null, transient: true, reachedDaemon: true });
 });
 
 test("a failed read is unconfirmed, and only a failure that may clear is called transient", () => {

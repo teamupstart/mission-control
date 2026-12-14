@@ -1,6 +1,7 @@
 // `mctl ls` and the presentation layer every later mctl command reuses. Commands run through the
 // CLI's injectable IO and fetch seam against a fake daemon, which shapes its answer with the real
 // row builder, filter and order of `GET /dispatch/sessions`.
+import { resolve as resolvePath } from "node:path";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -84,7 +85,8 @@ function fakeDaemon(daemon: Daemon, calls: string[] = []): NonNullable<CliIo["fe
       }
     }
     const repoFilters = query.repo
-      ? { names: query.repo.filter((r) => !repoFilterIsPath(r)).map((r) => r.toLowerCase()), roots: query.repo.filter(repoFilterIsPath) }
+      ? { names: query.repo.filter((r) => !repoFilterIsPath(r)).map((r) => r.toLowerCase()), // The kernel collapses `..` when it walks the path; the fake does that last step.
+      roots: query.repo.filter(repoFilterIsPath).map((r) => resolvePath(r)) }
       : null;
     const needsYou = new Set(daemon.needsYou ?? []);
     const residentName = (taskId: string) => daemon.residents?.[taskId] ?? null;
@@ -404,12 +406,12 @@ test("the presentation layer: tables fit and never wrap, times are relative, cho
   assert.equal(parseArgs(["-o", "a", "-o", "b"], [{ name: "output", short: "o", takesValue: true }]).ok, false, "a single-value flag is given once");
 });
 
-test("a relative --repo path is resolved against the caller's directory before it is sent", async () => {
+test("a relative --repo path is anchored at the caller's directory, segments kept, before it is sent", async () => {
   const calls: string[] = [];
   const h = harness(fakeDaemon(ALL_THREE, calls), { cwd: "/work" });
   assert.equal(await runCli(["ls", "--repo", "./other-repo", "--repo", "../work/mission-control", "--repo", "plain-name", "--repo", "~/code/x"], h.io), 0);
   const sent = new URL(calls[0]!).searchParams.getAll("repo");
-  assert.deepEqual(sent.slice(0, 3), ["/work/other-repo", "/work/mission-control", "plain-name"], "paths are absolute, names untouched");
+  assert.deepEqual(sent.slice(0, 3), ["/work/./other-repo", "/work/../work/mission-control", "plain-name"], "paths are absolute with their segments kept for the daemon, names untouched");
   const withHome = harness(fakeDaemon(ALL_THREE, calls), { cwd: "/work", env: { MISSION_API_TOKEN: "t", HOME: "/home/me" } });
   await runCli(["ls", "--repo", "~/code/x"], withHome.io);
   assert.deepEqual(new URL(calls[1]!).searchParams.getAll("repo"), ["/home/me/code/x"]);

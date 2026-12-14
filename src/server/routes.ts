@@ -505,7 +505,7 @@ import {
   interruptUnsupportedWhy,
   workQueueBlockedReason,
 } from "@shared/harness-capabilities.ts";
-import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS } from "@shared/types.ts";
+import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS, type AgentType } from "@shared/types.ts";
 import {
   STANDING_INSTRUCTIONS_MAX_KEY_LENGTH,
   STANDING_INSTRUCTIONS_MAX_LENGTH,
@@ -2100,7 +2100,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.use("*", copilotToolGate(registry));
 
   // Headless mode (FR-05): every `/dispatch/*` route, gated by the `headless-mode` flag.
-  registerHomeDispatchRoutes(app, deps, requireLoopback);
+  registerHomeDispatchRoutes(app, deps, requireLoopback, {
+    check: (data) => checkDispatch(data),
+    create: (data) => createTaskFromDispatch(data, undefined, undefined, true),
+  });
   // Headless setup for the desktop app: one readiness read and the setup actions, gated by the same flag.
   registerHeadlessSetupRoutes(app);
   registerBackgroundServiceRoutes(app);
@@ -10696,21 +10699,23 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
   }
 
-  async function createTaskFromDispatch(
+  type DispatchRefusal = { ok: false; status: 400 | 404 | 409 | 503; body: Record<string, unknown> };
+  type CheckedDispatch = {
+    ok: true;
+    repoRoot: string;
+    extraRepoRoots: string[];
+    agent: AgentType;
+    creationPolicy: ReturnType<typeof tasks.prepareCreationPolicy>;
+  };
+
+  /**
+   * Every check a dispatch meets before a task exists, in the order the dispatch form meets
+   * them. `createTaskFromDispatch` runs it and then files the task; `mctl run --dry-run` runs it
+   * alone, so a preview and a real run can never disagree about what is refused.
+   */
+  async function checkDispatch(
     data: TypeOf<typeof DispatchSchema>,
-    workUnit?: TaskWorkUnitSource,
-    /**
-     * A write that must land with the task row or not at all: run inside the transaction that
-     * creates the task, and a throw from it rolls the task back. Only for a backlog task, so
-     * nothing is launched before the transaction commits; `tasks.create` does publish the task
-     * to the registry inside it, so a rolled-back creation removes that entry again.
-     */
-    alongside?: (task: Task) => void,
-    operatorRequest = false,
-  ): Promise<{ ok: true; task: Task } | { ok: false; status: 400 | 404 | 409 | 503; body: Record<string, unknown> }> {
-    if (alongside && !data.backlog) {
-      throw new Error("createTaskFromDispatch: a write alongside the task row needs a backlog task, so nothing launches before it commits");
-    }
+  ): Promise<CheckedDispatch | DispatchRefusal> {
     const prepared = await prepareTaskRepositories({
       primary: data.repoRoot,
       extras: data.extraRepoRoots,
@@ -10752,6 +10757,28 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         ?? grillFirstDispatchBlock({ kind: data.kind, agent, grillFirst });
       if (planBlock) return { ok: false, status: 409, body: { error: planBlock } };
     }
+    return { ok: true, repoRoot, extraRepoRoots, agent, creationPolicy };
+  }
+
+  async function createTaskFromDispatch(
+    data: TypeOf<typeof DispatchSchema>,
+    workUnit?: TaskWorkUnitSource,
+    /**
+     * A write that must land with the task row or not at all: run inside the transaction that
+     * creates the task, and a throw from it rolls the task back. Only for a backlog task, so
+     * nothing is launched before the transaction commits; `tasks.create` does publish the task
+     * to the registry inside it, so a rolled-back creation removes that entry again.
+     */
+    alongside?: (task: Task) => void,
+    operatorRequest = false,
+  ): Promise<{ ok: true; task: Task } | { ok: false; status: 400 | 404 | 409 | 503; body: Record<string, unknown> }> {
+    if (alongside && !data.backlog) {
+      throw new Error("createTaskFromDispatch: a write alongside the task row needs a backlog task, so nothing launches before it commits");
+    }
+    const checked = await checkDispatch(data);
+    if (!checked.ok) return checked;
+    const { repoRoot, extraRepoRoots, agent, creationPolicy } = checked;
+    const { workflowId } = creationPolicy;
     try {
       const create = () => tasks.create(
         { ...data, agent, repoRoot, extraRepoRoots, workflowId },

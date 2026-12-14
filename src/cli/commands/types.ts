@@ -88,6 +88,13 @@ export interface CliIo {
   ackTimeoutMs?: number;
   /** How `mctl open` shows a link. Absent means nothing can open one. */
   opener?: LinkOpener;
+  /** Waits `ms` milliseconds; a real timer when absent. Tests inject one that advances their clock instead. */
+  sleep?: (ms: number) => Promise<void>;
+  /**
+   * Subscribes to the person's Ctrl-C while a command waits, and answers how to stop listening.
+   * Absent means this process has no way to hear one, so a command waits to its end.
+   */
+  onInterrupt?: (handler: () => void) => () => void;
   /** The HTTP client a daemon-calling command uses; the global `fetch` when absent. Tests inject their own. */
   fetch?: (url: string, init?: RequestInit) => Promise<Response>;
 }

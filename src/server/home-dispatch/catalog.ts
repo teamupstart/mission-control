@@ -16,7 +16,7 @@ import { effortPickerLevels } from "@shared/harness-capabilities.ts";
 import { HARNESS_MODEL_CATALOG, modelLabel } from "@shared/model.ts";
 import { BUILTIN_RESIDENT_PROFILE_ID_PREFIX } from "@shared/residents.ts";
 import { TASK_KIND_INFO } from "@shared/task.ts";
-import { AGENT_TYPES, DEFAULT_TASK_KIND, type TaskKind } from "@shared/types.ts";
+import { AGENT_TYPES, DEFAULT_TASK_KIND, type AgentType, type TaskKind } from "@shared/types.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { getAppConfig, setAppConfig } from "../db.ts";
 import { resolveDispatchModel } from "../harnesses.ts";
@@ -80,7 +80,31 @@ export function workflowsCatalog(facts: WorkflowsFacts, ledger: Record<string, s
   };
 }
 
-export function modelsCatalog(): CatalogByName["models"] {
+/** One model a provider offers: its catalog id and the label a person reads. */
+export interface ModelChoice {
+  id: string;
+  label: string;
+}
+
+/**
+ * The models each provider offers a dispatch right now: the dashboard's aggregate catalog, so a Pi
+ * or Codex model discovered from this installation is offered and accepted here as it is in the
+ * dashboard. Falls back to the shipped choices when the service is absent or fails, as the
+ * dashboard does.
+ */
+export async function liveModelChoices(deps: Pick<HomeDispatchDeps, "modelCatalogs">): Promise<Record<AgentType, readonly ModelChoice[]>> {
+  const choices: Record<AgentType, readonly ModelChoice[]> = { claude: [], codex: [], pi: [], gemini: [] };
+  let live: Awaited<ReturnType<NonNullable<HomeDispatchDeps["modelCatalogs"]>["getCatalogs"]>> | null = null;
+  try {
+    live = (await deps.modelCatalogs?.getCatalogs()) ?? null;
+  } catch {
+    live = null;
+  }
+  for (const agent of AGENT_TYPES) choices[agent] = live ? live[agent].choices : HARNESS_MODEL_CATALOG[agent];
+  return choices;
+}
+
+export function modelsCatalog(choices?: Record<AgentType, readonly ModelChoice[]>): CatalogByName["models"] {
   return {
     providers: AGENT_TYPES.map((agent) => {
       const fallback = resolveDispatchModel(agent, null, null, DEFAULT_TASK_KIND);
@@ -88,7 +112,7 @@ export function modelsCatalog(): CatalogByName["models"] {
       return {
         slug: agent,
         name: AGENT_IDENTITY[agent].label,
-        models: HARNESS_MODEL_CATALOG[agent].map((choice) => ({
+        models: (choices?.[agent] ?? HARNESS_MODEL_CATALOG[agent]).map((choice) => ({
           slug: choice.id,
           name: choice.label,
           default: fallback !== null && (choice.id === fallback || choice.label === defaultLabel),
@@ -203,8 +227,10 @@ async function gather(
       };
       return (ledger) => workflowsCatalog(facts, ledger);
     }
-    case "models":
-      return () => modelsCatalog();
+    case "models": {
+      const choices = await liveModelChoices(deps);
+      return () => modelsCatalog(choices);
+    }
     case "personas": {
       const personas = deps.personas?.list() ?? [];
       return (ledger) => personasCatalog(personas, ledger);

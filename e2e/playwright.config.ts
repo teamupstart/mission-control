@@ -24,6 +24,12 @@ if (!process.env[ROOT_ENV]) {
   if (cache && cache.includes("node_modules/.cache/")) pruneStaleFiles(cache, { maxAgeMs: 7 * 24 * 60 * 60_000 });
 }
 
+// Specs run the update helper's real operations, which stop and restart the background service
+// through launchctl against the plists under the real `HOME`. `/usr/bin/false` makes every call
+// read as "not loaded", so no spec, worker or daemon it boots can stop the developer's own running
+// service. The same default as `test/setup-state.mjs`; a spec that scripts launchctl passes its own.
+process.env.MISSION_LAUNCHCTL_BIN = "/usr/bin/false";
+
 /**
  * Browser-level end-to-end tests, run separately from `npm test`.
  *

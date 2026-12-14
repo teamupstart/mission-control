@@ -36,3 +36,5 @@ export function uninstallService(options: { home: string; ld?: Launchd; sleep?: 
 export function restartService(options: { home: string; ld?: Launchd }): Promise<{ ok: boolean; failures: JobFailure[] }>;
 export function suspendService(options: { home: string; ld?: Launchd; sleep?: (ms: number) => Promise<void>; failures?: JobFailure[] }): Promise<string[]>;
 export function resumeService(options: { home: string; labels?: readonly string[]; ld?: Launchd } & Partial<AppPaths>): Promise<{ ok: boolean; failures: JobFailure[] }>;
+export function resumeServiceAt(options: { home: string; labels: readonly string[]; appPath: string; ld?: Launchd }): Promise<{ ok: boolean; failures: JobFailure[] }>;
+export function serviceRoleOfScript(script: unknown): "daemon" | "foreman" | null;

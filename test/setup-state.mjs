@@ -146,6 +146,12 @@ if (process.env.NODE_TEST_CONTEXT) {
   // sentence reach OpenAI or Jev. No test may: a test that needs a key sets one itself.
   delete process.env.OPENAI_API_KEY;
   delete process.env.TYPESAFE_API_KEY;
+  // The update helper stops and restarts the background service through launchctl, against the
+  // plists under the real `HOME`, and a test that runs the helper with its real operations would
+  // boot out the developer's own running service. `/usr/bin/false` answers every call with a
+  // failure and no output, which `launchd-service.mjs` reads as "not loaded": a stop stops nothing
+  // and a start is refused. A test that needs a scripted launchctl sets its own after this line.
+  process.env.MISSION_LAUNCHCTL_BIN = "/usr/bin/false";
   // Gemini CLI's settings, skills and chats live under `GEMINI_CLI_HOME` (or the home directory
   // when it is unset), and Mission Control reads its user settings to answer whether the machine
   // registers Mission's MCP server. Pointed inside this worker's root, so no test reads the

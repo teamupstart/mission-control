@@ -597,7 +597,17 @@ old bundle is clear when another process row is malformed.
 
 The shared bundle wait also opens blocker-specific progress for legacy updates without a
 migration handoff, and closes that wait's dialog on completion or failure. Transaction updates
-keep their existing progress dialog through the installation.
+keep their existing progress dialog through the installation. A native dialog cannot change its
+text, so each new message replaces the dialog, and the helper redraws it at most once every two
+seconds, always ending on the latest text. The blocker text leaves out each process's scheduler
+state, which changes between polls without anything changing for the person reading it. A
+process with launchd (pid 1) as its parent is described as one: the background service's own
+jobs by name, and another script on the bundled Node as "whose parent is launchd", because a
+LaunchAgent may run it.
+
+The background service's jobs run from the bundle, so the transaction stops them before any bundle
+wait and starts them again from the installed bundle; see
+[the background service](background-service.md#updates-and-rollback).
 
 Opening the app during an in-place update requests progress from the same helper, including
 after Hide, then promptly exits the transient launch. This request does not change the journal,

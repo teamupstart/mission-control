@@ -13,6 +13,8 @@ export interface MigrationJournal {
   failure?: string;
   inventory: unknown; targetProcess: ProcessRecord | null;
   retainedSwap?: {path: string; pid: number; revision: string} | null;
+  /** The background service jobs this transaction stopped, and which bundle it last resumed them from. */
+  service?: {labels: string[]; resumed: null | 'source' | 'target'};
 }
 export interface MigrationPolicy { home?: string; systemDirectory?: string }
 export const MIGRATION_PROTOCOL: number;
@@ -41,7 +43,13 @@ export function withMigrationLock<T>(stateDirectory: string, action: (owner: Pro
 export interface MigrationPorts {
   helperReady?(journal: MigrationJournal): void | Promise<void>;
   inventory?: unknown; checkpoint?: (stage: string) => void;
-  waitForParent(): Promise<void>; waitForDaemonExit(): Promise<void>;
+  waitForParent(): Promise<void>; waitForDaemonExit(journal?: MigrationJournal): Promise<void>;
+  /** Waits for both bundles to empty, after the background service has been stopped. */
+  waitForBundles?(): Promise<void>;
+  /** Stops the background service and returns the labels of the jobs that were loaded. */
+  suspendService?(): Promise<string[]>;
+  /** Brings `labels` back, running from `appPath`. */
+  resumeService?(labels: string[], appPath: string): Promise<void>;
   launchTarget(plan: MigrationPlan): Promise<ProcessRecord>; waitForReady(journal: MigrationJournal): Promise<void>;
   stopTarget(journal: MigrationJournal): Promise<void>; launchSource(source: string): Promise<void>;
 }

@@ -22,7 +22,6 @@ import { readCheckProcessOwners } from './update-process-owners.mjs';
 import {
   appendFileSync,
   existsSync,
-  readFileSync,
   mkdirSync,
   realpathSync,
   renameSync,
@@ -30,9 +29,9 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { BUNDLE_COPY_ARGUMENTS } from "./app-bundle-swap.mjs";
-import { DAEMON_LABEL, plistExecutable, plistPathFor, resumeService, suspendService } from "./launchd-service.mjs";
+import { resumeServiceAt, suspendService } from "./launchd-service.mjs";
 import { readMigrationJson, validateMigrationPlan, updateMigrationReceipt, runMigration, recoverMigration, readMigrationJournal } from "./install-migration.mjs";
 import { migrationRuntimePorts } from "./migration-runtime.mjs";
 import { fileURLToPath } from "node:url";
@@ -203,6 +202,16 @@ export function openAppForRelaunch(appPath, nonce, spawn = spawnSync) {
   }
 }
 
+/**
+ * The shortest time between two redraws of the update progress dialog.
+ *
+ * A native dialog cannot change its text, so a new message closes it and opens another, which a person
+ * sees as a new popup. A wait that names its blockers changes that text whenever one starts or exits,
+ * and a run of short-lived processes used to open a dialog several times a second. The latest message is
+ * still the one shown: a change inside the interval is drawn once the interval ends.
+ */
+export const PROGRESS_REDRAW_INTERVAL_MS = 2000;
+
 export function realApplyOperations(
   logPath,
   installTimeoutMs = INSTALL_TIMEOUT_MS,
@@ -216,15 +225,25 @@ export function realApplyOperations(
   let lastWaiting = '';
   let requestPath = null;
   let requestPoll = null;
+  let lastReveal = -Infinity;
+  let pendingReveal = null;
   const revealProgress = () => {
+    clearTimeout(pendingReveal); pendingReveal = null;
     closeProgress?.();
     progressHidden = false;
+    lastReveal = Date.now();
     closeProgress = displayProgress(progressMessage, undefined, () => { progressHidden = true; });
+  };
+  // A message change redraws at most once per interval; a request to see the dialog is never delayed.
+  const redrawProgress = () => {
+    const wait = lastReveal + PROGRESS_REDRAW_INTERVAL_MS - Date.now();
+    if (wait <= 0) revealProgress();
+    else pendingReveal ??= setTimeout(() => { pendingReveal = null; if (!progressHidden) revealProgress(); }, wait);
   };
   const progress = (message, nonce) => {
     if (message !== progressMessage) {
       progressMessage = message;
-      if (!progressHidden) revealProgress();
+      if (!progressHidden) redrawProgress();
     }
     if (nonce && !requestPath) {
       requestPath = updateProgressRequestPath(dirname(logPath), nonce);
@@ -236,6 +255,7 @@ export function realApplyOperations(
       }, 100);
     }
     return () => {
+      clearTimeout(pendingReveal); pendingReveal = null;
       if (requestPoll) { clearInterval(requestPoll); requestPoll = null; }
       if (requestPath) { rmSync(requestPath, {force: true}); requestPath = null; }
       closeProgress?.(); closeProgress = null; progressMessage = ""; progressHidden = false;
@@ -375,15 +395,8 @@ export function realApplyOperations(
     resumeService: async (labels, appPath) => {
       if (!labels?.length) return;
       try {
-        // The jobs follow the app: when the installed bundle's binary is not the one a plist names, rewrite it.
-        const home = process.env.HOME;
-        let paths = {};
-        try {
-          const old = plistExecutable(readFileSync(plistPathFor(home, DAEMON_LABEL), "utf8"));
-          const executable = old ? join(appPath, "Contents", "MacOS", basename(old)) : null;
-          if (executable && existsSync(executable)) paths = { executable, appRoot: join(appPath, "Contents", "Resources", "app"), stateDir: dirname(logPath) };
-        } catch { /* keep the plists as they are */ }
-        const resumed = await resumeService({ home, labels, ...paths });
+        // The jobs follow the app: when the installed bundle's binary is not the one a plist names, it is rewritten.
+        const resumed = await resumeServiceAt({ home: process.env.HOME, labels, appPath });
         for (const failed of resumed.failures ?? []) log(`could not restart the background service job ${failed.label}: ${failed.message}`);
       } catch (error) { log(`could not restart the background service: ${error?.message ?? error}`); }
     },
@@ -405,6 +418,10 @@ export async function runApplyUpdate(args, ops = realApplyOperations(args.logPat
     const privateManifest = join(dirname(dirname(fileURLToPath(import.meta.url))), "migration-plan.json");
     if (resolve(args.migrationPlan) === privateManifest) rmSync(privateManifest, {force: true});
     const ports = ops.migrationPorts?.(handoff) ?? migrationRuntimePorts(handoff);
+    // The helper's own service operations, which write to update.log, for every stop and resume the
+    // transaction makes: before its bundle waits, before the target launches, and around a restore.
+    if (ops.suspendService) ports.suspendService = ops.suspendService;
+    if (ops.resumeService) ports.resumeService = ops.resumeService;
     ops.setProcessOwners?.(handoff.processOwners);
     const stopTarget = ports.stopTarget;
     ports.stopTarget = async (journal) => {
@@ -425,15 +442,14 @@ export async function runApplyUpdate(args, ops = realApplyOperations(args.logPat
       if (args.attemptDirectory && ["complete", "restored"].includes(recovered?.stage)) finishHelper(args.attemptDirectory);
       return {ok: recovered?.stage === "complete", message: null};
     }
-    const waitForSource = ports.waitForParent;
-    ports.waitForParent = async () => {
-      // The acknowledged parent is still quitting. Its runningboard job and
-      // Foreground registration can disappear at different times, so inspecting
-      // them now can mistake our own shutdown for a persistent launch conflict.
-      //
-      // Each checkpoint asks about both bundles from one sweep, rather than one sweep per
-      // bundle - see `inspectAppLaunches` for why that matters to the readiness window.
-      await waitForSource();
+    // The acknowledged parent is still quitting when `waitForParent` returns. Its runningboard job
+    // and Foreground registration can disappear at different times, so inspecting them any earlier
+    // can mistake our own shutdown for a persistent launch conflict. The transaction stops the
+    // background service between the two ports, since its jobs would hold either bundle open.
+    //
+    // Each checkpoint asks about both bundles from one sweep, rather than one sweep per
+    // bundle - see `inspectAppLaunches` for why that matters to the readiness window.
+    ports.waitForBundles = async () => {
       await ops.preflightAll([plan.source, plan.target]);
       await ops.waitForBundle(plan.source);
       await ops.waitForBundle(plan.target);

@@ -10,6 +10,7 @@ import { stagingPaths } from '../scripts/app-bundle-swap.mjs';
 import { prepareStagedInstall, prepareSourceUpdate, installStagedApp, inspectBundle, requireInstallSpace } from '../scripts/install-staged-app.mjs';
 import { prepareInPlaceInstall, runMigration, recoverMigration, migrationReceipt, readMigrationJournal, validateMigrationPlan, atomicMigrationJson, MIGRATION_JOURNAL, type MigrationJournal } from '../scripts/install-migration.mjs';
 import { cleanupHelperSnapshots } from '../scripts/update-helper-runtime.mjs';
+import { migrationRuntimePorts } from '../scripts/migration-runtime.mjs';
 import { realApplyOperations, runApplyUpdate } from '../scripts/apply-update.mjs';
 import { processIdentity } from '../scripts/update-lock.mjs';
 import { ensureNativeStateLockAddon } from './helpers/native-state-lock.ts';
@@ -107,6 +108,44 @@ test('detached migration waits for its identified parent before checking launch 
   assert.deepEqual(events, [plan.source, plan.target]);
   assert.equal(readFileSync(f.receiptPath, 'utf8'), f.oldBytes);
   assert.equal(existsSync(plan.target), false);
+});
+
+test('the detached helper stops the background service after its parent exits and before any bundle check', async t => {
+  const f = fixture(t);
+  const plan = prepareInPlaceInstall({descriptor: f.descriptor, stateDirectory: f.stateDirectory});
+  const parent = spawn(process.execPath, ['-e', 'process.stdin.resume()'], {stdio: ['pipe', 'ignore', 'ignore']});
+  t.after(() => {if (parent.exitCode === null) parent.kill();});
+  const pid = parent.pid!;
+  const identity = processIdentity(pid);
+  assert.ok(identity);
+  const handoff = join(f.stateDirectory, 'handoff.json');
+  atomicMigrationJson(handoff, {plan, parent: {pid, identity}, port: 59999});
+  const logPath = join(f.stateDirectory, 'update.log');
+  const quit = setTimeout(() => parent.stdin.end(), 250);
+  t.after(() => clearTimeout(quit));
+  const events: string[] = [];
+  const ops = {...realApplyOperations(logPath, undefined, () => () => {}),
+    suspendService: async () => {
+      // Its jobs hold the bundle, so stopping it after the bundle wait is the reported failure.
+      events.push(parentIsRunning(pid) ? 'suspend before parent exit' : 'suspend');
+      return ['com.mission-control.foreman', 'com.mission-control.daemon'];
+    },
+    resumeService: async (labels: string[], appPath: string) => { events.push(`resume ${labels.length} at ${appPath === plan.source ? 'source' : appPath}`); },
+    preflightAll: async () => {
+      events.push('bundle check');
+      throw new Error('Mission Control bundle processes did not exit');
+    },
+  };
+  const result = await runApplyUpdate({sourceClone: plan.oldReceipt.sourceClone!, targetTag: 'v1.26.0',
+    appPath: plan.source, sourceApp: plan.source, targetApp: plan.target, parentPid: pid,
+    stateDirectory: f.stateDirectory, logPath, stagedBundle: plan.stagedBundle,
+    stagedRevision: plan.stagedRevision, migrationPlan: handoff}, {...ops, migrationPorts: (h: {plan: unknown; parent: {pid: number; identity: string}; port: number}) => ({
+      ...migrationRuntimePorts(h), launchSource: async () => { events.push('reopen previous'); },
+    })});
+  assert.equal(result.ok, false);
+  // The restore's second stop finds nothing new to stop, and the first stop's jobs come back first.
+  assert.deepEqual(events, ['suspend', 'bundle check', 'suspend', 'resume 2 at source', 'reopen previous']);
+  assert.equal(readFileSync(f.receiptPath, 'utf8'), f.oldBytes);
 });
 
 test('detached migration treats an exited but unreaped parent as gone', async t => {

@@ -136,6 +136,8 @@ int main(void) {
     expect(shown.command).not.toContain('giving up after');
     expect(shown.command).toContain(work);
     expect(shown.command).toContain(executable);
+    // Scheduler state flips between polls; carrying it redrew the dialog several times a second.
+    expect(shown.command).not.toMatch(/; state [A-Z]/);
     if (initialPid) expect(shown.pid).not.toBe(initialPid);
     expect(settled, 'the specific message must be visible while the helper is still waiting').toBe(false);
     expect(processIsAlive(pid)).toBe(true);

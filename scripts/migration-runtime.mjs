@@ -13,6 +13,7 @@ import {
   readMigrationJson, readMigrationJournal, migrationIsCommitted, migrationReceipt,
   validateMigrationTarget, recoverMigration,
 } from "./install-migration.mjs";
+import { DAEMON_LABEL, launchd, resumeServiceAt, suspendService } from "./launchd-service.mjs";
 
 export const migrationDelay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -71,11 +72,75 @@ async function openMigrationApp(bundle, args, mac, stateDirectory = process.env.
   if (result.code !== 0) throw new Error("LaunchServices could not open the migration app.");
 }
 
-export function migrationRuntimePorts({ parent, port, inventory, checkpoint, timeout = MIGRATION_TIMEOUT_MS, mac = realMacAppOps() }) {
+/** The pid that answers `/api/health` on `port`, or null when nothing answers with one. */
+async function daemonHealthPid(port) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/health`, {signal: AbortSignal.timeout(1500)});
+    const body = res.ok ? await res.json().catch(() => null) : null;
+    return Number.isSafeInteger(body?.pid) ? body.pid : null;
+  } catch { return null; }
+}
+
+/** The executable `ps` reports for `pid`, or null. */
+function processExecutable(pid) {
+  const result = spawnSync("/bin/ps", ["-o", "comm=", "-p", String(pid)], {
+    encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: COMMAND_TIMEOUT_MS,
+  });
+  return result.status === 0 ? result.stdout.trim() || null : null;
+}
+
+const canonicalPath = (path) => { try { return realpathSync(path); } catch { return path; } };
+
+/**
+ * True when the daemon on `port` is the background service this transaction resumed from its target.
+ *
+ * Every check that the port is free exists to refuse a daemon the OLD build left behind. The transaction
+ * resumes the service from the NEW bundle before the target launches, so its own daemon answering on the
+ * port is expected and must not read as that. All of it has to hold: the journal records a resume from
+ * the target that included the daemon job, the pid answering health is the one launchd runs for that job,
+ * and that pid runs from inside the target bundle.
+ */
+export async function transactionServiceHoldsPort(journal, port, {
+  ld = launchd(), healthPid = daemonHealthPid, executableOf = processExecutable,
+} = {}) {
+  const service = journal?.service;
+  if (service?.resumed !== "target" || !service.labels.includes(DAEMON_LABEL)) return false;
+  const {pid} = await ld.print(DAEMON_LABEL);
+  if (!pid || await healthPid(port) !== pid) return false;
+  const executable = executableOf(pid);
+  return typeof executable === "string" && canonicalPath(executable).startsWith(`${canonicalPath(journal.plan.target)}/Contents/`);
+}
+
+/**
+ * Stop and resume the opt-in background service for the transaction. Neither may fail an update: a service
+ * that will not stop is reported, and the bundle wait that follows then refuses to swap under it.
+ */
+export function migrationServicePorts({ home = process.env.HOME, log = (line) => console.warn(line) } = {}) {
   return {
-    inventory, checkpoint,
+    suspendService: async () => {
+      if (!home) return [];
+      try {
+        const failures = [];
+        const labels = await suspendService({home, failures});
+        for (const failed of failures) log(`the background service job ${failed.label} did not stop: ${failed.message}`);
+        return labels;
+      } catch (error) { log(`could not stop the background service: ${error?.message ?? error}`); return []; }
+    },
+    resumeService: async (labels, appPath) => {
+      if (!home || !labels?.length) return;
+      try {
+        const resumed = await resumeServiceAt({home, labels, appPath});
+        for (const failed of resumed.failures ?? []) log(`could not restart the background service job ${failed.label}: ${failed.message}`);
+      } catch (error) { log(`could not restart the background service: ${error?.message ?? error}`); }
+    },
+  };
+}
+
+export function migrationRuntimePorts({ parent, port, inventory, checkpoint, timeout = MIGRATION_TIMEOUT_MS, mac = realMacAppOps(), service = migrationServicePorts() }) {
+  return {
+    inventory, checkpoint, ...service,
     waitForParent: () => boundedMigrationWait(() => !sameMigrationProcess(parent), "The system app did not exit before migration. Close it and retry.", {timeout}),
-    waitForDaemonExit: () => boundedMigrationWait(async () => !await migrationPortOccupied(port), "A background Mission Control daemon is still running. Stop it, then retry the update.", {timeout}),
+    waitForDaemonExit: (journal) => boundedMigrationWait(async () => !await migrationPortOccupied(port) || await transactionServiceHoldsPort(journal, port), "A background Mission Control daemon is still running. Stop it, then retry the update.", {timeout}),
     launchTarget: async (plan) => {
       await openMigrationApp(plan.target, ["--mission-migration", plan.nonce], mac, plan.stateDirectory);
       let launched;
@@ -219,7 +284,7 @@ export async function migrationStartupGate({ stateDirectory, runningBundle, nonc
     recordMigrationLaunch(plan);
     if (!sameMigrationProcess(journal.owner)) throw new Error("The migration helper exited. Reopen the system app to recover the interrupted update.");
     verifyMigrationAssets(plan.target);
-    if (await migrationPortOccupied(port)) throw new Error("A previous daemon still owns the runtime port. Migration readiness was refused.");
+    if (await migrationPortOccupied(port) && !await transactionServiceHoldsPort(journal, port)) throw new Error("A previous daemon still owns the runtime port. Migration readiness was refused.");
     const identity = processIdentity(process.pid);
     if (!identity) throw new Error("The personal app could not prove its process identity.");
     atomicMigrationJson(join(stateDirectory, MIGRATION_ACK), {

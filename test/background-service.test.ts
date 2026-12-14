@@ -6,7 +6,7 @@ import { Hono } from "hono";
 import { registerBackgroundServiceRoutes } from "../src/server/background-service-routes.ts";
 import {
   DAEMON_LABEL, FOREMAN_LABEL, installService, launchd, plistExecutable, plistPathFor, renderPlist,
-  restartService, resumeService, serviceJobs, serviceStatus, suspendService, uninstallService,
+  plistEnv, restartService, resumeService, resumeServiceAt, serviceJobs, serviceStatus, suspendService, uninstallService,
 } from "../scripts/launchd-service.mjs";
 import { attachToService, resolveServiceApp, watchServiceRemoval } from "../src/main/background-service.ts";
 import { command as service } from "../src/cli/commands/service.ts";
@@ -151,6 +151,33 @@ test("suspend boots out only loaded jobs of ours, Foreman first; resume brings b
   const boots = f.fake.calls.filter((c) => c.startsWith("bootstrap"));
   assert.match(boots[0]!, new RegExp(DAEMON_LABEL));
   assert.match(boots[1]!, new RegExp(FOREMAN_LABEL));
+});
+
+test("resuming at a moved app keeps the port and state home the installed jobs run on", async () => {
+  const f = fixture();
+  await installService({ ...f, env: { MISSION_PORT: "4719" }, ld: f.fake.ld, sleep: noSleep });
+  const labels = await suspendService({ home: f.home, ld: f.fake.ld, sleep: noSleep });
+  // A rename moves the bundle; the binary inside keeps its name.
+  const renamed = join(f.home, "Applications", "Agent Mission Control.app");
+  mkdirSync(join(renamed, "Contents", "MacOS"), { recursive: true });
+  writeFileSync(join(renamed, "Contents", "MacOS", "Mission Control"), "x");
+  await resumeServiceAt({ home: f.home, labels, appPath: renamed, ld: f.fake.ld });
+  for (const label of [DAEMON_LABEL, FOREMAN_LABEL]) {
+    const text = readFileSync(plistPathFor(f.home, label), "utf8");
+    assert.equal(plistExecutable(text), join(renamed, "Contents", "MacOS", "Mission Control"));
+    assert.equal(plistEnv(text, "MISSION_PORT"), "4719", "the caller's environment names no port; the plist's is kept");
+    assert.equal(plistEnv(text, "MISSION_HOME"), f.stateDir);
+  }
+  assert.deepEqual([...f.fake.loaded].sort(), [DAEMON_LABEL, FOREMAN_LABEL].sort());
+});
+
+test("resuming at an app path with no such binary keeps the plists as they are", async () => {
+  const f = fixture();
+  await installService({ ...f, ld: f.fake.ld, sleep: noSleep });
+  const before = readFileSync(plistPathFor(f.home, DAEMON_LABEL), "utf8");
+  const labels = await suspendService({ home: f.home, ld: f.fake.ld, sleep: noSleep });
+  await resumeServiceAt({ home: f.home, labels, appPath: join(f.home, "Applications", "Missing.app"), ld: f.fake.ld });
+  assert.equal(readFileSync(plistPathFor(f.home, DAEMON_LABEL), "utf8"), before);
 });
 
 test("with no service, suspend does nothing and restart kickstarts a loaded job in place", async () => {

@@ -14,6 +14,7 @@ import {
   HELPER_LOCK_DIR_NAME,
   parseClaimEntryName,
   parseStagingEntryName,
+  PROGRESS_REDRAW_INTERVAL_MS,
   processIdentity,
   releaseHelperLock,
   stagingEntryName,
@@ -1418,4 +1419,22 @@ test("an update with no background service resumes nothing", async (t) => {
   // The helper still calls resume, but with no labels: the real wrapper returns without calling launchctl
   // (pinned in test/background-service-cli.test.ts), and the stub saw no label to bring back.
   assert.deepEqual(f.actions.filter((a) => a.startsWith("service:")), ["service:suspend", "service:resume::/Applications/Mission Control.app"]);
+});
+
+test("a burst of progress changes redraws the native dialog once per interval, ending on the latest text", async () => {
+  const root = await tempDirAsync("progress-redraw-");
+  const shown: string[] = [];
+  const showProgress = realApplyOperations(join(root, "update.log"), undefined, (message) => { shown.push(message); return () => {}; }).showProgress!;
+  const close = showProgress("Waiting for 1 process");
+  // Short-lived blockers starting and exiting between polls used to open a new dialog for each change.
+  for (let i = 0; i < 20; i++) showProgress(`Waiting for blocker ${i}`);
+  assert.deepEqual(shown, ["Waiting for 1 process"]);
+  await new Promise((resolve) => setTimeout(resolve, PROGRESS_REDRAW_INTERVAL_MS + 250));
+  assert.deepEqual(shown, ["Waiting for 1 process", "Waiting for blocker 19"]);
+  // A redraw still pending when progress closes never reopens the dialog.
+  showProgress("Waiting for one more");
+  close();
+  await new Promise((resolve) => setTimeout(resolve, PROGRESS_REDRAW_INTERVAL_MS + 250));
+  assert.deepEqual(shown, ["Waiting for 1 process", "Waiting for blocker 19"]);
+  await rm(root, { recursive: true, force: true });
 });

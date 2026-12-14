@@ -141,6 +141,7 @@ export function openAppForRelaunch(
     options: { encoding: "utf8"; timeout: number; env: NodeJS.ProcessEnv },
   ) => { error?: Error; status: number | null },
 ): void;
+export const PROGRESS_REDRAW_INTERVAL_MS: number;
 export function realApplyOperations(
   logPath: string,
   installTimeoutMs?: number,

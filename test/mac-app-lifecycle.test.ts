@@ -1534,3 +1534,40 @@ test("the state-lock addon reads a process's argv and environment as separate en
   await exited;
   assert.equal(binding.processArguments(child.pid!), undefined, "a reaped pid reads as gone");
 });
+
+test("a bundle wait held by the background service names its two launchd jobs and how to clear them", async () => {
+  const f = fixture();
+  // The reported failure: launchd (pid 1) runs both service jobs on the main binary as Node.
+  f.outputs.set("ps", `67225 1 S ${binary}\n75939 1 R ${binary}\n`);
+  const marker = ["ELECTRON_RUN_AS_NODE=1", "MISSION_BACKGROUND_SERVICE=1", "MISSION_TOKEN=secret-bearer"];
+  const records = new Map<number, ArgumentRecord>([
+    [67225, {argv: [binary, `${bundle}/Contents/Resources/app/dist/server/foreman-worker.mjs`], env: marker}],
+    [75939, {argv: [binary, `${bundle}/Contents/Resources/app/dist/server/index.mjs`], env: marker}],
+  ]);
+  argumentRecords(f, records);
+  argsReads(f, records);
+  const waiting: string[] = [];
+  const error = await waitForBundleExit(bundle, f.ops, 1000, (message) => waiting.push(message)).then(() => null, (reason: Error) => reason);
+  assert.ok(error);
+  assert.match(error.message, /pid 67225 \(the background service Foreman worker is still running under launchd\)/);
+  assert.match(error.message, /pid 75939 \(the background service daemon is still running under launchd\)/);
+  assert.match(error.message, /turn it off in Settings or with mctl service uninstall, retry the update, then turn it back on\./);
+  assert.doesNotMatch(error.message, /parent already exited|ownership could not be verified|secret/);
+  assert.match(waiting[0] ?? "", /67225 \(.*; the background service Foreman worker; parent 1\)/);
+  // The scheduler state flipped between polls and used to redraw the dialog each time.
+  assert.doesNotMatch(waiting.join("\n"), /state [A-Z]/);
+  assert.equal(new Set(waiting).size, 1, "a wait whose blockers do not change reports one message");
+});
+
+test("a bundled-Node script that launchd parents is not described as orphaned", async () => {
+  const f = fixture();
+  f.outputs.set("ps", `30001 1 S ${binary}\n`);
+  const records = new Map<number, ArgumentRecord>([[30001, {argv: [binary, "/Users/test/tools/job.mjs"], env: ["ELECTRON_RUN_AS_NODE=1"]}]]);
+  argumentRecords(f, records);
+  argsReads(f, records);
+  const error = await waitForBundleExit(bundle, f.ops, 1000).then(() => null, (reason: Error) => reason);
+  assert.ok(error);
+  assert.match(error.message, /pid 30001 \(a script on Mission Control's bundled Node whose parent is launchd is still running\)/);
+  assert.match(error.message, /work ownership could not be verified/);
+  assert.doesNotMatch(error.message, /background service/, "the ownership marker, not the parent, identifies the service");
+});

@@ -84,19 +84,25 @@ export async function installBinary(options, ports = {}) {
   const releaseProbe = () => { releaseState(); releaseState = () => {}; };
   const launchSource = async source => { releaseProbe(); await runtime.launchSource(source); };
   let sourceExited = false;
-  const stopBoundary = async () => {
+  // The transaction stops the background service between these two, because its jobs run from the
+  // bundle being replaced and would keep the bundle wait from ever finishing.
+  const askToQuit = async () => {
     console.log('Quit the installation being replaced to continue. Standalone or unrelated daemons must be stopped separately.');
     await assertSafeAppLaunch(previous?.appPath ?? receipt.appPath, mac);
+  };
+  const stopBoundary = async () => {
     await waitForBundleExit(previous?.appPath ?? receipt.appPath, mac);
     await assertSafeAppLaunch(previous?.appPath ?? receipt.appPath, mac);
     sourceExited = true;
   };
-  const transactionPorts = {...runtime, waitForParent: stopBoundary,
+  const transactionPorts = {...runtime, waitForParent: askToQuit, waitForBundles: stopBoundary,
+    // The installer's state probe would keep a resumed service daemon from taking the state lock.
+    resumeService: async (labels, appPath) => { releaseProbe(); await runtime.resumeService?.(labels, appPath); },
     // The transaction retains its receipt/journal ownership. Only the daemon
     // probe must yield before either the replacement or restored app can start.
     launchTarget: async plan => { releaseProbe(); return runtime.launchTarget(plan); },
-    launchSource: async source => { if (sourceExited) await launchSource(source); }, waitForDaemonExit: async () => {
-    await runtime.waitForDaemonExit();
+    launchSource: async source => { if (sourceExited) await launchSource(source); }, waitForDaemonExit: async (journal) => {
+    await runtime.waitForDaemonExit(journal);
     releaseState = (ports.acquireState ?? acquireInstallerState)(stateDirectory, bundle);
   }};
   try {

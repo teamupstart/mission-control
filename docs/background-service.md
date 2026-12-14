@@ -44,16 +44,20 @@ Installing says, and the person agrees to, this: the daemon and Foreman start at
 
 ## Updates and rollback
 
-The detached update helper (`scripts/apply-update.mjs`, using `scripts/launchd-service.mjs`) coordinates with the service because a job running from inside the bundle would block the bundle-exit wait:
+The detached update helper (`scripts/apply-update.mjs`, using `scripts/launchd-service.mjs`) coordinates with the service because a job running from inside the bundle would block the bundle-exit wait. Both update paths do this: the direct bundle swap, and the install transaction in `scripts/install-migration.mjs` that installs a staged update in place, renames the app, or moves it to a personal folder.
 
-1. After the app exits, it boots out Foreman then the daemon.
+1. After the app exits, and before any wait for the bundle to empty or the daemon port to free, it boots out Foreman then the daemon.
 2. It swaps the bundle.
-3. It rewrites the plists if the app binary path changed, and bootstraps the daemon then Foreman from the **new** bundle before launching the app, so the app attaches to a running service.
-4. If the update fails, it boots the service out again, restores the previous bundle and bootstraps the restored app's service.
+3. It rewrites the plists if the app binary path changed, and bootstraps the daemon then Foreman from the **new** bundle before launching the app, so the app attaches to a running service. A rewrite keeps the port and state home the installed plist already names.
+4. If the update fails, it boots the service out again, restores the previous bundle and bootstraps the restored app's service before reopening it.
 
-The update's launch preflight does not count the service's own two jobs (our labels, carrying the ownership marker) as a launch conflict; any other launchd job that starts the app still refuses the update. If the first launch of the new bundle fails, the service is stopped again before the retry waits for the bundle, and resumed after it. A job that will not stop is logged by the helper, and the bundle wait then refuses the swap rather than replacing a running bundle.
+The install transaction records the jobs it stopped, and which bundle it last started them from, in its journal. A helper that dies partway through therefore leaves recovery a list to act on. Recovery of an attempt that did not commit stops those jobs again, restores the previous app and brings them back from it. Recovery of a committed attempt leaves a running service alone and loads only a job that is missing. Only the first stop asks launchd what is installed: a restore or a recovery stops only the jobs its own attempt recorded.
 
-Service steps never fail an update: one that cannot restart is logged and `mctl service restart` recovers it. Database migrations remain the hard limit on rollback, as in [database and migrations](database-and-migrations.md); nothing here makes rollback after a migration safer. A personal-install migration does not touch the service plists.
+Every check that the daemon port is free exists to refuse a daemon the old build left behind. The new app's readiness check, and recovery's port wait, accept the one daemon that is expected there: the service daemon this transaction started from the new bundle. That means the journal records a start from the target, the pid answering `/api/health` is the one launchd runs for the daemon job, and that pid runs from inside the target bundle.
+
+The update's launch preflight does not count the service's own two jobs (our labels, carrying the ownership marker) as a launch conflict; any other launchd job that starts the app still refuses the update. If the first launch of the new bundle fails, the service is stopped again before the retry waits for the bundle, and resumed after it. A job that will not stop is logged by the helper, and the bundle wait then refuses the swap rather than replacing a running bundle. That refusal names each job as the background service daemon or Foreman worker running under launchd, read from the ownership marker in its environment, and says to turn the service off, retry the update and turn it back on.
+
+Service steps never fail an update: one that cannot restart is logged and `mctl service restart` recovers it. Database migrations remain the hard limit on rollback, as in [database and migrations](database-and-migrations.md); nothing here makes rollback after a migration safer. Restarting the daemon for an update interrupts running sessions exactly as an update without the service does, and Agent SDK sessions resume after it.
 
 ## The preview flag
 

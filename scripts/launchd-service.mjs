@@ -11,7 +11,7 @@
 
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 export const DAEMON_LABEL = "com.mission-control.daemon";
 export const FOREMAN_LABEL = "com.mission-control.foreman";
@@ -25,6 +25,13 @@ export const LEGACY_ENTRY = "start-service.mjs";
 
 const SERVER_ENTRY = join("dist", "server", "index.mjs");
 const FOREMAN_ENTRY = join("dist", "server", "foreman-worker.mjs");
+/** Which job a Node-mode process of this app is, from the script it runs, or null when it runs neither entry. */
+export function serviceRoleOfScript(script) {
+  if (typeof script !== "string") return null;
+  if (script.endsWith("/" + SERVER_ENTRY)) return "daemon";
+  if (script.endsWith("/" + FOREMAN_ENTRY)) return "foreman";
+  return null;
+}
 const MINIMAL_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
 export const plistPathFor = (home, label) => join(home, "Library", "LaunchAgents", label + ".plist");
@@ -378,4 +385,24 @@ export async function resumeService({ home, labels = SERVICE_LABELS, ld = launch
     }
   }
   return { ok: failures.length === 0, failures };
+}
+
+/**
+ * `resumeService` for an app that may now live at another path, as after a rename or a relocation.
+ *
+ * When the installed daemon plist names an executable outside `appPath`, both plists are rewritten to run
+ * the same binary name from `appPath` first. The port and state home come from that plist, never from the
+ * caller's environment, so a service configured on a custom port keeps it. When `appPath` holds no such
+ * binary the plists are kept as they are, and launchd's own `PathState` keeps a job for a missing app down.
+ */
+export async function resumeServiceAt({ home, labels, appPath, ld }) {
+  const text = readPlist(plistPathFor(home, DAEMON_LABEL));
+  const current = plistExecutable(text);
+  const stateDir = plistEnv(text, "MISSION_HOME");
+  const port = plistEnv(text, "MISSION_PORT");
+  const executable = current && appPath ? join(appPath, "Contents", "MacOS", basename(current)) : null;
+  const paths = executable && stateDir && existsSync(executable)
+    ? { executable, appRoot: join(appPath, "Contents", "Resources", "app"), stateDir, env: port ? { MISSION_PORT: port } : {} }
+    : {};
+  return resumeService({ home, labels, ...(ld ? { ld } : {}), ...paths });
 }

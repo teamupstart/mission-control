@@ -21,18 +21,17 @@ test("the shipped judge repair limits card follows the preview flag for an upgra
   await dashboard.goto(daemon.baseURL + "/#/fleet");
   await expect(dashboard.getByText("No agent sessions detected")).toBeVisible();
   const card = dashboard.getByRole("article", { name: "Repair limits for individual judges" });
-  await expect(card).toHaveCount(0);
+  await expect(card).toBeVisible();
 
   const settings = await context.newPage();
   await settings.goto(daemon.baseURL + "/#/settings/feature-flags");
+  await settings.getByRole("button", { name: /Advanced/ }).click();
   const flag = settings.getByRole("button", { name: /^Workflow judge repair limits:/ });
-  await flag.click();
-  await expect(card).toBeVisible();
   await expect(card).toContainText("15 repair rounds overall and skip each judge after 7 unsuccessful repair rounds");
   if (process.env.MC_E2E_EVIDENCE) {
     const evidence = artifactsDir("whats-new");
     mkdirSync(evidence, { recursive: true });
-    await card.screenshot({ path: evidence + "workflow-judge-repair-limits.png", animations: "disabled" });
+    await card.screenshot({ path: evidence + "workflow-judge-repair-limits-default-on.png", animations: "disabled" });
   }
 
   await flag.click();

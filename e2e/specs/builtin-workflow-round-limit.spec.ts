@@ -68,10 +68,18 @@ function lockedFields(detail: Detail) {
   };
 }
 
+async function disableJudgeRepairLimits(dashboard: Page, daemon: DaemonHandle): Promise<void> {
+  const flag = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "workflow-judge-repair-limits", enabled: false },
+  });
+  expect(flag.ok()).toBe(true);
+}
+
 test("a built-in workflow's repair rounds can be changed and saved, and nothing else can", async ({
   dashboard,
   daemon,
 }) => {
+  await disableJudgeRepairLimits(dashboard, daemon);
   await dashboard.setViewportSize({ width: 1440, height: 900 });
   const before = await builtinDetail(daemon);
   const shipped = before.workflow.bindingDefaults.maxRepairRounds;
@@ -158,6 +166,7 @@ test("another built-in saves both accepted endpoints, 40 and 1, and reads each b
   dashboard,
   daemon,
 }) => {
+  await disableJudgeRepairLimits(dashboard, daemon);
   await dashboard.setViewportSize({ width: 1440, height: 900 });
   const name = "General Review";
   const button = /^General Review\s*built-in\b/i;
@@ -200,6 +209,7 @@ test("a save in flight blocks a second save or reset, even after switching views
   dashboard,
   daemon,
 }) => {
+  await disableJudgeRepairLimits(dashboard, daemon);
   await dashboard.setViewportSize({ width: 1440, height: 900 });
   const shipped = (await builtinDetail(daemon)).workflow.bindingDefaults.maxRepairRounds;
   // Seed an override so Reset is offered, then reopen on that state.
@@ -246,6 +256,7 @@ test("a saved round limit whose version refresh fails is reported as saved, with
   dashboard,
   daemon,
 }) => {
+  await disableJudgeRepairLimits(dashboard, daemon);
   await dashboard.setViewportSize({ width: 1440, height: 900 });
   const before = await builtinDetail(daemon);
   const shipped = before.workflow.bindingDefaults.maxRepairRounds;
@@ -334,10 +345,6 @@ test("built-in judge repair settings use shipped defaults, validate input, and s
   daemon,
 }) => {
   await dashboard.setViewportSize({ width: 1440, height: 900 });
-  const flag = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
-    data: { kind: "flag", id: "workflow-judge-repair-limits", enabled: true },
-  });
-  expect(flag.ok()).toBe(true);
 
   const catalog = await (await dashboard.request.get(`${daemon.baseURL}/api/workflows`)).json() as
     Array<{ id: string; builtin: boolean }>;
@@ -405,6 +412,40 @@ test("built-in judge repair settings use shipped defaults, validate input, and s
   await expect(total).toHaveValue("15");
   await expect(graphRail.getByRole("spinbutton", { name: "Maximum repair rounds per judge" })).toHaveValue("7");
   await expect(graphRail.getByRole("radio", { name: "Skip this judge and continue" })).toBeChecked();
+});
+
+test("resetting a built-in does not replace another workflow's judge settings", async ({ dashboard, daemon }) => {
+  const catalog = await (await dashboard.request.get(`${daemon.baseURL}/api/workflows`)).json() as
+    Array<{ id: string; name: string }>;
+  const origin = catalog.find(({ name }) => name === BUILTIN)!;
+  const destination = catalog.find(({ name }) => name === "General Review")!;
+  for (const [workflow, maxRounds] of [[origin, 3], [destination, 8]] as const) {
+    const saved = await dashboard.request.put(`${daemon.baseURL}/api/workflows/${workflow.id}/round-limit`, {
+      data: { maxRepairRounds: 20 + maxRounds, judgeRepairPolicy: { maxRounds, exhaustion: "pause" } },
+    });
+    expect(saved.ok()).toBe(true);
+  }
+
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await dashboard.route(`**/api/workflows/${origin.id}/round-limit`, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await dashboard.goto(`${daemon.baseURL}/#/workflows`);
+  await dashboard.getByRole("button", { name: BUILTIN_BUTTON }).click();
+  const rail = dashboard.getByRole("complementary", { name: "Workflow settings and validation" });
+  const response = dashboard.waitForResponse((result) => result.url().endsWith("/round-limit"));
+  await rail.getByRole("button", { name: "Reset repair settings" }).click();
+  await dashboard.getByRole("button", { name: /^General Review\s*built-in\b/i }).click();
+  const judge = rail.getByRole("spinbutton", { name: "Maximum repair rounds per judge" });
+  await expect(judge).toHaveValue("8");
+  release();
+  expect((await response).ok()).toBe(true);
+  await expect(judge).toBeEnabled();
+  await expect(judge).toHaveValue("8");
+  await expect(rail.getByRole("spinbutton", { name: "Maximum repair rounds", exact: true })).toHaveValue("28");
+  await expect(rail.getByRole("radio", { name: "Pause and let me decide" })).toBeChecked();
 });
 
 test("an authored workflow saves judge settings and restores the saved limit on invalid blur", async ({

@@ -147,8 +147,8 @@ export const FEATURE_FLAGS = [
     id: WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID,
     label: "Workflow judge repair limits",
     description: "Set a repair-round limit per judge and choose whether to skip that judge or pause the workflow when it reaches the limit.",
-    stage: "preview",
-    sessionSetting: "Only the operator can enable per-judge repair limits for workflows.",
+    stage: "default-on",
+    sessionSetting: "Only the operator can change whether per-judge repair limits are enabled.",
     keywords: ["workflow", "persona", "judge", "repair", "rounds"],
   },
   {

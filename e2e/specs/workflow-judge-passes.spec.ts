@@ -134,7 +134,9 @@ for (const { enabled, changedFeedback } of [
     if (changedFeedback) expect(judges.find((attempt) => attempt.nodeId === "first")?.operatorDirective?.feedback).toBe("E2E_DIRECTIVE_PASS_VERDICT");
     await dashboard.setViewportSize({ width: 1800, height: 1100 });
     await dashboard.goto(`${daemon.baseURL}/#/runs/${run.id}`);
-    await expect(dashboard.getByText("Any fail returns the submission to Session for repair, then a new round starts.", { exact: true })).toBeVisible();
+    await expect(dashboard.getByText(
+      "Findings can start a repair round. At its limit, a judge can be skipped or the run can pause.", { exact: true },
+    )).toBeVisible();
     const pipeline = dashboard.locator(".wf-pipeline-strip");
     const row = pipeline.locator("li.wf-pipeline-reviewer").filter({ hasText: "First judge" });
     if (reuse) {
@@ -174,17 +176,13 @@ for (const { enabled, changedFeedback } of [
   });
 }
 
-async function startJudgeRepairReview(daemon: DaemonHandle, page: Page, {
+async function startJudgeRepairReview(daemon: DaemonHandle, {
   judgeRepairPolicy, maxRepairRounds = 5, remainingJudgeFails = false,
 }: {
-  judgeRepairPolicy: WorkflowJudgeRepairPolicy;
+  judgeRepairPolicy?: WorkflowJudgeRepairPolicy;
   maxRepairRounds?: number;
   remainingJudgeFails?: boolean;
 }) {
-  const flag = await page.request.put(`${daemon.baseURL}/api/feature-flags`, {
-    data: { kind: "flag", id: "workflow-judge-repair-limits", enabled: true },
-  });
-  expect(flag.ok()).toBe(true);
   await api(daemon, "/api/tasks", {
     repoRoot: daemon.repo, title: "Judge repair limit", intent: "Review this work",
     agent: "claude", workflowId: null,
@@ -245,7 +243,7 @@ for (const { exhaustion, disablePreview, behavior } of [
   { exhaustion: "pause", disablePreview: true, behavior: "an operator-selected skip persists into the next repair after disabling the preview" },
 ] as const) {
   test(behavior, async ({ dashboard, daemon }) => {
-    const { run, base, probe } = await startJudgeRepairReview(daemon, dashboard, {
+    const { run, base, probe } = await startJudgeRepairReview(daemon, {
       judgeRepairPolicy: { maxRounds: 1, exhaustion },
       remainingJudgeFails: true,
     });
@@ -326,9 +324,8 @@ for (const { exhaustion, disablePreview, behavior } of [
       });
       expect(flag.ok()).toBe(true);
     }
-    expect(await api(daemon, "/api/feature-flags")).toMatchObject({
-      config: { overrides: { "workflow-judge-repair-limits": !disablePreview } },
-    });
+    const { config } = await api<{ config: { overrides: Record<string, boolean> } }>(daemon, "/api/feature-flags");
+    expect(config.overrides["workflow-judge-repair-limits"]).toBe(disablePreview ? false : undefined);
     await api(daemon, `${base}/set-persona-directive`, {
       requestId: "fix-remaining-judge", nodeId: "second", feedback: "E2E_DIRECTIVE_PASS_VERDICT",
     });
@@ -387,10 +384,34 @@ for (const { exhaustion, disablePreview, behavior } of [
   });
 }
 
+test("the shipped policy skips a judge on the seventh unsuccessful repair without enabling a flag", async ({ daemon }) => {
+  const { base, probe } = await startJudgeRepairReview(daemon, { maxRepairRounds: 15 });
+  expect((await probe()).binding.judgeRepairPolicy).toEqual({ maxRounds: 7, exhaustion: "skip" });
+
+  for (let repair = 1; repair <= 7; repair++) {
+    await api(daemon, `${base}/resubmit`, { requestId: `shipped-limit-repair-${repair}`, resubmitUnchanged: true });
+    const status = repair === 7 ? "completed" : "waiting_for_session";
+    await expect.poll(async () => {
+      const detail = await probe();
+      return { round: detail.summary.round, status: detail.run.status };
+    }, { timeout: 40_000 }).toEqual({ round: repair + 1, status });
+  }
+
+  const completed = await probe();
+  const submission = completed.submissions.find(({ round }) => round === 8)!;
+  const finalAttempts = completed.attempts.filter(({ submissionId }) => submissionId === submission.id);
+  expect(finalAttempts.find(({ nodeId }) => nodeId === "first")).toMatchObject({
+    output: { judgeRepairSkip: 7 }, state: "completed",
+  });
+  expect(finalAttempts.find(({ nodeId }) => nodeId === "second")).toMatchObject({
+    verdict: { verdict: "pass" }, state: "completed",
+  });
+});
+
 test("the judge budget counts distinct rounds and skips only after the final allowed repair fails", async ({
-  dashboard, daemon,
+  daemon,
 }) => {
-  const { base, probe } = await startJudgeRepairReview(daemon, dashboard, {
+  const { base, probe } = await startJudgeRepairReview(daemon, {
     judgeRepairPolicy: { maxRounds: 2, exhaustion: "skip" },
   });
   const initial = await probe();
@@ -489,10 +510,10 @@ test("the judge budget counts distinct rounds and skips only after the final all
 });
 
 test("a judge's earned pass on its final allowed repair lets the next judge run", async ({
-  dashboard, daemon,
+  daemon,
 }) => {
   const judgeRepairPolicy = { maxRounds: 1, exhaustion: "pause" } as const;
-  const { base, probe } = await startJudgeRepairReview(daemon, dashboard, { judgeRepairPolicy });
+  const { base, probe } = await startJudgeRepairReview(daemon, { judgeRepairPolicy });
   const initial = await probe();
   expect(initial.binding.judgeRepairPolicy).toEqual(judgeRepairPolicy);
   expect(initial.attempts.find(({ nodeId }) => nodeId === "first")?.verdict).toMatchObject({ verdict: "fail" });
@@ -524,7 +545,7 @@ test("a judge's earned pass on its final allowed repair lets the next judge run"
 test("the workflow-wide cap blocks another repair while the judge still has allowance", async ({
   dashboard, daemon,
 }) => {
-  const { base, probe } = await startJudgeRepairReview(daemon, dashboard, {
+  const { base, probe } = await startJudgeRepairReview(daemon, {
     maxRepairRounds: 1,
     judgeRepairPolicy: { maxRounds: 3, exhaustion: "pause" },
   });
@@ -543,8 +564,8 @@ test("the workflow-wide cap blocks another repair while the judge still has allo
   expect(exhausted.attempts.some(({ nodeId }) => nodeId === "second")).toBe(false);
 });
 
-async function pauseJudgeRepairReview(daemon: DaemonHandle, page: Page) {
-  const { run, base, probe } = await startJudgeRepairReview(daemon, page, {
+async function pauseJudgeRepairReview(daemon: DaemonHandle) {
+  const { run, base, probe } = await startJudgeRepairReview(daemon, {
     judgeRepairPolicy: { maxRounds: 1, exhaustion: "pause" },
   });
   await api(daemon, `${base}/resubmit`, { requestId: "reach-pause", resubmitUnchanged: true });
@@ -581,7 +602,7 @@ async function restartFromJudgePause(
 test("a recovered judge pause survives disabling another judge and refuses resubmit before cancellation", async ({
   dashboard, daemon,
 }) => {
-  const { run, base, probe, stoppedAttempt } = await pauseJudgeRepairReview(daemon, dashboard);
+  const { run, base, probe, stoppedAttempt } = await pauseJudgeRepairReview(daemon);
   await restartFromJudgePause(daemon, run.id, stoppedAttempt.id);
   await expect.poll(async () => (await probe()).run.currentPhase, { timeout: 40_000 }).toBe("judge_repair_limit");
   const recovered = await probe();
@@ -625,9 +646,9 @@ test("a recovered judge pause survives disabling another judge and refuses resub
 });
 
 test("restart releases the paused verdict after a saved Skip decision and runs the next judge once", async ({
-  dashboard, daemon,
+  daemon,
 }) => {
-  const { run, probe, stoppedAttempt } = await pauseJudgeRepairReview(daemon, dashboard);
+  const { run, probe, stoppedAttempt } = await pauseJudgeRepairReview(daemon);
   await restartFromJudgePause(daemon, run.id, stoppedAttempt.id, ["first"]);
   await expect.poll(async () => (await probe()).run.status, { timeout: 40_000 }).toBe("completed");
 
@@ -653,7 +674,7 @@ test("turning off the judge limit preview keeps an existing binding eligible for
   dashboard, daemon,
 }) => {
   const judgeRepairPolicy = { maxRounds: 1, exhaustion: "pause" } as const;
-  const { base, probe } = await startJudgeRepairReview(daemon, dashboard, { judgeRepairPolicy });
+  const { base, probe } = await startJudgeRepairReview(daemon, { judgeRepairPolicy });
   expect((await probe()).binding.judgeRepairPolicy).toEqual(judgeRepairPolicy);
   const flag = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
     data: { kind: "flag", id: "workflow-judge-repair-limits", enabled: false },

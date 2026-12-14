@@ -253,6 +253,7 @@ test("a new binding of a built-in starts from the saved rounds; an existing one 
   const before = bind("before");
   assert.equal(before.ok, true);
   assert.equal(before.ok && before.value.maxRepairRounds, SHIPPED_ROUNDS);
+  assert.deepEqual(before.ok && before.value.judgeRepairPolicy, { maxRounds: 7, exhaustion: "skip" });
 
   const saved = workflows.setBuiltinRoundLimit(NO_MISTAKES_REVIEW_WORKFLOW_ID, 11);
   assert.equal(saved.ok, true);
@@ -320,12 +321,13 @@ test("built-in judge overrides validate, coexist with the legacy round limit, an
     sessionAgent: "claude", sessionCwd: null, sessionRepoRoot: null,
     triggerMode: "manual", deliveryMode: "preview", maxRepairRounds: 15, now: 1,
   });
-  const beforePreview = bind("before-preview");
-  assert.equal(beforePreview.judgeRepairPolicy, undefined);
-
   const toggle = (enabled: boolean) => applyFeatureFlagIntent({
     kind: "flag", id: WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID, enabled,
   });
+  assert.ok(toggle(false).ok);
+  const beforePreview = bind("before-preview");
+  assert.equal(beforePreview.judgeRepairPolicy, undefined);
+
   assert.ok(toggle(true).ok);
   try {
     const beforeEdit = bind("before-edit");

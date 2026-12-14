@@ -498,9 +498,9 @@ For workflows you own, edit these fields in the draft and publish the version.
 
 #### Per-judge repair limits preview
 
-Turn on **Workflow judge repair limits** in **Settings → Feature flags** to set
-**Maximum repair rounds per judge** and choose what happens when a judge reaches its limit.
-All built-ins ship with **7** per judge and **Skip this judge and continue** selected.
+Set **Maximum repair rounds per judge** and choose what happens when a judge reaches its limit
+in Workflow settings. All built-ins ship with **7** per judge and **Skip this judge and continue**
+selected. [Workflow judge repair limits](feature-flags.md#workflow-judge-repair-limits) is on by default.
 Each Persona node gets its own allowance after its first review. Repeated attempts and
 evidence captures within one round count once. Commands and GitHub Inspector use their
 own budgets. The workflow pauses at its overall repair limit.

@@ -3278,6 +3278,51 @@ test("a judge repair pause and operator skip preserve the Inspector gate on the 
   }
 });
 
+test("restart preserves the judge pause before recovering a parallel judge's provider error", async () => {
+  const id = "parallel-judge-pause";
+  const runId = `run-${id}`;
+  const submissionId = `submission-${id}`;
+  const store = seedSubmission(id, disableGraph());
+  const inactive = new WorkflowEngine(store);
+  inactive.activateSubmission(submissionId);
+  const paused = store.latestAttemptForNode(submissionId, "p2")!;
+  const interrupted = store.latestAttemptForNode(submissionId, "p1")!;
+  store.claimAttempt(paused.id, "codex", "fake", 4);
+  store.claimAttempt(interrupted.id, "claude", "fake", 4);
+  store.finishAttemptWithReceipts(paused.id, {
+    verdict: { verdict: "fail", summary: "Needs repair", confidence: 1,
+      requestedChanges: [{ basis: "substantive", title: "Fix it", rationale: "Intent is not met",
+        evidence: [{ kind: "goal", quote: "ONE IMMUTABLE SNAPSHOT" }] }] },
+    output: { judgeRepairPause: 1 },
+    receipts: [],
+  }, 5);
+  store.insertLlmCall({
+    id: id, runId, submissionId, nodeAttemptId: interrupted.id,
+    purpose: "persona_review", runner: "claude", model: "fake", attempt: 1, state: "running",
+    startedAt: 4, finishedAt: null, durationMs: null, inputBytes: 30, outputBytes: 0, costUsd: null, errorCode: null,
+  });
+  store.finishLlmCall(id, "failed", 0, "persona_token_exhausted", 5, "Model context limit reached");
+
+  const manager = new WorkflowManager(new Registry(), store);
+  manager.engine.start();
+  try {
+    assert.partialDeepStrictEqual(store.getRun(runId), {
+      status: "blocked", currentPhase: "judge_repair_limit", gateState: { nodeId: "p2", maxRounds: 1 },
+    });
+    assert.equal(store.getSubmission(submissionId)?.status, "running");
+    assert.ok(!store.listReceipts(submissionId).some(({ sourceAttemptId }) => sourceAttemptId === paused.id));
+
+    assert.ok(manager.setNodesDisabled(runId, { requestId: "skip-paused-judge", nodeIds: ["p2"], disabled: true }).ok);
+    assert.partialDeepStrictEqual(store.getAttempt(paused.id)?.output, { judgeRepairSkip: 1 });
+    assert.ok(store.listReceipts(submissionId).some(({ edgeId }) => edgeId === "p2-pass"));
+    assert.partialDeepStrictEqual(store.getRun(runId), {
+      status: "blocked", currentPhase: "provider_token_exhausted", gateState: { nodeId: "p1" },
+    });
+  } finally {
+    await manager.stop();
+  }
+});
+
 test("a fresh run does not inherit another run's judge failures or saved skip", async () => {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");

@@ -266,7 +266,7 @@ export function WorkflowSettingsFields({
         </Tooltip>
       </label>
       {roundLimit && workflow.builtin
-        ? <BuiltinRoundLimitField workflow={workflow} control={roundLimit} judgeLimits={judgeLimits} />
+        ? <BuiltinRoundLimitField key={workflow.id} workflow={workflow} control={roundLimit} judgeLimits={judgeLimits} />
         : (
           <>
             <label>Maximum repair rounds

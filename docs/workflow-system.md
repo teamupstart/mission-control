@@ -14,8 +14,9 @@ atomically emits the usual pass receipts without a model call. The original atte
 the authority, including after daemon recovery; no second pass ledger is stored. Runs resolves
 that reference to display the original round. Checks and Session actions continue through
 their existing execution paths.
-The [per-judge repair limits preview](workflows.md#per-judge-repair-limits-preview) snapshots the
-published judge policy onto each new binding. The engine counts distinct earlier rounds in
+New bindings capture the published judge policy while
+[per-judge repair limits](workflows.md#per-judge-repair-limits-preview) are enabled.
+The engine counts distinct earlier rounds in
 which the same Persona node returned a failing verdict. The initial failure can request a
 repair, and failure after the configured number of repairs triggers the exhaustion action.
 A skip records the original verdict alongside an effective pass receipt and is carried through

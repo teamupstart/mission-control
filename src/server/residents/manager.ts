@@ -1,4 +1,5 @@
 import { launchAgentEnvironment } from "../agent-environment.ts";
+import { withResidentLoopSchedule, type ResidentLoopScheduleEdit } from "@shared/resident-loop-schedule.ts";
 import { ensureResidentState, removeResidentState, residentStateDir } from "./state.ts";
 import { residentSpokenNameRefusal } from "@shared/voice-practice-names.ts";
 import { normalizeSpokenName } from "@shared/voice-names.ts";
@@ -554,6 +555,7 @@ export class ResidentManager {
     id: string,
     expectedRevision: number,
     request: ResidentProfileRevisionRequest,
+    options: { applySavedSchedule?: boolean } = {},
   ): ResidentProfileOutcome {
     // A client that omits the mode inherits it from the immutable revision it edited.
     // The store rejects a missing or stale base before writing.
@@ -567,7 +569,7 @@ export class ResidentManager {
     if (problem) return { ok: false, status: 400, error: problem };
     let write;
     try {
-      write = updateResidentProfile({ id, expectedRevision, settings, at: this.now() });
+      write = updateResidentProfile({ id, expectedRevision, settings, at: this.now(), ...options });
     } catch (error) {
       if (error instanceof ResidentNameConflictError) {
         return { ok: false, status: 409, error: error.message };
@@ -590,6 +592,33 @@ export class ResidentManager {
         };
       case "ok":
         this.deps.registry.upsertResidentProfile(write.profile);
+        return { ok: true, profile: write.profile };
+    }
+  }
+
+  updateLoopSchedule(id: string, expectedRevision: number, edit: ResidentLoopScheduleEdit): ResidentProfileOutcome {
+    const profile = getAvailableResidentProfile(id);
+    if (!profile) return { ok: false, status: 404, error: "no such resident profile" };
+    const { schedule, ...loop } = edit;
+    const loopSchedule = { schedule, loop };
+    if (!profile.builtin) {
+      return this.updateProfile(id, expectedRevision, withResidentLoopSchedule(profile.settings, loopSchedule), { applySavedSchedule: true });
+    }
+    const write = writeResidentProfileOverrides({
+      id, expectedRevision, loopSchedule, defaults: this.shippedDefaults(id) ?? profile.settings,
+      at: this.now(), problem: settings => this.settingsProblem(settings),
+    });
+    switch (write.status) {
+      case "not_found":
+        return { ok: false, status: 404, error: "no such resident profile" };
+      case "not_system":
+        return { ok: false, status: 409, error: "the profile does not accept built-in overrides" };
+      case "stale":
+        return { ok: false, status: 409, error: "the profile changed before the schedule was saved", profile: write.profile };
+      case "invalid":
+        return { ok: false, status: 400, error: write.error, profile: write.profile };
+      case "ok":
+        if (write.changed || write.appliedSchedule) this.deps.registry.upsertResidentProfile(write.profile);
         return { ok: true, profile: write.profile };
     }
   }

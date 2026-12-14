@@ -267,6 +267,16 @@ for (const mode of ["pinned", "all"] as const) test(`Copilot retains a saved ${m
   assert.deepEqual(store.getResidentProfile(COPILOT)!.settings.mcp, { ...defaults.mcp, selected });
   assert.deepEqual(store.readResidentProfileOverrides(COPILOT)!.overrides, wakeEdit);
   assert.deepEqual(store.reconcileBuiltinResidentProfiles([current], 5), []);
+
+  const delaySeconds = 172_800;
+  const scheduleEdit = store.writeResidentProfileOverrides({
+    id: COPILOT, expectedRevision: edited.profile.revision, defaults: current.settings,
+    loopSchedule: { schedule: edited.profile.settings.schedule, loop: { delaySeconds } }, at: 6,
+  });
+  assert.ok(scheduleEdit.status === "ok");
+  assert.deepEqual(scheduleEdit.profile.settings.mcp, { ...defaults.mcp, selected });
+  assert.deepEqual(store.readResidentProfileOverrides(COPILOT)!.overrides, { ...wakeEdit, loop: { delaySeconds } });
+  assert.deepEqual(store.reconcileBuiltinResidentProfiles([current], 7), []);
 });
 
 test("the Inspector reference-name upgrade preserves the prior pinned revision", () => {

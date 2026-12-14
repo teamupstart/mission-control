@@ -24,7 +24,7 @@ writeFileSync(launchctl, [
   "#!/bin/sh",
   'verb="$1"; target="$2"',
   'case "$verb" in',
-  '  print) l=${target##*/}; [ -f "' + loadedDir + '/$l" ] && { echo "pid = $(curl -s http://127.0.0.1:$MISSION_PORT/api/health | grep -o \'"pid":[0-9]*\' | cut -d: -f2)"; exit 0; } || exit 113 ;;',
+  '  print) l=${target##*/}; [ -f "' + loadedDir + '/$l" ] && { [ -f "' + scratch + '/pid-override" ] && { echo "pid = $(cat "' + scratch + '/pid-override")"; exit 0; }; echo "pid = $(curl -s http://127.0.0.1:$MISSION_PORT/api/health | grep -o \'"pid":[0-9]*\' | cut -d: -f2)"; exit 0; } || exit 113 ;;',
   '  bootstrap) l=$(basename "$3" .plist); : > "' + loadedDir + '/$l"; exit 0 ;;',
   '  bootout) l=${target##*/}; rm -f "' + loadedDir + '/$l"; exit 0 ;;',
   "  *) exit 0 ;;",
@@ -143,4 +143,20 @@ test("with the Background service preview off, installing is unavailable but an 
   await expect(pill(page)).toHaveText("Running");
   await panel(page).getByRole("button", { name: "Turn off background service" }).click();
   await expect(pill(page)).toHaveText("Not installed");
+});
+
+test("an install that registers while the app's own daemon holds the port ends as a notice, not an error", async ({ dashboard: page, daemon }) => {
+  // The launchd job has a different process than the daemon answering here, as when the app owns the daemon.
+  writeFileSync(join(scratch, "pid-override"), "99999");
+  try {
+    await open(page, daemon.baseURL);
+    await panel(page).getByRole("button", { name: "Install background service" }).click();
+    await page.getByRole("dialog", { name: "Install the background service" }).getByRole("button", { name: "Install and start at login" }).click();
+    await expect(panel(page)).toContainText("The service is installed. The app's own daemon is still running", { timeout: 30_000 });
+    expect(readdirSync(loadedDir).sort()).toEqual(["com.mission-control.daemon", "com.mission-control.foreman"]);
+    await expect(panel(page).getByRole("alert")).toHaveCount(0);
+    await expect(panel(page).getByRole("button", { name: "Restart service" })).toBeEnabled();
+  } finally {
+    rmSync(join(scratch, "pid-override"), { force: true });
+  }
 });

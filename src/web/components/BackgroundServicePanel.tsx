@@ -30,13 +30,15 @@ const WORDS: Record<BackgroundServiceRead["state"], { pill: string; tone: "satis
 };
 
 export function BackgroundServiceView({
-  read, readFailed = false, busy = null, error = null, confirming = false, installAllowed = true,
+  read, readFailed = false, busy = null, error = null, notice = null, confirming = false, installAllowed = true,
   onAsk, onCancel, onConfirm, onRestart, onUninstall,
 }: {
   read: BackgroundServiceRead | null;
   readFailed?: boolean;
   busy?: Busy;
   error?: string | null;
+  /** Something the person should know that is not a failure, such as a registered service waiting for the app to quit. */
+  notice?: string | null;
   confirming?: boolean;
   /** False while the Background service preview is off: new installs are unavailable, everything else is not. */
   installAllowed?: boolean;
@@ -84,6 +86,7 @@ export function BackgroundServiceView({
         </>
       )}
       {error && <RemedyNotice tone="error" role="alert" detail={error} />}
+      {notice && !error && <RemedyNotice tone="attention" detail={notice} />}
       {confirming && read && (
         <Overlay id={OVERLAY_IDS.backgroundService} className="modal background-service-consent" role="dialog" ariaLabel="Install the background service" ariaModal onClose={onCancel}>
           <header className="modal-head">
@@ -107,6 +110,7 @@ export function BackgroundServicePanel(): React.JSX.Element {
   const [readFailed, setReadFailed] = useState(false);
   const [busy, setBusy] = useState<Busy>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -127,7 +131,8 @@ export function BackgroundServicePanel(): React.JSX.Element {
     const done = (next: BackgroundServiceRead) => key === "uninstall"
       ? next.state === "not-installed"
       : next.state === "loaded" && next.healthy === true;
-    for (let i = 0; i < 40 && alive.current; i += 1) {
+    // A fresh install is registered once launchd has the jobs, whether or not they have answered yet.
+    for (let i = 0; i < (key === "install" ? 10 : 40) && alive.current; i += 1) {
       await new Promise((r) => setTimeout(r, 500));
       const next = await fetchBackgroundService();
       if (!next || !alive.current) continue;
@@ -136,12 +141,19 @@ export function BackgroundServicePanel(): React.JSX.Element {
       if (next.lastFailure) { setError(next.lastFailure); return; }
       if (done(next)) return;
     }
+    if (key === "install") {
+      // Registration succeeded. The daemon this window is talking to is probably the app's own, which holds the
+      // state lock until the app quits; that is not a failure of the install.
+      if (alive.current) setNotice("The service is installed. The app's own daemon is still running, so quit Mission Control and the service takes over; it also starts at every login.");
+      return;
+    }
     if (alive.current) setError(key === "uninstall" ? "The service is still stopping. Check its status again in a moment." : "The service has not come back and answering yet. Check daemon.log in your Mission Control state folder.");
   }, []);
 
   const run = async (key: Exclude<Busy, null>, work: () => Promise<{ ok: boolean; error?: string; message?: string }>) => {
     setBusy(key);
     setError(null);
+    setNotice(null);
     const result = await work();
     if (!result.ok && alive.current) setError(result.message ?? result.error ?? "That did not work.");
     await refresh();
@@ -150,7 +162,7 @@ export function BackgroundServicePanel(): React.JSX.Element {
   };
 
   const installAllowed = useFeatureFlag(BACKGROUND_SERVICE_FLAG_ID);
-  return <BackgroundServiceView read={read} installAllowed={installAllowed} readFailed={readFailed} busy={busy} error={error} confirming={confirming}
+  return <BackgroundServiceView read={read} installAllowed={installAllowed} readFailed={readFailed} busy={busy} error={error} notice={notice} confirming={confirming}
     onAsk={() => setConfirming(true)}
     onCancel={() => setConfirming(false)}
     onConfirm={() => { setConfirming(false); void run("install", () => installBackgroundService(read?.state === "legacy")); }}

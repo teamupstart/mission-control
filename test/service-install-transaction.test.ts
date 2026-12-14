@@ -342,6 +342,22 @@ test('a loaded job whose plist was rewritten is reloaded, and one already runnin
   assert.ok(!s.calls.some((c) => c.startsWith('bootout') || c.startsWith('bootstrap')), 'nothing to change, nothing restarted');
 });
 
+test('a bootout that fails leaves the old plist in place so a retry still reloads the job', async (t) => {
+  const s = serviceHome(t);
+  const renamed = s.mkApp('Agent Mission Control.app');
+  const before = readFileSync(plistPathFor(s.home, DAEMON_LABEL), 'utf8');
+  s.loaded.add(DAEMON_LABEL);
+  const stubborn = launchd({uid: 501, run: async (args) => {
+    if (args[0] === 'print') return {code: 0, stdout: 'pid = 7\n', stderr: ''};
+    return {code: args[0] === 'bootout' ? 5 : 0, stdout: '', stderr: ''};
+  }});
+  const first = await resumeService({home: s.home, ld: stubborn, appPath: renamed, from: s.oldApp, sleep: async () => {}});
+  assert.equal(first.ok, false);
+  assert.equal(readFileSync(plistPathFor(s.home, DAEMON_LABEL), 'utf8'), before, 'the rewrite stays pending');
+  await resumeService({home: s.home, ld: s.ld, appPath: renamed, from: s.oldApp, sleep: async () => {}});
+  assert.ok(s.calls.some((c) => c.startsWith('bootout')), 'the retry boots the stale job out');
+});
+
 test('the CLI installer waits for the app itself to quit, and not for the service jobs, before it stops the service', async () => {
   const bundle = '/Apps/Mission Control.app';
   const main = `${bundle}/Contents/MacOS/Mission Control`;

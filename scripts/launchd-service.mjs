@@ -432,7 +432,13 @@ export async function resumeService({ home, labels = SERVICE_LABELS, ld = launch
     if (!labels.includes(label) || rewriteFailed) continue;
     if (await isLoaded(ld, label)) {
       if (!rewritten) continue;
-      if (!(await bootoutAndWait(ld, label, sleep))) { failures.push({ label, message: label + " is still loaded after launchctl bootout" }); continue; }
+      if (!(await bootoutAndWait(ld, label, sleep))) {
+        // launchd still holds the old definition. Put the old plist back so a retry sees the same pending rewrite,
+        // instead of finding a plist that already names the new app and leaving the stale job running.
+        try { writeFileSync(path, text); } catch { /* the failure below already names the job */ }
+        failures.push({ label, message: label + " is still loaded after launchctl bootout" });
+        continue;
+      }
     }
     const r = await ld.bootstrap(path);
     if (r.code !== 0) failures.push(failure(label, r));

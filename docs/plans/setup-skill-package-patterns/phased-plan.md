@@ -103,7 +103,7 @@ phase that finds one wrong fixes it in its own pull request and says so there.
 | C4 | The conflict card's options, and the rule that only a rule the user chose is written | 1 | 2, 3 |
 | C5 | What a code package is, the exclusions E1 to E10 with their certainty, and where an inventory answer is read back from | 2 | 3 |
 | C6 | Sets of at most eight packages, the discovery checklist and the per-package report shape, in `references/discovery.md` | 2 | 3 |
-| C7 | At most four subagents at once, subagents never write, one retry, and the rule for merging sets into groups | 3 | none |
+| C7 | At most four subagents at once, subagents never write, one retry a set shared by validation and the spot check, and the rule for merging sets into groups | 3 | none |
 
 ## 7. Verification across the phases
 

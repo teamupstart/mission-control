@@ -90,9 +90,10 @@ are, once per covered package.
      path, same ecosystem and parent directory together, at most eight packages and about
      400 tracked source files a set. Cover one set a run.
    - Questions, under the asking rules of Phase 1. Before any discovery, the inventory
-     card: packages by top-level directory with counts, the firm exclusions with reasons,
-     the number of sets, and one option per borderline directory, or per parent directory
-     when they do not fit one card. On a re-run, the coverage card: new and uncovered
+     card, which replaces Phase 1's package choice card: packages by top-level directory
+     with counts, the firm exclusions with reasons, the number of sets, and one option per
+     borderline directory, or per parent directory when they do not fit one card. On a
+     re-run, the coverage card: new and uncovered
      packages only (recommended), recheck every package, or stop. Pattern cards are asked
      a package at a time: the next package's cards follow when these are answered or
      dismissed.
@@ -178,3 +179,5 @@ Phase 3 relies on these and does not change them:
   keeps it.
 - Final audit of the whole set: requirement 1 is owned here and by no other phase. The
   coverage card and the recheck are owned here, and Phase 3 only changes who discovers.
+- After review of the pull request: step 3 now says that the inventory card replaces
+  Phase 1's package choice card, to match the new row of the source plan's card table.

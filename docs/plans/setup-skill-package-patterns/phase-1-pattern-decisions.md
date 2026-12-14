@@ -193,3 +193,6 @@ Later phases rely on these and do not change them:
   subagents only keeps two sets apart, which is the safe failure.
 - Final audit of the whole set: requirements 2, 4 and 6 and decisions D1 and D3 are owned
   here and by no other phase.
+- After review of the pull request: the source plan's card table (section 7.1) had no row
+  for the package choice card that step 2 converts. It now has one, and that row gives the
+  card's shape and options. No step here changed.

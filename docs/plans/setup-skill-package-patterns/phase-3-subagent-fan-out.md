@@ -55,7 +55,8 @@ Inherited: C1 to C4 from Phase 1, C5 and C6 from Phase 2.
 1. **`skills/setup/references/discovery.md`.** Make it the fixed brief:
    - what the subagent is given: the repository root, the package paths and manifests of
      its set, and nothing from the conversation, so no user answers, no other set's
-     findings and no secrets;
+     findings and no secrets. A set may hold one package, which is how one package is
+     re-run after a spot-check mismatch;
    - what it does: the Phase 2 checklist, read-only, tracked files only;
    - what it returns: one JSON object and nothing else, with the per-package reports of
      Phase 2 and the set defaults. A set default holds, for a topic the set's packages
@@ -71,12 +72,21 @@ Inherited: C1 to C4 from Phase 1, C5 and C6 from Phase 2.
      asks the root questions.
    - Validation: accept a report only when it parses, covers exactly the packages of its
      set, uses catalog topics only, and every example path is a tracked file inside its
-     package. Start a failed or invalid one once more with the same brief. After a second
-     failure the packages are not discovered: nothing is written for them, and the summary
-     names them.
+     package.
    - Spot check: before asking a conflict, open one example location of each of its
-     patterns and confirm the report describes it. A mismatch sends the package back for
-     the one retry.
+     patterns and confirm the report describes it.
+   - Retry: each set gets at most one in a run, and the first of two events spends it. A
+     failed subagent or an invalid report starts the whole set once more with the same
+     brief. A spot-check mismatch starts one subagent with the same brief for the
+     mismatched package alone, as a set of one package. That package leaves its group
+     until its new report is accepted: nothing more is asked or written for it meanwhile,
+     rules already chosen for it stay, and the rest of the group goes on. The new report
+     replaces the package's part of the set's report, is validated in the same way, and
+     its conflicts are spot-checked again before they are asked.
+   - Not discovered: once a set's retry is spent, a further failure in that set leaves the
+     affected packages not discovered. Nothing more is written for them, and the summary
+     names them. After an invalid report that is every package the report covers. After a
+     mismatch it is the mismatched package only. A retry counts toward the cap of four.
    - Merge: one table keyed by package and topic; groups start from each report's set
      defaults; two sets merge only when they share an ecosystem and have the same pattern
      key for every topic both report; a package that deviates on a topic stays in the
@@ -91,7 +101,8 @@ Inherited: C1 to C4 from Phase 1, C5 and C6 from Phase 2.
    - Without subagents: the sequential mode of Phase 2, unchanged.
 3. **`test/setup-skill.test.ts`.** Add guards for: the cap of four; the report field names
    spelled the same in `SKILL.md` and `references/discovery.md`; "subagents never write";
-   the one retry and the not-discovered rule; the merge rule on equal keys; at most six
+   one retry a set, shared by validation and the spot check; the single-package re-run
+   after a mismatch; the not-discovered rule; the merge rule on equal keys; at most six
    cards a group a pass; and the sequential mode still being stated. Show each failing on
    a mutated copy.
 4. **`docs/skills-and-settings.md`.** Add the fan-out, the cap and the fallback to the
@@ -133,9 +144,9 @@ Live checks: the full acceptance run of the source plan's section 11.3, V1 to V1
 
 ## 9. Downstream handoff
 
-No later phase. C7 is final: the cap of four, subagents never write, one retry, and merging
-on equal keys. The items of the source plan's section 14 are not scheduled, and a later
-change that takes one up starts from its own plan.
+No later phase. C7 is final: the cap of four, subagents never write, one retry a set shared
+by validation and the spot check, and merging on equal keys. The items of the source plan's
+section 14 are not scheduled, and a later change that takes one up starts from its own plan.
 
 ## 10. Cross-phase audit record
 
@@ -146,3 +157,7 @@ change that takes one up starts from its own plan.
 - Final audit of the whole set: requirements 3 and 5 and decision D2 are owned here and by
   no other phase. Each consumer follows its prerequisite, nothing runs concurrently, and
   the state after this phase matches the source plan with no cleanup left over.
+- After review of the pull request: the retry was stated for a set in validation and for a
+  package in the spot check, with no shared budget. The source plan's section 6.5, step 2
+  here and C7 now state one retry a set for both, the single-package re-run after a
+  mismatch, and which packages end as not discovered. No decision of the review changed.

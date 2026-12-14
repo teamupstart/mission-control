@@ -258,14 +258,34 @@ reports. That is the context the fan-out is there to protect.
 ### 6.5 Validation, retry and spot check
 
 The parent accepts a report only when it parses, covers exactly the packages of its set,
-uses only catalog topics, and every example path is a tracked file inside its package. A
-subagent that fails or returns an invalid report is started once more with the same brief. A
-second failure leaves those packages **not discovered**: nothing is written for them, and
-the summary names them. A gap is never filled with a guess.
+uses only catalog topics, and every example path is a tracked file inside its package.
 
 Before the parent asks a conflict, it opens one example location of each pattern in that
-conflict, a few lines around the cited line, and confirms the report describes it. A
-mismatch sends the package back for the one retry.
+conflict, a few lines around the cited line, and confirms the report describes it.
+
+**One retry a set.** Each set gets at most one retry in a run. The first of these two
+events spends it:
+
+- **A failed subagent or an invalid report.** The whole set is started once more with the
+  same brief.
+- **A spot-check mismatch.** One subagent is started with the same brief for the mismatched
+  package alone, as a set of one package.
+
+A package sent back by a spot check leaves its group until its new report is accepted.
+Meanwhile nothing more is asked or written for it, rules the user already chose for it
+stay, and the rest of the group goes on. The new report replaces that package's part of the
+set's report. It is validated in the same way, and its conflicts are spot-checked again
+before they are asked. The package then rejoins a group by the rule of 6.6, or is asked on
+its own.
+
+Once the retry is spent, a further failure in that set leaves the affected packages **not
+discovered**: nothing more is written for them, and the summary names them. After an
+invalid report that is every package the report covers. After a mismatch it is the
+mismatched package only, and the other packages of the set keep their accepted findings. A
+gap is never filled with a guess.
+
+A retry counts toward the cap of 6.4, so a run starts at most twice as many subagents as it
+has sets.
 
 ### 6.6 How the parent merges
 
@@ -317,6 +337,7 @@ options.
 |---|---|---|---|
 | Facts | once | multi-select | each proposed fact with its evidence; ticked means confirmed |
 | Unknown fact | once per unknown fact | single | candidate values; "Leave it out" |
+| Package choice | in a monorepo, while a run covers one package | single | each package found, by path, or by parent directory when they do not fit one card; the package the request names is recommended, or else the one with the most tracked source files |
 | `CLAUDE.md` arrangement | when only `CLAUDE.md` exists | single | Move; Keep |
 | Root conflict | once per conflict | single | each source's version; "Leave it, and list it in the summary" |
 | Missing command | once per command kind | single | the candidates found; "Leave it out" |
@@ -327,6 +348,10 @@ options.
 | Conflict | once per conflict | single | see 7.2 |
 | More conflicts | when a group has more than five | single | decide the next five now; leave them for a later run |
 | File over the limit | when section 8's ceiling would be passed | single | add the decided rules anyway; leave the file and list the rules |
+
+The package choice card exists only while a run covers one package. Its `context` says that
+each other package can be set up in a later run. Once a run covers every package, the
+inventory card replaces it (section 12, Phase 2).
 
 A group defaults card names the group's packages in its `context`, says that an unticked
 rule is not recorded, and says which files will change. The label of each option is the rule
@@ -502,7 +527,7 @@ Guards this plan adds or changes:
 - the inventory rule: every exclusion of 4.3 is named, and the "one package" and "never
   walk" sentences are gone;
 - the fan-out rule: the cap, the report contract's field names, "subagents never write", and
-  the one-retry rule;
+  the rule of one retry a set, shared by validation and the spot check;
 - the unchanged rules of section 10, which keep their existing guards;
 - every relative link in the skill resolves, which the existing guard already checks for the
   two new reference files.
@@ -657,8 +682,8 @@ harness without subagents.
 
 - Start one read-only subagent per set with the brief of 6.2, at most four at once, and lift
   the one-set-a-run limit where subagents exist.
-- Add the report contract's set defaults, validation, the one retry and the spot check
-  (6.3 to 6.5).
+- Add the report contract's set defaults, validation, the spot check and the one retry a
+  set (6.3 to 6.5).
 - Merge sets into groups and ask per group, with the deviation card (6.6, 7.1, 7.3).
 - Files: `skills/setup/SKILL.md`, `skills/setup/references/discovery.md`,
   `test/setup-skill.test.ts`, `docs/skills-and-settings.md`, the Copilot digest.
@@ -724,7 +749,7 @@ Not adopted: stopping after this plan.
 |---|---|
 | The fan-out spends a burst of tokens the user did not expect | the inventory question shows the number of sets first; the cap of four; a default re-run starts none |
 | Two sets are merged that only look alike | merge on equal keys only; the card lists the group's packages; a deviating package gets its own card |
-| A subagent misreports a pattern | report validation, the spot check before a conflict is asked, one retry, and the user sees the evidence before anything is written |
+| A subagent misreports a pattern | report validation, the spot check before a conflict is asked, one retry a set, and the user sees the evidence before anything is written |
 | The inbox fills with cards | one group open at a time; at most six cards a group a pass |
 | A recorded rule sets off rewrites of old code | the fixed sentence at the top of every Patterns section |
 | `AGENTS.md` files grow until agents stop reading them | the limits of section 8, and never repeating the root |

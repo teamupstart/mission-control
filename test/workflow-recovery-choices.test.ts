@@ -1,0 +1,189 @@
+/**
+ * What is at stake: a stopped run's recovery choices must be the SAME choices on the dashboard
+ * and in the owning session. The session path is built from `runNextMove` and
+ * `captureAlternativeMove`, the functions the dashboard draws from, so this file pins that the
+ * two cannot diverge, that the clean-head verdict has one owner, and that a move needing the
+ * dashboard's image-evidence composer is shown to a session but never offered as runnable.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { WorkflowRunDetail, WorkflowVersion } from "../src/shared/workflow.ts";
+import { WorkflowActionRequestSchema, workflowRunTooLargeResult } from "../src/shared/workflow-mcp.ts";
+import {
+  RECOVERY_LEAVE_BLOCKED_LABEL,
+  captureAlternativeMove,
+  recoveryChoicesFor,
+  recoveryKeysIn,
+  recoveryQuestionMarker,
+  runNextMove,
+  spentInspectorGateCondition,
+} from "../src/shared/workflow-recovery-moves.ts";
+import { captureAlternativeMove as webAlternative, runNextMove as webNext } from "../src/web/workflows/run-actions.ts";
+import { withWorkflowRecovery } from "./helpers/workflow-recovery.ts";
+
+function blockedDetail(patch: {
+  phase: string;
+  round?: number;
+  maxRepairRounds?: number;
+  live?: boolean;
+  inspectorOnly?: boolean;
+  gate?: boolean;
+  gateState?: unknown;
+}): WorkflowRunDetail {
+  const round = patch.round ?? 2;
+  const maxRepairRounds = patch.maxRepairRounds ?? 5;
+  return withWorkflowRecovery({
+    summary: {
+      id: "run-1", status: "blocked", phase: patch.phase, round, maxRepairRounds,
+      workflowName: "Release review", workflowVersion: 2, gatePrNumber: patch.gate ? 91 : null,
+    },
+    binding: {
+      id: "binding-1", workflowVersionId: "version", deliveryMode: patch.live === false ? "preview" : "live",
+      state: "active", sessionId: "session-1", sessionName: "Fix the diff link",
+    },
+    version: {
+      completionPolicy: patch.gate
+        ? { kind: "inspector", onFindings: "restart_workflow", missingPrAction: "offer_prepare_pr" }
+        : { kind: "none" },
+    } as WorkflowVersion,
+    run: { id: "run-1", status: "blocked", currentPhase: patch.phase, workflowVersionId: "version", gateState: patch.gateState ?? null },
+    submissions: [{
+      id: "submission-1", round, segment: 0, mode: patch.inspectorOnly ? "inspector_only" : "full_workflow",
+      status: "running", triggerSource: "manual", triggerKey: "manual:binding-1:request-1", createdAt: 1,
+    }],
+    attempts: [], deliveries: [], events: [], externalSource: null,
+    inspectorGate: patch.gate
+      ? {
+        state: {
+          prKey: "owner/repo#7", prUrl: "https://github.com/owner/repo/pull/91", targetHeadSha: "failed-head",
+          failedHeadSha: "failed-head", enteredAt: 8, lastObservedAt: null, observedHeadSha: "failed-head",
+          reviewPosture: null, waitReason: "findings", findingFingerprints: ["historical-finding"],
+        },
+        inspector: { enabled: true, mode: "live", posture: "live" },
+        inspection: {
+          key: "owner/repo#7", state: "open", observedState: "OPEN", observedHeadSha: "clean-head-123456789",
+          headSha: "clean-head-123456789", reviewPosture: "live", lastError: null, openFindings: 0, resolvedFindings: 1,
+        } as never,
+        findings: [{ id: "h", prKey: "owner/repo#7", fingerprint: "historical-finding", status: "resolved" }] as never,
+      }
+      : null,
+    resumption: null,
+  } as unknown as WorkflowRunDetail);
+}
+
+/** A spent, Inspector-only gate whose current Inspector evidence the caller can spoil. */
+function spentGate(spoil: (detail: WorkflowRunDetail) => void = () => {}): WorkflowRunDetail {
+  const detail = blockedDetail({ phase: "round_limit", round: 6, inspectorOnly: true, gate: true });
+  spoil(detail);
+  return withWorkflowRecovery(detail);
+}
+
+test("the session's choices carry the dashboard's own labels, explanations and confirmations", () => {
+  const detail = spentGate();
+  const choices = recoveryChoicesFor(detail)!;
+  const primary = runNextMove(detail)!;
+  assert.equal(choices.choices[0]!.label, primary.label);
+  assert.equal(choices.choices[0]!.explanation, primary.tooltip);
+  assert.deepEqual(choices.choices[0]!.confirmation, primary.confirm);
+  // The dashboard's re-exports are the same functions, not a copy that could drift.
+  assert.deepEqual(webNext(detail), primary);
+  assert.deepEqual(webAlternative(detail), captureAlternativeMove(detail));
+});
+
+test("every stopped state keeps the dashboard and session choices identical", () => {
+  const details = [
+    spentGate(),
+    blockedDetail({ phase: "round_limit", round: 6 }),
+    blockedDetail({ phase: "image_evidence_capture", round: 1, gateState: { error: "x", code: "image_changed" } }),
+    blockedDetail({ phase: "unchanged_evidence_exhausted" }),
+  ];
+  for (const detail of details) {
+    const choices = recoveryChoicesFor(detail);
+    const dashboard = [webNext(detail), webAlternative(detail)].filter((move) => move !== null);
+    assert.deepEqual(
+      choices?.choices.map((choice) => [choice.label, choice.explanation, choice.confirmation]) ?? [],
+      dashboard.map((move) => [move.label, move.tooltip, move.confirm]),
+      detail.run.currentPhase,
+    );
+  }
+});
+
+test("a clean exact Inspector head is offered as adoption; any doubt keeps the ordinary grant", () => {
+  assert.equal(recoveryChoicesFor(spentGate())!.choices[0]!.label, "Adopt clean Inspector head");
+  const cases: Array<[string, (detail: WorkflowRunDetail) => void]> = [
+    ["dirty", (d) => {
+      d.inspectorGate!.inspection!.openFindings = 1;
+      d.inspectorGate!.findings = [...d.inspectorGate!.findings, { id: "o", prKey: "owner/repo#7", fingerprint: "o", status: "open" } as never];
+    }],
+    ["stale", (d) => { d.inspectorGate!.inspection!.headSha = "older-head"; }],
+    ["unreviewed", (d) => { d.inspectorGate!.inspection!.headSha = null; }],
+    ["closed", (d) => { d.inspectorGate!.inspection!.observedState = "CLOSED" as never; }],
+    ["mismatched", (d) => { d.inspectorGate!.inspection!.key = "owner/repo#9"; }],
+    ["non-live", (d) => { d.inspectorGate!.inspection!.reviewPosture = "dry-run" as never; }],
+    ["unavailable", (d) => { d.inspectorGate!.inspection = null; }],
+  ];
+  for (const [name, spoil] of cases) {
+    const detail = spentGate(spoil);
+    assert.notEqual(spentInspectorGateCondition(detail)?.kind, "clean_exact_head", name);
+    const choice = recoveryChoicesFor(detail)!.choices[0]!;
+    assert.match(choice.label, /^Grant \d+ more rounds$/, name);
+  }
+});
+
+test("a move that needs the image evidence composer is listed as dashboard-only, never runnable", () => {
+  const detail = blockedDetail({
+    phase: "image_evidence_capture", round: 1, live: true,
+    gateState: { error: "Evidence image changed after it was staged", code: "image_changed" },
+  });
+  const choices = recoveryChoicesFor(detail)!;
+  const resubmit = choices.choices.find((choice) => choice.kind === "resubmit")!;
+  assert.equal(resubmit.mode, "dashboard-only");
+  assert.match((resubmit as { reason: string }).reason, /image evidence packet/);
+  assert.equal("request" in resubmit, false, "a dashboard-only move carries no request to run");
+  assert.ok(choices.ask.context.includes(resubmit.label), "it is still shown to the operator");
+  assert.ok(!choices.ask.options.some((option) => option.label === resubmit.label), "and is not an answer option");
+  assert.equal(choices.ask.options.at(-1)!.label, RECOVERY_LEAVE_BLOCKED_LABEL);
+});
+
+test("a runnable choice carries a request the action route accepts, with a stable idempotency key", () => {
+  const detail = blockedDetail({ phase: "round_limit", round: 6 });
+  const first = recoveryChoicesFor(detail)!.choices[0]!;
+  assert.equal(first.mode, "session");
+  const request = (first as { request: unknown }).request;
+  const parsed = WorkflowActionRequestSchema.safeParse(request);
+  assert.ok(parsed.success, JSON.stringify(parsed.error?.issues));
+  assert.deepEqual(request, (recoveryChoicesFor(detail)!.choices[0] as { request: unknown }).request);
+  const next = recoveryChoicesFor(blockedDetail({ phase: "round_limit", round: 7 }));
+  const nextId = (next?.choices[0] as unknown as { request?: { parameters: { requestId: string } } } | undefined)
+    ?.request?.parameters.requestId;
+  assert.notEqual((request as { parameters: { requestId: string } }).parameters.requestId, nextId, "a new stop is a new intent");
+});
+
+test("a run that is not stopped, or offers no move, has no choices", () => {
+  assert.equal(recoveryChoicesFor(blockedDetail({ phase: "inspector_findings" })), null);
+  const running = blockedDetail({ phase: "round_limit", round: 6 });
+  running.run.status = "running";
+  assert.equal(recoveryChoicesFor(running), null);
+});
+
+test("choices stay small enough for the MCP result ceiling", () => {
+  const size = JSON.stringify(recoveryChoicesFor(spentGate())).length;
+  assert.ok(size < 16_000, `recoveryChoices serialized to ${size} bytes`);
+});
+
+test("the question marker round-trips so a stale question can be found", () => {
+  const choices = recoveryChoicesFor(spentGate())!;
+  assert.deepEqual(recoveryKeysIn(choices.ask.context), [choices.key]);
+  assert.equal(recoveryKeysIn(`about ${recoveryQuestionMarker("run-1:round_limit:6")} here`)[0], "run-1:round_limit:6");
+});
+
+test("the too-large fallback keeps choices when present and never throws on a body that is not JSON", () => {
+  const kept = JSON.parse(workflowRunTooLargeResult(JSON.stringify({ recoveryChoices: { key: "k" }, big: "x" })));
+  assert.equal(kept.code, "workflow_run_detail_too_large");
+  assert.deepEqual(kept.recoveryChoices, { key: "k" });
+  for (const body of ["not json {", "", "null", JSON.stringify({ big: "x" })]) {
+    const plain = JSON.parse(workflowRunTooLargeResult(body));
+    assert.equal(plain.code, "workflow_run_detail_too_large");
+    assert.equal("recoveryChoices" in plain, false, body);
+  }
+});

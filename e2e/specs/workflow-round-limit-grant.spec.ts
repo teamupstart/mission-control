@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import type { WorkflowRunDetail } from "../../src/shared/workflow.ts";
+import { recoveryChoicesFor } from "../../src/shared/workflow-recovery-moves.ts";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 
@@ -323,6 +324,58 @@ test("a run out of repair rounds offers the grant, and the grant revives it", as
 
   await dashboard.mouse.move(0, 0);
   await shoot(header, "02-granted-hands-back-the-resume");
+});
+
+/**
+ * First answer wins, session side: the move a session runs is the dashboard's own move.
+ *
+ * A session is offered the choices `recoveryChoicesFor` builds from the same functions the header
+ * draws from, then runs the choice's request through the one action route. The page the operator
+ * already has open must show the new state with no reload, and must have offered the very label
+ * the session was shown. The surface and actor headers are the ones the MCP route attaches.
+ */
+test("a move a session runs from its choices updates the open run page without a reload", async ({
+  dashboard,
+  daemon,
+}) => {
+  const runId = await seedRoundLimitedRun(dashboard, daemon);
+  await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
+  const header = dashboard.locator("header.wf-run-head");
+
+  const detail = await api<WorkflowRunDetail>(daemon, `/api/workflow-runs/${runId}`);
+  const choices = recoveryChoicesFor(detail);
+  expect(choices, "a spent run offers its session a choice").not.toBeNull();
+  const choice = choices!.choices[0]!;
+  expect(choice.mode).toBe("session");
+
+  // The dashboard offers exactly the label the session was shown.
+  const grant = header.getByRole("button", { name: choice.label, exact: true });
+  await expect(grant).toBeVisible({ timeout: 40_000 });
+
+  const request = (choice as { request: { runId: string; action: string; parameters: Record<string, unknown> } }).request;
+  const route = `${daemon.baseURL}/api/workflow-runs/${request.runId}/${request.action}`;
+  const response = await fetch(route, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-mission-operation-surface": "mcp",
+      "x-mission-operation-actor": "agent",
+    },
+    body: JSON.stringify(request.parameters),
+  });
+  expect(response.ok).toBe(true);
+
+  // No reload: the open page took the run's new state from the daemon's own update.
+  await expect(grant).toHaveCount(0, { timeout: 20_000 });
+  await expect(header.locator("button.btn-primary")).toHaveCount(1);
+
+  // A stale second action is refused by the existing state checks, not run twice.
+  const stale = await fetch(route, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...request.parameters, requestId: "another-intent" }),
+  });
+  expect(stale.status).toBeGreaterThanOrEqual(400);
 });
 
 /**

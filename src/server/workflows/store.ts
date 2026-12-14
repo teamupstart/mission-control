@@ -636,6 +636,7 @@ export const WORKFLOW_TABLES = [
   "workflow_expired_submission_receipts",
   "workflow_expired_review_owners",
   "workflow_runs",
+  "workflow_recovery_notes",
   "workflow_submissions",
   "workflow_repository_artifacts",
   "workflow_repository_manifest_objects",
@@ -9972,6 +9973,23 @@ export class WorkflowStore {
           ORDER BY id DESC LIMIT 1
         ) WHERE event_kind='binding_reattached'`).get(runId);
     return row ? { priorNoteKey: String(row.priorNoteKey), noteKey: String(row.noteKey) } : null;
+  }
+
+  /**
+   * Claim the one recovery note for a stop of a run. `true` exactly once per (run, phase, round),
+   * across restarts: the primary key is the dedupe, so a re-evaluated run answers `false`.
+   */
+  claimRecoveryNote(runId: string, phase: string, round: number, now = Date.now()): boolean {
+    return this.transact(db => db.prepare(
+      "INSERT OR IGNORE INTO workflow_recovery_notes (run_id, phase, round, sent_at) VALUES (?, ?, ?, ?)",
+    ).run(runId, phase, round, now).changes === 1);
+  }
+
+  /** Give a claim back when the note could not be queued, so a later evaluation tries again. */
+  releaseRecoveryNote(runId: string, phase: string, round: number): void {
+    this.transact(db => {
+      db.prepare("DELETE FROM workflow_recovery_notes WHERE run_id=? AND phase=? AND round=?").run(runId, phase, round);
+    });
   }
 
   releaseUnusedRepositoryClaims(runId: string): void {

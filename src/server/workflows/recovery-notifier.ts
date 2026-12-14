@@ -1,0 +1,125 @@
+import type { ReviewItem } from "@shared/types.ts";
+import type { WorkflowBinding, WorkflowRunDetail } from "@shared/workflow.ts";
+import { WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import {
+  recoveryChoicesFor,
+  recoveryKeysIn,
+  recoveryNoteText,
+  type RecoveryChoices,
+} from "@shared/workflow-recovery-moves.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
+import { noteKeyFor, type Registry } from "../registry.ts";
+import type { ReviewManager } from "../reviews.ts";
+import { workflowLog } from "./log.ts";
+import type { WorkflowStore } from "./store.ts";
+
+/** The outbox the hidden note is queued into: `PendingTurnManager`, bound at daemon start. */
+export interface RecoveryNoteOutbox {
+  submitWorkflowRecoveryNote(sessionId: string, text: string): { ok: boolean; error?: string };
+}
+
+export interface WorkflowRecoveryNotifierDeps {
+  registry: Registry;
+  store: WorkflowStore;
+  /** The run as the dashboard reads it, with its recovery summary. */
+  run: (runId: string) => { kind: "found"; detail: WorkflowRunDetail } | { kind: "missing" | "corrupt" };
+  outbox: () => RecoveryNoteOutbox | null;
+  reviews: () => ReviewManager | null;
+  enabled?: () => boolean;
+}
+
+/**
+ * Tells a blocked run's owning session once, and takes its question back once the run moves on.
+ *
+ * Driven by the manager's run publication, which every state change passes through, so it needs
+ * no timer of its own. Both halves read `recoveryChoicesFor`, the same builder the dashboard and
+ * `get_workflow_run` read, so the note, the question and the withdrawal can never disagree about
+ * which stop they mean.
+ */
+export class WorkflowRecoveryNotifier {
+  constructor(private readonly deps: WorkflowRecoveryNotifierDeps) {}
+
+  private enabled(): boolean {
+    return (this.deps.enabled ?? (() => featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID)))();
+  }
+
+  /** Evaluate one run. Never throws: the state change it reports has already committed. */
+  consider(runId: string): void {
+    try {
+      if (!this.enabled()) return;
+      // Cheap reads first: publication runs on every state change of every run, and the full
+      // detail is only worth building for a stopped run or one with a question still open.
+      const run = this.deps.store.getRun(runId);
+      const binding = run ? this.deps.store.getBinding(run.bindingId) : null;
+      const sessionId = binding ? this.owningSession(binding) : null;
+      if (!run || !sessionId) return;
+      const questions = this.openQuestionsFor(sessionId, run.id);
+      if (run.status !== "blocked" && questions.length === 0) return;
+      const result = this.deps.run(runId);
+      if (result.kind !== "found") return;
+      const choices = recoveryChoicesFor(result.detail);
+      this.withdrawStale(sessionId, run.id, questions, choices?.key ?? null);
+      if (choices) this.noteOnce(sessionId, result.detail, choices);
+    } catch (error) {
+      workflowLog("warn", {
+        event: "recovery_note_failed",
+        run: runId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  /** The session that owns this binding right now, or null when nobody can be told. */
+  private owningSession(binding: WorkflowBinding): string | null {
+    if (binding.state !== "active" || !binding.sessionId) return null;
+    const session = this.deps.registry.getSession(binding.sessionId);
+    if (!session || session.state === "exited" || binding.noteKey !== noteKeyFor(session)) return null;
+    return session.id;
+  }
+
+  /** The session's open asks that carry a recovery marker for this run. */
+  private openQuestionsFor(sessionId: string, runId: string): ReviewItem[] {
+    const reviews = this.deps.reviews();
+    return reviews
+      ? reviews.openAsks(sessionId).filter((review) =>
+        recoveryKeysIn(review.body).some((key) => key.startsWith(`${runId}:`)))
+      : [];
+  }
+
+  private noteOnce(sessionId: string, detail: WorkflowRunDetail, choices: RecoveryChoices): void {
+    const { run } = detail;
+    // The claim is the dedupe: only the evaluation that inserts the row sends the note.
+    if (!this.deps.store.claimRecoveryNote(run.id, choices.phase, choices.round)) return;
+    const outbox = this.deps.outbox();
+    let sent = false;
+    try {
+      sent = outbox?.submitWorkflowRecoveryNote(sessionId, recoveryNoteText(choices, detail.summary.workflowName)).ok === true;
+    } catch (error) {
+      workflowLog("warn", { event: "recovery_note_unsent", run: run.id, error: error instanceof Error ? error.message : String(error) });
+    }
+    // Not queued (no outbox yet, session unable to take a message): give the claim back so the
+    // next evaluation tries again rather than the stop going unannounced.
+    if (!sent) this.deps.store.releaseRecoveryNote(run.id, choices.phase, choices.round);
+  }
+
+  /**
+   * Withdraw the session's open recovery questions for this run that name a stop it has left.
+   *
+   * "First answer wins": the operator choosing in the dashboard changes the run, the run is
+   * published, and the question that offered the old stop goes away. A question for the CURRENT
+   * stop stays. A call-mode question cannot be withdrawn by contract, and is left to its call.
+   */
+  private withdrawStale(sessionId: string, runId: string, questions: readonly ReviewItem[], currentKey: string | null): void {
+    const reviews = this.deps.reviews();
+    if (!reviews) return;
+    for (const review of questions) {
+      const stale = recoveryKeysIn(review.body).some((key) => key.startsWith(`${runId}:`) && key !== currentKey);
+      if (!stale || review.waitMode !== "message") continue;
+      try {
+        reviews.withdrawQuestion(sessionId, review.id, "Already handled: the workflow run has moved on from the stop this question asked about.");
+      } catch (error) {
+        workflowLog("warn", { event: "recovery_question_not_withdrawn", run: runId, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+  }
+}

@@ -7,7 +7,10 @@ import {
   WorkflowMcpActionSchema,
   type WorkflowActionRequestSchema, workflowActionPath,
 } from "@shared/workflow-mcp.ts";
-import type { WorkflowBinding } from "@shared/workflow.ts";
+import type { WorkflowBinding, WorkflowRunDetail } from "@shared/workflow.ts";
+import { WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { recoveryChoicesFor } from "@shared/workflow-recovery-moves.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 import { checkToken } from "../auth.ts";
 import { logEvent } from "../db.ts";
 import { parseBody } from "../http-body.ts";
@@ -48,6 +51,24 @@ function actionIsOwned(
   // acknowledged on behalf of that other conversation merely because the binding moved.
   return !("deliveryId" in request) || Boolean(delivery?.sessionId === caller
     && delivery.noteKey === noteKeyFor(registry.getSession(caller)!));
+}
+
+/**
+ * Add `recoveryChoices` to a run read for a session, built by the same shared builder the
+ * dashboard's moves come from. Absent with the preview flag off, and for a run that is not
+ * stopped with a move on offer, so the read is unchanged there.
+ */
+async function withRecoveryChoices(response: Response): Promise<Response> {
+  if (!response.ok || !featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID)) return response;
+  const text = await response.text();
+  const headers = { "content-type": response.headers.get("content-type") ?? "application/json" };
+  try {
+    const choices = recoveryChoicesFor(JSON.parse(text) as WorkflowRunDetail);
+    if (!choices) return new Response(text, { status: response.status, headers });
+    return new Response(JSON.stringify({ ...JSON.parse(text), recoveryChoices: choices }), { status: response.status, headers });
+  } catch {
+    return new Response(text, { status: response.status, headers });
+  }
 }
 
 const denied = (c: Context) => c.json({
@@ -94,7 +115,8 @@ export function registerWorkflowMcpRoutes(
     const response = await app.request(`http://localhost/api/workflow-runs/${encodeURIComponent(parsed.data.runId)}`, { headers: { host: "localhost" } });
     const stillCurrent = callerFor(c, registry);
     if (stillCurrent.response) return stillCurrent.response;
-    return allowed() ? response : denied(c);
+    if (!allowed()) return denied(c);
+    return withRecoveryChoices(response);
   });
 
   app.post("/mcp/workflows/read-command-output", async (c) => {

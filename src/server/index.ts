@@ -703,6 +703,10 @@ const worktreeOperations = new WorktreeOperationsService(worktrees, {
 // other's store. The guard hands back only a reason string or null.
 let ensembles: EnsembleManager;
 const workflows = new WorkflowManager(registry, personas.store, {
+  // The hidden recovery note rides the composer's outbox; the question it prompts is withdrawn
+  // through the review manager once the run moves on (`workflow-session-recovery`).
+  recoveryNoteOutbox: () => pendingTurns,
+  recoveryReviews: () => reviews,
   trackCiFailures: () => getForemanConfig().trackCiFailures,
   afterWorkSkills,
   queueManager: queues,

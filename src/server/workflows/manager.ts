@@ -18,6 +18,8 @@ import { getSessionTransfer, runtimeTransferConnects, transferForNote, transferP
 import { isActiveTask } from "@shared/task-status.ts";
 import { isImplementationTaskKind } from "@shared/task.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
+import { WorkflowRecoveryNotifier, type RecoveryNoteOutbox } from "./recovery-notifier.ts";
+import type { ReviewManager } from "../reviews.ts";
 import { ENSEMBLE_LIVE_REVIEW_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { checkBlockedReason, WORKFLOW_OPERATOR_ANSWERS_BYTES, WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
 import type { WorkflowRepositoryArtifactCandidate } from "./repository-artifact/service.ts";
@@ -466,6 +468,10 @@ export interface WorkflowAfterWorkSkills {
 }
 
 export interface WorkflowManagerOptions {
+  /** Where the hidden recovery note is queued, bound lazily because the outbox is built first. */
+  recoveryNoteOutbox?: () => RecoveryNoteOutbox | null;
+  /** The review manager, for withdrawing a recovery question once the run has moved on. */
+  recoveryReviews?: () => ReviewManager | null;
   /** Foreman's CI preference, read only when preparing a new PR action packet. */
   trackCiFailures?: () => boolean;
   /** Routed after-work skills, prompted when a submission is activated or a claim finds no binding. */
@@ -1032,6 +1038,7 @@ export class WorkflowManager {
    */
   private readonly confirmInjection: typeof confirmReservedInjection;
   private readonly requireSkill: NonNullable<WorkflowManagerOptions["requireSkill"]>;
+  private readonly recoveryNotifier: WorkflowRecoveryNotifier;
   private readonly schedule: ReviewScheduler;
   private retentionTimer: ReturnType<typeof setInterval> | null = null;
   private retentionRunning = false;
@@ -1100,6 +1107,13 @@ export class WorkflowManager {
   ) {
     this.pullRequestWriting = new WorkflowPullRequestWriting(this.store, registry, options.capturePullRequestCandidateCheckout,
       options.readRepositoryHead, options.readUnchangedRepository);
+    this.recoveryNotifier = new WorkflowRecoveryNotifier({
+      registry,
+      store: this.store,
+      run: (id) => this.run(id),
+      outbox: options.recoveryNoteOutbox ?? (() => null),
+      reviews: options.recoveryReviews ?? (() => null),
+    });
     this.queues = options.queueManager ?? new QueueManager(registry);
     this.inject = options.inject ?? injectPrompt;
     // `recordInjection` is still accepted as the sink's older name. A caller that wired it -
@@ -12183,6 +12197,8 @@ export class WorkflowManager {
     const summary = this.store.runSummary(runId);
     if (!summary || runIsTerminal(summary)) this.inspectorFeedbackRefreshes.delete(runId);
     if (summary) this.registry.upsertWorkflowRun(summary);
+    // After the upsert, so the dashboard has the new state before a session is told about it.
+    this.recoveryNotifier.consider(runId);
   }
 
   /**

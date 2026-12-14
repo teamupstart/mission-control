@@ -63,6 +63,7 @@ import { featureEnabled } from "./feature-flags/index.ts";
 import { detachedResidentTurn, getResidentRun, recoverEndedResidentTurns, residentMove, residentTurnBinding, retainStaleResidentTurn, RESIDENT_OPENING_PREFIX, RESIDENT_REQUEST_PREFIX } from "./residents/store.ts";
 import { INBOX_MESSAGES, INBOX_MESSAGE_TURN_PREFIX, type InboxMessageKind } from "@shared/inbox.ts";
 import { INTENT_NOTICE_TURN_PREFIX } from "@shared/intent.ts";
+import { WORKFLOW_RECOVERY_NOTE_TURN_PREFIX } from "@shared/workflow-recovery-moves.ts";
 import { isReviewMessageTurn } from "@shared/review-message-envelope.ts";
 import {
   confirmHumanEcho,
@@ -241,6 +242,7 @@ interface ArmedDrain {
  */
 export function daemonAuthorOf(turn: PendingTurn): TurnOrigin | null {
   if (turn.id.startsWith(INTENT_NOTICE_TURN_PREFIX)) return "intent";
+  if (turn.id.startsWith(WORKFLOW_RECOVERY_NOTE_TURN_PREFIX)) return "workflow";
   return turn.id.startsWith(SNOOZE_INSTRUCTION_TURN_PREFIX)
     || turn.id.startsWith(MESSAGE_ANSWER_TURN_PREFIX)
     || turn.id.startsWith(AFTER_WORK_SKILLS_TURN_PREFIX)
@@ -543,6 +545,15 @@ export class PendingTurnManager {
         error instanceof Error ? error.message : String(error));
       return { ok: true, pasted: false, submitVerified: false, delivery: "pending" };
     }
+  }
+
+  /**
+   * Queue the hidden workflow recovery note (`src/server/workflows/recovery-notifier.ts`, its one
+   * caller). Queued like a composer message, so a busy session gets it behind its current turn;
+   * authored `workflow`, so it is never captured as the operator's Goal.
+   */
+  submitWorkflowRecoveryNote(sessionId: string, text: string): PendingTurnSubmitResult {
+    return this.queueMessage(sessionId, text, WORKFLOW_RECOVERY_NOTE_TURN_PREFIX);
   }
 
   /** The one queueing path both kinds of message share; `idPrefix` is the authorship mark. */

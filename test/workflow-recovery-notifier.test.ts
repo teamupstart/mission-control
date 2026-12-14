@@ -1,0 +1,146 @@
+/**
+ * What is at stake: a session that owns a stopped run is told once per stop, never twice, and
+ * only while the preview flag is on; and the question it raised is taken back when the run moves
+ * on, so the dashboard and the session never both hold a live prompt for a decision already made.
+ */
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+import { tempDir } from "./temp-root.mjs";
+
+const home = tempDir("mission-recovery-notes-");
+process.env.HARNESS_HOME = join(home, "state");
+
+const { closeDb, openDb } = await import("../src/server/db.ts");
+const { WorkflowStore } = await import("../src/server/workflows/store.ts");
+const { WorkflowRecoveryNotifier } = await import("../src/server/workflows/recovery-notifier.ts");
+const { recoveryChoicesFor, recoveryQuestionMarker } = await import("../src/shared/workflow-recovery-moves.ts");
+const { withWorkflowRecovery } = await import("./helpers/workflow-recovery.ts");
+
+const db = openDb();
+// The claim table references runs; this file exercises the claim itself, not run storage.
+db.exec("PRAGMA foreign_keys = OFF");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
+
+function detail(phase: string, round: number, status: "blocked" | "running" = "blocked") {
+  return withWorkflowRecovery({
+    summary: { id: "run-1", status, phase, round, maxRepairRounds: 5, workflowName: "Release review", workflowVersion: 2, gatePrNumber: null },
+    binding: { id: "binding-1", workflowVersionId: "v", deliveryMode: "live", state: "active", sessionId: "session-1", sessionName: "S", noteKey: "note-1" },
+    version: { completionPolicy: { kind: "none" } },
+    run: { id: "run-1", bindingId: "binding-1", status, currentPhase: phase, workflowVersionId: "v", gateState: null },
+    submissions: [{ id: "s1", round, segment: 0, mode: "full_workflow", status: "running", triggerSource: "manual", triggerKey: "k", createdAt: 1 }],
+    attempts: [], deliveries: [], events: [], externalSource: null, inspectorGate: null, resumption: null,
+  } as never);
+}
+
+function harness(options: { enabled?: boolean; state?: ReturnType<typeof detail>; sendOk?: boolean } = {}) {
+  const store = new WorkflowStore(db);
+  const world = { current: options.state ?? detail("round_limit", 6) };
+  const sent: Array<{ sessionId: string; text: string }> = [];
+  const questions: Array<{ id: string; body: string; waitMode: "message" | "call" }> = [];
+  const withdrawn: string[] = [];
+  const notifier = new WorkflowRecoveryNotifier({
+    registry: { getSession: (id: string) => (id === "session-1" ? { id, state: "idle", agentSessionId: "note-1" } : undefined) } as never,
+    store: {
+      getRun: () => world.current.run,
+      getBinding: () => world.current.binding,
+      claimRecoveryNote: (runId: string, phase: string, round: number) => store.claimRecoveryNote(runId, phase, round),
+      releaseRecoveryNote: (runId: string, phase: string, round: number) => store.releaseRecoveryNote(runId, phase, round),
+    } as never,
+    run: () => ({ kind: "found", detail: world.current }),
+    outbox: () => ({
+      submitWorkflowRecoveryNote: (sessionId, text) => {
+        if (options.sendOk === false) return { ok: false, error: "busy" };
+        sent.push({ sessionId, text });
+        return { ok: true };
+      },
+    }),
+    reviews: () => ({
+      openAsks: () => questions.filter((q) => !withdrawn.includes(q.id)),
+      withdrawQuestion: (_session: string, id: string) => { withdrawn.push(id); },
+    }) as never,
+    enabled: () => options.enabled !== false,
+  });
+  return { notifier, world, sent, questions, withdrawn, store };
+}
+
+test("a blocked run's owning session gets one note naming the run, however often it is re-evaluated", () => {
+  const { notifier, sent } = harness();
+  notifier.consider("run-1");
+  notifier.consider("run-1");
+  notifier.consider("run-1");
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]!.sessionId, "session-1");
+  assert.match(sent[0]!.text, /run-1/);
+  assert.match(sent[0]!.text, /recoveryChoices/);
+});
+
+test("a daemon restart does not repeat the note, but a new phase or round does", () => {
+  const first = harness({ state: detail("round_limit", 8) });
+  first.notifier.consider("run-1");
+  assert.equal(first.sent.length, 1);
+  // A fresh notifier over the same database is a restarted daemon.
+  const restarted = harness({ state: detail("round_limit", 8) });
+  restarted.notifier.consider("run-1");
+  assert.equal(restarted.sent.length, 0, "the same run, phase and round never produces a second note");
+  restarted.world.current = detail("round_limit", 9);
+  restarted.notifier.consider("run-1");
+  assert.equal(restarted.sent.length, 1, "a new stop is announced");
+});
+
+test("with the preview flag off nothing is sent", () => {
+  const { notifier, sent } = harness({ enabled: false, state: detail("round_limit", 10) });
+  notifier.consider("run-1");
+  assert.equal(sent.length, 0);
+});
+
+test("a note that could not be queued gives its claim back so the next evaluation retries", () => {
+  const failing = harness({ state: detail("round_limit", 11), sendOk: false });
+  failing.notifier.consider("run-1");
+  assert.equal(failing.sent.length, 0);
+  const retry = harness({ state: detail("round_limit", 11) });
+  retry.notifier.consider("run-1");
+  assert.equal(retry.sent.length, 1);
+});
+
+test("a run that is not stopped is not announced", () => {
+  const { notifier, sent } = harness({ state: detail("persona_review", 12, "running") });
+  notifier.consider("run-1");
+  assert.equal(sent.length, 0);
+});
+
+test("the session's open question is withdrawn once the run has moved on, and kept while it is current", () => {
+  const stopped = detail("round_limit", 13);
+  const key = recoveryChoicesFor(stopped)!.key;
+  const { notifier, world, questions, withdrawn } = harness({ state: stopped });
+  questions.push({ id: "q1", body: `Pick one.\n\n${recoveryQuestionMarker(key)}`, waitMode: "message" });
+  notifier.consider("run-1");
+  assert.deepEqual(withdrawn, [], "a question for the current stop stays open");
+  // The operator acted in the dashboard: the run is no longer stopped there.
+  world.current = detail("persona_review", 14, "running");
+  notifier.consider("run-1");
+  assert.deepEqual(withdrawn, ["q1"]);
+});
+
+test("a question that waits in a call is never withdrawn out from under its call", () => {
+  const stopped = detail("round_limit", 15);
+  const key = recoveryChoicesFor(stopped)!.key;
+  const { notifier, world, questions, withdrawn } = harness({ state: stopped });
+  questions.push({ id: "q2", body: recoveryQuestionMarker(key), waitMode: "call" });
+  world.current = detail("persona_review", 16, "running");
+  notifier.consider("run-1");
+  assert.deepEqual(withdrawn, []);
+});
+
+test("the store claims a stop exactly once and can release it", () => {
+  const store = new WorkflowStore(db);
+  assert.equal(store.claimRecoveryNote("run-x", "round_limit", 3), true);
+  assert.equal(store.claimRecoveryNote("run-x", "round_limit", 3), false);
+  assert.equal(store.claimRecoveryNote("run-x", "round_limit", 4), true);
+  store.releaseRecoveryNote("run-x", "round_limit", 3);
+  assert.equal(store.claimRecoveryNote("run-x", "round_limit", 3), true);
+});

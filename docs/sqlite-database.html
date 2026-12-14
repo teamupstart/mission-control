@@ -693,6 +693,7 @@ LIMIT 20;
                 <div class="table-row"><code>workflow_run_intent_adoptions</code><p>Append-only: each later intent the operator applied to a run in progress, with the frozen snapshot, its criteria once compacted, the change-log row that caused it, who applied it and from where, and the newest round when it was written. The run reviews its newest adoption; the intent it was created with stays in <code>workflow_runs</code>.</p></div>
                 <div class="table-row"><code>workflow_expired_review_owners</code><p>The newest expired review owner for each pull request, including one Inspector adopts after history cleanup.</p></div>
                 <div class="table-row"><code>workflow_expired_submission_receipts</code><p>Accepted manual request keys and external result keys with their pinned commits, kept on the binding after run history expires.</p></div>
+                <div class="table-row"><code>workflow_recovery_notes</code><p>One row per stop of a workflow run whose owning session was sent the hidden recovery note, keyed by run, phase and round so the note is sent once across restarts.</p></div>
                 <div class="table-row"><code>workflow_binding_claims</code><p>Idempotent external-orchestrator ownership of a workflow binding.</p></div>
                 <div class="table-row"><code>workflow_check_leases</code><p>The durable owner and cleanup state of a worktree held by a workflow Check node.</p></div>
               </div>

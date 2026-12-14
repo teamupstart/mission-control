@@ -38,7 +38,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // POST /dispatch/tasks/:taskId/intent-stop-asking and POST /dispatch/tasks/:taskId/adopt-intent, and
   // `GET /dispatch/catalog/:name` for `mctl get`, and `GET /dispatch/residents/profile-defaults` and
   // `POST /dispatch/residents/profiles` for `mctl resident create`.
-  assert.equal(dispatch.length, 24);
+  // `GET /dispatch/open-targets` and `GET /dispatch/open-acks/:nonce` for `mctl open`.
+  assert.equal(dispatch.length, 26);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // Pin the two private capture additions explicitly so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
@@ -219,10 +220,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The background service adds GET /api/service, whose body is host-dependent (fields only), and the
   // POST /api/service/{install,restart,uninstall} routes, which refuse a non-loopback request with 403.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 607);
+  assert.equal(others.length, 608);
+  // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
+  // answers 404 with headless mode off.
   // The automation spend validator now lists voice:form-fill among its accepted roles.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "3a50dbacfb7fdcb456d6bdc7678f60c9f0f26235e774c3f2ae333745c32fe6e0");
+    "d7bd42475de30e902a5a23f8a9bcafa960c95c656e9f39b614938df71667376b");
 });
 
 function sourceFiles(dir: string): string[] {

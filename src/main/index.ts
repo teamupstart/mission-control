@@ -39,6 +39,7 @@ import { showStartupNoticeWindow } from "./startup-notice-window.ts";
 import { holdQuitUntilDrained } from "./quit-drain.ts";
 import { startForeman, type ForemanController } from "./foreman.ts";
 import { foremanLogPath } from "../server/foreman/decision-log.ts";
+import { openLinkScript, parseOpenLink } from "./open-link.ts";
 import { createWindow, getMainWindow, onMainWindowClosed, onMainWindowLoaded, showWindow, stopWindowStartup } from "./window.ts";
 import { voiceRevealHandler } from "./voice-reveal.ts";
 import { installAppMenu, setRendererOwnsNumberRow } from "./menu.ts";
@@ -327,6 +328,20 @@ function registerIpc(updateController: UpdateController): void {
   // repainted behind the page. The next launch's colour is the daemon's, from the stored skin.
   registerWindowBackgroundIpc(ipcMain, getMainWindow);
 }
+
+// `mctl open` hands a dashboard link to the running app (`open -a <bundle> <link>`). Only the
+// daemon's own links, in the shapes `mctl open` prints, are followed (`parseOpenLink`), and the window then acknowledges the link to its own daemon.
+app.on("open-url", (event, url) => {
+  event.preventDefault();
+  const link = runtimeReady ? parseOpenLink(url, BASE_URL) : null;
+  if (link === null) return;
+  showWindow(paths.preload);
+  const wc = getMainWindow()?.webContents;
+  if (!wc) return;
+  const go = (): void => void wc.executeJavaScript(openLinkScript(link)).catch(() => undefined);
+  if (wc.isLoading()) wc.once("did-finish-load", go);
+  else go();
+});
 
 app.on("second-instance", () => { if (runtimeReady) showWindow(paths.preload); });
 

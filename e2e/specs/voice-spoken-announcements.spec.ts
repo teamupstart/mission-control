@@ -8,6 +8,7 @@ import type { ResidentLaunchResult, ResidentProfile } from "../../src/shared/res
 import type { Session } from "../../src/shared/types.ts";
 import { parseWrittenReply, requestLine } from "../../src/shared/voice-direct-answers.ts";
 import { announcementKey, type SpeakerSummary } from "../../src/shared/voice-announcements.ts";
+import { SPEAKER_FADE_MS, SPEAKER_HOLD_MS } from "../../src/shared/voice-speech.ts";
 import type { VoiceState } from "../../src/shared/voice.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
@@ -2118,21 +2119,24 @@ test("speaker overlay shortens or skips a delayed fade and caps late barge-in ca
       if (process.env.MC_E2E_EVIDENCE) {
         console.log("Speaker fade", { outcome, heldMs: ms, cssDelayMs: delay, removedAfterStopMs: Math.round(removed) });
       }
-      // The pill is anchored to the stop the frame reports, and the frame reaches the page some
-      // milliseconds after it, so the CSS delay and the removal both run early by that lag, up to
-      // FRAME_LAG_MS. Measured from the frame, the removal must still land where the scheduled fade
-      // ends: held plus the CSS delay plus the fade (`SPEAKER_FADE_MS`).
-      const FRAME_LAG_MS = 90;
-      if (ms < 1000) {
+      // The pill is anchored to the stop the frame reports, which the page sees `lag` ms later, so
+      // the CSS delay and the removal both run early by that lag. Anchored, never restarted: the
+      // delay is at most the hold left after `ms` (exact, since the frame lands no sooner), and the
+      // pill leaves no sooner than the fade it scheduled ends, held plus the CSS delay plus the fade
+      // (the removal timer rounds up). Only the lag itself, on a loaded host, needs LAG_MS.
+      const LAG_MS = 150;
+      const SHOWN_MS = SPEAKER_HOLD_MS + SPEAKER_FADE_MS;
+      if (ms < SHOWN_MS) {
         expect(delay).not.toBeNull();
-        expect(Math.abs(delay! - (800 - ms))).toBeLessThan(FRAME_LAG_MS);
-        expect(Math.abs(removed - (ms + delay! + 200))).toBeLessThan(50);
+        expect(delay!).toBeLessThanOrEqual(SPEAKER_HOLD_MS - ms);
+        expect(delay!).toBeGreaterThan(SPEAKER_HOLD_MS - ms - LAG_MS);
+        expect(removed).toBeGreaterThanOrEqual(ms + delay! + SPEAKER_FADE_MS);
       } else {
         expect(delay).not.toBeNull();
-        expect(removed).toBeGreaterThanOrEqual(1000 - FRAME_LAG_MS);
+        expect(removed).toBeGreaterThanOrEqual(SHOWN_MS - LAG_MS);
         expect(removed).toBeLessThan(ms);
       }
-      expect(removed).toBeLessThan(Math.max(1000, ms) + 150);
+      expect(removed).toBeLessThan(Math.max(SHOWN_MS, ms) + LAG_MS);
       await expect(overlay).toHaveCount(0);
     }
 

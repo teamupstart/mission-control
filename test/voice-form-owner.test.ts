@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { z } from "zod";
 import { deferred } from "./helpers/deferred.ts";
 import type { OpenCardsReport } from "../src/shared/voice-answers.ts";
 import { VoiceFormOwner } from "../src/server/voice/form-owner.ts";
@@ -8,11 +9,10 @@ import { createVoiceFormService } from "../src/server/voice/form-conversation.ts
 import { VoiceFormProviders } from "../src/server/voice/form-providers.ts";
 import { voiceLabelInput } from "../src/web/lib/task-draft.ts";
 import { FormVersions, VoiceFormClient, currentFormChanges } from "../src/web/lib/voice-forms.ts";
-import { dispatchForm, formRegistry, voiceForms, standaloneFormSend, VoiceFormExchange, type FormInstruction } from "../src/shared/voice-form-targets.ts";
+import { dispatchForm, dispatchVoiceAction, formRegistry, voiceForms, VoiceFormExchange, type FormInstruction } from "../src/shared/voice-form-targets.ts";
 import type { FormCaptureUpdate } from "../src/server/voice/form-capture.ts";
 
-const actions = [{ id: "primary", label: "Schedule after dependencies", enabled: true },
-  { id: "backlog", label: "Add to backlog", enabled: false }];
+const actions = [dispatchVoiceAction("schedule", true), dispatchVoiceAction("backlog", false)];
 function draft(versions = new FormVersions(), intent = "secret", repo = "demo") {
   const { fields } = dispatchForm;
   return versions.read("dispatch", [
@@ -66,8 +66,65 @@ test("unique leading keywords, opt-in targets and standalone action labels only"
   assert.throws(() => formRegistry([dispatchForm, { ...dispatchForm, id: "other", keywords: ["Dispatch!"] }]));
   assert.equal(voiceForms.match("DISPATCH, fix dispatch now")?.suffix, "fix dispatch now");
   for (const other of ["dispatching", "dispatch-me", "please dispatch", "Steve dispatch", "Inbox"]) assert.equal(voiceForms.match(other), undefined);
-  for (const text of ["Send it.", "submit", "SCHEDULE after dependencies", "Add to backlog"]) assert.ok(standaloneFormSend(text, actions));
-  for (const text of ["Dispatch", "don't submit", "fix the submit button", "“send it”"]) assert.ok(!standaloneFormSend(text, actions));
+  for (const text of ["Send it.", "submit", "SCHEDULE after dependencies", "Add to backlog"]) {
+    assert.equal(voiceForms.command(dispatchForm.id, text, actions)?.kind, "send");
+  }
+  for (const text of ["Dispatch", "don't submit", "fix the submit button", "“send it”"]) {
+    assert.notEqual(voiceForms.command(dispatchForm.id, text, actions)?.kind, "send");
+  }
+});
+
+test("Dispatch admits only action IDs and labels matching their native operation", async t => {
+  const r = rig(t);
+  r.send("Dispatch");
+  await setImmediate();
+  const open = r.take();
+  const { snapshot } = draft();
+  const input = { kind: "snapshot" as const, ...r.frames.at(-1)!, instance: open.instance, snapshot };
+  const immediate = dispatchVoiceAction("dispatch", true);
+  for (const invalid of [
+    { ...immediate, operation: undefined },
+    { ...immediate, operation: "accept-review" },
+    { ...immediate, id: "backlog" },
+    { ...immediate, label: "Schedule after dependencies" },
+    { ...immediate, operation: "schedule" as const, enabled: false },
+  ]) assert.equal(r.owner.exchange(VoiceFormExchange.parse({ ...input, actions: [invalid] })), undefined, JSON.stringify(invalid));
+
+  assert.ok(voiceForms.accepts(snapshot, [immediate, dispatchVoiceAction("backlog", true)]));
+  assert.equal(r.owner.exchange({ ...input, actions }), true);
+});
+
+test("a registered target defines its default action, reserved labels and claim binding", () => {
+  const bindingSchema = z.strictObject({ target: z.literal("review-example"), ticket: z.uuid() });
+  const target = {
+    id: "review-example", keywords: ["review"], fields: {}, actions: ["accept"],
+    defaultActionId: "accept", reservedActionLabels: ["Accept review"],
+    acceptsAction: (action: { operation?: string }) => action.operation === "accept-review",
+    acceptsClaimBinding: (binding: unknown) => bindingSchema.safeParse(binding).success,
+  };
+  const registry = formRegistry([dispatchForm, target]);
+  const claim = VoiceFormExchange.parse({
+    kind: "claim", instance: crypto.randomUUID(), windowId: crypto.randomUUID(), reference: crypto.randomUUID(),
+    snapshot: { formId: target.id, version: 0, fields: [] },
+    actions: [{ id: "accept", label: "Accept review", enabled: true, operation: "accept-review" }],
+    binding: { target: target.id, ticket: crypto.randomUUID() },
+  });
+  assert.equal(claim.kind, "claim");
+  assert.ok(registry.accepts(claim.snapshot, claim.actions));
+  assert.equal(registry.accepts(claim.snapshot, [dispatchVoiceAction("dispatch", true)]), false);
+  assert.ok(registry.acceptsBinding(target.id, claim.binding));
+  assert.equal(registry.acceptsBinding(target.id, { target: target.id, ticket: "invalid" }), false);
+  assert.equal(registry.acceptsBinding(dispatchForm.id, claim.binding), false);
+  const [accept] = claim.actions;
+  assert.equal(registry.defaultAction(target.id, claim.actions), accept);
+  for (const alias of ["send it", "submit"]) {
+    assert.deepEqual(registry.command(target.id, alias, claim.actions), { kind: "send", action: accept });
+    assert.deepEqual(registry.command(target.id, alias, []), { kind: "send", action: undefined });
+  }
+  assert.deepEqual(registry.command(target.id, "Accept review", []), { kind: "send", action: undefined });
+  assert.equal(registry.command(target.id, "Add to backlog", []), undefined);
+  assert.equal(registry.command(dispatchForm.id, "Accept review", []), undefined);
+  assert.throws(() => formRegistry([{ ...target, defaultActionId: "missing" }]), /default action is not registered/);
 });
 
 test("no warmup or work without both gates, an eligible foreground surface and no editor claim", async t => {
@@ -182,21 +239,15 @@ test("an idle Dispatch reaches manual completion at the 590-second owner deadlin
   assert.deepEqual(r.calls, []);
 });
 
-test("a backlog command buffered before the first snapshot becomes idle without a provider call", async t => {
+test("an opening action label stays idle without a provider call", async t => {
   const r = rig(t);
   assert.ok(r.send("Dispatch Add to backlog"));
   await setImmediate();
   const open = r.take();
   assert.equal(open.kind, "open");
-  // Only the mounted draft knows that "Add to backlog" is an action label.
   assert.equal(r.acknowledge(open), true);
-  const read = r.take();
-  assert.equal(read.kind, "read");
-  assert.equal(r.acknowledge(read), true);
   await setImmediate();
-  const idle = r.take();
-  assert.equal(idle.kind, "idle");
-  assert.equal(r.acknowledge(idle), true);
+  assert.equal(r.frames.length, 1);
   assert.deepEqual(r.calls, []);
 });
 
@@ -269,7 +320,10 @@ test("private window exchange buffers one suffix and acknowledges the settled sn
   r.send("…", "final", 1, "silence");
   assert.equal(r.send("Steve hello", "final", 1, "named"), false);
   assert.equal(r.calls.length, 1);
-  assert.equal(r.frames.length, 3);
+  assert.equal(r.frames.length, 4);
+  const unavailable = r.take();
+  assert.equal(unavailable.kind, "submission");
+  if (unavailable.kind === "submission") assert.equal(unavailable.status, "unavailable");
   r.send("also links", "final", 1, "two");
   r.acknowledge(r.take());
   await setImmediate();
@@ -441,7 +495,7 @@ function clientRig(t: TestContext, { ready }: { ready: boolean }) {
   // A focused dashboard with no editor claiming dictation.
   const browser = {
     window: new EventTarget(),
-    document: { hasFocus: () => true, hidden: false, activeElement: null },
+    document: Object.assign(new EventTarget(), { hasFocus: () => true, hidden: false, activeElement: null }),
     HTMLElement: class {}, HTMLInputElement: class {}, HTMLTextAreaElement: class {},
   };
   for (const [key, value] of Object.entries(browser)) {
@@ -498,7 +552,7 @@ test("VoiceFormClient falls back to manual after 26 seconds without a result for
   const read = await notify("read");
   const acknowledged = [opening, read].flatMap(reference => [
     { kind: "take", windowId, reference },
-    { kind: "snapshot", windowId, reference, instance, ...draft() },
+    { kind: "snapshot", windowId, reference, instance, ...draft(), editVersion: 0, unsure: [] },
   ]);
   assert.deepEqual(requests, acknowledged);
 

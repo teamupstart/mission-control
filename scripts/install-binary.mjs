@@ -16,7 +16,7 @@ import { inspectBundle, prepareStagedInstall, installStagedApp, verifyBinaryBuil
 import { prepareInPlaceInstall, runMigration, recoverMigration, readMigrationJournal,
   claimInstallReceiptWriter } from './install-migration.mjs';
 import { boundedMigrationWait, migrationRuntimePorts } from './migration-runtime.mjs';
-import { assertSafeAppLaunch, waitForBundleExit, realMacAppOps, prepareAppLaunch, verifyAppLaunch, parseAppProcesses } from './mac-app-lifecycle.mjs';
+import { assertSafeAppLaunch, waitForAppExit, waitForBundleExit, realMacAppOps, prepareAppLaunch, verifyAppLaunch, parseAppProcesses } from './mac-app-lifecycle.mjs';
 
 import { parseBinaryInstallArgs, readBinaryReceipt, binaryInstallReceipt, assertPersistentDestination } from './binary-install-policy.mjs';
 export { parseBinaryInstallArgs, readBinaryReceipt, binaryInstallReceipt, assertPersistentDestination } from './binary-install-policy.mjs';
@@ -84,26 +84,36 @@ export async function installBinary(options, ports = {}) {
   const releaseProbe = () => { releaseState(); releaseState = () => {}; };
   const launchSource = async source => { releaseProbe(); await runtime.launchSource(source); };
   let sourceExited = false;
-  const stopBoundary = async () => {
+  // Ask the person to quit, then (the transaction stops the background service here) wait for the bundle: the
+  // service's jobs run from inside it and launchd keeps them alive, so the wait cannot succeed while they run.
+  const askToQuit = async () => {
     console.log('Quit the installation being replaced to continue. Standalone or unrelated daemons must be stopped separately.');
+    // The app itself must be gone before the service is stopped, or the open app would lose its daemon.
+    await waitForAppExit(previous?.appPath ?? receipt.appPath, mac);
     await assertSafeAppLaunch(previous?.appPath ?? receipt.appPath, mac);
+  };
+  const waitForBundle = async () => {
     await waitForBundleExit(previous?.appPath ?? receipt.appPath, mac);
     await assertSafeAppLaunch(previous?.appPath ?? receipt.appPath, mac);
     sourceExited = true;
   };
-  const transactionPorts = {...runtime, waitForParent: stopBoundary,
+  // A restarted daemon takes the state lock, so the installer's own probe of it is released before either app's
+  // service starts: the replacement's, or the restored app's.
+  const resumeService = async (...args) => { releaseProbe(); return runtime.resumeService?.(...args); };
+  const transactionPorts = {...runtime, waitForParent: askToQuit, waitForBundle, resumeService,
     // The transaction retains its receipt/journal ownership. Only the daemon
     // probe must yield before either the replacement or restored app can start.
     launchTarget: async plan => { releaseProbe(); return runtime.launchTarget(plan); },
-    launchSource: async source => { if (sourceExited) await launchSource(source); }, waitForDaemonExit: async () => {
-    await runtime.waitForDaemonExit();
-    releaseState = (ports.acquireState ?? acquireInstallerState)(stateDirectory, bundle);
+    launchSource: async source => { if (sourceExited) await launchSource(source); }, waitForDaemonExit: async (journal) => {
+    const serviceDaemon = await runtime.waitForDaemonExit(journal);
+    // The service's own daemon, restarted from the new build, holds the state lock legitimately.
+    if (!serviceDaemon) releaseState = (ports.acquireState ?? acquireInstallerState)(stateDirectory, bundle);
   }};
   try {
     const pending = readMigrationJournal(stateDirectory);
     if (pending && !['restored', 'complete'].includes(pending.stage)) {
       // Reuse the original journal and recovery owner; never create a competing writer.
-      await recoverMigration(stateDirectory, {...transactionPorts, waitForParent: async () => {}, launchSource});
+      await recoverMigration(stateDirectory, {...transactionPorts, waitForParent: async () => {}, waitForBundle: async () => {}, launchSource});
       throw new Error('The previous installation was recovered. Reopen the managed app or rerun this installer after inspecting its outcome.');
     }
     if (previous && !options.enroll) {

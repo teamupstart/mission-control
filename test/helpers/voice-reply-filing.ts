@@ -22,7 +22,7 @@ const { Registry } = await import("../../src/server/registry.ts");
 export const FLAGS = ["voice", "voice-spoken-replies", "voice-inbox-replies"] as const;
 export const DEFAULT_REPLIES: Partial<VoiceConfig["spokenReplies"]> = {
   directAnswers: true, completionAcknowledgment: true, scope: "addressed", intent: "questions",
-  replyFiling: "unspoken", replyScope: "voice-and-cued", replyRetentionDays: 7,
+  replyFiling: "unspoken", replyScope: "voice", replyRetentionDays: 7,
 };
 
 export function setFlags(enabled: boolean) {

@@ -98,6 +98,8 @@ export type DispatchDraft = {
   dependencies: TaskDependencyInput[];
   /** Images dropped on the task box; sent as paths appended to the intent. */
   attachments: PendingAttachment[];
+  /** A native voice write follows this draft across close and reopen. */
+  voiceWrite?: { claim: string; status: "pending" | "unknown" };
 };
 
 export const EMPTY_DISPATCH_DRAFT: DispatchDraft = {

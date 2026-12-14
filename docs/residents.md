@@ -46,7 +46,7 @@ refused on save and at launch. Leave the Persona at **No Persona** to run a resi
 profile instructions alone. The Persona dropdown also ends in **Create a new Persona**, which
 opens a blank Persona in the Library.
 
-With the headless-mode preview on, `mctl resident create` writes a new profile from a terminal and takes the same defaults and checks; see [mctl resident create](cli.md#mctl-resident-create).
+With the headless-mode preview on, `mctl resident create` writes a new profile from a terminal and takes the same defaults and checks; see [mctl resident create](cli.md#mctl-resident-create). `mctl resident start` launches one and `mctl resident ls` lists the roster with live status; see [mctl resident start](cli.md#mctl-resident-start) and [mctl resident ls](cli.md#mctl-resident-ls).
 
 Every save writes a new, immutable **revision**, compare-and-set on the revision the editor
 opened, so two windows cannot overwrite each other silently. **Archive** removes a profile from
@@ -527,6 +527,10 @@ control for one conversation, as it can for any session, and that grant ends at 
   restarts first, that launch is not granted and needs a new Launch click.
 - **Until you turn it off.** Choose **Off** in the session control menu to revoke it. A restart
   does not bring it back.
+- **From the terminal, with the flag.** `mctl resident start <profile> --control-sessions` is the
+  command-line equivalent of the Launch click. It grants control only when the profile allows it
+  and the flag is passed; without the flag the resident starts without control. The run records
+  that the CLI granted it. See [mctl resident start](cli.md#mctl-resident-start).
 - **Launched anywhere else, it starts without control.** Before you launch from the browser
   dashboard, Dispatch says the launch will not carry control. A desktop app attached to a daemon
   it did not start cannot pass the click on either. Dispatch still closes as soon as that launch

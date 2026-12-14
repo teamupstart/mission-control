@@ -303,3 +303,64 @@ test("a checkout whose main checkout cannot be proven is refused, and nothing is
   assert.deepEqual(lists(), { foreman: [], workflows: [], inspector: [] });
   assert.deepEqual(configChanges(), []);
 });
+
+test("with nested indexed directories the offer names the deepest one covering the repository", async () => {
+  const tools = join(code, "tools");
+  // Both orders, so the answer cannot depend on which directory was indexed first.
+  for (const directories of [[{ path: "~/code" }, { path: "~/code/tools" }], [{ path: "~/code/tools" }, { path: "~/code" }]]) {
+    setRepoIndexConfig({ directories });
+    const nested = await (await offer(repoB)).json() as TrustedRepositoryOffer;
+    assert.deepEqual(nested.folder, { path: tools, displayPath: "~/code/tools", repoCount: 1 },
+      "repoB sits under both; the deeper ~/code/tools is offered, counting only what it covers");
+    const outer = await (await offer(repoA)).json() as TrustedRepositoryOffer;
+    assert.deepEqual(outer.folder, { path: code, displayPath: "~/code", repoCount: 2 },
+      "repoA sits only under ~/code, which covers both repositories");
+  }
+});
+
+test("a fresh offer read counts a repository cloned since the cached scan; a plain read may not", async () => {
+  const later = join(code, "later");
+  try {
+    // Answered once, so the scan is cached for what the folder held then.
+    const before = await (await offer(repoA)).json() as TrustedRepositoryOffer;
+    assert.equal(before.folder?.repoCount, 2);
+    git("init", "-q", later);
+    const cached = await (await offer(repoA)).json() as TrustedRepositoryOffer;
+    assert.equal(cached.folder?.repoCount, 2, "the cached scan predates the clone");
+    const fresh = await (await request(`/api/trust/repositories?path=${encodeURIComponent(repoA)}&fresh=1`, "GET")).json() as TrustedRepositoryOffer;
+    assert.deepEqual(fresh.folder, { path: code, displayPath: "~/code", repoCount: 3 },
+      "a fresh read waits for a scan that started after it, so the clone is counted");
+  } finally {
+    rmSync(later, { recursive: true, force: true });
+  }
+});
+
+test("a fresh offer read whose new scan stalls reports the count unknown, not the held scan's", async (t) => {
+  // Cached once, so there is a held scan the stalled walk could fall back to. Its count is
+  // whatever the last scan saw, which earlier cases in this file may have moved.
+  const before = await (await offer(repoA)).json() as TrustedRepositoryOffer;
+  const held = before.folder?.repoCount;
+  assert.equal(typeof held, "number");
+  const fsPromises = (await import("node:fs/promises")).default;
+  const { syncBuiltinESMExports } = await import("node:module");
+  const realReaddir = fsPromises.readdir;
+  let recover!: () => void;
+  const recovered = new Promise<void>((resolve) => { recover = resolve; });
+  t.mock.method(fsPromises, "readdir", async (...args: Parameters<typeof realReaddir>) => {
+    if (String(args[0]) === code) await recovered;
+    return await (realReaddir as (...a: unknown[]) => Promise<unknown>)(...args);
+  });
+  syncBuiltinESMExports();
+  t.mock.method(console, "warn", () => {});
+  try {
+    const fresh = await (await request(`/api/trust/repositories?path=${encodeURIComponent(repoA)}&fresh=1`, "GET")).json() as TrustedRepositoryOffer;
+    assert.deepEqual(fresh.folder, { path: code, displayPath: "~/code", repoCount: null },
+      "the new scan did not finish, so the count it would confirm is unknown");
+    const plain = await (await offer(repoA)).json() as TrustedRepositoryOffer;
+    assert.equal(plain.folder?.repoCount, held, "a plain read still answers from the held scan, as before");
+  } finally {
+    recover();
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});

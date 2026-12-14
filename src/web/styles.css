@@ -13943,6 +13943,10 @@ button.dispatch-guided-rung .dispatch-guided-num {
   font-family: var(--mono);
 }
 .dispatch-voice-warning { color: var(--attention); }
+.dispatch-voice-submission {
+  border-top: 1px solid var(--border);
+  justify-content: space-between;
+}
 .dispatch-modal [data-voice-unsure] {
   outline: 2px solid var(--attention);
   outline-offset: 3px;

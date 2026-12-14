@@ -852,6 +852,8 @@ export type ResidentPersonaSnapshot = z.infer<typeof ResidentPersonaSnapshotSche
  * work episode and task all still match. The process id, the one part of the Registry's identity a
  * restart necessarily changes, is the only part not recorded.
  */
+export type ResidentControlSurface = "desktop" | "cli";
+
 export interface ResidentRunControl {
   authorizedAt: number | null;
   conversationId: string | null;
@@ -878,6 +880,12 @@ export interface ResidentRun extends ResidentLoopStatus {
   settings: ResidentProfileRevision;
   /** The session-control grant its Launch click gave it, if any. */
   control: ResidentRunControl;
+  /**
+   * Which surface granted `control`: a desktop Launch click or `mctl resident start
+   * --control-sessions`. Present only on a run whose grant was authorized. A grant recorded
+   * before the surface was kept reads as `desktop`, the only surface that existed.
+   */
+  controlSurface?: ResidentControlSurface;
   /**
    * Which execution it launched on. A `fallback` run's `settings` are already the fallback's
    * (`residentFallbackSettings`), so a reader of `settings.execution` sees what actually runs.

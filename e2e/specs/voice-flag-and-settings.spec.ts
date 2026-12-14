@@ -499,6 +499,8 @@ test("Voice form fill needs explicit opt-in and stops an in-flight turn on a liv
   const row = page.locator('[data-anchor="feature-flags/voice-form-fill"]');
   await expect(row).toContainText("Opt-in: Enable all leaves this off");
   await expect(row).toContainText("model providers can receive");
+  await expect(row).toContainText("standalone send commands locally");
+  await expect(row).toContainText("If you pause before finishing a send command, a provider may receive the partial speech.");
   const toggle = row.getByRole("button", { name: /^Voice form fill:/ });
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await expect(toggle).toBeInViewport();

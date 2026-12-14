@@ -93,8 +93,8 @@ test("the pull request and release workflows enforce the same validator", () => 
   );
   const releaseWorkflow = readFileSync(join(repo, ".github", "workflows", "release.yml"), "utf8");
 
-  assert.match(pullRequestWorkflow, /pull_request_target:/);
-  assert.doesNotMatch(pullRequestWorkflow, /^  pull_request:/m);
+  assert.match(pullRequestWorkflow, /^  pull_request:/m);
+  assert.doesNotMatch(pullRequestWorkflow, /^\s*pull_request_target:/m);
   assert.match(pullRequestWorkflow, /types: \[opened, edited, synchronize, reopened\]/);
   assert.deepEqual(topLevelMappingLines(pullRequestWorkflow, "permissions"), ["  contents: read"]);
   assert.doesNotMatch(pullRequestWorkflow, /^[ \t]+permissions:/m);

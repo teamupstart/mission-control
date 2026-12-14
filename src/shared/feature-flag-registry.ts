@@ -463,7 +463,9 @@ export const FEATURE_FLAGS = [
     label: "Voice form fill",
     description:
       "Requires Voice addressing. Say “Dispatch” outside an editor to fill a single task. On pauses, model providers can receive " +
-      "your speech, task description, labels, kind and repository choices. Opening and send commands stay local. Submit manually.",
+      "your speech, task description, labels, kind and repository choices. Voice recognizes the opening keyword and complete " +
+      "standalone send commands locally. If you pause before finishing a send command, a provider may receive the partial speech. " +
+      "Inferred sends show a two-second countdown you can stop.",
     stage: "preview",
     optIn: true,
     sessionSetting: "Only the operator can consent to sharing draft fields and speech with model providers.",

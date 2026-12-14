@@ -51,6 +51,7 @@ import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
 import { registerCallHoldRoutes } from "./voice/held-routes.ts";
 import type { VoiceDecider } from "./voice/decide.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
+import { dispatchForm, dispatchSubmissionDigest, preparedDispatchOperation, VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER } from "@shared/voice-form-targets.ts";
 import { taskShapingForReads } from "./shaping/reads.ts";
 import { ensureResidentState, readResidentStateFile } from "./residents/state.ts";
 import { PAUSED_SESSION_REASON } from "@shared/pause.ts";
@@ -10419,7 +10420,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     removeCompanion: id => registry.emitQuestionEvent({ type: "voice_card_remove", id }),
     open: (windowId, review) => registry.emitQuestionEvent({ type: "voice_open_question", windowId, sessionId: review.sessionId, reviewId: review.id }),
     dictate: (windowId, target, text, capture, interim) => registry.emitQuestionEvent({ type: "voice_dictation", windowId, target, text, capture, interim }),
-    requestForm: (windowId, reference) => registry.emitVoiceFormRequest(windowId, reference),
+    requestForm: (windowId, reference, channel) => registry.emitVoiceFormRequest(windowId, reference, channel),
     probeDictation: (windowId, sequence) => registry.emitQuestionEvent({ type: "voice_dictation_probe", windowId, sequence }),
     confirmFocus: (windowId, sequence) => registry.emitQuestionEvent({ type: "voice_confirm_focus", windowId, sequence }),
     focusSession: event => registry.emitQuestionEvent(event),
@@ -10766,6 +10767,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return { ok: true, repoRoot, extraRepoRoots, agent, creationPolicy };
   }
 
+  const inactiveVoiceSubmission = { error: "Voice submission is no longer pending. Review your draft and send again." };
+
   async function createTaskFromDispatch(
     data: TypeOf<typeof DispatchSchema>,
     workUnit?: TaskWorkUnitSource,
@@ -10777,12 +10780,16 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
      */
     alongside?: (task: Task) => void,
     operatorRequest = false,
-  ): Promise<{ ok: true; task: Task } | { ok: false; status: 400 | 404 | 409 | 503; body: Record<string, unknown> }> {
+    authorizeWrite?: () => boolean,
+  ): Promise<{ ok: true; task: Task } | DispatchRefusal> {
     if (alongside && !data.backlog) {
       throw new Error("createTaskFromDispatch: a write alongside the task row needs a backlog task, so nothing launches before it commits");
     }
     const checked = await checkDispatch(data);
     if (!checked.ok) return checked;
+    if (authorizeWrite && !authorizeWrite()) {
+      return { ok: false, status: 409, body: inactiveVoiceSubmission };
+    }
     const { repoRoot, extraRepoRoots, agent, creationPolicy } = checked;
     const { workflowId } = creationPolicy;
     try {
@@ -10817,14 +10824,34 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   }
 
   app.post("/api/tasks", async (c) => {
+    const voiceClaim = c.req.header(VOICE_FORM_CLAIM_HEADER);
     const parsed = await parseBody(c, DispatchSchema);
-    if (!parsed.ok) return parsed.res;
-    const created = await createTaskFromDispatch(parsed.data, undefined, undefined, sessionControlCallerRefusal(c) === null);
+    if (!parsed.ok) return voiceClaim === undefined ? parsed.res : c.json({ error: parsed.error, confirmedRefusal: true }, 400);
+    const operatorRequest = sessionControlCallerRefusal(c) === null;
+    if (voiceClaim !== undefined && (!operatorRequest || !trustedLoopbackJsonRequest(c))) {
+      return c.json({ error: "forbidden", confirmedRefusal: true }, 403);
+    }
+    const requestedOperation = c.req.header(VOICE_FORM_OPERATION_HEADER);
+    const voiceSubmission = voiceClaim !== undefined &&
+      requestedOperation === preparedDispatchOperation(parsed.data.backlog, parsed.data.dependencies?.length ?? 0, requestedOperation)
+      ? registry.voiceRouter?.formOwner?.beginNativeSubmission(dispatchForm.id, voiceClaim,
+        (action, binding) => action.operation === requestedOperation && binding?.target === dispatchForm.id &&
+          binding.submissionDigest === dispatchSubmissionDigest(parsed.data))
+      : undefined;
+    if (voiceClaim !== undefined && !voiceSubmission) {
+      return c.json({ ...inactiveVoiceSubmission, confirmedRefusal: true }, 409);
+    }
+    const created = await createTaskFromDispatch(parsed.data, undefined, undefined, operatorRequest, voiceSubmission?.commit);
     // Call sign: one the operator chose on the form, never the one a dispatch allocates.
     if (created.ok && created.task.callSign && parsed.data.callSign && achievementOperatorRequest(c)) {
       noteAchievementSignal({ type: "achieved", key: "call-sign" });
     }
-    return created.ok ? c.json(created.task) : c.json(created.body, created.status);
+    if (created.ok) return c.json(created.task);
+    if (voiceSubmission) {
+      voiceSubmission.refuse();
+      return c.json({ ...created.body, confirmedRefusal: true }, created.status);
+    }
+    return c.json(created.body, created.status);
   });
 
   /** Why an existing task's armed Workflow refuses its dispatch, or null when nothing does. */

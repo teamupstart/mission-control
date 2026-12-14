@@ -9,7 +9,12 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { TrustedRepositoryOffer } from "@shared/trusted-folders.ts";
 import * as api from "../lib/api.ts";
-import { trustFolderButtonLabel, trustRepositoryButtonLabel } from "../lib/dispatch-trust.ts";
+import {
+  folderPressMessage,
+  folderPressOutcome,
+  trustFolderButtonLabel,
+  trustRepositoryButtonLabel,
+} from "../lib/dispatch-trust.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { useRepositoryTrustOffers } from "../useRepositoryTrustOffers.ts";
 
@@ -39,6 +44,11 @@ export interface DispatchTrustCardProps {
    * draws from it and reads nothing itself; omitted, the card reads its own.
    */
   offer?: TrustedRepositoryOffer;
+  /**
+   * Passed to the card's own offer read (when no `offer` is given) as its refresh key: the
+   * owner's indexed repository list, so a rescan that changes it reads the folder offer again.
+   */
+  offerRefreshKey?: string;
 }
 
 export function DispatchTrustCard({
@@ -49,6 +59,7 @@ export function DispatchTrustCard({
   returnFocusTo,
   fallbackFocusTo,
   offer,
+  offerRefreshKey = "",
 }: DispatchTrustCardProps): React.JSX.Element {
   // Whether focus is inside the card, kept from focus events rather than read at unmount, when
   // the removed button may already have taken focus with it.
@@ -72,12 +83,23 @@ export function DispatchTrustCard({
   // through the same hook the autopilot hold uses, so a read the daemon could not answer is
   // retried while the card is shown and the folder button returns once it recovers.
   const readsOwnOffer = offer === undefined;
-  const ownRead = useRepositoryTrustOffers(readsOwnOffer ? [repoRoot] : [], "").get(repoRoot);
-  const offerRead: { repoRoot: string; offer: TrustedRepositoryOffer | null } | null = !readsOwnOffer
+  const ownRead = useRepositoryTrustOffers(readsOwnOffer ? [repoRoot] : [], offerRefreshKey).get(repoRoot);
+  const upstreamRead: { repoRoot: string; offer: TrustedRepositoryOffer | null } | null = !readsOwnOffer
     ? { repoRoot, offer }
     : ownRead === undefined || ownRead.status === "pending"
       ? null
       : { repoRoot, offer: ownRead.status === "ok" ? ownRead.offer : null };
+  // The offer the folder button re-read when it was pressed and found changed. It is the newest
+  // thing the card knows, so it is shown until the owner's own read moves on (a newer refresh).
+  const [revalidated, setRevalidated] = useState<{
+    repoRoot: string;
+    offer: TrustedRepositoryOffer;
+    basis: TrustedRepositoryOffer | null | undefined;
+  } | null>(null);
+  const upstreamOffer = upstreamRead?.offer;
+  const offerRead = revalidated && revalidated.repoRoot === repoRoot && revalidated.basis === upstreamOffer
+    ? { repoRoot, offer: revalidated.offer }
+    : upstreamRead;
   const [refusal, setRefusal] = useState<{ repoRoot: string; message: string } | null>(null);
   const [pending, setPending] = useState<null | "folder" | "repository">(null);
   // Whether this repository's folder offer is still being read. Announced as `aria-busy` on the
@@ -119,6 +141,22 @@ export function DispatchTrustCard({
     const target = repoRoot;
     setPending(which);
     setRefusal(null);
+    // A folder grant trusts everything under the folder, so the offer on screen is checked
+    // against a fresh scan first (it can be older than the folder: a failed refresh keeps the
+    // last good answer, and the daemon's cached scan predates a fresh clone). The decision is
+    // `folderPressOutcome`'s; this only fetches and applies it.
+    if (which === "folder") {
+      const shown = folder;
+      const outcome = folderPressOutcome(shown, await api.fetchRepositoryTrustOffer(target, { fresh: true }));
+      if (outcome.kind !== "trust") {
+        setPending(null);
+        if (outcome.kind === "changed" || outcome.kind === "withdrawn") {
+          setRevalidated({ repoRoot: target, offer: outcome.offer, basis: upstreamOffer });
+        }
+        setRefusal({ repoRoot: target, message: folderPressMessage(outcome, shown?.displayPath ?? null)! });
+        return;
+      }
+    }
     const result = which === "folder" ? await api.trustFolder(path) : await api.trustRepository(path);
     setPending(null);
     if (!result.ok) {

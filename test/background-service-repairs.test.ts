@@ -174,7 +174,7 @@ test("restart and resume return the launchctl failure instead of discarding it",
 
   const labels = await suspendService({ home: f.home, ld: f.fake.ld, sleep: noSleep });
   f.fake.knobs.failBootstrap = DAEMON_LABEL;
-  const resume = await resumeService({ home: f.home, labels, ld: f.fake.ld, executable: f.executable, appRoot: f.appRoot, stateDir: f.stateDir });
+  const resume = await resumeService({ home: f.home, labels, ld: f.fake.ld });
   assert.equal(resume.ok, false);
   assert.ok(resume.failures.some((x) => x.label === DAEMON_LABEL));
 });

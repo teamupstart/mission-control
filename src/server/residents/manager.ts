@@ -65,8 +65,10 @@ import {
   type ResidentProfile,
   type ResidentProfileRevision,
   type ResidentProfileRevisionRequest,
+  type ResidentControlSurface,
   type ResidentRun,
 } from "@shared/residents.ts";
+import { SESSION_CONTROL_NOT_ALLOWED } from "@shared/home-dispatch-resident-profiles.ts";
 import type { StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
 import type { Persona } from "@shared/workflow.ts";
@@ -211,7 +213,7 @@ export interface ResidentRegistry {
  *   restored session's conversation, working directory, work episode and task all match.
  */
 type GrantWatch =
-  | { taskId: string; kind: "launch"; scope: SessionGrantScope }
+  | { taskId: string; kind: "launch"; scope: SessionGrantScope; surface: ResidentControlSurface }
   | { taskId: string; kind: "restore"; scope: SessionGrantScope; recorded: ResidentRunControl };
 
 export interface ResidentManagerDeps {
@@ -266,6 +268,13 @@ export interface ResidentLaunchOptions {
    * foreign origin (`sessionControlCallerRefusal`). Off by default.
    */
   mayConsumeControlClick?: boolean;
+  /**
+   * The operator passed `--control-sessions` to `mctl resident start`: the explicit second key
+   * for this one launch. The pinned revision must still allow control, and the grant is recorded
+   * with the `cli` surface. It consumes no desktop click and is never implied: only the
+   * `/dispatch` launch route sets it, from that flag.
+   */
+  cliControlGrant?: boolean;
   /**
    * The launch is the system-resident supervisor's (`src/server/copilot/supervisor.ts`). A system
    * resident launches only this way: Dispatch, the dock and Restart on new profile are refused.
@@ -779,11 +788,26 @@ export class ResidentManager {
       return { ok: false, status: 409, code: "conflict", error: SYSTEM_RESIDENT_LAUNCH_REFUSAL };
     }
     const execution = planned;
+    // An initial launch on the fallback starts without session control (its grant is never applied),
+    // so an explicit CLI grant is refused here rather than answered as a start without control.
+    if (options.cliControlGrant && execution.slot === "fallback" && !execution.move && !options.systemLaunch) {
+      return {
+        ok: false,
+        status: 409,
+        code: "conflict",
+        error: "this resident would start on its fallback model, and a launch on the fallback cannot be granted session control. Start it again when its primary is available, or without --control-sessions",
+      };
+    }
     const target = this.launchTarget(profileId, execution, request.additionalRepoRoots.length);
     if (!target.ok) return target;
     const { profile, revision, settings } = target;
     const system = isSystemResident(profile);
     const move = execution.move;
+    // The grant is judged against the revision this launch pins, not the profile as the caller read it
+    // earlier: an edit in between must refuse here, before a run is reserved without the control asked for.
+    if (options.cliControlGrant && !move && !options.systemLaunch && residentGrantScope(settings.authority) !== "control") {
+      return { ok: false, status: 409, code: "conflict", error: SESSION_CONTROL_NOT_ALLOWED };
+    }
     const source = move && getResidentRun(move.sourceId);
     if (move && (!source || source.run.endedAt !== null || source.run.profileId !== profile.id
       || source.run.launchState !== "launched" || source.run.loopState !== "paused"
@@ -854,7 +878,7 @@ export class ResidentManager {
     const accepted = new Promise<void>((resolve) => {
       accept = resolve;
     });
-    const settlement = this.authorizeAndSettle(stored.run, request, options.mayConsumeControlClick === true, accept);
+    const settlement = this.authorizeAndSettle(stored.run, request, options.mayConsumeControlClick === true, accept, options.cliControlGrant === true);
     const acceptance = Promise.race([accepted, settlement]);
     this.settling.set(runId, settlement);
     this.accepting.set(runId, acceptance);
@@ -956,10 +980,13 @@ export class ResidentManager {
     request: ResidentLaunchInput,
     mayConsumeControlClick: boolean,
     accepted: () => void,
+    cliControlGrant = false,
   ): Promise<void> {
     // Authority comes from the run's pinned revision, never the profile as it reads now.
     const initialFallback = !isSystemResident(run) && run.executionSlot === "fallback" && !residentMove(run.id);
-    if (!initialFallback && mayConsumeControlClick && residentGrantScope(run.settings.authority)) {
+    if (!initialFallback && cliControlGrant && residentGrantScope(run.settings.authority) === "control") {
+      this.recordCliLaunchGrant(run);
+    } else if (!initialFallback && mayConsumeControlClick && residentGrantScope(run.settings.authority)) {
       await this.consumeLaunchClick(run);
     }
     await this.createAndSettle(run, request, accepted, initialFallback && mayConsumeControlClick);
@@ -967,6 +994,19 @@ export class ResidentManager {
     // click, so Dispatch and the dock can say which. Bounded like the launch itself: a session
     // that never gets an identity leaves the click recorded and the outcome pending.
     await this.awaitBriefly(this.grantDecided(run.id));
+  }
+
+  /** The explicit `--control-sessions` grant: recorded like a consumed click, with the `cli` surface. */
+  private recordCliLaunchGrant(run: ResidentRun): void {
+    const scope = residentGrantScope(run.settings.authority);
+    if (!scope) return;
+    try {
+      if (recordResidentRunControlAuthorized(run.id, this.now(), "cli")) {
+        this.grantWatches.set(run.id, { taskId: run.taskId, kind: "launch", scope, surface: "cli" });
+      }
+    } catch (error) {
+      console.error(`[residents] could not record the CLI control grant for resident run ${run.id}; it starts without control:`, error);
+    }
   }
 
   /** Resolves once this run has no grant waiting: decided, dropped, or never armed. */
@@ -1004,7 +1044,7 @@ export class ResidentManager {
     if (!authorized || !scope) return;
     try {
       if (recordResidentRunControlAuthorized(run.id, this.now())) {
-        this.grantWatches.set(run.id, { taskId: run.taskId, kind: "launch", scope });
+        this.grantWatches.set(run.id, { taskId: run.taskId, kind: "launch", scope, surface: "desktop" });
       }
     } catch (error) {
       console.error(`[residents] could not record the Launch click for resident run ${run.id}; it starts without control:`, error);
@@ -1610,11 +1650,11 @@ export class ResidentManager {
       clearResidentRunControl(runId);
       throw error;
     }
-    this.logGrant(sessionId, runId, "launch_click", watch.scope);
+    this.logGrant(sessionId, runId, watch.surface === "cli" ? "cli_launch" : "launch_click", watch.scope);
   }
 
   /** The grant's audit line. Best effort: the grant and its record already agree without it. */
-  private logGrant(sessionId: string, runId: string, source: "launch_click" | "restore" | "handoff", scope: SessionGrantScope): void {
+  private logGrant(sessionId: string, runId: string, source: "launch_click" | "cli_launch" | "restore" | "handoff", scope: SessionGrantScope): void {
     try {
       logEvent(sessionId, this.now(), "session_control_grant", { enabled: true, residentRun: runId, source, scope });
     } catch (error) {

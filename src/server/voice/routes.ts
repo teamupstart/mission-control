@@ -744,6 +744,9 @@ export function registerVoiceUtteranceRoutes(
       },
       request: questions.requestForm,
       open: scope => voiceFormConversations.open(scope),
+      nowUs: () => voiceStateStore.hostNowUs(),
+      cover: (deadline, signal) => voiceStateStore.beginFormDeadlineCheck(deadline, signal),
+      listener: () => voiceStateStore.formCaptureOwner(),
     });
     let unsubscribe: (() => void) | undefined;
     let updating = false;

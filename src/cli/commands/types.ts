@@ -1,3 +1,5 @@
+import type { CommandCompletion } from "../completion/types.ts";
+
 /**
  * The shape every `mctl` command takes (spec 7.13). The registry in `index.ts` lists one
  * `CommandSpec` per command, and the phase that owns a command replaces its file's `command`
@@ -63,6 +65,8 @@ export interface CliIo {
   stdinIsTty: boolean;
   /** True when stdout is a terminal. Absent reads as false: plain output, no colour. */
   stdoutIsTty?: boolean;
+  /** True when stderr is a terminal. Absent reads as false: no spinner is drawn on a redirected stderr. */
+  stderrIsTty?: boolean;
   /** The terminal's width in columns. Absent means no limit, as when stdout is a pipe. */
   columns?: number;
   /**
@@ -110,6 +114,10 @@ export interface CommandSpec {
   name: string;
   summary: string;
   usage: string;
+  /** Text printed under the summary by `mctl <command> --help`, such as install steps. Docs carry the same words. */
+  details?: string;
+  /** What tab completion offers after the command's name. Absent means the name alone. */
+  completion?: CommandCompletion;
   owner: CommandOwner;
   /** True once the owning phase replaced the stub. */
   implemented: boolean;

@@ -65,7 +65,7 @@ Mod only. An older daemon never sends `repoSetup`, so the row never draws. Nothi
   - a 503 toasts the unavailable receipt;
   - `/clear` does not redraw;
   - dashboard first: with the row shown, a Start filed through `POST /api/repos/setup` between renders leaves the row on the next render, and `s` then toasts the `existing` receipt naming that task;
-  - a row drawn before a dashboard choice is not withdrawn and still leaves at the first prompt; a key pressed on it posts its choice (a Start gets plan 4.3's answer then, refusal included), the daemon records it under plan 4.2's rule (a Not now after a dashboard Never keeps `never_at`), and the toast shows the receipt;
+  - a row drawn before a dashboard choice is not withdrawn and still leaves at the first prompt; a key pressed on it posts its choice (a Start gets plan 4.3's answer then, refusal included), the daemon records it under plan 4.2's rule (a Not now after a dashboard Never keeps `never_at`; a stale Not now after a dashboard Not now keeps the first `quiet_until`, and with a faked clock past it a new session draws the row again), and the toast shows the receipt;
   - the banner and launcher trees are unchanged with and without the row.
 - Commands: `npm run test:modv2` and `node --test --import ./test/setup-state.mjs --import tsx test/modv2-repo-setup-row.test.ts`, then `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm run build` and `npm run smoke`. The mod has no Playwright harness (`docs/plans/modv2-launcher/plan.md`); the engine tests stand in. CI runs the full suites.
 - By hand once phase 2 is on `main`: `mctl setup` and the `repo-setup` flag on, with two scratch repositories that have no `AGENTS.md`. In the first, check that the row shows and Start files the task. In the second, choose Not now and check that a new session draws no row; if phase 3 is already on `main`, also check that the note leaves an open dashboard form at once (plan 4.5). Record the result in the pull request. The full cross-surface pass is `phased-plan.md` section 6.
@@ -82,4 +82,4 @@ The last phase. Default-on and retirement of the `repo-setup` flag are later pul
 
 - 2026-12-12, phasing: this phase starts on phase 1 and merges after phase 2 (D5 needs the early start). The 503 "unavailable" receipt covers the interval.
 - 2026-12-12, phasing: every `src/modv2/` change stays in this phase and with its builder (D3); phases 1 and 2 add only daemon and shared code and test fakes.
-- 2026-12-13, Plan Validation repair rounds 4, 7, 9, 13 and 16 to 19, each recorded in `phased-plan.md` section 2: they changed step 6 (docs), the engine tests and the by-hand check in section 7. The steps above are the current text.
+- 2026-12-13, Plan Validation repair rounds 4, 7, 9, 13, 16 to 19 and 22, each recorded in `phased-plan.md` section 2: they changed step 6 (docs), the engine tests and the by-hand check in section 7. The steps above are the current text.

@@ -11,7 +11,7 @@ The implementation index for [the repository setup plan](plan.md). Each phase is
 
 ## 1. Source and decisions
 
-- Source: `docs/plans/repo-setup-detection-and-nudge/plan.md`, managed plan `a6d193a9-cfda-4c6e-a929-de6a63e46143`. Revision 2 was approved as filed. Revision 3 recorded the decisions below, added the phase files, and was approved in review `68cf487e-b816-4cfb-8b50-cfa9c9542506`. Revisions 4 to 26 answer the Plan Validation workflow's repair rounds; the last row of section 2 lists each round's changes.
+- Source: `docs/plans/repo-setup-detection-and-nudge/plan.md`, managed plan `a6d193a9-cfda-4c6e-a929-de6a63e46143`. Revision 2 was approved as filed. Revision 3 recorded the decisions below, added the phase files, and was approved in review `68cf487e-b816-4cfb-8b50-cfa9c9542506`. Revisions 4 to 27 answer the Plan Validation workflow's repair rounds; the last row of section 2 lists each round's changes.
 - Decisions D1 to D7, submitted on 2026-12-12 in review `c88741fd-72c6-4685-9d94-ad31dfd91a3b`, are in `plan.md` section 10, and the requirements in `plan.md` section 3. This index applies them unchanged: Ife builds phase 4 (D3), the cut order is 3a, 2, 3b, 4 (D4), and all four phases target about 2026-12-23 (D5).
 
 ## 2. What the repository showed during phasing
@@ -28,7 +28,7 @@ Read on `main` at `97de065a5`. Each finding is the reason for a choice in a phas
 | Home dispatch's `fileTask` is private, and `createTaskFromDispatch` repeats it | Phase 2 extracts one shared helper |
 | Shared code cannot render a skill invocation | Phase 2's `repoSetupTaskIntent` takes the rendered invocation from the server |
 | Receipt wording is needed by both surfaces and both routes | Phase 1 owns `repoSetupReceipt`; no later phase writes its own wording |
-| Plan Validation repair rounds 1 to 21 (revisions 4 to 26); each phase file's audit record names the steps they changed | Rounds 1 to 3: the gatherer check, previous-run signals, no-commit checkouts, full pages. 4 to 8: setup-task identity, the lookups, refusal shapes, the push target, receipts, the stage condition, the workflow, surface sync, doc owners, choices, the filing lock. 9 to 21: stale rows, overlaps, the remote default, Start answers and their order, the draft line, a fake `gh`, the initiating form, events by identity, the cross-surface pass, Ask again, the `HEAD` fallback, reachable Starts, closed pull requests, no-commit dismissals, one copy contract, requeue and its lock on every launch, the row's life and retry, the first step and the outcome without GitHub, one copy rule for the dashboard, candidates without GitHub, a cut list in the first step, the push fixture. |
+| Plan Validation repair rounds 1 to 22 (revisions 4 to 27); each phase file's audit record names the steps they changed | Rounds 1 to 3: the gatherer check, previous-run signals, no-commit checkouts, full pages. 4 to 12: identity, lookups, refusal shapes, push checks, receipts, the workflow, surface sync, doc owners, choices, the filing lock, the initiating form. 13 to 22: the cross-surface pass, Start order and precedence, Ask again, the `HEAD` fallback, closed pull requests, one copy contract, requeue and launch locking, the CLI row's life and retry, a stale Not now's deadline, and the no-GitHub-origin rules. |
 
 ## 3. Size and phase count
 

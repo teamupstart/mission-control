@@ -18,7 +18,7 @@ import {
   VoiceConfigPatchSchema, VoiceConfigSchema, VoiceIndicatorSelectionSchema, VoiceUiConfigPatchSchema,
 } from "@shared/voice.ts";
 import { SpeechVoiceSchema, type VoiceSpeechVoice } from "@shared/voice-speech.ts";
-import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { SPEAKER_OVERLAY_FLAGS, VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "@shared/voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "@shared/voice-custom-words.ts";
 import type { SettingsChoice } from "@shared/settings-mcp.ts";
@@ -124,6 +124,7 @@ function shapingSettings(): SettingDescriptor[] {
 /** The Replies settings: readable by sessions, written only by the operator. */
 const REPLY_SETTING_IDS = ["replyFiling", "replyScope", "replyRetentionDays"] as const;
 const voiceRepliesAvailable = () => featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) && featureEnabled(VOICE_INBOX_REPLIES_FLAG);
+const overlayAvailable = () => SPEAKER_OVERLAY_FLAGS.every(featureEnabled);
 /** Spoken answer length: readable and writable by sessions; it stores nothing and only shapes what is said. */
 const answerLengthAvailable = () => featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) && featureEnabled(VOICE_ANSWER_LENGTH_FLAG);
 
@@ -168,6 +169,10 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
         }
         // Turning private announcements off lets titles be heard nearby: only the operator may.
         if (patch.spokenReplies?.privateAnnouncements === false) {
+          throw new ProtectedSettingValue(controlMetadata("voice-spoken-replies").destination);
+        }
+        // Either switch could reveal spoken words on screen. Only the operator may enable it.
+        if (patch.spokenReplies?.speakerOverlay || patch.spokenReplies?.liveCaptions) {
           throw new ProtectedSettingValue(controlMetadata("voice-spoken-replies").destination);
         }
         // Holding replies during calls stores their words until cleared: only the operator may turn it on.
@@ -215,6 +220,8 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
       ] as const).map(([id, label]) => field("voice", `spokenReplies.${id}`, "voice-spoken-replies", {
         label, available: () => featureEnabled(VOICE_SPOKEN_REPLIES_FLAG),
       })),
+      field("voice", "spokenReplies.speakerOverlay", "voice-spoken-replies", { label: "Speaker overlay", available: overlayAvailable }),
+      field("voice", "spokenReplies.liveCaptions", "voice-spoken-replies", { label: "Live captions", available: overlayAvailable }),
       field("voice", "spokenReplies.scope", "voice-spoken-replies", { label: "Direct answer scope",
         choices: choices(DIRECT_ANSWER_SCOPES), available: () => featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) }),
       field("voice", "spokenReplies.intent", "voice-spoken-replies", { label: "Direct answer intent",

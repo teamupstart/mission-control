@@ -2,13 +2,14 @@ import {
   DIRECT_ANSWER_SCOPE_LABELS, DIRECT_ANSWER_INTENT_LABELS, SPOKEN_ANSWER_LEVEL_LABELS,
   type DirectAnswerScope, type DirectAnswerIntent, type SpokenAnswerLevel,
 } from "@shared/voice-direct-answers.ts";
-import { useRef, useState } from "react";
+import { useContext, useRef, useState } from "react";
 import { VOICE_SPEECH_SPEED_CONTROL } from "@shared/settings-controls.ts";
 import { REPLY_RETENTION_DAYS, VOICE_CONFIG_DEFAULTS, type ReplyFilingMode, type ReplyScope, type VoiceConfigPatch, type VoiceState } from "@shared/voice.ts";
 import { VOICE_INBOX_REPLIES_FLAG, type ReplyMute } from "@shared/voice-replies.ts";
-import { SPOKEN_REPLIES_PRIVACY_NOTE, VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { SPEAKER_OVERLAY_FLAGS, SPOKEN_REPLIES_PRIVACY_NOTE, VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { resolveFeatureFlag } from "@shared/feature-flags.ts";
+import { FeatureFlagsContext, useFeatureFlag } from "../useFeatureFlag.ts";
 import { OperatorName } from "./OperatorName.tsx";
-import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { VOICE_SPEECH_MODELS, VOICE_SPEECH_NEURAL_VOICES } from "@shared/voice-models.ts";
 import { resolveSpeechVoice, VOICE_SPEECH_SPEED_INCREASE, type VoiceSpeechCatalog, type VoiceSpeechVoice } from "@shared/voice-speech.ts";
 import { api } from "../lib/api.ts";
@@ -82,13 +83,7 @@ function InboxAnnouncements({ config, update, voice, answerLength }: {
     : !modelReady ? "Announcements use the Mission Control voices and stay silent until they are downloaded. No other voice is used."
     : "Each session and resident speaks in its own Mission Control voice. Mute one from its session toolbar or resident profile.";
   const set = (patch: NonNullable<VoiceConfigPatch["spokenReplies"]>) => void update({ spokenReplies: patch });
-  // Hold spoken replies during calls comes first: the call sign switch keeps its place above Direct answers.
-  return <><div role="group" aria-label="During a call" data-anchor="voice/hold-during-calls">
-    <SwitchRow label="Hold spoken replies during calls" checked={replies.holdDuringCalls} disabled={!config}
-      description="Nothing is spoken while a call is detected. Keep what would have been said and play it from the tray or Recently heard after the call. Off, those lines are dropped. On at first."
-      tooltip={replies.holdDuringCalls ? "Drop spoken replies that arrive during a call" : "Keep spoken replies that arrive during a call to play after it"}
-      onChange={checked => set({ holdDuringCalls: checked })} />
-  </div><div role="group" aria-label="Who is speaking">
+  return <><div role="group" aria-label="Who is speaking">
     <SwitchRow label="Always say the agent's call sign" checked={replies.sayCallSign} disabled={!config}
       description="Start every spoken answer, acknowledgment and inbox announcement with the speaker's call sign, as in “Finch: CI passed.” A session without a call sign speaks without one. Off at first."
       tooltip={replies.sayCallSign ? "Stop saying the call sign before each spoken line" : "Say the call sign before each spoken line"}
@@ -242,6 +237,8 @@ export function SpokenReplies({ state, voice, replyMutes }: {
   const [stopPending, setStopPending] = useState(false);
   const [waitingForSpeed, setWaitingForSpeed] = useState(false);
   const busy = pickerPending || stopPending;
+  const flags = useContext(FeatureFlagsContext);
+  const overlay = SPEAKER_OVERLAY_FLAGS.every(id => resolveFeatureFlag(id, flags));
   const announcements = useFeatureFlag(VOICE_SPOKEN_REPLIES_FLAG);
   const inboxReplies = useFeatureFlag(VOICE_INBOX_REPLIES_FLAG);
   const answerLength = useFeatureFlag(VOICE_ANSWER_LENGTH_FLAG);
@@ -250,6 +247,8 @@ export function SpokenReplies({ state, voice, replyMutes }: {
   const [error, setError] = useState<string | null>(null);
   const [sampleId, setSampleId] = useState<string>();
   const { config, update } = state;
+  const replies = config?.spokenReplies ?? VOICE_CONFIG_DEFAULTS.spokenReplies;
+  const setReply = (patch: NonNullable<VoiceConfigPatch["spokenReplies"]>) => void update({ spokenReplies: patch });
   const choice = config?.speech.voice ?? null;
   const speech = voice?.speech;
   const model = speech?.model;
@@ -376,6 +375,22 @@ export function SpokenReplies({ state, voice, replyMutes }: {
           </Tooltip>
         </div>
       </div>
+      {announcements && <div role="group" aria-label="During a call" data-anchor="voice/hold-during-calls">
+        <SwitchRow label="Hold spoken replies during calls" checked={replies.holdDuringCalls} disabled={!config}
+          description="Nothing is spoken while a call is detected. Keep what would have been said and play it from the tray or Recently heard after the call. Off, those lines are dropped. On at first."
+          tooltip={replies.holdDuringCalls ? "Drop spoken replies that arrive during a call" : "Keep spoken replies that arrive during a call to play after it"}
+          onChange={checked => setReply({ holdDuringCalls: checked })} />
+      </div>}
+      {overlay && <div role="group" aria-label="Speaker display">
+        <SwitchRow label="Speaker overlay" checked={replies.speakerOverlay} disabled={!config}
+          description="Show the speaker’s call sign in the top right while a session or resident speaks."
+          tooltip="Show who is speaking on the dashboard"
+          onChange={checked => setReply({ speakerOverlay: checked })} />
+        <SwitchRow label="Live captions" checked={replies.liveCaptions} disabled={!config || !replies.speakerOverlay}
+          description="Show spoken words below the call sign while the overlay is on. Off by default."
+          tooltip="Display spoken words in the speaker overlay"
+          onChange={checked => setReply({ liveCaptions: checked })} />
+      </div>}
       {announcements && <InboxAnnouncements config={state.config} update={state.update} voice={voice} answerLength={answerLength} />}
       {announcements && inboxReplies && <RepliesInInbox config={state.config} update={state.update} mutes={replyMutes ?? []} />}
       <div className="kb-row voice-picker-row">

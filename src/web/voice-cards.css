@@ -242,6 +242,71 @@ html.voice-window, html.voice-window body, html.voice-window #root { background:
 .pd-ord .vc-icon { width: 11px; height: 11px; }
 .pd-miss .vc-icon { width: 14px; height: 14px; }
 
+/* Speech output stays below the title bar and never intercepts the controls beneath it. */
+.speaker-overlay {
+  position: fixed;
+  top: calc(var(--topbar-h, 68px) + 12px);
+  right: 20px;
+  z-index: 69;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  max-width: min(262px, calc(100vw - 40px));
+  color: var(--fg);
+  font: 13px/18px var(--sans);
+  overflow-wrap: anywhere;
+}
+/* Follow the Fleet strip at either density. Older browsers reserve the expanded row. */
+.app > .line { anchor-name: --fleet-line; }
+.app > .line ~ .speaker-overlay {
+  top: calc(var(--topbar-h, 68px) + 96px);
+  top: max(calc(var(--topbar-h, 68px) + 12px), calc(anchor(--fleet-line bottom) + 8px));
+}
+.speaker-overlay strong, .speaker-overlay p {
+  box-sizing: border-box;
+  max-width: 100%;
+  box-shadow: var(--shadow);
+  border: 1px solid var(--border-strong);
+}
+.speaker-overlay strong {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 32px;
+  padding: 6px 13px 6px 11px;
+  border-radius: 18px;
+  font-weight: 650;
+  background: color-mix(in srgb, var(--idle) 10%, var(--panel));
+  border-color: color-mix(in srgb, var(--idle) 40%, var(--border));
+}
+.speaker-overlay p {
+  margin: 0;
+  padding: 7px 12px;
+  border-radius: 12px 4px 12px 12px;
+  background: var(--panel-2);
+}
+/* Clip inside the padding so the previous line cannot peek out above the last two. */
+.speaker-overlay p span {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  max-height: 2lh;
+  overflow: hidden;
+}
+.speaker-wave { display: flex; flex: none; align-items: center; gap: 2px; height: 16px; }
+.speaker-wave i { width: 2px; height: 5px; border-radius: 2px; background: var(--idle); }
+.speaker-wave i:nth-child(2) { height: 12px; animation-delay: -260ms; }
+.speaker-wave i:nth-child(3) { height: 16px; animation-delay: -480ms; }
+.speaker-wave i:nth-child(4) { height: 10px; animation-delay: -150ms; }
+@media (prefers-reduced-motion: no-preference) {
+  .speaker-wave i { animation: speaker-beat 560ms ease-in-out infinite alternate; }
+  .speaker-overlay[data-fading] .speaker-wave i { animation-play-state: paused; }
+}
+@keyframes speaker-beat { to { transform: scaleY(.42); } }
+@keyframes speaker-fade { to { opacity: 0; } }
+
 .voice-transcript {
   position: fixed;
   /* Set while the corner toast's cards would otherwise cover the transcript. */

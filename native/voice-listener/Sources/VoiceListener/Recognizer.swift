@@ -385,6 +385,189 @@ struct Recognizer {
         words.replaceSubrange(range, with: corrected)
     }
 
+    /// The speech helper emits a fixed 44-byte mono PCM16 header. Keep the
+    /// leading silence in the samples so times stay relative to player start.
+    func playbackWords(_ wav: Data, recovery: Bool, alignment: inout PlaybackAlignment) async throws -> [PlaybackWord] {
+        let (samples, rate) = try wav.withUnsafeBytes { bytes -> ([Float], Double) in
+            guard bytes.count >= 44 else { throw CaptureError.format }
+            let rate = bytes.loadUnaligned(fromByteOffset: 24, as: UInt32.self)
+            let size = Int(bytes.loadUnaligned(fromByteOffset: 40, as: UInt32.self))
+            guard rate > 0, size > 0, size <= bytes.count - 44, size.isMultiple(of: 2),
+                  bytes.loadUnaligned(fromByteOffset: 20, as: UInt16.self) == 1,
+                  bytes.loadUnaligned(fromByteOffset: 22, as: UInt16.self) == 1,
+                  bytes.loadUnaligned(fromByteOffset: 34, as: UInt16.self) == 16 else { throw CaptureError.format }
+            let pcm = stride(from: 44, to: 44 + size, by: 2).map {
+                Float(bytes.loadUnaligned(fromByteOffset: $0, as: Int16.self)) / 32768
+            }
+            return (pcm, Double(rate))
+        }
+        let mono = try AudioConverter().resample(samples, from: rate)
+        // Give the decoders extra right context on the second pass without
+        // moving any onset or changing the WAV sent to the player.
+        let input = recovery ? mono + Array(repeating: Float.zero, count: 3200) : mono
+        try Task.checkCancellation()
+        var decoder = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)
+        let result = try await asr.transcribe(input, decoderState: &decoder)
+        let tokens = result.tokenTimings ?? []
+        let primary = tokens.map { PlaybackWord(text: $0.token, startMs: $0.startTime * 1000) }
+        if !recovery { alignment.firstTokens = primary }
+        let words = buildWordTimings(from: tokens).map { PlaybackWord(text: $0.word, startMs: $0.startTime * 1000) }
+        return try await alignedPlaybackWords(words, mono: mono, recovery: recovery, alignment: &alignment, primary: primary)
+    }
+
+    // The installed English decoder can transcribe Japanese phonetically.
+    // Read each caption segment locally, keeping the daemon's boundaries.
+    private static func readings(_ word: String) -> [String] {
+        let latin = CFOptionFlags(kCFStringTokenizerAttributeLatinTranscription)
+        guard let tokenizer = CFStringTokenizerCreate(nil, word as CFString, CFRange(location: 0, length: word.utf16.count),
+            latin | CFOptionFlags(kCFStringTokenizerUnitWord), Locale(identifier: "ja") as CFLocale) else { return [] }
+        var reading = ""
+        while !CFStringTokenizerAdvanceToNextToken(tokenizer).isEmpty {
+            guard let part = CFStringTokenizerCopyCurrentTokenAttribute(tokenizer, latin) as? String else { return [] }
+            reading += part.lowercased()
+        }
+        guard !reading.isEmpty else { return [] }
+        // The topic particle is pronounced wa. English ASR can hear its
+        // consonant as v, omit devoiced vowels, or shorten a long o.
+        if word == "は" { return ["wa", "va", reading] }
+        let shortened = reading.replacingOccurrences(of: "ou", with: "o")
+            .replacingOccurrences(of: "([ksthp])[iu](?=[ksthp])", with: "$1", options: .regularExpression)
+        return [reading, shortened]
+    }
+
+    /// Compare the entire sequence without decoder spaces. A timestamp belongs
+    /// only to the segment in which its token starts. A token spanning a boundary
+    /// cannot supply the next onset, and a gap ends the confirmed prefix.
+    static func segmentedPlayback(_ reference: [String], primary: [PlaybackWord], secondary: [PlaybackWord],
+                                  phonetic: Bool = false) -> [PlaybackWord] {
+        guard reference.count > 1 else { return [] }
+        let heard = primary.map(\.key).joined()
+        guard !heard.isEmpty, secondary.map(\.key).joined() == heard else { return [] }
+        let onsets = [primary, secondary].map { tokens in
+            var times: [Int: Double] = [:]
+            var offset = 0
+            for token in tokens where !token.key.isEmpty {
+                times[offset] = token.startMs
+                offset += token.key.count
+            }
+            return times
+        }
+        var rest = heard[...]
+        var offset = 0
+        var result: [PlaybackWord] = []
+        for (index, word) in reference.enumerated() {
+            let variants = phonetic ? readings(word) : [word]
+            guard let match = variants.first(where: { rest.hasPrefix($0) }) else { return [] }
+            let end = offset + match.count
+            // Wait for the complete initial consonant when the decoder
+            // splits a digraph across frames.
+            let initial = phonetic && ["sh", "ch", "ts"].contains(String(match.prefix(2))) ? 2 : 1
+            // Use the later observation if both decodes timed this segment.
+            let starts = onsets.compactMap { times -> Double? in
+                if let time = times[offset + initial - 1] { return time }
+                return (offset..<end).lazy.compactMap { times[$0] }.first
+            }
+            if index == result.count, let start = starts.max() {
+                result.append(PlaybackWord(text: word, startMs: start))
+            }
+            rest = rest.dropFirst(match.count)
+            offset = end
+        }
+        return rest.isEmpty ? result : []
+    }
+
+    /// Reassemble each word before comparing the two decodes. An insertion
+    /// or omission ends agreement even if adjacent words share a subword.
+    static func playbackPrefix(_ words: [PlaybackWord], tokens: [PlaybackWord],
+                               alignment: PlaybackAlignment = PlaybackAlignment()) -> [PlaybackWord] {
+        var decoded: [PlaybackWord] = []
+        for token in tokens {
+            if token.text.hasPrefix("▁") || token.text.hasPrefix(" ") {
+                decoded.append(PlaybackWord(text: String(token.text.dropFirst()), startMs: token.startMs))
+            } else if let last = decoded.popLast() {
+                decoded.append(PlaybackWord(text: last.text + token.text, startMs: last.startMs))
+            }
+        }
+        let spoken = words.filter { !$0.key.isEmpty }
+        let evidence = decoded.filter { !$0.key.isEmpty }
+        var prefix: [PlaybackWord] = []
+        for (index, word) in spoken.enumerated() {
+            // The WAV's first audible sample can establish the opening word alone.
+            if index == 0 { prefix.append(word) }
+            guard index < evidence.count else { break }
+            var start = evidence[index].startMs
+            if word.key != evidence[index].key {
+                // A spelling disagreement needs full-word acoustic support at
+                // this same position within one 80 ms CTC frame. Never guess
+                // from a shared initial or bridge inserted or missing words.
+                guard alignment.reference.count == spoken.count, evidence.count == spoken.count,
+                      alignment.alternatives.count == spoken.count, alignment.reference[index] == word.key,
+                      let alternate = alignment.alternatives[index].first(where: {
+                          $0.key == word.key && abs($0.startMs - start) <= 80
+                      }) else { break }
+                start = max(start, alternate.startMs)
+            }
+            if index > 0 {
+                prefix.append(PlaybackWord(text: word.text, startMs: max(word.startMs, start)))
+            }
+        }
+        return prefix
+    }
+
+    func alignedPlaybackWords(_ words: [PlaybackWord], mono: [Float], recovery: Bool,
+                              alignment: inout PlaybackAlignment, primary: [PlaybackWord] = []) async throws -> [PlaybackWord] {
+        var tokens: [PlaybackWord] = []
+        if words.count > 1 || alignment.reference.count > 1, let ctc {
+            let spotter = CtcKeywordSpotter(models: ctc)
+            // Short clips can lose edge tokens. Give the recovery pass up to
+            // two seconds of same-speaker context beyond the clip. Only
+            // frames from the original interval can establish word times.
+            let input = recovery ? mono + mono.prefix(32_000) : mono
+            let result = try await spotter.spotKeywordsWithLogProbs(audioSamples: input, customVocabulary: CustomVocabularyContext(terms: []))
+            try Task.checkCancellation()
+            var previous: Int?
+            for (frame, scores) in result.logProbs.enumerated() {
+                let start = Double(frame) * result.frameDuration
+                if start * 16_000 >= Double(mono.count) { break }
+                guard let id = scores.indices.max(by: { scores[$0] < scores[$1] }) else { continue }
+                defer { previous = id }
+                guard id != previous, id != spotter.blankId, let token = ctc.vocabulary[id] else { continue }
+                if !recovery && (token.hasPrefix("▁") || token.hasPrefix(" ")) {
+                    // Keep only competing word starts at least half as likely
+                    // as the best token. The scores are log probabilities.
+                    let cutoff = scores[id] - log(Float(2))
+                    let alternatives = scores.indices.compactMap { index -> PlaybackWord? in
+                        guard index != id, scores[index] >= cutoff, let value = ctc.vocabulary[index],
+                              value.hasPrefix("▁") || value.hasPrefix(" ") else { return nil }
+                        return PlaybackWord(text: String(value.dropFirst()), startMs: start * 1000)
+                    }
+                    alignment.alternatives.append(alternatives)
+                }
+                tokens.append(PlaybackWord(text: token, startMs: start * 1000))
+            }
+        }
+        var prefix = Self.playbackPrefix(words, tokens: tokens, alignment: alignment)
+        if recovery, alignment.reference.count > 1 {
+            var segments = Self.segmentedPlayback(alignment.reference, primary: primary, secondary: tokens)
+            // CTC has no kana vocabulary. Require both differently padded
+            // primary decodes to agree on the full reading instead.
+            if segments.isEmpty, alignment.reference.joined().range(of: "[ぁ-んァ-ヶ]", options: .regularExpression) != nil {
+                let romanized = primary.map(\.key).joined() != alignment.reference.joined()
+                segments = Self.segmentedPlayback(alignment.reference, primary: primary,
+                                                  secondary: alignment.firstTokens, phonetic: romanized)
+            }
+            if !segments.isEmpty { prefix = segments }
+        }
+        var aligned: [PlaybackWord] = []
+        for word in prefix {
+            var onset = max(0, Int(ceil(word.startMs * 16)))
+            while onset < mono.count && abs(mono[onset]) < 0.003 { onset += 1 }
+            guard onset < mono.count, Double(onset) / 16 > (aligned.last?.startMs ?? -1) else { break }
+            aligned.append(PlaybackWord(text: word.text, startMs: Double(onset) / 16))
+        }
+        return aligned
+    }
+
     func transcribe(_ segment: Segment, boosting: Boosting?, separator: String? = nil, deferInboxRewrite: Bool = false,
                     onAddressSuggestion: ((String, Range<Int>) -> Void)? = nil) async throws -> Utterance? {
         var decoder = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)

@@ -4,6 +4,43 @@ import Security
 
 enum CaptureError: Error { case device, format, listenerInUse }
 
+struct PlaybackWord: Encodable {
+    let text: String
+    let startMs: Double
+    var key: String { text.lowercased().filter { $0.isLetter || $0.isNumber } }
+}
+
+// Scoped to one WAV. The second pass can use a full-word alternative from
+// the first pass only when the holder receives the synthesis reference.
+struct PlaybackAlignment {
+    var alternatives: [[PlaybackWord]] = []
+    var reference: [String] = []
+    var firstTokens: [PlaybackWord] = []
+
+    // The daemon already accepted these words and onsets. Discard a conflicting
+    // recovery pass rather than moving its tail forward to an invented time.
+    static func extending(_ prefix: [PlaybackWord], with decoded: [PlaybackWord]) -> [PlaybackWord]? {
+        guard decoded.count > prefix.count,
+              zip(prefix, decoded).allSatisfy({ $0.key == $1.key }) else { return nil }
+        let words = prefix + decoded.dropFirst(prefix.count)
+        guard zip(words, words.dropFirst()).allSatisfy({ $0.startMs <= $1.startMs }) else { return nil }
+        return words
+    }
+}
+
+private struct PlaybackTimings: Encodable {
+    let type = "timings"
+    let includeReference = true
+    let part: Int
+    let words: [PlaybackWord]
+}
+
+private struct TimingMatch: Decodable {
+    let matchedWords: Int
+    let complete: Bool
+    let reference: [String]?
+}
+
 private let hasHoldPipe = ProcessInfo.processInfo.environment["MISSION_VOICE_HOLD_PIPE"] == "1"
 
 enum SpeechDrop { case interrupted, queueFull, captureLimit }
@@ -735,13 +772,72 @@ protocol SegmentTranscriber {
     private var pendingHello: Task<Void, Error>?
     private var captureLimit = CaptureLimit.legacy
 
-    private lazy var playback = Playback(player: MacSpeechPlayer(), fetchPart: { [daemon] id, part in
-        try await daemon.request("voice/speech/jobs/\(id)/audio", query: part.map { [URLQueryItem(name: "part", value: String($0))] } ?? []).data
-    }, report: { [daemon] id, type, outcome in
+    private var alignment: Task<Void, Never>?
+    private var unalignedAudio: (id: String, part: Int, wav: Data)?
+
+    // Both recognition passes share one WAV and one job. A later fetch
+    // cancels this task, including a pending upload or recovery pass.
+    private func alignPlayback(id: String, part: Int) {
+        guard let audio = unalignedAudio, audio.id == id, audio.part == part, let recognizer else { return }
+        unalignedAudio = nil
+        alignment = Task { [daemon] in
+            var prefix: [PlaybackWord] = []
+            var alignment = PlaybackAlignment()
+            for recovery in [false, true] {
+                guard !Task.isCancelled else { return }
+                guard let decoded = try? await recognizer.playbackWords(audio.wav, recovery: recovery, alignment: &alignment),
+                      let words = PlaybackAlignment.extending(prefix, with: decoded) else { continue }
+                let timings = PlaybackTimings(part: part, words: words)
+                guard let match = await Self.sendTimings(timings, id: id, daemon: daemon),
+                      (0...words.count).contains(match.matchedWords) else { return }
+                prefix = Array(words.prefix(match.matchedWords))
+                alignment.reference = match.reference ?? []
+            }
+        }
+    }
+
+    // A transport retry resends the same report. Only a confirmed partial
+    // match requests a fresh decode of an already uploaded result.
+    private static func sendTimings(_ timings: PlaybackTimings, id: String, daemon: Daemon) async -> TimingMatch? {
+        guard let body = try? JSONEncoder().encode(timings) else { return nil }
+        for attempt in 0...1 {
+            guard !Task.isCancelled else { return nil }
+            do {
+                let response = try await daemon.request("voice/speech/jobs/\(id)/events", body: body, timeout: 0.4, allowObsolete: true)
+                guard response.http.statusCode == 200,
+                      let match = try? JSONDecoder().decode(TimingMatch.self, from: response.data), !match.complete else { return nil }
+                return match
+            } catch Daemon.ServiceError.http(let status) where status < 500 {
+                return nil
+            } catch {
+                if attempt == 0 { try? await Task.sleep(for: .milliseconds(50)) }
+            }
+        }
+        return nil
+    }
+
+    private lazy var playback = Playback(player: MacSpeechPlayer(), fetchPart: { [weak self, daemon] id, part in
+        var query = part.map { [URLQueryItem(name: "part", value: String($0))] } ?? []
+        if self?.recognizer != nil { query.append(URLQueryItem(name: "timings", value: "1")) }
+        let audio = try await daemon.request("voice/speech/jobs/\(id)/audio", query: query)
+        try Task.checkCancellation()
+        self?.alignment?.cancel()
+        if self?.recognizer != nil {
+            self?.unalignedAudio = (id, part ?? 1, audio.data)
+            if audio.http.value(forHTTPHeaderField: "X-Mission-Caption-Timing") == "1" {
+                self?.alignPlayback(id: id, part: part ?? 1)
+            }
+        }
+        return audio.data
+    }, report: { [weak self, daemon] id, type, outcome in
+        if type == "ended", self?.unalignedAudio?.id == id { self?.unalignedAudio = nil }
+        // Report the stop immediately. Alignment can still correct the fading
+        // caption until the next fetch cancels it or the daemon expires it.
         var body = ["type": type]
         body["outcome"] = outcome
         _ = try await daemon.request("voice/speech/jobs/\(id)/events", body: JSONEncoder().encode(body), allowObsolete: type == "ended")
-    }, reportPart: { [daemon] id, part in
+    }, reportPart: { [weak self, daemon] id, part in
+        if self?.unalignedAudio?.id == id, self?.unalignedAudio?.part == part { self?.unalignedAudio = nil }
         _ = try await daemon.request("voice/speech/jobs/\(id)/events", body: JSONEncoder().encode(PartEnded(part: part)))
     })
     private var speech: SpeechHello? { daemon.speechInstance.map { _ in SpeechHello() } }
@@ -993,6 +1089,13 @@ protocol SegmentTranscriber {
             if next.speak != nil && daemon.speechInstance == nil { throw URLError(.badServerResponse) }
             if next.speak != nil || playback.busy { close(next.speak != nil ? .speechToPlay : .playbackBusy) }
             try await playback.apply(next.speak)
+            if http.value(forHTTPHeaderField: "X-Mission-Caption-Timing") == "1" {
+                switch next.speak {
+                case .audio(let id, _): alignPlayback(id: id, part: 1)
+                case .audioPart(let id, _, let part, _): alignPlayback(id: id, part: part)
+                default: break
+                }
+            }
             if armed != nil && next.localHold != armed?.localHold { close(.directiveChange) }
             let canArm = hasHoldPipe && next.localHold != nil && next.speak == nil && !playback.busy && microphonePermission() == "granted"
             if canArm, let grant = next.localHold?.grant, let check = http.value(forHTTPHeaderField: "x-voice-onset-check"),

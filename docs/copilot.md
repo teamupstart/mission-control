@@ -287,14 +287,15 @@ did not land may come back once, at least 14 days later.
 
 ## The daily wake
 
-Once a day, inside Copilot's active hours, Copilot wakes on its own. If a tip is waiting, it reads
+Once a day, Copilot wakes on its own. If a tip is waiting, it reads
 your learner record and progress and rewrites the tip into one suggestion that fits you, at most 280
 characters (`copilot_record_learning` with `pendingTip`). It never creates a tip: only the rules
 do. A wake may only suggest. It cannot record lessons or preferences, move your screen, speak, or
 act, and when no tip is waiting it ends at once.
 
-- **Active hours** are Copilot's resident schedule: 09:00 to 18:00 on weekdays by default, in your
-  time zone. A wake outside them waits for the next active time. A message from you is never held.
+- **Active hours** are off by default. If enabled, the initial schedule is 09:00 to 18:00 on
+  weekdays in the daemon's time zone. A wake outside the chosen hours waits for the next active
+  time. A message from you is never held. Existing explicit schedule overrides are preserved.
 - **Wake time.** `dailyWake.time` (`HH:MM`) moves the wake to that time each day, at least six hours
   after Copilot's last turn.
 - **Daily wake** in the menu turns the wake off, which also stops tips. It is the resident's loop
@@ -332,7 +333,7 @@ change four groups and nothing else:
 
 | Group | Fields |
 |---|---|
-| `dailyWake` | `enabled`, and `time` (`HH:MM`, or null for any time in active hours) |
+| `dailyWake` | `enabled`, and `time` (`HH:MM`, or null for no chosen time) |
 | `tips` | `enabled` (off is Quiet mode), and `perDay` (1 or 2) |
 | `teachingLevel` | `automatic`, `beginner`, `intermediate`, `advanced` or `expert` |
 | `activeHours` | `enabled`, `days` (0 is Sunday), `start`, `end` and `timeZone` |
@@ -485,7 +486,7 @@ described in [Model fallback](#model-fallback).
 Its conversation never continues in a terminal, where those tools would come back.
 
 **Cost.** Each launch runs one opening turn with the knowledge digest in its standing
-instructions, which is most of the tokens a launch spends. Copilot then wakes once a day, inside its active hours, for
+instructions, which is most of the tokens a launch spends. Copilot then wakes once a day, subject to any enabled active hours, for
 the check-in described in [The daily wake](#the-daily-wake): a few tool calls and a one-line
 answer, or nothing at all when no tip is waiting. Its spend cap is **$10 per
 rolling 24 hours**; at the cap it pauses until spend leaves the window.

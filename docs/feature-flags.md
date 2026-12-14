@@ -13,6 +13,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Voice custom words](voice.md#custom-words-preview) (`voice-custom-words`) and
 [Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview) (`voice-spoken-replies`) and
 [Voice replies in the inbox](voice.md#replies-in-the-inbox-preview) (`voice-inbox-replies`) and
+[Speaker overlay](voice.md#speaker-overlay-preview) (`voice-speaker-overlay`) and
 [Spoken answer length](voice.md#spoken-answer-length-preview) (`voice-answer-length`) and
 [Achievements](achievements.md) (`achievements`) and
 [Copilot](copilot.md) (`copilot`) and

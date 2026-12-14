@@ -889,6 +889,8 @@ export interface Session {
    * reports a known built-in mode.
    */
   permissionMode: PermissionMode | null;
+  /** Why the driver kept a stricter mode when it opened the conversation. */
+  permissionModeNotice?: string;
   /**
    * Every terminal pane this session is reachable through, in naming-priority order and at
    * most one per backend. Empty for an unintegrated terminal or an SDK runtime.
@@ -4334,6 +4336,8 @@ export type ServerEvent =
       voiceCards?: import("./voice-routing.ts").VoiceCard[];
       /** When this SSE connection reached the daemon, paired with the browser request start. */
       voiceStreamStartedAt?: number;
+      /** Daemon monotonic time when the snapshot was sent, on the speech playback clock. */
+      daemonMonotonicTime?: number;
       /** Daemon wall time at transmission, used to translate cancel windows into local time. */
       voiceServerTime?: number;
       /**

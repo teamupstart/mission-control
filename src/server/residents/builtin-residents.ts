@@ -114,8 +114,8 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
       spendCapUsd: 10,
       iterationCap: 200,
     },
-    // The daily wake comes inside these active hours; a message from you is never held.
-    schedule: { enabled: true, days: [1, 2, 3, 4, 5], start: "09:00", end: "18:00", timeZone: null },
+    // Active hours are optional; the daily wake is unrestricted until the operator enables them.
+    schedule: { enabled: false, days: [1, 2, 3, 4, 5], start: "09:00", end: "18:00", timeZone: null },
     // Launched by the supervisor, never by a desktop click, so no grant could exist anyway.
     authority: { controlOtherSessions: false, inspectOtherSessions: false },
   },

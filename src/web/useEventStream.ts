@@ -9,7 +9,7 @@ import { ACHIEVEMENTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { receiveAchievementsEvent, syncAchievements } from "./achievements/store.ts";
 import { syncTourSignal } from "./achievements/tour-signal.ts";
 import type { ShapingConfigView, ShapingSignInView } from "@shared/shaping.ts";
-import { receiveVoiceCard, receiveVoiceCountdown, VoiceCardClock, type DashboardVoiceAnswer, type DashboardVoiceCard, type VoiceCardRetention } from "./lib/voice-card-clock.ts";
+import { receiveVoiceCard, receiveVoiceCountdown, VoiceCardClock, type DashboardVoiceAnswer, type DashboardVoiceCard, type VoiceCardRetention, type VoiceClockSample } from "./lib/voice-card-clock.ts";
 import { voiceCardCanExpire, type VoiceCard } from "@shared/voice-routing.ts";
 import type { VoiceState } from "@shared/voice.ts";
 import type { SessionTransferPage, SessionTransferSummary } from "@shared/session-transfer.ts";
@@ -241,6 +241,8 @@ export interface MissionState {
   voice: VoiceState | null;
   acknowledgeVoiceMode: (ack: VoiceState) => void;
   voiceWindowId?: string;
+  /** The snapshot's monotonic timestamp and the local interval in which it was sampled. */
+  daemonClockSample?: VoiceClockSample;
   voiceAnswers: Map<string, DashboardVoiceAnswer>;
   openVoiceQuestion: { sessionId: string; reviewId: string } | null;
   consumeVoiceQuestion: (request: { reviewId: string }) => void;
@@ -392,6 +394,7 @@ export function useEventStream(): MissionState {
   const [shaping, setShaping] = useState<ShapingConfigView | null>(null);
   const [shapingSignIns, setShapingSignIns] = useState<ShapingSignInView[]>(NO_SHAPING_SIGN_INS);
   const [voiceWindowId, setVoiceWindowId] = useState<string>();
+  const [daemonClockSample, setDaemonClockSample] = useState<VoiceClockSample>();
   const [voiceAnswers, setVoiceAnswers] = useState(new Map<string, DashboardVoiceAnswer>());
   const [openVoiceQuestion, setOpenVoiceQuestion] = useState<{ sessionId: string; reviewId: string } | null>(null);
   const consumeVoiceQuestion = useCallback((request: { reviewId: string }) => {
@@ -604,6 +607,9 @@ export function useEventStream(): MissionState {
           if (msg.changed) setLatestSessionTransfer(msg.changed);
           break;
         case "snapshot":
+          setDaemonClockSample(msg.daemonMonotonicTime === undefined ? undefined : {
+            sent: connectionStartedAt, received: performance.now(), stamp: msg.daemonMonotonicTime,
+          });
           const reconnecting = windowId !== undefined;
           windowId = msg.windowId;
           setVoiceWindowId(windowId);
@@ -1255,7 +1261,7 @@ export function useEventStream(): MissionState {
     shapingSignIns,
     voice,
     acknowledgeVoiceMode,
-    voiceCards, voiceAnswers, openVoiceQuestion, consumeVoiceQuestion, voiceWindowId,
+    voiceCards, voiceAnswers, openVoiceQuestion, consumeVoiceQuestion, voiceWindowId, daemonClockSample,
     fadingVoiceCards,
     setVoiceCardRetention,
     dismissVoiceCard,

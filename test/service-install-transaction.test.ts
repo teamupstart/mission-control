@@ -378,6 +378,19 @@ test('the CLI installer waits for the app itself to quit, and not for the servic
   assert.equal(appOpen, false, 'it returned only after the windowed app was gone, with the service job still running');
 });
 
+test('waitForAppExit times out with the quit-the-app message while a windowed process stays alive', async () => {
+  const bundle = '/Apps/Mission Control.app';
+  const main = `${bundle}/Contents/MacOS/Mission Control`;
+  let now = 0;
+  const ops = {
+    uid: 501, now: () => now, sleep: async (ms: number) => { now += ms; },
+    processArguments: () => ({argv: [main], env: []}),
+    run: async (command: string) => command === '/bin/ps' ? {code: 0, stdout: `1 0 S /sbin/launchd\n6001 1 S ${main}\n`} : {code: 0, stdout: ''},
+    identity: () => 'start', kill: () => {}, readAck: () => null,
+  } as unknown as MacAppOps;
+  await assert.rejects(waitForAppExit(bundle, ops, 5_000), /The Mission Control app is still open\. Quit it, then run the installer again\./);
+});
+
 test('stopping recorded jobs asks launchd about those jobs only, and nothing at all when none were recorded', async (t) => {
   const s = serviceHome(t);
   s.loaded.add(DAEMON_LABEL); s.loaded.add(FOREMAN_LABEL);

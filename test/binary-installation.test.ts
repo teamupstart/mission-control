@@ -323,6 +323,28 @@ test('the command-line installer asks the person to quit, stops the service, wai
   // restarted daemon can take the lock.
   assert.deepEqual(ports.events, ['say:Quit', 'service-stop', 'probe-acquire', 'probe-release', 'service-start', 'launch']);
 });
+test('the command-line installer stops nothing when the app is still open past the wait', async t => {
+  const f = fixture(t);
+  await installBinary(f.args, f.ports);
+  nextRelease(f);
+  const ports = replacementPorts(t, f);
+  let now = 0;
+  const main = `${f.appPath}/Contents/MacOS/Mission Control`;
+  // A windowed (non-Node-mode) process of the bundle that never exits; the clock moves only when the wait sleeps.
+  Object.assign(ports.mac, {
+    now: () => now, sleep: async (ms: number) => { now += ms; },
+    processArguments: () => ({argv: [main], env: []}),
+    run: async (command: string) => command === '/bin/ps'
+      ? {code: 0, stdout: `1 0 S /sbin/launchd\n7001 1 S ${main}\n`} : {code: 0, stdout: ''},
+  });
+  t.mock.method(console, 'log', () => {});
+  Object.assign(ports.runtime, {
+    suspendService: async () => { ports.events.push('service-stop'); return {jobs: ['com.mission-control.daemon'], failures: []}; },
+    resumeService: async () => { ports.events.push('service-start'); return {ok: true, failures: []}; },
+  });
+  await assert.rejects(installBinary(f.args, ports), /The Mission Control app is still open\. Quit it, then run the installer again\./);
+  assert.ok(!ports.events.includes('service-stop'), 'the service is never stopped under an open app');
+});
 test('when the daemon on the port is the restarted service the installer takes no probe of the state lock, which that daemon holds', async t => {
   const f = fixture(t);
   await installBinary(f.args, f.ports);

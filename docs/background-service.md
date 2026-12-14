@@ -55,6 +55,10 @@ The update's launch preflight does not count the service's own two jobs (our lab
 
 Service steps never fail an update: one that cannot restart is logged and `mctl service restart` recovers it. Database migrations remain the hard limit on rollback, as in [database and migrations](database-and-migrations.md); nothing here makes rollback after a migration safer. A personal-install migration does not touch the service plists.
 
+## The preview flag
+
+New installs from Settings are a preview: **Background service** (`background-service`) in Settings > Feature flags. It is opt-in, so neither Enable all nor Alpha updates turns it on, and it is separate from the headless-mode flag, which never registers a service. With it off, the Install button is disabled and the install route answers 404. Status, restart and removal never depend on it, so a service that is already registered stays visible and removable with the preview off. `mctl service install` and `mctl setup --service` are explicit commands with their own consent and do not read the flag.
+
 ## Cohorts
 
 | You are | What happens |

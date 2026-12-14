@@ -40,7 +40,13 @@ test.use({
 const panel = (page: Page): Locator => page.getByRole("region", { name: "Background service" });
 const pill = (page: Page): Locator => panel(page).locator(".setup-status");
 
-async function open(page: Page, baseURL: string): Promise<void> {
+/** The Background service preview, as an operator turns it on in Settings > Feature flags. */
+async function enablePreview(page: Page, baseURL: string, enabled = true): Promise<void> {
+  expect((await page.request.put(`${baseURL}/api/feature-flags`, { data: { kind: "flag", id: "background-service", enabled } })).ok()).toBe(true);
+}
+
+async function open(page: Page, baseURL: string, previewOn = true): Promise<void> {
+  await enablePreview(page, baseURL, previewOn);
   await page.goto(`${baseURL}/#/settings/setup`);
   await expect(panel(page)).toBeVisible();
 }
@@ -116,4 +122,25 @@ test("the doctor row in the headless sub-menu reads the same service", async ({ 
   await page.getByRole("button", { name: /^Headless mode:/ }).click();
   const item = page.getByRole("region", { name: "mctl setup" }).getByRole("listitem").filter({ hasText: "Foreman background service" });
   await expect(item).toContainText("loaded and healthy");
+});
+
+test("with the Background service preview off, installing is unavailable but an installed service can still be removed", async ({ dashboard: page, daemon }) => {
+  await open(page, daemon.baseURL, false);
+  const install = panel(page).getByRole("button", { name: "Install background service" });
+  await expect(install).toBeDisabled();
+  await install.hover({ force: true });
+  await expect(page.getByText("Turn on the Background service preview in Settings > Feature flags to install").first()).toBeVisible();
+  expect(readdirSync(loadedDir)).toEqual([]);
+
+  // A service registered earlier (by the CLI, or while the preview was on) stays visible and removable.
+  await enablePreview(page, daemon.baseURL, true);
+  await page.reload();
+  await panel(page).getByRole("button", { name: "Install background service" }).click();
+  await page.getByRole("dialog", { name: "Install the background service" }).getByRole("button", { name: "Install and start at login" }).click();
+  await expect(pill(page)).toHaveText("Running");
+  await enablePreview(page, daemon.baseURL, false);
+  await page.reload();
+  await expect(pill(page)).toHaveText("Running");
+  await panel(page).getByRole("button", { name: "Turn off background service" }).click();
+  await expect(pill(page)).toHaveText("Not installed");
 });

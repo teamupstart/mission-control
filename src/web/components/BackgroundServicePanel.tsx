@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BackgroundServiceRead } from "@shared/background-service.ts";
+import { BACKGROUND_SERVICE_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import {
   fetchBackgroundService, installBackgroundService, restartBackgroundService, uninstallBackgroundService,
 } from "../lib/api.ts";
@@ -12,7 +14,8 @@ import { Tooltip } from "./Tooltip.tsx";
  *
  * Runs the daemon and Foreman as per-user launchd jobs, so headless mode keeps working with the app closed.
  * Opt-in only, behind a consent dialog that says what will run. These controls are deliberately independent of
- * the headless-mode flag: turning the flag off must not hide the way to remove a service.
+ * the headless-mode flag: turning the flag off must not hide the way to remove a service. New installs from here
+ * are a preview (`background-service`, opt-in); status, restart and removal never depend on it.
  */
 
 type Busy = "install" | "restart" | "uninstall" | null;
@@ -27,7 +30,7 @@ const WORDS: Record<BackgroundServiceRead["state"], { pill: string; tone: "satis
 };
 
 export function BackgroundServiceView({
-  read, readFailed = false, busy = null, error = null, confirming = false,
+  read, readFailed = false, busy = null, error = null, confirming = false, installAllowed = true,
   onAsk, onCancel, onConfirm, onRestart, onUninstall,
 }: {
   read: BackgroundServiceRead | null;
@@ -35,6 +38,8 @@ export function BackgroundServiceView({
   busy?: Busy;
   error?: string | null;
   confirming?: boolean;
+  /** False while the Background service preview is off: new installs are unavailable, everything else is not. */
+  installAllowed?: boolean;
   onAsk: () => void;
   onCancel: () => void;
   onConfirm: () => void;
@@ -62,8 +67,8 @@ export function BackgroundServiceView({
           </p>
           <div className="background-service-actions">
             {!installed && (
-              <Tooltip label={read.installProblem ?? "Review what runs, then install the service"}>
-                <button type="button" className="btn" disabled={!idle || read.installProblem !== null} onClick={onAsk}>
+              <Tooltip label={!installAllowed ? "Turn on the Background service preview in Settings > Feature flags to install" : (read.installProblem ?? "Review what runs, then install the service")}>
+                <button type="button" className="btn" disabled={!idle || !installAllowed || read.installProblem !== null} onClick={onAsk}>
                   {busy === "install" ? "Installing..." : state === "legacy" ? "Replace with background service" : "Install background service"}
                 </button>
               </Tooltip>
@@ -144,7 +149,8 @@ export function BackgroundServicePanel(): React.JSX.Element {
     if (alive.current) setBusy(null);
   };
 
-  return <BackgroundServiceView read={read} readFailed={readFailed} busy={busy} error={error} confirming={confirming}
+  const installAllowed = useFeatureFlag(BACKGROUND_SERVICE_FLAG_ID);
+  return <BackgroundServiceView read={read} installAllowed={installAllowed} readFailed={readFailed} busy={busy} error={error} confirming={confirming}
     onAsk={() => setConfirming(true)}
     onCancel={() => setConfirming(false)}
     onConfirm={() => { setConfirming(false); void run("install", () => installBackgroundService(read?.state === "legacy")); }}

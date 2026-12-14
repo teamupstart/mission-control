@@ -7,6 +7,8 @@ import {
   installBackgroundService, readServiceStatus, resolveServiceApp, restartBackgroundService, uninstallBackgroundService,
   type ServiceEnv,
 } from "../main/background-service.ts";
+import { BACKGROUND_SERVICE_FLAG_ID } from "../shared/feature-flag-registry.ts";
+import { disabledFeatureResponse } from "./feature-flags/index.ts";
 import { parseBody } from "./http-body.ts";
 import { trustedLoopbackJsonRequest } from "./loopback.ts";
 
@@ -22,6 +24,8 @@ export interface BackgroundServiceRouteDeps extends Omit<ServiceEnv, "env"> {
    * it is the service's own, so they answer first. Tests run it inline.
    */
   defer?: (work: () => Promise<unknown>) => void;
+  /** Whether new installs are switched on (the Background service preview). Status, restart and removal never ask. */
+  installEnabled?: () => boolean;
 }
 
 export function registerBackgroundServiceRoutes(app: Hono, deps: BackgroundServiceRouteDeps = {}): void {
@@ -58,6 +62,9 @@ export function registerBackgroundServiceRoutes(app: Hono, deps: BackgroundServi
 
   app.post(BACKGROUND_SERVICE_ROUTES.install, async (c) => {
     if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
+    // A new install is a preview; an installation that already exists is never gated.
+    const disabled = deps.installEnabled ? (deps.installEnabled() ? undefined : c.json({ error: "This feature is disabled.", feature: BACKGROUND_SERVICE_FLAG_ID }, 404)) : disabledFeatureResponse(c, BACKGROUND_SERVICE_FLAG_ID);
+    if (disabled) return disabled;
     const parsed = await parseBody(c, BackgroundServiceInstallRequestSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
     const before = await readServiceStatus(service);

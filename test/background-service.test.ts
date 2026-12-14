@@ -215,13 +215,13 @@ test("mctl service install shows the consent text and installs nothing without -
   assert.equal(await service.run(["uninstall"], io), 0);
 });
 
-test("the service routes need no feature flag, refuse an install without consent, and defer restart and removal", async () => {
+test("the service routes need no headless flag, refuse an install without consent, and defer restart and removal", async () => {
   const f = fixture();
   const app = new Hono();
   const deferred: Array<() => Promise<unknown>> = [];
   registerBackgroundServiceRoutes(app, {
     env: { HOME: f.home, MISSION_APP_EXECUTABLE: f.executable, MISSION_APP_ROOT: f.appRoot, MISSION_HOME: f.stateDir },
-    home: f.home, ld: f.fake.ld, health: async () => true, defer: (work) => { deferred.push(work); },
+    home: f.home, ld: f.fake.ld, health: async () => true, defer: (work) => { deferred.push(work); }, installEnabled: () => true,
   });
   const post = (path: string, body: unknown) => app.request(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
@@ -254,7 +254,7 @@ test("a legacy job needs replaceLegacy over the route too", async () => {
   mkdirSync(join(f.home, "Library", "LaunchAgents"), { recursive: true });
   writeFileSync(plistPathFor(f.home, DAEMON_LABEL), "<plist>start-service.mjs</plist>");
   const app = new Hono();
-  registerBackgroundServiceRoutes(app, { env: { HOME: f.home, MISSION_APP_EXECUTABLE: f.executable, MISSION_APP_ROOT: f.appRoot, MISSION_HOME: f.stateDir }, home: f.home, ld: f.fake.ld, health: async () => true, defer: () => {} });
+  registerBackgroundServiceRoutes(app, { env: { HOME: f.home, MISSION_APP_EXECUTABLE: f.executable, MISSION_APP_ROOT: f.appRoot, MISSION_HOME: f.stateDir }, home: f.home, ld: f.fake.ld, health: async () => true, defer: () => {}, installEnabled: () => true });
   const post = (body: unknown) => app.request("/api/service/install", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   assert.equal((await post({ consent: true })).status, 409);
   assert.equal((await post({ consent: true, replaceLegacy: true })).status, 200);

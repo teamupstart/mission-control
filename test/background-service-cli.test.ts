@@ -156,7 +156,7 @@ test("install failures reach the CLI, the route and the panel: bootstrap failure
   rmSync(join(scratch, "fail-bootstrap"));
 
   const app = new Hono();
-  registerBackgroundServiceRoutes(app, { env: m.env, home: m.home, defer: () => {} });
+  registerBackgroundServiceRoutes(app, { env: m.env, home: m.home, defer: () => {}, installEnabled: () => true });
   const post = (body: unknown) => app.request("/api/service/install", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   writeFileSync(join(scratch, "fail-bootstrap"), "");
   const failed = await post({ consent: true });
@@ -182,7 +182,7 @@ test("install failures reach the CLI, the route and the panel: bootstrap failure
   assert.equal(notPackaged.code, 1);
   assert.match(notPackaged.err, /not a packaged app/);
   const bareApp = new Hono();
-  registerBackgroundServiceRoutes(bareApp, { env: bare, home: m.home, defer: () => {} });
+  registerBackgroundServiceRoutes(bareApp, { env: bare, home: m.home, defer: () => {}, installEnabled: () => true });
   const read = await (await bareApp.request("/api/service")).json() as { installProblem: string | null };
   assert.match(read.installProblem ?? "", /not a packaged app/);
   const bareInstall = await bareApp.request("/api/service/install", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ consent: true }) });

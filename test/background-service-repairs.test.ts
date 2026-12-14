@@ -369,3 +369,37 @@ test("reinstalling from a shell that names no endpoint keeps the port and state 
   assert.equal((await installBackgroundService({ env: { ...fresh, MISSION_PORT: "9999" }, home: f.home, ld: f.fake.ld })).ok, true);
   assert.match(readFileSync(plistPathFor(f.home, DAEMON_LABEL), "utf8"), /MISSION_PORT<\/key>\s*<string>9999</);
 });
+
+test("a new install from Settings needs the Background service preview; status, restart and removal never do", async () => {
+  const { Hono } = await import("hono");
+  const { registerBackgroundServiceRoutes } = await import("../src/server/background-service-routes.ts");
+  const f = fixture();
+  let enabled = false;
+  const app = new Hono();
+  registerBackgroundServiceRoutes(app, {
+    env: { HOME: f.home, MISSION_APP_EXECUTABLE: f.executable, MISSION_APP_ROOT: f.appRoot, MISSION_HOME: f.stateDir },
+    home: f.home, ld: f.fake.ld, health: async () => true, defer: async (work) => { await work(); }, installEnabled: () => enabled,
+  });
+  const post = (path: string, body: unknown) => app.request(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const refused = await post("/api/service/install", { consent: true });
+  assert.equal(refused.status, 404);
+  assert.equal(((await refused.json()) as { feature: string }).feature, "background-service");
+  assert.equal(f.fake.loaded.size, 0, "nothing was registered");
+  assert.equal((await app.request("/api/service")).status, 200, "status is readable with the preview off");
+
+  enabled = true;
+  assert.equal((await post("/api/service/install", { consent: true })).status, 200);
+  enabled = false;
+  assert.equal((await post("/api/service/restart", {})).status, 200, "an installed service can still be restarted");
+  assert.equal((await post("/api/service/uninstall", {})).status, 200, "and removed");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(f.fake.loaded.size, 0);
+});
+
+test("the Background service preview is an opt-in flag that nothing but its own switch turns on", async () => {
+  const { FEATURE_FLAGS } = await import("../src/shared/feature-flag-registry.ts");
+  const flag = FEATURE_FLAGS.find((f) => f.id === "background-service");
+  assert.ok(flag);
+  assert.equal(flag.stage, "preview");
+  assert.equal("optIn" in flag && flag.optIn, true);
+});

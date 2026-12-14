@@ -49,8 +49,8 @@ export function failNamed(io: Pick<CliIo, "stderr">, command: string, usage: str
   return failure.code;
 }
 
-function hit<C extends Choice>(noun: string, input: string, choices: readonly C[], listCommand: string, scope?: string): Named<C> {
-  const match = matchChoice(noun, input, choices, { listCommand, ...(scope ? { scope } : {}) });
+function hit<C extends Choice>(noun: string, input: string, choices: readonly C[], listCommand: string, scope?: string, retired?: readonly string[]): Named<C> {
+  const match = matchChoice(noun, input, choices, { listCommand, ...(scope ? { scope } : {}), ...(retired ? { retired } : {}) });
   return match.ok ? { ok: true, value: match.choice } : { ok: false, message: match.message, code: 2 };
 }
 
@@ -73,7 +73,7 @@ export async function resolveWorkflow(io: Pick<CliIo, "env" | "fetch" | "cwd">, 
     { slug: AFTER_WORK_DEFAULT, label: "Default", kind: "default" },
     ...catalog.value.workflows.map((w): WorkflowChoice => ({ slug: w.slug, label: w.name, kind: "workflow", id: w.id })),
   ];
-  return hit("workflow", input, choices, "mctl get workflows");
+  return hit("workflow", input, choices, "mctl get workflows", undefined, catalog.value.retired);
 }
 
 export async function resolveProvider(io: Pick<CliIo, "env" | "fetch" | "cwd">, input: string): Promise<Named<Choice & { efforts: readonly string[] }>> {
@@ -134,7 +134,7 @@ export async function resolveRepo(io: Pick<CliIo, "env" | "fetch" | "cwd">, inpu
   const catalog = await readCatalog(io, "repos");
   if (!catalog.ok) return catalog;
   const choices: RepoChoice[] = catalog.value.repos.map((r) => ({ slug: r.slug, label: r.name, path: r.path }));
-  const byName = matchChoice("repo", input, choices, { listCommand: "mctl get repos" });
+  const byName = matchChoice("repo", input, choices, { listCommand: "mctl get repos", ...(catalog.value.retired ? { retired: catalog.value.retired } : {}) });
   if (byName.ok) return { ok: true, value: byName.choice };
   if (!isPathSyntax(input)) return { ok: false, message: byName.message, code: 2 };
 
@@ -158,11 +158,11 @@ export type PersonaChoice = Choice & { id: string };
 export async function resolvePersona(io: Pick<CliIo, "env" | "fetch" | "cwd">, input: string): Promise<Named<PersonaChoice>> {
   const catalog = await readCatalog(io, "personas");
   if (!catalog.ok) return catalog;
-  return hit("persona", input, catalog.value.personas.map((p) => ({ slug: p.slug, label: p.name, id: p.id })), "mctl get personas");
+  return hit("persona", input, catalog.value.personas.map((p) => ({ slug: p.slug, label: p.name, id: p.id })), "mctl get personas", undefined, catalog.value.retired);
 }
 
 export async function resolveProfile(io: Pick<CliIo, "env" | "fetch" | "cwd">, input: string): Promise<Named<PersonaChoice>> {
   const catalog = await readCatalog(io, "profiles");
   if (!catalog.ok) return catalog;
-  return hit("profile", input, catalog.value.profiles.map((p) => ({ slug: p.slug, label: p.name, id: p.id })), "mctl get profiles");
+  return hit("profile", input, catalog.value.profiles.map((p) => ({ slug: p.slug, label: p.name, id: p.id })), "mctl get profiles", undefined, catalog.value.retired);
 }

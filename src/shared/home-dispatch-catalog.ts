@@ -108,7 +108,14 @@ export const WorkflowEntrySchema = z.object({
   /** The kinds whose After work is this workflow when nobody chooses; empty when it is none's. */
   defaultForKinds: z.array(z.string()),
 });
-export const WorkflowsCatalogSchema = z.object({ workflows: z.array(WorkflowEntrySchema) });
+export const WorkflowsCatalogSchema = z.object({
+  workflows: z.array(WorkflowEntrySchema),
+  /**
+   * Slugs this catalog once handed out for items it no longer lists. Absent when there are none. A
+   * client refuses one of these instead of matching it to a new item of the same display name.
+   */
+  retired: z.array(Slug).optional(),
+});
 export type WorkflowsCatalog = z.infer<typeof WorkflowsCatalogSchema>;
 
 export const ModelEntrySchema = z.object({
@@ -134,7 +141,14 @@ export const PersonaEntrySchema = z.object({
   id: z.string().min(1),
   builtin: z.boolean(),
 });
-export const PersonasCatalogSchema = z.object({ personas: z.array(PersonaEntrySchema) });
+export const PersonasCatalogSchema = z.object({
+  personas: z.array(PersonaEntrySchema),
+  /**
+   * Slugs this catalog once handed out for items it no longer lists. Absent when there are none. A
+   * client refuses one of these instead of matching it to a new item of the same display name.
+   */
+  retired: z.array(Slug).optional(),
+});
 export type PersonasCatalog = z.infer<typeof PersonasCatalogSchema>;
 
 export const RepoEntrySchema = z.object({
@@ -151,6 +165,11 @@ export const ReposCatalogSchema = z.object({
    * is in, resolved by the daemon through symlinks, or null when no workspace repository holds it.
    */
   pathMatch: z.string().nullable().optional(),
+  /**
+   * Slugs this catalog once handed out for items it no longer lists. Absent when there are none. A
+   * client refuses one of these instead of matching it to a new item of the same display name.
+   */
+  retired: z.array(Slug).optional(),
 });
 export type ReposCatalog = z.infer<typeof ReposCatalogSchema>;
 
@@ -160,7 +179,14 @@ export const ProfileEntrySchema = z.object({
   id: z.string().min(1),
   builtin: z.boolean(),
 });
-export const ProfilesCatalogSchema = z.object({ profiles: z.array(ProfileEntrySchema) });
+export const ProfilesCatalogSchema = z.object({
+  profiles: z.array(ProfileEntrySchema),
+  /**
+   * Slugs this catalog once handed out for items it no longer lists. Absent when there are none. A
+   * client refuses one of these instead of matching it to a new item of the same display name.
+   */
+  retired: z.array(Slug).optional(),
+});
 export type ProfilesCatalog = z.infer<typeof ProfilesCatalogSchema>;
 
 /** The schema of each catalog's answer, by name. `mctl get --json` prints exactly this shape. */

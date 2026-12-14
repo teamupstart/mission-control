@@ -46,9 +46,19 @@ async function listPersonas(): Promise<Array<{ slug: string; id: string }>> {
 }
 const stored = () => getAppConfig(APP_CONFIG_ENTRIES.dispatchCatalogSlugs);
 
-test("the catalog route stores the slugs it hands out and never reissues a removed item's slug", async () => {
+/** Each test turns on the flag it needs, so either runs alone under a name filter. */
+function enableHeadlessMode(): void {
   const result = flags.applyFeatureFlagIntent({ kind: "flag", id: "headless-mode", enabled: true });
   assert.equal(result.ok, true);
+}
+
+async function retiredOf(): Promise<string[]> {
+  const res = await app.request("/dispatch/catalog/personas", { headers });
+  return ((await res.json()) as { retired?: string[] }).retired ?? [];
+}
+
+test("the catalog route stores the slugs it hands out and never reissues a removed item's slug", async () => {
+  enableHeadlessMode();
   assert.equal(stored(), undefined, "nothing is stored before the first request");
 
   // 1. One persona alone takes the plain slug, and the route records it by identity.
@@ -81,8 +91,21 @@ test("the catalog route stores the slugs it hands out and never reissues a remov
 });
 
 test("a ledger already stored is read: the slug it records wins over a fresh allocation", async () => {
+  enableHeadlessMode();
   const { setAppConfig } = await import("../src/server/db.ts");
   setAppConfig(APP_CONFIG_ENTRIES.dispatchCatalogSlugs, { personas: { "persona-z": "chosen-earlier" } });
   personas = [{ id: "persona-z", name: "Something Else Now" }];
   assert.deepEqual(await listPersonas(), [{ slug: "chosen-earlier", id: "persona-z" }]);
+});
+
+test("a slug whose item left the catalog is reported as retired, so a client can refuse it", async () => {
+  enableHeadlessMode();
+  const { setAppConfig } = await import("../src/server/db.ts");
+  setAppConfig(APP_CONFIG_ENTRIES.dispatchCatalogSlugs, { personas: { "persona-old": "audit" }, workflows: { "wf-1": "kept" } });
+  personas = [{ id: "persona-new", name: "Audit" }];
+  const listed = await listPersonas();
+  assert.deepEqual(listed, [{ slug: `audit-${identityTag("persona-new")}`, id: "persona-new" }]);
+  assert.deepEqual(await retiredOf(), ["audit"]);
+  // Storing this catalog's new slug leaves every other catalog's recorded slugs as they were.
+  assert.deepEqual((stored() as { workflows: Record<string, string> }).workflows, { "wf-1": "kept" });
 });

@@ -181,36 +181,55 @@ async function workspaceRepoPaths(): Promise<string[]> {
   }
 }
 
-async function build(
+/**
+ * Gathers everything a catalog is built from, which is where the awaiting happens, and answers the
+ * step that gives its items slugs. That step is synchronous, so the handler can read the stored
+ * ledger, allocate and store in one go with no other request between.
+ */
+async function gather(
   name: CatalogName,
   deps: HomeDispatchDeps,
   here: string | undefined,
   path: string | undefined,
-  ledger: Record<string, string>,
-): Promise<CatalogByName[CatalogName]> {
+): Promise<(ledger: Record<string, string>) => CatalogByName[CatalogName]> {
   switch (name) {
     case "kinds":
-      return kindsCatalog();
-    case "workflows":
-      return workflowsCatalog({
+      return () => kindsCatalog();
+    case "workflows": {
+      const facts = {
         workflows: publishedWorkflows(deps),
         configured: getWorkflowPolicy().kindWorkflowDefaults,
         planStorage: defaultPlanStorage(),
-      }, ledger);
+      };
+      return (ledger) => workflowsCatalog(facts, ledger);
+    }
     case "models":
-      return modelsCatalog();
-    case "personas":
-      return personasCatalog(deps.personas?.list() ?? [], ledger);
-    case "profiles":
-      return profilesCatalog(deps.registry.listResidentProfiles().filter((profile) => profile.archivedAt === null), ledger);
-    case "repos":
-      return reposCatalog(
-        await workspaceRepoPaths(),
-        here ? await resolveRepoRoot(here) : null,
-        path === undefined ? undefined : await resolveRepoRoot(path),
-        ledger,
-      );
+      return () => modelsCatalog();
+    case "personas": {
+      const personas = deps.personas?.list() ?? [];
+      return (ledger) => personasCatalog(personas, ledger);
+    }
+    case "profiles": {
+      const profiles = deps.registry.listResidentProfiles().filter((profile) => profile.archivedAt === null);
+      return (ledger) => profilesCatalog(profiles, ledger);
+    }
+    case "repos": {
+      const paths = await workspaceRepoPaths();
+      const hereRoot = here ? await resolveRepoRoot(here) : null;
+      const pathRoot = path === undefined ? undefined : await resolveRepoRoot(path);
+      return (ledger) => reposCatalog(paths, hereRoot, pathRoot, ledger);
+    }
   }
+}
+
+/** The slugs a built catalog lists, whichever of its lists carries them. */
+function handedOut(built: CatalogByName[CatalogName]): string[] {
+  const lists = built as unknown as Record<string, unknown>;
+  for (const key of ["workflows", "personas", "profiles", "repos"]) {
+    const list = lists[key];
+    if (Array.isArray(list)) return list.map((entry: { slug: string }) => entry.slug);
+  }
+  return [];
 }
 
 function isCatalogName(value: string): value is CatalogName {
@@ -221,13 +240,18 @@ function isCatalogName(value: string): value is CatalogName {
 export const catalogHandler: HomeDispatchHandler = (deps: HomeDispatchDeps): Handler => async (c) => {
   const name = c.req.param("name") ?? "";
   if (!isCatalogName(name)) return c.json({ error: `unknown catalog ${name}`, catalogs: CATALOG_NAMES }, 404);
-  // The slugs already handed out for this catalog. Any new ones are stored before the answer is sent,
-  // so a slug that was shown is the slug that comes back, and one a removed item held is not reissued.
+  const allocate = await gather(name, deps, c.req.query("here"), c.req.query("path"));
+  // Nothing awaits from here to the write: the row is read, the new slugs are allocated and the row
+  // is stored in one step, so a request for another catalog cannot land between and be overwritten.
+  // Any new slug is stored before the answer is sent, so a slug that was shown is the slug that
+  // comes back, and one a removed item held is not reissued.
   const stored = getAppConfig(APP_CONFIG_ENTRIES.dispatchCatalogSlugs) ?? {};
   const ledger: Record<string, string> = { ...stored[name] };
-  const built = await build(name, deps, c.req.query("here"), c.req.query("path"), ledger);
+  const built = allocate(ledger);
   if (Object.keys(ledger).length !== Object.keys(stored[name] ?? {}).length) {
     setAppConfig(APP_CONFIG_ENTRIES.dispatchCatalogSlugs, { ...stored, [name]: ledger });
   }
-  return c.json(CATALOG_SCHEMAS[name].parse(built));
+  const current = new Set(handedOut(built));
+  const retired = Object.values(ledger).filter((slug) => !current.has(slug));
+  return c.json(CATALOG_SCHEMAS[name].parse(retired.length > 0 && name !== "kinds" && name !== "models" ? { ...built, retired } : built));
 };

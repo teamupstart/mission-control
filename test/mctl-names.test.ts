@@ -30,6 +30,7 @@ import {
   resolveWorkflow,
   type Named,
 } from "../src/cli/resolve/named.ts";
+import { matchChoice } from "../src/cli/present/choices.ts";
 import { pickItems, resolveTarget, type TargetRule } from "../src/cli/resolve/target.ts";
 import {
   CATALOG_NAMES,
@@ -737,4 +738,17 @@ test("a mistyped flag suggests the nearest flag of that command, exits 2 and run
   const far = harness(registries());
   assert.equal(await runCli(["ls", "--zzzzzz"], far.io), 2);
   assert.doesNotMatch(far.err.join(""), /Did you mean/, "a flag nothing is near gets no suggestion");
+});
+
+test("a slug an item once held is refused, not matched to a new item with the same display name", () => {
+  const live = [{ slug: "audit-1x2y", label: "Audit" }];
+  const plain = matchChoice("workflow", "audit", live, { listCommand: "mctl get workflows" });
+  assert.equal(plain.ok, true, "with no retired slug the display name matches as before");
+  const refused = matchChoice("workflow", "Audit", live, { listCommand: "mctl get workflows", retired: ["audit"] });
+  assert.equal(refused.ok, false);
+  assert.match(refused.ok ? "" : refused.message, /was the slug of an item that is no longer listed/);
+  assert.match(refused.ok ? "" : refused.message, /mctl get workflows/);
+  // The live slug still resolves, and a retired slug that a live item holds again is that item's.
+  assert.equal(matchChoice("workflow", "audit-1x2y", live, { retired: ["audit"] }).ok, true);
+  assert.equal(matchChoice("workflow", "audit", [{ slug: "audit", label: "Audit" }], { retired: ["audit"] }).ok, true);
 });

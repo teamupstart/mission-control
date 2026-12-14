@@ -25,6 +25,8 @@ export interface MatchOptions {
   manyAfter?: number;
   /** Words after the noun that say where the choices are scoped, such as `for Codex`. */
   scope?: string;
+  /** Slugs once handed out for items no longer listed. Typing one is refused, never matched by name. */
+  retired?: readonly string[];
 }
 
 /** The most choices a message spells out before it points at the listing command instead. */
@@ -41,6 +43,13 @@ export function matchChoice<C extends Choice>(
   // A slug names one item, so a unique slug match wins. Otherwise the display name decides, and a
   // name two items share is ambiguous: it is never resolved to whichever item is listed first.
   const bySlug = choices.filter((c) => c.slug.toLowerCase() === wanted);
+  // A slug an item once held stays that item's: after it left, the same name on a new item is not it.
+  if (bySlug.length === 0 && options.retired?.some((slug) => slug.toLowerCase() === wanted)) {
+    return {
+      ok: false,
+      message: `${noun} ${input} was the slug of an item that is no longer listed, so it is not matched to another item by name. Run \`${options.listCommand ?? "mctl get"}\` for the current slugs.`,
+    };
+  }
   const matches = bySlug.length === 1 ? bySlug : choices.filter((c) => c.slug.toLowerCase() === wanted || c.label.toLowerCase() === wanted);
   if (matches.length === 1) return { ok: true, slug: matches[0]!.slug, choice: matches[0]! };
   if (matches.length > 1) {

@@ -21,7 +21,7 @@ export const LAUNCHER_TOOL = "start_dispatch";
 
 export const LAUNCHER_TOOL_DESCRIPTION = [
   "Propose a Mission Control task to the person, and file it once they confirm. It takes two calls.",
-  "Call it only when the person asks, in any words, to run, start, send, ship, scout, dispatch or delegate something in Mission Control, or to save or queue it to Mission Control's backlog. Never offer it unprompted.",
+  "Call it only when the person asks, in any words, to run, start, send, ship, scout, dispatch or delegate something in Mission Control, or to save or queue it to Mission Control's backlog. Never offer it unprompted. Do not call it when Mission Control is only the subject of the work, such as designing, changing or discussing Mission Control itself.",
   "First call: pass what the task should do as `brief`. It becomes the task's description, so it must be the work itself. When the person describes the work, use their own words unchanged. When their words are only a go-ahead (\"go ahead\", \"yes, run it\"), write a summary of what was agreed in the conversation instead, so the task reads as the spec and not as the approval. Put supporting detail (what \"this\" means, files, errors, decisions so far) in `context`. Never put secrets in `brief` or `context`, including ones raised while the work was agreed: leave them out of the summary.",
   "Give a short `title` of at most eight words.",
   "Set `kind` to the kind that fits best: ship (deliver a change as a pull request), bugfix (fix a bug), plan (a reviewed plan), scout (investigate and report, no code change) or document (update documentation).",

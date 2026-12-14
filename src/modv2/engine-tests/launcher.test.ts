@@ -300,6 +300,17 @@ test("Claude's first start_dispatch call answers at once with a summary and file
   await ui.unmount();
 });
 
+test("the intent nudge reaches a real request and not a prompt about Mission Control", async ($, on) => {
+  const { clock } = world(on, { ...REGISTRATION, offerLauncher: false });
+  on("prompt.submit", (_, e) => ({ text: e.text, context: e.context }));
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const request = await $.prompt.submit({ text: "run this in mission control", origin: { kind: "composer" } });
+  expect(JSON.stringify(request)).toContain("Call start_dispatch with intent now only if it does");
+  const about = await $.prompt.submit({ text: "Explain how start_dispatch interferes with my prompts in Mission Control", origin: { kind: "composer" } });
+  expect(JSON.stringify(about)).not.toContain("only if it does");
+});
+
 const TOOL = "mcp__mission-controller__start_dispatch";
 /** The engine beneath the mod enters a prompt the mod lets through: the person's reply to Claude. */
 const promptEnters = (on: On) => on("prompt.submit", (_, e) => ({ text: e.text }));

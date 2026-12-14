@@ -28,6 +28,7 @@ type ToolHost = Pick<ModHost, "ask" | "notice" | "toast" | "fetch" | "fillPrompt
 export const START_DISPATCH_DESCRIPTION = [
   "Start or save a task in Mission Control, after the person confirms it in a dialog.",
   "Call it when the person asks, at any point, to run, start, send, dispatch or delegate something in Mission Control, or to schedule, queue or save it to Mission Control's backlog.",
+  "Do not call it when Mission Control is only the subject of the work, such as designing, changing or discussing Mission Control itself.",
   "Pass the person's words about the task unchanged as `brief`, and what they point to in the conversation (what \"this\" means, files, errors, decisions so far) as `context`. Never put secrets in `context`.",
   "Set `intent` to `now` or `backlog`. Pass `repo` only when the person named one, as a folder name or a path.",
   "If neither the words nor the conversation say what the task should do, ask the person one question first.",
@@ -50,7 +51,7 @@ export const START_DISPATCH_SCHEMA = {
 /** The one line the intent nudge attaches to a matching prompt (7.20). */
 export function intentNudge(intent: DispatchIntent): string {
   const what = intent === "now" ? "run this now" : "save this to the backlog";
-  return `The person asked to ${what} in Mission Control. Call start_dispatch with intent ${intent}. Then return to what you were doing.`;
+  return `This prompt may ask to ${what} in Mission Control. Call start_dispatch with intent ${intent} only if it does. Ignore this line if the prompt is about Mission Control itself or its code. Then return to the work.`;
 }
 
 const text = (value: unknown): string | undefined => (typeof value === "string" && value.trim() !== "" ? value : undefined);

@@ -131,23 +131,54 @@ export const HOME_DISPATCH_MIN_MOD_API = 1;
 
 export type DispatchIntent = "now" | "backlog";
 
-const NAMES_MISSION_CONTROL = /\bmission[ -]control\b|\bmc\b/i;
-const SCHEDULE_WORD = /\b(?:schedule|backlog|later|queue|park)\b/i;
-const RUN_VERB = /\b(?:run|start|kick\s+off|send|dispatch|hand|delegate)\b/i;
+const NAMES_MISSION_CONTROL = /\bmission[ -]control\b|\bmc\b/gi;
+const SCHEDULE_WORD = /\b(?:schedule|backlog|later|queue|park)\b/gi;
+const RUN_VERB = /\b(?:run|start|kick\s+off|send|dispatch|hand|delegate)\b/gi;
+const WORD = /[\p{L}\p{N}_'-]+/gu;
+
+/** The most words that may sit between the Mission Control name and its trigger word. */
+export const DISPATCH_INTENT_MAX_WORD_GAP = 6;
+
+/** Drops text that quotes or mentions things instead of asking: fenced code, inline code and `>` quoted lines. */
+function withoutQuotedText(prompt: string): string {
+  return prompt
+    .replace(/(`{3,}|~{3,})[\s\S]*?(?:\1|$)/g, "\n")
+    .replace(/`[^`\n]*`/g, " ")
+    .split("\n")
+    .filter((line) => !/^\s*>/.test(line))
+    .join("\n");
+}
+
+/** Whether a name and a trigger in one sentence sit within the word gap of each other, in either order. */
+function nearby(sentence: string, trigger: RegExp): boolean {
+  const spans = (re: RegExp): Array<[number, number]> => [...sentence.matchAll(re)].map((m) => [m.index, m.index + m[0].length]);
+  const names = spans(NAMES_MISSION_CONTROL);
+  const triggers = spans(trigger);
+  for (const [ns, ne] of names) {
+    for (const [ts, te] of triggers) {
+      const between = ne <= ts ? sentence.slice(ne, ts) : te <= ns ? sentence.slice(te, ns) : "";
+      if ((between.match(WORD)?.length ?? 0) <= DISPATCH_INTENT_MAX_WORD_GAP) return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Whether a prompt asks to run a task in Mission Control now or to save it for later (7.20).
  *
- * Pure and case-insensitive: it names Mission Control (`mission control`, `mission-control`,
- * or `MC` as a whole word), and then a schedule word gives `backlog`, else a run verb gives
- * `now`, else null. It lives here, in browser-safe shared code, because the mod runs it on the
- * prompt as typed and sends nothing to the daemon. P3 owns it; the home-session rules in
+ * Pure and case-insensitive. Fenced code, inline code and `>` quoted lines are ignored. The rest is
+ * split into sentences on `.`, `!`, `?` and newlines, and a sentence matches only when it names
+ * Mission Control (`mission control`, `mission-control`, or `MC` as a whole word) and has a trigger
+ * word at most {@link DISPATCH_INTENT_MAX_WORD_GAP} words away, in either order. A schedule word gives
+ * `backlog`, else a run verb gives `now`, else null. Work that merely concerns Mission Control, such
+ * as building it, does not match. It lives here, in browser-safe shared code, because the mod runs it
+ * on the prompt as typed and sends nothing to the daemon. P3 owns it; the home-session rules in
  * `src/server/home-dispatch/sessions.ts` re-export it.
  */
 export function dispatchIntentFor(prompt: string): DispatchIntent | null {
-  if (!NAMES_MISSION_CONTROL.test(prompt)) return null;
-  if (SCHEDULE_WORD.test(prompt)) return "backlog";
-  if (RUN_VERB.test(prompt)) return "now";
+  const sentences = withoutQuotedText(prompt).split(/[.!?\n]+/);
+  if (sentences.some((sentence) => nearby(sentence, SCHEDULE_WORD))) return "backlog";
+  if (sentences.some((sentence) => nearby(sentence, RUN_VERB))) return "now";
   return null;
 }
 

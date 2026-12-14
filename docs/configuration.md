@@ -675,9 +675,12 @@ the folder and compares it with what the card shows:
 - If it names a different folder or count, nothing is trusted, and the card shows the new offer
   to press again.
 - If the folder is no longer offered, nothing is trusted and the card says so.
-- If the check cannot be made (the request fails, or the scan cannot count the folder), nothing
-  is trusted, the card keeps the offer it showed and says the scope could not be confirmed, and
-  you can press again.
+- If the check cannot be made (the request fails, or the scan cannot count a folder the card
+  showed a count for), nothing is trusted, the card keeps the offer it showed and says the scope
+  could not be confirmed, and you can press again.
+- If the card showed the folder without a count (**Trust ~/code**, because the daemon could not
+  count it) and the scan still cannot count it, the same folder is trusted as shown: no count
+  was offered, so there is none to contradict.
 
 The comparison is made when you press, and trusting the folder is a separate request after it. A
 repository that lands in the folder in between, or at any time afterwards, is trusted too: a

@@ -1414,3 +1414,40 @@ test("a fresh read that no longer offers the folder says so and trusts nothing",
   expect(reads.count).toBe(1);
   expect(await allowlists(daemon)).toEqual({ foreman: [], workflows: [], inspector: [] });
 });
+
+test("a folder shown without a count is trusted as shown when the fresh scan still cannot count it", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await turnOnTrustedFolders(dashboard, daemon);
+  // Every offer read, the first and the press-time fresh one, reports the folder uncounted.
+  let reads = 0;
+  await dashboard.route(
+    (url) => url.pathname === "/api/trust/repositories" && url.searchParams.get("path") === beta,
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      reads += 1;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          repoRoot: beta,
+          grants: { foreman: false, workflows: false, inspector: false },
+          folder: { path: code, displayPath: code, repoCount: null },
+        }),
+      });
+    },
+  );
+
+  const dialog = await fillDispatch(dashboard, beta, "Add a changelog entry for the new flag.");
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  const uncounted = card.getByRole("button", { name: `Trust ${code}`, exact: true });
+  await expect(uncounted).toBeVisible();
+
+  await uncounted.click();
+
+  // No count was offered, so none is contradicted: the folder the card named is trusted.
+  await expect.poll(() => allowlists(daemon)).toEqual({ foreman: [code], workflows: [code], inspector: [code] });
+  expect(reads).toBeGreaterThanOrEqual(2);
+});

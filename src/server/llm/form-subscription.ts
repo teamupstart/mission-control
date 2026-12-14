@@ -1,12 +1,13 @@
 import { createHmac, randomBytes } from "node:crypto";
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { parse as parseToml } from "smol-toml";
 import { locateExecutable } from "../executables/locator.ts";
 import { claudeAuthStatusProblem, isClaudeAuthFailureText } from "../harness/claude/auth-diagnosis.ts";
 import { run } from "../util/exec.ts";
 import { parseReplyObject } from "./structured.ts";
-import { claudeProviderFailure, ProviderFailure, isUsageExhaustion } from "./provider-failure.ts";
+import { claudeProviderFailure, ProviderFailure, isContextExhaustion, isUsageExhaustion } from "./provider-failure.ts";
 
 type Subscription = "claude" | "codex";
 const generationKey = randomBytes(32);
@@ -35,6 +36,26 @@ function fileGeneration(path: string): string {
   }
 }
 
+/** Carry only the auth store into the private invocation, which ignores user config. */
+function codexAuthArgs(configDir: string): string[] | null {
+  let config: string;
+  try {
+    config = readFileSync(join(configDir, "config.toml"), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
+    config = "";
+  }
+  try {
+    const store = parseToml(config).cli_auth_credentials_store ?? "file";
+    if (store === "file" || store === "keyring" || store === "auto") {
+      return ["-c", `cli_auth_credentials_store=${JSON.stringify(store)}`];
+    }
+  } catch {
+    // An unreadable credential-store choice cannot qualify a private turn.
+  }
+  return null;
+}
+
 export const PRIVATE_CLAUDE_SETTINGS = JSON.stringify({
   disableClaudeAiConnectors: true, disableAllHooks: true, permissions: { deny: ["mcp__*"] },
 });
@@ -55,7 +76,10 @@ export async function probeFormSubscription(provider: Subscription, signal: Abor
   const allowed = formSubscriptionEnv(provider);
   const env = provider === "claude" ? privateClaudeEnv(allowed) : allowed;
   const home = env.HOME || homedir();
-  const auth = await run(binary.path, provider === "claude" ? ["auth", "status", "--json"] : ["login", "status"], {
+  const codexConfig = env.CODEX_HOME || join(home, ".codex");
+  const authArgs = provider === "codex" ? codexAuthArgs(codexConfig) : [];
+  if (!authArgs) return null;
+  const auth = await run(binary.path, provider === "claude" ? ["auth", "status", "--json"] : ["login", "status", ...authArgs], {
     env, cwd: tmpdir(), signal, timeoutMs: 2_000, maxBuffer: 16_384, input: "",
   });
   signal.throwIfAborted();
@@ -73,23 +97,24 @@ export async function probeFormSubscription(provider: Subscription, signal: Abor
     const status = (auth.stdout + "\n" + auth.stderr).split(/\r?\n/).map(line => line.trim());
     if (status.some(line => /^not logged in$/i.test(line))) return "signed-out";
     if (auth.code !== 0 || !status.includes("Logged in using ChatGPT")) return null;
-    const config = env.CODEX_HOME || join(home, ".codex");
-    generation = [fileGeneration(join(config, "auth.json"))];
+    generation = [...authArgs, fileGeneration(join(codexConfig, "auth.json"))];
   }
-  return { executable: binary.path, env, credential: opaqueCredentialGeneration(JSON.stringify([home, account, env.CLAUDE_CONFIG_DIR, env.CODEX_HOME, generation])) };
+  return { executable: binary.path, env, authArgs, credential: opaqueCredentialGeneration(JSON.stringify([home, account, env.CLAUDE_CONFIG_DIR, env.CODEX_HOME, generation])) };
 }
 
 export type FormSubscriptionAccount = Exclude<Awaited<ReturnType<typeof probeFormSubscription>>, null | "signed-out">;
 export const FORM_RUN_REPLY_LIMIT = 256 * 1024;
 
 /** Reduce vendor output to health metadata before it leaves the private transport boundary. */
-export function privateFormFailure(message: string, failure?: ProviderFailure | null, status?: unknown, resetAt?: unknown): Error {
+export function privateFormFailure(message: string, failure?: ProviderFailure | null, status?: unknown, resetAt?: unknown, claudeReason?: string): Error {
   const kind = failure?.kind ?? new ProviderFailure(message).kind;
   if (kind === "authentication" || status === 401 || status === 403 || isClaudeAuthFailureText(message) ||
       /\b(?:not signed in|(?:sign|log) in again|refresh token (?:has already been used|revoked|expired))\b/i.test(message)) {
     return new ProviderFailure("Subscription authentication failed", null, "authentication");
   }
-  if (status === 429 || isUsageExhaustion(message) || /\b(?:rate[_ -]limit(?:ed|_exceeded)?|429 Too Many Requests)\b/i.test(message)) {
+  const contextExhausted = claudeReason !== undefined && isContextExhaustion(message, claudeReason);
+  if (!contextExhausted && (status === 429 || claudeReason === "blocking_limit" || isUsageExhaustion(message, claudeReason) ||
+      /\b(?:rate[_ -]limit(?:ed|_exceeded)?|429 Too Many Requests)\b/i.test(message))) {
     return new ProviderFailure("Subscription rate or usage limit", null, "token_exhausted",
       typeof resetAt === "number" && Number.isFinite(resetAt) ? resetAt : undefined);
   }
@@ -106,7 +131,8 @@ export function claudeFormRateLimit(frame: Record<string, unknown>): number | un
 }
 
 export function privateClaudeFailure(frame: Record<string, unknown>, rateLimitAt?: number): Error {
+  const reason = typeof frame.terminal_reason === "string" ? frame.terminal_reason : "";
   const detail = [frame.result, frame.terminal_reason, ...(Array.isArray(frame.errors) ? frame.errors : [])]
     .filter(value => typeof value === "string").join(" ");
-  return privateFormFailure(detail, claudeProviderFailure(frame), frame.status, rateLimitAt ?? frame.resetAt);
+  return privateFormFailure(detail, claudeProviderFailure(frame), frame.status, rateLimitAt ?? frame.resetAt, reason);
 }

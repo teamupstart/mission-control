@@ -774,7 +774,6 @@ test("OpenAI maps an offered enum to its stable ID at the confidence floor and m
   assert.deepEqual(belowFloor.patch.unsure, ["kind"]);
   assert.deepEqual(enumChoices, ["Other", "Miscellaneous"].map(label => [
     { value: "unchanged", description: "No edit to this field was requested." },
-    { value: "option-0", description: '"Bugfix"' },
     { value: "option-1", description: JSON.stringify(label) },
     { value: "not sure", description: "The words do not settle it." },
   ]));
@@ -854,7 +853,7 @@ test("fixed choices batch multi edits, uncertainty and intent; a mixed phrase go
   assert.equal(one.source.provider, "jev");
   const unchangedAndUnsure = { unchanged: "No edit to this field was requested.", "not sure": "The words do not settle it." };
   assert.deepEqual(fieldCriteria, [
-    { ...unchangedAndUnsure, "option-0": '"Bugfix"', "option-1": JSON.stringify(hostileLabel) },
+    { ...unchangedAndUnsure, "option-0": '"Bugfix"' },
     { ...unchangedAndUnsure, add: '"UI"' },
     { ...unchangedAndUnsure, remove: '"Auth"' },
   ]);
@@ -871,9 +870,15 @@ test("ambiguous or repeated fixed-choice directives bypass Decision APIs and pas
   const kind = ambiguous.fields[1];
   assert.equal(kind?.type, "enum");
   kind.options[1]!.label = kind.options[0]!.label;
+  const intentOverlap = snapshot();
+  const ready = intentOverlap.fields[1];
+  assert.equal(ready?.type, "enum");
+  ready.label = "Ready";
+  ready.options = [{ id: "bug", label: "To send" }];
   for (const [name, draft, words] of [
     ["two offered IDs share a spoken label", ambiguous, "kind bugfix"],
     ["an otherwise valid directive appears twice", snapshot(), "kind bugfix, kind bugfix"],
+    ["a field directive also matches a submit phrase", intentOverlap, "ready to send"],
   ] as const) {
     await t.test(name, async t => {
       const decisionCalls: string[] = [];
@@ -1028,6 +1033,9 @@ test("a Decision API refusal or fabricated answer tries the next capable provide
       if (context.includes("Bugfix")) {
         return Response.json({ answers: names.map(name => ({ name, type: "refusal" })) });
       }
+      if (JSON.parse(context).speech.at(-1)?.text === "kind repair") {
+        return gatewayReply(provider, names, ["option-1", "no"]);
+      }
       return gatewayReply(provider, names, ["fabricated", "no"]);
     }),
     prepare: async () => assert.fail("valid doubt must stop the provider chain"),
@@ -1044,7 +1052,11 @@ test("a Decision API refusal or fabricated answer tries the next capable provide
   const two = reply(await form.turn(changed, [say(2, "kind repair")]));
   assert.deepEqual(two.patch.unsure, ["kind"]);
   assert.equal(two.source.provider, "jev");
-  assert.deepEqual(calls, ["openai", "jev", "openai", "jev"]);
+  assert.equal(form.accept(two.receipt), true);
+  const three = reply(await form.turn(changed, [say(3, "kind other")]));
+  assert.deepEqual(three.patch.unsure, ["kind"]);
+  assert.equal(three.source.provider, "jev");
+  assert.deepEqual(calls, ["openai", "jev", "openai", "jev", "openai", "jev"]);
   form.dispose();
 });
 
@@ -1121,6 +1133,72 @@ test("a valid Decision API answer that exceeds multi-select capacity falls back 
   });
   form.dispose();
 });
+
+for (const path of ["decision", "subscription"] as const) {
+  test(`an in-flight ${path} success cannot clear a newer authentication pause`, async t => {
+    const entered = deferred();
+    const finish = deferred();
+    t.after(finish.resolve);
+    let attempts = 0;
+    const admitted = async () => {
+      attempts++;
+      if (attempts !== 1) return false;
+      entered.resolve();
+      await finish.promise;
+      return true;
+    };
+    const rig = fixture({
+      decisionSettings: () => ({
+        preference: path === "decision" ? "openai" : "off", saved: { openai: "shared-key" }, env: {},
+      }),
+      fetch: fakeHttps(async ({ provider, names }) => await admitted()
+        ? gatewayReply(provider, names, ["option-0", "no"])
+        : new Response(null, { status: 401 })),
+      model: id => path === "subscription" && id === "claude" ? "haiku" : null,
+      prepare: async () => ({
+        credential: "shared-sign-in",
+        async run() {
+          if (!await admitted()) throw new ProviderFailure("not logged in", "unauthenticated");
+          return { text: JSON.stringify(patch), model: "haiku" };
+        },
+      }),
+    });
+    const forms = [rig.open(), rig.open(), rig.open()];
+    t.after(() => forms.forEach(form => form.dispose()));
+    const draft = snapshot();
+    const speech = [say(1, "kind bugfix")];
+    const first = forms[0]!.turn(draft, speech);
+    await entered.promise;
+    const unavailable = { kind: "manual", reason: "providers-unavailable" };
+    assert.deepEqual(await forms[1]!.turn(draft, speech), unavailable);
+    finish.resolve();
+    assert.deepEqual(reply(await first).patch.set, { kind: "bug" });
+    assert.deepEqual(await forms[2]!.turn(draft, speech), unavailable);
+    assert.equal(attempts, 2);
+  });
+
+  test(`the ${path} budget reaching zero prevents a provider attempt from starting`, async () => {
+    const deadline = 100;
+    let reads = 0;
+    let attempts = 0;
+    const providers = new VoiceFormProviders({
+      now: () => reads++ === 0 ? deadline - 1 : deadline,
+      decisionSettings: () => ({
+        preference: path === "decision" ? "openai" : "off", saved: { openai: "fixture-key" }, env: {},
+      }),
+      fetch: fakeHttps(() => {
+        attempts++;
+        return new Response(null, { status: 401 });
+      }),
+      model: () => "fixture-model",
+      prepare: async () => { attempts++; return null; },
+    });
+    assert.equal(await providers.resolve({
+      snapshot: snapshot(), context: "private form context", newSpeech: ["kind bugfix"],
+    }, new AbortController().signal, deadline), null);
+    assert.equal(attempts, 0);
+  });
+}
 
 test("API reset times, key changes and subscription recovery are shared across forms without exposing raw failures", async () => {
   let key = "first";

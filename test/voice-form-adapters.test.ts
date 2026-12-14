@@ -40,6 +40,7 @@ const snapshot = (version = 0, value = "manual draft"): VoiceFormSnapshot => ({
 const say = (sequence: number, text: string, revision = 0) => ({ sequence, text, revision });
 const MODEL = { claude: "claude-haiku-4-5-20251001", codex: "gpt-6-luna" };
 const REQUESTED_CLAUDE_MODEL = "claude-haiku-4-5";
+const CODEX_FILE_PROBE = ["login", "status", "-c", 'cli_auth_credentials_store="file"'];
 type Provider = keyof typeof MODEL;
 type Fixture = {
   login: "subscription" | "api" | "out";
@@ -49,6 +50,8 @@ type Fixture = {
   failure?: "auth" | "quota" | "hang" | "incomplete" | "failed-after-completion" | "unsuccessful-result" | "success-with-error";
   description?: string;
   resetAt?: number;
+  terminalReason?: string;
+  terminalDetail?: string;
   missingModel?: boolean;
   catalogExitCode?: number;
   replyBytes?: number;
@@ -269,7 +272,53 @@ for (const transport of ["print", "sdk"] as const) {
     reply(await rig.form.turn(snapshot(7), [say(7, "after reset")]), "claude");
     assert.equal(rig.turns("claude").length, 5);
   });
+
+  test(`Claude ${transport} distinguishes account exhaustion from a form context limit`, async t => {
+    for (const [reason, detail, cooldown] of [
+      ["blocking_limit", "", true],
+      ["budget_exhausted", "", true],
+      ["blocking_limit", "maximum context length exceeded", false],
+      ["prompt_too_long", "", false],
+    ] as const) {
+      await t.test(detail ? `${reason} with a context diagnostic` : reason, async t => {
+        const rig = setup(t, transport);
+        rig.control("claude", { login: "subscription", terminalReason: reason, terminalDetail: detail });
+        reply(await rig.form.turn(snapshot(), [say(1, "initial speech")]), "codex");
+        rig.control("claude", { login: "subscription" });
+        rig.setTime(999_999);
+        reply(await rig.form.turn(snapshot(1), [say(2, "follow-up speech")]), cooldown ? "codex" : "claude");
+        assert.equal(rig.turns("claude").length, cooldown ? 1 : 2);
+        if (cooldown) {
+          rig.setTime(1_000_000);
+          reply(await rig.form.turn(snapshot(2), [say(3, "after the default reset")]), "claude");
+          assert.equal(rig.turns("claude").length, 2);
+        }
+      });
+    }
+  });
 }
+
+test("Codex verifies and uses the same saved credential store without inheriting other user settings", async t => {
+  const rig = setup(t, "print");
+  rig.control("claude", { login: "out" });
+  for (const [sequence, store] of ["keyring", "auto", "file"].entries()) {
+    writeFileSync(join(rig.homes.codex, "config.toml"), [
+      `cli_auth_credentials_store = "${store}"`,
+      'developer_instructions = "Fixture instructions outside the form"',
+    ].join("\n"));
+    const draft = snapshot(sequence);
+    const result = reply(await rig.form.turn(draft, [say(sequence, "fixture speech")]), "codex");
+    assert.equal(rig.form.accept(result.receipt), true);
+    const storeOverride = `cli_auth_credentials_store="${store}"`;
+    const probe = rig.entries("codex").filter(entry => entry.kind === "probe").at(-1)!;
+    const turn = rig.turns("codex").at(-1)!;
+    assert.deepEqual(probe.argv, ["login", "status", "-c", storeOverride]);
+    assert.ok(turn.argv.some((arg, index) => arg === "-c" && turn.argv[index + 1] === storeOverride));
+    assert.equal(turn.argv.includes("--ignore-user-config"), true);
+    assert.equal(turn.argv.some(arg => arg.includes("Fixture instructions")), false);
+    assert.deepEqual(context(turn).form, draft);
+  }
+});
 
 test("Codex exec qualifies ChatGPT-only auth, removes completed turn directories, and recovers after auth and quota failures", async t => {
   const rig = setup(t, "print");
@@ -336,37 +385,40 @@ test("key-only accounts, Codex SDK and both Gemini paths are excluded before sen
   assert.equal(rig.turns("claude").length, 0);
   assert.equal(rig.entries("codex").length, 0);
   const restore = configureCodexRunnerTransport(() => "exec");
-  t.after(restore);
-  rig.control("codex", { login: "api" });
-  assert.deepEqual(await rig.form.turn(snapshot(1), [say(2, "still subscription only")]),
-    { kind: "manual", reason: "providers-unavailable" });
-  assert.equal(rig.turns("codex").length, 0);
+  try {
+    rig.control("codex", { login: "api" });
+    assert.deepEqual(await rig.form.turn(snapshot(1), [say(2, "still subscription only")]),
+      { kind: "manual", reason: "providers-unavailable" });
+    assert.equal(rig.turns("codex").length, 0);
 
-  await t.test("a non-first-party Claude sign-in reaches only the auth probe and Codex supplies the patch", async () => {
-    const claudeCalls = rig.entries("claude").length;
-    rig.control("claude", { login: "subscription", apiProvider: "bedrock", description: "Claude edit" });
-    rig.control("codex", { login: "subscription", description: "Codex replacement edit" });
-    const draft = snapshot(2, "private qualification draft");
-    const words = "private qualification speech";
-    const result = reply(await rig.form.turn(draft, [say(3, words)]), "codex");
-    assert.deepEqual(result.patch.set, { description: "Codex replacement edit" });
+    await t.test("a non-first-party Claude sign-in reaches only the auth probe and Codex supplies the patch", async () => {
+      const claudeCalls = rig.entries("claude").length;
+      rig.control("claude", { login: "subscription", apiProvider: "bedrock", description: "Claude edit" });
+      rig.control("codex", { login: "subscription", description: "Codex replacement edit" });
+      const draft = snapshot(2, "private qualification draft");
+      const words = "private qualification speech";
+      const result = reply(await rig.form.turn(draft, [say(3, words)]), "codex");
+      assert.deepEqual(result.patch.set, { description: "Codex replacement edit" });
 
-    const entries = rig.entries("claude").slice(claudeCalls);
-    assert.deepEqual(entries.map(({ kind, argv, prompt }) => ({ kind, argv, prompt })), [
-      { kind: "probe", argv: ["auth", "status", "--json"], prompt: undefined },
-    ]);
-    assert.equal(rig.turns("claude").length, 0);
-    const replacement = rig.turns("codex");
-    assert.equal(replacement.length, 1);
-    const received = context(replacement[0]!);
-    assert.deepEqual(received.form, draft);
-    assert.deepEqual(received.speech.at(-1), { sequence: 3, status: "new", text: words });
-  });
+      const entries = rig.entries("claude").slice(claudeCalls);
+      assert.deepEqual(entries.map(({ kind, argv, prompt }) => ({ kind, argv, prompt })), [
+        { kind: "probe", argv: ["auth", "status", "--json"], prompt: undefined },
+      ]);
+      assert.equal(rig.turns("claude").length, 0);
+      const replacement = rig.turns("codex");
+      assert.equal(replacement.length, 1);
+      const received = context(replacement[0]!);
+      assert.deepEqual(received.form, draft);
+      assert.deepEqual(received.speech.at(-1), { sequence: 3, status: "new", text: words });
+    });
+  } finally {
+    restore();
+  }
 });
 
 for (const [provider, probeArgs] of [
   ["claude", ["auth", "status", "--json"]],
-  ["codex", ["login", "status"]],
+  ["codex", CODEX_FILE_PROBE],
 ] as const) {
   test(`${provider} receives no form data when a qualifying sign-in probe exits nonzero`, async t => {
     const rig = setup(t, "print");
@@ -409,7 +461,7 @@ test("oversized Codex sign-in output cannot authorize form disclosure even with 
   rig.control("codex", { ...account, probeOutputBytes: 16_385 });
   assert.deepEqual(await rig.form.turn(draft, [say(1, words)]), { kind: "manual", reason: "providers-unavailable" });
   assert.deepEqual(rig.entries("codex").map(({ kind, argv, prompt }) => ({ kind, argv, prompt })), [
-    { kind: "probe", argv: ["login", "status"], prompt: undefined },
+    { kind: "probe", argv: CODEX_FILE_PROBE, prompt: undefined },
   ]);
   assert.equal(rig.turns("claude").length, 0);
 
@@ -442,7 +494,7 @@ test("a failed Codex catalog command cannot authorize disclosure even with a val
   rig.control("codex", { ...account, catalogExitCode: 1 });
   assert.deepEqual(await rig.form.turn(draft, [say(1, words)]), { kind: "manual", reason: "providers-unavailable" });
   assert.deepEqual(rig.entries("codex").map(({ kind, argv, prompt }) => ({ kind, argv, prompt })), [
-    { kind: "probe", argv: ["login", "status"], prompt: undefined },
+    { kind: "probe", argv: CODEX_FILE_PROBE, prompt: undefined },
     { kind: "catalog", argv: ["debug", "models", "--bundled"], prompt: undefined },
   ]);
   assert.equal(rig.turns("claude").length, 0);

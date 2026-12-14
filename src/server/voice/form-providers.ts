@@ -164,12 +164,13 @@ export class VoiceFormProviders {
         const credential = opaqueCredentialGeneration(JSON.stringify([key, revision, decisionProviderBaseUrl(provider)]));
         const identity = `${provider}:${credential}`;
         if (!this.#available(identity)) continue;
+        const budget = Math.min(remaining(), VOICE_DECISION_PROVIDER_TIMEOUT_MS);
+        if (budget <= 0) return null;
         try {
-          const answers = await withinFormAttempt(owner, Math.min(remaining(), VOICE_DECISION_PROVIDER_TIMEOUT_MS), signal =>
+          const answers = await withinFormAttempt(owner, budget, signal =>
             DECISION_PROVIDERS[provider].askChoices(context, batch.questions, { key, signal, fetch: this.#deps.fetch, rejectRefusals: true }));
           const patch = validateVoiceFormPatch(snapshot, batch.patch(answers));
           if (patch && !owner.aborted && remaining() > 0) {
-            this.#health.delete(identity);
             return { patch, source: { provider, model: DECISION_MODEL[provider] } };
           }
         } catch (error) {
@@ -183,9 +184,11 @@ export class VoiceFormProviders {
       if (owner.aborted || remaining() <= 0) return null;
       const model = this.#deps.model(provider);
       if (!model) continue;
+      const budget = Math.min(remaining(), SUBSCRIPTION_ATTEMPT_MS);
+      if (budget <= 0) return null;
       let identity: string | undefined;
       try {
-        const result = await withinFormAttempt(owner, Math.min(remaining(), SUBSCRIPTION_ATTEMPT_MS), async signal => {
+        const result = await withinFormAttempt(owner, budget, async signal => {
           const prepared = await this.#deps.prepare(provider, signal);
           signal.throwIfAborted();
           if (prepared === "signed-out") {
@@ -209,7 +212,6 @@ export class VoiceFormProviders {
           catch { return null; }
         }, "Form model", undefined, { maxAttempts: 1 });
         if (parsed.kind === "ok" && !owner.aborted && remaining() > 0) {
-          if (identity) this.#health.delete(identity);
           return { patch: parsed.value, source: { provider, model: result.model } };
         }
       } catch (error) {

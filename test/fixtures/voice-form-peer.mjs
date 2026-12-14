@@ -119,6 +119,14 @@ function answer(prompt, controls) {
     writeReply([opened, replyFrame, ...completed, ...failedAfterCompletion]);
     return;
   }
+  if (settings.terminalReason) {
+    emit({
+      type: "result", subtype: "error_during_execution", is_error: true, session_id: session,
+      terminal_reason: settings.terminalReason, result: settings.terminalDetail ?? "", errors: [],
+    });
+    process.exitCode = 1;
+    return;
+  }
   if (settings.failure === "auth" || settings.failure === "quota") {
     const sdkReset = claudeSdk && settings.resetAt !== undefined;
     if (sdkReset) emit({

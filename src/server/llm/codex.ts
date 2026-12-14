@@ -387,7 +387,7 @@ function codexRun(beforeTurn?: () => void, form?: { account: FormSubscriptionAcc
           // stream is the only place its token usage is ever stated.
           "--json",
         ];
-        if (form) args.push(...privateCodexArgs(form.catalog));
+        if (form) args.push(...form.account.authArgs, ...privateCodexArgs(form.catalog));
         if (schema) args.push("--output-schema", schema.path);
         if (opts.model) args.push("--model", opts.model);
         // The interactive harness's own launch flag, so the two cannot spell effort differently.

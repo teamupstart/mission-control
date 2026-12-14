@@ -37,7 +37,7 @@ after(() => {
   rmSync(home, { recursive: true, force: true });
 });
 beforeEach(() => {
-  db.exec("DELETE FROM resident_runs; DELETE FROM resident_profile_revisions; DELETE FROM resident_profiles;");
+  db.exec("DELETE FROM resident_runs; DELETE FROM resident_profile_overrides; DELETE FROM resident_profile_revisions; DELETE FROM resident_profiles;");
 });
 
 const SHEPHERD = builtinResidentProfileId("agent-shepherd");
@@ -143,6 +143,34 @@ test("a fresh install gives each Claude-backed built-in a priced Codex fallback"
       returnPolicy: "next-wake",
     }, id);
   }
+});
+
+test("Copilot's daily wake defaults to unrestricted hours and retains its cadence", () => {
+  store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 1);
+  const { loop, schedule } = store.getResidentProfile(COPILOT)!.settings;
+  assert.equal(schedule.enabled, false);
+  assert.equal(loop.enabled, true);
+  assert.deepEqual([loop.delaySeconds, loop.minDelaySeconds, loop.maxDelaySeconds], [86_400, 86_400, 172_800]);
+});
+
+test("the Copilot schedule upgrade follows defaults while preserving stored overrides and pinned revisions", () => {
+  const current = BUILTIN_RESIDENTS.find((entry) => entry.id === COPILOT)!;
+  const prior = { ...current, settings: { ...current.settings, schedule: { ...current.settings.schedule, enabled: true } } };
+  store.reconcileBuiltinResidentProfiles([prior], 1);
+  store.reconcileBuiltinResidentProfiles([current], 2);
+  assert.equal(store.getResidentProfile(COPILOT)!.settings.schedule.enabled, false);
+  assert.equal(store.residentProfileRevision(COPILOT, 1)!.schedule.enabled, true);
+
+  const overrides = { schedule: { enabled: true, start: "08:00" }, loop: { enabled: false }, dailyWake: { time: "08:30" } };
+  const written = store.writeResidentProfileOverrides({ id: COPILOT, expectedRevision: 2, defaults: prior.settings, overrides, at: 3 });
+  assert.equal(written.status, "ok");
+  store.reconcileBuiltinResidentProfiles([current], 4);
+  const effective = store.getResidentProfile(COPILOT)!.settings;
+  assert.equal(effective.schedule.enabled, true);
+  assert.equal(effective.schedule.start, "08:00");
+  assert.equal(effective.loop.enabled, false);
+  assert.deepEqual(store.readResidentProfileOverrides(COPILOT)!.overrides, overrides);
+  assert.deepEqual([effective.loop.delaySeconds, effective.loop.minDelaySeconds, effective.loop.maxDelaySeconds], [86_400, 86_400, 172_800]);
 });
 
 test("the fallback upgrade appends built-in revisions and preserves pinned and operator profiles", () => {

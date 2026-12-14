@@ -539,7 +539,7 @@ export default class MissionControlSessions extends View {
           .hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => this.choose(cx, tab.id))
           .child(div().child(tab.label))
-          .child(div().text_color(t.dim).child(String(counts[tab.id])))
+          .child(div().text_color(on ? t.foreground : t.muted).child(String(counts[tab.id])))
           .when(tab.id === "running" && waiting, (el) => el.child(div().id("tab-needs").size(6).rounded(3).bg(t.blocked)));
       }));
   }
@@ -565,7 +565,7 @@ export default class MissionControlSessions extends View {
       .min_h(0)
       .bg(t.surface)
       .child(h_flex().flex_none().pr(12).items_center()
-        .child(div().flex_1().child(heading(t, "Sessions", null, null)))
+        .child(div().flex_1())
         .child(h_flex().gap(6)
           .child(button(t, "new-resident", "New resident", false, (cx) => { this.picking = true; cx.notify(); }))
           .child(button(t, "new-task", "New task", false, () => openNewTask()))))

@@ -434,3 +434,9 @@ test("a stage overlay's state follows enter, leave, open and close", () => {
   assert.deepEqual(helpers.overlayAfter({ peek: "b", pinned: "a" }, "a", "close"), { peek: "b", pinned: null }, "letting go of one leaves another's peek");
   assert.deepEqual(helpers.overlayAfter({ peek: "b", pinned: null }, "a", "leave"), { peek: "b", pinned: null });
 });
+
+test("the panel has no heading of its own, since the pane's title already names it", async () => {
+  const p = await open([group("a", "/w/a", [task("a1", "Running", "running")])]);
+  assert.equal(p.texts().includes("Sessions"), false);
+  assert.ok(p.drawn.includes("new-task") && p.drawn.includes("new-resident"), "the buttons stay");
+});

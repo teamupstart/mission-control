@@ -763,15 +763,17 @@ export function registerVoiceUtteranceRoutes(
     };
     const stop = voiceStateStore.onChange(sync);
     router.stopFormCapture = () => { stop(); owner.dispose(); unsubscribe?.(); };
-    sync();
-    app.post("/api/voice/forms", gate, requireFeature(VOICE_FORM_FILL_FLAG), limitBody, async c => {
-      if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
-      const parsed = await parseBody(c, VoiceFormExchange);
-      if (!parsed.ok) return parsed.res;
-      const result = owner.exchange(parsed.data);
-      return result ? c.json(result) : c.json({ error: "Expired form request." }, 409);
-    });
+    // A new listener publishes its hello. Avoid opening the flag store during
+    // route construction unless a listener is already attached.
+    if (voiceStateStore.formCaptureCapability() !== "unavailable") sync();
   }
+  app.post("/api/voice/forms", gate, requireFeature(VOICE_FORM_FILL_FLAG), limitBody, async c => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
+    const parsed = await parseBody(c, VoiceFormExchange);
+    if (!parsed.ok) return parsed.res;
+    const result = router.formOwner?.exchange(parsed.data);
+    return result ? c.json(result) : c.json({ error: "Expired form request." }, 409);
+  });
   // The text of what voice heard, kept on this machine while Settings > Voice keeps the log on.
   const heardLog = new VoiceHeardLog({
     enabled: () => getVoiceConfig().heardLog,

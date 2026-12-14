@@ -21,7 +21,7 @@ interface Adapter {
   resumed: boolean;
   fields(): Projection[];
   actions(): VoiceFormAction[];
-  apply(changes: Changes, speech: string | null): string[];
+  apply(changes: Changes, speech: string | null, preview?: string): string[];
   reveal(fields: string[]): void;
   feedback(value: Feedback | null): void;
 }
@@ -234,7 +234,8 @@ export class VoiceFormClient {
     if (kind !== "apply") return;
     const { changes, unsure } = currentFormChanges(before, message);
     flushSync(() => {
-      unsure.push(...adapter.apply(changes, message.speech));
+      const preview = message.speculative === null ? undefined : `${instance}:${message.speculative}`;
+      unsure.push(...adapter.apply(changes, message.speech, preview));
       adapter.reveal([...Object.keys(changes), ...unsure]);
     });
     if (this.binding !== b || !this.adapter) return;

@@ -131,42 +131,35 @@ export class VoiceFormOwner {
     s.finalOnly = frame.capability === "final-only";
     if (frame.speech === "speaking") return true;
     const suffix = id === s.opening ? match!.suffix : text;
-    if (!suffix && id === s.opening) {
-      // The keyword still owns the form. A bare opening has nothing to undo.
-      // If recognition withdrew an earlier suffix, keep the same conversation
-      // and wait for the restored draft before processing follow-up speech.
-      if (!capture.text) return true;
-      capture.text = "";
-      retractSegments(s.speech, capture.segments);
-      s.revision++;
-      s.conversation.supersede();
-      s.dirty = s.speech.some(entry => entry.text && entry.text !== s.accepted[entry.sequence]);
-      if (s.draft) this.send(s, { kind: "rewind", capture: capture.index });
-      return true;
-    }
     if (suffix === capture.text) return true;
-    if (!suffix) {
+    if (!suffix && id !== s.opening) {
       this.finish(s, "restore", capture.index);
       return true;
     }
     // Extend by a single segment at a real pause. A revised prefix replaces the
     // capture's earlier segments, never another capture's contribution.
-    const append = !capture.text || suffix.startsWith(capture.text + " ");
-    const words = (append ? suffix.slice(capture.text.length) : suffix).trim();
-    if (!/[\p{L}\p{N}]/u.test(words) || /^\[(music|silence|noise)\]$/iu.test(words) ||
-        fillerOnlyCapture(words, []) || standaloneFormSend(words, s.draft?.actions ?? [])) return true;
-    if (!append) retractSegments(s.speech, capture.segments);
-    capture.text = suffix;
-    s.speech.push({ text: words, sequence: s.speech.length, revision: 0 });
-    capture.segments.push(s.speech.length - 1);
+    const corrected = !!capture.text && !suffix.startsWith(capture.text + " ");
+    const words = (corrected ? suffix : suffix.slice(capture.text.length)).trim();
+    const usable = /[\p{L}\p{N}]/u.test(words) && !/^\[(music|silence|noise)\]$/iu.test(words) &&
+      !fillerOnlyCapture(words, []) && !standaloneFormSend(words, s.draft?.actions ?? []);
+    if (!usable && !corrected) return true;
+    if (corrected) retractSegments(s.speech, capture.segments);
+    capture.text = usable ? suffix : "";
+    if (usable) {
+      s.speech.push({ text: words, sequence: s.speech.length, revision: 0 });
+      capture.segments.push(s.speech.length - 1);
+    }
     if (s.speech.length > 32) {
       this.finish(s, "manual");
       return true;
     }
-    s.dirty = true;
+    s.dirty = s.speech.some(entry => entry.text && entry.text !== s.accepted[entry.sequence]);
     s.revision++;
     s.conversation.supersede();
-    if (s.draft && s.pending?.instruction.kind !== "rewind") this.send(s, { kind: "read" });
+    // A replacement may omit fields touched by the preview. Use the restored
+    // snapshot for the next turn, even if the keyword is all that remains.
+    if (s.draft && corrected) this.send(s, { kind: "rewind", capture: capture.index });
+    else if (s.draft && s.pending?.instruction.kind !== "rewind") this.send(s, { kind: "read" });
     return true;
   }
 

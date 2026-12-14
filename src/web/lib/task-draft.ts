@@ -153,7 +153,15 @@ export function voiceLabelInput(current: string, proposed: string, speech: strin
   const existing = parseLabelInput(current);
   if (next.some(label => !existing.includes(label) &&
     (!words(label).trim() || !spoken.includes(words(label))))) return;
-  if (/\b(?:clear|remove|delete|replace|change|instead|only)\b/i.test(speech)) return next.join(", ");
+  // Bind destructive verbs to the label noun. "Label it auth and remove
+  // dead code" describes a task, not a request to discard earlier labels.
+  const prefix = speech.slice(0, request.index).trimEnd();
+  if (/\b(?:clear|replace|change|remove|delete|only)(?:\s+(?:the|all|existing|current))*$/iu.test(prefix) ||
+      /^\s+(?:it\s+)?(?:only|instead)\b/iu.test(request[1]!)) return next.join(", ");
+  const removal = /\b(?:remove|delete)\s+(?:the\s+)?([^,.!?]+)$/iu.exec(prefix);
+  if (removal && existing.some(label => words(label) === words(removal[1]!))) {
+    return existing.filter(label => words(label) !== words(removal[1]!)).join(", ");
+  }
   if (!next.length) return;
   return parseLabelInput([...existing, ...next].join(", ")).join(", ");
 }

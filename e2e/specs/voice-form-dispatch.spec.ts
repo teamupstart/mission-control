@@ -173,6 +173,55 @@ test("a corrected Dispatch suffix retracts the acknowledged preview and replaces
   }
 });
 
+test("a replacement suffix rewinds omitted preview fields before the next provider turn", async ({ dashboard: page, daemon }) => {
+  const ready = offered(page);
+  const listener = await activityListener(daemon);
+  await ready;
+  const preview = waitForFormSnapshot(page, "labels", "auth");
+  await listener.activity("words", "Dispatch label auth");
+  await listener.activity("pause");
+  const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+  await expectContentClearsBorder(dialog);
+  const labels = dialog.getByPlaceholder("e.g. bug, infra");
+  await expect(labels).toHaveValue("auth");
+  await preview;
+  await listener.final("Dispatch fix login");
+  await expect(dialog.getByPlaceholder("What should this agent do?")).toHaveValue("fix login");
+  await expect(labels).toHaveValue("");
+  await expect(dialog.getByPlaceholder("search repos or type a path…")).toHaveValue("");
+  expect(formTurns(daemon)[1].form.fields).toContainEqual(expect.objectContaining({ id: "labels", value: "" }));
+});
+
+test("retracting a Kind preview restores After work and agent overrides", async ({ dashboard: page, daemon }) => {
+  const saved = await page.request.put(daemon.baseURL + "/api/harnesses/config", {
+    data: { kindDefaults: { scout: { agent: "codex", model: null, effort: null } } },
+  });
+  expect(saved.ok()).toBe(true);
+  const ready = offered(page);
+  const listener = await activityListener(daemon);
+  await ready;
+  await listener.activity("words", "Dispatch");
+  const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+  await expectContentClearsBorder(dialog);
+  const kind = dialog.getByLabel("Kind");
+  const workflow = dialog.getByRole("combobox", { name: "After work", exact: true });
+  const effort = dialog.getByLabel(/Effort for dispatched/);
+  await kind.selectOption("bugfix");
+  await workflow.selectOption("__default");
+  await effort.selectOption("high");
+  const preview = waitForFormSnapshot(page, "kind", "scout");
+  await listener.activity("words", "Dispatch kind scout");
+  await listener.activity("pause");
+  await expect(kind).toHaveValue("scout");
+  await expect(workflow).toHaveValue("__none");
+  await expect(effort).toHaveValue("");
+  await preview;
+  await listener.final("This patch kind scout");
+  await expect(kind).toHaveValue("bugfix");
+  await expect(workflow).toHaveValue("__default");
+  await expect(effort).toHaveValue("high");
+});
+
 test("an opening corrected to just Dispatch keeps listening for the next phrase", async ({ dashboard: page, daemon }) => {
   const ready = offered(page);
   const listener = await activityListener(daemon);

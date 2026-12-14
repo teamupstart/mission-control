@@ -435,6 +435,7 @@
   "POST /api/voice/focus-requests/:id/claim": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /api/voice/focus-requests/:id/complete": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /api/voice/form-submit/:id/refuse": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
+  "POST /api/voice/forms": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /api/voice/held/play": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /api/voice/held/read": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /api/voice/held/stop": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",

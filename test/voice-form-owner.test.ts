@@ -517,6 +517,9 @@ test("labels require explicit spoken values, preserve existing tags, and use the
   assert.equal(voiceLabelInput("ui", "auth", "fix auth"), undefined);
   assert.equal(voiceLabelInput("ui", "auth", "label it authentication"), undefined);
   assert.equal(voiceLabelInput("ui", "auth, AUTH", "Label it auth."), "ui, auth");
+  assert.equal(voiceLabelInput("ui", "auth", "label it auth and remove dead code"), "ui, auth");
+  assert.equal(voiceLabelInput("ui", "auth", "replace the login screen and label it auth"), "ui, auth");
+  assert.equal(voiceLabelInput("ui, auth", "auth", "remove the ui label"), "auth");
   assert.equal(voiceLabelInput("ui", "new work", "replace labels with new work"), "new work");
   assert.equal(voiceLabelInput("ui", "", "clear all labels"), "");
 });

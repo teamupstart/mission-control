@@ -1901,7 +1901,7 @@ function DispatchModal({
   // Merge one field's change into the lifted draft.
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
-  function update(patch: Partial<DispatchDraft>): void {
+  function writeDraft(patch: Partial<DispatchDraft>): void {
     onDraftChange({ ...latestDraft.current, ...patch });
   }
 
@@ -1923,6 +1923,25 @@ function DispatchModal({
    */
   const ownProvisionalWorkflow = useRef<ProvisionalWorkflow | null>(null);
   const provisionalWorkflow = provisionalWorkflowRef ?? ownProvisionalWorkflow;
+
+  // These Kind side effects are local to Dispatch and never enter provider snapshots.
+  // Save them once per speculative capture. Manual choices supersede their own undo.
+  const kindUndo = useRef<{
+    preview: string;
+    fields: Partial<DispatchDraft>;
+    workflow: StashedWorkflowId;
+    provisional: ProvisionalWorkflow | null;
+    dependencies: StashedDependencies;
+  } | null>(null);
+
+  function update(patch: Partial<DispatchDraft>): void {
+    const saved = kindUndo.current;
+    if ("kind" in patch) kindUndo.current = null;
+    else if (saved) {
+      for (const key of Object.keys(patch) as (keyof DispatchDraft)[]) delete saved.fields[key];
+    }
+    writeDraft(patch);
+  }
 
   /**
    * A kind switch arms that kind's After work row under Settings -> Tasks.
@@ -1982,7 +2001,7 @@ function DispatchModal({
       workflowConfig.kindWorkflowDefaults,
       draft.planStorage ?? planStorage ?? "repository",
     );
-    if (resolved !== guess.workflowId) update({ workflowId: resolved });
+    if (resolved !== guess.workflowId) writeDraft({ workflowId: resolved });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the rows arrive, or once a save settles
   }, [workflowConfig, busy]);
 
@@ -2070,7 +2089,7 @@ function DispatchModal({
   // The two agent-following effects below answer a change of kind, runtime or defaults, not
   // every render: these read the latest draft writer and agent list without becoming triggers.
   const switchDraftAgent = useEffectEvent((agent: AgentType) => {
-    update({ agent, ...overridesForAgent(agent) });
+    writeDraft({ agent, ...overridesForAgent(agent) });
   });
   const resetUnavailableAgent = useEffectEvent((agent: AgentType) => {
     update({ agent, agentPinned: false, ...overridesForAgent(agent) });
@@ -3065,7 +3084,7 @@ function DispatchModal({
         return button ? [{ id: index === 0 ? "primary" : "backlog", label: button.textContent!.trim(), enabled: !button.disabled }] : [];
       });
     },
-    apply(changes, speech) {
+    apply(changes, speech, preview) {
       const patch: Partial<DispatchDraft> = {};
       const refused: string[] = [];
       const repository = changes.repository;
@@ -3090,13 +3109,32 @@ function DispatchModal({
             (!taskKindAllowsBacklog(kind) && draft.dependencies.length > 0) ||
             (TASK_KIND_BEHAVIOR[kind].launch === "pipeline" && draft.extraRepoRoots.length > 0)) {
           refused.push("kind");
-        } else Object.assign(patch, kindChanges(kind));
+        } else if (speech === null && kindUndo.current) {
+          const saved = kindUndo.current;
+          kindUndo.current = null;
+          if ("workflowId" in saved.fields) {
+            stashedWorkflowId.current = saved.workflow;
+            provisionalWorkflow.current = saved.provisional;
+          }
+          if ("dependencies" in saved.fields) stashedDependencies.current = saved.dependencies;
+          Object.assign(patch, saved.fields, { kind });
+        } else if (kind !== draft.kind) {
+          if (preview && kindUndo.current?.preview !== preview) {
+            const { workflowId, dependencies, agent, model, effort, advisorModel } = draft;
+            kindUndo.current = {
+              preview, fields: { workflowId, dependencies, agent, model, effort, advisorModel },
+              workflow: stashedWorkflowId.current, provisional: provisionalWorkflow.current,
+              dependencies: stashedDependencies.current,
+            };
+          }
+          Object.assign(patch, kindChanges(kind));
+        }
       }
       if (patch.repoRoot && !kindAvailable(patch.kind ?? draft.kind, root)) {
         delete patch.repoRoot;
         refused.push("repository");
       }
-      if (Object.keys(patch).length) update(patch);
+      if (Object.keys(patch).length) writeDraft(patch);
       return refused;
     },
     reveal(fields) {

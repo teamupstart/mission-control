@@ -413,7 +413,8 @@ test("an operator profile that held the name before it shipped keeps it and its 
   store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 2);
 
   const live = store.listLiveResidentProfiles();
-  assert.deepEqual(live.map((profile) => profile.id).sort(), [SHEPHERD, SIDEKICK, "mine"]);
+  // Copilot is on by default, so an untouched install lists its built-in profile too.
+  assert.deepEqual(live.map((profile) => profile.id).sort(), [SHEPHERD, COPILOT, SIDEKICK, "mine"]);
   const saved = store.updateResidentProfile({ id: "mine", expectedRevision: 1, settings: settings("Agent Shepherd", "edited"), at: 3 });
   assert.equal(saved.status, "ok", "keeping its own name is not a rename into the built-in's");
 
@@ -473,9 +474,11 @@ test("built-ins do not count toward the live operator profile bound", () => {
     store.ResidentProfileLimitError,
   );
   const live = store.listLiveResidentProfiles();
-  assert.equal(live.length, RESIDENT_LIMITS.liveProfiles + 2, "a full operator catalog still lists the default built-ins");
+  // Agent Shepherd, Sidekick and Copilot, which is on by default.
+  assert.equal(live.length, RESIDENT_LIMITS.liveProfiles + 3, "a full operator catalog still lists the default built-ins");
   assert.ok(live.some((profile) => profile.id === SHEPHERD));
   assert.ok(live.some((profile) => profile.id === SIDEKICK));
+  assert.ok(live.some((profile) => profile.id === COPILOT));
 });
 
 test("an upgrade that adds the loop switch leaves the looping built-ins on their revision, and moves Sidekick to a new on-call one", () => {

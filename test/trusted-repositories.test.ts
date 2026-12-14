@@ -334,3 +334,33 @@ test("a fresh offer read counts a repository cloned since the cached scan; a pla
     rmSync(later, { recursive: true, force: true });
   }
 });
+
+test("a fresh offer read whose new scan stalls reports the count unknown, not the held scan's", async (t) => {
+  // Cached once, so there is a held scan the stalled walk could fall back to. Its count is
+  // whatever the last scan saw, which earlier cases in this file may have moved.
+  const before = await (await offer(repoA)).json() as TrustedRepositoryOffer;
+  const held = before.folder?.repoCount;
+  assert.equal(typeof held, "number");
+  const fsPromises = (await import("node:fs/promises")).default;
+  const { syncBuiltinESMExports } = await import("node:module");
+  const realReaddir = fsPromises.readdir;
+  let recover!: () => void;
+  const recovered = new Promise<void>((resolve) => { recover = resolve; });
+  t.mock.method(fsPromises, "readdir", async (...args: Parameters<typeof realReaddir>) => {
+    if (String(args[0]) === code) await recovered;
+    return await (realReaddir as (...a: unknown[]) => Promise<unknown>)(...args);
+  });
+  syncBuiltinESMExports();
+  t.mock.method(console, "warn", () => {});
+  try {
+    const fresh = await (await request(`/api/trust/repositories?path=${encodeURIComponent(repoA)}&fresh=1`, "GET")).json() as TrustedRepositoryOffer;
+    assert.deepEqual(fresh.folder, { path: code, displayPath: "~/code", repoCount: null },
+      "the new scan did not finish, so the count it would confirm is unknown");
+    const plain = await (await offer(repoA)).json() as TrustedRepositoryOffer;
+    assert.equal(plain.folder?.repoCount, held, "a plain read still answers from the held scan, as before");
+  } finally {
+    recover();
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});

@@ -85,13 +85,15 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
   // would refuse. A scan that cannot answer leaves the folder's count unknown, not the offer.
   // `fresh=1` waits for a scan that starts after the request rather than answering from the
   // cached one: the card asks that just before a folder grant, so the count it confirms
-  // includes a repository cloned since the last scan.
+  // includes a repository cloned since the last scan. If that new scan times out or is refused,
+  // it answers with an unknown count rather than the held scan's, so the card cannot confirm
+  // an old count by mistake.
   app.get("/api/trust/repositories", gate, async (c) => {
     const resolved = await repositoryRoot(c, c.req.query("path") ?? "");
     if (resolved instanceof Response) return resolved;
     let repos: readonly string[] | null;
     try {
-      repos = await listRepos(c.req.query("fresh") === "1" ? { rescan: true } : {});
+      repos = await listRepos(c.req.query("fresh") === "1" ? { rescan: true, requireNewScan: true } : {});
     } catch (error) {
       if (!isScanUnavailable(error)) throw error;
       repos = null;

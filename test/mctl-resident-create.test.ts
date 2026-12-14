@@ -401,8 +401,10 @@ test("the editor prompt runs the editor named by VISUAL, else EDITOR, on a priva
   assert.equal(editorCommand({ EDITOR: "vi", VISUAL: "  " }), "vi");
   assert.equal(editorCommand({ EDITOR: "vi", VISUAL: "code --wait" }), "code --wait");
   assert.equal(await editInEditor({}, "x"), null);
-  // The file is the editor's last word, so a redirect is a complete editor.
-  assert.equal(await editInEditor({ EDITOR: "printf 'written'  >" }, "seed"), "written");
+  // The editor is run directly with the file as its last argument.
+  const script = join(tempDir("mctl-editor-"), "editor.sh");
+  await writeFile(script, '#!/bin/sh\nprintf written > "$1"\n', { mode: 0o755 });
+  assert.equal(await editInEditor({ EDITOR: script }, "seed"), "written");
   assert.equal(await editInEditor({ EDITOR: "false" }, "seed"), null);
 });
 

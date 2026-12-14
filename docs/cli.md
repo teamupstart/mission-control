@@ -196,7 +196,7 @@ A profile needs a role: a Persona, instructions, or both.
 On a terminal (stdin and stdout both terminals) it prompts only for what has no default:
 
 - The **name**, when no `[name]` is given.
-- A **role**, when neither `--persona` nor `--instructions-file` is given. A picker offers *Choose a Persona*, which opens a Persona picker, and *Write instructions*, which opens the editor named by `VISUAL`, else `EDITOR`. With no editor set, only the Persona choice is offered.
+- A **role**, when neither `--persona` nor `--instructions-file` is given. A picker offers *Choose a Persona*, which opens a Persona picker, and *Write instructions*, which opens the editor named by `VISUAL`, else `EDITOR` (split on spaces and run directly, so `code --wait` works but a quoted path with spaces does not). With no editor set, only the Persona choice is offered.
 
 Esc or Ctrl-C at a prompt exits 130 with nothing written. Without a terminal it never prompts: a missing name or role exits 2 and names the flag that supplies it, and `--instructions-file -` with stdin a terminal exits 2 instead of waiting.
 

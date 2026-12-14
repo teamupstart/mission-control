@@ -48,7 +48,7 @@ export function editorCommand(env: Env): string | null {
 /**
  * Opens `initial` in the editor on a private temporary file and answers what was saved. A failure
  * to start the editor, or an editor that exits non-zero, answers `null`. The editor command may
- * carry arguments (`code --wait`), so it runs through the shell with the file as its last word.
+ * carry arguments (`code --wait`): it is split on spaces and run directly, with the file as its last argument.
  */
 export async function editInEditor(env: Env, initial: string): Promise<string | null> {
   const editor = editorCommand(env);
@@ -58,7 +58,8 @@ export async function editInEditor(env: Env, initial: string): Promise<string | 
   try {
     await writeFile(file, initial, { mode: 0o600 });
     const status = await new Promise<number | null>((resolve) => {
-      const child = spawn(editor + " '" + file + "'", { shell: true, stdio: "inherit" });
+      const [executable = editor, ...args] = editor.split(/\s+/);
+      const child = spawn(executable, [...args, file], { stdio: "inherit" });
       child.on("error", () => resolve(null));
       child.on("close", (code) => resolve(code));
     });

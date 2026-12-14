@@ -1,9 +1,12 @@
-import { HomeDispatchReceiptSchema } from "../../shared/home-dispatch.ts";
+import { HomeDispatchOptionsResponseSchema, HomeDispatchReceiptSchema } from "../../shared/home-dispatch.ts";
 import {
   HERDR_BOARD_ACTIONS,
   HERDR_TREE_WAIT_MS,
   HerdrBoardAnswerSchema,
+  HerdrNewTaskResultSchema,
+  HerdrNewTaskSchema,
   HerdrOpenResultSchema,
+  HerdrOptionsRequestSchema,
   HerdrRequestTextSchema,
   HerdrTreeSchema,
   type HerdrCliFailure,
@@ -28,9 +31,11 @@ const USAGE = [
   "mctl herdr open <session>",
   "mctl herdr answer --key <board key> --task <task> --review <review> --action <action> [--option <label>] [--text <text>] [--revision <hash>]",
   "mctl herdr request <review> [--json]",
+  "mctl herdr options [--kind <kind>] [--cwd <dir>]",
+  "mctl herdr file --json <body>",
 ].join(" | ");
 
-type Sub = "tree" | "open" | "answer" | "request";
+type Sub = "tree" | "open" | "answer" | "request" | "options" | "file";
 type Call = { ok: true; body: unknown } | { ok: false; reason: HerdrCliFailureReason; problem: string };
 
 /** One authenticated call to a `/dispatch/herdr` route, with the daemon's refusal in words and in a word. */
@@ -171,6 +176,55 @@ async function request(args: readonly string[], io: CliIo): Promise<number> {
   return 0;
 }
 
+/** The New task dialog's question pages: the daemon's `dispatch-options` pages, with no home session. */
+async function options(args: readonly string[], io: CliIo): Promise<number> {
+  const given = flags(args, ["kind", "cwd"]);
+  const body = typeof given === "string" ? null : HerdrOptionsRequestSchema.safeParse({
+    cwd: given.cwd ?? io.cwd,
+    ...(given.kind === undefined ? {} : { kind: given.kind }),
+  });
+  if (!body?.success) {
+    const why = typeof given === "string" ? given : "--kind is not one Mission Control offers";
+    io.stderr(`mctl herdr options: ${why}\nusage: ${USAGE}\n`);
+    return 2;
+  }
+  const read = await callHerdr(io, "/dispatch/herdr/options", { method: "POST", body: body.data });
+  if (!read.ok) return failure(io, "options", read.reason, read.problem);
+  const parsed = HomeDispatchOptionsResponseSchema.safeParse(read.body);
+  if (!parsed.success) return unreadable(io, "options");
+  io.stdout(`${JSON.stringify(parsed.data)}\n`);
+  return 0;
+}
+
+/**
+ * Files one task from the New task dialog. A refusal (a 400 for what the person chose, a 409 when
+ * the start failed) reaches the dialog as the daemon's own sentence, reason `other`.
+ */
+async function file(args: readonly string[], io: CliIo): Promise<number> {
+  const given = flags(args, ["json"]);
+  let json: unknown;
+  try {
+    json = typeof given === "string" ? undefined : JSON.parse(given.json ?? "");
+  } catch {
+    json = undefined;
+  }
+  const body = HerdrNewTaskSchema.safeParse(json);
+  if (typeof given === "string" || !body.success) {
+    const why = typeof given === "string" ? given : "--json must be one task: { kind, words, when, repo?, workflowId?, agent?, model?, cwd? }";
+    io.stderr(`mctl herdr file: ${why}\nusage: ${USAGE}\n`);
+    return 2;
+  }
+  const sent = await callHerdr(io, "/dispatch/herdr/tasks", { method: "POST", body: body.data });
+  if (!sent.ok) return failure(io, "file", sent.reason, sent.problem);
+  // A 409 reaches here as an answer: the task is filed but did not start.
+  const refused = (sent.body as { error?: unknown } | null)?.error;
+  if (typeof refused === "string") return failure(io, "file", "other", refused);
+  const parsed = HerdrNewTaskResultSchema.safeParse(sent.body);
+  if (!parsed.success) return unreadable(io, "file");
+  io.stdout(`${JSON.stringify(parsed.data)}\n`);
+  return 0;
+}
+
 export const command: CommandSpec = {
   name: "herdr",
   summary: "Mission Control in the Herdr app: the board's session tree, its answers, and what a session opens to",
@@ -183,6 +237,8 @@ export const command: CommandSpec = {
     if (sub === "open") return open(rest, io);
     if (sub === "answer") return answer(rest, io);
     if (sub === "request") return request(rest, io);
+    if (sub === "options") return options(rest, io);
+    if (sub === "file") return file(rest, io);
     io.stderr(`mctl herdr: ${sub ? `unknown subcommand ${sub}` : "name a subcommand"}\nusage: ${USAGE}\n`);
     return 2;
   },

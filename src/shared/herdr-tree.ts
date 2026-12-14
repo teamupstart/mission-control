@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { HOME_DISPATCH_STAGE_TONES, InboxStateSchema } from "./home-dispatch.ts";
+import { AGENT_TYPES, TASK_KINDS } from "./types.ts";
 
 /**
  * Wire contracts for Mission Control in the Herdr app: the session tree its panels draw
@@ -216,3 +217,41 @@ export const HerdrRequestTextSchema = z.object({
   text: z.string(),
 });
 export type HerdrRequestText = z.infer<typeof HerdrRequestTextSchema>;
+
+/**
+ * `POST /dispatch/herdr/options`: the New task dialog's question pages, which a home session's
+ * `dispatch-options` call gives the Claude launcher. There is no session here, so the body names
+ * only where the person is (`cwd`) and what they have picked so far. The answer is a
+ * `HomeDispatchOptionsResponse`.
+ */
+export const HerdrOptionsRequestSchema = z.object({
+  cwd: z.string().min(1).max(4096),
+  kind: z.enum(TASK_KINDS).optional(),
+}).strict();
+export type HerdrOptionsRequest = z.infer<typeof HerdrOptionsRequestSchema>;
+
+/**
+ * `POST /dispatch/herdr/tasks`: file one task from the New task dialog, with no draft in between.
+ * `repo` is a path or a workspace repository's folder name; absent means the repository that holds
+ * `cwd`. `model` is a model's name or id and is checked against `agent` (or the kind's agent).
+ * `when` is `now` to start the task or `backlog` to shelve it.
+ */
+export const HerdrNewTaskSchema = z.object({
+  kind: z.enum(TASK_KINDS),
+  repo: z.string().min(1).max(4096).optional(),
+  words: z.string().trim().min(1).max(20_000),
+  workflowId: z.string().min(1).max(200).optional(),
+  agent: z.enum(AGENT_TYPES).optional(),
+  model: z.string().min(1).max(200).optional(),
+  when: z.enum(["now", "backlog"]),
+  cwd: z.string().min(1).max(4096).optional(),
+}).strict();
+export type HerdrNewTask = z.infer<typeof HerdrNewTaskSchema>;
+
+/** What a filed task answers: `started` is false for the backlog. A failed start is a 409 `{ error, taskId, started: false }`. */
+export const HerdrNewTaskResultSchema = z.object({
+  ok: z.literal(true),
+  taskId: z.string().min(1),
+  started: z.boolean(),
+});
+export type HerdrNewTaskResult = z.infer<typeof HerdrNewTaskResultSchema>;

@@ -147,3 +147,53 @@ test("mctl herdr with no or an unknown subcommand is a usage error", async () =>
   assert.match(run.err.join(""), /usage: mctl herdr tree/);
   assert.equal(run.calls.length, 0);
 });
+
+const PAGES = { questions: [{ id: "kind", header: "Kind", question: "What kind?", options: [{ value: "ship", label: "Ship" }] }] };
+
+test("mctl herdr options posts the cwd and kind and prints the pages", async () => {
+  const bodies: unknown[] = [];
+  const run = cli((_url, init) => { bodies.push(JSON.parse(String(init.body))); return { status: 200, body: PAGES }; });
+  assert.equal(await runCli(["herdr", "options", "--kind", "ship", "--cwd", "/work/repo"], run.io), 0);
+  assert.deepEqual(run.calls[0], { url: "http://127.0.0.1:7999/dispatch/herdr/options", method: "POST", token: TOKEN, surface: "cli" });
+  assert.deepEqual(bodies[0], { cwd: "/work/repo", kind: "ship" });
+  assert.deepEqual(JSON.parse(run.out.join("")), PAGES);
+
+  const bare = cli((_url, init) => { bodies.push(JSON.parse(String(init.body))); return { status: 200, body: PAGES }; });
+  assert.equal(await runCli(["herdr", "options"], bare.io), 0);
+  assert.deepEqual(bodies[1], { cwd: "/" }, "with no --cwd it is where mctl was run");
+});
+
+test("mctl herdr options refuses a kind it does not offer before calling", async () => {
+  const run = cli(() => ({ status: 200, body: PAGES }));
+  assert.equal(await runCli(["herdr", "options", "--kind", "nonsense"], run.io), 2);
+  assert.equal(await runCli(["herdr", "options", "--agent", "claude"], run.io), 2);
+  assert.equal(run.calls.length, 0);
+});
+
+const TASK = { kind: "ship", words: "clean up logging", when: "backlog", repo: "mission-control" };
+
+test("mctl herdr file posts one task and prints its id", async () => {
+  const bodies: unknown[] = [];
+  const run = cli((_url, init) => { bodies.push(JSON.parse(String(init.body))); return { status: 200, body: { ok: true, taskId: "mc-1", started: false } }; });
+  assert.equal(await runCli(["herdr", "file", "--json", JSON.stringify(TASK)], run.io), 0);
+  assert.equal(run.calls[0]!.url, "http://127.0.0.1:7999/dispatch/herdr/tasks");
+  assert.deepEqual(bodies[0], TASK);
+  assert.deepEqual(JSON.parse(run.out.join("")), { ok: true, taskId: "mc-1", started: false });
+});
+
+test("mctl herdr file shows a refusal, and a start that failed, in the daemon's words", async () => {
+  for (const [status, body] of [[400, { error: "the task needs a repo" }], [409, { error: "launch is on hold", taskId: "mc-1", started: false }]] as const) {
+    const run = cli(() => ({ status, body }));
+    assert.equal(await runCli(["herdr", "file", "--json", JSON.stringify(TASK)], run.io), 1);
+    assert.deepEqual(JSON.parse(run.out.join("")), { ok: false, reason: "other", error: body.error });
+  }
+});
+
+test("mctl herdr file refuses a body that is not one task, before calling", async () => {
+  const run = cli(() => ({ status: 200 }));
+  assert.equal(await runCli(["herdr", "file"], run.io), 2);
+  assert.equal(await runCli(["herdr", "file", "--json", "{not json"], run.io), 2);
+  assert.equal(await runCli(["herdr", "file", "--json", JSON.stringify({ ...TASK, words: "" })], run.io), 2);
+  assert.equal(await runCli(["herdr", "file", "--json", JSON.stringify({ ...TASK, extra: 1 })], run.io), 2);
+  assert.equal(run.calls.length, 0);
+});

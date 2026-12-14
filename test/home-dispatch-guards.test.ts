@@ -48,8 +48,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `GET /dispatch/residents/profiles` and `POST /dispatch/residents/profiles/:id/launch` for `mctl resident ls` and `start`.
   // `GET /dispatch/workers/:workerSessionId/launch-context` for a headless dispatcher reading a worker's launch context.
   // `POST /dispatch/workflow-fixes` for running a fix a blocked workflow run offers in the inbox.
-  // The Herdr app's four panel routes under /dispatch/herdr/.
-  assert.equal(dispatch.length, 43);
+  // The Herdr app's six panel routes under /dispatch/herdr/.
+  assert.equal(dispatch.length, 45);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';

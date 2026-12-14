@@ -6,20 +6,28 @@ import { HOST, PORT } from "../config.ts";
 import {
   HERDR_TREE_WAIT_MS,
   HerdrBoardAnswerSchema,
+  HerdrNewTaskSchema,
+  HerdrOptionsRequestSchema,
   HerdrTreeQuerySchema,
+  type HerdrNewTaskResult,
   type HerdrOpenResult,
   type HerdrRequestText,
 } from "@shared/herdr-tree.ts";
 
+import { briefText } from "@shared/dispatch-options.ts";
 import { parseBody } from "../http-body.ts";
 import { readPlanFile, readPlanRevision } from "../plans/store.ts";
+import { resolveRepoRoot } from "../repos.ts";
 import { defaultHerdrBoardTerminals, type HerdrBoardTerminals } from "../herdr-panels/terminals.ts";
 import { reviewShapeOf } from "./approval.ts";
 import { answerAsBoard } from "./answers.ts";
 import { HerdrTreeFeed } from "./herdr-feed.ts";
 import { checkBoardKey } from "./herdr-board-key.ts";
 import { buildHerdrTree, type TreeFacts } from "./herdr-tree.ts";
+import { fileTask, kindRefusal, resolveRepoSelector, selectionBlock, startFiledTask, workflowPick } from "./drafts.ts";
 import { buildInbox } from "./inbox.ts";
+import { launchPick } from "./launch-choices.ts";
+import { dispatchOptionsFor } from "./options.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
 // The Herdr app's panels reach Mission Control through these routes, by `mctl herdr`. They are
@@ -98,6 +106,59 @@ export const herdrRequestHandler: HomeDispatchHandler = (deps): Handler => (c) =
   const text = shape.type === "plan" ? (planText(shape.planId, shape.revision) ?? review.body) : review.body;
   const answer: HerdrRequestText = { title: review.title, text };
   return c.json(answer);
+};
+
+/**
+ * `POST /dispatch/herdr/options`: the question pages the Herdr app's New task dialog shows. The
+ * same pages as a home session's `dispatch-options`, for a caller that has no session: the entry
+ * is always `command` and there is no brief.
+ */
+export const herdrOptionsHandler: HomeDispatchHandler = (deps): Handler => async (c) => {
+  const parsed = await parseBody(c, HerdrOptionsRequestSchema);
+  if (!parsed.ok) return parsed.res;
+  return c.json(await dispatchOptionsFor(deps, { ...parsed.data, entry: "command" }));
+};
+
+/**
+ * `POST /dispatch/herdr/tasks`: file one task from the New task dialog, and start it when `when`
+ * is `now`. It applies the refusals a confirmed draft does and files the same way, stamped as an
+ * `mctl` task with no session. A start that fails leaves the task filed in the backlog and answers
+ * 409 with its id.
+ */
+export const herdrNewTaskHandler: HomeDispatchHandler = (deps): Handler => async (c) => {
+  const parsed = await parseBody(c, HerdrNewTaskSchema);
+  if (!parsed.ok) return parsed.res;
+  const body = parsed.data;
+  const refused = kindRefusal(body.kind);
+  if (refused) return c.json(refused.body, refused.status);
+  const workflowId = workflowPick(body.workflowId);
+  const blocked = selectionBlock(deps, workflowId);
+  if (blocked) return c.json(blocked.body, blocked.status);
+  const pick = await launchPick(body.kind, body.agent, body.model);
+  if ("refusal" in pick) return c.json({ error: pick.refusal }, 400);
+
+  let repoRoot: string | null = null;
+  if (body.repo !== undefined) {
+    const resolved = await resolveRepoSelector(body.repo, body.cwd ?? homedir());
+    if (!resolved.ok) return c.json(resolved.body, resolved.status);
+    repoRoot = resolved.repoRoot;
+  } else if (body.cwd !== undefined) {
+    repoRoot = await resolveRepoRoot(body.cwd);
+  }
+  if (repoRoot === null) return c.json({ error: "the task needs a repo" }, 400);
+
+  const filed = await fileTask(
+    deps,
+    { repoRoot, kind: body.kind, workflowId, intent: briefText({ words: body.words }), agent: body.agent, model: pick.model },
+    { surface: "mctl", repo: repoRoot, sessionId: null },
+    body.when === "now",
+  );
+  if (!filed.ok) return c.json(filed.body, filed.status);
+  const taskId = filed.task.id;
+  if (body.when === "backlog") return c.json({ ok: true, taskId, started: false } satisfies HerdrNewTaskResult);
+  const started = await startFiledTask(deps, taskId);
+  if (!started.ok) return c.json({ error: started.error, taskId, started: false }, 409);
+  return c.json({ ok: true, taskId, started: true } satisfies HerdrNewTaskResult);
 };
 
 /**

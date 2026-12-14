@@ -8,7 +8,7 @@ import { sendHandler, transcriptHandler, transcriptStreamHandler } from "./chat.
 import { configHandler } from "./config.ts";
 import { confirmDraftHandler, createDraftHandler, updateDraftHandler } from "./drafts.ts";
 import { workflowFixHandler } from "./fixes.ts";
-import { herdrAnswerHandler, herdrOpenHandler, herdrRequestHandler, herdrTreeHandler } from "./herdr.ts";
+import { herdrAnswerHandler, herdrNewTaskHandler, herdrOpenHandler, herdrOptionsHandler, herdrRequestHandler, herdrTreeHandler } from "./herdr.ts";
 import { inboxHandler } from "./inbox.ts";
 import { openAckStatusHandler } from "./open-acks.ts";
 import { openTargetsHandler } from "./open-targets.ts";
@@ -94,4 +94,6 @@ export function registerHomeDispatchRoutes(
   app.post("/dispatch/herdr/answers", herdrAnswerHandler(deps));
   app.get("/dispatch/herdr/requests/:reviewId", herdrRequestHandler(deps));
   app.post("/dispatch/herdr/sessions/:id/open", herdrOpenHandler(deps));
+  app.post("/dispatch/herdr/options", herdrOptionsHandler(deps));
+  app.post("/dispatch/herdr/tasks", herdrNewTaskHandler(deps));
 }

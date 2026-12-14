@@ -44,6 +44,8 @@ const BODIES: Partial<Record<FakeRouteKey, unknown>> = {
   "POST /dispatch/tasks/:taskId/adopt-intent": { expectedObjectiveVersion: 2 },
   "POST /dispatch/workflow-fixes": { sessionId: FAKE_SESSION_ID, taskId: "task-1", runId: "run-1", fixId: "grant-rounds", requestId: "recovery-run-1:round_limit:2-grant-rounds" },
   "POST /dispatch/herdr/answers": { key: "board-key", answer: { action: "answer", taskId: "mc-91c2", reviewId: "review-1", option: "Keep" } },
+  "POST /dispatch/herdr/options": { cwd: "/fake/repo", kind: "ship" },
+  "POST /dispatch/herdr/tasks": { kind: "ship", words: "clean up logging", when: "backlog" },
 };
 
 test("the fake daemon has a canned reply and a response schema for every /dispatch route", () => {

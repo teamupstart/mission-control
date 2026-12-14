@@ -119,20 +119,20 @@ function sweepExpired(): void {
   for (const [sessionId, last] of committedCreate) if (now - last.at > DRAFT_TTL_MS) committedCreate.delete(sessionId);
 }
 
-type Failure = { ok: false; status: 400 | 403 | 404 | 409 | 503; body: Record<string, unknown> };
-const fail = (status: Failure["status"], error: string, extra: Record<string, unknown> = {}): Failure => ({
+export type Failure = { ok: false; status: 400 | 403 | 404 | 409 | 503; body: Record<string, unknown> };
+export const fail = (status: Failure["status"], error: string, extra: Record<string, unknown> = {}): Failure => ({
   ok: false,
   status,
   body: { error, ...extra },
 });
 
 /** The wire value of a workflow pick: `none` is an explicit None, absent follows the default. */
-function workflowPick(value: string | undefined): string | null | undefined {
+export function workflowPick(value: string | undefined): string | null | undefined {
   return value === undefined ? undefined : value === "none" ? null : value;
 }
 
 /** Why a picked Workflow cannot be filed, or null. Asked when it is picked and again when the task is filed. */
-function selectionBlock(deps: HomeDispatchDeps, workflowId: string | null | undefined): Failure | null {
+export function selectionBlock(deps: HomeDispatchDeps, workflowId: string | null | undefined): Failure | null {
   if (!workflowId) return null;
   if (!deps.workflows) return fail(503, "Workflow manager unavailable");
   const blocked = deps.workflows.workflowSelectionBlock(workflowId);
@@ -140,7 +140,7 @@ function selectionBlock(deps: HomeDispatchDeps, workflowId: string | null | unde
 }
 
 /** The kind checks 7.6 gives a draft: a kind with no backlog (chat) is refused with its own sentence. */
-function kindRefusal(kind: TaskKind): Failure | null {
+export function kindRefusal(kind: TaskKind): Failure | null {
   if (!taskKindAllowsBacklog(kind)) return fail(400, taskKindBacklogRefusal(kind));
   if (!HOME_DISPATCH_KINDS.some((offered) => offered === kind)) {
     return fail(400, `a ${kind} task cannot be dispatched from a session`);
@@ -153,9 +153,9 @@ function kindRefusal(kind: TaskKind): Failure | null {
  * repository, matched exactly and case-insensitively. A path that is not a repository is
  * `not a repository: {path}`; a name nothing or several things match is refused with that.
  */
-async function resolveRepoSelector(selector: string, session: HomeSessionRow): Promise<{ ok: true; repoRoot: string } | Failure> {
+export async function resolveRepoSelector(selector: string, cwd: string): Promise<{ ok: true; repoRoot: string } | Failure> {
   if (isAbsolute(selector) || selector.includes("/")) {
-    const path = isAbsolute(selector) ? selector : resolvePath(session.cwd, selector);
+    const path = isAbsolute(selector) ? selector : resolvePath(cwd, selector);
     const root = await resolveRepoRoot(path);
     return root ? { ok: true, repoRoot: root } : fail(400, `not a repository: ${path}`);
   }
@@ -230,7 +230,7 @@ export const createDraftHandler: HomeDispatchHandler = (deps): Handler => async 
   if ("refusal" in pick) return c.json({ error: pick.refusal }, 400);
   let repoRoot = acting.session.repoRoot;
   if (body.repo !== undefined) {
-    const resolved = await resolveRepoSelector(body.repo, acting.session);
+    const resolved = await resolveRepoSelector(body.repo, acting.session.cwd);
     if (!resolved.ok) return c.json(resolved.body, resolved.status);
     repoRoot = resolved.repoRoot;
   }
@@ -292,7 +292,7 @@ export const updateDraftHandler: HomeDispatchHandler = (deps): Handler => async 
   }
   let repoRoot = draft.repoRoot;
   if (body.repo !== undefined) {
-    const resolved = await resolveRepoSelector(body.repo, acting.session);
+    const resolved = await resolveRepoSelector(body.repo, acting.session.cwd);
     if (!resolved.ok) return c.json(resolved.body, resolved.status);
     repoRoot = resolved.repoRoot;
   }
@@ -319,28 +319,47 @@ export const updateDraftHandler: HomeDispatchHandler = (deps): Handler => async 
   return c.json(summarize(deps, draft));
 };
 
+/** What a task is filed from: a confirmed draft, or the Herdr app's New task dialog. */
+export interface TaskFiling {
+  repoRoot: string;
+  kind: TaskKind;
+  /** `undefined` follows the kind's default after work, `null` is None. */
+  workflowId: string | null | undefined;
+  /** The task's brief, as `briefText` builds it. */
+  intent: string;
+  agent: AgentType | undefined;
+  model: string | undefined;
+}
+
+/** Where a filed task came from: `repo` is the caller's own repository, `sessionId` null for `mctl`. */
+export interface TaskOrigin {
+  surface: "home-session" | "mctl";
+  repo: string | null;
+  sessionId: string | null;
+}
+
 /**
- * Files the draft as a shelved backlog task, the way `create_task` does: the same repository
+ * Files the task as a shelved backlog task, the way `create_task` does: the same repository
  * preparation, creation policy and Workflow checks. No runtime is chosen anywhere here, and
  * the origin is stamped in the same tick as the row, before anything else can read it.
  */
-async function fileTask(
+export async function fileTask(
   deps: HomeDispatchDeps,
-  draft: Draft,
-  session: HomeSessionRow,
+  filing: TaskFiling,
+  origin: TaskOrigin,
   start: boolean,
 ): Promise<{ ok: true; task: Task } | Failure> {
   const prepared = await prepareTaskRepositories({
-    primary: draft.repoRoot!,
+    primary: filing.repoRoot,
     extras: [],
-    kind: draft.kind,
-    agent: draft.agent,
+    kind: filing.kind,
+    agent: filing.agent,
     shortNameSelectors: "none",
   });
   if (!prepared.ok) return fail(prepared.status, prepared.error);
   let policy;
   try {
-    policy = deps.tasks.prepareCreationPolicy({ kind: draft.kind, workflowId: draft.workflowId });
+    policy = deps.tasks.prepareCreationPolicy({ kind: filing.kind, workflowId: filing.workflowId });
   } catch (error) {
     if (error instanceof PlanStoreError) return fail(409, error.message);
     throw error;
@@ -353,23 +372,23 @@ async function fileTask(
     if (blocked) return fail(409, blocked.message, blocked.fix ? { fix: blocked.fix } : {});
   }
   if (start) {
-    const block = planDispatchBlock({ kind: draft.kind, agent: prepared.agent })
-      ?? grillFirstDispatchBlock({ kind: draft.kind, agent: prepared.agent, grillFirst: policy.grillFirst });
+    const block = planDispatchBlock({ kind: filing.kind, agent: prepared.agent })
+      ?? grillFirstDispatchBlock({ kind: filing.kind, agent: prepared.agent, grillFirst: policy.grillFirst });
     if (block) return fail(409, block);
   }
   try {
     const task = deps.tasks.create({
       repoRoot: prepared.repoRoot,
       extraRepoRoots: prepared.extraRepoRoots,
-      intent: briefText({ words: draft.words, context: draft.context }),
-      kind: draft.kind,
+      intent: filing.intent,
+      kind: filing.kind,
       agent: prepared.agent,
-      ...(draft.model === undefined ? {} : { model: draft.model }),
+      ...(filing.model === undefined ? {} : { model: filing.model }),
       workflowId: policy.workflowId,
       enabled: false,
       backlog: true,
     }, undefined, undefined, policy);
-    stampTaskOrigin(task.id, "home-session", session.repoRoot, session.sessionId);
+    stampTaskOrigin(task.id, origin.surface, origin.repo, origin.sessionId);
     return { ok: true, task };
   } catch (error) {
     if (error instanceof TaskDependencyError || error instanceof PlanStoreError) return fail(409, error.message);
@@ -380,6 +399,16 @@ async function fileTask(
     ) return fail(400, error.message);
     throw error;
   }
+}
+
+/**
+ * Starts a filed task: the same call `dispatch_task` makes. Not the operator's, so a launch hold
+ * still stands. An exception from the launch must not hide the task id, which exists already.
+ */
+export async function startFiledTask(deps: HomeDispatchDeps, taskId: string): Promise<{ ok: true; sessionId: string | null | undefined } | { ok: false; error: string }> {
+  const started = await deps.tasks.dispatch(taskId, { overrideDisabled: true })
+    .catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }));
+  return started.ok ? { ok: true, sessionId: started.task.sessionId } : { ok: false, error: started.error };
 }
 
 /**
@@ -443,7 +472,19 @@ export const confirmDraftHandler: HomeDispatchHandler = (deps): Handler => async
   draft.confirming = true;
   let filed: Awaited<ReturnType<typeof fileTask>>;
   try {
-    filed = await fileTask(deps, draft, acting.session, body.choice === "start");
+    filed = await fileTask(
+      deps,
+      {
+        repoRoot: draft.repoRoot,
+        kind: draft.kind,
+        workflowId: draft.workflowId,
+        intent: briefText({ words: draft.words, context: draft.context }),
+        agent: draft.agent,
+        model: draft.model,
+      },
+      { surface: "home-session", repo: acting.session.repoRoot, sessionId: acting.session.sessionId },
+      body.choice === "start",
+    );
   } catch (error) {
     draft.confirming = false;
     throw error;
@@ -463,10 +504,9 @@ export const confirmDraftHandler: HomeDispatchHandler = (deps): Handler => async
   // The same call `dispatch_task` makes. Not the operator's, so a launch hold still stands.
   // An exception from the launch must not hide the task id: the task is already filed. The pending
   // answer is remembered before the launch begins, so a retry while it runs shares its one result.
-  const launched: Promise<FiledAnswer> = deps.tasks.dispatch(filed.task.id, { overrideDisabled: true })
-    .catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }))
+  const launched: Promise<FiledAnswer> = startFiledTask(deps, filed.task.id)
     .then(async (started): Promise<FiledAnswer> => started.ok
-      ? { status: 200, body: result(filed.task.id, true, await workerSessionOf(deps, filed.task.id, started.task.sessionId)) }
+      ? { status: 200, body: result(filed.task.id, true, await workerSessionOf(deps, filed.task.id, started.sessionId)) }
       : { status: 409, body: { error: started.error, taskId: filed.task.id, started: false } });
   rememberFiled(launched);
   return answerFiled(await launched);

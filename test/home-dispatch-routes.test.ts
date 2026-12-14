@@ -60,7 +60,7 @@ test("the registered /dispatch routes are exactly the declared table", () => {
     .filter((route) => route.path.startsWith("/dispatch/") && route.method !== "ALL")
     .map((route) => `${route.method} ${route.path}`).sort();
   assert.deepEqual(registered, HOME_DISPATCH_ROUTES.map((route) => `${route.method} ${route.path}`).sort());
-  assert.equal(HOME_DISPATCH_ROUTES.length, 43);
+  assert.equal(HOME_DISPATCH_ROUTES.length, 45);
 });
 
 test("flag off: every route answers the disabled 404, even with a token, and the capability is absent", async () => {
@@ -108,6 +108,8 @@ const FILLED = new Set([
   "/dispatch/herdr/answers",
   "/dispatch/herdr/requests/:reviewId",
   "/dispatch/herdr/sessions/:id/open",
+  "/dispatch/herdr/options",
+  "/dispatch/herdr/tasks",
 ]);
 
 test("flag on: every unfilled route is 501 with a token, 401 without one and 403 off loopback", async () => {
@@ -139,7 +141,7 @@ test("a flag change takes effect on the next request, in both directions, with n
 
 test("the Herdr app routes need the herdr-workers preview on top of headless mode, read on each request", async () => {
   const herdr = HOME_DISPATCH_ROUTES.filter((r) => r.path.startsWith("/dispatch/herdr/"));
-  assert.equal(herdr.length, 4);
+  assert.equal(herdr.length, 6);
   const setHerdr = (enabled: boolean) => assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "herdr-workers", enabled }).ok, true);
 
   setFlag(true);

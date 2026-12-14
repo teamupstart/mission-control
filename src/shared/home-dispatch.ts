@@ -1080,6 +1080,8 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "POST", path: "/dispatch/herdr/answers", owner: "herdr-app" },
   { method: "GET", path: "/dispatch/herdr/requests/:reviewId", owner: "herdr-app" },
   { method: "POST", path: "/dispatch/herdr/sessions/:id/open", owner: "herdr-app" },
+  { method: "POST", path: "/dispatch/herdr/options", owner: "herdr-app" },
+  { method: "POST", path: "/dispatch/herdr/tasks", owner: "herdr-app" },
 ] as const;
 
 /* ---------------------------------------------------------------- step launcher facts */

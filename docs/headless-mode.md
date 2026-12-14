@@ -81,11 +81,12 @@ An item also carries the additive `model`, the friendly name of the model its li
 
 | Status | `code` | Meaning |
 | --- | --- | --- |
+| 400 or 403 | `caller_refused` | The `session` is not a registered home session (unregistered, or a worker), or `repo` names another repository. |
 | 404 | `unknown_session` | No task is bound to that worker session id. |
 | 403 | `not_dispatched_by_caller` | The worker's task was not dispatched by this session or its repository, or it is a dashboard task. |
 | 409 | `session_not_live` | The task exists but its worker session has ended, so there is no launch turn to read. |
 
-A missing or unregistered `session` is the same 400 or 403 every `/dispatch` read gives.
+`session` is required on this route, including from `mctl`: a missing one is a 400 without a `code`, because the query is refused before any caller is resolved.
 
 `GET /dispatch/tasks/{taskId}/intent?repo=` reads a task's live session's intent as the dashboard's Intent tab does (the Goal, its change history newest first, the opening request and the steering notes), and `POST` on the same path edits or reverts it with the body `PUT /api/sessions/:id/intent` takes (`{ objective, expectedObjectiveVersion }` or `{ revertChangeId, expectedObjectiveVersion }`, each with an optional `expectedChangeId`, the id of the newest History row read, which refuses the edit as stale when the text was rewritten under the same version). The edit runs the dashboard's own edit path, is logged with actor and surface `mctl`, and sends the session an intent notice; the reply carries the Goal, its change-log row and `notice` (`sent`, or `skipped` when the session cannot take messages). Both are behind the `editable-intent` preview flag as well as `headless-mode`, and answer only the command line: a home session is an agent and is refused with 403. See [The Intent tab (preview)](sessions.md#the-intent-tab-preview).
 

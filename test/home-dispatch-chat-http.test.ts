@@ -253,8 +253,12 @@ test("worker launch context: a home session reads the sections of a worker it di
   assert.equal(finished.status, 409);
   assert.equal(((await finished.json()) as { code: string }).code, "session_not_live");
   assert.equal((await get("/dispatch/workers/w-wlc-mine/launch-context")).status, 400);
-  // A worker is never a home session: it cannot read through this route either.
-  assert.equal((await get("/dispatch/workers/w-wlc-mine/launch-context?session=" + worker)).status, 403);
+  // `session` is required even for a repository-scoped command-line caller.
+  assert.equal((await get("/dispatch/workers/w-wlc-mine/launch-context?repo=" + encodeURIComponent(h.repo), cliHeaders)).status, 400);
+  // A worker is never a home session: it cannot read through this route either, and says why.
+  const asWorker = await get("/dispatch/workers/w-wlc-mine/launch-context?session=" + worker);
+  assert.equal(asWorker.status, 403);
+  assert.equal(((await asWorker.json()) as { code: string }).code, "caller_refused");
 });
 
 test("send: only a home session, only its own tasks, only a worker that can take a message, and never over 8,000 characters", async () => {

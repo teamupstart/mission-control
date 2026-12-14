@@ -300,29 +300,40 @@ export const launchContextHandler = (deps: HomeDispatchDeps, app: Hono): Handler
   return c.json(await launchContextFor(app, c, deps, gate.task, gate.session));
 };
 
-/** Why `GET /dispatch/workers/{id}/launch-context` refused, for a caller that branches on it. */
-export const WORKER_LAUNCH_CONTEXT_CODES = ["unknown_session", "not_dispatched_by_caller", "session_not_live"] as const;
+/** Why `GET /dispatch/workers/{id}/launch-context` refused. Every refusal below is emitted from this table. */
+export const WORKER_LAUNCH_CONTEXT_CODES = {
+  /** The caller is not a registered home session (unregistered, a worker, or another repository). */
+  callerRefused: "caller_refused",
+  unknownSession: "unknown_session",
+  notDispatchedByCaller: "not_dispatched_by_caller",
+  sessionNotLive: "session_not_live",
+} as const;
+type WorkerLaunchContextCode = (typeof WORKER_LAUNCH_CONTEXT_CODES)[keyof typeof WORKER_LAUNCH_CONTEXT_CODES];
+
+const refuse = (c: Context, status: 400 | 403 | 404 | 409, error: string, code: WorkerLaunchContextCode) => c.json({ error, code }, status);
 
 /**
  * `GET /dispatch/workers/{workerSessionId}/launch-context?session=` (headless mode): the same
  * sections for a worker named by its session id, which is what a dispatcher holds (a task id is
  * only its dispatch receipt). The id is resolved to the task bound to it, then reached under the
  * ordinary read rule, so a home session reads the workers it dispatched or that its repository
- * owns, and nothing else. Every refusal carries a stable `code` beside its words.
+ * owns, and nothing else. The caller is always a registered home session: `session` is required
+ * and the command line's `repo`-scoped access is not offered here. Every refusal after the query
+ * parses carries a stable `code` beside its `error` words.
  */
 export const workerLaunchContextHandler = (deps: HomeDispatchDeps, app: Hono): Handler => async (c) => {
   const query = HomeDispatchTranscriptQuerySchema.safeParse(c.req.query());
-  if (!query.success) return c.json({ error: "invalid query" }, 400);
+  if (!query.success || !query.data.session) return c.json({ error: "invalid query: session is required" }, 400);
   const outcome = await resolveCaller(deps, c, { sessionId: query.data.session, repo: query.data.repo });
-  if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
+  if (!outcome.ok) return refuse(c, outcome.status, outcome.error, WORKER_LAUNCH_CONTEXT_CODES.callerRefused);
   const workerId = c.req.param("workerSessionId") ?? "";
   // A task keeps its session id after the session ends, so a finished worker is still found.
   const task = deps.registry.listTasks().find((t) => t.sessionId === workerId);
-  if (!task) return c.json({ error: `no worker session ${workerId}`, code: "unknown_session" }, 404);
+  if (!task) return refuse(c, 404, `no worker session ${workerId}`, WORKER_LAUNCH_CONTEXT_CODES.unknownSession);
   const gate = reach(deps, outcome.resolved, task.id, false);
   if (!gate.ok) {
-    const code = gate.status === 403 ? "not_dispatched_by_caller" : "session_not_live";
-    return c.json({ error: gate.error, code }, gate.status);
+    const code = gate.status === 403 ? WORKER_LAUNCH_CONTEXT_CODES.notDispatchedByCaller : WORKER_LAUNCH_CONTEXT_CODES.sessionNotLive;
+    return refuse(c, gate.status, gate.error, code);
   }
   return c.json(await launchContextFor(app, c, deps, gate.task, gate.session));
 };

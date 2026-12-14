@@ -494,7 +494,7 @@ test.describe("Mark seen with more arrivals than one request takes", () => {
       const { arrivals } = route.request().postDataJSON() as { arrivals: { path: string; firstSeenAt: number }[] };
       requests.push({ size: arrivals.length, paths: arrivals.map((a) => a.path) });
       if (requests.length === 2) {
-        await route.fulfill({ status: 500, json: { error: "The database could not save which repositories were seen: database or disk is full" } });
+        await route.fulfill({ status: 500, json: { error: "The record of which repositories were seen could not be saved: database or disk is full" } });
         return;
       }
       for (const a of arrivals) marked.add(a.path);
@@ -1076,8 +1076,12 @@ test.describe("the trusted folder rows", () => {
     await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
     await dashboard.reload();
     const { table } = panes(dashboard);
+    // Rows are merged by spelling only once the folder view is known: before it answers, `repo` and
+    // `repo/` are drawn as two rows with their grant controls held. Count once it has.
+    await expect(table.getByRole("button", { name: new RegExp(`^${folder}, `) })).toBeVisible();
     const grantForeman = table.getByRole("button", { name: new RegExp(`^Grant: Foreman sends live for ${daemon.repo}/?$`) });
     await expect(grantForeman).toHaveCount(1);
+    await expect(grantForeman).toBeEnabled();
 
     await grantForeman.click();
     await expect.poll(async () => (await allowlist(daemon.baseURL, "foreman")).map((p) => p.replace(/\/$/, ""))).toEqual([folder, daemon.repo]);

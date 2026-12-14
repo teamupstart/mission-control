@@ -705,8 +705,9 @@ and the daemon logs the failure once; the arrival is recorded by the next walk t
 including when the first save after the upgrade is the one that fails, and across a restart
 before it succeeds.
 
-The record of arrivals, which of them you have marked seen, and the baseline
-(`repoIndex.firstSeen`) is kept on this machine only. Settings backups do not include it, and a restore never adds or clears
+The record of arrivals, which of them you have marked seen, and the baseline is kept on this
+machine only, in `repo-arrivals/state.json` in the state directory beside the repository scan
+cache, never in the database: walks run behind read-only requests, which must not write to it. Settings backups do not include it, and a restore never adds or clears
 tags. `GET /api/trust/folders` reports each covered repository's `firstSeenAt` while it is an
 arrival not yet marked seen, and null otherwise. No two arrivals are ever recorded at the same
 time: one found in the same millisecond as another is stamped a millisecond later. **Mark seen**

@@ -26,8 +26,8 @@ for (const name of ["MISSION_WORKSPACE_DIRS", "MISSION_WORKSPACE_DIR", "FLEET_WO
   delete process.env[name];
 }
 
-const { closeDb, deleteAppConfig, getAppConfig, openDb, setAppConfig } = await import("../src/server/db.ts");
-const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
+const { ARRIVALS_DIR, arrivalState, clearArrivalState, writeArrivalState } = await import("../src/server/repo-first-seen.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
@@ -139,7 +139,7 @@ test("a covered repository carries the time a walk found it arriving until that 
   // What a walk records when it finds `tools/cli` after one that did not (`repo-first-seen.ts`),
   // plus an arrival outside every trusted folder that Trust is not showing.
   const elsewhere = join(home, "elsewhere", "repo");
-  setAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen, {
+  writeArrivalState({
     arrivals: {
       [repoCli]: { at: 1_797_000_000_000, seen: false },
       [elsewhere]: { at: 1_796_000_000_000, seen: false },
@@ -147,7 +147,7 @@ test("a covered repository carries the time a walk found it arriving until that 
     known: [],
     reached: [],
   });
-  const storedArrivals = () => getAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen)?.arrivals;
+  const storedArrivals = () => arrivalState().arrivals;
   const seen = (body: unknown) => request("/api/trust/folders/arrivals/seen", "POST", body);
   try {
     const read = await (await folders("GET")).json() as TrustedFolderWriteResult;
@@ -184,14 +184,14 @@ test("a covered repository carries the time a walk found it arriving until that 
     assert.equal((await seen({ arrivals: [{ path: elsewhere, firstSeenAt: 1_796_000_000_000 }] })).status, 404);
     assert.equal(storedArrivals()![elsewhere]!.seen, false);
   } finally {
-    deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+    clearArrivalState();
   }
 });
 
 /** One unseen arrival in a trusted folder, recorded as a walk would record it. */
 async function withOneArrival(run: (seen: (body: unknown) => Promise<Response>) => Promise<void>): Promise<void> {
   assert.equal((await folders("POST", { path: code })).status, 200);
-  setAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen, {
+  writeArrivalState({
     arrivals: { [repoCli]: { at: 1_797_000_000_000, seen: false } },
     known: [],
     reached: [],
@@ -199,14 +199,14 @@ async function withOneArrival(run: (seen: (body: unknown) => Promise<Response>) 
   try {
     await run(async (body) => await request("/api/trust/folders/arrivals/seen", "POST", body));
   } finally {
-    deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+    clearArrivalState();
   }
 }
 
-const cliSeen = () => getAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen)?.arrivals[repoCli]?.seen;
+const cliSeen = () => arrivalState().arrivals[repoCli]?.seen;
 
 test("a repository cloned into a folder before it is trusted is not tagged when the folder is trusted; one cloned after is", async () => {
-  deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+  clearArrivalState();
   const before = join(code, "cloned-before-trust");
   const after = join(code, "cloned-after-trust");
   try {
@@ -215,7 +215,7 @@ test("a repository cloned into a folder before it is trusted is not tagged when 
     await listRepos({ rescan: true });
     git("init", "-q", before);
     assert.ok((await listRepos({ rescan: true })).includes(before));
-    assert.deepEqual(getAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen)?.arrivals, {}, "an arrival into an untrusted folder is not one");
+    assert.deepEqual(arrivalState().arrivals, {}, "an arrival into an untrusted folder is not one");
 
     // Trusting the folder now does not present the earlier clone as new.
     assert.equal((await folders("POST", { path: code })).status, 200);
@@ -231,12 +231,12 @@ test("a repository cloned into a folder before it is trusted is not tagged when 
   } finally {
     rmSync(before, { recursive: true, force: true });
     rmSync(after, { recursive: true, force: true });
-    deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+    clearArrivalState();
   }
 });
 
 test("a clone into a folder that is then trusted, with no scan in between, is not tagged", async () => {
-  deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+  clearArrivalState();
   const cloned = join(code, "cloned-then-trusted");
   try {
     setRepoIndexConfig({ directories: [{ path: "~/code" }] });
@@ -250,12 +250,12 @@ test("a clone into a folder that is then trusted, with no scan in between, is no
     assert.equal(read.folders[0]!.coveredRepos.find((c) => c.path === cloned)!.firstSeenAt, null);
   } finally {
     rmSync(cloned, { recursive: true, force: true });
-    deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+    clearArrivalState();
   }
 });
 
 test("a clone into a folder that is then trusted through a grant change, with no scan in between, is not tagged", async () => {
-  deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+  clearArrivalState();
   const cloned = join(code, "cloned-then-granted");
   try {
     setRepoIndexConfig({ directories: [{ path: "~/code" }] });
@@ -270,12 +270,12 @@ test("a clone into a folder that is then trusted through a grant change, with no
     assert.equal(read.folders[0]!.coveredRepos.find((c) => c.path === cloned)!.firstSeenAt, null);
   } finally {
     rmSync(cloned, { recursive: true, force: true });
-    deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+    clearArrivalState();
   }
 });
 
 test("a clone made while a folder is trusted stays new across untrusting and trusting it again, with no scan in between", async () => {
-  deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+  clearArrivalState();
   const cloned = join(code, "cloned-while-trusted");
   try {
     assert.equal((await folders("POST", { path: code })).status, 200);
@@ -288,7 +288,7 @@ test("a clone made while a folder is trusted stays new across untrusting and tru
     assert.equal(typeof read.folders[0]!.coveredRepos.find((c) => c.path === cloned)!.firstSeenAt, "number");
   } finally {
     rmSync(cloned, { recursive: true, force: true });
-    deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+    clearArrivalState();
   }
 });
 
@@ -298,20 +298,23 @@ async function shownArrivalAt(repo: string): Promise<number | null | undefined> 
   return read.folders.find((f) => f.path === code)?.coveredRepos.find((c) => c.path === repo)?.firstSeenAt;
 }
 
-/** Refuse writes to the arrival record, as a full disk would, for the length of `run`. */
+/**
+ * Refuse writes to the arrival record for the length of `run`, as a full disk or a read-only
+ * state directory would: its directory read-only, so the temporary file cannot be created. The
+ * database is untouched, so allowlist writes still land.
+ */
 async function withArrivalWritesRefused(run: () => Promise<void>): Promise<void> {
-  const db = openDb();
-  db.exec(`CREATE TRIGGER refuse_arrival_record BEFORE UPDATE ON app_config
-    WHEN NEW.key = '${APP_CONFIG_ENTRIES.repoIndexFirstSeen.key}' BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`);
+  mkdirSync(ARRIVALS_DIR, { recursive: true });
+  chmodSync(ARRIVALS_DIR, 0o555);
   try {
     await run();
   } finally {
-    db.exec("DROP TRIGGER IF EXISTS refuse_arrival_record");
+    chmodSync(ARRIVALS_DIR, 0o755);
   }
 }
 
 test("a clone made while a trusted folder is out of the index stays new across untrusting, re-indexing and trusting it again", async () => {
-  deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+  clearArrivalState();
   const cloned = join(code, "cloned-while-trusted-unindexed");
   try {
     assert.equal((await folders("POST", { path: code })).status, 200);
@@ -328,12 +331,12 @@ test("a clone made while a trusted folder is out of the index stays new across u
     assert.equal(typeof await shownArrivalAt(cloned), "number");
   } finally {
     rmSync(cloned, { recursive: true, force: true });
-    deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+    clearArrivalState();
   }
 });
 
 test("a clone made while an untrusted folder is out of the index is not tagged when the folder is trusted", async () => {
-  deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+  clearArrivalState();
   const cloned = join(code, "cloned-while-untrusted-unindexed");
   try {
     setRepoIndexConfig({ directories: [{ path: "~/code" }] });
@@ -347,12 +350,12 @@ test("a clone made while an untrusted folder is out of the index is not tagged w
     assert.equal(await shownArrivalAt(cloned), null);
   } finally {
     rmSync(cloned, { recursive: true, force: true });
-    deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+    clearArrivalState();
   }
 });
 
 test("a trust change whose walk cannot record what it found is refused and changes nothing, then goes ahead once it can", async () => {
-  deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+  clearArrivalState();
   const cloned = join(code, "cloned-before-refused-trust");
   try {
     setRepoIndexConfig({ directories: [{ path: "~/code" }] });
@@ -361,7 +364,7 @@ test("a trust change whose walk cannot record what it found is refused and chang
     await withArrivalWritesRefused(async () => {
       const res = await folders("POST", { path: code });
       assert.equal(res.status, 503);
-      assert.match(((await res.json()) as { error: string }).error, /could not be recorded \(database or disk is full\), so nothing was changed/);
+      assert.match(((await res.json()) as { error: string }).error, /could not be recorded \(EACCES[^)]*\), so nothing was changed/);
       assert.deepEqual(lists(), { foreman: [], workflows: [], inspector: [] });
     });
     // Writes work again: trusting walks first and records the clone as having landed untrusted.
@@ -369,13 +372,13 @@ test("a trust change whose walk cannot record what it found is refused and chang
     assert.equal(await shownArrivalAt(cloned), null);
   } finally {
     rmSync(cloned, { recursive: true, force: true });
-    deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+    clearArrivalState();
   }
 });
 
 test("stopping trust goes ahead when the arrival record cannot be saved, indexed or not", async (t) => {
   t.mock.method(console, "warn", () => {});
-  deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+  clearArrivalState();
   const cloned = join(code, "cloned-before-unsaved-untrust");
   try {
     // Indexed: the walk before the change cannot save, and trust is removed anyway.
@@ -408,13 +411,13 @@ test("stopping trust goes ahead when the arrival record cannot be saved, indexed
     });
   } finally {
     rmSync(cloned, { recursive: true, force: true });
-    deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+    clearArrivalState();
   }
 });
 
 test("a grant change that adds one folder and removes another removes it even when the arrival record cannot be saved", async (t) => {
   t.mock.method(console, "warn", () => {});
-  deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+  clearArrivalState();
   const other = join(home, "other-folder");
   const cloned = join(code, "cloned-before-mixed-change");
   mkdirSync(other, { recursive: true });
@@ -436,12 +439,12 @@ test("a grant change that adds one folder and removes another removes it even wh
   } finally {
     rmSync(cloned, { recursive: true, force: true });
     rmSync(other, { recursive: true, force: true });
-    deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+    clearArrivalState();
   }
 });
 
 test("a grant change that adds a partly unreadable folder and removes another removes it, and says why the addition was refused", async () => {
-  deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+  clearArrivalState();
   const other = join(home, "other-folder");
   const area = join(code, "area");
   mkdirSync(other, { recursive: true });
@@ -464,12 +467,12 @@ test("a grant change that adds a partly unreadable folder and removes another re
     chmodSync(area, 0o755);
     rmSync(area, { recursive: true, force: true });
     rmSync(other, { recursive: true, force: true });
-    deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+    clearArrivalState();
   }
 });
 
 test("trusting a folder below a directory that cannot be read is refused, naming that directory", async () => {
-  deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+  clearArrivalState();
   const tools = join(code, "tools");
   try {
     setRepoIndexConfig({ directories: [{ path: "~/code" }] });
@@ -484,12 +487,12 @@ test("trusting a folder below a directory that cannot be read is refused, naming
     assert.equal((await folders("POST", { path: tools })).status, 200);
   } finally {
     chmodSync(code, 0o755);
-    deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+    clearArrivalState();
   }
 });
 
 test("stopping trust in a folder below a directory that cannot be read goes ahead, and what landed there while trusted stays new", async () => {
-  deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+  clearArrivalState();
   const tools = join(code, "tools");
   const cloned = join(tools, "cloned-while-trusted-above-unreadable");
   const toolsArrivalAt = async (): Promise<number | null | undefined> => {
@@ -512,12 +515,12 @@ test("stopping trust in a folder below a directory that cannot be read goes ahea
   } finally {
     chmodSync(code, 0o755);
     rmSync(cloned, { recursive: true, force: true });
-    deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+    clearArrivalState();
   }
 });
 
 test("trusting a folder part of which cannot be read is refused, naming it; once readable it goes ahead", async () => {
-  deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+  clearArrivalState();
   const area = join(code, "area");
   mkdirSync(area, { recursive: true });
   try {
@@ -535,12 +538,12 @@ test("trusting a folder part of which cannot be read is refused, naming it; once
   } finally {
     chmodSync(area, 0o755);
     rmSync(area, { recursive: true, force: true });
-    deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+    clearArrivalState();
   }
 });
 
 test("stopping trust while part of the folder cannot be read goes ahead, and what landed there while trusted stays new", async () => {
-  deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+  clearArrivalState();
   const area = join(code, "area");
   const cloned = join(area, "cloned-while-trusted");
   mkdirSync(area, { recursive: true });
@@ -559,12 +562,12 @@ test("stopping trust while part of the folder cannot be read goes ahead, and wha
   } finally {
     chmodSync(area, 0o755);
     rmSync(area, { recursive: true, force: true });
-    deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+    clearArrivalState();
   }
 });
 
 test("stopping trust in a folder the depth limit reaches but not inside walks it as deep as walks went before", async () => {
-  deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+  clearArrivalState();
   const tools = join(code, "tools");
   const cloned = join(tools, "cloned-below-the-limit");
   const saved = process.env.MISSION_REPOS_MAX_DEPTH;
@@ -589,12 +592,12 @@ test("stopping trust in a folder the depth limit reaches but not inside walks it
     if (saved === undefined) delete process.env.MISSION_REPOS_MAX_DEPTH;
     else process.env.MISSION_REPOS_MAX_DEPTH = saved;
     rmSync(cloned, { recursive: true, force: true });
-    deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+    clearArrivalState();
   }
 });
 
 test("a clone made after the walk before stopping trust, but before trust is removed, stays new when the folder is trusted again", async () => {
-  deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+  clearArrivalState();
   const cloned = join(code, "cloned-between-walk-and-write");
   try {
     assert.equal((await folders("POST", { path: code })).status, 200);
@@ -610,12 +613,12 @@ test("a clone made after the walk before stopping trust, but before trust is rem
     assert.equal(typeof await shownArrivalAt(cloned), "number", "it landed while trusted");
   } finally {
     rmSync(cloned, { recursive: true, force: true });
-    deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+    clearArrivalState();
   }
 });
 
 test("a repository below the depth limit when trust was removed over an unreadable area stays new once the limit is raised", async () => {
-  deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+  clearArrivalState();
   const area = join(code, "area");
   const cloned = join(area, "cloned-below-the-limit");
   const saved = process.env.MISSION_REPOS_MAX_DEPTH;
@@ -640,7 +643,7 @@ test("a repository below the depth limit when trust was removed over an unreadab
     else process.env.MISSION_REPOS_MAX_DEPTH = saved;
     chmodSync(area, 0o755);
     rmSync(area, { recursive: true, force: true });
-    deleteAppConfig(APP_CONFIG_ENTRIES.repoIndexFirstSeen);
+    clearArrivalState();
   }
 });
 
@@ -667,20 +670,14 @@ test("one Mark seen takes at most 10,000 arrivals: 10,000 are marked, 10,001 are
 
 test("a Mark seen whose write fails answers 500 with the reason, and the arrival stays unseen", async () => {
   await withOneArrival(async (seen) => {
-    const db = openDb();
-    // The database refuses this write, as a full disk or a locked file would.
-    db.exec(`CREATE TRIGGER refuse_arrivals_seen BEFORE UPDATE ON app_config
-      WHEN NEW.key = '${APP_CONFIG_ENTRIES.repoIndexFirstSeen.key}' BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`);
-    try {
+    await withArrivalWritesRefused(async () => {
       const res = await seen({ arrivals: [{ path: repoCli, firstSeenAt: 1_797_000_000_000 }] });
       assert.equal(res.status, 500);
-      assert.deepEqual(await res.json(), { error: "The database could not save which repositories were seen: database or disk is full" });
+      assert.match(((await res.json()) as { error: string }).error, /^The record of which repositories were seen could not be saved: EACCES/);
       assert.equal(cliSeen(), false);
       const read = await (await folders("GET")).json() as TrustedFolderWriteResult;
       assert.equal(read.folders[0]!.coveredRepos.find((c) => c.path === repoCli)!.firstSeenAt, 1_797_000_000_000, "still tagged");
-    } finally {
-      db.exec("DROP TRIGGER IF EXISTS refuse_arrivals_seen");
-    }
+    });
     // Once writes work, the same request marks it.
     assert.equal((await seen({ arrivals: [{ path: repoCli, firstSeenAt: 1_797_000_000_000 }] })).status, 200);
     assert.equal(cliSeen(), true);

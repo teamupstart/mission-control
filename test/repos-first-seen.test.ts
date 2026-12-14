@@ -14,11 +14,13 @@
 // operator to ignore the tag.
 import { after, beforeEach, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { invalidateReposCache, listReposScan } from "../src/server/repos.ts";
 import {
+  ARRIVALS_DIR,
   arrivalState,
+  clearArrivalState,
   markArrivalsSeen,
   nextArrivalState,
   repoFirstSeen,
@@ -26,8 +28,6 @@ import {
   withArrivalsSeen,
 } from "../src/server/repo-first-seen.ts";
 import { setRepoIndexConfig } from "../src/server/repo-index.ts";
-import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
-import { openDb } from "../src/server/db.ts";
 import { STATE_DIR } from "../src/server/config.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -44,7 +44,7 @@ const SNAPSHOT = join(STATE_DIR, "repo-index-cache.json");
 
 beforeEach(() => {
   for (const name of WORKSPACE_ENV_NAMES) delete process.env[name];
-  openDb().prepare("DELETE FROM app_config WHERE key = ?").run(APP_CONFIG_ENTRIES.repoIndexFirstSeen.key);
+  clearArrivalState();
   invalidateReposCache();
 });
 
@@ -55,6 +55,18 @@ after(() => {
     else process.env[name] = value;
   }
 });
+
+const ARRIVALS_STATE = join(ARRIVALS_DIR, "state.json");
+
+/** Make the arrival record impossible to write, as a full disk or a read-only state directory would. */
+function refuseArrivalWrites(): void {
+  mkdirSync(ARRIVALS_DIR, { recursive: true });
+  chmodSync(ARRIVALS_DIR, 0o555);
+}
+
+function allowArrivalWrites(): void {
+  if (existsSync(ARRIVALS_DIR)) chmodSync(ARRIVALS_DIR, 0o755);
+}
 
 /** A throwaway indexed directory, realpath'd, indexed alone. Each test walks a key of its own. */
 function indexedWorkspace(names: string[]): string {
@@ -490,12 +502,10 @@ test("an unseen arrival keeps its time while a lowered depth limit hides it, and
 test("a record that cannot be written is reported once, never fails the scan, and the arrival is recorded once it can be", async (t: TestContext) => {
   const root = indexedWorkspace(["alpha"]);
   const warn = t.mock.method(console, "warn", () => {});
-  const db = openDb();
   // A baseline first, so the clone below is an arrival.
   await rescan();
-  // Then the database refuses this record's writes, as a full disk or a locked file would.
-  db.exec(`CREATE TRIGGER refuse_first_seen BEFORE UPDATE ON app_config
-    WHEN NEW.key = '${APP_CONFIG_ENTRIES.repoIndexFirstSeen.key}' BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`);
+  // Then the record cannot be written, as with a full disk or a read-only state directory.
+  refuseArrivalWrites();
   const cloned = join(root, "cloned");
   try {
     makeRepo(cloned);
@@ -504,14 +514,14 @@ test("a record that cannot be written is reported once, never fails the scan, an
     assert.deepEqual(repoFirstSeen(), {});
     const reports = warn.mock.calls.map((call) => String(call.arguments[0])).filter((line) => line.includes("Trust will not tag them new"));
     assert.equal(reports.length, 1);
-    assert.match(reports[0]!, /^\[repos\] could not record newly found repositories, so Trust will not tag them new: database or disk is full/);
+    assert.match(reports[0]!, /^\[repos\] could not record newly found repositories, so Trust will not tag them new: EACCES/);
 
     // The same failure again is not logged again.
     makeRepo(join(root, "another"));
     assert.ok((await rescan()).repos.includes(join(root, "another")));
     assert.equal(warn.mock.calls.filter((call) => String(call.arguments[0]).includes("Trust will not tag them new")).length, 1);
   } finally {
-    db.exec("DROP TRIGGER IF EXISTS refuse_first_seen");
+    allowArrivalWrites();
   }
   try {
     // The baseline was never updated either, so the first walk that can save still finds both new.
@@ -715,7 +725,7 @@ test("after the upgrade that brings this in, the scan the previous daemon persis
     // The previous build's last scan, persisted as every build persists it; it keeps no record.
     await rescan();
     await waitForSnapshotWith(join(root, "alpha"));
-    openDb().prepare("DELETE FROM app_config WHERE key = ?").run(APP_CONFIG_ENTRIES.repoIndexFirstSeen.key);
+    clearArrivalState();
     // Cloned after that scan, then the upgraded daemon starts and walks for the first time.
     const cloned = join(root, "cloned-across-the-upgrade");
     makeRepo(cloned);
@@ -732,26 +742,24 @@ test("after the upgrade that brings this in, the scan the previous daemon persis
 test("after the upgrade, a first save that fails keeps the previous daemon's scan as the baseline for the retry", async (t: TestContext) => {
   const root = indexedWorkspace(["alpha"]);
   const warn = t.mock.method(console, "warn", () => {});
-  const db = openDb();
   try {
     rmSync(SNAPSHOT, { force: true });
     // The previous build's last scan, persisted; it keeps no record.
     await rescan();
     await waitForSnapshotWith(join(root, "alpha"));
-    db.prepare("DELETE FROM app_config WHERE key = ?").run(APP_CONFIG_ENTRIES.repoIndexFirstSeen.key);
+    clearArrivalState();
     const cloned = join(root, "cloned-across-the-upgrade");
     makeRepo(cloned);
-    // The upgraded daemon's first save is refused: there is no row yet, so it is an insert.
-    db.exec(`CREATE TRIGGER refuse_first_state BEFORE INSERT ON app_config
-      WHEN NEW.key = '${APP_CONFIG_ENTRIES.repoIndexFirstSeen.key}' BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`);
+    // The upgraded daemon's first save is refused: there is no record yet.
+    refuseArrivalWrites();
     const upgraded = await import(`../src/server/repos.ts?first-seen-upgrade-retry-${Date.now()}`) as typeof import("../src/server/repos.ts");
     try {
       const scan = await upgraded.listReposScan({ rescan: true });
       assert.deepEqual(scan.repos, [join(root, "alpha"), cloned], "the scan answers while the save fails");
-      assert.equal(openDb().prepare("SELECT 1 FROM app_config WHERE key = ?").get(APP_CONFIG_ENTRIES.repoIndexFirstSeen.key), undefined);
+      assert.equal(existsSync(ARRIVALS_STATE), false);
       assert.equal(warn.mock.calls.filter((call) => String(call.arguments[0]).includes("Trust will not tag them new")).length, 1);
     } finally {
-      db.exec("DROP TRIGGER IF EXISTS refuse_first_state");
+      allowArrivalWrites();
     }
     // Saving works again. The walk just done already lists the clone, so it must not become the
     // baseline: the previous daemon's scan still is, and the clone is still an arrival.
@@ -759,7 +767,7 @@ test("after the upgrade, a first save that fails keeps the previous daemon's sca
     assert.deepEqual(Object.keys(repoFirstSeen()), [cloned]);
     assert.equal(repoFirstSeen()[cloned]!.seen, false);
   } finally {
-    db.exec("DROP TRIGGER IF EXISTS refuse_first_state");
+    allowArrivalWrites();
     rmSync(SNAPSHOT, { force: true });
     rmSync(root, { recursive: true, force: true });
   }
@@ -768,26 +776,24 @@ test("after the upgrade, a first save that fails keeps the previous daemon's sca
 test("after the upgrade, a failed first save survives a restart: the retry still uses the previous daemon's scan", async (t: TestContext) => {
   const root = indexedWorkspace(["alpha"]);
   t.mock.method(console, "warn", () => {});
-  const db = openDb();
   try {
     rmSync(SNAPSHOT, { force: true });
     // The previous build's last scan, persisted; it keeps no record.
     await rescan();
     await waitForSnapshotWith(join(root, "alpha"));
-    db.prepare("DELETE FROM app_config WHERE key = ?").run(APP_CONFIG_ENTRIES.repoIndexFirstSeen.key);
+    clearArrivalState();
     const cloned = join(root, "cloned-across-the-upgrade");
     makeRepo(cloned);
     // The upgraded daemon's first save is refused, and the scan that found the clone is persisted.
-    db.exec(`CREATE TRIGGER refuse_first_state BEFORE INSERT ON app_config
-      WHEN NEW.key = '${APP_CONFIG_ENTRIES.repoIndexFirstSeen.key}' BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`);
+    refuseArrivalWrites();
     const upgraded = await import(`../src/server/repos.ts?first-seen-upgrade-restart-a-${Date.now()}`) as typeof import("../src/server/repos.ts");
     try {
       assert.ok((await upgraded.listReposScan({ rescan: true })).repos.includes(cloned));
       await waitForSnapshotWith(cloned);
     } finally {
-      db.exec("DROP TRIGGER IF EXISTS refuse_first_state");
+      allowArrivalWrites();
     }
-    assert.equal(db.prepare("SELECT 1 FROM app_config WHERE key = ?").get(APP_CONFIG_ENTRIES.repoIndexFirstSeen.key), undefined);
+    assert.equal(existsSync(ARRIVALS_STATE), false);
 
     // Restarted before any save succeeded: nothing in memory, and the persisted scan lists the
     // clone. The clone must still be an arrival when the restarted daemon saves.
@@ -797,7 +803,7 @@ test("after the upgrade, a failed first save survives a restart: the retry still
     assert.equal(repoFirstSeen()[cloned]!.seen, false);
     assert.ok(!Object.hasOwn(repoFirstSeen(), join(root, "alpha")), "what the previous daemon saw is not an arrival");
   } finally {
-    db.exec("DROP TRIGGER IF EXISTS refuse_first_state");
+    allowArrivalWrites();
     rmSync(SNAPSHOT, { force: true });
     rmSync(root, { recursive: true, force: true });
   }

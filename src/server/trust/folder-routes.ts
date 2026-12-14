@@ -112,7 +112,7 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
       markArrivalsSeen(parsed.data.arrivals);
     } catch (error) {
       // Nothing was marked: the arrivals stay new, and the pane says the save failed.
-      return c.json({ error: `The database could not save which repositories were seen: ${error instanceof Error ? error.message : String(error)}` }, 500);
+      return c.json({ error: `The record of which repositories were seen could not be saved: ${error instanceof Error ? error.message : String(error)}` }, 500);
     }
     return c.json(await folderView());
   });

@@ -39,10 +39,58 @@
 //
 // This is the only arrival signal: later work that wants another one reads this record rather
 // than tracking arrivals of its own.
-import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
-import { getAppConfig, hasAppConfigRow, setAppConfig } from "./db.ts";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { z } from "zod";
+import { STATE_DIR } from "./config.ts";
 
-const ENTRY = APP_CONFIG_ENTRIES.repoIndexFirstSeen;
+/**
+ * Where the record lives: a file in the state directory, beside the scan snapshot it is folded
+ * from, and never in SQLite. Every walk can write it, and walks run behind reads - a read-only
+ * MCP task tool resolving a repository, Settings showing the index - which must not write to
+ * the database. It describes this machine's disk, so like the snapshot it is outside settings
+ * backups, and a restore from another installation never adds or clears a tag. In a directory of
+ * its own, so a write is a rename within it.
+ */
+export const ARRIVALS_DIR = join(STATE_DIR, "repo-arrivals");
+const ARRIVALS_PATH = join(ARRIVALS_DIR, "state.json");
+
+const ArrivalStateSchema = z.strictObject({
+  arrivals: z.record(z.string(), z.strictObject({ at: z.number(), seen: z.boolean() })),
+  known: z.array(z.string()),
+  reached: z.array(z.strictObject({ root: z.string(), maxDepth: z.number().int().nonnegative().nullable() })),
+  unsearched: z.array(z.string()).optional(),
+  trustedWhenUnsearched: z.array(z.string()).optional(),
+  lastAt: z.number().optional(),
+});
+
+/** Whether a record has been written: none on a fresh install, or before the first save. */
+function hasRecord(): boolean {
+  return existsSync(ARRIVALS_PATH);
+}
+
+/**
+ * Replace the record, synchronously and atomically: a temporary file in the same directory,
+ * renamed over the record, so a reader never sees half of one. A failed write throws, and the
+ * record is as it was.
+ */
+export function writeArrivalState(state: ArrivalState): void {
+  mkdirSync(ARRIVALS_DIR, { recursive: true, mode: 0o700 });
+  const temporary = join(ARRIVALS_DIR, `state.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(temporary, `${JSON.stringify(state)}\n`, { mode: 0o600 });
+    renameSync(temporary, ARRIVALS_PATH);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
+}
+
+/** Remove the record, as if nothing had been walked: tests, and nothing else. */
+export function clearArrivalState(): void {
+  rmSync(ARRIVALS_PATH, { force: true });
+}
 
 /** One recorded arrival: when a walk first found it, and whether the operator has marked it seen. */
 export interface RepoArrival {
@@ -59,7 +107,7 @@ export interface WalkedRoot {
   maxDepth: number | null;
 }
 
-/** Everything the arrival tag is worked out from, stored whole as `repoIndex.firstSeen`. */
+/** Everything the arrival tag is worked out from, stored whole in `ARRIVALS_DIR`. */
 export interface ArrivalState {
   arrivals: RepoFirstSeen;
   /** Every repository a walk has listed and that no walk has since found gone from disk. Sorted. */
@@ -89,7 +137,13 @@ export interface ArrivalState {
 
 /** The stored state, or an empty one - no baseline - when it is missing or unreadable. */
 export function arrivalState(): ArrivalState {
-  const parsed = ENTRY.schema.safeParse(getAppConfig(ENTRY));
+  let raw: unknown = null;
+  try {
+    raw = JSON.parse(readFileSync(ARRIVALS_PATH, "utf8"));
+  } catch {
+    // Missing or unreadable: no record.
+  }
+  const parsed = ArrivalStateSchema.safeParse(raw);
   return parsed.success ? compact(parsed.data) : { arrivals: {}, known: [], reached: [] };
 }
 
@@ -285,11 +339,11 @@ export function recordWalk(
   seed: BaselineSeed | null = null,
   blocked: readonly string[] = [],
 ): void {
-  const stored = hasAppConfigRow(ENTRY);
+  const stored = hasRecord();
   const base = stored ? arrivalState() : seed ? seededState(seed) : { arrivals: {}, known: [], reached: [] };
   const next = nextArrivalState(base, repos, walked, at, arrivalTrustSource(), blocked);
-  if (next) setAppConfig(ENTRY, next);
-  else if (!stored) setAppConfig(ENTRY, base);
+  if (next) writeArrivalState(next);
+  else if (!stored) writeArrivalState(base);
 }
 
 /**
@@ -301,7 +355,7 @@ export function markTrustedWhenUnsearched(dirs: readonly string[]): void {
   if (dirs.length === 0) return;
   const state = arrivalState();
   const next = compact({ ...state, trustedWhenUnsearched: [...new Set([...(state.trustedWhenUnsearched ?? []), ...dirs])] });
-  if (JSON.stringify(next) !== JSON.stringify(state)) setAppConfig(ENTRY, next);
+  if (JSON.stringify(next) !== JSON.stringify(state)) writeArrivalState(next);
 }
 
 /** An arrival as the pane showed it: the repository, and the time it was drawn with. */
@@ -337,7 +391,7 @@ export function markArrivalsSeen(shown: readonly ShownArrival[]): number {
   const state = arrivalState();
   const arrivals = withArrivalsSeen(state.arrivals, shown);
   if (!arrivals) return 0;
-  setAppConfig(ENTRY, { ...state, arrivals });
+  writeArrivalState({ ...state, arrivals });
   return Object.keys(arrivals).filter((path) => arrivals[path]!.seen && !state.arrivals[path]!.seen).length;
 }
 

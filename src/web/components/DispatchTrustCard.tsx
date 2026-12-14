@@ -9,7 +9,12 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { TrustedRepositoryOffer } from "@shared/trusted-folders.ts";
 import * as api from "../lib/api.ts";
-import { trustFolderButtonLabel, trustRepositoryButtonLabel } from "../lib/dispatch-trust.ts";
+import {
+  folderPressMessage,
+  folderPressOutcome,
+  trustFolderButtonLabel,
+  trustRepositoryButtonLabel,
+} from "../lib/dispatch-trust.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { useRepositoryTrustOffers } from "../useRepositoryTrustOffers.ts";
 
@@ -136,30 +141,19 @@ export function DispatchTrustCard({
     const target = repoRoot;
     setPending(which);
     setRefusal(null);
-    // A folder grant trusts everything under the folder, so it is made only for the folder and
-    // count the operator was shown. The offer on screen can be older than the folder (a refresh
-    // that failed keeps the last good answer, and the daemon's cached scan predates a fresh
-    // clone), so it is read again first against a new scan. A changed folder or count writes
-    // nothing: the card shows the new offer, and the operator presses again. A count the new
-    // scan could not establish cannot confirm one, so it writes nothing either.
+    // A folder grant trusts everything under the folder, so the offer on screen is checked
+    // against a fresh scan first (it can be older than the folder: a failed refresh keeps the
+    // last good answer, and the daemon's cached scan predates a fresh clone). The decision is
+    // `folderPressOutcome`'s; this only fetches and applies it.
     if (which === "folder") {
       const shown = folder;
-      const fresh = await api.fetchRepositoryTrustOffer(target, { fresh: true });
-      if (!fresh.ok || (fresh.view.folder !== null && fresh.view.folder.repoCount === null && shown?.repoCount !== null)) {
+      const outcome = folderPressOutcome(shown, await api.fetchRepositoryTrustOffer(target, { fresh: true }));
+      if (outcome.kind !== "trust") {
         setPending(null);
-        setRefusal({ repoRoot: target, message: `Could not confirm what ${shown?.displayPath ?? "the folder"} covers right now, so nothing was trusted. Try again.` });
-        return;
-      }
-      const now = fresh.view.folder;
-      if (!shown || !now || now.path !== shown.path || now.repoCount !== shown.repoCount) {
-        setPending(null);
-        setRevalidated({ repoRoot: target, offer: fresh.view, basis: upstreamOffer });
-        setRefusal({
-          repoRoot: target,
-          message: now
-            ? `${now.displayPath} now covers ${now.repoCount === null ? "an unknown number of" : now.repoCount} ${now.repoCount === 1 ? "repository" : "repositories"}, so nothing was trusted yet. Press the folder button again to trust it.`
-            : "That folder can no longer be offered, so nothing was trusted.",
-        });
+        if (outcome.kind === "changed" || outcome.kind === "withdrawn") {
+          setRevalidated({ repoRoot: target, offer: outcome.offer, basis: upstreamOffer });
+        }
+        setRefusal({ repoRoot: target, message: folderPressMessage(outcome, shown?.displayPath ?? null)! });
         return;
       }
     }

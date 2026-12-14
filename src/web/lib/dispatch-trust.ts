@@ -125,6 +125,95 @@ export function resolveTrustDraft<T extends DispatchTrustDraft>(
   return { draft: { ...draft, repoRoot, extraRepoRoots }, offers };
 }
 
+/** The press-time fresh offer read, as `fetchRepositoryTrustOffer` answers it. */
+export type FolderPressRead =
+  | { ok: true; view: TrustedRepositoryOffer }
+  | { ok: false; error: string; status?: number };
+
+/**
+ * What pressing a folder button does, decided from the folder the card showed and the fresh read
+ * taken at the press. A folder grant trusts everything under the folder, so it is made only for
+ * the folder and count the operator was shown:
+ *
+ * - `trust`: the fresh read names the same folder with the same count (both unknown included:
+ *   the card offered no count, so there is none to contradict).
+ * - `unconfirmed`: the read failed, or the fresh scan could not count a folder the card showed a
+ *   count for. Nothing is trusted and the shown offer stays. `reason` is the read's own error, or
+ *   null when the read answered but could not count. `transient` says whether pressing again
+ *   could plausibly succeed.
+ * - `changed`: a different folder or count. Nothing is trusted; the card shows `offer` instead.
+ * - `withdrawn`: no folder is offered any more. Nothing is trusted; the card shows `offer`, which
+ *   has no folder button.
+ */
+export type FolderPressOutcome =
+  | { kind: "trust" }
+  | { kind: "unconfirmed"; reason: string | null; transient: boolean; reachedDaemon: boolean }
+  | { kind: "changed"; offer: TrustedRepositoryOffer }
+  | { kind: "withdrawn"; offer: TrustedRepositoryOffer };
+
+export function folderPressOutcome(shown: TrustedFolderOffer | null, fresh: FolderPressRead): FolderPressOutcome {
+  if (!fresh.ok) {
+    return {
+      kind: "unconfirmed",
+      reason: fresh.error,
+      transient: transientReadFailure(fresh.status),
+      reachedDaemon: fresh.status !== undefined,
+    };
+  }
+  const now = fresh.view.folder;
+  if (now === null) return { kind: "withdrawn", offer: fresh.view };
+  const shownCounted = shown !== null && shown.repoCount !== null;
+  if (now.repoCount === null && shownCounted) {
+    return { kind: "unconfirmed", reason: null, transient: true, reachedDaemon: true };
+  }
+  if (shown === null || now.path !== shown.path || now.repoCount !== shown.repoCount) {
+    return { kind: "changed", offer: fresh.view };
+  }
+  return { kind: "trust" };
+}
+
+/**
+ * Whether a failed read could clear on its own: no answer at all (a dropped connection or a
+ * timeout), the daemon busy or unable to ask git (5xx), or a timeout or rate limit it reported.
+ * A refusal about the path or the feature (400, 403, 404) answers the same way on every press.
+ */
+function transientReadFailure(status: number | undefined): boolean {
+  return status === undefined || status >= 500 || status === 408 || status === 429;
+}
+
+/**
+ * The sentence the card shows for a press that trusted nothing, or null for `trust`. `shownName`
+ * is the folder as the card named it. A failure carries its own reason, so a refusal that will
+ * not clear on a retry says why instead of asking the operator to keep pressing.
+ */
+export function folderPressMessage(outcome: FolderPressOutcome, shownName: string | null): string | null {
+  switch (outcome.kind) {
+    case "trust":
+      return null;
+    case "withdrawn":
+      return "That folder can no longer be offered, so nothing was trusted.";
+    case "changed": {
+      const now = outcome.offer.folder!;
+      const count = now.repoCount === null ? "an unknown number of" : String(now.repoCount);
+      const noun = now.repoCount === 1 ? "repository" : "repositories";
+      return `${now.displayPath} now covers ${count} ${noun}, so nothing was trusted yet. Press the folder button again to trust it.`;
+    }
+    case "unconfirmed": {
+      const lead = `Could not confirm what ${shownName ?? "the folder"} covers right now, so nothing was trusted.`;
+      const detail = outcome.reason === null
+        ? " The folder could not be counted."
+        : outcome.reachedDaemon
+          ? ` The daemon answered: ${withoutTrailingPeriod(outcome.reason)}.`
+          : ` The request did not reach the daemon (${withoutTrailingPeriod(outcome.reason)}).`;
+      return `${lead}${detail}${outcome.transient ? " Try again." : ""}`;
+    }
+  }
+}
+
+function withoutTrailingPeriod(text: string): string {
+  return text.trim().replace(/\.+$/, "");
+}
+
 /** `1 repository`, `2 repositories`. */
 function repositoryCount(count: number): string {
   return count === 1 ? "1 repository" : `${count} repositories`;

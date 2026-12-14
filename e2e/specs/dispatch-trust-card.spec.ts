@@ -1452,3 +1452,37 @@ test("a folder shown without a count is trusted as shown when the fresh scan sti
   await expect.poll(() => allowlists(daemon)).toEqual({ foreman: [code], workflows: [code], inspector: [code] });
   expect(reads).toBeGreaterThanOrEqual(2);
 });
+
+test("a press-time read the daemon refuses shows its reason and does not ask to try again", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await turnOnTrustedFolders(dashboard, daemon);
+  // The preview turned off while the dialog was open: the gate answers the same on every press.
+  await dashboard.route(
+    (url) => url.pathname === "/api/trust/repositories" && url.searchParams.get("fresh") === "1",
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      await route.fulfill({
+        status: 404,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "This feature is disabled.", feature: "trusted-folders" }),
+      });
+    },
+  );
+
+  const dialog = await fillDispatch(dashboard, beta, "Add a changelog entry for the new flag.");
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  const shown = card.getByRole("button", { name: FOLDER_BUTTON });
+  await expect(shown).toBeVisible();
+
+  await shown.click();
+
+  const alert = card.getByRole("alert");
+  await expect(alert).toHaveText(
+    `Could not confirm what ${code} covers right now, so nothing was trusted. The daemon answered: This feature is disabled.`,
+  );
+  await expect(alert).not.toContainText("Try again");
+  expect(await allowlists(daemon)).toEqual({ foreman: [], workflows: [], inspector: [] });
+});

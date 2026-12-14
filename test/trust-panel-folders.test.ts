@@ -455,7 +455,7 @@ test("an unsafe or drifted folder row says so", () => {
   assert.match(drifted, /now resolves to \/Volumes\/dev\/code/);
 });
 
-function confirmHtml(over: Partial<TrustedFolderView> = {}, coverageUnknown = false): string {
+function confirmHtml(over: Partial<TrustedFolderView> = {}, coverageUnknown = false, coverageMayBeOutdated = false): string {
   const api = `${CODE}/api`;
   const web = `${CODE}/web`;
   const code = folder(CODE, [api, web], over);
@@ -469,6 +469,7 @@ function confirmHtml(over: Partial<TrustedFolderView> = {}, coverageUnknown = fa
     onKeep: () => {},
     onCancel: () => {},
     coverageUnknown,
+    coverageMayBeOutdated,
   }));
 }
 
@@ -492,6 +493,28 @@ test("the live-sessions sentence appears only when Foreman or Workflows is actua
   assert.doesNotMatch(inspectorOnly, /stop getting live Foreman answers/);
   // Who is inside is unknown: the sentence stays, since it may well apply.
   assert.match(confirmHtml({ coveredRepos: [] }, true), /stop getting live Foreman answers and Live repairs/);
+  // Only the capability this removal stops is named.
+  const foremanOnly = confirmHtml({ grants: { foreman: true, workflows: false, inspector: false } });
+  assert.match(foremanOnly, /stop getting live Foreman answers from their next prompt/);
+  assert.doesNotMatch(foremanOnly, /Live repairs/);
+  const workflowsOnly = confirmHtml({ grants: { foreman: false, workflows: true, inspector: false } });
+  assert.match(workflowsOnly, /stop getting Live repairs from their next prompt/);
+  assert.doesNotMatch(workflowsOnly, /live Foreman answers/);
+});
+
+test("after a failed refresh the confirmation still names who it knows of, and says the list may be incomplete", () => {
+  const html = confirmHtml({}, false, true);
+  assert.match(html, /Loses all trust: .*api/);
+  assert.match(html, /The newest read of the folders failed, so this list may be missing repositories/);
+  assert.doesNotMatch(confirmHtml(), /The newest read of the folders failed/);
+});
+
+test("Keep each names any repository it cannot reach because the index does not list it", () => {
+  // `web` holds its own YOLO merges, so it has a row, but the index does not list it: Keep each
+  // converts only what the daemon's scan finds, so `web` loses the folder's grants either way.
+  const html = confirmHtml({ coveredRepos: [{ path: `${CODE}/api`, firstSeenAt: null }] });
+  assert.match(html, /Keep each as its own grant does not reach .*web.*: it is outside the indexed directories, so it loses the folder(&#x27;|')s grants either way/);
+  assert.doesNotMatch(confirmHtml(), /does not reach/);
 });
 
 test("Keep each names only the grants the folder gives, which are the entries it creates", () => {

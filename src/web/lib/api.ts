@@ -1262,6 +1262,8 @@ export async function changeTrustGrants(changes: TrustGrantChanges["changes"]): 
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ changes }),
+      // Answer and body together, so a stalled change ends as a refusal and an add can finish.
+      signal: AbortSignal.timeout(TRUSTED_FOLDERS_REQUEST_TIMEOUT_MS),
     });
     const data = await res.json().then((body: { lists?: TrustGrantChangesResult["lists"]; error?: string }) => body, () => null);
     if (!res.ok) return { ok: false, error: data?.error ?? `HTTP ${res.status}`, status: res.status };

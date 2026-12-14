@@ -217,6 +217,7 @@ export function FolderRevokeConfirm({
   onKeep,
   onCancel,
   coverageUnknown = false,
+  coverageMayBeOutdated = false,
 }: {
   folder: TrustedFolderView;
   /** Every repository row in the matrix, nested or not; the ones `folder` covers are read. */
@@ -232,6 +233,11 @@ export function FolderRevokeConfirm({
    * nothing", so the confirmation says it does not know instead.
    */
   coverageUnknown?: boolean;
+  /**
+   * The newest read of the folders failed, so the retained view may miss repositories the index
+   * has gained since. The lists are still drawn, with a note that they may be incomplete.
+   */
+  coverageMayBeOutdated?: boolean;
 }): React.JSX.Element {
   const shown = folder.displayPath;
   const { lose, partial, keep } = coverageUnknown
@@ -243,10 +249,15 @@ export function FolderRevokeConfirm({
   const canKeep = !coverageUnknown && lose.length + partial.length > 0 && !folder.unsafe;
   // Sessions only stop getting live Foreman answers or Live repairs where Foreman or Workflows is
   // actually lost - not where only GitHub Inspector goes, or every repository keeps its grants.
-  const liveGrants = (["foreman", "workflows"] as const).filter((g) => folder.grants[g]);
-  const losesLive = liveGrants.length > 0 && (
-    coverageUnknown || lose.length > 0 || partial.some(({ grants }) => grants.some((g) => g === "foreman" || g === "workflows"))
+  const stops = (grant: "foreman" | "workflows"): boolean => folder.grants[grant] && (
+    coverageUnknown || lose.length > 0 || partial.some(({ grants }) => grants.includes(grant))
   );
+  const stopped = [stops("foreman") && "live Foreman answers", stops("workflows") && "Live repairs"]
+    .filter((x): x is string => Boolean(x));
+  // G. Keep each converts only repositories the daemon's scan lists, so any other repository the
+  // confirmation counts loses the folder's grants either way - said, so Keep does not promise it.
+  const indexed = new Set(folder.coveredRepos.map((c) => stripTrailingSlash(c.path)));
+  const unreached = [...lose, ...partial.map((p) => p.repo)].filter((repo) => !indexed.has(stripTrailingSlash(repo)));
   // Keep each converts the folder into an entry per repository in each list that holds the folder.
   const keptGrants = TRUSTED_FOLDER_GRANTS.filter((g) => folder.grants[g]).map((g) => FOLDER_GRANT_NAMES[g]);
   return (
@@ -286,8 +297,21 @@ export function FolderRevokeConfirm({
       ) : (
         lose.length + partial.length + keep.length === 0 && <p>No indexed repository is inside it.</p>
       )}
-      {losesLive && (
-        <p>Sessions running there stop getting live Foreman answers and Live repairs from their next prompt.</p>
+      {coverageMayBeOutdated && !coverageUnknown && (
+        <p>
+          The newest read of the folders failed, so this list may be missing repositories added
+          inside {shown} since. Every repository inside it loses the trust this folder gives.
+        </p>
+      )}
+      {stopped.length > 0 && (
+        <p>Sessions running there stop getting {stopped.join(" and ")} from their next prompt.</p>
+      )}
+      {canKeep && unreached.length > 0 && (
+        <p>
+          Keep each as its own grant does not reach <WarningRepositoryList repos={unreached} />:{" "}
+          {unreached.length === 1 ? "it is" : "they are"} outside the indexed directories, so{" "}
+          {unreached.length === 1 ? "it loses" : "they lose"} the folder's grants either way.
+        </p>
       )}
       <div className="trust-revoke-actions">
         <Tooltip label={`Remove ${shown} from the Foreman, Workflows and GitHub Inspector allowlists`}>
@@ -520,8 +544,16 @@ export function TrustPanel({
    * is held until the folders are known.
    */
   const foldersUnknown = foldersOn && (trusted.view === null || trusted.stale);
+  /** The same, as an add reads it after its paths resolve. */
+  const foldersUnknownRef = useRef(foldersUnknown);
+  foldersUnknownRef.current = foldersUnknown;
   /** Folder rows the operator has opened. Every folder row starts collapsed. */
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  /**
+   * Folders the operator closed while the filter held them open. Kept apart from `expanded`, so
+   * clearing the filter puts each folder back as it was, and reset whenever the filter changes.
+   */
+  const [filterClosed, setFilterClosed] = useState<ReadonlySet<string>>(() => new Set());
   /** The folder whose revoke confirmation is open, and where it was opened from. */
   const [revoking, setRevoking] = useState<{ path: string; origin: RevokeOrigin } | null>(null);
   /** A trusted-folder write in flight. One at a time: each answers with the whole view. */
@@ -715,8 +747,13 @@ export function TrustPanel({
     // eagerly would, on a rejected write, leave the repo in no allowlist AND no longer
     // staged - vanishing the row despite the operator's click. A failed grant keeps the
     // staged row, so the ungranted repo stays visible to try again.
-    if (ok && plan.trustStaged !== null) {
-      void updateUiConfig({ trustStaged: plan.trustStaged });
+    // With folders on, a row stands for every spelling of its path, so a first grant retires
+    // every staged spelling of it, not only an exact one.
+    const staged = foldersOn && !on
+      ? (stagedRef.current.some((p) => sameRepoPath(p, repo)) ? stagedRef.current.filter((p) => !sameRepoPath(p, repo)) : null)
+      : plan.trustStaged;
+    if (ok && staged !== null) {
+      void updateUiConfig({ trustStaged: staged });
     }
   }
 
@@ -804,13 +841,21 @@ export function TrustPanel({
   async function add(): Promise<void> {
     const typed = pathDraft.trim();
     const chosen = candidates.filter((r) => picked.has(r));
-    if ((chosen.length === 0 && !typed) || adding || awaiting.length > 0) return;
+    if ((chosen.length === 0 && !typed) || adding || folderBusy || awaiting.length > 0) return;
     setAdding(true);
     setAddError(null);
     // Resolve + canonicalize server-side - picked repos as well as the typed path - so every
     // grant is written against the realpath the daemon gates on.
     const asked = typed ? [...chosen, typed] : chosen;
     const resolved = await Promise.all(asked.map((path) => resolveRepo(path)));
+    // The folders changed while the paths resolved and no read against the new lists has
+    // answered: planning now could grant a repository a folder covers, leaving it trusted after
+    // the folder goes. Nothing is written; the picks and path stay for a retry.
+    if (foldersOn && foldersUnknownRef.current) {
+      setAdding(false);
+      setAddError("Trusted folders changed while adding, so nothing was added. Add again once they have been read.");
+      return;
+    }
     // A typed path that is not a repository root is a folder to trust, with the preview on,
     // including a folder inside another repository's work tree: the daemon validates it,
     // indexes it when nothing indexed covers it, and answers with its own refusal sentence
@@ -999,10 +1044,13 @@ export function TrustPanel({
     const nested = f.rows.filter((r) => keepRows.has(r.repo));
     const selfMatch = filterRepos([f.folder.path], trustedQuery).length > 0;
     if (filtering && !selfMatch && nested.length === 0) return [];
+    // Open by the filter when a repository inside matches, unless closed while filtering.
+    const forced = filtering && nested.length > 0 && !expanded.has(f.folder.path);
     return [{
       row: f,
       nested: filtering && !selfMatch ? nested : f.rows,
-      open: expanded.has(f.folder.path) || (filtering && nested.length > 0),
+      forced,
+      open: forced ? !filterClosed.has(f.folder.path) : expanded.has(f.folder.path),
     }];
   });
   const matrixCount = rows.length + matrix.folders.length;
@@ -1082,6 +1130,7 @@ export function TrustPanel({
         folders={folders}
         busy={folderBusy || foldersUnknown}
         coverageUnknown={trusted.coverageUnknown}
+        coverageMayBeOutdated={trusted.error !== null}
         onStop={() => void stopTrusting(revokingRow.folder.path, false)}
         onKeep={() => void stopTrusting(revokingRow.folder.path, true)}
         onCancel={() => {
@@ -1341,7 +1390,7 @@ export function TrustPanel({
               <button
                 type="button"
                 className="btn btn-primary trust-add-btn"
-                disabled={addCount === 0 || adding || awaiting.length > 0}
+                disabled={addCount === 0 || adding || folderBusy || awaiting.length > 0}
                 onClick={() => void add()}
               >
                 {addLabel}
@@ -1370,7 +1419,10 @@ export function TrustPanel({
               placeholder="Filter trusted…"
               aria-label="Filter trusted repositories"
               value={trustedQuery}
-              onChange={(e) => setTrustedQuery(e.target.value)}
+              onChange={(e) => {
+                setTrustedQuery(e.target.value);
+                setFilterClosed(new Set());
+              }}
             />
           </div>
           <div className="trust-grid" role="table" aria-label="Repository trust grants">
@@ -1381,7 +1433,7 @@ export function TrustPanel({
               </Tooltip>
             ))}
             <div className="trust-h" aria-hidden />
-            {shownFolders.map(({ row, nested, open }) => (
+            {shownFolders.map(({ row, nested, open, forced }) => (
               <FolderMatrixRow
                 key={row.folder.path}
                 row={row}
@@ -1390,7 +1442,18 @@ export function TrustPanel({
                 busy={folderBusy || foldersUnknown}
                 checksArmed={checksArmed}
                 localReview={localReview}
-                onToggle={() => toggleExpanded(row.folder.path)}
+                onToggle={() => {
+                  if (!forced) {
+                    toggleExpanded(row.folder.path);
+                    return;
+                  }
+                  setFilterClosed((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(row.folder.path)) next.delete(row.folder.path);
+                    else next.add(row.folder.path);
+                    return next;
+                  });
+                }}
                 onRemove={() => {
                   setFolderError(null);
                   setRevoking({ path: row.folder.path, origin: "matrix" });

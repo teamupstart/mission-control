@@ -245,6 +245,11 @@ test.describe("the trusted folder rows", () => {
     await expect(folderCell(table, "Foreman sends live", web!, folder)).toHaveCount(0);
     await expect(table.getByRole("button", { name: `Revoke: Foreman sends live for ${codegen}` })).toHaveCount(0);
     await shoot(dashboard, "13-filter-nested-match");
+    // The filter opened it, and a click still closes it - and opens it again.
+    await folderRow.click();
+    await expect(folderRow).toHaveAttribute("aria-expanded", "false");
+    await folderRow.click();
+    await expect(folderRow).toHaveAttribute("aria-expanded", "true");
 
     // The folder's own path matches (and no nested repository does): the row stays, closed, and
     // opening it shows every repository it covers.
@@ -442,8 +447,12 @@ test.describe("the trusted folder rows", () => {
     await expect.poll(() => staleReads).toBeGreaterThan(0);
 
     await list.getByRole("checkbox", { name: `Select ${cli}` }).check();
-    stale = false;
+    // Stale through the add's own request, so a regression that rebuilt Foreman's list from a
+    // fresh read at add time could not slip through; released only for the final UI checks.
+    const sent = dashboard.waitForRequest((req) => req.method() === "POST" && new URL(req.url()).pathname === "/api/trust/grants");
     await addPane.getByRole("button", { name: "Add 1 repository" }).click();
+    await sent;
+    stale = false;
 
     // The add extended Foreman's list as the daemon holds it, so the folder's entry survives
     // beside the repository's own, and the folder row still grants Foreman.
@@ -607,6 +616,10 @@ test.describe("the trusted folder rows", () => {
     const { addPane, table } = panes(dashboard);
     await addPane.getByRole("switch", { name: `Trust every repository in ${mine}` }).click();
     await expect.poll(() => committed).toBe(true);
+    // While this folder write is out, adding a repository waits too: a grant written now would be
+    // planned against folders the write is about to change.
+    await panes(dashboard).list.getByRole("checkbox", { name: `Select ${daemon.repo}` }).check();
+    await expect(addPane.getByRole("button", { name: "Add 1 repository" })).toBeDisabled();
 
     // Meanwhile another client trusts a second folder; the page's lists and folder view catch up.
     await daemonApi(daemon, "/api/trust/folders", { path: theirs }, "POST");
@@ -659,6 +672,66 @@ test.describe("the trusted folder rows", () => {
     await expect(table.getByRole("button", { name: `Revoke: Foreman sends live for ${daemon.repo}` })).toBeVisible();
     await expect(toggle).toBeEnabled();
     await dashboard.unrouteAll({ behavior: "wait" });
+  });
+
+  test("an add whose folders change while its paths resolve writes nothing and keeps the picks", async ({ dashboard, daemon }) => {
+    // Hold the add's path resolution.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let resolving = 0;
+    await dashboard.route("**/api/repos/resolve", async (route) => {
+      resolving += 1;
+      await held;
+      await route.continue();
+    });
+    await dashboard.setViewportSize({ width: 1440, height: 900 });
+    await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
+    const { addPane, list } = panes(dashboard);
+    await list.getByRole("checkbox", { name: `Select ${daemon.repo}` }).check();
+    await addPane.getByRole("button", { name: "Add 1 repository" }).click();
+    await expect.poll(() => resolving).toBe(1);
+
+    // Another client trusts a folder while the paths resolve, and the folder view cannot be read
+    // again: the pane cannot tell whether that folder covers the pick.
+    const { folder } = repositoryFolder(["api"]);
+    await indexDirectory(daemon, folder);
+    await dashboard.route("**/api/trust/folders", async (route) => {
+      if (route.request().method() === "GET") {
+        await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "workspace scan unavailable: timed out" }) });
+        return;
+      }
+      await route.continue();
+    });
+    await daemonApi(daemon, "/api/trust/folders", { path: folder }, "POST");
+    await expect(dashboard.getByText(/Grant controls are paused/)).toBeVisible({ timeout: 15_000 });
+
+    // The add resumes, sees the folders changed, and writes nothing; the pick stays for a retry.
+    release();
+    await expect(addPane.getByText("Trusted folders changed while adding, so nothing was added. Add again once they have been read.")).toBeVisible();
+    await expect(list.getByRole("checkbox", { name: `Select ${daemon.repo}` })).toBeChecked();
+    await expectAllowlists(daemon.baseURL, [folder], []);
+    await dashboard.unrouteAll({ behavior: "wait" });
+  });
+
+  test("a first grant on a row retires every staged spelling of its path", async ({ dashboard, daemon }) => {
+    // Any trusted folder turns on the matrix's folder handling; this one covers nothing here.
+    const { folder } = repositoryFolder(["api"]);
+    await indexDirectory(daemon, folder);
+    await daemonApi(daemon, "/api/trust/folders", { path: folder }, "POST");
+    // demo-repo: its own YOLO merges as `repo`, and an ungranted staged row as `repo/`.
+    await daemonApi(daemon, "/api/shipping/config", { repoAllowlist: [daemon.repo] }, "PUT");
+    await daemonApi(daemon, "/api/ui/config", { trustStaged: [`${daemon.repo}/`] }, "PUT");
+    await dashboard.setViewportSize({ width: 1440, height: 900 });
+    await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
+    await dashboard.reload();
+    const { table } = panes(dashboard);
+    const grantForeman = table.getByRole("button", { name: new RegExp(`^Grant: Foreman sends live for ${daemon.repo}/?$`) });
+    await expect(grantForeman).toHaveCount(1);
+
+    await grantForeman.click();
+    await expect.poll(async () => (await allowlist(daemon.baseURL, "foreman")).map((p) => p.replace(/\/$/, ""))).toEqual([folder, daemon.repo]);
+    // The staged spelling is retired with the first grant, not left to hold the row open.
+    await expect.poll(async () => (await daemonApi<{ config: { trustStaged: string[] } }>(daemon, "/api/ui/config")).config.trustStaged).toEqual([]);
   });
 
   test("a folder another client trusts while this page's add is in flight survives the add", async ({ dashboard, daemon }) => {

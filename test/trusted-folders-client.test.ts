@@ -2,7 +2,7 @@
 // view it returns on success, and the refusal it returns for an HTTP error or a failed fetch.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fetchTrustedFolders, trustFolder, untrustFolder } from "../src/web/lib/api.ts";
+import { changeTrustGrants, fetchTrustedFolders, trustFolder, untrustFolder } from "../src/web/lib/api.ts";
 import type { TrustedFolderWriteResult, TrustedFoldersView } from "../src/shared/trusted-folders.ts";
 
 const view: TrustedFoldersView = {
@@ -98,10 +98,15 @@ test("every folder request carries a deadline, so a stalled one ends as a refusa
     queueMicrotask(() => controller.abort(new DOMException("The operation timed out.", "TimeoutError")));
     return controller.signal;
   });
-  for (const call of [() => fetchTrustedFolders(), () => trustFolder("~/code"), () => untrustFolder("/Users/me/code")]) {
+  for (const call of [
+    () => fetchTrustedFolders(),
+    () => trustFolder("~/code"),
+    () => untrustFolder("/Users/me/code"),
+    () => changeTrustGrants([{ grant: "foreman", add: ["/Users/me/code/a"] }]),
+  ]) {
     const result = await call();
     assert.equal(result.ok, false);
   }
-  assert.equal(signals.length, 3);
+  assert.equal(signals.length, 4);
   assert.ok(signals.every((signal) => signal instanceof AbortSignal));
 });

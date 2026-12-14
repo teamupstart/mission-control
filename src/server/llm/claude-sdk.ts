@@ -1,3 +1,4 @@
+import { FORM_RUN_REPLY_LIMIT, PRIVATE_CLAUDE_SETTINGS, claudeFormRateLimit, privateClaudeFailure, privateFormFailure, type FormSubscriptionAccount } from "./form-subscription.ts";
 import { realpathSync } from "node:fs";
 import { claudeInitVersion } from "../harness/claude/envelope.ts";
 import { grantRefusal, type LlmRunOptions, type LlmToolGrant } from "@shared/llm.ts";
@@ -144,6 +145,7 @@ export async function runClaudeSdkOneShot(
   prompt: string,
   opts: LlmRunOptions = {},
   deps: ClaudeSdkOneShotDeps = defaultClaudeSdkOneShotDeps,
+  form?: FormSubscriptionAccount,
 ): Promise<ClaudeSdkOneShotResult> {
   const grant = opts.grant ?? null;
   if (grant) {
@@ -195,7 +197,7 @@ export async function runClaudeSdkOneShot(
   let subprocessEnv: NodeJS.ProcessEnv | undefined;
   const execute = async (): Promise<ClaudeSdkOneShotResult> => {
     const cwd = realpathSync(grant?.cwd ?? HEADLESS_CWD);
-    const executable = await deps.executable();
+    const executable = form?.executable ?? await deps.executable();
     if (controller.signal.aborted) {
       throw cancelError ?? new Error("Claude Agent SDK run aborted");
     }
@@ -241,7 +243,7 @@ export async function runClaudeSdkOneShot(
     // records the resolved cwd in its encoded project path, and `headlessTranscriptDir()`
     // resolves the same value before sweeping. Passing the unresolved spelling would make
     // the test seam and the pruner disagree about where this run belongs.
-    subprocessEnv = deps.env(cwd);
+    subprocessEnv = form?.env ?? deps.env(cwd);
     const query = await deps.query({
       prompt: images.length === 0
         ? prompt
@@ -249,7 +251,8 @@ export async function runClaudeSdkOneShot(
       options: {
         ...(opts.reviewConversation?.resume ? { resume: opts.reviewConversation.resume } : {}),
         tools: grant ? [...grant.tools] : [],
-        settings: claudeOneShotSettings(grant),
+        settings: form ? PRIVATE_CLAUDE_SETTINGS : claudeOneShotSettings(grant),
+        ...(form ? { persistSession: false as const, extraArgs: { "disable-slash-commands": null, "no-chrome": null } } : {}),
         settingSources: [],
         // No `mcpServers`, on purpose: strict mode with none admits no MCP server at all.
         strictMcpConfig: true,
@@ -326,14 +329,18 @@ export async function runClaudeSdkOneShot(
     });
 
     let cliVersion: string | undefined;
+    let rateLimitAt: number | undefined;
     for await (const frame of query) {
+      if (form) rateLimitAt = claudeFormRateLimit(frame) ?? rateLimitAt;
       cliVersion ??= claudeInitVersion(frame);
       if (frame.type !== "result") continue;
       if (frame.subtype !== "success" || frame.is_error === true) {
-        throw resultFailure(frame);
+        throw form ? privateClaudeFailure(frame, rateLimitAt) : resultFailure(frame);
       }
+      const text = resultText(frame, opts.schema !== undefined);
+      if (form && Buffer.byteLength(text) > FORM_RUN_REPLY_LIMIT) throw new Error("Form subscription reply exceeds the limit");
       return {
-        text: resultText(frame, opts.schema !== undefined),
+        text,
         envelope: frame,
         cliVersion,
       };
@@ -345,11 +352,13 @@ export async function runClaudeSdkOneShot(
     return await Promise.race([execute(), cancelled]);
   } catch (error) {
     if (cancelError) throw cancelError;
+    if (form) throw error instanceof ProviderFailure ? error : privateFormFailure(stderr);
     throw diagnostic(error, stderr);
   } finally {
     timer.clear();
     opts.signal?.removeEventListener("abort", onAbort);
     live.delete(run);
+    if (form) controller.abort();
     cleanupAgentSubprocessEnv(subprocessEnv);
   }
 }

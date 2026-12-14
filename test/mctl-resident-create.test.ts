@@ -4,12 +4,14 @@
 // request schema, so neither the test nor the command holds a copy of a default.
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import test from "node:test";
 import type { CliIo } from "../src/cli/commands/index.ts";
-import { parseCadence } from "../src/cli/commands/resident.ts";
+import { parseCadence, refusalReason } from "../src/cli/commands/resident.ts";
 import { runCli, usageText } from "../src/cli/index.ts";
-import { editInEditor, editorCommand } from "../src/cli/present/prompt.ts";
+import { editInEditor, editorCommand, splitCommand, terminalAsk } from "../src/cli/present/prompt.ts";
 import { stripAnsi } from "../src/cli/present/style.ts";
 import { modelsCatalog, personasCatalog, profilesCatalog, reposCatalog } from "../src/server/home-dispatch/catalog.ts";
 import { ResidentProfileCreatedSchema } from "../src/shared/home-dispatch-resident-profiles.ts";
@@ -68,7 +70,7 @@ function fakeFetch(d: Daemon): NonNullable<CliIo["fetch"]> {
       d.sent.push(body.settings);
       const checked = CreateResidentProfileSchema.safeParse(body);
       if (!checked.success) {
-        return reply(400, { error: checked.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") });
+        return reply(400, { error: checked.error.message });
       }
       const settings = checked.data.settings;
       if (d.live.includes(settings.identity.name)) return reply(409, { error: NAME_TAKEN });
@@ -331,7 +333,8 @@ test("a value the daemon refuses is a usage error with its reason, and a bad val
   const d = daemon();
   const out = await run(d, ["Doc Gardener", "--persona", "architect", "--max-spend", "999999"]);
   assert.equal(out.code, 2);
-  assert.match(out.err, /spendCapUsd/);
+  assert.match(out.err, /loop\.spendCapUsd: /);
+  assert.doesNotMatch(out.err, /\[|"code"/);
   for (const bad of [["--cadence", "5"], ["--cadence", "soon"], ["--max-iterations", "1.5"], ["--max-spend", "lots"], ["--mode", "daily"], ["--bogus"]]) {
     const before = d.sent.length;
     const r = await run(d, ["Doc Gardener", "--persona", "architect", ...bad]);
@@ -436,4 +439,57 @@ test("5. a raised --max-iterations is called out with both values, and one at or
     assert.equal(same.code, 0, same.err);
     assert.doesNotMatch(same.out, /iteration cap is raised/);
   }
+});
+
+test("a refusal shaped as the schema's issue list is put into words, and plain words pass through", () => {
+  const issues = JSON.stringify([{ code: "too_big", path: ["settings", "loop", "spendCapUsd"], message: "Too big" }, { path: ["settings", "identity", "name"], message: "a resident needs a name" }]);
+  assert.equal(refusalReason(issues), "loop.spendCapUsd: Too big; identity.name: a resident needs a name");
+  assert.equal(refusalReason("a resident profile named X already exists"), "a resident profile named X already exists");
+  assert.equal(refusalReason("[not json"), "[not json");
+  assert.equal(refusalReason("[]"), "[]");
+});
+
+test("an editor command is split into words with quotes honored, so a quoted path with spaces is one word", () => {
+  assert.deepEqual(splitCommand("code --wait"), ["code", "--wait"]);
+  assert.deepEqual(splitCommand('"/Applications/Visual Studio Code.app/bin/code" --wait'), ["/Applications/Visual Studio Code.app/bin/code", "--wait"]);
+  assert.deepEqual(splitCommand("'/a b/ed' -f \"x y\""), ["/a b/ed", "-f", "x y"]);
+  assert.deepEqual(splitCommand("/a\\ b/ed  -n"), ["/a b/ed", "-n"]);
+  assert.deepEqual(splitCommand('ed ""'), ["ed", ""]);
+  assert.deepEqual(splitCommand("   "), []);
+});
+
+test("an editor named by a quoted path with spaces launches and its file is a separate argument", async () => {
+  const dir = join(tempDir("mctl-editor-spaces-"), "My Editors");
+  await mkdir(dir, { recursive: true });
+  const script = join(dir, "ed.sh");
+  await writeFile(script, '#!/bin/sh\nprintf "%s|%s" "$1" "$2" > "$2"\n', { mode: 0o755 });
+  const saved = await editInEditor({ VISUAL: `"${script}" --wait` }, "seed");
+  assert.match(saved ?? "", /^--wait\|.*instructions\.md$/);
+});
+
+test("the editor's own output goes to stderr, never in front of a --json answer on stdout", async () => {
+  const dir = tempDir("mctl-editor-stdout-");
+  const script = join(dir, "noisy.sh");
+  await writeFile(script, '#!/bin/sh\necho EDITOR-SCREEN\nprintf done > "$1"\n', { mode: 0o755 });
+  const child = spawnSync(
+    process.execPath,
+    ["--import", "tsx", "-e", `const { editInEditor } = await import(${JSON.stringify(new URL("../src/cli/present/prompt.ts", import.meta.url).href)}); process.stderr.write("RESULT:" + (await editInEditor({ EDITOR: ${JSON.stringify(script)} }, "")));`],
+    { encoding: "utf8" },
+  );
+  assert.equal(child.stdout, "");
+  assert.match(child.stderr, /EDITOR-SCREEN/);
+  assert.match(child.stderr, /RESULT:done/);
+});
+
+test("Esc, Ctrl-D and an answered line at the name prompt: the first two cancel, the last returns the text", async () => {
+  const ask = (keys: string) => {
+    const stdin = new PassThrough();
+    const stderr = new PassThrough();
+    const answer = terminalAsk({ stdin, stderr })("Name:");
+    setTimeout(() => stdin.write(keys), 10);
+    return answer;
+  };
+  assert.equal(await ask("\u001b"), null);
+  assert.equal(await ask("\u0004"), null);
+  assert.equal(await ask("Night Watch\r"), "Night Watch");
 });

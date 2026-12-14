@@ -154,6 +154,27 @@ function fail(io: CliIo, named: Extract<Named<unknown>, { ok: false }>): { ok: f
   return { ok: false, code: failNamed(io, "resident create", CREATE_USAGE, named) };
 }
 
+/**
+ * The dashboard's reason in words. A body the schema refused arrives as the schema's issue list
+ * (JSON text); each issue becomes `path: message`. Anything else is already words.
+ */
+export function refusalReason(error: string): string {
+  try {
+    const issues: unknown = JSON.parse(error);
+    if (Array.isArray(issues)) {
+      const lines = issues.flatMap((issue: { message?: unknown; path?: unknown } | null) => {
+        if (typeof issue?.message !== "string") return [];
+        const path = Array.isArray(issue.path) ? issue.path.filter((part) => part !== "settings").join(".") : "";
+        return [path === "" ? issue.message : `${path}: ${issue.message}`];
+      });
+      if (lines.length > 0) return lines.join("; ");
+    }
+  } catch {
+    // Not JSON: the reason is already words.
+  }
+  return error;
+}
+
 /** The request's `settings`: only what the person set. Every field left out takes the daemon's default. */
 interface Settings {
   identity: { name: string; description?: string };
@@ -291,7 +312,7 @@ async function create(argv: readonly string[], io: CliIo): Promise<number> {
     // change, 409 a refusal such as a name already taken.
     const reason = typeof reading.body === "object" && reading.body !== null ? (reading.body as { error?: unknown }).error : undefined;
     if ((reading.status === 400 || reading.status === 409) && typeof reason === "string") {
-      io.stderr(`mctl resident create: ${reason}\n`);
+      io.stderr(`mctl resident create: ${refusalReason(reason)}\n`);
       return reading.status === 400 ? 2 : 1;
     }
     io.stderr(`mctl resident create: ${reading.problem}\n`);

@@ -7,8 +7,7 @@ import {
 } from "@shared/home-dispatch.ts";
 import { sessionModelLabel } from "@shared/model.ts";
 import { residentNewProfileDefaults } from "@shared/residents.ts";
-import type { ResidentProfileCreated, ResidentProfileDefaultsAnswer } from "@shared/home-dispatch-resident-profiles.ts";
-import { CreateResidentProfileSchema } from "@shared/protocol.ts";
+import { ResidentProfileCreatedSchema, type ResidentProfileDefaultsAnswer } from "@shared/home-dispatch-resident-profiles.ts";
 import { parseBody } from "../http-body.ts";
 import { resolveCaller } from "./caller.ts";
 import { buildInbox, visibleResidents } from "./inbox.ts";
@@ -95,30 +94,18 @@ export const profileDefaultsHandler: AppHandler = () => async (c) => {
 /**
  * `POST /dispatch/residents/profiles` with `{ settings }`: the dashboard's own create, called in
  * process, so a profile made from the terminal passes the same validation (unique live name, a
- * role, a harness that can run a resident, caps in range) and takes the same defaults. A refusal
- * keeps its status and the dashboard's reason.
+ * role, a harness that can run a resident, caps in range) and takes the same defaults. The
+ * dashboard's route owns parsing and every refusal, which keep their status and reason here.
  */
 export const createProfileHandler: AppHandler = (_deps, app) => async (c) => {
-  const text = await c.req.text();
-  // Read the request the way the dashboard's route does, so a refusal is words, not a schema dump.
-  let raw: unknown = {};
-  try {
-    if (text.trim() !== "") raw = JSON.parse(text);
-  } catch {
-    return c.json({ error: "the request body is not valid JSON" }, 400);
-  }
-  const checked = CreateResidentProfileSchema.safeParse(raw);
-  if (!checked.success) {
-    const reasons = checked.error.issues.map((i) => (i.path.length > 0 ? i.path.join(".") + ": " : "") + i.message);
-    return c.json({ error: reasons.join("; ") }, 400);
-  }
   const reply = await app.request("/api/residents/profiles", {
     method: "POST",
     headers: { host: c.req.header("host") ?? "127.0.0.1", "content-type": "application/json" },
-    body: text,
+    body: await c.req.text(),
   });
-  const body = (await reply.json().catch(() => ({}))) as Record<string, unknown>;
-  if (reply.status !== 201) return c.json(body, reply.status as 400 | 409 | 503);
-  const created: ResidentProfileCreated = { profile: body as unknown as ResidentProfileCreated["profile"] };
-  return c.json(created, 201);
+  const body: unknown = await reply.json().catch(() => ({}));
+  if (reply.status !== 201) return c.json(body as Record<string, unknown>, reply.status as 400 | 409 | 503);
+  const created = ResidentProfileCreatedSchema.safeParse({ profile: body });
+  if (!created.success) return c.json({ error: "the resident service answered a profile this build cannot read" }, 500);
+  return c.json(created.data, 201);
 };

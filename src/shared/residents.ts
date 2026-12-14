@@ -732,35 +732,27 @@ export function residentNewProfileDefaults(): ResidentProfileDefaults {
   return ResidentProfileDefaultsSchema.parse(defaults);
 }
 
-/** A profile as the catalog and the browser see it: the identity plus its current revision. */
-export interface ResidentProfile {
-  id: string;
-  name: string;
-  /** The current revision number; every save writes revision + 1. */
-  revision: number;
-  archivedAt: number | null;
-  createdAt: number;
-  updatedAt: number;
-  /** The current revision's body. New launches pin this revision. */
-  settings: ResidentProfileRevision;
-  /**
-   * Ships with Mission Control (`residents/*.md`): read-only, never archived, and replaced by a
-   * new revision when an upgrade changes it. Absent on an operator's profile.
-   */
-  builtin?: true;
-}
-
-/** `ResidentProfile` as a wire schema, so a client validates a profile it was handed. */
+/**
+ * A profile as the catalog, the browser and `mctl` see it: the identity plus its current revision.
+ * The type is derived from this schema, so a field added here reaches every reader and `--json`.
+ */
 export const ResidentProfileSchema = z.object({
   id: z.string().min(1),
   name: z.string(),
+  /** The current revision number; every save writes revision + 1. */
   revision: z.number().int().positive(),
   archivedAt: z.number().nullable(),
   createdAt: z.number(),
   updatedAt: z.number(),
+  /** The current revision's body. New launches pin this revision. */
   settings: ResidentProfileRevisionSchema,
+  /**
+   * Ships with Mission Control (`residents/*.md`): read-only, never archived, and replaced by a
+   * new revision when an upgrade changes it. Absent on an operator's profile.
+   */
   builtin: z.literal(true).optional(),
 });
+export type ResidentProfile = z.infer<typeof ResidentProfileSchema>;
 
 /**
  * The id prefix of a built-in resident profile, `builtin:<document slug>`. Durable: a run and

@@ -104,7 +104,7 @@ test("the dashboard's refusals keep their status and reason: duplicate name, no 
 
   const tooMuch = await create({ identity: { name: "Spender" }, persona: { personaId: PERSONA.id }, loop: { spendCapUsd: 1_000_000 } });
   assert.equal(tooMuch.status, 400);
-  assert.match(((await tooMuch.json()) as { error: string }).error, /loop\.spendCapUsd/);
+  assert.match(((await tooMuch.json()) as { error: string }).error, /spendCapUsd/);
 
   const missing = await create({ identity: { name: "Ghost" }, persona: { personaId: "no-such-persona" } });
   assert.equal(missing.status, 400);

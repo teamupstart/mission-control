@@ -17,13 +17,19 @@ export interface AskStreams {
   stderr: NodeJS.WritableStream;
 }
 
-/** Asks one line. Ctrl-C and end of input (Ctrl-D) both cancel. */
+/** Asks one line. Esc, Ctrl-C and end of input (Ctrl-D) all cancel, as the picker's do. */
 export function terminalAsk(streams: AskStreams): (question: string) => Promise<string | null> {
   return (question) =>
     new Promise<string | null>((resolve) => {
       const lines = createInterface({ input: streams.stdin, output: streams.stderr, terminal: true });
       let answered = false;
+      // readline leaves Esc unhandled, so a keypress listener closes the prompt for it.
+      const onKeypress = (_text: unknown, key: { name?: string } | undefined) => {
+        if (key?.name === "escape") lines.close();
+      };
+      streams.stdin.on("keypress", onKeypress);
       lines.on("close", () => {
+        streams.stdin.off("keypress", onKeypress);
         if (!answered) resolve(null);
       });
       lines.question(question + " ", (answer) => {
@@ -46,9 +52,45 @@ export function editorCommand(env: Env): string | null {
 }
 
 /**
+ * Splits a command into words. Spaces separate words; single or double quotes keep their contents,
+ * spaces included, in one word, and a backslash outside single quotes takes the next character
+ * literally. No expansion of any kind is done.
+ */
+export function splitCommand(text: string): string[] {
+  const words: string[] = [];
+  let word = "";
+  let started = false;
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (quote !== null) {
+      if (c === quote) quote = null;
+      else if (c === "\\" && quote === '"' && i + 1 < text.length) word += text[++i];
+      else word += c;
+    } else if (c === "'" || c === '"') {
+      quote = c;
+      started = true;
+    } else if (c === "\\" && i + 1 < text.length) {
+      word += text[++i];
+      started = true;
+    } else if (/\s/.test(c)) {
+      if (started) words.push(word);
+      word = "";
+      started = false;
+    } else {
+      word += c;
+      started = true;
+    }
+  }
+  if (started) words.push(word);
+  return words;
+}
+
+/**
  * Opens `initial` in the editor on a private temporary file and answers what was saved. A failure
  * to start the editor, or an editor that exits non-zero, answers `null`. The editor command may
- * carry arguments (`code --wait`): it is split on spaces and run directly, with the file as its last argument.
+ * carry arguments (`code --wait`) and quotes (`"/Applications/Visual Studio Code.app/bin/code"
+ * --wait`): it is split into words, run directly with no shell, and the file is its own last argument.
  */
 export async function editInEditor(env: Env, initial: string): Promise<string | null> {
   const editor = editorCommand(env);
@@ -58,8 +100,10 @@ export async function editInEditor(env: Env, initial: string): Promise<string | 
   try {
     await writeFile(file, initial, { mode: 0o600 });
     const status = await new Promise<number | null>((resolve) => {
-      const [executable = editor, ...args] = editor.split(/\s+/);
-      const child = spawn(executable, [...args, file], { stdio: "inherit" });
+      const [executable = editor, ...args] = splitCommand(editor);
+      // The editor draws through stdin and stderr: its own stdout would land in front of a
+      // `--json` answer.
+      const child = spawn(executable, [...args, file], { stdio: ["inherit", 2, 2] });
       child.on("error", () => resolve(null));
       child.on("close", (code) => resolve(code));
     });

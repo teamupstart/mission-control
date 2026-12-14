@@ -193,10 +193,10 @@ A profile needs a role: a Persona, instructions, or both.
 
 `mctl` sends only the fields you set. Every other field takes the daemon's default for a new profile, so the CLI keeps no copy of any default. The create is the dashboard's own, called in process, so the same checks apply: the name is unique among live profiles, a role is required, the harness can run a resident, and each cap is in range. A refusal prints the dashboard's reason. The sections the CLI leaves to the dashboard (board presence, active hours, MCP servers, compaction and voice) keep their defaults.
 
-On a terminal (stdin and stdout both terminals) it prompts only for what has no default:
+On a terminal (stdin, stdout and stderr all terminals; prompts draw on stderr, so redirecting it turns prompting off and a missing name or role exits 2) it prompts only for what has no default:
 
 - The **name**, when no `[name]` is given.
-- A **role**, when neither `--persona` nor `--instructions-file` is given. A picker offers *Choose a Persona*, which opens a Persona picker, and *Write instructions*, which opens the editor named by `VISUAL`, else `EDITOR` (split on spaces and run directly, so `code --wait` works but a quoted path with spaces does not). With no editor set, only the Persona choice is offered.
+- A **role**, when neither `--persona` nor `--instructions-file` is given. A picker offers *Choose a Persona*, which opens a Persona picker, and *Write instructions*, which opens the editor named by `VISUAL`, else `EDITOR` (split into words with quotes honored and run directly with no shell, so `code --wait` and `"/Applications/Visual Studio Code.app/bin/code" --wait` both work; the editor's own output goes to stderr, so `--json` stays clean). With no editor set, only the Persona choice is offered.
 
 Esc or Ctrl-C at a prompt exits 130 with nothing written. Without a terminal it never prompts: a missing name or role exits 2 and names the flag that supplies it, and `--instructions-file -` with stdin a terminal exits 2 instead of waiting.
 

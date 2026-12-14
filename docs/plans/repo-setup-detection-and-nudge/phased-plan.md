@@ -28,7 +28,7 @@ Read on `main` at `97de065a5`. Each finding is the reason for a choice in a phas
 | Home dispatch's `fileTask` is private, and `createTaskFromDispatch` repeats it | Phase 2 extracts one shared helper |
 | Shared code cannot render a skill invocation | Phase 2's `repoSetupTaskIntent` takes the rendered invocation from the server |
 | Receipt wording is needed by both surfaces and both routes | Phase 1 owns `repoSetupReceipt`; no later phase writes its own wording |
-| Plan Validation repair rounds 1 to 31 (revisions 4 to 28 and 30 to 37) | Each phase file's audit record names the steps they changed; those steps are the current text. |
+| Plan Validation repair rounds 1 to 32 (revisions 4 to 28 and 30 to 38) | Each phase file's audit record names the steps they changed; those steps are the current text. |
 
 ## 3. Size and phase count
 
@@ -78,7 +78,7 @@ flowchart LR
 | `isRepoSetupTask` and `openPreviousSetupRun(repoRoot, { launching? })` in `src/server/repo-setup/state.ts` (the local record reader, plan 4.2) | 1 | 2 (`findPreviousSetupRun`, Pull Request stage), 3a's view | One reading of the record; a candidate is never a refusal by itself |
 | `findPreviousSetupRun(repoRoot, { launching? })` in `src/server/repo-setup/open-pr.ts` (the full lookup, plan 4.3) | 2 | 2 (filer, launch recheck) | The one previous-run lookup |
 | `repoSetupTaskIntent`, `repoSetupTaskTitle`, `REPO_SETUP_TASK_BRANCH_PREFIX`, `isRepoSetupPath`, `repoSetupPrCheckCommand` | 2 | (none) | Fixed |
-| `repo_setup_prompts` and the append-only `repo_setup_tasks` tables and their migration | 1 | 2 (writes each `repo_setup_tasks` row before its task) | No column renamed or reused; `repo_setup_tasks` rows never updated or deleted |
+| `repo_setup_prompts` and the append-only `repo_setup_tasks` and `repo_setup_prs` tables and their migration | 1 | 2 (writes each `repo_setup_tasks` row before its task) | No column renamed or reused; append-only rows never updated or deleted |
 | `GET`/`POST /api/repos/setup`, `GET /api/repos/setup/never` | 1 (`start` by 2) | 3 | Shapes fixed |
 | `POST /dispatch/repo-setup` and the registration `repoSetup` block | 1 (`start` by 2) | 4 | Shapes fixed; additive optional fields only |
 | `repo_setup_changed` event | 1 (choices); 2 (setup-task status changes, by `repo_setup_tasks` row) | 3 | Content-free; payload fixed |

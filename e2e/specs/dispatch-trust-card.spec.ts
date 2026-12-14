@@ -576,15 +576,25 @@ test("a trust write that answers after a newer refusal leaves that refusal in pl
 });
 
 /**
- * Advance the page clock by `step` until `done`. The page schedules a retry only after it has
- * processed the failed answer, which can land just after a single advance; stepping again then
- * fires it, and no step fires a second retry because the next one waits on a network answer.
+ * On a paused page clock, prove the next read happens exactly `interval` ms after the last
+ * answer was processed: one millisecond short of it reads nothing, and the last millisecond reads
+ * once. `answered` counts answers the page has received, so the timer is known to be armed (after
+ * `settlePage`) before the clock moves at all.
  */
-async function advanceUntil(page: Page, step: number, done: () => boolean): Promise<void> {
-  await expect.poll(async () => {
-    if (!done()) await page.clock.runFor(step);
-    return done();
-  }).toBe(true);
+async function expectNextReadAfter(
+  page: Page,
+  interval: number,
+  reads: () => number,
+  answered: () => number,
+): Promise<void> {
+  const before = reads();
+  await expect.poll(answered).toBe(before);
+  await settlePage(page);
+  await page.clock.runFor(interval - 1);
+  await settlePage(page);
+  expect(reads(), `no read before ${interval} ms`).toBe(before);
+  await page.clock.runFor(1);
+  await expect.poll(reads).toBe(before + 1);
 }
 
 /** Yield a few page macrotasks the fake clock does not control, so queued answers are processed. */
@@ -760,6 +770,11 @@ test("an offer read still failing after the whole backoff recovers once the daem
   await turnOnTrustedFolders(dashboard, daemon);
   let failing = true;
   let betaReads = 0;
+  let betaAnswers = 0;
+  dashboard.on("response", (response) => {
+    const url = new URL(response.url());
+    if (url.pathname === "/api/trust/repositories" && url.searchParams.get("path") === beta) betaAnswers += 1;
+  });
   await dashboard.route(
     (url) => url.pathname === "/api/trust/repositories",
     async (route) => {
@@ -775,19 +790,22 @@ test("an offer read still failing after the whole backoff recovers once the daem
     },
   );
 
+  // Time stands still from here; only the steps below move it.
+  await dashboard.clock.pauseAt(Date.now() + 1_000);
   const dialog = await fillDispatch(dashboard, beta, "Add a changelog entry for the new flag.");
   const card = dialog.getByRole("group", { name: "Fix repository trust" });
-  // The first read, then one retry after each backoff step (1, 2, 4, 8 and 16 s), all failing.
-  for (const [index, wait] of [1_000, 2_000, 4_000, 8_000, 16_000].entries()) {
-    await expect.poll(() => betaReads).toBe(index + 1);
-    await advanceUntil(dashboard, wait, () => betaReads === index + 2);
+  await expect.poll(() => betaReads).toBe(1);
+  // One retry exactly 1, 2, 4, 8 and 16 s after each failed answer, then the steady 30 s.
+  for (const interval of [1_000, 2_000, 4_000, 8_000, 16_000]) {
+    await expectNextReadAfter(dashboard, interval, () => betaReads, () => betaAnswers);
   }
-  await expect.poll(() => betaReads).toBe(6);
+  expect(betaReads).toBe(6);
   await expect(card).toHaveCount(0);
 
   // The daemon recovers after the backoff is spent. One steady interval later the card is back.
   failing = false;
-  await advanceUntil(dashboard, 30_000, () => betaReads === 7);
+  await expectNextReadAfter(dashboard, 30_000, () => betaReads, () => betaAnswers);
+  expect(betaReads).toBe(7);
   await expect(card).toContainText(`${basename(beta)} is not trusted for Foreman`);
   await expect(card.getByRole("button", { name: "Trust only this repository" })).toBeVisible();
 });

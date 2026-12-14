@@ -174,10 +174,8 @@ test("a Sidekick copy saves Terra as its primary model when Codex was its fallba
   await page.getByRole("region", { name: "Resident profile Sidekick", exact: true })
     .getByRole("button", { name: "Duplicate to edit" }).click();
   const draft = page.getByRole("region", { name: "New resident profile" });
-  await draft.getByRole("radio", { name: "All native sources (not pinned)" }).click();
+  await expect(draft.getByRole("radio", { name: "All native sources (not pinned)" })).toBeChecked();
   const confirm = page.getByRole("dialog", { name: "Import all native MCP sources" });
-  await expectContentClearsBorder(confirm);
-  await confirm.getByRole("button", { name: "Import all sources" }).click();
   await draft.getByText("Advanced: model fallback", { exact: true }).click();
   await draft.getByRole("checkbox", { name: "Use a fallback" }).check();
   await expect(draft.getByRole("combobox", { name: "Fallback harness" })).toHaveValue("codex");

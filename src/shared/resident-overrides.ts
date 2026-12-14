@@ -206,6 +206,10 @@ export function residentOverridesFromDraft(
       (out[id] ??= {})[field] = edited[field];
     }
   }
+  // Keep a selection or inheritance edit coupled to the mode in which it was made.
+  if (out.mcp && ("selected" in out.mcp || "inheritDefaults" in out.mcp)) {
+    out.mcp.nativeSources = draft.mcp.nativeSources;
+  }
   return coupleExecutionOverride(out as ResidentProfileOverrides, draft);
 }
 

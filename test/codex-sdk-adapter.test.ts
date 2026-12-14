@@ -1,5 +1,6 @@
 import { ResumeDeferred } from "../src/server/harness/restore-deferred.ts";
 import { operatorInputGuidance } from "../src/server/ask-channel-prompt.ts";
+import { MISSION_MCP_ALLOWED_CALLS_ENV } from "../src/shared/mission-mcp-calls.ts";
 import { withRequestLine, parseRequestLine, withoutRequestLine } from "../src/shared/voice-direct-answers.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -3012,6 +3013,126 @@ function sandboxReplies(overrides: Record<string, unknown> = {}) {
   const readOnly = threadWithSandbox({ type: "readOnly", networkAccess: false });
   return defaultReplies({ "config/read": sandboxedConfig(), "thread/start": readOnly, "thread/resume": readOnly, ...overrides });
 }
+
+test("a system sandbox requires effective per-tool approvals and refuses disabled Mission tools", async () => {
+  const { requireCodexInputTools } = await import("../src/server/harness/codex/input-config.ts");
+  const systemTools = ["create_task", "request_input", "spoken_reply"];
+  const tools = Object.fromEntries(systemTools.map(name => [name, { approval_mode: "approve" }]));
+  const check = (server: object) => requireCodexInputTools(
+    { config: { mcp_servers: { "mission-control": server } } }, "mission-control", { systemTools },
+  );
+  check({ tools, enabled_tools: systemTools });
+  assert.throws(() => check({ default_tools_approval_mode: "approve" }), /create_task, request_input, spoken_reply/);
+  assert.throws(() => check({ tools, disabled_tools: ["create_task"] }), /disables create_task/);
+  assert.throws(() => check({ tools: { ...tools, spoken_reply: { approval_mode: "prompt" } } }), /per-tool approvals for spoken_reply/);
+});
+
+const restrictedCalls = ["create_task", "request_input", "spoken_reply"];
+for (const [problem, refusal, approvals = restrictedCalls] of [
+  ["a nonempty connector snapshot", /requires a Mission-only MCP snapshot/],
+  ["an empty approval list", /approvals must be restricted to its Mission Control tools/, []],
+  ["an approval outside the restricted calls", /approvals must be restricted to its Mission Control tools/, [...restrictedCalls, "request_plan_decisions"]],
+  ["a missing effective approval", /did not apply Copilot's per-tool approvals for create_task/],
+] as const) {
+  test(`the Codex adapter refuses ${problem} before opening a system thread`, async t => {
+    const previous = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = tempDir("codex-operator-");
+    t.after(() => {
+      if (previous === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previous;
+    });
+    const missing = problem === "a missing effective approval";
+    const tools = Object.fromEntries(restrictedCalls.filter(tool => !missing || tool !== "create_task")
+      .map(tool => [tool, { approval_mode: "approve" }]));
+    const config = { ...sandboxedConfig().config, mcp_servers: { "mission-control": { tools } } };
+    const server = new FakeServer(sandboxReplies({ "config/read": { config, origins: {} } }));
+    await assert.rejects(launch(server, {
+      systemSandbox: true,
+      residentMcp: {
+        nativeSources: "pinned", privateDir: tempDir("codex-restricted-"),
+        names: problem === "a nonempty connector snapshot" ? ["external"] : [],
+        preview: () => [], forStart: () => [], prepareStart: () => assert.fail("unexpected native launch"),
+      },
+      mcp: {
+        serverName: "mission-control", command: process.execPath, args: ["mcp.mjs"],
+        env: { [MISSION_MCP_ALLOWED_CALLS_ENV]: restrictedCalls.join(",") },
+      },
+      preapprovedMissionTools: approvals,
+    }), refusal);
+    assert.equal(server.calls("config/read").length, missing ? 1 : 0);
+    assert.equal(server.calls("thread/start").length, 0);
+    assert.equal(server.calls("thread/resume").length, 0);
+  });
+}
+
+test("Copilot resume applies and verifies exactly its Mission tool approvals before reopening the existing thread", async t => {
+  const { COPILOT_MISSION_MCP_TOOLS, copilotRequirementTools } = await import("../src/server/mission-mcp.ts");
+  const previous = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = tempDir("codex-operator-");
+  t.after(() => {
+    if (previous === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previous;
+  });
+  const privateDir = tempDir("codex-resume-");
+  const approvals = copilotRequirementTools();
+  const options = {
+    systemSandbox: true as const, resume: THREAD.id, prompt: "",
+    residentMcp: {
+      nativeSources: "pinned" as const, privateDir, names: [],
+      preview: () => [], forStart: () => [], prepareStart: () => assert.fail("unexpected native launch"),
+    },
+    mcp: {
+      serverName: "mission-control", command: process.execPath, args: ["mcp.mjs"],
+      env: { [MISSION_MCP_ALLOWED_CALLS_ENV]: COPILOT_MISSION_MCP_TOOLS.join(",") },
+    },
+    preapprovedMissionTools: approvals,
+  };
+  const serverWithApprovals = (effective: readonly string[]) => {
+    const tools = Object.fromEntries(effective.map(tool => [tool, { approval_mode: "approve" }]));
+    const mcp_servers = { "mission-control": { required: true, tools } };
+    return new FakeServer(sandboxReplies({
+      "config/read": {
+        config: { ...sandboxedConfig().config, mcp_servers }, origins: {},
+        layers: [
+          { name: { type: "user", file: join(privateDir, "codex-home/config.toml") }, config: {} },
+          { name: { type: "sessionFlags" }, config: { mcp_servers } },
+        ],
+      },
+    }));
+  };
+
+  // A sandbox or snapshot read alone must not let a missing tool approval through.
+  const incomplete = serverWithApprovals(approvals.filter(tool => tool !== "create_task"));
+  await assert.rejects(launch(incomplete, options), /per-tool approvals for create_task/);
+  assert.equal(incomplete.calls("thread/resume").length, 0);
+  assert.equal(incomplete.calls("thread/start").length, 0);
+
+  const server = serverWithApprovals(approvals);
+  const connections: string[][] = [];
+  const { handle, events, drained } = await launch(server, options, connections);
+  await handle.stop();
+  await drained;
+  assert.equal(connections.length, 1);
+  const args = connections[0]!;
+  assert.deepEqual(args.flatMap((arg, i) => arg.includes("approval_mode") ? [args[i - 1], arg] : []),
+    approvals.flatMap(tool => ["-c", `mcp_servers.mission-control.tools.${tool}.approval_mode="approve"`]));
+  const reads = server.calls("config/read");
+  const resumes = server.calls("thread/resume");
+  assert.equal(resumes.length, 1);
+  assert.ok(reads.length > 0 && server.sent.indexOf(reads.at(-1)!) < server.sent.indexOf(resumes[0]!));
+  assert.equal((resumes[0]!.params as { threadId: string }).threadId, THREAD.id);
+  assert.equal(server.calls("thread/start").length, 0);
+  assert.deepEqual(events.filter(event => event.kind === "bound").map(event => event.agentSessionId), [THREAD.id]);
+});
+
+test("a system sandbox refuses a weaker approval policy at launch and resume", async () => {
+  for (const resume of [null, THREAD.id]) {
+    const thread = { ...threadWithSandbox({ type: "readOnly", networkAccess: false }), approvalPolicy: "on-request" };
+    const server = new FakeServer(sandboxReplies({ "thread/start": thread, "thread/resume": thread }));
+    await assert.rejects(launch(server, { systemSandbox: true, resume }), /approval policy at never/);
+    assert.equal(server.calls("turn/start").length, 0);
+  }
+});
 
 test("a system sandbox launch opens a read-only thread with approvals never, and every turn re-asserts them", async () => {
   const server = new FakeServer(sandboxReplies());

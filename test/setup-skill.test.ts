@@ -159,11 +159,15 @@ test("the asking section always uses request_input with options in Mission Contr
   // The fallback keeps every question a choice.
   assert.match(section(ASKING), /### Elsewhere\n\nWithout `request_input`, each question has the same content, and only the channel changes:/);
   assert.ok(asking.includes("If the harness has its own question tool with selectable options, use it."));
-  assert.ok(asking.includes("The rules above hold in every channel: every question has options except the open question at the end of step 4, every question has a recommended answer, and only the questions step 4 lists are asked. One question stays one question: never merge two, such as two unknown facts, into one numbered item."));
+  assert.ok(asking.includes("The rules above hold in every channel: every question has options except the open question at the end of step 4, every question has a recommended answer, and no question is asked beyond the ones step 4 lists and the one each of steps 0, 5 and 6 names. One question stays one question: never merge two, such as two unknown facts, into one numbered item."));
   assert.match(section(ASKING), /```text\n {3}3\. Package: .+\n {6}a\) .+\(recommended\)\n {6}b\) /, "the fallback shows a numbered question with lettered options");
   assert.ok(asking.includes("Otherwise ask in the conversation: numbered questions, each with lettered options and the recommended one marked, and wait for the reply."));
   // A contract for any question, not a closed list of kinds: later phases add questions in step 4.
-  assert.ok(asking.includes("this section says how each one is asked, whatever it is about"));
+  assert.ok(asking.includes("This section says how each one is asked, whatever it is about."));
+  // Step 4 is not the only step that asks: the three others are named here, and each asks a choice.
+  assert.ok(asking.includes("Three other steps each ask one question, only when they meet its case: step 0 about half-done changes, step 5 about a file over the limit, and step 6 about a facts file that breaks the gatherer's limits."));
+  assert.doesNotMatch(flat(skillText), /only the questions step 4 lists are asked/);
+  assert.ok(flat(section("## 6. Write the facts file")).includes('ask **Facts file over the limits** (choose one): "Leave the file as it is and list the confirmed facts in the summary", recommended, or "Stop so the file can be fixed first".'));
   // It comes before step 0, whose half-done question is the first one a run can ask.
   assert.ok(skillText.indexOf(ASKING) < skillText.indexOf("## 0. Start clean"));
   assert.ok(section("## 0. Start clean").includes("as [Asking the user](#asking-the-user) says"));
@@ -222,7 +226,8 @@ test("step 6 checks the whole facts file against the limits the repository-files
   ]) assert.ok(step6.includes(limit), `step 6 states "${limit}"`);
   // Kept custom keys count, and a file that already breaks a limit goes to the user.
   assert.ok(step6.includes("The whole file, kept keys that are not in the table included, must meet the limits"));
-  assert.ok(step6.includes("If it already breaks one, report it and ask the user what to do. Do not trim or drop anything on your own."));
+  assert.ok(step6.includes("If it already breaks one, report it and ask **Facts file over the limits** (choose one)"));
+  assert.ok(step6.includes("Do not trim or drop anything on your own."));
   // The guide that states the gatherer's contract gives the same numbers.
   const doc = readFileSync(join(root, "docs/task-shaping.md"), "utf8").replace(/\s+/g, " ");
   assert.ok(doc.includes(`at most ${kib} KiB in all`));
@@ -399,7 +404,10 @@ test("the Patterns section format and its limits read the same in SKILL.md, patt
   assert.doesNotMatch(agentsMd, /about 40 lines/);
   // Never trim; ask first, and the recommended answer leaves the file as it is.
   assert.ok(flat(step5).includes("Never trim an existing file."));
-  assert.ok(flat(step5).includes('**File over the limit** (choose one): "Add the decided rules anyway", or "Leave the file and list the rules in the summary", recommended.'));
+  // The check covers everything the run adds to a file, not only the decided rules.
+  assert.ok(flat(step5).includes("Check each file as it will stand after everything this run adds to it: commands, constraints and decided rules."));
+  assert.ok(flat(step5).includes('**File over the limit** (choose one): "Add them anyway", or "Leave the file and list the additions in the summary", recommended.'));
+  assert.ok(flat(patternsText).includes("When this run's additions to it, the decided rules included, would take it past 100 lines or 6 KiB"));
   assert.ok(flat(patternsText).includes("An existing file is never trimmed."));
   // Where it goes: the package file, or the root of a one-package repository.
   assert.ok(flat(step5).includes("in the package file, or in the root file of a repository with one package"));
@@ -408,7 +416,7 @@ test("the Patterns section format and its limits read the same in SKILL.md, patt
   assert.ok(flat(agentsMd).includes("A topic that already has a rule, in a `## Patterns` section or in the maintainers' own words, is decided: do not ask about it again"));
   assert.ok(flat(agentsMd).includes("Never rewrap, reorder or reword the lines already there."));
   // The summary reports what the patterns stage did and did not write.
-  assert.ok(flat(section("## 8. Check and hand back")).includes("the patterns: the rules written in each file, the topics left open (run setup again to decide them), the rules not added because of a limit, and a chain over 24 KiB;"));
+  assert.ok(flat(section("## 8. Check and hand back")).includes("the patterns: the rules written in each file, the topics left open (run setup again to decide them), what was not added because of a limit, and a chain over 24 KiB;"));
 });
 
 test("every relative link in the skill resolves", () => {

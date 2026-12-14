@@ -148,7 +148,8 @@ When a limit would be passed:
 
 - A file setup creates stays inside the limits by construction: the purpose, at most ten
   command lines, at most eight constraints and the Patterns section.
-- An existing file is never trimmed. When adding the decided rules would take it past 100
-  lines or 6 KiB (past 150 lines for a root file), ask the "file over the limit" question of
-  step 5 before writing, and list the rules in the summary when they are left out.
+- An existing file is never trimmed. When this run's additions to it, the decided rules
+  included, would take it past 100 lines or 6 KiB (past 150 lines for a root file), ask the
+  "file over the limit" question of step 5 before writing, and list the additions in the
+  summary when they are left out.
 - A chain over 24 KiB is reported in the summary and left as it is.

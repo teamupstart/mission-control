@@ -68,9 +68,12 @@ report it in the summary and carry on with the other files.
 ## Asking the user
 
 Every question this skill asks is one decision with options, asked when the run reaches it,
-with the answer you recommend. Step 4 says which questions a run asks and in which order;
-this section says how each one is asked, whatever it is about. A question nobody answered is
-not answered, in every channel, and nothing is written on a guess.
+with the answer you recommend. Step 4 says which questions a run asks about the repository
+and in which order. Three other steps each ask one question, only when they meet its case:
+step 0 about half-done changes, step 5 about a file over the limit, and step 6 about a facts
+file that breaks the gatherer's limits. This section says how each one is asked, whatever it
+is about. A question nobody answered is not answered, in every channel, and nothing is
+written on a guess.
 
 ### In Mission Control
 
@@ -126,9 +129,9 @@ Without `request_input`, each question has the same content, and only the channe
    ```
 
 The rules above hold in every channel: every question has options except the open question
-at the end of step 4, every question has a recommended answer, and only the questions step
-4 lists are asked. One question stays one question: never merge two, such as two unknown
-facts, into one numbered item.
+at the end of step 4, every question has a recommended answer, and no question is asked
+beyond the ones step 4 lists and the one each of steps 0, 5 and 6 names. One question stays
+one question: never merge two, such as two unknown facts, into one numbered item.
 
 ## 0. Start clean
 
@@ -359,11 +362,12 @@ follows the [write boundary](#write-boundary).
 - **Size:** a package file setup creates aims for 60 lines. Once setup adds to a package
   file it holds at most 100 lines and 6 KiB, and the root file stays under about 150 lines.
   The root file, any `AGENTS.md` between, and the package file together stay within 24 KiB.
-  Never trim an existing file. When adding the decided rules would take a file past 100
-  lines or 6 KiB, or a root file past 150 lines, ask one more question, **File over the
-  limit** (choose one): "Add the decided rules anyway", or "Leave the file and list the rules
-  in the summary", recommended. A chain over 24 KiB is reported in the summary and left as
-  it is.
+  Never trim an existing file. Check each file as it will stand after everything this run
+  adds to it: commands, constraints and decided rules. When those additions would take a
+  file past 100 lines or 6 KiB, or a root file past 150 lines, ask one more question, **File
+  over the limit** (choose one): "Add them anyway", or "Leave the file and list the additions
+  in the summary", recommended. The memory pointer line of step 7 is added either way. A
+  chain over 24 KiB is reported in the summary and left as it is.
 
 Every command you write comes from a file you read or from the user. You did not run them,
 so do not claim they pass. Never write a secret, a token, a password, personal data, or a
@@ -399,7 +403,9 @@ repository root, within the [write boundary](#write-boundary):
   or a list of at most 64 strings; and every string, in a list or not, at most 1024
   characters.
 - Check an existing file against those limits before you change it. If it already breaks
-  one, report it and ask the user what to do. Do not trim or drop anything on your own.
+  one, report it and ask **Facts file over the limits** (choose one): "Leave the file as it
+  is and list the confirmed facts in the summary", recommended, or "Stop so the file can be
+  fixed first". Do not trim or drop anything on your own.
 - Read the file back and check that it is valid JSON of that shape, within those limits.
 
 ## 7. Initialize the memory layout
@@ -456,7 +462,7 @@ Once the index and the pointers exist, running setup again changes nothing in th
      configuration, a documented format step, or a CI check that fails on changed files),
      which the files you wrote have not been through;
    - the patterns: the rules written in each file, the topics left open (run setup again to
-     decide them), the rules not added because of a limit, and a chain over 24 KiB;
+     decide them), what was not added because of a limit, and a chain over 24 KiB;
    - the open questions you could not resolve;
    - the optional `CODEOWNERS` suggestion.
 

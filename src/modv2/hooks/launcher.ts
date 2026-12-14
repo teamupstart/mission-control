@@ -152,7 +152,10 @@ export async function launcherRegistered($: EngineInterface, answer: HomeSession
   if (!wiring) return;
   repoName = answer.repoRoot ? (answer.repoRoot.split("/").filter(Boolean).at(-1) ?? null) : null;
   outsideRepo = !answer.repoRoot;
+  const wasEnabled = toolEnabled;
   toolEnabled = answer.launcherMenu === true;
+  // A row already on screen redraws, so a band read earlier goes away when Headless mode is turned off.
+  if (wasEnabled !== toolEnabled) $.ui.invalidate("ui.render");
   cardEnabled = answer.dispatchCard === true;
   keysOn = answer.keyboardShortcuts === true;
   if (!keysOn) boundChordMap = null;

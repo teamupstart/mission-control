@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { HomeDispatchLaunchContextSection } from "../src/shared/home-dispatch.ts";
 import { ADDED_COMMAND, HIDE_BAND, SHOW_BAND, collapsedLine, drawBand, hasSomethingToShow, orderedSections, problemLine, type BandElements } from "../src/modv2/hooks/launch-band-draw.ts";
+import { EMPTY_BAND_STATE, withContext, withToggledBand, withWorker } from "../src/modv2/hooks/launch-band-state.ts";
 import { LAUNCH_SECTION_CHAR_BUDGET, summaryTokens } from "../src/modv2/hooks/inbox-launch.ts";
 
 const section = (over: Partial<HomeDispatchLaunchContextSection>): HomeDispatchLaunchContextSection => ({
@@ -87,4 +88,29 @@ test("a section longer than the inbox card's display budget is drawn in full whe
   const out = flat(drawBand(els, [section({ text: long })], true, () => undefined));
   assert.ok(out.includes(long));
   assert.ok(!out.includes("cut here"));
+});
+
+test("a worker still recorded keeps its read, a failed one included, however many other workers are read after it", () => {
+  let state = withWorker(EMPTY_BAND_STATE, "t1", "w1");
+  state = withContext(state, "w1", null);
+  for (let i = 2; i <= 40; i += 1) state = withContext(withWorker(state, "t" + i, "w" + i), "w" + i, [sent]);
+  assert.equal(Object.keys(state.workers).length, 40);
+  assert.equal(state.contexts.w1, null, "the failed read is kept, so a redraw does not read again");
+  state = withWorker(state, "t41", "w41");
+  assert.equal("w1" in state.contexts, false, "w1 is dropped from the workers, so its read goes with it");
+  assert.ok("w2" in state.contexts, "w2 is still recorded, so its read stays");
+  assert.equal(Object.keys(state.contexts).length, 39);
+});
+
+test("a late read for a worker that is no longer recorded is ignored", () => {
+  const state = withWorker(EMPTY_BAND_STATE, "t1", "w1");
+  assert.equal(withContext(state, "gone", [sent]), state);
+  assert.deepEqual(withContext(state, "w1", [sent]).contexts, { w1: [sent] });
+});
+
+test("dropping a call also drops its open flag", () => {
+  let state = withToggledBand(withWorker(EMPTY_BAND_STATE, "t1", "w1"), "t1");
+  assert.deepEqual(state.open, ["t1"]);
+  for (let i = 2; i <= 41; i += 1) state = withWorker(state, "t" + i, "w" + i);
+  assert.deepEqual(state.open, []);
 });

@@ -1,12 +1,13 @@
 import { atom, read, update } from "claude-code";
-import type { EngineInterface, PluginState, RenderElement, ShapedValue } from "claude-code";
+import type { EngineInterface, RenderElement } from "claude-code";
 import type { HomeDispatchLaunchContextSection } from "@shared/home-dispatch.ts";
-import { KEEP } from "./launcher-card.ts";
+import { EMPTY_BAND_STATE, withContext, withToggledBand, withWorker } from "./launch-band-state.ts";
 import { drawBand, hasSomethingToShow, type BandElements } from "./launch-band-draw.ts";
 
 export { ADDED_COMMAND } from "./launch-band-draw.ts";
 
 export type { BandElements } from "./launch-band-draw.ts";
+export { EMPTY_BAND_STATE, withContext, withToggledBand, withWorker, type BandState } from "./launch-band-state.ts";
 
 /**
  * The "Added by Mission Control" band under a dispatched worker's task row in the home session. This
@@ -17,29 +18,7 @@ export type { BandElements } from "./launch-band-draw.ts";
  * whose read failed.
  */
 
-type Stored = ShapedValue<PluginState["mission-controller"]["launch-band"]>;
-
-/** The worker per tool call, what was read for each worker (`null`: the read failed), and the bands that are open. */
-export type BandState = Stored;
-export const EMPTY_BAND_STATE: BandState = { workers: {}, contexts: {}, open: [] };
-
 const bandAtom = atom({ plugin: "mission-controller", key: "launch-band" } as const, EMPTY_BAND_STATE, { shape: "launch-band-1" });
-
-function capped<T>(record: Readonly<Record<string, T>>, key: string, value: T): Record<string, T> {
-  const next = { ...record, [key]: value };
-  for (const old of Object.keys(next).slice(0, Math.max(0, Object.keys(next).length - KEEP))) delete next[old];
-  return next;
-}
-
-export const withWorker = (state: BandState, toolUseId: string, workerSessionId: string): BandState => ({ ...state, workers: capped(state.workers, toolUseId, workerSessionId) });
-export const withContext = (state: BandState, workerSessionId: string, sections: readonly HomeDispatchLaunchContextSection[] | null): BandState => ({
-  ...state,
-  contexts: capped(state.contexts, workerSessionId, sections === null ? null : [...sections]),
-});
-export const withToggledBand = (state: BandState, toolUseId: string): BandState => ({
-  ...state,
-  open: state.open.includes(toolUseId) ? state.open.filter((id) => id !== toolUseId) : [...state.open, toolUseId].slice(-KEEP),
-});
 
 /** The parts of a `ToolUse` row the band reads. */
 export interface BandRow {
@@ -101,21 +80,24 @@ export async function withLaunchBand($: EngineInterface, ui: BandElements, row: 
 }
 
 export const NOTHING_ADDED = "No task started in this session has anything from Mission Control to show yet.";
+export const STILL_READING = "Mission Control is still reading what it added to the latest task. Try again in a moment.";
+export const LATEST_UNAVAILABLE = "What Mission Control added to the latest task could not be read, so there is nothing to show for it.";
 export const BAND_OPENED = "Showing what Mission Control added to the latest task, under its row.";
 export const BAND_CLOSED = "Hid what Mission Control added to the latest task.";
 
 /**
- * `/mission-control-added`: opens or closes the band of the latest started task whose read has landed
- * and has something to show. The keyboard path for a terminal that takes no mouse clicks.
+ * `/mission-control-added`: opens or closes the band of the newest started task. The keyboard path for
+ * a terminal that takes no mouse clicks. When the newest task has nothing to show yet (still being
+ * read, failed, or empty) it says so and leaves every older task's band as it was.
  */
 export async function toggleLatestBand($: EngineInterface): Promise<{ text: string }> {
   try {
     const stored = await read($, bandAtom);
-    const latest = Object.keys(stored.workers).reverse().find((toolUseId) => {
-      const sections = stored.contexts[stored.workers[toolUseId]!];
-      return sections !== undefined && sections !== null && hasSomethingToShow(sections);
-    });
+    const latest = Object.keys(stored.workers).at(-1);
     if (latest === undefined) return { text: NOTHING_ADDED };
+    const sections = stored.contexts[stored.workers[latest]!];
+    if (sections === undefined) return { text: STILL_READING };
+    if (sections === null || !hasSomethingToShow(sections)) return { text: LATEST_UNAVAILABLE };
     const wasOpen = stored.open.includes(latest);
     await update($, bandAtom, (s) => withToggledBand(s, latest));
     return { text: wasOpen ? BAND_CLOSED : BAND_OPENED };

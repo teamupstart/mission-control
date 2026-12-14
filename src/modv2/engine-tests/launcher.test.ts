@@ -1114,6 +1114,45 @@ test("/mission-control-added with nothing read says so and changes nothing", asy
   workerRead.current = { status: 409, body: { error: "gone", code: "session_not_live" } };
   const { clock } = world(on, REGISTRATION, undefined, 0, {}, STARTED);
   promptEnters(on);
-  await runFlow($, clock);
-  expect(JSON.stringify(await $.command.run({ command: "mission-control-added", args: "" }))).toMatch(/has anything from Mission Control to show/);
+  const { confirmed } = await runFlow($, clock);
+  const command = async () => JSON.stringify(await $.command.run({ command: "mission-control-added", args: "" }));
+  // Nothing has drawn the row yet, so nothing has been read.
+  expect(await command()).toMatch(/still reading/);
+  await drawnTwice($, clock, row("toolu_2", { confirm: "mc-1" }, { output: confirmed }), BAND_LINE);
+  expect(await command()).toMatch(/could not be read/);
+});
+
+test("a mounted row loses its band when Headless mode is turned off, without a fresh mount", async ($, on) => {
+  workerRead.current = { status: 200, body: LAUNCH };
+  const registration = { ...REGISTRATION };
+  const { clock } = world(on, registration, undefined, 0, {}, STARTED);
+  promptEnters(on);
+  const { confirmed } = await runFlow($, clock);
+  const props = row("toolu_2", { confirm: "mc-1" }, { output: confirmed });
+  await drawnTwice($, clock, props, BAND_LINE);
+  const ui = await $.ui.mount(props);
+  expect(await ui.find({ type: "Text", text: BAND_LINE })).toBeDefined();
+  registration.launcherMenu = false;
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: BAND_LINE })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("/mission-control-added leaves an older task's band alone when the newest task has none to show", async ($, on) => {
+  workerRead.current = { status: 200, body: LAUNCH };
+  const started = { ...STARTED };
+  const { clock } = world(on, REGISTRATION, undefined, 0, {}, started);
+  promptEnters(on);
+  const first = await runFlow($, clock);
+  await drawnTwice($, clock, row("toolu_2", { confirm: "mc-1" }, { output: first.confirmed }), BAND_LINE);
+  // The next task starts on another worker whose read is refused.
+  started.workerSessionId = "worker-2";
+  workerRead.current = { status: 409, body: { error: "gone", code: "session_not_live" } };
+  const second = await runFlow($, clock, ["toolu_3", "toolu_4"], "mc-2");
+  await drawnTwice($, clock, row("toolu_4", { confirm: "mc-2" }, { output: second.confirmed }), BAND_LINE);
+  expect(JSON.stringify(await $.command.run({ command: "mission-control-added", args: "" }))).toMatch(/could not be read/);
+  const ui = await $.ui.mount(row("toolu_2", { confirm: "mc-1" }, { output: first.confirmed }));
+  expect(await ui.find({ type: "Text", text: "Always run the tests." })).toBeUndefined();
+  await ui.unmount();
 });

@@ -98,8 +98,9 @@ test("tmux preserves a refused paste when best-effort buffer cleanup fails", asy
     if (args[0] === "paste-buffer") opts?.beforeSpawn?.();
     calls.push(args[0]!);
     if (args[0] === "delete-buffer") throw new Error("cleanup unavailable");
-    return stubRun({ code: 0 });
+    return stubRun({ code: 0, stdout: "", stderr: "" });
   });
+  assert.ok(tmux.write.paste);
   await assert.rejects(tmux.write.paste(MUX, "not admitted", () => { throw drain; }), error => error === drain);
   assert.deepEqual(calls, ["load-buffer", "delete-buffer"]);
 });

@@ -327,55 +327,73 @@ test("a run out of repair rounds offers the grant, and the grant revives it", as
 });
 
 /**
- * First answer wins, session side: the move a session runs is the dashboard's own move.
+ * First answer wins, with the preview enabled and the real session question.
  *
- * A session is offered the choices `recoveryChoicesFor` builds from the same functions the header
- * draws from, then runs the choice's request through the one action route. The page the operator
- * already has open must show the new state with no reload, and must have offered the very label
- * the session was shown. The surface and actor headers are the ones the MCP route attaches.
+ * The session's question is filed on the channel `request_input` uses (`POST /mcp/reviews`, the
+ * recovery marker in its context) and must appear in the attention inbox. A dashboard grant then
+ * moves the run, and the daemon withdraws the question: the inbox no longer lists it.
  */
-test("a move a session runs from its choices updates the open run page without a reload", async ({
+test("a session recovery question appears in the inbox and is withdrawn when the dashboard answers first", async ({
   dashboard,
   daemon,
 }) => {
+  const flag = await fetch(daemon.baseURL + "/api/feature-flags", {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ kind: "flag", id: "workflow-session-recovery", enabled: true }),
+  });
+  expect(flag.ok, await flag.clone().text()).toBe(true);
+
   const runId = await seedRoundLimitedRun(dashboard, daemon);
-  await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
-  const header = dashboard.locator("header.wf-run-head");
+  const sessions = await api<Array<{ id: string; cwd?: string; state: string }>>(daemon, "/api/sessions");
+  const cwd = sessions.find((session) => session.state !== "exited")?.cwd ?? daemon.repo;
 
-  const detail = await api<WorkflowRunDetail>(daemon, `/api/workflow-runs/${runId}`);
-  const choices = recoveryChoicesFor(detail);
-  expect(choices, "a spent run offers its session a choice").not.toBeNull();
-  const choice = choices!.choices[0]!;
-  expect(choice.mode).toBe("session");
+  const detail = await api<WorkflowRunDetail>(daemon, "/api/workflow-runs/" + runId);
+  const offered = recoveryChoicesFor(detail);
+  expect(offered, "a spent run offers its session a choice").not.toBeNull();
+  const choices = offered!;
+  const label = choices.choices[0]!.label;
+  expect(choices.choices[0]!.mode).toBe("session");
 
-  // The dashboard offers exactly the label the session was shown.
-  const grant = header.getByRole("button", { name: choice.label, exact: true });
-  await expect(grant).toBeVisible({ timeout: 40_000 });
-
-  const request = (choice as { request: { runId: string; action: string; parameters: Record<string, unknown> } }).request;
-  const route = `${daemon.baseURL}/api/workflow-runs/${request.runId}/${request.action}`;
-  const response = await fetch(route, {
+  const filed = await fetch(daemon.baseURL + "/mcp/reviews", {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      "x-mission-operation-surface": "mcp",
-      "x-mission-operation-actor": "agent",
+      "x-harness-token": readFileSync(join(daemon.home, "token"), "utf8").trim(),
     },
-    body: JSON.stringify(request.parameters),
+    body: JSON.stringify({
+      env: {},
+      cwd,
+      asyncCapable: true,
+      kind: "input",
+      title: choices.ask.question,
+      body: choices.ask.context,
+      decisions: [{
+        id: "q",
+        question: choices.ask.question,
+        allowOther: false,
+        options: choices.ask.options.map((option, index) => ({ id: "o" + index, label: option.label })),
+      }],
+    }),
   });
-  expect(response.ok).toBe(true);
+  expect(filed.status, await filed.clone().text()).toBe(200);
 
-  // No reload: the open page took the run's new state from the daemon's own update.
-  await expect(grant).toHaveCount(0, { timeout: 20_000 });
-  await expect(header.locator("button.btn-primary")).toHaveCount(1);
+  await dashboard.goto(daemon.baseURL + "/#/runs/" + runId);
+  const inbox = await openInbox(dashboard);
+  await expect(inbox.getByText(choices.ask.question).first()).toBeVisible({ timeout: 20_000 });
+  await dashboard.keyboard.press("Escape");
 
-  // A stale second action is refused by the existing state checks, not run twice.
-  const stale = await fetch(route, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ ...request.parameters, requestId: "another-intent" }),
-  });
-  expect(stale.status).toBeGreaterThanOrEqual(400);
+  // The dashboard answers first: the same move the session was offered, taken from the run page.
+  const header = dashboard.locator("header.wf-run-head");
+  await header.getByRole("button", { name: label, exact: true }).click();
+  const confirm = dashboard.getByRole("dialog");
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole("button", { name: "Grant the rounds" }).click();
+  await expect(confirm).toBeHidden();
+
+  // The session's question is withdrawn rather than left to answer a stale offer.
+  const reopened = await openInbox(dashboard);
+  await expect(reopened.getByText(choices.ask.question)).toHaveCount(0, { timeout: 30_000 });
 });
 
 /**
@@ -784,3 +802,14 @@ test("the merge queue tells a spent gate apart from a working one", async ({
   await dashboard.mouse.move(0, 0);
   await shoot(ledger, "03-merge-queue-tells-them-apart");
 });
+
+/** Open the attention inbox from `to answer`, retried as a whole because SSE re-renders the pulse. */
+async function openInbox(page: Page): Promise<Locator> {
+  const inbox = page.getByRole("dialog", { name: "Attention inbox" });
+  const toAnswer = page.locator("button.pulse-seg", { hasText: "to answer" });
+  await expect(async () => {
+    if (!(await inbox.isVisible())) await toAnswer.click({ timeout: 3000 });
+    await expect(inbox).toBeVisible({ timeout: 3000 });
+  }).toPass({ timeout: 45_000 });
+  return inbox;
+}

@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { runCli } from "./index.ts";
 import type { WatchSeam } from "./commands/types.ts";
 import { createWatchSeam } from "./watch-seam.ts";
@@ -87,6 +90,17 @@ process.exitCode = await runCli(process.argv.slice(2), {
   onInterrupt: (handler) => {
     process.on("SIGINT", handler);
     return () => void process.off("SIGINT", handler);
+  },
+  readFile: (path) => readFile(path, "utf8"),
+  saveDraft: async (text) => {
+    try {
+      const dir = await mkdtemp(join(tmpdir(), "mctl-draft-"));
+      const file = join(dir, "TASK.md");
+      await writeFile(file, text, { mode: 0o600 });
+      return file;
+    } catch {
+      return null;
+    }
   },
   ...(interactive
     ? { pick: terminalPicker({ stdin: process.stdin as unknown as PickerStreams["stdin"], stderr: (text) => void process.stderr.write(text), ...(process.stderr.columns > 0 ? { columns: process.stderr.columns } : {}) }) }

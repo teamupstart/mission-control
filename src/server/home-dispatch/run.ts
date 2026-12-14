@@ -16,9 +16,18 @@ import {
 } from "@shared/home-dispatch-run.ts";
 import { HOME_DISPATCH_KINDS, UNAVAILABLE_WORKFLOW_LABEL } from "@shared/dispatch-options.ts";
 import { dispatchPhase } from "@shared/session.ts";
+import { normalizeSpokenName, soundsLikeReason } from "@shared/voice-names.ts";
+import { isTerminalTask } from "@shared/task-status.ts";
 import { modelLabel } from "@shared/model.ts";
 import { DispatchSchema, type Dispatch } from "@shared/protocol.ts";
-import { RESIDENT_TASK_REFUSAL, TASK_KIND_INFO, hasReviewableDiff, type KindWorkflowDefaults } from "@shared/task.ts";
+import {
+  PRIORITY_LABELS,
+  RESIDENT_TASK_REFUSAL,
+  TASK_KIND_INFO,
+  hasReviewableDiff,
+  normalizeLabels,
+  type KindWorkflowDefaults,
+} from "@shared/task.ts";
 import { AGENT_TYPES, DEFAULT_TASK_KIND, type AgentType, type Task, type TaskKind } from "@shared/types.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { resolveDispatchEffort, resolveDispatchModel, resolveTaskAgent } from "../harnesses.ts";
@@ -52,6 +61,12 @@ export interface RunFacts {
   defaultEffort: (agent: AgentType, kind: TaskKind, model: string | null) => string | null;
   /** Why an agent cannot be used on this machine, or null. */
   agentUnavailable: (agent: AgentType) => string | null;
+  /** The live Library Persona with this id, by name, or null. */
+  persona: (id: string) => { name: string } | null;
+  /** The name a person knows a task by (call sign, else title), or null when there is no such task. */
+  taskName: (id: string) => string | null;
+  /** The call signs of unfinished tasks, which a new task may not take. */
+  callSignsInUse: () => readonly string[];
 }
 
 export interface PlannedRun {
@@ -61,6 +76,43 @@ export interface PlannedRun {
 }
 
 const invalid = (error: string): { ok: false; refusal: RunRefusal } => ({ ok: false, refusal: { error, code: "invalid" } });
+
+/** The settings a request names beyond the form's core ones, or the refusal the dashboard would give for them. */
+function planExtras(request: RunRequest, facts: RunFacts): { ok: true; plan: Partial<RunPlan> } | { ok: false; refusal: RunRefusal } {
+  const plan: Partial<RunPlan> = {};
+  if (request.attach?.length) {
+    plan.attached = request.attach.map((path) => ({ path, name: repoNameOf(path) ?? path }));
+  }
+  if (request.priority !== undefined) plan.priority = { value: request.priority, label: PRIORITY_LABELS[request.priority] };
+  if (request.labels !== undefined) {
+    const labels = normalizeLabels(request.labels);
+    if (labels.length > 0) plan.labels = labels;
+  }
+  if (request.personaId !== undefined) {
+    const persona = facts.persona(request.personaId);
+    if (!persona) return invalid(`no Persona has the id ${request.personaId}`);
+    plan.persona = { id: request.personaId, label: persona.name };
+  }
+  if (request.callSign !== undefined) {
+    const said = normalizeSpokenName(request.callSign);
+    const holder = facts.callSignsInUse().find((held) => normalizeSpokenName(held) === said);
+    if (holder !== undefined) {
+      const shown = request.callSign.trim().replace(/\s+/g, " ");
+      return invalid(`the call sign “${shown}” is already in use. ${soundsLikeReason([holder])}`);
+    }
+    plan.callSign = request.callSign.trim().replace(/\s+/g, " ");
+  }
+  if (request.dependsOn?.length) {
+    const named: Array<{ id: string; name: string }> = [];
+    for (const id of request.dependsOn) {
+      const name = facts.taskName(id);
+      if (name === null) return invalid(`no task has the id ${id}`);
+      named.push({ id, name });
+    }
+    plan.dependsOn = named;
+  }
+  return { ok: true, plan };
+}
 
 /**
  * Resolves a request into the settings it will run with, or refuses it. Pure: it asks `facts`
@@ -119,7 +171,11 @@ export function planRun(request: RunRequest, facts: RunFacts): ({ ok: true } & P
     afterWork = { value: request.workflowId, label: name, default: false };
   }
 
+  const extras = planExtras(request, facts);
+  if (!extras.ok) return extras;
+
   const plan: RunPlan = {
+    ...extras.plan,
     kind: { value: kind, label: TASK_KIND_INFO[kind].label, default: request.kind === undefined },
     repo: { path: request.repo, name: repoNameOf(request.repo) ?? request.repo },
     afterWork,
@@ -143,6 +199,13 @@ export async function liveRunFacts(deps: HomeDispatchDeps): Promise<RunFacts> {
     defaultModel: (agent, kind) => resolveDispatchModel(agent, null, null, kind),
     defaultEffort: (agent, kind, model) => resolveDispatchEffort(agent, null, kind, model),
     agentUnavailable: (agent) => harnessUnavailableWhy(agent, featureEnabled(GEMINI_INTEGRATION_FLAG_ID)),
+    persona: (id) => deps.personas?.list().find((persona) => persona.id === id) ?? null,
+    taskName: (id) => {
+      const task = deps.registry.getTask(id);
+      return task ? (task.callSign ?? task.title) : null;
+    },
+    callSignsInUse: () =>
+      deps.registry.listTasks().flatMap((task) => (task.callSign && !isTerminalTask(task.status) ? [task.callSign] : [])),
   };
 }
 
@@ -191,6 +254,13 @@ export const runHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler => 
     ...(request.model === undefined ? {} : { model: request.model }),
     ...(request.effort === undefined ? {} : { effort: request.effort }),
     ...(request.workflowId === undefined ? {} : { workflowId: request.workflowId }),
+    ...(request.shelve ? { backlog: true } : {}),
+    ...(request.dependsOn?.length ? { dependencies: request.dependsOn.map((taskId) => ({ type: "task" as const, taskId })) } : {}),
+    ...(request.priority === undefined ? {} : { priority: request.priority }),
+    ...(request.labels === undefined ? {} : { labels: request.labels }),
+    ...(request.attach?.length ? { extraRepoRoots: [...request.attach] } : {}),
+    ...(request.personaId === undefined ? {} : { personaId: request.personaId }),
+    ...(request.callSign === undefined ? {} : { callSign: request.callSign }),
   });
   if (!data.success) {
     return c.json({ error: data.error.issues.map((issue) => issue.message).join("; "), code: "invalid" } satisfies RunRefusal, 400);
@@ -213,13 +283,27 @@ export const runHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler => 
     return c.json(refusal, refusal.code === "invalid" ? 400 : 409);
   }
   stampTaskOrigin(created.task.id, "mctl", null, null);
-  return c.json({ preview: false, plan: planned.plan, task: taskSummary(created.task) } satisfies RunAnswer);
+  // What the new task still waits on, as the daemon holds it: an unmet dependency made it a waiting backlog task.
+  const live = deps.registry.getTask(created.task.id) ?? created.task;
+  const waitingOn = live.dependencies
+    .filter((edge) => edge.satisfiedAt === null)
+    .map((edge) => ({
+      id: edge.type === "task" ? edge.taskId : edge.type === "session" ? edge.sessionId : edge.title,
+      name: (edge.type === "task" ? deps.registry.getTask(edge.taskId)?.callSign : undefined) ?? edge.title,
+    }));
+  return c.json({
+    preview: false,
+    plan: planned.plan,
+    task: taskSummary(live),
+    ...(request.shelve ? { shelved: true } : {}),
+    ...(waitingOn.length > 0 ? { waitingOn } : {}),
+  } satisfies RunAnswer);
 };
 
 /**
  * Where a started task stands. Running means the task is bound to its session. A task that
  * failed or was cancelled, or went back to the backlog with a reason, was refused and says why in
- * the daemon's words. Anything else is still starting, at the launch step the task has reached.
+ * the daemon's words. One that already finished after reaching a session counts as launched. Anything else is still starting, at the launch step the task has reached.
  */
 export function runStatus(task: Task): RunStatus {
   const base = { taskStatus: task.status, task: taskSummary(task) };

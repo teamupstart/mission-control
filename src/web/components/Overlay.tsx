@@ -63,6 +63,7 @@ export const OVERLAY_IDS = {
   worktreeAction: "worktree-action",
   tour: "tour",
   tourPicker: "tour-picker",
+  operatorName: "operator-name",
   productIssue: "product-issue",
   standingInstructions: "standing-instructions",
   shapingContext: "shaping-context",

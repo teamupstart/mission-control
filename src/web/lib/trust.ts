@@ -7,6 +7,8 @@
 // into one sorted table of repos, and spotting the dangerous combinations, is arithmetic -
 // no React, no fetch - so it lives here where a render test can drive it without stubbing anything.
 
+import { TRUSTED_FOLDER_GRANTS } from "@shared/trusted-folders.ts";
+
 /**
  * The four allowlists a row is read from, by the grant each one confers.
  *
@@ -179,9 +181,11 @@ export type GrantColumn = "foreman" | "workflows" | "inspector" | "merge";
  * exactly that; a merge is the one grant that lands code on the base branch without a person
  * in the loop, so it stays a deliberate cell click. Every default is still one click to
  * revoke, and the cells say which way each one stands.
+ *
+ * An alias of the trusted-folder grant set, so adding a repository and trusting a folder can
+ * never grant different things.
  */
-export const DEFAULT_ADD_GRANTS = ["foreman", "workflows", "inspector"] as const satisfies
-  readonly GrantColumn[];
+export const DEFAULT_ADD_GRANTS = TRUSTED_FOLDER_GRANTS satisfies readonly GrantColumn[];
 
 /** One default-granted column's owning allowlist after an add: the full new list. */
 export type AddPatch = Record<(typeof DEFAULT_ADD_GRANTS)[number], string[]>;

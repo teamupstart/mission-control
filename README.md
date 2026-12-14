@@ -101,6 +101,12 @@ Choose **Browse tours** in Settings or the command palette to reopen the picker 
 See [Guided tours](docs/ui.md#guided-tours) for where to find it in Settings.
 Spotlight tours start at their first stop. Practice voice resumes where you left off.
 
+## Your name
+
+After an upgrade, Mission Control asks once what sessions should call you. Close the prompt
+to keep **Commander**, or save a name. Change [Your name](docs/voice.md#your-name) later in
+**Settings > Setup** or **Voice > Spoken replies**.
+
 ## The board
 
 With Board selected, **Settings > Display > Layout > Board view settings** offers
@@ -500,6 +506,7 @@ repository:
   To track unreleased builds, enable **Alpha updates** at the top of **Settings → Setup**.
   This defaults off. Alpha recommends the latest `main` commit and includes stable
   release news. See [alpha updates](docs/desktop-and-packaging.md#alpha-updates).
+  [What's new cards](docs/ui.md#whats-new-cards) introduce selected features after an upgrade.
   **Later** on an update banner snoozes that version for 48 hours, including across app restarts.
   You can still check for updates manually at any time. Updating drains owned background
   work; interrupted workflow checks retain a shutdown reason, and the app reopens automatically.

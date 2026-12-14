@@ -88,7 +88,7 @@ export interface InboxSnapshot {
   changeDrafts: ReadonlyMap<string, string>;
   /** The resident (`runId`) whose run now, pause or resume is on its way, if any. */
   acting: string | null;
-  /** The keyboard shortcuts, or null while the `modv2-keys` flag is off: no keycaps and no sheet. */
+  /** The keyboard shortcuts, or null while the Headless mode flag is off: no keycaps and no sheet. */
   shortcuts: ShortcutsSnapshot | null;
 }
 

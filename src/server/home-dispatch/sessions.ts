@@ -18,7 +18,7 @@ import { isTerminalTask } from "@shared/task-status.ts";
 import { registrationCounts, registrationGlobal } from "./inbox.ts";
 import { launcherPromptSetting, shouldOfferLauncher } from "./launcher.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
-import { MODV2_KEYS_FLAG_ID, MODV2_LAUNCHER_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
 // Owner: P3. `POST /dispatch/sessions` registers a home session (spec 7.2), and this file holds
@@ -285,7 +285,7 @@ function upsertHomeSession(
       alreadyOffered: existing?.launcherOfferedAt != null,
       promptSetting: launcherPromptSetting(),
       registeredHomeSession: true,
-      menuEnabled: featureEnabled(MODV2_LAUNCHER_FLAG_ID),
+      menuEnabled: featureEnabled(HEADLESS_MODE_FLAG_ID),
     });
     if (!existing) {
       db.prepare(
@@ -329,8 +329,8 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
     repoRoot,
     created,
     offerLauncher: offered,
-    launcherMenu: featureEnabled(MODV2_LAUNCHER_FLAG_ID),
-    keyboardShortcuts: featureEnabled(MODV2_KEYS_FLAG_ID),
+    launcherMenu: featureEnabled(HEADLESS_MODE_FLAG_ID),
+    keyboardShortcuts: featureEnabled(HEADLESS_MODE_FLAG_ID),
     counts,
     global,
     daemonVersion: SERVICE_VERSION,

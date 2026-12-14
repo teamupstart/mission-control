@@ -738,6 +738,29 @@ test("a stored voice config this build cannot read reads as the defaults and is 
   assert.equal(stored.value, unreadable, "a read never rewrites the stored value");
 });
 
+test("PUT /api/ui/config refuses prompt acknowledgements but saving a name settles onboarding", async t => {
+  const entry = APP_CONFIG_ENTRIES.ui;
+  const previous = getAppConfig(entry);
+  t.after(() => {
+    if (previous === undefined) deleteAppConfig(entry);
+    else setAppConfig(entry, previous);
+  });
+  setAppConfig(entry, { namePromptSeen: false, richText: true });
+  const read = async () => (await (await json("/api/ui/config")).json()).config;
+  const pending = await read();
+  assert.equal(pending.namePromptSeen, false);
+  for (const body of [{ namePromptSeen: true }, { richText: false, namePromptSeen: true }, { ...pending, namePromptSeen: true }]) {
+    assert.equal((await json("/api/ui/config", "PUT", body)).status, 400);
+    assert.deepEqual(await read(), pending);
+  }
+  const saved = await json("/api/ui/config", "PUT", { operatorName: "Sam" });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(await read(), { ...pending, operatorName: "Sam", namePromptSeen: true });
+  assert.equal((await json("/api/ui/config", "PUT", { namePromptSeen: false })).status, 400);
+  assert.equal((await json("/api/ui/name-prompt", "PUT", { operatorName: "Stale" })).status, 200);
+  assert.equal((await read()).operatorName, "Sam");
+});
+
 test("PUT /api/ui/config saves ui.voice and reads it back; an unknown placement is refused and changes nothing", async () => {
   const saved = await json("/api/ui/config", "PUT", { voice: { confirmation: "toast", indicators: ["status-line", "topbar"] } });
   assert.equal(saved.status, 200);

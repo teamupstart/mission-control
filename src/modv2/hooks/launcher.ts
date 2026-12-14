@@ -80,7 +80,7 @@ const rows = launcherMenuRows();
 let toolRegistered = false;
 /** The daemon's latest answer: the flag is on. The tool stays registered for the session, but only works while this holds. */
 let toolEnabled = false;
-/** The daemon's latest answer: `modv2-keys` is on, so the chip's hint names the chords. */
+/** The daemon's latest answer: Headless mode is on, so the chip's hint names the chords. */
 let keysOn = false;
 /** The chords the person bound, read once a chip needs them; `null` until then. */
 let boundChordMap: ReadonlyMap<string, string> | null = null;
@@ -202,7 +202,7 @@ export async function launcherEvent($: EngineInterface, event: LauncherEvent): P
   await redraw($);
 }
 
-/** Reads the person's bound chords once a chip is up with `modv2-keys` on, for the hint's chord line. */
+/** Reads the person's bound chords once a chip is up with Headless mode on, for the hint's chord line. */
 function ensureChords($: EngineInterface): void {
   if (!keysOn || boundChordMap !== null || state.phase !== "chip") return;
   const mine = generation;
@@ -496,13 +496,13 @@ export async function headlessRefusal(): Promise<string | null> {
 
 /**
  * `/mission-dispatch` opening the menu, or a kind's chip, at any point in the session. The flag is
- * read fresh from a registration first, because flags apply live: with `modv2-launcher` off the
+ * read fresh from a registration first, because flags apply live: with Headless mode off the
  * person is told so and nothing is drawn. Returns the line to show, or `null` once the launcher is up.
  */
 export async function summonLauncher(
   $: EngineInterface,
   request: { kind?: TaskKind; words?: string },
-  /** `/mission-control-dispatch` is behind Headless mode alone, so it skips the `modv2-launcher` check. */
+  /** `/mission-control-dispatch` skips the flag check: an older daemon answers `launcherMenu` from a flag of its own. */
   options: { requireLauncherFlag?: boolean } = {},
 ): Promise<string | null> {
   if (!wiring) return LAUNCHER_UNAVAILABLE;

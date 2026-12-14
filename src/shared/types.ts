@@ -1,3 +1,4 @@
+import type { WhatsNewCard } from "./whats-new.ts";
 import type { FeatureFlagsConfig } from "./feature-flags.ts";
 import type { ShapingConfigView, ShapingSignInView } from "./shaping.ts";
 import type { ManagedPlanPolicy, TaskPlanInput, PlanIdentity } from "./managed-plans.ts";
@@ -4301,6 +4302,8 @@ export type ServerEvent =
       lineSummary: LineSummary;
       /** Bounded to 512 overrides with ids of at most 64 characters. */
       featureFlags: FeatureFlagsConfig;
+      /** At most the shipped registry (64 KiB budget), filtered to eligible unseen cards. */
+      whatsNew?: WhatsNewCard[];
       /**
        * Task shaping's config view at connect time. Present only while the `task-shaping` flag
        * is on, so a window never holds the shaping config while the feature is off. Bounded by
@@ -4504,7 +4507,8 @@ export type ServerEvent =
    */
   | { type: "settings_status"; status: SettingsStatus }
   /** Content travels with the event so all windows resolve gates without a second fetch. */
-  | { type: "feature_flags"; config: FeatureFlagsConfig }
+  | { type: "feature_flags"; config: FeatureFlagsConfig; whatsNew?: WhatsNewCard[] }
+  | { type: "whats_new_seen"; id: string }
   /**
    * Task shaping's config view (`shapingConfigView`), sent only while the `task-shaping` flag is
    * on: after every committed write or settings restore, and when the flag turns on. Turning the

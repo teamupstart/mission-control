@@ -751,7 +751,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     t.after(registry.onInspectorConfigChanged(() => signals.push(getInspectorConfig().enabled)));
     const operatorSave = async (mode: "dry-run" | "live") => {
       const response = await app.request("/api/inspector/config", {
-        method: "PUT", headers, body: JSON.stringify({ mode, enabled: false, repoAllowlist: [home] }),
+        method: "PUT", headers, body: JSON.stringify({ mode, enabled: false, repoAllowlist: [join(home, "inspected-repo")] }),
       });
       assert.equal(response.status, 200);
       return getInspectorConfig();

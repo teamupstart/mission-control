@@ -751,7 +751,8 @@ function rowToRun(row: RunRow): StoredResidentRun | null {
         episodeId: row.control_episode_id,
       },
       executionSlot,
-      fallbackReason: row.fallback_reason,
+      fallbackReason: executionSlot === "fallback" ? row.fallback_reason : null,
+      ...(executionSlot === "primary" && row.fallback_reason ? { fallbackProblem: row.fallback_reason } : {}),
       usageExhaustedAt: row.usage_exhausted_at,
       createdAt: row.created_at,
       endedAt: row.ended_at,
@@ -1156,6 +1157,14 @@ export function bindExhaustedTurn(sourceId: string, source: Omit<z.infer<typeof 
       AND (operator_run_id IS NULL OR operator_run_id = ?) AND resident_exhaustion IS NULL`)
     .run(JSON.stringify({ ...source, sourceId, turnId: turn.id }), turn.id, turn.revision,
       source.conversation, source.sessionId, sourceId).changes;
+}
+
+/** The slot disambiguates fallback_reason. Never overwrite why a replacement
+ * launched, or publish a late refusal against an already superseded run. */
+export function setResidentFallbackProblem(id: string, problem: string | null): boolean {
+  return !!openDb().prepare(`UPDATE resident_runs SET fallback_reason = ?
+    WHERE id = ? AND execution_slot = 'primary' AND launch_state = 'launched'
+      AND ended_at IS NULL AND fallback_reason IS NOT ?`).run(problem, id, problem).changes;
 }
 
 /** Keep the exhausted turn on its original run until a reservation takes ownership. */

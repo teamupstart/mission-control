@@ -14,8 +14,6 @@ import type { FeatureFlagDefinition } from "../../src/shared/feature-flags.ts";
 
 // The shipped registry also exports these ids; a build that substitutes the registry keeps the export.
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
-export const MODV2_LAUNCHER_FLAG_ID = "modv2-launcher" as const;
-export const MODV2_KEYS_FLAG_ID = "modv2-keys" as const;
 export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
@@ -30,6 +28,7 @@ export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
 export const COPILOT_FLAG_ID = "copilot" as const;
 export const SETUP_TOURS_FLAG_ID = "setup-tours" as const;
+export const TRUSTED_FOLDERS_FLAG_ID = "trusted-folders" as const;
 
 // Replaces only the registry module in reader tests.
 export const FEATURE_FLAGS = [

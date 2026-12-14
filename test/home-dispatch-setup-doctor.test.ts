@@ -396,43 +396,25 @@ test("setup enables the preview and setup --off disables it without uninstalling
   } finally { await r.cleanup(); }
 });
 
-test("setup turns on the Claude Code launcher, and --off turns it off", async () => {
+test("setup turns on headless-mode alone, and --off turns it off", async () => {
   const r = await rig({ flag: false });
-  const launcherWrites = () => r.daemon.requests
-    .filter((q) => q.method === "PUT" && q.path === "/api/feature-flags" && (q.body as { id?: string }).id === "modv2-launcher")
-    .map((q) => (q.body as { enabled: boolean }).enabled);
-  try {
-    const setup = await r.run("setup");
-    assert.equal(setup.code, 0, setup.out + setup.err);
-    assert.match(setup.out, /ok {4}flag: the headless-mode preview flag is on; the Claude Code launcher is on/);
-    assert.deepEqual(launcherWrites(), [true]);
-    // The flag step calls the daemon the way every other mctl command does.
-    const writes = r.daemon.requests.filter((q) => q.method === "PUT" && q.path === "/api/feature-flags");
-    assert.ok(writes.length > 0 && writes.every((q) => q.headers["x-harness-surface"] === "cli"), "the flag step sends the CLI surface header");
-    // Already on: a second run reads it and writes nothing.
-    assert.equal((await r.run("setup")).code, 0);
-    assert.deepEqual(launcherWrites(), [true]);
-    const off = await r.run("setup", "--off");
-    assert.match(off.out, /the Claude Code launcher is off/);
-    assert.deepEqual(launcherWrites(), [true, false]);
-  } finally { await r.cleanup(); }
-});
-
-test("setup still turns the launcher on when headless-mode is already on", async () => {
-  // The two flags are independent: a headless-mode that already matches must not skip the launcher.
-  const r = await rig({ flag: true });
   const writes = () => r.daemon.requests
     .filter((q) => q.method === "PUT" && q.path === "/api/feature-flags")
     .map((q) => `${(q.body as { id: string }).id}=${(q.body as { enabled: boolean }).enabled}`);
   try {
     const setup = await r.run("setup");
     assert.equal(setup.code, 0, setup.out + setup.err);
-    assert.deepEqual(writes(), ["modv2-launcher=true", "modv2-keys=true"], "only the launcher and the shortcuts needed a write");
-    assert.match(setup.out, /ok {4}flag: .*the Claude Code launcher is on/);
-    // Now both match: nothing is written, and the message still names the launcher.
-    const again = await r.run("setup");
-    assert.deepEqual(writes(), ["modv2-launcher=true", "modv2-keys=true"]);
-    assert.match(again.out, /ok {4}flag: .*the Claude Code launcher is on/);
+    assert.match(setup.out, /ok {4}flag: the headless-mode preview flag is on/);
+    assert.deepEqual(writes(), ["headless-mode=true"], "the launcher and shortcuts have no flag of their own");
+    // The flag step calls the daemon the way every other mctl command does.
+    const all = r.daemon.requests.filter((q) => q.method === "PUT" && q.path === "/api/feature-flags");
+    assert.ok(all.length > 0 && all.every((q) => q.headers["x-harness-surface"] === "cli"), "the flag step sends the CLI surface header");
+    // Already on: a second run reads it and writes nothing.
+    assert.equal((await r.run("setup")).code, 0);
+    assert.deepEqual(writes(), ["headless-mode=true"]);
+    const off = await r.run("setup", "--off");
+    assert.match(off.out, /the headless-mode preview flag is off/);
+    assert.deepEqual(writes(), ["headless-mode=true", "headless-mode=false"]);
   } finally { await r.cleanup(); }
 });
 
@@ -442,7 +424,7 @@ test("setup reports an unauthorized preview flag change", async () => {
     r.env.MISSION_API_TOKEN = "wrong-token";
     const result = await r.run("setup");
     assert.equal(result.code, 1);
-    assert.match(result.out, /FAIL {2}flag: could not change the preview flags \(headless-mode, the launcher and the keyboard shortcuts\): HTTP 401/);
+    assert.match(result.out, /FAIL {2}flag: could not change the headless-mode preview flag: HTTP 401/);
     assert.equal((await r.run("doctor")).code, 1);
   } finally { await r.cleanup(); }
 });

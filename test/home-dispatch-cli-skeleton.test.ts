@@ -48,23 +48,45 @@ for (const command of COMMANDS.filter((c) => !REPLACED.has(c.name))) {
   });
 }
 
-test("help lists every command, and an unknown or missing command is a usage error", async () => {
+test("help lists every implemented command and no stub, and an unknown or missing command is a usage error", async () => {
   const help = capture();
   assert.equal(await runCli(["--help"], help.io), 0);
-  for (const command of COMMANDS) assert.match(help.out.join(""), new RegExp(`^  ${command.name}\\s+${command.summary}$`, "m"));
-  assert.equal(help.out.join(""), usageText());
+  const text = help.out.join("");
+  for (const command of COMMANDS) {
+    if (command.implemented) assert.match(text, new RegExp(`^  ${command.name}\\s+${command.summary}$`, "m"), command.name);
+    else assert.doesNotMatch(text, new RegExp(`^  ${command.name}\\s`, "m"), `stub ${command.name} must not be listed`);
+  }
+  assert.equal(text, usageText());
+  // Alignment is computed over the listed commands only.
+  const listed = COMMANDS.filter((c) => c.implemented);
+  const width = Math.max(...listed.map((c) => c.name.length));
+  for (const c of listed) assert.ok(text.includes(`  ${c.name.padEnd(width)}  ${c.summary}\n`), c.name);
 
   const unknown = capture();
   assert.equal(await runCli(["frobnicate"], unknown.io), 2);
   assert.match(unknown.err.join(""), /unknown command frobnicate/);
+  for (const c of COMMANDS.filter((x) => !x.implemented)) {
+    assert.doesNotMatch(unknown.err.join(""), new RegExp(`^  ${c.name}\\s`, "m"), `stub ${c.name} must not be listed`);
+  }
 
   const none = capture();
   assert.equal(await runCli([], none.io), 2);
   assert.equal(findCommand("frobnicate"), undefined);
 });
 
-test("mctl <command> --help prints that command's usage and exits 0 without running it", async () => {
-  for (const command of COMMANDS) {
+test("mctl <stub> --help reports not implemented and exits 1", async () => {
+  for (const command of COMMANDS.filter((c) => !c.implemented)) {
+    for (const flag of ["--help", "-h"]) {
+      const { io, out, err } = capture();
+      assert.equal(await runCli([command.name, flag], io), 1, `${command.name} ${flag}`);
+      assert.deepEqual(out, []);
+      assert.equal(err.join(""), `mctl ${command.name}: ${NOT_IMPLEMENTED_TEXT}\n`);
+    }
+  }
+});
+
+test("mctl <implemented> --help prints that command's usage and exits 0 without running it", async () => {
+  for (const command of COMMANDS.filter((c) => c.implemented)) {
     for (const flag of ["--help", "-h"]) {
       const { io, out, err } = capture();
       assert.equal(await runCli([command.name, flag], io), 0, `${command.name} ${flag}`);
@@ -120,7 +142,11 @@ test("the built mctl bundle that bin.mctl names runs: help exits 0, a stub exits
     const run = (...args: string[]) => spawnSync(process.execPath, [bundle, ...args], { encoding: "utf8" });
     const help = run("--help");
     assert.equal(help.status, 0);
-    for (const command of COMMANDS) assert.match(help.stdout, new RegExp("^  " + command.name + "\\s", "m"));
+    for (const command of COMMANDS) {
+      const row = new RegExp("^  " + command.name + "\\s", "m");
+      if (command.implemented) assert.match(help.stdout, row, command.name);
+      else assert.doesNotMatch(help.stdout, row, `stub ${command.name} must not be listed`);
+    }
     const stub = run("get");
     assert.equal(stub.status, 1);
     assert.equal(stub.stderr, "mctl get: not implemented\n");

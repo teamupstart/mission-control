@@ -1,0 +1,128 @@
+// `mctl herdr` against a Mission Control that predates `/dispatch/herdr`: the panels still get a
+// tree and a request's text from the inbox, and the rest says plainly that it needs a newer daemon.
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { runCli } from "../src/cli/index.ts";
+import type { CliIo } from "../src/cli/commands/index.ts";
+import { LEGACY_NEEDS_NEWER_DAEMON } from "../src/cli/herdr-legacy.ts";
+import { HerdrCliFailureSchema, HerdrTreeSchema } from "../src/shared/herdr-tree.ts";
+
+const WAITING_ITEM = {
+  taskId: "task-1",
+  title: "Fix the login",
+  kind: "ship",
+  state: "waiting",
+  origin: "dashboard",
+  changedAt: 1,
+  canMessage: false,
+  agent: "claude",
+  runtime: null,
+  pending: {
+    reviewId: "rev-1",
+    kind: "question",
+    question: "Which branch?",
+    options: ["main", "release"],
+    allowsText: true,
+    dashboardOnly: false,
+  },
+};
+
+const INBOX = {
+  items: [WAITING_ITEM],
+  needsYou: ["task-1"],
+  counts: { waiting: 1, blocked: 0, ready: 0, running: 0, queued: 0, shelved: 0, failed: 0 },
+  slots: { used: 1, ceiling: 20 },
+  dashboardOnly: 0,
+};
+
+/** An older daemon: the router's own plain-text 404 for every `/dispatch/herdr` route. */
+function olderDaemon(inbox: unknown = INBOX, foreman: unknown = { enabled: true, running: false }) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const urls: string[] = [];
+  const io: CliIo = {
+    stdout: (t) => out.push(t),
+    stderr: (t) => err.push(t),
+    env: { MISSION_API_TOKEN: "t", MISSION_PORT: "7999" },
+    cwd: "/",
+    stdinIsTty: false,
+    fetch: async (url) => {
+      urls.push(url);
+      const path = new URL(url).pathname;
+      if (path === "/dispatch/inbox") return new Response(JSON.stringify(inbox), { status: 200 });
+      if (path === "/api/foreman/status") return new Response(JSON.stringify(foreman), { status: 200 });
+      return new Response("404 Not Found", { status: 404 });
+    },
+  };
+  return { io, out, err, urls };
+}
+
+test("tree is composed from the inbox, with every request left to the dashboard", async () => {
+  const run = olderDaemon();
+  assert.equal(await runCli(["herdr", "tree"], run.io), 0);
+  const tree = HerdrTreeSchema.parse(JSON.parse(run.out.join("")));
+  assert.equal(tree.dashboardUrl, "http://127.0.0.1:7999/");
+  assert.equal(tree.needsYou.length, 1);
+  assert.equal(tree.needsYou[0]!.request?.kind, "dashboard", "no board route to answer it inline");
+});
+
+test("the tree's counter is the same across two runs while nothing changes, and moves when the inbox does", async () => {
+  const seqOf = async (inbox: unknown) => {
+    const run = olderDaemon(inbox);
+    await runCli(["herdr", "tree"], run.io);
+    return HerdrTreeSchema.parse(JSON.parse(run.out.join(""))).seq;
+  };
+  const first = await seqOf(INBOX);
+  assert.equal(await seqOf(INBOX), first);
+  assert.notEqual(await seqOf({ ...INBOX, items: [{ ...WAITING_ITEM, title: "Another" }] }), first);
+});
+
+test("a tree read at the current counter waits, then answers when the wait runs out", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const run = olderDaemon();
+  await runCli(["herdr", "tree"], run.io);
+  const seq = HerdrTreeSchema.parse(JSON.parse(run.out.join(""))).seq;
+
+  const waiting = olderDaemon();
+  const done = runCli(["herdr", "tree", "--since", String(seq)], waiting.io);
+  for (let i = 0; i < 40 && waiting.out.length === 0; i++) {
+    await Promise.resolve();
+    t.mock.timers.tick(2_000);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(await done, 0);
+  assert.ok(waiting.urls.filter((url) => url.includes("/dispatch/inbox")).length > 1, "it looked again before giving up");
+});
+
+test("request shows the pending question and its options from the inbox", async () => {
+  const run = olderDaemon();
+  assert.equal(await runCli(["herdr", "request", "rev-1", "--json"], run.io), 0);
+  const body = JSON.parse(run.out.join("")) as { title: string; text: string };
+  assert.equal(body.title, "Fix the login");
+  assert.match(body.text, /Which branch\?/);
+  assert.match(body.text, /- release/);
+
+  const missing = olderDaemon();
+  assert.equal(await runCli(["herdr", "request", "nope", "--json"], missing.io), 1);
+});
+
+test("what an older daemon cannot do says so, in a reason the panels show", async () => {
+  const run = olderDaemon();
+  assert.equal(await runCli(["herdr", "options", "--cwd", "/repo", "--kind", "ship"], run.io), 1);
+  assert.equal(HerdrCliFailureSchema.parse(JSON.parse(run.out.join(""))).reason, "other");
+  assert.match(run.err.join(""), new RegExp(LEGACY_NEEDS_NEWER_DAEMON.slice(0, 30)));
+});
+
+test("a real 'no such request' from a current daemon is not mistaken for an older daemon", async () => {
+  const run = olderDaemon();
+  run.io.fetch = async () => new Response(JSON.stringify({ error: "no such request rev-9" }), { status: 404 });
+  assert.equal(await runCli(["herdr", "request", "rev-9", "--json"], run.io), 1);
+  assert.match(run.err.join(""), /no such request rev-9/);
+});
+
+test("mctl status --json carries Foreman from its own route when the inbox does not", async () => {
+  const run = olderDaemon({ ...INBOX, global: { running: 3, waiting: 1, blocked: 0, queued: 0, ready: 2, slots: { used: 1, ceiling: 20 } } });
+  assert.equal(await runCli(["status", "--json"], run.io), 0);
+  assert.deepEqual((JSON.parse(run.out.join("")) as { foreman: unknown }).foreman, { enabled: true, running: false });
+});

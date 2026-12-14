@@ -1,5 +1,5 @@
-import { AGENT_IDENTITY } from "@shared/agent.ts";
-import type { HomeDispatchInbox, HomeDispatchInboxItem, InboxState } from "@shared/home-dispatch.ts";
+import { AGENT_IDENTITY } from "./agent.ts";
+import type { HomeDispatchInbox, HomeDispatchInboxItem, InboxState } from "./home-dispatch.ts";
 import type {
   HerdrTaskLabel,
   HerdrTree,
@@ -10,10 +10,10 @@ import type {
   HerdrTreeStage,
   HerdrTreeStatus,
   HerdrTreeTask,
-} from "@shared/herdr-tree.ts";
-import { TASK_KIND_INFO } from "@shared/task.ts";
-import type { Session, SessionState } from "@shared/types.ts";
-import { workflowRunIsOpen } from "@shared/workflow.ts";
+} from "./herdr-tree.ts";
+import { TASK_KIND_INFO } from "./task.ts";
+import type { Session, SessionState } from "./types.ts";
+import { workflowRunIsOpen } from "./workflow.ts";
 
 /** How a panel shows a session: its own Herdr app terminal, or what a new terminal runs. */
 export type TreeSessionShow = { terminal: string } | { argv: readonly string[] };

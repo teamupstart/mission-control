@@ -2,6 +2,7 @@ import type { FlagSpec } from "../args.ts";
 import { readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
 import { HomeDispatchForemanSchema, HomeDispatchGlobalSchema, type HomeDispatchForeman, type HomeDispatchGlobal } from "../../shared/home-dispatch.ts";
 import { statusLine, statusLines } from "../../shared/home-dispatch-status.ts";
+import { readForeman } from "../herdr-legacy.ts";
 import { nearest } from "../present/suggest.ts";
 import type { CommandSpec } from "./types.ts";
 
@@ -50,7 +51,11 @@ export const command: CommandSpec = {
     }
     const global = reading.global;
     // Foreman rides beside the counts for a program that draws its health (the Herdr app's status bar).
-    if (args.includes("--json")) io.stdout(`${JSON.stringify(reading.foreman ? { ...global, foreman: reading.foreman } : global)}\n`);
+    if (args.includes("--json")) {
+      // A daemon that predates the inbox's foreman block still answers `/api/foreman/status`.
+      const foreman = reading.foreman ?? (await readForeman(io));
+      io.stdout(`${JSON.stringify(foreman ? { ...global, foreman } : global)}\n`);
+    }
     else if (args.includes("--line")) io.stdout(`${statusLine(global)}\n`);
     else io.stdout(`${statusLines(global).join("\n")}\n`);
     return 0;

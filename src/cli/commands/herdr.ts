@@ -13,6 +13,7 @@ import {
   type HerdrCliFailureReason,
 } from "../../shared/herdr-tree.ts";
 import { daemonCall, DaemonAnswerError } from "../daemon-call.ts";
+import { LEGACY_NEEDS_NEWER_DAEMON, readLegacyRequest, readLegacyTree } from "../herdr-legacy.ts";
 import type { CliIo, CommandSpec } from "./types.ts";
 
 // The Herdr app's board mod runs these through its `exec`, which keeps Mission Control's token with
@@ -36,7 +37,8 @@ const USAGE = [
 ].join(" | ");
 
 type Sub = "tree" | "open" | "answer" | "request" | "options" | "file";
-type Call = { ok: true; body: unknown } | { ok: false; reason: HerdrCliFailureReason; problem: string };
+/** `legacy`: the daemon has no `/dispatch/herdr` routes at all (its 404 is the router's, with no JSON body). */
+type Call = { ok: true; body: unknown } | { ok: false; reason: HerdrCliFailureReason; problem: string; legacy?: true };
 
 /** One authenticated call to a `/dispatch/herdr` route, with the daemon's refusal in words and in a word. */
 export async function callHerdr(io: CliIo, path: string, init: { method?: "GET" | "POST"; timeoutMs?: number; body?: unknown } = {}): Promise<Call> {
@@ -59,6 +61,9 @@ export async function callHerdr(io: CliIo, path: string, init: { method?: "GET" 
   if (response.status === 401) return { ok: false, reason: "token", problem: "the daemon refused the token (run `mctl doctor`)" };
   if (response.status === 404 && typeof body?.feature === "string") {
     return { ok: false, reason: "preview-off", problem: `the ${body.feature} preview is off (turn it on in Mission Control's feature flags)` };
+  }
+  if (response.status === 404 && body === null) {
+    return { ok: false, reason: "other", problem: LEGACY_NEEDS_NEWER_DAEMON, legacy: true };
   }
   // 409 is an answer, not a failure of the call: it says why the session did not open.
   if (!response.ok && response.status !== 409) {
@@ -90,6 +95,12 @@ async function tree(args: readonly string[], io: CliIo): Promise<number> {
   const read = await callHerdr(io, `/dispatch/herdr/tree${since === null ? "" : `?since=${since}`}`, {
     timeoutMs: CALL_TIMEOUT_MS + (since === null ? 0 : HERDR_TREE_WAIT_MS),
   });
+  if (!read.ok && read.legacy) {
+    const older = await readLegacyTree(io, since);
+    if (!older.ok) return failure(io, "tree", "other", older.problem);
+    io.stdout(`${JSON.stringify(older.value)}\n`);
+    return 0;
+  }
   if (!read.ok) return failure(io, "tree", read.reason, read.problem);
   const parsed = HerdrTreeSchema.safeParse(read.body);
   if (!parsed.success) return unreadable(io, "tree");
@@ -169,6 +180,13 @@ async function request(args: readonly string[], io: CliIo): Promise<number> {
     return 2;
   }
   const read = await callHerdr(io, `/dispatch/herdr/requests/${encodeURIComponent(reviewId)}`);
+  if (!read.ok && read.legacy) {
+    const older = await readLegacyRequest(io, reviewId);
+    if (!older.ok) return failure(io, "request", "other", older.problem);
+    if (!older.value) return failure(io, "request", "other", `no such request ${reviewId}`);
+    io.stdout(json ? `${JSON.stringify(older.value)}\n` : `${older.value.title}\n\n${older.value.text.trimEnd()}\n`);
+    return 0;
+  }
   if (!read.ok) return failure(io, "request", read.reason, read.problem);
   const parsed = HerdrRequestTextSchema.safeParse(read.body);
   if (!parsed.success) return unreadable(io, "request");

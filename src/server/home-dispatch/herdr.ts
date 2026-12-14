@@ -23,7 +23,7 @@ import { reviewShapeOf } from "./approval.ts";
 import { answerAsBoard } from "./answers.ts";
 import { HerdrTreeFeed } from "./herdr-feed.ts";
 import { checkBoardKey } from "./herdr-board-key.ts";
-import { buildHerdrTree, type TreeFacts } from "./herdr-tree.ts";
+import { buildHerdrTree, type TreeFacts } from "@shared/herdr-tree-build.ts";
 import { fileTask, kindRefusal, resolveRepoSelector, selectionBlock, startFiledTask, workflowPick } from "./drafts.ts";
 import { buildInbox } from "./inbox.ts";
 import { launchPick } from "./launch-choices.ts";

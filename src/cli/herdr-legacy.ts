@@ -1,0 +1,87 @@
+import { daemonBaseUrl } from "../mod/daemon-link.ts";
+import { HomeDispatchForemanSchema, HomeDispatchInboxSchema, type HomeDispatchForeman, type HomeDispatchInbox } from "../shared/home-dispatch.ts";
+import { buildHerdrTree } from "../shared/herdr-tree-build.ts";
+import { HERDR_TREE_WAIT_MS, type HerdrRequestText, type HerdrTree } from "../shared/herdr-tree.ts";
+import { readDaemon } from "./daemon-read.ts";
+import type { CliIo } from "./commands/types.ts";
+
+/**
+ * What the Herdr app's panels can still show from a Mission Control that predates `/dispatch/herdr`.
+ *
+ * The installed app and its daemon update on their own schedule, and the panels run this `mctl`, so
+ * a daemon without the Herdr routes must not leave them blank. Everything here is composed from
+ * routes every headless daemon has: `GET /dispatch/inbox` for the tree and a request's text, and
+ * `GET /api/foreman/status` for Foreman. What an older daemon cannot do is stated, not faked:
+ * its requests are shown as answered in the dashboard, and a session cannot be opened.
+ */
+
+const READ_TIMEOUT_MS = 10_000;
+/** How often a waiting tree read looks at the inbox again. */
+const POLL_MS = 2_000;
+
+export const LEGACY_NEEDS_NEWER_DAEMON = "this Mission Control is older than the Herdr app panels; update Mission Control to use this from the Herdr app";
+
+type Reading<T> = { ok: true; value: T } | { ok: false; problem: string };
+
+/** The global inbox, as every headless daemon serves it to the CLI. */
+export async function readInbox(io: Pick<CliIo, "env" | "fetch">): Promise<Reading<HomeDispatchInbox>> {
+  const read = await readDaemon(io, `/dispatch/inbox?repo=${encodeURIComponent("*")}`, READ_TIMEOUT_MS);
+  if (!read.ok) return { ok: false, problem: read.problem };
+  const parsed = HomeDispatchInboxSchema.safeParse(read.body);
+  return parsed.success ? { ok: true, value: parsed.data } : { ok: false, problem: "the daemon's answer is not one this mctl reads (run `mctl doctor`)" };
+}
+
+/** Foreman's presence from `/api/foreman/status`, for a daemon whose inbox does not carry it. */
+export async function readForeman(io: Pick<CliIo, "env" | "fetch">): Promise<HomeDispatchForeman | null> {
+  const read = await readDaemon(io, "/api/foreman/status", READ_TIMEOUT_MS);
+  if (!read.ok) return null;
+  const parsed = HomeDispatchForemanSchema.safeParse(read.body);
+  return parsed.success ? parsed.data : null;
+}
+
+/** A small stable counter from the tree's content, so two separate `mctl` runs agree on "unchanged". */
+function seqOf(tree: Omit<HerdrTree, "seq">): number {
+  const text = JSON.stringify(tree);
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  return hash;
+}
+
+/**
+ * The inbox regrouped as the panels' tree. A request is always `dashboard`: this daemon has no
+ * board route to settle one inline, and `mctl` is refused plans and reviews, so the row points at
+ * the dashboard instead of offering buttons that would fail. Sessions are empty for the same reason.
+ */
+export function legacyTree(inbox: HomeDispatchInbox, dashboardUrl: string): HerdrTree {
+  const items = inbox.items.map((item) => (item.pending ? { ...item, pending: { ...item.pending, dashboardOnly: true } } : item));
+  const tree = buildHerdrTree({ ...inbox, items }, [], { show: () => null, waitingSince: () => null }, { seq: 0, dashboardUrl });
+  const { seq: _seq, ...rest } = tree;
+  return { ...rest, seq: seqOf(rest) };
+}
+
+/** The tree now, or when `since` is given, once it differs from that counter or the wait runs out. */
+export async function readLegacyTree(io: Pick<CliIo, "env" | "fetch">, since: number | null): Promise<Reading<HerdrTree>> {
+  const dashboardUrl = `${daemonBaseUrl(io.env)}/`;
+  const deadline = Date.now() + HERDR_TREE_WAIT_MS;
+  for (;;) {
+    const inbox = await readInbox(io);
+    if (!inbox.ok) return inbox;
+    const tree = legacyTree(inbox.value, dashboardUrl);
+    if (since === null || tree.seq !== since || Date.now() + POLL_MS >= deadline) return { ok: true, value: tree };
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+  }
+}
+
+/** A request's text, from the inbox's pending request on its task. */
+export async function readLegacyRequest(io: Pick<CliIo, "env" | "fetch">, reviewId: string): Promise<Reading<HerdrRequestText | null>> {
+  const inbox = await readInbox(io);
+  if (!inbox.ok) return inbox;
+  const item = inbox.value.items.find((candidate) => candidate.pending?.reviewId === reviewId);
+  const pending = item?.pending;
+  if (!item || !pending) return { ok: true, value: null };
+  const options = (pending.options ?? []).map((option) => `- ${option}`);
+  const text = [pending.question, pending.summary, options.length > 0 ? `Options:\n${options.join("\n")}` : null]
+    .filter((part): part is string => Boolean(part))
+    .join("\n\n");
+  return { ok: true, value: { title: item.title, text: text || "Open the dashboard to read this request." } };
+}

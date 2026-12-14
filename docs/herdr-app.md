@@ -87,6 +87,17 @@ Filing goes through the same checks as a home-dispatched draft, so a refusal rea
 example, a `ship` task refused for Live delivery trust). Terminal access sits behind the
 `herdr-panels/terminals.ts` seam, so the dispatch code never imports the terminal backends.
 
+### Against an older Mission Control
+
+The panels run `mctl`, and `npm run herdr:install` registers this checkout's built `dist/cli/mctl.mjs`
+when it exists (run `npm run build` first), not the `~/.local/bin/mctl` shim, which runs whichever
+Mission Control app is installed. When the daemon predates the `/dispatch/herdr` routes, `mctl herdr`
+falls back to what every headless daemon serves: the tree and a request's text come from
+`/dispatch/inbox`, and Foreman in `mctl status --json` comes from `/api/foreman/status`. Requests
+show as answered in the dashboard (no inline buttons), sessions are not listed, and answering
+inline, opening a session, the New task form and its options report that Mission Control needs
+updating. A daemon that has the routes never takes this path.
+
 ## Claude sessions inside the app
 
 A Claude Code session started in a Herdr app terminal (the terminal sets `HC_TERMINAL_ID`) hears

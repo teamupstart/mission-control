@@ -2,7 +2,7 @@ import { muxHandle } from "@shared/pane.ts";
 import type { HerdrOpenResult } from "@shared/herdr-tree.ts";
 import type { Session } from "@shared/types.ts";
 
-import type { TreeSessionShow } from "../home-dispatch/herdr-tree.ts";
+import type { TreeSessionShow } from "@shared/herdr-tree-build.ts";
 import { resolveBin } from "../terminal/bin.ts";
 import { defaultExec } from "../terminal/exec.ts";
 import { createHerdrApp, type HerdrAppOpenSpec } from "../terminal/herdr-app.ts";

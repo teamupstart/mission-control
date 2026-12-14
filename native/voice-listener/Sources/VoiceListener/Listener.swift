@@ -115,6 +115,7 @@ final class FormAudioFeed {
     private var sequence = 0
     private var lastVoiceEndUs: Int64?
     private var paused = false
+    private var heldCaptureInterrupted = false
     private var droppedReport: Sample?
     private var onsetOverflowed = false
     private var refusedOnsetUs: Int64?
@@ -163,6 +164,7 @@ final class FormAudioFeed {
     func frame(from startUs: Int64, through endUs: Int64, voiceUs: Int64?, newOnsetUs: Int64?) {
         lock.withLock {
             if let throughUs, abs(throughUs - startUs) > 1 { interruptLocked() }
+            guard !heldCaptureInterrupted else { return }
             if !awaitingBoundary && droppedReport == nil && !onsetOverflowed &&
                 (refusedOnsetUs == nil || onsetUs != refusedOnsetUs) {
                 fromUs = fromUs ?? startUs
@@ -203,6 +205,7 @@ final class FormAudioFeed {
 
     private func interruptLocked() {
         if let throughUs { send("invalidated", atUs: throughUs) }
+        if held && onsetUs != nil { heldCaptureInterrupted = true }
         fromUs = nil
         throughUs = nil
         onsetUs = nil
@@ -649,13 +652,14 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
     /// `dictation` tells the daemon how many captures still hold dictation it has not received, so it
     /// hands a spoken reply over only once they are posted. It is read again for every attempt, so a
     /// retry never repeats an observation a newer report has replaced; its sequence orders them.
-    func directive(revision: String?, microphonePaused: Bool,
+    func directive(revision: String?, formStream: String? = nil, microphonePaused: Bool,
                    dictation: @escaping @MainActor () -> (open: Int, seq: Int) = { (0, 0) }) async throws -> Response {
         var backoff = 100
+        let query = revision == nil ? [] : [URLQueryItem(name: "formStream", value: formStream ?? "")]
         while true {
             try Task.checkCancellation()
             let observed = await dictation()
-            do { return try await request("voice/listener/directive", revision: revision, dictationOpen: observed) }
+            do { return try await request("voice/listener/directive", query: query, revision: revision, dictationOpen: observed) }
             catch ServiceError.http(503) where microphonePaused {
                 try await Task.sleep(for: .milliseconds(backoff))
                 backoff = min(2000, backoff * 2)
@@ -1252,12 +1256,13 @@ protocol SegmentTranscriber {
         self.recognizer = recognizer
         try await hello()
         var revision: String?
+        var formStream: String?
         while true {
             // A pause acknowledgement may retry while storage recovers. An active
             // microphone must close on failure, including a tap draining its last frames.
             let paused = current?.mic == nil && !draining.contains { $0.mic != nil }
-            let poll = Task { [daemon, revision, weak self] in
-                try await daemon.directive(revision: revision, microphonePaused: paused) { [weak self] in
+            let poll = Task { [daemon, revision, formStream, weak self] in
+                try await daemon.directive(revision: revision, formStream: formStream, microphonePaused: paused) { [weak self] in
                     (self?.dictationOpen ?? 0, self?.dictationSeq ?? 0)
                 }
             }
@@ -1273,6 +1278,7 @@ protocol SegmentTranscriber {
             do { (data, http) = try response.get() }
             catch URLError.timedOut where armed != nil { continue }
             let next = try JSONDecoder().decode(Directive.self, from: data)
+            formStream = next.formCapture?.stream
             if let current {
                 current.updateFormFeed(next.formCapture?.stream)
                 if let directive = next.formCapture, let check = directive.check, check.revision == current.revision,
@@ -1489,13 +1495,16 @@ protocol SegmentTranscriber {
                                         phrases: buffered.count, released: batch.keyReleased, notice: batch.held && batch.heardSpeech)
                             return
                         }
+                        let body = try JSONEncoder().encode(words)
+                        await batch.formFeed?.drain()
+                        try Task.checkCancellation()
+                        if let releasedAt = batch.releasedAt, last.endedAt > releasedAt { continue }
                         posting = true
                         batch.posting = true
                         defer { batch.posting = false }
-                        await batch.formFeed?.drain()
                         let (data, http) = try await daemon.postUtterance(revision: batch.revision,
                             capture: (first.startedAtHostUs, onset, last.endedAt),
-                            body: JSONEncoder().encode(words), localReleaseUs: batch.localReleaseUs)
+                            body: body, localReleaseUs: batch.localReleaseUs)
                         try Task.checkCancellation()
                         // The POST can also beat the key-up directive back to the helper.
                         if http.value(forHTTPHeaderField: "x-voice-release-revision") == batch.revision,

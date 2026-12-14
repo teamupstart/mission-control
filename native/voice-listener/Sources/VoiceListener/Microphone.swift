@@ -606,6 +606,12 @@ final class Microphone {
     var preview: Segment? { tapLock.withLock { segmenter?.preview } }
     func installFormFeed(_ feed: FormAudioFeed?) {
         tapLock.withLock {
+            // A hold enrolled after its first speech still belongs to its original onset.
+            // Only its authorized final is available to the new stream.
+            if let heldSpeech, heldSpeech.onset != nil || heldSpeech.lost {
+                segmenter?.formFeed = nil
+                return
+            }
             if segmenter?.preview != nil { feed?.attachedDuringSpeech() }
             segmenter?.formFeed = feed
         }

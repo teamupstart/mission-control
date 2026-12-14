@@ -2731,7 +2731,9 @@ The daemon has a private subscription for capture activity. It starts inactive a
 subscriber before it asks a listener for activity. Capable listeners send
 `x-voice-form-capture: 1` on hello. The hello body stays compatible with older daemons.
 A capable listener starts reporting only when its directive includes a `formCapture.stream`
-ID. The daemon can still expose authorized finals once to a subscriber for a legacy listener.
+ID. On the next directive poll, `formStream` echoes that ID, or an empty value if no stream
+was offered. A changed stream wakes the poll independently of capture authorization.
+The daemon can still expose authorized finals once to a subscriber for a legacy listener.
 It identifies those captures as final-only.
 
 `POST /voice/listener/form-activity?revision=…` accepts starts, pauses, cumulative words and
@@ -2745,8 +2747,14 @@ before it offers them to a subscriber. Swift dates each preview at the end of it
 snapshot in monotonic host microseconds. Finals come through the existing utterance route and
 replace earlier text when recognition changes. A held pause carries no release authorization.
 The final must pass the same release and cutoff checks as ordinary dictation.
+Swift enrolls a held capture for private activity only before its first onset. A stream
+attached after that point receives the authorized final as final-only. A tap gap invalidates
+the existing private capture for the rest of the hold. Ordinary capture still decides
+which phrases can be joined and delivered at key-up.
 Both listeners let later captures publish their own previews while an earlier preview finishes.
 If Sherpa final recognition or upload fails, the started capture is invalidated.
+Sherpa limits how long an ordinary final waits for queued form reports. A start still
+waiting to be sent at the end of that wait is dropped, and the final is marked final-only.
 
 The private stream holds up to 64 capture identities with up to 16,384 characters of cumulative
 text per unresolved capture. It forgets final text after delivery. Drops, revocation,
@@ -2767,8 +2775,8 @@ empty set establishes quiet. An input gap, revoked capture, failed report or mis
 acknowledgement makes the affected coverage unavailable. Swift and Sherpa can resume activity
 and confirm a fresh deadline window after a refused report. If either listener's report queue fills,
 it sends an invalidation for the affected capture after draining the queue if its start may have
-reached the daemon. A later onset can resume
-reporting on the same subscription. The daemon allows five seconds
+reached the daemon. Sherpa retries failed cleanup before a later check can confirm. A later
+onset can resume reporting on the same subscription. The daemon allows five seconds
 after the deadline for the acknowledgement.
 When Sherpa receives overlapping checks, each retains its own deadline and acknowledgement.
 

@@ -57,6 +57,43 @@ final class HeldMessageTests: XCTestCase {
         XCTAssertEqual(activity.map(\.phase), ["start", "pause", "start", "pause", "start", "pause"])
     }
 
+    func testTapGapBetweenHeldPhrasesRetiresPrivateCaptureWithoutChangingOrdinaryRelease() async throws {
+        let form = FormAudioFeed(stream: UUID().uuidString, held: true)
+        var onsets: [Int64] = []
+        let mic = try microphone(held: true, onSpeechStart: { onsets.append($0) })
+        mic.installFormFeed(form)
+        let phrase = try speech() + Array(repeating: Float.zero, count: 16_000)
+        let secondStart = phrase.count + 1600
+        try feed(mic, phrase, at: 0)
+        try feed(mic, phrase, at: secondStart)
+        let final = mic.stop(releasedAt: Int64((secondStart + phrase.count) / 16))
+        form.finish()
+        var activity: [FormAudioFeed.Sample] = []
+        for await sample in form.samples { activity.append(sample) }
+        XCTAssertEqual(final.count, 2)
+        XCTAssertEqual(onsets.count, 1)
+        XCTAssertEqual(final.first?.speechStartHostUs, onsets.first)
+        XCTAssertEqual(Set(activity.map(\.onsetUs)), Set(onsets))
+        XCTAssertEqual(activity.map(\.phase), ["start", "pause", "invalidated"])
+        XCTAssertEqual(activity.map(\.sequence), [1, 2, 3])
+    }
+
+    func testFormStreamAttachedBetweenHeldPhrasesWaitsForNextHold() async throws {
+        let form = FormAudioFeed(stream: UUID().uuidString, held: true)
+        var onsets: [Int64] = []
+        let mic = try microphone(held: true, onSpeechStart: { onsets.append($0) })
+        let phrase = try speech() + Array(repeating: Float.zero, count: 16_000)
+        try feed(mic, phrase, at: 0)
+        mic.installFormFeed(form)
+        try feed(mic, phrase, at: phrase.count)
+        let final = mic.stop(releasedAt: Int64(2 * phrase.count / 16))
+        form.finish()
+        for await sample in form.samples { XCTFail("A stream attached mid-hold reported \(sample.phase)") }
+        XCTAssertEqual(final.count, 2)
+        XCTAssertEqual(onsets.count, 1)
+        XCTAssertEqual(final.first?.speechStartHostUs, onsets.first)
+    }
+
     func testTapKeepsExactFiveMinuteSpanWhenFinalActiveFrameEndsInQuiet() async throws {
         // Offset onset within the VAD frame so the frame crossing the limit contains both
         // strong speech and quiet. The last audible sample is exactly 300 seconds from onset.

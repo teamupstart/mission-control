@@ -94,8 +94,8 @@ export class ListenerClient {
     return false;
   }
 
-  async poll(revision?: string, signal?: AbortSignal): Promise<VoiceListenerDirective & { held?: true }> {
-    const path = "/voice/listener/directive" + (revision ? "?revision=" + encodeURIComponent(revision) : "");
+  async poll(revision?: string, signal?: AbortSignal, formStream?: string): Promise<VoiceListenerDirective & { held?: true }> {
+    const path = "/voice/listener/directive" + (revision ? "?" + new URLSearchParams({ revision, formStream: formStream ?? "" }) : "");
     let response = await this.request(path, undefined, signal);
     for (let backoff = 100; response.status === 503; backoff = Math.min(2000, backoff * 2)) {
       await response.body?.cancel();

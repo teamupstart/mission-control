@@ -129,7 +129,7 @@ export async function playRecording(client: ListenerClient,
         if (formChannel) formChannel.closed = true;
         formChannel = undefined;
         await finishSpeech();
-        directive = await client.poll(directive.revision, lifetime.signal);
+        directive = await client.poll(directive.revision, lifetime.signal, directive.formCapture?.stream);
       }
       const captureRevision = directive.captureRevision ?? directive.revision;
       if (speech && speech.revision !== captureRevision) await finishSpeech();
@@ -287,6 +287,7 @@ export async function playRecording(client: ListenerClient,
       // audio report in flight, so let that preview publish until the final supersedes it.
       const capturedAt = Date.now();
       const { formOnset, formPause } = segment.value;
+      const formCapture = formOnset === undefined ? undefined : feed?.captures.get(formOnset);
       const pause = formPause && setImmediate(formPause);
       let formSequence: number | undefined;
       const invalidateForm = async () => {
@@ -311,6 +312,12 @@ export async function playRecording(client: ListenerClient,
         continue;
       }
       if (formOnset !== undefined) await drainFormReports();
+      if (feed && formCapture && formCapture.sentSequence === undefined && !formCapture.reportFailed) {
+        // A private backlog cannot hold up the ordinary final. Suppress the
+        // queued start if it still hasn't reached transport after the drain.
+        // The daemon handles an in-flight start according to arrival order.
+        noteReportGap(feed, formCapture);
+      }
       let response: Response | null;
       try {
         response = await client.utterance(result.text, tokenWords(result), captureRevision, capturedAt, lifetime.signal,

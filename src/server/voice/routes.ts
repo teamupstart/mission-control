@@ -467,8 +467,10 @@ export function registerVoiceRoutes(
     const current = store.directiveFor(instance);
     const signal = c.req.raw.signal;
     const owner = c.req.header(VOICE_LISTENER_ID_HEADER);
+    const form = store.formCaptureDirective(owner);
+    const knownFormStream = c.req.query("formStream");
     if (c.req.query("revision") === current.revision && !store.pendingOnsetCheck(owner, current.localHold?.grant) &&
-        !store.formCaptureDirective(owner)?.check) {
+        !form?.check && (knownFormStream === undefined || knownFormStream === (form?.stream ?? ""))) {
       await waitForDirective(store, current.revision, signal, instance, owner);
     }
     await next();

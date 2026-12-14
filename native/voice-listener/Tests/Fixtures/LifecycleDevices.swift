@@ -86,6 +86,10 @@ final class Segment {
     private var formFrames: Task<Void, Never>?
 
     func installFormFeed(_ feed: FormAudioFeed?) {
+        if selection == "partial-hold", let feed, let onset = heldPhrases.first?.speechStartHostUs {
+            feed.frame(from: onset, through: onset + 20_000, voiceUs: onset, newOnsetUs: onset)
+            return
+        }
         guard selection == "form-review" else { return }
         formFrames?.cancel()
         guard let feed, let directory = ProcessInfo.processInfo.environment["MISSION_VOICE_MODEL_DIR"] else { return }

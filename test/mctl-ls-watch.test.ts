@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { runCli } from "../src/cli/index.ts";
 import type { CliIo, WatchSeam } from "../src/cli/commands/index.ts";
-import { watchSessions, backoffMs, WATCH_BACKOFF_MAX_MS } from "../src/cli/commands/ls-watch.ts";
+import { WATCH_JSON_HEARTBEAT_MS, watchSessions, backoffMs, WATCH_BACKOFF_MAX_MS } from "../src/cli/commands/ls-watch.ts";
 import { EventParser } from "../src/cli/daemon-stream.ts";
 import { stripAnsi } from "../src/cli/present/style.ts";
 import {
@@ -146,12 +146,17 @@ class FakeWatch {
   sleeps: number[] = [];
   private pending: (() => void) | null = null;
   private ticks = new Set<() => void>();
+  private beats = new Set<() => void>();
   private resizes = new Set<() => void>();
   seam: WatchSeam = {
     signal: this.interrupt.signal,
     size: () => ({ ...(this.columns !== undefined ? { columns: this.columns } : {}), ...(this.rows !== undefined ? { rows: this.rows } : {}) }),
     onResize: (listener) => { this.resizes.add(listener); return () => void this.resizes.delete(listener); },
-    every: (_ms, tick) => { this.ticks.add(tick); return () => void this.ticks.delete(tick); },
+    every: (ms, tick) => {
+      const set = ms === WATCH_JSON_HEARTBEAT_MS ? this.beats : this.ticks;
+      set.add(tick);
+      return () => void set.delete(tick);
+    },
     sleep: (ms, signal) => new Promise<void>((resolve) => {
       this.sleeps.push(ms);
       if (signal.aborted) return resolve();
@@ -160,11 +165,13 @@ class FakeWatch {
     }),
   };
   tick(): void { for (const tick of this.ticks) tick(); }
+  /** The JSON heartbeat timer firing. */
+  beat(): void { for (const beat of this.beats) beat(); }
   resize(columns: number): void { this.columns = columns; for (const listener of this.resizes) listener(); }
   /** Ends the current backoff wait, as time passing would. */
   wake(): void { const resolve = this.pending; this.pending = null; resolve?.(); }
   get waiting(): boolean { return this.pending !== null; }
-  get listeners(): number { return this.ticks.size + this.resizes.size; }
+  get listeners(): number { return this.ticks.size + this.beats.size + this.resizes.size; }
 }
 
 interface Rig {
@@ -673,4 +680,23 @@ test("--here outside a repository under --watch is the same usage error (exit 2)
   const json = start(["--watch", "--json", "--here"], [GRANITE], { fetch: refuse, cwd: "/tmp/not-a-repo", stdinIsTty: false, stdoutIsTty: false });
   assert.equal(await json.done, 2);
   assert.deepEqual(json.out, []);
+});
+
+test("in JSON mode an idle watch writes a heartbeat line so a closed pipe is noticed, and a drawn watch writes none", async () => {
+  const rig = start(["--watch", "--json"], [GRANITE], { stdinIsTty: false, stdoutIsTty: false, columns: undefined, rows: undefined });
+  await until(() => rig.out.length === 1, "the snapshot line");
+  rig.watch.beat();
+  rig.watch.beat();
+  assert.equal(rig.out.length, 3, "one line per heartbeat, with no change from the daemon");
+  const events = rig.out.map((line) => SessionWatchEventSchema.parse(JSON.parse(line)));
+  assert.deepEqual(events.map((e) => e.type), ["snapshot", "heartbeat", "heartbeat"]);
+  assert.equal(await stop(rig), 0);
+  assert.equal(rig.watch.listeners, 0, "the heartbeat timer is cancelled with the rest");
+
+  const drawn = start(["--watch"]);
+  await until(() => drawn.out.some((c) => c.includes("Granite")), "the table");
+  const before = drawn.out.length;
+  drawn.watch.beat();
+  assert.equal(drawn.out.length, before, "no heartbeat when drawing a table");
+  assert.equal(await stop(drawn), 0);
 });

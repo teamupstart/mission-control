@@ -100,10 +100,13 @@ export type SessionStreamEvent = z.infer<typeof SessionStreamEventSchema>;
 
 /**
  * What `mctl ls --watch --json` writes, one object per line: every stream frame, plus
- * `reconnecting` when the stream dropped (the rows last written are stale until the next `snapshot`).
+ * `reconnecting` when the stream dropped (the rows last written are stale until the next `snapshot`),
+ * and `heartbeat` every few seconds so a reader that has gone away is noticed while the fleet is idle
+ * (the write to its closed pipe fails). A heartbeat is not a change; a reader ignores it.
  */
 export const SessionWatchEventSchema = z.discriminatedUnion("type", [
   ...SessionStreamEventSchema.options,
+  z.object({ type: z.literal("heartbeat") }),
   z.object({ type: z.literal("reconnecting"), attempt: z.number().int().positive(), retryInMs: z.number().int().nonnegative() }),
 ]);
 export type SessionWatchEvent = z.infer<typeof SessionWatchEventSchema>;

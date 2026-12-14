@@ -25,6 +25,8 @@ export const WATCH_CONNECT_TIMEOUT_MS = 5000;
 export const WATCH_IDLE_TIMEOUT_MS = EVENT_STREAM_HEARTBEAT_MS * 3;
 /** Relative times and the retry countdown advance this often between events. */
 export const WATCH_TICK_MS = 1000;
+/** In JSON mode a heartbeat line this often makes a closed pipe fail a write even when nothing changed. */
+export const WATCH_JSON_HEARTBEAT_MS = 10_000;
 export const WATCH_BACKOFF_FIRST_MS = 1000;
 export const WATCH_BACKOFF_MAX_MS = 30_000;
 
@@ -133,6 +135,7 @@ export async function watchSessions(io: CliIo, plan: WatchPlan): Promise<number>
   const emit = (event: SessionWatchEvent): void => { if (plan.json) emitJson(io, event); };
 
   const stopTicking = seam.every(WATCH_TICK_MS, draw);
+  const stopHeartbeat = plan.json ? seam.every(WATCH_JSON_HEARTBEAT_MS, () => emit({ type: "heartbeat" })) : () => {};
   const stopResize = seam.onResize(draw);
   if (!plan.json) io.stdout(ENTER_SCREEN);
 
@@ -197,6 +200,7 @@ export async function watchSessions(io: CliIo, plan: WatchPlan): Promise<number>
     }
   } finally {
     stopTicking();
+    stopHeartbeat();
     stopResize();
     seam.signal.removeEventListener("abort", stop);
     if (!plan.json) io.stdout(LEAVE_SCREEN);

@@ -14,9 +14,9 @@ import {
   MIGRATION_JOURNAL, type MigrationPorts,
 } from '../scripts/install-migration.mjs';
 import { daemonPortBlocked, serviceDaemonOwnsPort } from '../scripts/migration-runtime.mjs';
-import { DAEMON_LABEL, FOREMAN_LABEL, launchd, plistExecutable, plistPathFor, realLaunchctl, renderPlist, resumeService, serviceJobs, stopServiceJobs } from '../scripts/launchd-service.mjs';
+import { DAEMON_LABEL, FOREMAN_LABEL, launchd, plistExecutable, plistPathFor, realLaunchctl, renderPlist, resumeService, serviceJobs, stopServiceJobs, suspendService } from '../scripts/launchd-service.mjs';
 import { realApplyOperations } from '../scripts/apply-update.mjs';
-import { updateProgressRequestPath, waitForBundleExit, type MacAppOps } from '../scripts/mac-app-lifecycle.mjs';
+import { updateProgressRequestPath, waitForAppExit, waitForBundleExit, type MacAppOps } from '../scripts/mac-app-lifecycle.mjs';
 import { loadMissingServiceJobs } from '../src/main/background-service.ts';
 import { tempDir } from './temp-root.mjs';
 
@@ -288,6 +288,78 @@ test('a target with no matching binary leaves the installed configuration untouc
   const empty = join(s.home, 'Applications', 'Empty.app'); mkdirSync(empty, {recursive: true});
   await resumeService({home: s.home, ld: s.ld, appPath: empty});
   assert.equal(readFileSync(plistPathFor(s.home, DAEMON_LABEL), 'utf8'), before);
+});
+
+test('suspending for one installation leaves another installation\'s jobs alone', async (t) => {
+  const s = serviceHome(t);
+  s.loaded.add(DAEMON_LABEL); s.loaded.add(FOREMAN_LABEL);
+  const other = s.mkApp('Other Mission Control.app');
+  const stopped = await suspendService({home: s.home, ld: s.ld, sleep: async () => {}, bundle: other});
+  assert.deepEqual(stopped, []);
+  assert.equal(s.loaded.size, 2, 'jobs that run from a different app keep running');
+  const own = await suspendService({home: s.home, ld: s.ld, sleep: async () => {}, bundle: s.oldApp});
+  assert.equal(own.length, 2);
+});
+
+test('a plist that cannot be rewritten is reported as that job\'s failure, never thrown', async (t) => {
+  const s = serviceHome(t);
+  const renamed = s.mkApp('Agent Mission Control.app');
+  chmodSync(plistPathFor(s.home, DAEMON_LABEL), 0o444);
+  chmodSync(join(s.home, 'Library/LaunchAgents'), 0o555);
+  const resumed = await resumeService({home: s.home, ld: s.ld, appPath: renamed}).finally(() => chmodSync(join(s.home, 'Library/LaunchAgents'), 0o755));
+  assert.equal(resumed.ok, false);
+  assert.ok(resumed.failures.some((f) => f.label === DAEMON_LABEL && /could not update/.test(f.message)), JSON.stringify(resumed.failures));
+  assert.ok(!s.calls.some((c) => c.startsWith('bootstrap') && c.endsWith(`${DAEMON_LABEL}.plist`)), 'a job whose plist failed is not started');
+});
+
+test('a job that is registered but unrecorded is still retargeted when the app is renamed', async (t) => {
+  const s = serviceHome(t);
+  const renamed = s.mkApp('Agent Mission Control.app');
+  const resumed = await resumeService({home: s.home, labels: [DAEMON_LABEL], ld: s.ld, appPath: renamed, from: s.oldApp});
+  assert.equal(resumed.ok, true);
+  assert.equal(plistExecutable(readFileSync(plistPathFor(s.home, FOREMAN_LABEL), 'utf8')), join(renamed, 'Contents/MacOS/Mission Control'));
+  assert.equal(s.loaded.has(FOREMAN_LABEL), false, 'an unrecorded job is retargeted but not started');
+});
+
+test('a plist that runs from another app is not retargeted by this installation\'s update', async (t) => {
+  const s = serviceHome(t);
+  const renamed = s.mkApp('Agent Mission Control.app');
+  const elsewhere = s.mkApp('Elsewhere.app');
+  const before = readFileSync(plistPathFor(s.home, DAEMON_LABEL), 'utf8');
+  await resumeService({home: s.home, ld: s.ld, appPath: renamed, from: elsewhere});
+  assert.equal(readFileSync(plistPathFor(s.home, DAEMON_LABEL), 'utf8'), before);
+});
+
+test('a loaded job whose plist was rewritten is reloaded, and one already running from the right app is left alone', async (t) => {
+  const s = serviceHome(t);
+  const renamed = s.mkApp('Agent Mission Control.app');
+  s.loaded.add(DAEMON_LABEL);
+  await resumeService({home: s.home, ld: s.ld, appPath: renamed, from: s.oldApp, sleep: async () => {}});
+  assert.ok(s.calls.some((c) => c.startsWith('bootout') && c.endsWith(DAEMON_LABEL)), s.calls.join('\n'));
+  assert.equal(s.loaded.has(DAEMON_LABEL), true);
+  s.calls.length = 0;
+  await resumeService({home: s.home, ld: s.ld, appPath: renamed, from: s.oldApp, sleep: async () => {}});
+  assert.ok(!s.calls.some((c) => c.startsWith('bootout') || c.startsWith('bootstrap')), 'nothing to change, nothing restarted');
+});
+
+test('the CLI installer waits for the app itself to quit, and not for the service jobs, before it stops the service', async () => {
+  const bundle = '/Apps/Mission Control.app';
+  const main = `${bundle}/Contents/MacOS/Mission Control`;
+  let now = 0;
+  let appOpen = true;
+  const gui = [main];
+  const ops = {
+    uid: 501, now: () => now, sleep: async (ms: number) => { now += ms; if (now >= 3_000) appOpen = false; },
+    processArguments: (pid: number) => pid === 6001
+      ? {argv: gui, env: []}
+      : {argv: [main, `${bundle}/Contents/Resources/app/dist/server/index.mjs`], env: ['ELECTRON_RUN_AS_NODE=1', 'MISSION_BACKGROUND_SERVICE=1']},
+    run: async (command: string) => command === '/bin/ps'
+      ? {code: 0, stdout: `1 0 S /sbin/launchd\n5001 1 S ${main}\n${appOpen ? `6001 1 S ${main}\n` : ''}`}
+      : {code: 0, stdout: ''},
+    identity: () => 'start', kill: () => {}, readAck: () => null,
+  } as unknown as MacAppOps;
+  await waitForAppExit(bundle, ops, 20_000);
+  assert.equal(appOpen, false, 'it returned only after the windowed app was gone, with the service job still running');
 });
 
 test('stopping recorded jobs asks launchd about those jobs only, and nothing at all when none were recorded', async (t) => {

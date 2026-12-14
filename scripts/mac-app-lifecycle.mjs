@@ -757,6 +757,20 @@ export async function waitForBundleExit(bundle, ops, timeout = 120_000, onWaitin
   }
 }
 
+/**
+ * Wait for the person to quit the app itself: every process in the bundle that is not a Node-mode script (the
+ * windowed main process and its Electron helpers). Background service jobs are Node-mode, so they are not waited on
+ * here. The CLI installer waits on this before it stops the service, so a still-open app is never left running
+ * without its daemon.
+ */
+export async function waitForAppExit(bundle, ops, timeout = 120_000) {
+  await poll(ops, timeout, async (budget) => {
+    const rows = (await processes(ops, budget)).filter((row) => inBundle(row.executable, bundle));
+    const modes = readProcessModes(ops, rows.map((row) => row.pid));
+    return !rows.some((row) => !modes.get(row.pid)?.nodeMode);
+  }, () => "The Mission Control app is still open. Quit it, then run the installer again.");
+}
+
 /** How many blocking processes a bundle-exit timeout describes by name. */
 export const BUNDLE_HOLDERS_NAMED = 3;
 

@@ -114,9 +114,9 @@ export function migrationRuntimePorts({ parent, port, inventory, checkpoint, tim
     inventory, checkpoint, log,
     // The background service's jobs, as the transaction asks for them. The first stop is the only one that asks
     // launchd what is installed; a restore stops only what the journal recorded.
-    suspendService: async () => { const failures = []; return { jobs: await suspendService({ home, ld, failures }), failures }; },
+    suspendService: async (scope) => { const failures = []; return { jobs: await suspendService({ home, ld, failures, ...(scope?.bundle ? { bundle: scope.bundle } : {}) }), failures }; },
     stopService: (labels) => stopServiceJobs({ labels, ld }),
-    resumeService: (labels, appPath) => resumeService({ home, labels, ld, appPath }),
+    resumeService: (labels, appPath, from) => resumeService({ home, labels, ld, appPath, ...(from ? { from } : {}) }),
     waitForParent: () => boundedMigrationWait(() => !sameMigrationProcess(parent), "The system app did not exit before migration. Close it and retry.", {timeout}),
     // Resolves true when the port is held by the service's own daemon, restarted from the new build, which the
     // caller must not treat as a daemon to wait out.

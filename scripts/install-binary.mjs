@@ -16,7 +16,7 @@ import { inspectBundle, prepareStagedInstall, installStagedApp, verifyBinaryBuil
 import { prepareInPlaceInstall, runMigration, recoverMigration, readMigrationJournal,
   claimInstallReceiptWriter } from './install-migration.mjs';
 import { boundedMigrationWait, migrationRuntimePorts } from './migration-runtime.mjs';
-import { assertSafeAppLaunch, waitForBundleExit, realMacAppOps, prepareAppLaunch, verifyAppLaunch, parseAppProcesses } from './mac-app-lifecycle.mjs';
+import { assertSafeAppLaunch, waitForAppExit, waitForBundleExit, realMacAppOps, prepareAppLaunch, verifyAppLaunch, parseAppProcesses } from './mac-app-lifecycle.mjs';
 
 import { parseBinaryInstallArgs, readBinaryReceipt, binaryInstallReceipt, assertPersistentDestination } from './binary-install-policy.mjs';
 export { parseBinaryInstallArgs, readBinaryReceipt, binaryInstallReceipt, assertPersistentDestination } from './binary-install-policy.mjs';
@@ -88,6 +88,8 @@ export async function installBinary(options, ports = {}) {
   // service's jobs run from inside it and launchd keeps them alive, so the wait cannot succeed while they run.
   const askToQuit = async () => {
     console.log('Quit the installation being replaced to continue. Standalone or unrelated daemons must be stopped separately.');
+    // The app itself must be gone before the service is stopped, or the open app would lose its daemon.
+    await waitForAppExit(previous?.appPath ?? receipt.appPath, mac);
     await assertSafeAppLaunch(previous?.appPath ?? receipt.appPath, mac);
   };
   const waitForBundle = async () => {

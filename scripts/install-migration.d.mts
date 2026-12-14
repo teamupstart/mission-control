@@ -48,9 +48,9 @@ export interface MigrationPorts {
   /** Waits for the bundle to empty, after the service has been stopped. Optional: `waitForParent` may do both. */
   waitForBundle?(): Promise<void>;
   /** The background service. All optional: a port set without them leaves the service alone. */
-  suspendService?(): Promise<{jobs: string[]; failures: Array<{label: string; message: string}>}>;
+  suspendService?(scope?: {bundle: string}): Promise<{jobs: string[]; failures: Array<{label: string; message: string}>}>;
   stopService?(labels: readonly string[]): Promise<{ok: boolean; failures: Array<{label: string; message: string}>}>;
-  resumeService?(labels: readonly string[], appPath: string): Promise<{ok: boolean; failures: Array<{label: string; message: string}>} | void>;
+  resumeService?(labels: readonly string[], appPath: string, from?: string): Promise<{ok: boolean; failures: Array<{label: string; message: string}>} | void>;
   log?: (line: string) => void;
   launchTarget(plan: MigrationPlan): Promise<ProcessRecord>; waitForReady(journal: MigrationJournal): Promise<void>;
   stopTarget(journal: MigrationJournal): Promise<void>; launchSource(source: string): Promise<void>;

@@ -93,20 +93,28 @@ const listedSubcommands = (): readonly ResidentSubcommand[] => SUBCOMMANDS.filte
 
 const USAGE = "mctl resident <subcommand> [args]";
 
+/** The subcommands as help lists them: one line each, from the one table above. */
 function usageText(): string {
   const listed = listedSubcommands();
   const width = Math.max(0, ...listed.map((s) => s.name.length));
   return `usage: ${USAGE}\n\nsubcommands:\n${listed.map((s) => `  ${s.name.padEnd(width)}  ${s.summary}`).join("\n")}\n`;
 }
 
+/** The usage lines of the listed subcommands: the command's own `usage`, so it follows the table. */
+function usageLines(): string {
+  return `${USAGE}\n       ${listedSubcommands().map((s) => s.usage).join("\n       ")}`;
+}
+
 /**
- * What `mctl` lists in help right now, read from the one registry. Hints name only these, so a hint
- * never points at a command that is not there yet and appears the moment its task lands. The
+ * Whether `mctl` lists a command right now, answered from the one place that owns each list: this
+ * file's table for a resident subcommand, the command registry for anything else. Hints ask it, so
+ * one never names a command that is not there yet and appears the moment its task lands. The
  * registry imports this file, so it is loaded when asked for and not at the top.
  */
-async function listedNow(): Promise<{ start: boolean; open: boolean }> {
+async function isListed(path: readonly [string] | readonly ["resident", string]): Promise<boolean> {
+  if (path.length === 2) return listedSubcommands().some((s) => s.name === path[1]);
   const { findCommand } = await import("./index.ts");
-  return { start: listedSubcommands().some((s) => s.name === "start"), open: findCommand("open")?.implemented === true };
+  return findCommand(path[0])?.implemented === true;
 }
 
 /** A name as a shell would need it written, so a hint can be pasted. */
@@ -132,18 +140,16 @@ type Reading<T> = { ok: true; value: T } | { ok: false; code: number };
 const dollars = (usd: number): string => `$${usd.toFixed(2)}`;
 
 /** What the person gave as the role, besides a Persona: where the instructions came from. */
-type InstructionsSource = "stdin" | "editor" | `file ${string}`;
-
-async function readInstructions(io: CliIo, input: string): Promise<Reading<{ text: string; source: InstructionsSource }>> {
+async function readInstructions(io: CliIo, input: string): Promise<Reading<string>> {
   if (input === "-") {
     if (io.stdinIsTty || io.readStdin === undefined) {
       usageError(io, "resident create", "--instructions-file - reads stdin, and stdin is a terminal. Pipe the instructions in, or name a file", CREATE_USAGE);
       return { ok: false, code: 2 };
     }
-    return { ok: true, value: { text: await io.readStdin(), source: "stdin" } };
+    return { ok: true, value: await io.readStdin() };
   }
   try {
-    return { ok: true, value: { text: await readFile(resolve(io.cwd, input), "utf8"), source: `file ${input}` } };
+    return { ok: true, value: await readFile(resolve(io.cwd, input), "utf8") };
   } catch {
     usageError(io, "resident create", `cannot read the instructions file ${input}`, CREATE_USAGE);
     return { ok: false, code: 2 };
@@ -246,22 +252,18 @@ async function create(argv: readonly string[], io: CliIo): Promise<number> {
     effort = found.value.slug;
   }
   let personaId: string | undefined;
-  let personaName: string | undefined;
   if (first("persona") !== undefined) {
     const found = await resolvePersona(io, first("persona")!);
     if (!found.ok) return fail(io, found).code;
     personaId = found.value.id;
-    personaName = found.value.label;
   }
   const repoPaths: string[] = [];
-  const repoNames = new Map<string, string>();
   for (const input of values.get("repo") ?? []) {
     const found = await resolveRepo(io, input);
     if (!found.ok) return fail(io, found).code;
     repoPaths.push(found.value.path);
-    repoNames.set(found.value.path, found.value.label);
   }
-  let instructions: { text: string; source: InstructionsSource } | undefined;
+  let instructions: string | undefined;
   if (first("instructions-file") !== undefined) {
     const read = await readInstructions(io, first("instructions-file")!);
     if (!read.ok) return read.code;
@@ -286,12 +288,12 @@ async function create(argv: readonly string[], io: CliIo): Promise<number> {
     }
     const role = await askRole(io);
     if (!role.ok) return role.code;
-    ({ personaId, personaName, instructions } = role.value);
+    ({ personaId, instructions } = role.value);
   }
 
   const settings: Settings = { identity: { name, ...(first("description") !== undefined ? { description: first("description")! } : {}) } };
   if (personaId !== undefined) settings.persona = { personaId };
-  if (instructions !== undefined) settings.instructions = { markdown: instructions.text };
+  if (instructions !== undefined) settings.instructions = { markdown: instructions };
   if (first("agent") !== undefined || model !== undefined || effort !== undefined) {
     settings.execution = { ...(first("agent") !== undefined ? { agent: providerSlug } : {}), ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) };
   }
@@ -332,17 +334,27 @@ async function create(argv: readonly string[], io: CliIo): Promise<number> {
   if (!residentLoops(profile.settings.loop) && (cadence !== undefined || iterations !== undefined || spend !== undefined)) {
     io.stderr("mctl resident create: the loop settings are saved, and apply only when the profile runs on a loop (--mode loop)\n");
   }
-  io.stdout(summary(io, profile, defaults, { personaName, instructions, repoNames, color: colorFor(io, flags.has("no-color")), listed: await listedNow() }));
+  io.stdout(summary(profile, defaults, {
+    ...(await profileNames(io, profile)),
+    color: colorFor(io, flags.has("no-color")),
+    listed: { start: await isListed(["resident", "start"]), open: await isListed(["open"]) },
+  }));
   return 0;
+}
+
+/** What the role prompt chose: a Persona, or instructions written in the editor. */
+interface RoleChoice {
+  personaId?: string;
+  instructions?: string;
 }
 
 /** The role prompt: a Persona from a picker, or instructions written in the editor named by VISUAL or EDITOR. */
 async function askRole(
   io: CliIo,
-): Promise<Reading<{ personaId?: string; personaName?: string; instructions?: { text: string; source: InstructionsSource } }>> {
+): Promise<Reading<RoleChoice>> {
   const personas = await readCatalog(io, "personas");
   if (!personas.ok) return fail(io, personas);
-  const ways: Array<{ label: string; detail: string; run: () => Promise<Reading<{ personaId?: string; personaName?: string; instructions?: { text: string; source: InstructionsSource } }>> }> = [];
+  const ways: Array<{ label: string; detail: string; run: () => Promise<Reading<RoleChoice>> }> = [];
   if (personas.value.personas.length > 0) {
     ways.push({
       label: "Choose a Persona",
@@ -352,7 +364,7 @@ async function askRole(
         const index = await io.pick!("Choose a Persona", list.map((p) => ({ label: p.name, detail: p.slug })));
         if (index === null) return { ok: false, code: CANCELLED };
         const chosen = list[index]!;
-        return { ok: true, value: { personaId: chosen.id, personaName: chosen.name } };
+        return { ok: true, value: { personaId: chosen.id } };
       },
     });
   }
@@ -366,7 +378,7 @@ async function askRole(
           io.stderr("mctl resident create: no instructions were saved, so the profile was not created\n");
           return { ok: false, code: 1 };
         }
-        return { ok: true, value: { instructions: { text, source: "editor" } } };
+        return { ok: true, value: { instructions: text } };
       },
     });
   }
@@ -379,17 +391,36 @@ async function askRole(
   return way.run();
 }
 
+/**
+ * Names for the ids and paths a profile holds, read from the daemon's own catalogs, so the summary
+ * is a function of the created profile and the daemon, not of what the command remembers typing.
+ * A catalog that cannot be read leaves the id or path itself, which is still true.
+ */
+async function profileNames(io: CliIo, profile: ResidentProfile): Promise<Pick<SummaryContext, "personaNames" | "repoNames">> {
+  const personaNames = new Map<string, string>();
+  const repoNames = new Map<string, string>();
+  if (profile.settings.persona.personaId !== "") {
+    const personas = await readCatalog(io, "personas");
+    if (personas.ok) for (const p of personas.value.personas) personaNames.set(p.id, p.name);
+  }
+  if (profile.settings.workspace.defaultRepoRoot !== null) {
+    const repos = await readCatalog(io, "repos");
+    if (repos.ok) for (const r of repos.value.repos) repoNames.set(r.path, r.name);
+  }
+  return { personaNames, repoNames };
+}
+
 interface SummaryContext {
-  personaName: string | undefined;
-  instructions: { source: InstructionsSource } | undefined;
+  personaNames: ReadonlyMap<string, string>;
   repoNames: ReadonlyMap<string, string>;
   color: boolean;
   listed: { start: boolean; open: boolean };
 }
 
 function roleSource(profile: ResidentProfile, context: SummaryContext): string {
-  const persona = profile.settings.persona.personaId !== "" ? `Persona ${context.personaName ?? profile.settings.persona.personaId}` : null;
-  const written = profile.settings.instructions.markdown.trim() !== "" ? `instructions from ${context.instructions?.source ?? "the profile"}` : null;
+  const { personaId } = profile.settings.persona;
+  const persona = personaId !== "" ? `Persona ${context.personaNames.get(personaId) ?? personaId}` : null;
+  const written = profile.settings.instructions.markdown.trim() !== "" ? "profile instructions" : null;
   return [persona, written].filter((part): part is string => part !== null).join(" plus ");
 }
 
@@ -432,7 +463,7 @@ function privileged(profile: ResidentProfile, defaults: ResidentProfileDefaultsA
   return lines;
 }
 
-function summary(io: CliIo, profile: ResidentProfile, defaults: ResidentProfileDefaultsAnswer["defaults"], context: SummaryContext): string {
+function summary(profile: ResidentProfile, defaults: ResidentProfileDefaultsAnswer["defaults"], context: SummaryContext): string {
   const { settings } = profile;
   const agent = AGENT_IDENTITY[settings.execution.agent as keyof typeof AGENT_IDENTITY]?.label ?? settings.execution.agent;
   const model = settings.execution.model ?? "the provider's default";
@@ -466,7 +497,9 @@ function summary(io: CliIo, profile: ResidentProfile, defaults: ResidentProfileD
 export const command: CommandSpec = {
   name: "resident",
   summary: "Author and launch resident profiles",
-  usage: `${USAGE}\n       ${listedSubcommands().map((s) => s.usage).join("\n       ")}`,
+  get usage() {
+    return usageLines();
+  },
   owner: "P10",
   implemented: true,
   run: async (argv, io) => {

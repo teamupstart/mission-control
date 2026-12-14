@@ -174,7 +174,7 @@ test("2. the role prompt can take instructions written in the editor", async () 
   const r = await run(d, ["Doc Gardener"], { tty: true, edited: "Tend the docs.\n", choices: [1] });
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(d.sent[0]!.instructions, { markdown: "Tend the docs.\n" });
-  assert.match(r.out, /Role\s+instructions from editor/);
+  assert.match(r.out, /Role\s+profile instructions/);
 });
 
 test("2. the name is prompted for on a terminal, and a cancelled prompt exits 130 with nothing written", async () => {
@@ -223,7 +223,7 @@ test("4. --instructions-file - takes the instructions from stdin unchanged", asy
   const r = await run(d, ["Doc Gardener", "--instructions-file", "-"], { stdin: text });
   assert.equal(r.code, 0, r.err);
   assert.equal((d.sent[0]!.instructions as { markdown: string }).markdown, text);
-  assert.match(r.out, /Role\s+instructions from stdin/);
+  assert.match(r.out, /Role\s+profile instructions/);
 });
 
 test("4. --instructions-file - on a terminal never waits for stdin, and a file is read as written", async () => {
@@ -492,4 +492,18 @@ test("Esc, Ctrl-D and an answered line at the name prompt: the first two cancel,
   assert.equal(await ask("\u001b"), null);
   assert.equal(await ask("\u0004"), null);
   assert.equal(await ask("Night Watch\r"), "Night Watch");
+});
+
+test("the summary names the role and repositories from the created profile and the daemon's catalogs", async () => {
+  const r = await run(daemon(), ["Doc Gardener", "--persona", "release-captain", "--instructions-file", "-", "--repo", "mission-control"], { stdin: "Extra.\n" });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /Role\s+Persona Release Captain plus profile instructions/);
+  assert.match(r.out, /Repository\s+mission-control \(default\)/);
+});
+
+test("help and the command's usage line come from the one subcommand table", async () => {
+  const { command } = await import("../src/cli/commands/resident.ts");
+  assert.match(command.usage, /mctl resident create \[name\]/);
+  assert.doesNotMatch(command.usage, /resident start/);
+  assert.doesNotMatch(usageText(), /resident start/);
 });

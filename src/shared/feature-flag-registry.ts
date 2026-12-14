@@ -1,7 +1,7 @@
 import { ENTERPRISE_PACKAGES_FLAG } from "./enterprise-packages.ts";
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
 import { VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
-import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
+import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPEAKER_OVERLAY_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
 
@@ -457,6 +457,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Controls whether written replies to voice requests are stored and filed in the inbox on this workstation.",
     keywords: ["voice", "replies", "inbox", "retention", "spoken", "reply", "written reply", "mark read", "play", "follow-up"],
+  },
+  {
+    id: VOICE_SPEAKER_OVERLAY_FLAG,
+    label: "Speaker overlay",
+    description: "Show who is speaking in the top right of the dashboard. Turn on live captions in Voice settings to see the spoken words. Requires Spoken inbox announcements.",
+    stage: "preview",
+    sessionSetting: "Enabling the overlay can display spoken replies on screen when captions are selected.",
+    keywords: ["voice", "spoken replies", "call sign", "live captions"],
   },
   {
     id: VOICE_ANSWER_LENGTH_FLAG,

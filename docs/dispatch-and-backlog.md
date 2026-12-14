@@ -1439,9 +1439,13 @@ with no layout change and no stylesheet edit. The master toggle sits above them 
 each supported harness's declared auto-mode posture. Claude's terminal launch carries
 `--permission-mode auto`, while its embedded driver applies the same mode directly. Codex's
 embedded driver applies **Approve for me** through app-server; a terminal launch uses
-Codex's own widened-sandbox launch treatment instead. Claude's terminal mode is on the
-launch argv, not typed in afterwards, so it holds even when a fresh worktree's folder-trust
-dialog is still covering the session's mode-line footer.
+Codex's own widened-sandbox launch treatment instead. Gemini's embedded driver requests
+Antigravity's **Auto** approval mode before sending the first prompt. If Antigravity
+doesn't offer Auto or refuses it, Mission Control can continue in the existing, more
+restrictive mode and reports the reason when the first turn settles. With the toggle off,
+Gemini keeps Antigravity's own starting mode. Bypass permissions is a separate launch option.
+Claude's terminal launch sets the mode in its arguments, so it applies even when a fresh
+worktree's folder-trust dialog covers the session's mode-line footer.
 
 ### Default model
 

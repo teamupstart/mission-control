@@ -1,11 +1,12 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { VOICE_SPEECH_STOP_UNCONFIRMED, type VoiceCapability } from "@shared/voice.ts";
 import {
   VOICE_SPEECH_CONFIRM_LIMIT_MS, VOICE_SPEECH_END_MARGIN_MS, VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS, VOICE_SPEECH_PREPARE_LIMIT_MS,
-  VOICE_SPEECH_START_LIMIT_MS, VOICE_SPEECH_SYSTEM_LIMIT_MS, type SpeakDirective, type VoiceSpeechJob, type VoiceSpeechState,
-  type VoiceSpeechVoice,
+  VOICE_SPEECH_START_LIMIT_MS, VOICE_SPEECH_SYSTEM_LIMIT_MS, type SpeakDirective, type SpeakerOverlayState, type VoiceSpeechJob, type VoiceSpeechState,
+  captionTiming, captionWordOffsets, SPEAKER_HOLD_MS, SPEAKER_FADE_MS, type SpeechPartId, type VoiceSpeechVoice,
 } from "@shared/voice-speech.ts";
 import { verifySupervisorReport, type SupervisorReportState } from "./supervisor-auth.ts";
+import { pcmCaptionStarts } from "./speech-caption-timing.ts";
 import { announcementName, SpeechHolds, SUPERVISOR_DIRECTORY, type Hold } from "./speech-holds.ts";
 import type { AnnouncementClaims } from "./announcement-claims.ts";
 import { boundedSpokenAnswer, boundedSpokenLine, spokenSentenceList, withCallSign } from "@shared/voice-announcements.ts";
@@ -24,7 +25,7 @@ const unavailable: VoiceSynthesizer = {
 
 interface SpeechDeps {
   directory: string;
-  /** Monotonic milliseconds for deadlines and retention. Listener timestamps use wallNow. */
+  /** Monotonic milliseconds for deadlines, retention and caption pacing. */
   now(): number;
   wallNow?(): number;
   setTimer?(fn: () => void, ms: number): unknown;
@@ -172,6 +173,11 @@ interface HandoffClock {
 interface Playback {
   job: VoiceSpeechJob;
   handoff?: HandoffClock;
+  /** Monotonic time of the listener's started event for the current audio part. */
+  speakingSince?: number;
+  pcmStartsMs?: number[];
+  wordStartsMs?: number[];
+  timingReceipt?: TimingReceipt;
   playBy?: number;
   hold?: Hold;
   wav?: Uint8Array<ArrayBuffer>;
@@ -233,11 +239,57 @@ function playbackInterval(start: HandoffClock, ended: number, monotonic: number)
   return { from: start.recovered ? -Infinity : from, until, monotonic, ambiguous };
 }
 
+function speechPartId(item: Playback): SpeechPartId {
+  return { jobId: item.job.id, part: item.part ?? 1 };
+}
+
+function partText(item: Playback) {
+  return item.parts ? item.parts[item.part! - 1]! : item.job.text;
+}
+
+const spokenKey = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+type WordTiming = { text: string; startMs: number };
+type TimingReceipt = { digest: string; match: { matchedWords: number; complete: boolean; reference?: string[] } };
+
+// An upload can be accepted before its acknowledgement is lost. Identify
+// the entire report, including any unmatched tail, without keeping ASR text.
+function timingDigest(words: WordTiming[]) {
+  return createHash("sha256").update(JSON.stringify(words.map(({ text, startMs }) => [text, startMs]))).digest("hex");
+}
+
+function matchingStarts(text: string, durationMs: number, words: WordTiming[]) {
+  const offsets = captionWordOffsets(text);
+  const reference = offsets.map((offset, i) => spokenKey(text.slice(offset, offsets[i + 1])));
+  const starts: number[] = [];
+  for (const [i, expected] of reference.entries()) {
+    const word = words[i];
+    if (!word || word.startMs >= durationMs || word.startMs < (starts.at(-1) ?? 0) ||
+        spokenKey(word.text) !== expected) break;
+    starts.push(word.startMs);
+  }
+  const complete = starts.length === reference.length;
+  return { starts, match: { matchedWords: starts.length, complete, ...(!complete && { reference }) } };
+}
+
+function extendsPrefix(previous: number[], next: number[]) {
+  return next.length > previous.length && previous.every((start, index) => start === next[index]);
+}
+
+function captionCutoff(elapsedMs: number, starts?: number[], pcmStartsMs?: number[]) {
+  const timing = captionTiming(starts, pcmStartsMs);
+  return timing.times.length ? { spokenWords: timing.countAt(elapsedMs), matchedWords: timing.matched } : {};
+}
+
 export class VoiceSpeechManager {
   readonly announced = new Set<string>();
   lastAudition: VoiceSpeechState["lastAudition"] = null;
   private readonly ledger: SpeechHolds;
   private readonly jobs = new Map<string, Playback>();
+  private playbackRevision = 0;
+  private lastStop?: Required<Pick<SpeakerOverlayState, "stoppedAt" | "stoppedPart">>;
+  private lateAlignment?: { holder: string; text: string; starts: number[]; timingReceipt?: TimingReceipt;
+    pcmStartsMs?: number[]; durationMs: number; elapsedMs: number; timer: unknown };
   private readonly history: ReturnType<typeof playbackInterval>[] = [];
   private discardedThrough = -Infinity;
   private awaitingRestartGrant: boolean;
@@ -268,6 +320,45 @@ export class VoiceSpeechManager {
     // A directory that becomes readable may identify additional players after jobs were queued.
     return this.items().find(item => item.hold)?.job ?? this.jobs.values().next().value?.job ?? null;
   }
+
+  /** Bound a dashboard wait by the listener's deadline, even for call-sign-only playback. */
+  playbackRemainingMs(jobId: string) {
+    const deadline = this.jobs.get(jobId)?.playBy;
+    return deadline === undefined ? 0 : Math.max(0, deadline - this.deps.now());
+  }
+
+  /** Project the actual synthesis input, never a re-render or a queued part. */
+  speakerOverlay(captions: boolean, nameOf: (line: AnnouncementJob) => string): SpeakerOverlayState {
+    const job = this.live;
+    const item = job && this.jobs.get(job.id);
+    if (job?.state !== "speaking" || !item?.announcement || item.awaitingNext || item.speakingSince === undefined) {
+      const stop = this.lastStop;
+      if (stop && !captions) {
+        const { jobId, part, completed } = stop.stoppedPart;
+        return { playbackRevision: this.playbackRevision, captions, current: null, stoppedAt: stop.stoppedAt,
+          stoppedPart: { jobId, part, completed } };
+      }
+      return { playbackRevision: this.playbackRevision, captions, current: null, ...stop };
+    }
+    const name = item.callSign ?? nameOf(item.announcement);
+    const id = speechPartId(item);
+    // Analyse once, only for a captioned part with missing listener timings.
+    if (captions && item.wav && !item.pcmStartsMs) {
+      const count = captionWordOffsets(partText(item)).length;
+      item.pcmStartsMs = count > (item.wordStartsMs?.length ?? 0) ? pcmCaptionStarts(item.wav, count) : [];
+    }
+    const caption = captions && job.durationMs !== null ? {
+      ...id,
+      text: partText(item),
+      ...(item.pcmStartsMs && item.pcmStartsMs.length > (item.wordStartsMs?.length ?? 0) && { pcmStartsMs: item.pcmStartsMs }),
+      ...(item.wordStartsMs && { wordStartsMs: item.wordStartsMs }),
+      startedAt: item.speakingSince,
+      elapsedMs: Math.max(0, Math.floor(this.deps.now() - item.speakingSince)),
+      durationMs: job.durationMs,
+    } : undefined;
+    return { playbackRevision: this.playbackRevision, captions, current: { ...id, name, ...(caption && { caption }) } };
+  }
+
   /** Disable new playback and timers while the holder finishes the stop handshake. */
   setEnabled(enabled: boolean) {
     if (enabled === this.enabled) return;
@@ -426,6 +517,50 @@ export class VoiceSpeechManager {
     if (job.voice?.engine === "system") return { id: job.id, kind: "system", voiceId: job.voice.id, text: job.text };
     return { id: job.id, kind: "audio", durationMs: job.durationMs!,
       ...(item.parts && { part: item.part!, last: item.part === item.parts.length }) };
+  }
+
+  requestTimings(id: string) {
+    const item = this.jobs.get(id);
+    if (!item?.announcement || !item.wav) return false;
+    item.wordStartsMs ??= [];
+    return true;
+  }
+
+  /** Only retain timings for a matching prefix of the original synthesis input.
+   * Recognizer output never replaces the speaker's words. */
+  playbackTimings(id: string, instance: string | undefined, part: number, words: WordTiming[]) {
+    const late = this.lateAlignment;
+    const stop = this.lastStop;
+    if (late && stop && stop.stoppedPart.jobId === id && stop.stoppedPart.part === part) {
+      if (instance !== late.holder || this.deps.now() >= stop.stoppedAt + SPEAKER_HOLD_MS + SPEAKER_FADE_MS) return false;
+      const digest = timingDigest(words);
+      if (late.timingReceipt?.digest === digest) return late.timingReceipt.match;
+      const { starts, match } = matchingStarts(late.text, late.durationMs, words);
+      // As during playback, a first miss requests the synthesis reference.
+      // Acknowledge it without replacing the caption frozen at interruption.
+      if (late.timingReceipt && !extendsPrefix(late.starts, starts)) return false;
+      late.timingReceipt = { digest, match };
+      if (!starts.length) return match;
+      late.starts = starts;
+      const cutoff = captionCutoff(late.elapsedMs, starts, late.pcmStartsMs);
+      this.lastStop = { ...stop, stoppedPart: { ...stop.stoppedPart, ...cutoff } };
+      this.deps.changed();
+      return match;
+    }
+    const item = this.jobs.get(id);
+    if (!instance || item?.job.holder !== instance || !item.wordStartsMs ||
+        part !== (item.part ?? 1) || item.awaitingNext || item.job.durationMs === null ||
+        (item.playBy !== undefined && this.deps.now() >= item.playBy) ||
+        (item.job.state !== "ready" && item.job.state !== "speaking")) return false;
+    const digest = timingDigest(words);
+    if (item.timingReceipt?.digest === digest) return item.timingReceipt.match;
+    const { starts, match } = matchingStarts(partText(item), item.job.durationMs, words);
+    if (item.timingReceipt && !extendsPrefix(item.wordStartsMs, starts)) return false;
+    item.timingReceipt = { digest, match };
+    if (!starts.length) return match;
+    item.wordStartsMs = starts;
+    if (item.job.state === "speaking") this.deps.changed();
+    return match;
   }
 
   /** The current part's audio. A multi-part job serves only the part its directive names now. */
@@ -729,6 +864,9 @@ export class VoiceSpeechManager {
     const next = item.next;
     if (!next || !("audio" in next) || !item.parts || item.part === undefined || item.job.state === "stopping") return;
     item.part += 1;
+    delete item.pcmStartsMs;
+    delete item.wordStartsMs;
+    delete item.timingReceipt;
     item.job.part = item.part;
     item.wav = next.audio.wav;
     item.job.durationMs = next.audio.durationMs;
@@ -760,10 +898,40 @@ export class VoiceSpeechManager {
     item.awaitingNext = false;
   }
 
+  private clearAlignment() {
+    if (this.lateAlignment) this.clearTimer(this.lateAlignment.timer);
+    this.lateAlignment = undefined;
+  }
+
+  // Consume each listener start once. Neither a stop acknowledgement nor
+  // waiting for the next synthesis can move the original fade deadline.
+  private endSpeakerPart(item: Playback, completed: boolean) {
+    if (!item.announcement || item.speakingSince === undefined) return;
+    this.playbackRevision++;
+    const stoppedAt = this.deps.now();
+    const elapsedMs = stoppedAt - item.speakingSince;
+    const stoppedPart: NonNullable<SpeakerOverlayState["stoppedPart"]> = { ...speechPartId(item), completed };
+    if (!completed) {
+      Object.assign(stoppedPart, captionCutoff(elapsedMs, item.wordStartsMs, item.pcmStartsMs));
+      if (item.wordStartsMs && item.job.holder && item.job.durationMs !== null) {
+        // The job can be released immediately. Keep only the matching input
+        // for this fade, never the WAV or the job's callbacks.
+        const expire = () => { this.lateAlignment = undefined; };
+        const ms = SPEAKER_HOLD_MS + SPEAKER_FADE_MS;
+        const timer = this.deps.setTimer ? this.deps.setTimer(expire, ms) : setTimeout(expire, ms).unref();
+        this.lateAlignment = { holder: item.job.holder, text: partText(item), starts: item.wordStartsMs,
+          pcmStartsMs: item.pcmStartsMs, timingReceipt: item.timingReceipt, durationMs: item.job.durationMs, elapsedMs, timer };
+      }
+    }
+    this.lastStop = { stoppedAt, stoppedPart };
+    delete item.speakingSince;
+  }
+
   stop(id = this.live?.id, outcome: "stopped" | "timed-out" = "stopped") {
     const item = id && this.jobs.get(id);
     if (!item || item.job.state === "stopping") return;
     if (!item.hold) return this.finish(item, outcome);
+    this.endSpeakerPart(item, false);
     // The remaining parts of a long answer are never played: stop synthesizing them now.
     this.abandonNext(item);
     item.job.state = "stopping";
@@ -793,6 +961,12 @@ export class VoiceSpeechManager {
     item.delivered = true;
     if (item.job.state === "ready") {
       item.job.state = "speaking";
+      if (item.announcement) {
+        this.playbackRevision++;
+        this.clearAlignment();
+        this.lastStop = undefined;
+        item.speakingSince = this.deps.now();
+      }
       this.armPlayback(item, item.job.durationMs === null ? VOICE_SPEECH_SYSTEM_LIMIT_MS : item.job.durationMs + VOICE_SPEECH_END_MARGIN_MS);
       this.deps.changed();
     }
@@ -806,6 +980,7 @@ export class VoiceSpeechManager {
    */
   private partEnded(item: Playback, part: number | undefined) {
     if (!item.parts || part === undefined || part !== item.part || part >= item.parts.length || item.job.state !== "speaking") return "wrong_part";
+    this.endSpeakerPart(item, true);
     this.clear(item);
     delete item.playBy;
     if (item.endAfterPart || (item.next && "failed" in item.next)) {
@@ -813,11 +988,15 @@ export class VoiceSpeechManager {
       return "accepted";
     }
     if (item.next && "audio" in item.next) this.advance(item);
-    else item.awaitingNext = true;
+    else {
+      item.awaitingNext = true;
+      this.deps.changed();
+    }
     return "accepted";
   }
 
   private finish(item: Playback, state: "stopped" | "timed-out" | "failed" | "finished") {
+    this.endSpeakerPart(item, state === "finished");
     if (item.confirmBy !== undefined && this.deps.now() >= item.confirmBy) this.missedConfirmation(item);
     const wasFirst = item.job === this.live;
     if (item.hold && !this.releaseHold(item.hold)) {
@@ -888,6 +1067,7 @@ export class VoiceSpeechManager {
     delete item.timer;
   }
   dispose() {
+    this.clearAlignment();
     for (const item of this.items()) {
       this.clear(item);
       item.synthesis?.abort();

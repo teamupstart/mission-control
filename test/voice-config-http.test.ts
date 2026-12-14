@@ -45,7 +45,7 @@ const hello = (body: Record<string, unknown> = {}, auth: string | null = token) 
 }, auth === null ? {} : { "x-harness-token": auth, "x-voice-listener-id": listenerId });
 const report = (body: Record<string, unknown>, auth: string | null = token) =>
   json("/voice/shell-report", "POST", body, auth === null ? {} : { "x-harness-token": auth });
-const setFlag = (id: "voice" | "voice-prefix-recovery", enabled: boolean) =>
+const setFlag = (id: import("../src/shared/feature-flags.ts").FeatureFlagId, enabled: boolean) =>
   assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id, enabled }).ok, true);
 
 beforeEach(() => {
@@ -110,6 +110,22 @@ test("GET returns every contract A field with its default", async () => {
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { config: VOICE_CONFIG_DEFAULTS });
 });
+
+for (const disabled of ["voice-speaker-overlay", "voice-spoken-replies"] as const) {
+  test(`speaker overlay settings reject false and true writes with only ${disabled} disabled`, async t => {
+    for (const id of ["voice-speaker-overlay", "voice-spoken-replies"] as const) {
+      setFlag(id, id !== disabled);
+      t.after(() => setFlag(id, false));
+    }
+    for (const spokenReplies of [{ speakerOverlay: false }, { liveCaptions: true }]) {
+      const response = await json("/api/voice/config", "PUT", { spokenReplies });
+      assert.equal(response.status, 404);
+      assert.deepEqual(await response.json(), { error: "This feature is disabled.", feature: disabled });
+      assert.equal(getAppConfig(APP_CONFIG_ENTRIES.voice), undefined, "no settings row was written");
+      assert.deepEqual(await (await json("/api/voice/config")).json(), { config: VOICE_CONFIG_DEFAULTS });
+    }
+  });
+}
 
 test("capture duration defaults to five minutes and accepts only bounded presets", async () => {
   const duration = async () => (await (await json("/api/voice/config")).json()).config.captureSeconds;

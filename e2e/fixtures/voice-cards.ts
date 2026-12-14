@@ -7,6 +7,12 @@ import { expect } from "./test.ts";
 import { artifactsDir } from "./artifacts.ts";
 import { beListener, beVoiceShortcut, enableVoice, listenerDirective, submitDirectHold, voiceToken } from "./voice.ts";
 
+/** Keep the monotonic origin that the dashboard used to calibrate the playback clock. */
+export async function pausePlaybackClock(page: Page) {
+  await page.clock.install({ time: new Date(await page.evaluate(() => performance.timeOrigin)) });
+  await page.clock.pauseAt(new Date());
+}
+
 export async function setupCards(page: Page, daemon: DaemonHandle, seconds = 30) {
   await enableVoice(daemon);
   expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { muted: false, cancelWindow: { enabled: true, seconds } } })).ok()).toBe(true);

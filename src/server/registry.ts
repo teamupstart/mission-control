@@ -4342,6 +4342,12 @@ export class Registry extends EventEmitter {
       case "bound":
         this.applyDriverBinding(s, evt, now);
         return;
+      case "permission_mode_fallback": {
+        const next: Session = { ...s, permissionModeNotice: evt.message };
+        this.sessions.set(id, next);
+        this.emitSession(next);
+        return;
+      }
       case "state":
         this.applyDriverState(
           s,
@@ -4488,6 +4494,8 @@ export class Registry extends EventEmitter {
     const next: Session = {
       ...s,
       agentSessionId,
+      permissionMode: evt.permissionMode ?? s.permissionMode,
+      permissionModeNotice: undefined,
       transcriptPath,
       // A bound driver knows the actual model before the passive file reader does. Seed
       // the confirmed level too when the driver owns the live effort setting.
@@ -5059,7 +5067,7 @@ export class Registry extends EventEmitter {
     if (s.permissionMode === mode) return;
     const overlay = this.overlayFor(s);
     if (overlay) overlay.permissionMode = mode;
-    const updated: Session = { ...s, permissionMode: mode };
+    const updated: Session = { ...s, permissionMode: mode, permissionModeNotice: undefined };
     this.sessions.set(s.id, updated);
     this.emitSession(updated);
   }
@@ -14277,6 +14285,7 @@ export const SESSION_FIELD_COMPARATORS: SessionFieldComparators = {
   repoRoot: byValue,
   pid: byValue,
   permissionMode: byValue,
+  permissionModeNotice: byValue,
   terminals: terminalsEqual,
   agentSessionId: byValue,
   transcriptPath: byValue,

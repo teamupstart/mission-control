@@ -1321,6 +1321,8 @@ export type SdkEvent =
       /** Identity, as soon as the harness mints it. This is what keeps the READ path working. */
       kind: "bound";
       effort?: ThinkingLevel | null;
+      /** The mode confirmed by the driver when it applied a launch-time request. */
+      permissionMode?: PermissionMode;
       agentSessionId: string;
       transcriptPath: string | null;
       /**
@@ -1352,6 +1354,7 @@ export type SdkEvent =
       cleared?: true;
     }
   | { kind: "state"; state: "working" | "idle"; activity: string | null }
+  | { kind: "permission_mode_fallback"; message: string }
   /**
    * Account-global subscription windows learned through a pane-less driver.
    *

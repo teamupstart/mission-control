@@ -107,6 +107,11 @@ After an upgrade, Mission Control asks once what sessions should call you. Close
 to keep **Commander**, or save a name. Change [Your name](docs/voice.md#your-name) later in
 **Settings > Setup** or **Voice > Spoken replies**.
 
+## Speaker overlay
+
+The [Speaker overlay preview](docs/voice.md#speaker-overlay-preview) shows the speaking session's
+call sign in the top right of the dashboard. Optional live captions start off.
+
 ## The board
 
 With Board selected, **Settings > Display > Layout > Board view settings** offers

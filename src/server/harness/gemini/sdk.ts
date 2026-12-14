@@ -173,6 +173,10 @@ export function geminiAcpMode(mode: PermissionMode | null): string | null {
   return (ACP_MODES as Partial<Record<PermissionMode, string>>)[mode] ?? null;
 }
 
+function permissionModeFromAcp(modeId: string | null): PermissionMode | undefined {
+  return (Object.keys(ACP_MODES) as (keyof typeof ACP_MODES)[]).find((mode) => ACP_MODES[mode] === modeId);
+}
+
 function clip(text: string, cap = ACTIVITY_CAP): string | null {
   const one = text.replace(/\s+/g, " ").trim();
   if (!one) return null;
@@ -734,7 +738,7 @@ class GeminiSdkSession implements SdkSessionHandle {
     }
     const current = this.currentModeId;
     const wanted = MODE_LABELS[target] ?? target;
-    if (current && current in MODE_PERMISSIVENESS && MODE_PERMISSIVENESS[current]! <= MODE_PERMISSIVENESS[target]!) {
+    if (current && Object.hasOwn(MODE_PERMISSIVENESS, current) && MODE_PERMISSIVENESS[current]! <= MODE_PERMISSIVENESS[target]!) {
       this.notice = clip(`agy kept ${MODE_LABELS[current] ?? current} approvals instead of ${wanted}: ${refusal}`, 300);
       console.warn(`[sdk] gemini ${this.notice}`);
       return;
@@ -747,9 +751,13 @@ class GeminiSdkSession implements SdkSessionHandle {
     const sessionId = this.requireSession();
     this.recoveryError = null;
     const transcript = agyTranscriptPath(sessionId);
+    const permissionMode = geminiAcpMode(this.config.permissionMode)
+      ? permissionModeFromAcp(this.currentModeId)
+      : undefined;
     this.out.emit({
       kind: "bound",
       agentSessionId: sessionId,
+      ...(permissionMode && { permissionMode }),
       // agy writes the transcript at a path its conversation id decides (`transcript.ts`), but a
       // new session has none until its first turn - so this is the file when it already exists
       // (a resume) and null otherwise, where `geminiTranscript.locate` finds it by the same id.
@@ -904,11 +912,14 @@ class GeminiSdkSession implements SdkSessionHandle {
       usage,
       ...(capacity && failure ? { failure: { kind: "capacity" as const, message: failure.message } } : {}),
     });
+    const notice = this.notice;
+    this.notice = null;
+    if (notice) this.out.emit({ kind: "permission_mode_fallback", message: notice });
     if (failure && failure.kind !== "capacity") this.activity = clip(failureSentence(failure), 300);
     else {
       this.activity = (response ? stopNote(response.stopReason) : null)
         ?? autoApprovedNote(active.autoApproved)
-        ?? this.takeNotice();
+        ?? notice;
     }
     active.done?.(response, failure);
     this.drain();
@@ -939,12 +950,6 @@ class GeminiSdkSession implements SdkSessionHandle {
     }
     // Acknowledged as `queued` already; its end is reported as a `turn_done` either way.
     void this.startTurn(next, true).catch(() => {});
-  }
-
-  private takeNotice(): string | null {
-    const notice = this.notice;
-    this.notice = null;
-    return notice;
   }
 
   // ---- controls ------------------------------------------------------------------------
@@ -982,6 +987,7 @@ class GeminiSdkSession implements SdkSessionHandle {
     }
     this.currentModeId = target;
     this.config = { ...this.config, permissionMode: mode };
+    this.notice = null;
   };
 
   private beginControlChange(): Disposable {

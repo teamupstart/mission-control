@@ -62,6 +62,11 @@ test("a two-repo Gemini task carries Mission's tools, asks in the inbox, writes 
   await flag.click();
   await expect(flag).toHaveAccessibleName("Gemini via Antigravity CLI: on");
 
+  // Exercise the driver's Mission MCP allowlist through a native permission request.
+  // The fixture handles this command without a permission request in Auto.
+  const config = await page.request.put(`${daemon.baseURL}/api/harnesses/config`, { data: { autoModeOnDispatch: false } });
+  expect(config.ok(), await config.text()).toBe(true);
+
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await page.getByRole("button", { name: "Dispatch" }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });

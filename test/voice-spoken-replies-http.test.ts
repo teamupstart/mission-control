@@ -197,12 +197,14 @@ test("without the call hold, a call detected mid-line stops the announcement and
   assert.equal(store.callHolds.summary().total, 0, "with the hold off, nothing is kept for after the call");
 });
 
-test("a call detected mid-Play stops a playing Reply in its recorded voice, and Play is refused while the call lasts", async t => {
+test("the speaker overlay uses a filed Reply's stored author without a roster name, and a call stops and blocks Play", async t => {
   enable(true);
+  applyFeatureFlagIntent({ kind: "flag", id: "voice-speaker-overlay", enabled: true });
   applyFeatureFlagIntent({ kind: "flag", id: "voice-inbox-replies", enabled: true });
   const { openDb } = await import("../src/server/db.ts");
   const { ReplyManager } = await import("../src/server/voice-replies.ts");
   t.after(() => {
+    applyFeatureFlagIntent({ kind: "flag", id: "voice-speaker-overlay", enabled: false });
     applyFeatureFlagIntent({ kind: "flag", id: "voice-inbox-replies", enabled: false });
     enable(false);
     setVoiceConfig({ autoMuteDuringCalls: true });
@@ -213,7 +215,7 @@ test("a call detected mid-Play stops a playing Reply in its recorded voice, and 
   await player.start();
   const voiceId = SPEAKER_VOICE_IDS[2]!;
   openDb().prepare(`INSERT INTO voice_replies (request_id, session_id, speaker_key, voice_id, author_name, channel, written_text,
-    takeaway, state, staged_at, confirmed_at, filed_at) VALUES ('call-reply', 'sdk:Steve', 'session:sdk:Steve', ?, 'Steve', 'voice',
+    takeaway, state, staged_at, confirmed_at, filed_at) VALUES ('call-reply', 'sdk:Steve', 'session:sdk:Steve', ?, 'Atlas', 'voice',
     'CI passed on the branch.', 'CI passed on the branch.', 'filed', 1, 1, ?)`).run(voiceId, Date.now());
   const replies = new ReplyManager(registry, { speech: () => store.speech,
     speakerUnavailable: id => store.replyPlayUnavailable(id) });
@@ -222,6 +224,7 @@ test("a call detected mid-Play stops a playing Reply in its recorded voice, and 
   const ignoringCalls = new ReplyManager(registry, { speech: () => store.speech, speakerUnavailable: () => null });
   t.after(() => { replies.stop(); ignoringCalls.stop(); });
 
+  assert.deepEqual(store.state().roster, [], "the stored author differs from the live session and has no roster entry");
   const played = ignoringCalls.play("call-reply");
   assert.equal(played.ok, true, JSON.stringify(played));
   await flush();
@@ -230,8 +233,10 @@ test("a call detected mid-Play stops a playing Reply in its recorded voice, and 
   assert.deepEqual(synthesized.at(-1), { text: "CI passed on the branch.", voice: voiceId }, "spoken in the Reply's recorded voice");
   assert.equal(store.speech.live?.purpose, "reply");
   assert.equal((await player.event(directive.speak.id, "started")).status, 200);
+  assert.equal(store.state().speech.overlay?.current?.name, "Atlas");
 
   store.acceptShellReport(VoiceShellReportSchema.parse({ callActive: true }));
+  assert.equal(store.state().speech.overlay?.current, null);
   assert.deepEqual((await player.poll()).speak, { id: directive.speak.id, stop: true }, "the playing Reply is told to stop");
   assert.equal((await player.event(directive.speak.id, "ended")).status, 200);
   await flush();

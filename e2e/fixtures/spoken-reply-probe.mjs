@@ -54,14 +54,17 @@ export async function probeFinal(prompt, connect, waitForInput) {
   const id = /\[mission-control:(?:spoken-reply request|request id)=([^\]]+)\]/u.exec(prompt)?.[1];
   assert.ok(id, "runtime received a marked operator prompt");
   const kind = prompt.includes("Did the probe pass?") ? "information" : "work";
-  const writtenAnswer = waitForInput ? "The probe passed on the current build." : "The probe passed.";
+  const takeaway = prompt.includes("Answer in Japanese.") ? "テストは成功しました"
+    : prompt.includes("Use a standalone dash.") ? "Build passed - deploy next."
+    : prompt.includes("Use the recorded command.") ? "Steve, check the build." : "The probe passed.";
+  const writtenAnswer = waitForInput ? "The probe passed on the current build." : takeaway;
   // While Replies are filed in the inbox the request line asks whether the takeaway carries the
   // whole reply. The probe's written answer is its takeaway, so it attests that it does.
   const covers = prompt.includes("Set covers to true only if your spoken version carries the whole reply.");
   // While Spoken answer length asks for a Detailed or Extended answer, the probe writes one for listening.
   const spokenAnswer = !prompt.includes("Also give a spokenAnswer") ? undefined
     : prompt.includes("spokenAnswer of eight to ten sentences") ? EXTENDED_PROBE_ANSWER : DETAILED_PROBE_ANSWER;
-  const args = { requestId: id, kind, final: true, writtenAnswer, takeaway: "The probe passed.", ...(covers && { covers }), ...(spokenAnswer && { spokenAnswer }) };
+  const args = { requestId: id, kind, final: true, writtenAnswer, takeaway, ...(covers && { covers }), ...(spokenAnswer && { spokenAnswer }) };
   const receiptLine = result => result.match(/\[mission-control:final receipt=[0-9a-f-]+\]$/u)?.[0];
   const writtenFinal = marker => marker ? writtenAnswer + "\n\n" + marker : writtenAnswer;
   if (waitForInput) {

@@ -13,6 +13,9 @@ import type { SpokenAnswerLevel } from "./voice.ts";
 
 /** The preview flag. Off by default; it also needs `voice` and Speak replies aloud. */
 export const VOICE_SPOKEN_REPLIES_FLAG = "voice-spoken-replies" as const;
+export const VOICE_SPEAKER_OVERLAY_FLAG = "voice-speaker-overlay" as const;
+/** In prerequisite order so a rejected settings write identifies the first missing preview. */
+export const SPEAKER_OVERLAY_FLAGS = [VOICE_SPOKEN_REPLIES_FLAG, VOICE_SPEAKER_OVERLAY_FLAG] as const;
 
 /**
  * Spoken answer length (`voice-answer-length` preview), Phase 3 of

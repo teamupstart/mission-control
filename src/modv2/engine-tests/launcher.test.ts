@@ -1044,3 +1044,45 @@ test("a band opens to each section's text, problems first, and closes again", as
   expect(await ui.find({ type: "Button", label: "Hide what was added" })).toBeDefined();
   await ui.unmount();
 });
+
+test("the band appears on the same mounted row when the read lands, and is gone once Headless mode is off", async ($, on) => {
+  workerRead.paths = [];
+  workerRead.current = { status: 200, body: LAUNCH };
+  const path = "/dispatch/workers/worker-1/launch-context?session=s1";
+  const holds = { [path]: gate() };
+  const registration = { ...REGISTRATION };
+  const { clock } = world(on, registration, undefined, 0, holds, STARTED);
+  promptEnters(on);
+  const { confirmed } = await runFlow($, clock);
+  const ui = await $.ui.mount(row("toolu_2", { confirm: "mc-1" }, { output: confirmed }));
+  await holds[path].reached;
+  // The daemon has not answered: the row is as it was.
+  expect(await ui.find({ type: "Text", text: BAND_LINE })).toBeUndefined();
+  holds[path].release();
+  await clock.settle();
+  // The very same mounted row redraws with the band, with no fresh mount.
+  expect(await ui.find({ type: "Text", text: BAND_LINE })).toBeDefined();
+  await ui.unmount();
+
+  // Headless mode turned off: the cached sections are no longer drawn.
+  registration.launcherMenu = false;
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  expect(await drawn($, row("toolu_2", { confirm: "mc-1" }, { output: confirmed }), BAND_LINE)).toBe(false);
+});
+
+test("an opened band shows a section longer than the inbox card's display budget in full", async ($, on) => {
+  const long = Array.from({ length: 6000 }, (_, i) => "line " + i).join("\n") + "\nTHE-LAST-LINE";
+  workerRead.current = { status: 200, body: { ...LAUNCH, sections: [SECTION({ id: "si", label: "Standing instructions", token: "standing instructions", text: long })] } };
+  const { clock } = world(on, REGISTRATION, undefined, 0, {}, STARTED);
+  promptEnters(on);
+  const { confirmed } = await runFlow($, clock);
+  const props = row("toolu_2", { confirm: "mc-1" }, { output: confirmed });
+  await drawnTwice($, clock, props, BAND_LINE);
+  const ui = await $.ui.mount(props);
+  await ui.press(await ui.find({ type: "Button", label: "Show what was added" }));
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /THE-LAST-LINE$/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /cut here/ })).toBeUndefined();
+  await ui.unmount();
+});

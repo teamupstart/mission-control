@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { HomeDispatchLaunchContextSection } from "../src/shared/home-dispatch.ts";
 import { HIDE_BAND, SHOW_BAND, collapsedLine, drawBand, hasSomethingToShow, orderedSections, problemLine, type BandElements } from "../src/modv2/hooks/launch-band-draw.ts";
-import { summaryTokens } from "../src/modv2/hooks/inbox-launch.ts";
+import { LAUNCH_SECTION_CHAR_BUDGET, summaryTokens } from "../src/modv2/hooks/inbox-launch.ts";
 
 const section = (over: Partial<HomeDispatchLaunchContextSection>): HomeDispatchLaunchContextSection => ({
   id: "x", label: "Section", token: "section", state: "sent", detail: "", bytes: 10, text: "body", format: "text", note: null, ...over,
@@ -74,4 +74,11 @@ test("the toggle's press runs the callback", () => {
   const button = (tree.props.children as Node[])[0]!;
   (button.props.onPress as () => void)();
   assert.equal(pressed, 1);
+});
+
+test("a section longer than the inbox card's display budget is drawn in full when open", () => {
+  const long = "x".repeat(LAUNCH_SECTION_CHAR_BUDGET + 500) + "THE-END";
+  const out = flat(drawBand(els, [section({ text: long })], true, () => undefined));
+  assert.ok(out.includes(long));
+  assert.ok(!out.includes("cut here"));
 });

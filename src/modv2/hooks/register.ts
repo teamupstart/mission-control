@@ -482,7 +482,10 @@ export function register(on: On, options: PluginOptions): void {
       isInterrupted: e.props.isInterrupted === true,
     }).catch(() => null);
     // What Mission Control added to the started worker goes under the row, whichever way the row was drawn.
-    return withLaunchBand($, els as unknown as BandElements, drawn ?? (await next(e)), {
+    // Only while Headless mode is live: once it is off, a band read earlier is no longer drawn.
+    const base = drawn ?? (await next(e));
+    if (!launcherToolReady()) return base;
+    return withLaunchBand($, els as unknown as BandElements, base, {
       toolUseId: e.props.tool_use_id,
       isExpanded: e.props.isExpanded === true,
       isRunning: e.props.isRunning === true,

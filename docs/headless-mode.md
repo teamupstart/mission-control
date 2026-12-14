@@ -310,15 +310,16 @@ When `start_dispatch` starts a task, the daemon's confirm result (`POST /dispatc
 
 With Headless mode on, the mod then reads `GET /dispatch/workers/{workerSessionId}/launch-context` once for that worker and draws a band directly under the call's row. There is no flag. The band is read-only, and the text it shows is the daemon's own sections, never text composed in the mod, so nothing is shown that the worker did not receive.
 
-Collapsed, the band is one line with the inbox card's own words: `Added by Mission Control · standing instructions · bugfix skill · 2 context entries · contract`. A section that was skipped or sent in part comes first, in amber. Press **Show what was added** and it opens to the skipped and degraded sections' reasons first, in amber, then each sent section's text word for word under its label (**Hide what was added** closes it). A skipped section's text is never drawn, and a section with nothing sent is not named.
+Collapsed, the band is one line with the inbox card's own words: `Added by Mission Control · standing instructions · bugfix skill · 2 context entries · contract`. A section that was skipped or sent in part comes first, in amber. Press **Show what was added** and it opens to the skipped and degraded sections' reasons first, in amber, then each sent section's text word for word and in full under its label, however long (**Hide what was added** closes it). A skipped section's text is never drawn, and a section with nothing sent is not named.
 
 The row stays exactly as Claude Code draws it when:
 
 - the call is running, failed or interrupted, or Ctrl+O or `--verbose` draws the row in full;
 - the confirm named no worker session (the task was saved to the backlog, did not start, or the daemon is older), or the plugin's state was lost on a resume;
+- Headless mode is off now, even for a band read earlier in the same terminal;
 - the read failed (the daemon is down, the session is not live, the answer is one this build cannot read) or came back with nothing sent and nothing wrong.
 
-The first draw of a row starts the read and the row redraws when it lands. `test/modv2-launch-band.test.ts` covers the drawing and `src/modv2/engine-tests/launcher.test.ts` runs the tool, the daemon read and the hook, including each case above. `test/home-dispatch-drafts.test.ts` covers the daemon setting `workerSessionId` only when the task started.
+The first draw of a row starts the read, and the same row redraws with the band when it lands. `test/modv2-launch-band.test.ts` covers the drawing and `src/modv2/engine-tests/launcher.test.ts` runs the tool, the daemon read and the hook, including each case above. `test/home-dispatch-drafts.test.ts` covers the daemon setting `workerSessionId` only when the task started.
 
 ## The packaged app
 

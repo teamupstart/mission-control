@@ -2,7 +2,7 @@ import type { BoxProps, ButtonProps, ElementConstructor, RenderChildren, TextPro
 import type { HomeDispatchLaunchContextSection } from "@shared/home-dispatch.ts";
 import type { PaneSpan } from "../../mod/pane/roles.ts";
 import { BRAND } from "./banner.ts";
-import { LAUNCH_HEADING, budgeted, summaryTokens } from "./inbox-launch.ts";
+import { LAUNCH_HEADING, summaryTokens } from "./inbox-launch.ts";
 
 /**
  * The "Added by Mission Control" band under a dispatched worker's task row in the home session: what
@@ -55,7 +55,7 @@ function lineChildren(els: BandElements, sections: readonly HomeDispatchLaunchCo
   ];
 }
 
-/** The band: its line, and under it, when open, the problems and then each section's text word for word. */
+/** The band: its line, and under it, when open, the problems and then each section's text word for word and in full: nothing is cut, so the whole launch text can be read. */
 export function drawBand(els: BandElements, sections: readonly HomeDispatchLaunchContextSection[], open: boolean, onToggle: () => void): unknown {
   const shown = open && els.Button !== undefined;
   const line = els.Button !== undefined
@@ -68,7 +68,7 @@ export function drawBand(els: BandElements, sections: readonly HomeDispatchLaunc
     for (const section of ordered) {
       if (section.text === null || section.state === "skipped" || section.state === "absent") continue;
       lines.push(els.Text({ bold: true, dimColor: true, children: section.label }));
-      lines.push(els.Text({ dimColor: true, children: budgeted(section.text) }));
+      lines.push(els.Text({ dimColor: true, children: section.text }));
     }
   }
   return els.Box({ key: "launch-band", flexDirection: "column", children: lines });

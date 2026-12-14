@@ -13,7 +13,7 @@ The `repository-files` gatherer gains an entry point that answers, for any repos
 
 ## 3. Scope and non-goals
 
-In scope: steps 1 to 12 below: the flag, the shared contract, the check in the gatherer with the tree helpers moved to `src/server/util/git-tree.ts`, state and both tables, the three `/api` routes, the event, the registration block, `POST /dispatch/repo-setup` (`later`, `never`), fakes and docs.
+In scope: steps 1 to 12 below.
 
 Not here: filing the setup task and the `start` choice (phase 2), any dashboard component (phase 3), any `src/modv2/` file (phase 4), any change to the gatherer's shaping behavior (`callRepositoryFiles`, its options and its reply), and producing `facts-stale` (declared only, D6).
 
@@ -37,7 +37,7 @@ Not here: filing the setup task and the `start` choice (phase 2), any dashboard 
    - `repoSetupCopy({ repoName, reasons })` returns `{ line, start, later, laterHint, never }` with the plan 4.7 wording and inputs, `line` at most 72 columns.
    - `repoSetupReceipt(...)` returns one receipt sentence for each outcome and refusal (filed, existing, later, never, reset, not-applicable, set-up, open-pr, no-commits, unavailable); a receipt names the task when one was filed and its launch refused, and the hold when a filed task was left in the backlog. The `reset` receipt confirms the cleared choices and never promises the note.
    - Add `repoSetup: RepoSetupRegistrationBlockSchema.optional()` to the registration answer schema in `src/shared/home-dispatch.ts`. Copy follows plan 4.7.
-3. **Check, in the gatherer.** Add `checkRepositorySetup(repoRoot, { signal })` to `src/server/shaping/builtin/repository-files.ts` beside `callRepositoryFiles`, exactly as plan 4.1. It resolves `baseOid` once and gives every `ls-tree` that commit and every `cat-file` a blob id that listing returned, so a cached answer is that commit's. It uses the module's `parseFacts` and `REPOSITORY_FACTS_MAX_BYTES` and the tree helpers moved to `src/server/util/git-tree.ts`. Cache by `(root, baseOid)`, at most 256 entries. Every git call has a deadline and honors the signal. `callRepositoryFiles`, the gatherer's options and its reply stay as they are.
+3. **Check, in the gatherer.** Add `checkRepositorySetup(repoRoot, { signal })` to `src/server/shaping/builtin/repository-files.ts` beside `callRepositoryFiles`, exactly as plan 4.1. It resolves `baseOid` once and gives every `ls-tree` that commit and every `cat-file` a blob id that listing returned, so a cached answer is that commit's. It uses the module's `parseFacts` and `REPOSITORY_FACTS_MAX_BYTES` and the tree helpers moved to `src/server/util/git-tree.ts`. Cache the file result by `(root, baseOid)`, at most 256 entries; `ref` comes from each read's `sourceRef`, never the cache. Every git call has a deadline and honors the signal. `callRepositoryFiles`, the gatherer's options and its reply stay as they are.
 4. **Migration.** Create `repo_setup_prompts` and the append-only `repo_setup_tasks` (plan 4.2) beside their upgrade path at the next schema number, and bump `CURRENT_DATABASE_SCHEMA_VERSION`.
 5. **State and view.** `src/server/repo-setup/state.ts`: read and write the row (key `mainRepoRoot`), and call the gatherer's `checkRepositorySetup` and fold its answer plus the row into `RepoSetupView` with `show` and `hiddenBecause` in the plan's order. Add `isRepoSetupTask(taskId)`, the local record reader `openPreviousSetupRun(repoRoot, { launching? })` and the candidates' reader `unmergedPrUrlsForTask(taskId)` in `src/server/db.ts`, exactly as plan 4.2 defines them. The view hides with `task-open` only on an `openTask`, which is `prompt.setupTask`. Phase 2's `findPreviousSetupRun` and its Pull Request stage check read the record only through these functions, and phase 2 writes `repo_setup_tasks`.
 6. **Routes.** In `src/server/routes.ts`, behind `requireFeature(REPO_SETUP_FLAG_ID)`, parse every body and query through `parseBody` and the shared schemas. Each write emits `repo_setup_changed { repoRoot }`.
@@ -68,6 +68,7 @@ Not here: filing the setup task and the `start` choice (phase 2), any dashboard 
   - a repository with no commits (`needed`, every presence reason, null `ref` and `baseOid`), and one whose only branch is `trunk` with no remote, read at `HEAD`: `set-up` when that commit holds all three files, `needed` when it lacks one;
   - an `AGENTS.md` symlink to a committed `CLAUDE.md` (counts, through the second `ls-tree`), one whose target is missing, absolute, outside or a link (refused), and a symlinked memory index (refused);
   - setup files at their nested paths, found by one `ls-tree` without `-r`;
+  - a cache hit after the selected ref changes at the same commit (`refs/remotes/origin/main` added at `main`'s commit): `ref` is `origin/main`, with the same `baseOid` and state and no second `ls-tree`;
   - a ref moved mid-check by a `git` on `PATH` (as in `test/dispatch-git-preflight.test.ts`) that forwards to git and, just after the check's `rev-parse`, commits removing `AGENTS.md`, or in a second case retargets an `AGENTS.md` link: the answer is the first commit's (`set-up`, its `baseOid`), every `ls-tree` and `cat-file` named that commit or a blob it listed, the link's target lookup included, and the next check answers `needed` for the new commit;
   - a linked worktree sharing its main checkout's key.
 - The existing gatherer tests (`test/shaping-builtin-repository-files.test.ts`) and the standards reader's tests pass unchanged.
@@ -91,4 +92,4 @@ All exit criteria in plan section 6.1, plus: the contract commit is separate and
 
 ## 10. Cross-phase audit record
 
-- 2026-12-13, Plan Validation repair rounds 1 to 10, 14 to 16, 24 and 25, each recorded in `phased-plan.md` section 2: they changed section 4 and steps 2 (contract), 3 (check), 4 (migration), 5 (state and readers), 6 (routes), 9 (home route) and 12 (docs), and the tests in section 7. The steps above are the current text.
+- 2026-12-13, Plan Validation repair rounds 1 to 10, 14 to 16 and 24 to 26, each recorded in `phased-plan.md` section 2: they changed section 4 and steps 2 (contract), 3 (check), 4 (migration), 5 (state and readers), 6 (routes), 9 (home route) and 12 (docs), and the tests in section 7. The steps above are the current text.

@@ -4,7 +4,7 @@ Source: [plan.md](plan.md) section 4.3; index: [phased-plan.md](phased-plan.md).
 
 ## 1. Outcome
 
-One click, from the dashboard or a Claude Code session, files exactly one separate setup task per repository. The task runs the setup skill and ends in a draft pull request on its own branch; without a GitHub origin none is filed or launched (plan 4.3, D8): Start answers 503, or `existing` while one is open. Mission Control never files or launches a setup task while another is open (a requeue may return one to the backlog, where its launch recheck refuses it), never files or launches one while a previous setup run's pull request is still open (plan 4.3 steps 3 and 4), and never lets setup work that reached the default branch outside a pull request pass quietly.
+One click, from the dashboard or a Claude Code session, files exactly one separate setup task per repository. The task runs the setup skill and ends in a draft pull request on its own branch; without a GitHub origin none is filed or launched (plan 4.3, D8): once steps 1 and 2 pass, Start answers `existing` while one is open, and 503 otherwise. Mission Control never files or launches a setup task while another is open (a requeue may return one to the backlog, where its launch recheck refuses it), never files or launches one while a previous setup run's pull request is still open (plan 4.3 steps 3 and 4), and never lets setup work that reached the default branch outside a pull request pass quietly.
 
 ## 2. Entry criteria and dependencies
 
@@ -13,7 +13,7 @@ One click, from the dashboard or a Claude Code session, files exactly one separa
 
 ## 3. Scope and non-goals
 
-In scope: `fileRepoSetupTask` and its preflight; the launch recheck in `dispatch`; the setup-task status events; `start` on `POST /api/repos/setup` and `POST /dispatch/repo-setup`; the additive shared exports for the task; the setup skill gate; the Pull Request stage check; the requeue lock; docs.
+In scope: steps 1 to 8 below, with the requeue lock and the setup skill gate.
 
 Not here: any dashboard component (phase 3), any `src/modv2/` file (phase 4), the setup skill's content, a git-level push guard for any kind, and a new task kind.
 
@@ -110,11 +110,11 @@ All exit criteria in plan section 6.2. Phases 3 and 4 rebase onto this merge bef
 
 ## 9. Downstream handoff
 
-- Phases 3 and 4 may rely on `repo_setup_changed` for every status change of a setup task (step 7), and on `start` returning `filed` or `existing` with `task` and `receipt` (`existing` whenever a setup task is open, before the GitHub-origin refusal), and every refusal in plan section 5's shape (409 `not-applicable`, `set-up`, `open-pr` and `no-commits`; 503 `unavailable`), each with `receipt`. A 409 `open-pr` or a 503 also carries `task` when the task was filed and its launch refused.
+- Phases 3 and 4 may rely on `repo_setup_changed` for every status change of a setup task (step 7), and on `start` returning `filed` or `existing` with `task` and `receipt` (`existing` with an open setup task after plan 4.3 steps 1 and 2, which answer first, and before the GitHub-origin check), and every refusal in plan section 5's shape (409 `not-applicable`, `set-up`, `open-pr` and `no-commits`; 503 `unavailable`), each with `receipt`. A 409 `open-pr` or a 503 also carries `task` when the task was filed and its launch refused.
 - They must not file setup tasks any other way, change the intent, or add another lookup.
 - The task label, title, branch prefix and marker are fixed after merge.
 
 ## 10. Cross-phase audit record
 
-- 2026-12-13, Plan Validation repair rounds 1 to 25, each recorded in `phased-plan.md` section 2: they changed sections 1 and 4, steps 1 to 8 (lookup, filer and its lock, stage checks, launch recheck, status events, docs), the tests in section 7 and the handoff in section 9. The steps above are the current text.
+- 2026-12-13, Plan Validation repair rounds 1 to 26, each recorded in `phased-plan.md` section 2: they changed sections 1 and 4, steps 1 to 8 (lookup, filer and its lock, stage checks, launch recheck, status events, docs), the tests in section 7 and the handoff in section 9. The steps above are the current text.
 - 2026-12-14, decision D8 (review `6598bdda-1000-4849-bf92-de06fdae6d7a`): v1 is GitHub only; the refusal in steps 2 and 5 is that decision.

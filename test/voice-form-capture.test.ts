@@ -92,12 +92,15 @@ test("a capable listener sends ordinary finals without a subscriber and rotates 
   await hello();
   const grant = await directive();
   assert.equal(grant.formCapture, undefined);
-  const poll = listener("directive?revision=" + grant.revision);
+  const pollLifetime = new AbortController();
+  t.after(() => pollLifetime.abort());
+  const poll = app.request("/voice/listener/directive?revision=" + grant.revision, { headers, signal: pollLifetime.signal });
   await new Promise<void>(resolve => setImmediate(resolve));
   const updates: FormCaptureUpdate[] = [];
   const stop = voiceStateStore.subscribeFormCapture(update => { updates.push(update); });
   t.after(stop);
-  const negotiated = await poll;
+  const negotiated = await Promise.race([poll, delay(1000, undefined, { ref: false })]);
+  assert.ok(negotiated, "subscription wakes the pending poll before its normal timeout");
   const stream = (await negotiated.json()).formCapture.stream as string;
   now += 20_000;
   assert.equal(await activity(grant.revision, sample(stream, now, 1, "start")), true);
@@ -473,6 +476,56 @@ test("a late pre-deadline start reserves its capture before recognition and exac
   assert.equal(response.status, 200);
   assert.equal(f.events.at(-1)?.id, f.events[0]?.id);
   assert.equal(f.events.at(-1)?.phase, "final");
+});
+
+test("coverage admission stops at the host-clock acknowledgement deadline even before the timer fires", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  await config({ backend: "fluidaudio" });
+  await hello();
+  await directive();
+  const deadlineUs = f.now() + 1000;
+  const within = voiceStateStore.beginFormDeadlineCheck(deadlineUs);
+  const expired = voiceStateStore.beginFormDeadlineCheck(deadlineUs);
+  const first = (await directive()).formCapture;
+  const second = (await directive()).formCapture;
+  assert.ok(first?.check && second?.check);
+
+  const cutoffUs = deadlineUs + VOICE_FORM_COVERAGE_ACK_TIMEOUT_MS * 1000;
+  f.move(cutoffUs - f.now() - 1);
+  assert.equal(await coverage(first.stream, first.check, { fromUs: first.check.openedUs, throughUs: f.now() }), true);
+  assert.deepEqual(await within, { kind: "confirmed", captureIds: [] });
+  f.move(1);
+  assert.equal(await coverage(second.stream, second.check, { fromUs: second.check.openedUs, throughUs: f.now() }), false);
+  assert.deepEqual(await expired, { kind: "unavailable" });
+});
+
+test("confirmed onset coverage reserves pending recognition and later discard invalidates that identity", async t => {
+  const f = fixture(t);
+  await config({ backend: "fluidaudio" });
+  await hello();
+  const grant = await directive();
+  const { stream } = grant.formCapture!;
+  f.move(1000);
+  const onset = f.now();
+  assert.equal(await activity(grant.revision, sample(stream, onset, 1, "start")), true);
+  const checking = voiceStateStore.beginFormDeadlineCheck(onset + 1000);
+  const check = (await directive()).formCapture?.check;
+  assert.ok(check);
+  f.move(1000);
+  assert.equal(await coverage(stream, check, { fromUs: onset, throughUs: f.now() }), true);
+  const capture = f.events[0];
+  assert.ok(capture);
+  assert.deepEqual(await checking, { kind: "confirmed", captureIds: [capture.id] });
+  assert.equal(await activity(grant.revision, sample(stream, onset, 2, "invalidated", f.now())), true);
+  assert.deepEqual(f.events.map(event => [event.id, event.phase]), [[capture.id, "start"], [capture.id, "invalidated"]]);
+
+  const next = voiceStateStore.beginFormDeadlineCheck(f.now() + 1000);
+  const fresh = (await directive()).formCapture?.check;
+  assert.ok(fresh);
+  f.move(1000);
+  assert.equal(await coverage(stream, fresh, { fromUs: fresh.openedUs, throughUs: f.now() }), true);
+  assert.deepEqual(await next, { kind: "confirmed", captureIds: [] });
 });
 
 test("quiet is proved by classified input, while timeout, gaps and a revoked grant return unavailable", async t => {

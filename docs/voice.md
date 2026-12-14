@@ -2875,15 +2875,16 @@ confirmation interval, so earlier background audio above an amplitude threshold 
 the start. Sherpa cannot prove live-microphone coverage or extrapolate
 past the recording. Both send an authenticated `form-coverage` acknowledgement only after
 earlier boundary reports have completed. Confirmation returns any reserved capture IDs whose
-speech started strictly before the deadline, even if recognition is still pending. A confirmed
-empty set establishes quiet. An input gap, revoked capture, failed report or missing
+speech started strictly before the deadline, even if recognition is still pending. A consumer
+waits for each reserved capture's authorized final or terminal invalidation before using its
+words. A confirmed empty set establishes quiet. An input gap, revoked capture, failed report or missing
 acknowledgement makes the affected coverage unavailable. Swift and Sherpa can resume activity
 and confirm a fresh deadline window after a refused report. If either listener's report queue fills,
 it sends an invalidation for the affected capture after draining the queue if its start may have
 reached the daemon. Sherpa withholds coverage while a discard is awaiting cleanup. Both listeners
 retry failed cleanup before a later check can confirm. A later
-onset can resume reporting on the same subscription. The daemon allows five seconds
-after the deadline for the acknowledgement.
+onset can resume reporting on the same subscription. An acknowledgement must arrive before five
+seconds have elapsed past the deadline, even when the daemon's expiry callback has yet to run.
 When Sherpa receives overlapping checks, each retains its own deadline and acknowledgement.
 
 Direct and daemon-directed push-to-talk both support held activity and verified finals.

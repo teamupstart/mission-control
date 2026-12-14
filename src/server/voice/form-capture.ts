@@ -262,6 +262,10 @@ export class FormCaptures {
     if (report.revision !== revision || report.openedUs !== openedUs || report.deadlineUs !== deadlineUs) return false;
     const { coverage } = report;
     const now = this.now();
+    if (now >= deadlineUs + VOICE_FORM_COVERAGE_ACK_TIMEOUT_MS * 1000) {
+      check.finish(unavailable);
+      return false;
+    }
     if (coverage && (now < deadlineUs || coverage.fromUs > openedUs || coverage.throughUs < deadlineUs ||
         coverage.fromUs > coverage.throughUs || coverage.throughUs > now)) return false;
     check.finish(coverage && current === revision

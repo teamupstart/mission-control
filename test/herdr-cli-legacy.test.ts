@@ -37,7 +37,7 @@ const INBOX = {
 };
 
 /** An older daemon: the router's own plain-text 404 for every `/dispatch/herdr` route. */
-function olderDaemon(inbox: unknown = INBOX, foreman: unknown = { enabled: true, running: false }) {
+function olderDaemon(inbox: unknown = INBOX, foreman: unknown = { enabled: true, running: false }, unknownRoute: Response = new Response("404 Not Found", { status: 404 })) {
   const out: string[] = [];
   const err: string[] = [];
   const urls: string[] = [];
@@ -52,7 +52,7 @@ function olderDaemon(inbox: unknown = INBOX, foreman: unknown = { enabled: true,
       const path = new URL(url).pathname;
       if (path === "/dispatch/inbox") return new Response(JSON.stringify(inbox), { status: 200 });
       if (path === "/api/foreman/status") return new Response(JSON.stringify(foreman), { status: 200 });
-      return new Response("404 Not Found", { status: 404 });
+      return unknownRoute.clone();
     },
   };
   return { io, out, err, urls };
@@ -125,4 +125,11 @@ test("mctl status --json carries Foreman from its own route when the inbox does 
   const run = olderDaemon({ ...INBOX, global: { running: 3, waiting: 1, blocked: 0, queued: 0, ready: 2, slots: { used: 1, ceiling: 20 } } });
   assert.equal(await runCli(["status", "--json"], run.io), 0);
   assert.deepEqual((JSON.parse(run.out.join("")) as { foreman: unknown }).foreman, { enabled: true, running: false });
+});
+
+test("a daemon that serves its dashboard page for an unknown route is an older daemon too", async () => {
+  const page = new Response("<!doctype html><html></html>", { status: 200, headers: { "content-type": "text/html" } });
+  const run = olderDaemon(INBOX, undefined, page);
+  assert.equal(await runCli(["herdr", "tree"], run.io), 0);
+  assert.equal(HerdrTreeSchema.parse(JSON.parse(run.out.join(""))).needsYou.length, 1);
 });

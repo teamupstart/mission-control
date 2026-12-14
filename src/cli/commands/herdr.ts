@@ -37,7 +37,7 @@ const USAGE = [
 ].join(" | ");
 
 type Sub = "tree" | "open" | "answer" | "request" | "options" | "file";
-/** `legacy`: the daemon has no `/dispatch/herdr` routes at all (its 404 is the router's, with no JSON body). */
+/** `legacy`: the daemon has no `/dispatch/herdr` routes at all (its answer is the router's 404 or the dashboard page, never JSON). */
 type Call = { ok: true; body: unknown } | { ok: false; reason: HerdrCliFailureReason; problem: string; legacy?: true };
 
 /** One authenticated call to a `/dispatch/herdr` route, with the daemon's refusal in words and in a word. */
@@ -62,7 +62,8 @@ export async function callHerdr(io: CliIo, path: string, init: { method?: "GET" 
   if (response.status === 404 && typeof body?.feature === "string") {
     return { ok: false, reason: "preview-off", problem: `the ${body.feature} preview is off (turn it on in Mission Control's feature flags)` };
   }
-  if (response.status === 404 && body === null) {
+  // An older daemon has no such route: a plain 404, or its dashboard page served for any unknown path.
+  if ((response.status === 404 || response.ok) && body === null) {
     return { ok: false, reason: "other", problem: LEGACY_NEEDS_NEWER_DAEMON, legacy: true };
   }
   // 409 is an answer, not a failure of the call: it says why the session did not open.

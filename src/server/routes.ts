@@ -7801,28 +7801,24 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
             return { ok: false, error: "this build has no session supervisor", mode: null };
           }
           try {
-            await sdkSessions.setPermissionMode(session.id, parsed.data.mode);
+            const observation = await sdkSessions.setPermissionMode(session.id, parsed.data.mode);
+            if (observation !== "reported") {
+              registry.recordObservedPermissionMode(session.id, parsed.data.mode);
+            }
             return { ok: true, mode: parsed.data.mode };
           } catch (err) {
             return {
               ok: false,
               error: err instanceof Error ? err.message : String(err),
-              mode: session.permissionMode,
+              mode: registry.getSession(session.id)?.permissionMode ?? null,
             };
           }
         })()
       : await setPermissionMode(session, parsed.data.mode);
     // A cycle walk can stop early in a mode it read off the footer, so retain that
-    // observation even on failure. A successful SDK change is authoritative too: the
-    // driver accepted and persisted the posture it will put on the next turn, so leaving
-    // the card on the old rollout value makes the control look like a no-op. Codex's
-    // freshness guard keeps that accepted value from being overwritten by the current
-    // turn's older context before the next turn records the new reviewer.
-    //
-    // A menu failure observed no new mode: recording its old snapshot would incorrectly
-    // start that same freshness guard.
+    // observation even on failure. SDK changes are recorded above or through driver events.
     const liveControl = harnessFor(session.agent).permissionModes?.liveControl;
-    if (r.ok || liveControl?.kind === "cycle") {
+    if (session.runtime !== "sdk" && (r.ok || liveControl?.kind === "cycle")) {
       registry.recordObservedPermissionMode(session.id, r.mode ?? null);
     }
     return c.json(r, r.ok ? 200 : 409);

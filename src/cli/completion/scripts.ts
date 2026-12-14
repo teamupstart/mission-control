@@ -18,6 +18,9 @@ _mctl() {
   typed=("\${(@Q)words[2,CURRENT]}")
   if [[ $raw == [\\"\\']* ]]; then
     typed[-1]="\${typed[-1]#?}"
+  elif [[ $raw == --*=[\\"\\']* ]]; then
+    # A quote opening the value after --flag= is still open too.
+    typed[-1]="\${typed[-1]%%=*}=\${typed[-1]#*=?}"
   fi
   out="$(command mctl completion candidates -- "\${(@)typed}" 2>/dev/null)"
   lines=("\${(@f)out}")
@@ -167,6 +170,8 @@ function __mctl_candidates
     # Remove the shell's quoting from the word being typed, including a quote still open.
     if string match -qr '^["\\']' -- $current
         set current (string sub -s 2 -- $current)
+    else if string match -qr '^--[^=]+=["\\']' -- $current
+        set current (string replace -r '^(--[^=]+=)["\\']' '$1' -- $current)
     else
         set current (string unescape -- $current)
     end

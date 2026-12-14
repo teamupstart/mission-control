@@ -172,9 +172,14 @@ async function candidatesOf(source: CompletionValues, typed: Typed, lookups: Loo
       const catalog = await lookups.catalog("profiles");
       return { list: (catalog?.profiles ?? []).map((p) => ({ value: p.slug, description: p.name })), files: false };
     }
+    case "profile-name": {
+      // `mctl open` matches a profile by display name or id, never by slug, so offer the name.
+      const catalog = await lookups.catalog("profiles");
+      return { list: (catalog?.profiles ?? []).map((p) => ({ value: p.name, description: p.slug })), files: false };
+    }
     case "session": {
       const rows = (await lookups.rows()).filter((row) => row.state !== "ended");
-      return { list: rows.map((row) => ({ value: row.name, description: [row.provider, row.state.replace(/_/g, " "), row.task].filter(Boolean).join(", ") })), files: false };
+      return { list: rows.map((row) => ({ value: /[\t\r\n]/.test(row.name) ? row.sessionId : row.name, description: [row.provider, row.state.replace(/_/g, " "), row.task].filter(Boolean).join(", ") })), files: false };
     }
     case "task": {
       const rows = (await lookups.rows()).filter((row) => row.taskId !== undefined);

@@ -264,12 +264,14 @@ test("zsh gives the engine unquoted words and completes a path after --flag= on 
     `source ${JSON.stringify(join(fake.dir, "mctl.zsh"))}`,
     `compadd() { print -r -- "compadd $*" }; compset() { print -r -- "compset $*" }; _files() { print -r -- "_files" }`,
     `words=(mctl run --repo=./pro); CURRENT=3; _mctl`,
+    `words=(mctl run '--repo="./Cli'); CURRENT=3; _mctl; print -r -- "ran: $(tail -n +4 ${JSON.stringify(fake.record)} | tr "\\n" " ")"`,
     `words=(mctl open '"pi 2'); CURRENT=3; _mctl`,
   ].join("\n");
   const result = spawnSync("zsh", ["-fc", script], { encoding: "utf8", env: { PATH: `${fake.dir}:${process.env.PATH}`, HOME: fake.dir } });
   const lines = result.stdout.split("\n");
   assert.ok(lines.includes("compset -P *="), "the --repo= prefix is set aside before files are completed");
   assert.ok(lines.includes("_files"));
+  assert.ok(lines.includes("ran: run --repo=./Cli "), "the quote opening a --flag= value is removed");
   assert.deepEqual(fake.read(), ["open", "pi 2"]);
 });
 
@@ -291,6 +293,9 @@ test("fish gives the engine unquoted words and keeps --flag= in front of path ma
   const path = complete("mctl run --repo=./pro", work);
   assert.deepEqual(fake.read(), ["run", "--repo=./pro"]);
   assert.match(path.stdout, /^--repo=\.\/projects\/?/m);
+
+  complete('mctl run --repo="./pro', work);
+  assert.deepEqual(fake.read(), ["run", "--repo=./pro"]);
 
   // A directory with a space in it, typed with its escape: the path helper must still see one word.
   mkdirSync(join(work, "Client Projects", "mission"), { recursive: true });
@@ -431,7 +436,7 @@ test("Personas, resident profiles, repositories, kinds, sessions and tasks come 
   // Sessions: live ones only, by call sign or session name; tasks by call sign or title.
   assert.deepEqual((await tab("kill ", daemon.fetch)).values, ["Granite", "pi 200"]);
   assert.deepEqual((await tab("complete g", daemon.fetch)).values, ["Granite"]);
-  assert.deepEqual((await tab("open ", daemon.fetch)).values, ["Granite", "pi 200", "Basalt", "dependency-watcher"]);
+  assert.deepEqual((await tab("open ", daemon.fetch)).values, ["Granite", "pi 200", "Basalt", "Dependency Watcher"]);
   assert.deepEqual((await tab("run --depends-on ", daemon.fetch)).values, ["Granite", "Basalt"]);
 });
 
@@ -490,5 +495,6 @@ test("candidate text is one tab-separated line each, with no stray tab or newlin
   const messy = { ...SESSIONS.sessions[0]!, name: "two\twords\nhere", callSign: undefined, sessionName: "two\twords\nhere" };
   const fetch: NonNullable<CliIo["fetch"]> = async (url) => (url.includes("/sessions") ? Response.json({ sessions: [messy] }) : new Response("{}", { status: 404 }));
   const r = await tab("kill ", fetch);
-  assert.deepEqual(r.values, ["two words here"]);
+  // A name with a tab or newline cannot be typed back, so the session id, which `mctl open` matches first, stands in.
+  assert.deepEqual(r.values, [messy.sessionId]);
 });

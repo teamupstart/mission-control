@@ -18,6 +18,7 @@ export type CompletionSource =
   | "persona"
   | "repo"
   | "profile"
+  | "profile-name"
   | "session"
   | "task"
   | "file";

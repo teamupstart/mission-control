@@ -1,5 +1,4 @@
-import { daemonBaseUrl } from "../../mod/daemon-link.ts";
-import { daemonCall } from "../daemon-call.ts";
+import { readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
 import { HomeDispatchGlobalSchema, type HomeDispatchGlobal } from "../../shared/home-dispatch.ts";
 import { statusLine, statusLines } from "../../shared/home-dispatch-status.ts";
 import type { CommandSpec } from "./types.ts";
@@ -15,25 +14,10 @@ const FLAGS = new Set(["--json", "--line"]);
 type GlobalReading = { global: HomeDispatchGlobal } | { problem: string };
 
 async function readGlobal(io: Parameters<CommandSpec["run"]>[1]): Promise<GlobalReading> {
-  const base = daemonBaseUrl(io.env);
-  let response: Response;
-  try {
-    response = await daemonCall({
-      env: io.env, fetch: io.fetch ?? ((url, init) => fetch(url, init)),
-      path: `/dispatch/inbox?repo=${encodeURIComponent("*")}`, timeoutMs: STATUS_TIMEOUT_MS,
-    });
-  } catch {
-    return { problem: `the Mission Control daemon did not answer at ${base} (is the app running?)` };
-  }
-  if (response.status === 401) return { problem: "the daemon refused the token (run `mctl doctor`)" };
-  if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as { feature?: unknown } | null;
-    if (response.status === 404 && body?.feature === "headless-mode") return { problem: "headless mode is off (run `mctl setup`, or turn on the headless-mode preview in Mission Control)" };
-    return { problem: `the daemon answered HTTP ${response.status} (run \`mctl doctor\`)` };
-  }
-  const body = (await response.json().catch(() => null)) as { global?: unknown } | null;
-  const parsed = HomeDispatchGlobalSchema.safeParse(body?.global);
-  return parsed.success ? { global: parsed.data } : { problem: "the daemon's answer is not one this mctl reads (run `mctl doctor`)" };
+  const reading = await readDaemon(io, `/dispatch/inbox?repo=${encodeURIComponent("*")}`, STATUS_TIMEOUT_MS);
+  if (!reading.ok) return { problem: reading.problem };
+  const parsed = HomeDispatchGlobalSchema.safeParse((reading.body as { global?: unknown } | null)?.global);
+  return parsed.success ? { global: parsed.data } : { problem: UNREADABLE_ANSWER_PROBLEM };
 }
 
 export const command: CommandSpec = {

@@ -12,6 +12,7 @@ import { launchContextHandler } from "./launch-context.ts";
 import { dispatchOptionsHandler } from "./options.ts";
 import { readinessHandler } from "./readiness.ts";
 import { listResidentsHandler, residentActionHandler } from "./residents.ts";
+import { sessionListHandler } from "./session-list.ts";
 import { registerSessionHandler } from "./sessions.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
@@ -36,6 +37,7 @@ export function registerHomeDispatchRoutes(
   app.use("/dispatch/*", requireLoopback, requireFeature(HEADLESS_MODE_FLAG_ID), requireToken);
 
   app.post("/dispatch/sessions", registerSessionHandler(deps));
+  app.get("/dispatch/sessions", sessionListHandler(deps));
   app.get("/dispatch/inbox", inboxHandler(deps));
   app.post("/dispatch/answers", answersHandler(deps));
   app.get("/dispatch/config", configHandler(deps));

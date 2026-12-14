@@ -46,7 +46,7 @@ function realPath(p: string): string | null {
   }
 }
 
-function sameRepo(a: string | null, b: string | null): boolean {
+export function sameRepo(a: string | null, b: string | null): boolean {
   if (a === null || b === null) return false;
   const ra = realPath(a);
   return ra !== null && ra === realPath(b);

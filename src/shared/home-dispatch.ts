@@ -753,6 +753,8 @@ export const HomeDispatchIntentAdoptResultSchema = z.object({
  */
 export const HOME_DISPATCH_ROUTES = [
   { method: "POST", path: "/dispatch/sessions", owner: "P3" },
+  // `mctl ls`: the sessions the daemon holds, one row each (`src/shared/home-dispatch-sessions.ts`).
+  { method: "GET", path: "/dispatch/sessions", owner: "P10" },
   { method: "GET", path: "/dispatch/inbox", owner: "P4" },
   { method: "POST", path: "/dispatch/answers", owner: "P4" },
   { method: "GET", path: "/dispatch/config", owner: "P4" },

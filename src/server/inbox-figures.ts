@@ -116,6 +116,32 @@ function placedFleet(
  * fold's, as the browser's are while its read fails.
  */
 export function computeInboxFigures(inputs: InboxFiguresInputs): DaemonInboxFigures {
+  const { fold, held, orderInputs } = foldInbox(inputs);
+  const figures = inboxFigures(fold);
+  // Whole-fleet columns, drawer residents included, as the title bar's bubbles count them.
+  const columns = boardColumnCounts(inputs.sessions, orderInputs);
+  return {
+    asks: figures.asks,
+    blocking: figures.blocking,
+    stillWorking: figures.stillWorking,
+    unreadReports: figures.unreadReports,
+    held,
+    needYou: columns.attention.sessions,
+    working: columns.working.sessions,
+  };
+}
+
+/**
+ * The ids of the sessions holding at least one open attention-inbox item, read from the same fold
+ * and the same dismissals and snoozes `computeInboxFigures` counts, so `mctl ls` marks exactly the
+ * sessions the Inbox lists. A row with no session of its own (an ensemble gate, a pipeline halt)
+ * marks none.
+ */
+export function sessionsHoldingAsks(inputs: InboxFiguresInputs): ReadonlySet<string> {
+  return new Set(inboxFigures(foldInbox(inputs).fold).bySession.keys());
+}
+
+function foldInbox(inputs: InboxFiguresInputs): { fold: AttentionFold; held: boolean; orderInputs: BoardOrderInputs } {
   const { sessions, ui, now } = inputs;
   const categories = ui.inbox.categories;
 
@@ -182,16 +208,5 @@ export function computeInboxFigures(inputs: InboxFiguresInputs): DaemonInboxFigu
     });
   }
 
-  const figures = inboxFigures(fold);
-  // Whole-fleet columns, drawer residents included, as the title bar's bubbles count them.
-  const columns = boardColumnCounts(sessions, orderInputs);
-  return {
-    asks: figures.asks,
-    blocking: figures.blocking,
-    stillWorking: figures.stillWorking,
-    unreadReports: figures.unreadReports,
-    held: dismissed === null || snoozes === null,
-    needYou: columns.attention.sessions,
-    working: columns.working.sessions,
-  };
+  return { fold, held: dismissed === null || snoozes === null, orderInputs };
 }

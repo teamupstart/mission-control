@@ -12,6 +12,12 @@ export interface CliIo {
   cwd: string;
   /** True when stdin is a terminal (`mctl run` refuses without one). */
   stdinIsTty: boolean;
+  /** True when stdout is a terminal. Absent reads as false: plain output, no colour. */
+  stdoutIsTty?: boolean;
+  /** The terminal's width in columns. Absent means no limit, as when stdout is a pipe. */
+  columns?: number;
+  /** The clock, in epoch ms; `Date.now` when absent. Tests inject one so relative times are fixed. */
+  now?: () => number;
   /** The HTTP client a daemon-calling command uses; the global `fetch` when absent. Tests inject their own. */
   fetch?: (url: string, init?: RequestInit) => Promise<Response>;
 }

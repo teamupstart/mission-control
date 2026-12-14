@@ -29,7 +29,7 @@ const { Registry, invalidatesReportCounts } = await import("../src/server/regist
 const { setUiConfig } = await import("../src/server/ui-config.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { sseHandler } = await import("../src/server/sse.ts");
-const { computeInboxFigures } = await import("../src/server/inbox-figures.ts");
+const { computeInboxFigures, sessionsHoldingAsks } = await import("../src/server/inbox-figures.ts");
 const { applyFeatureFlagIntent, featureEnabled } = await import("../src/server/feature-flags/index.ts");
 const { INBOX_TITLE_BAR_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { UI_CONFIG_DEFAULTS } = await import("../src/shared/protocol.ts");
@@ -270,6 +270,35 @@ test("the daemon's assembler folds the fixture fleet to the browser's figures", 
   });
   assert.equal(daemon.needYou, 1);
   assert.equal(daemon.working, 2);
+});
+
+test("sessionsHoldingAsks names exactly the sessions the fold counts an open ask for", () => {
+  const f = fixture();
+  // The fixture's open asks: s-ask and s-busy hold questions, s-resident a Stuck row. The snoozed
+  // Stuck row, Idle's stalled session, and the held and waiting sessions hold none.
+  assert.deepEqual([...sessionsHoldingAsks(daemonInputs(f))].sort(), ["s-ask", "s-busy", "s-resident"]);
+  // With a session's question answered it no longer reads as needing you.
+  const noBusyQuestion = { ...f, reviews: f.reviews.filter((r) => r.sessionId !== "s-busy") };
+  assert.deepEqual([...sessionsHoldingAsks(daemonInputs(noBusyQuestion))].sort(), ["s-ask", "s-resident"]);
+  // The set agrees with the browser's fold of the same fixture.
+  const browser = browserFigures(f).figures;
+  assert.deepEqual([...sessionsHoldingAsks(daemonInputs(f))].sort(), [...browser.bySession.keys()].sort());
+  // Splitting the assembler left its figures alone.
+  const figures = computeInboxFigures(daemonInputs(f));
+  assert.equal(figures.asks, browser.asks);
+  assert.equal(figures.stillWorking, browser.stillWorking);
+});
+
+test("sessionsHoldingAsks honors dismissals and snoozes", () => {
+  const f = fixture();
+  // The snoozed Stuck row of s-snoozed is absent while the snooze holds, and present once it ends.
+  assert.ok(!sessionsHoldingAsks(daemonInputs(f)).has("s-snoozed"));
+  const expired = f.snoozes.map((snooze) => ({ ...snooze, until: T - 1 }));
+  assert.ok(sessionsHoldingAsks(daemonInputs(f, { readSnoozes: () => expired })).has("s-snoozed"));
+  // A dismissed Stuck row leaves the set.
+  const key = shared.stallRuleDismissalKey("s-resident", "unfinished-work");
+  const dismissals = [...f.dismissals, { ...key, dismissedAt: T, revision: 1 } as AttentionDismissal];
+  assert.ok(!sessionsHoldingAsks(daemonInputs(f, { readDismissals: () => dismissals })).has("s-resident"));
 });
 
 test("a dismissals read that throws folds held, as the browser does while its read fails", () => {

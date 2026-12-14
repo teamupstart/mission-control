@@ -1128,7 +1128,7 @@ test("/mission-control-added with nothing read says so and changes nothing", asy
   workerRead.current = { status: 409, body: { error: "gone", code: "session_not_live" } };
   const { clock } = world(on, REGISTRATION, undefined, 0, {}, STARTED);
   promptEnters(on);
-  const { confirmed } = await runFlow($, clock);
+  await runFlow($, clock);
   const command = async () => JSON.stringify(await $.command.run({ command: "mission-control-added", args: "" }));
   // Nothing has drawn the row yet, so the command reads it itself, and a refused read is said so.
   expect(await command()).toMatch(/could not be read/);

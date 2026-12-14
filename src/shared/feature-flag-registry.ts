@@ -553,7 +553,7 @@ export const FEATURE_FLAGS = [
     id: COPILOT_FLAG_ID,
     label: "Copilot",
     description: "Mission Control's built-in guide: ask how to do something and get an answer that cites the docs.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Copilot cannot switch itself off.",
     keywords: ["copilot", "guide", "help", "docs", "how do i", "assistant"],
   },

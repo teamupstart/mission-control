@@ -47,6 +47,20 @@ test("session-scoped skills default on and preserve an explicit opt-out", () => 
   }
 });
 
+/** An untouched install gets a default-on flag, and an explicit off stays off with or without Enable all. */
+function assertDefaultOn(id: string): void {
+  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === id)?.stage, "default-on");
+  assert.equal(resolveFeatureFlag(id, FEATURE_FLAGS_DEFAULTS), true, "an install that never chose gets it");
+  for (const enableAll of [false, true]) {
+    assert.equal(resolveFeatureFlag(id, { enableAll, overrides: { [id]: false } }), false, "an explicit off stays off");
+    assert.equal(resolveFeatureFlag(id, { enableAll, overrides: { [id]: true } }), true);
+  }
+}
+
+test("Copilot defaults on and keeps an explicit off", () => {
+  assertDefaultOn(registry.COPILOT_FLAG_ID);
+});
+
 test("resolution: explicit choice, stage, then master; unknown ids stay off", () => {
   for (const flag of definitions) for (const enableAll of [false, true]) {
     for (const override of [undefined, false, true]) {

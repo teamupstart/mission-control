@@ -72,9 +72,12 @@ export const CopilotConsoleConfigPatchSchema = z.object({
 /** The static greeting the console shows while Copilot's conversation has no turns. */
 export const COPILOT_GREETING = "Hi, I'm Copilot. I know how Mission Control works and I can do things in it for you.";
 
-/** The one-line privacy note under the greeting. */
+/**
+ * The one-line privacy and spend note under the greeting. Copilot starts with Mission Control and
+ * wakes once a day (`docs/copilot.md#on-by-default`), so it does spend before you ask.
+ */
 export const COPILOT_PRIVACY_NOTE =
-  "Copilot reads Mission Control's own records, never the content of your sessions, and spends nothing until you ask.";
+  "Copilot reads Mission Control's own records, never the content of your sessions. It starts with Mission Control and checks in once a day, within a $10 daily cap.";
 
 /** The starter chips. Choosing one sends its text as your first message. */
 export const COPILOT_STARTERS = ["What should I set up first?", "How do I dispatch a task?", "What can you do?"] as const;

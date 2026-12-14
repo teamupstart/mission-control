@@ -43,7 +43,7 @@ Not here: any server or shared contract change (phases 1 and 2 own them), the re
    - Follows every attached repository with the 250 ms debounce and aborted stale reads.
    - Renders one row per repository whose `prompt.show` is true, in a `dispatch-wait-note` styled block: the copy line, then the three buttons with Start as the primary.
    - "Not now" has the tooltip "Hide for 7 days".
-   - It refetches on `repo_setup_changed` for its repositories.
+   - It refetches on `repo_setup_changed` for its repositories, and when a `task_upsert` moves the `prompt.setupTask` it is hiding behind to done, cancelled or failed, so a refused launch brings the note back on every open form.
    - Every visit shows it again until a choice is made (D2), so it keeps no per-window "already shown" state.
 3. **Choices.**
    - Start posts `start` and replaces the row with the answer's shared `receipt`, plus an Open link whenever the answer carries `task`. That covers a started task, a task filed but held in the backlog (the receipt names the hold), an existing setup task, and a task refused after filing.
@@ -70,6 +70,8 @@ Browser only. It consumes phase 1's routes and event and phase 2's `start`, and 
   - Start files a second task (visible on the board) while the person's own task submits unchanged, and the row shows the shared receipt;
   - with the operator's launch hold on, Start shows the receipt naming the hold, with an Open link to the task left in the backlog;
   - a receipt with no link (a set-up repository's refusal) hides on click; a receipt with an Open link stays on click, and the link opens the task;
+  - a second Start shows the `existing` receipt with an Open link to the first task; an `open-pr` refusal shows its pull request link; a launch refusal shows both the task's Open link and the pull request link; none of the three hides on click;
+  - with two forms open on one repository, the second shows the note again, without a reload, after the first form's setup task fails to launch;
   - a set-up fixture, a plain directory and flag off show nothing.
 - `test/repo-setup-note.test.ts`, with `renderToStaticMarkup`: the row's markup for one, two and three reasons, and the receipt.
 - Commands: `npm run build`, then `npx playwright test e2e/specs/repo-setup-nudge.spec.ts`; `node --test --import ./test/setup-state.mjs --import tsx test/repo-setup-note.test.ts`; `npm run typecheck`, `npm run lint` and `npm run konsistent`. CI runs the full suites.
@@ -87,4 +89,4 @@ Phase 4 renders the same copy and receipts from the same shared functions. Nothi
 
 - 2026-12-12, phasing: this phase starts on phase 1 and merges after phase 2, so D5's date holds while phase 2 is in review. The 503 "unavailable" receipt covers the interval.
 - 2026-12-12, phasing: the never list reads phase 1's `GET /api/repos/setup/never`, so this phase adds no route.
-- 2026-12-13, Plan Validation repair rounds 5 to 7, each recorded in `phased-plan.md` section 2: they changed section 4, steps 3 (receipts and their dismissal) and 7 (docs), and the spec cases in section 7. The steps above are the current text.
+- 2026-12-13, Plan Validation repair rounds 5 to 7 and 10, each recorded in `phased-plan.md` section 2: they changed section 4, steps 3 (receipts and their dismissal) and 7 (docs), and the spec cases in section 7. The steps above are the current text.

@@ -61,7 +61,7 @@ _mctl_quote() {
   _mctl_quoted="$v"
 }
 _mctl_complete() {
-  local i w pre head out entry value cur raw lead="" quote="" joined=0
+  local i w un pre head out entry value cur raw lead="" quote="" joined=0 probe
   local -a words=()
   # Bash splits a word at '=' and ':', so put --flag=value back together.
   for ((i = 0; i <= COMP_CWORD; i++)); do
@@ -95,7 +95,20 @@ _mctl_complete() {
     case "$w" in
       \\'*) w="\${w#\\'}"; w="\${w%\\'}" ;;
       \\"*) w="\${w#\\"}"; w="\${w%\\"}"; w="\${w//\\\\\\"/\\"}" ;;
-      *) w="\${w//\\\\ / }" ;;
+      *)
+        # Undo every backslash escape the insert step may have written, not only an escaped space.
+        un=""
+        while [[ -n "$w" ]]; do
+          if [[ "\${w:0:1}" == "\\\\" && -n "\${w:1}" ]]; then
+            un+="\${w:1:1}"
+            w="\${w:2}"
+          else
+            un+="\${w:0:1}"
+            w="\${w:1}"
+          fi
+        done
+        w="$un"
+        ;;
     esac
     words[i]="$pre$w"
   done
@@ -111,7 +124,11 @@ _mctl_complete() {
     if [[ "$entry" == "@files" ]]; then
       while IFS= read -r value; do
         # A directory ends in a slash, so the next Tab can go on into it.
-        if [[ -d "$value" ]]; then
+        probe="$value"
+        if [[ "$probe" == "~" || "$probe" == "~/"* ]]; then
+          probe="$HOME\${probe#"~"}"
+        fi
+        if [[ -d "$probe" ]]; then
           value+="/"
         fi
         if [[ -z "$quote" && "$value" == "~"?* ]]; then

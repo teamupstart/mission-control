@@ -196,6 +196,9 @@ test("bash gives the engine unquoted, re-joined words, and quotes what it insert
   const plain = run(["mctl", "open", "pi\\ 2"], 2);
   assert.deepEqual(fake.read(), ["open", "pi 2"]);
   assert.equal(plain.stdout, "pi\\ 200 \n");
+  // Every backslash escape the insert step writes is undone, not only an escaped space.
+  run(["mctl", "open", "Bob\\'s\\ ta"], 2);
+  assert.deepEqual(fake.read(), ["open", "Bob's ta"]);
   // Bash splits at '=': the pieces are put back together for the engine.
   run(["mctl", "run", "--repo", "=", "mis"], 4);
   assert.deepEqual(fake.read(), ["run", "--repo=mis"]);

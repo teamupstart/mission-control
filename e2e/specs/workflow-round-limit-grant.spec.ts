@@ -395,8 +395,14 @@ test("a session recovery question appears in the inbox and is withdrawn when the
   await expect(confirm).toBeHidden();
 
   // The session's question is withdrawn rather than left to answer a stale offer.
-  const reopened = await openInbox(dashboard);
-  await expect(reopened.getByText(choices.ask.question)).toHaveCount(0, { timeout: 30_000 });
+  // It was the only open question, so the `to answer` count leaves the pulse with it, and there
+  // is no inbox to open. If anything else were still pending, the question must be gone from it.
+  const toAnswer = dashboard.locator("button.pulse-seg", { hasText: "to answer" });
+  await expect(async () => {
+    if ((await toAnswer.count()) === 0) return;
+    await toAnswer.click({ timeout: 3000 });
+    await expect(inbox.getByText(choices.ask.question)).toHaveCount(0, { timeout: 3000 });
+  }).toPass({ timeout: 30_000 });
 });
 
 /**

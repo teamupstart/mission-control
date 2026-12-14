@@ -114,7 +114,7 @@ test("Gemini starts in Auto and auto-approves a routine command on the first dis
   await shoot(page, "auto-on-first-turn");
 });
 
-test("Gemini shows the Auto refusal after the opening turn settles in Default", async ({
+test("Gemini shows the Auto refusal in Default and clears it after switching to Plan", async ({
   dashboard: page,
   daemon,
 }) => {
@@ -138,6 +138,13 @@ test("Gemini shows the Auto refusal after the opening turn settles in Default", 
   await expect(detail.getByRole("button", { name: "manual", exact: true })).toBeVisible();
   expect(acp(daemon, "session/prompt")).toHaveLength(1);
   await shoot(page, "auto-refusal-on-first-turn");
+
+  await detail.getByRole("button", { name: "manual", exact: true }).click();
+  await page.getByRole("menu", { name: "Permission mode" }).getByRole("menuitemradio", { name: /^plan\b/i }).click();
+  await expect(detail.getByRole("button", { name: "plan", exact: true })).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  expect(acp<{ modeId: string }>(daemon, "session/set_mode").map((p) => p.modeId)).toEqual(["auto", "plan"]);
+  await shoot(page, "auto-refusal-notice-cleared");
 });
 
 test("Gemini keeps the harness's starting approvals when Auto mode on dispatch is off", async ({

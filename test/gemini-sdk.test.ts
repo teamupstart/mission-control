@@ -1248,6 +1248,27 @@ test("Auto refused at launch keeps Default for the opening turn and reports the 
   }
 });
 
+test("Auto refusal with an unknown starting mode fails before the opening prompt", async (t) => {
+  const server = new FakeAcp(replies({
+    "session/new": {
+      ...NEW_SESSION,
+      sessionId: SESSION,
+      modes: { ...(NEW_SESSION.modes as object), currentModeId: "future-mode" },
+    },
+    "session/set_mode": UNAVAILABLE,
+    "session/prompt": { stopReason: "end_turn" },
+  }));
+  t.after(() => server.close());
+
+  await assert.rejects(
+    launch(server, { permissionMode: "auto", prompt: "Check the worktree" }),
+    /could not switch this session to Auto approvals: That mode is unavailable here/,
+  );
+  assert.deepEqual(server.calls("session/set_mode").map((call) => call.params), [{ sessionId: SESSION, modeId: "auto" }]);
+  assert.equal(server.calls("session/prompt").length, 0);
+  assert.equal(server.closed, true);
+});
+
 test("a refused mode that would leave the session LESS restrictive fails the launch", async () => {
   const server = new FakeAcp(replies({ "session/set_mode": UNAVAILABLE }));
   await assert.rejects(launch(server, { permissionMode: "plan", prompt: "Review the worktree" }), /could not switch this session to Plan approvals/);

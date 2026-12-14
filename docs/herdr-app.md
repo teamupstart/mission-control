@@ -83,6 +83,18 @@ and every row of the **New resident** list beside **New task**, call `mctl resid
 which launches the profile with its saved settings. The roster comes from the tree, which reads it
 as `mctl resident ls` does. Run controls for a live run (run now, pause) are not in the panel yet.
 
+### The New task dialog
+
+**New task** in the tab bar, the Sessions panel or `cmd-alt-n` opens a dialog with the dashboard's
+choices: **Kind**, **Repo** (only outside a repository), **Agent**, **Model**, **After work** and
+**When** (**Start now** or **Save to backlog**). The agents are the ones that can run the kind on
+this machine, the kind's own first. Each agent's Model list is its shipped catalog, led by **Default
+(Opus 5.5)**, which names the model an unpinned task gets. As on the dashboard, a new agent starts the
+Model again from Default and picking a model pins the agent it belongs to. A new kind resets After
+work but keeps an agent and model the kind can still run. What is left at its default is not sent,
+so the daemon resolves it when the task is filed. Effort is not offered here; it stays on the
+dashboard. A daemon that does not list the models draws no Model field.
+
 ### Labelled installs
 
 `MISSION_HERDR_APP_LABEL` gives an install its own names, layout and `daemons.json` entry, so two

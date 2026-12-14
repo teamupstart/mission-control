@@ -33,6 +33,7 @@ const flags = await import("../src/server/feature-flags/index.ts");
 const { patchWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 const { HomeDispatchOptionsResponseSchema } = await import("../src/shared/home-dispatch.ts");
 const { HerdrNewTaskResultSchema } = await import("../src/shared/herdr-tree.ts");
+const { launcherModels } = await import("../src/shared/launcher-choices.ts");
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
 
@@ -91,6 +92,9 @@ test("options answers the dialog's pages for a cwd with no home session, and nam
   const kinded = HomeDispatchOptionsResponseSchema.parse(await (await post("/dispatch/herdr/options", { cwd: repo, kind: "ship" })).json());
   assert.ok((kinded.agents?.length ?? 0) > 0, "a kind brings the agents that can run it");
   assert.ok(kinded.kindAgent);
+  for (const agent of kinded.agents ?? []) {
+    assert.deepEqual(agent.models, launcherModels(agent.value), `${agent.label} offers the catalog a filed model is checked against`);
+  }
 });
 
 test("options asks for a repo only where the cwd is not one", async () => {

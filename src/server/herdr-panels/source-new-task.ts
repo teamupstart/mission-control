@@ -1,8 +1,9 @@
 /**
  * The New task mod: a dialog that files a task through the selected daemon. Its choices come from
- * the same question pages the Claude launcher reads (`mctl herdr options`), flattened the way
- * `chipFactsFrom` in src/modv2/hooks/launcher-routes.ts flattens them, and it files with
- * `mctl herdr file`.
+ * the same answer the Claude launcher reads (`mctl herdr options`): Kind, After work and Repo from
+ * the question pages, flattened the way `chipFactsFrom` in src/modv2/hooks/launcher-routes.ts
+ * flattens them, and Agent and Model from the answer's `agents`, each with its model catalog. The
+ * picks follow the dashboard's New task dialog. It files with `mctl herdr file`.
  * Plain JavaScript in a raw string; no backticks and no template placeholders.
  */
 
@@ -12,7 +13,7 @@ export const NEW_TASK_IMPORTS =
 export const NEW_TASK_JS = String.raw`
 // ---- Pure decisions
 
-// The Model page's first option: no pin, so the task runs on its agent's default at launch.
+// The Model field's first choice: no pin, so the task runs on its agent's default at launch.
 const DEFAULT_MODEL = "default";
 
 const WHEN_OPTIONS = [
@@ -33,47 +34,80 @@ function flattenOptions(response, id) {
     .map((option) => ({ value: option.value, label: pillLabel(option) }));
 }
 
-const NO_FACTS = { kinds: [], afterWork: [], repos: [], agents: [], models: [] };
+const NO_FACTS = { kinds: [], afterWork: [], repos: [], agents: [], kindAgent: null };
 
+// The question pages give Kind, After work and Repo. The agents come beside them, once a kind is
+// asked for: each with the model it runs by default and its catalog (the launcher chip's own list).
 function factsFrom(response) {
+  const agents = response && Array.isArray(response.agents) ? response.agents : [];
   return {
     kinds: flattenOptions(response, "kind"),
     afterWork: flattenOptions(response, "after-work"),
     repos: flattenOptions(response, "repo"),
-    agents: flattenOptions(response, "agent"),
-    models: flattenOptions(response, "model"),
+    agents: agents,
+    kindAgent: (response && response.kindAgent) || null,
   };
 }
 
 // The facts after a new answer: the kind page only comes without a kind, so a later answer keeps
 // the kinds already known.
 function mergeFacts(previous, next) {
-  return { kinds: next.kinds.length > 0 ? next.kinds : previous.kinds, afterWork: next.afterWork, repos: next.repos, agents: next.agents, models: next.models };
+  return Object.assign({}, next, { kinds: next.kinds.length > 0 ? next.kinds : previous.kinds });
+}
+
+// The agent the task runs on: the one picked, else the kind's own, else the first the daemon offers.
+function shownAgent(form, facts) {
+  return form.agent || facts.kindAgent || (facts.agents.length > 0 ? facts.agents[0].value : null);
+}
+
+// The Agent field's pills.
+function agentOptions(facts) {
+  return facts.agents.map((agent) => ({ value: agent.value, label: agent.label }));
+}
+
+// The Model field's pills for an agent: Default, naming the model it stands for, then the catalog.
+// None when the daemon did not list the agent's models (an older daemon): the field is not drawn.
+function modelOptions(facts, agent) {
+  const choice = facts.agents.find((offered) => offered.value === agent);
+  if (!choice || !Array.isArray(choice.models) || choice.models.length === 0) return [];
+  const label = choice.defaultModel ? "Default (" + choice.defaultModel + ")" : "Default";
+  return [{ value: DEFAULT_MODEL, label: label }].concat(choice.models);
 }
 
 const NO_PICKS = { kind: null, repo: null, afterWork: null, agent: null, model: null, when: "now" };
 
-// A pick, and what it resets: After work belongs to its kind and so does the agent list, and a
-// model belongs to its agent (the same rule as the Claude launcher's edit).
-function applyPick(form, field, value) {
-  if (field === "kind") return Object.assign({}, form, { kind: value, afterWork: null, agent: null, model: null });
+// A pick, and what it resets, as the dashboard's dialog and the Claude launcher do it. After work
+// belongs to its kind. An agent and model picked by hand stay across a kind change (reconcilePicks
+// drops them if the new kind cannot run them). A model belongs to its agent, so a new agent starts
+// again from Default, and picking a model pins the agent it came from.
+function applyPick(form, field, value, facts) {
+  if (field === "kind") return Object.assign({}, form, { kind: value, afterWork: null });
   if (field === "agent") return Object.assign({}, form, { agent: value, model: null });
+  if (field === "model") {
+    if (value === DEFAULT_MODEL) return Object.assign({}, form, { model: null });
+    return Object.assign({}, form, { model: value, agent: shownAgent(form, facts) });
+  }
   const next = Object.assign({}, form);
   next[field] = value;
   return next;
 }
 
-// Drop a pick the new facts no longer offer, so a stale choice is never filed.
+// Drop a pick the new facts no longer offer, so a stale choice is never filed. The agents are
+// only known for a kind, so until they are, an agent pick waits rather than being dropped.
 function reconcilePicks(form, facts) {
   const offered = (options, value) => value === null || options.some((o) => o.value === value);
-  return {
+  const agentKnown = facts.agents.length === 0 || offered(facts.agents, form.agent);
+  const next = {
     kind: offered(facts.kinds, form.kind) ? form.kind : null,
     repo: offered(facts.repos, form.repo) ? form.repo : null,
     afterWork: offered(facts.afterWork, form.afterWork) ? form.afterWork : null,
-    agent: offered(facts.agents, form.agent) ? form.agent : null,
-    model: offered(facts.models, form.model) ? form.model : null,
+    agent: agentKnown ? form.agent : null,
+    model: form.model,
     when: form.when,
   };
+  if (!agentKnown) next.model = null;
+  else if (facts.agents.length > 0 && !offered(modelOptions(facts, shownAgent(next, facts)), next.model)) next.model = null;
+  return next;
 }
 
 // What each field shows selected: the pick, else the daemon's own default (its first option).
@@ -83,18 +117,18 @@ function shownPicks(form, facts) {
     kind: form.kind || first(facts.kinds),
     repo: form.repo || first(facts.repos),
     afterWork: form.afterWork || first(facts.afterWork),
-    agent: form.agent || first(facts.agents),
+    agent: shownAgent(form, facts),
     model: form.model || DEFAULT_MODEL,
     when: form.when,
   };
 }
 
-// The mctl herdr options arguments: where the person is, and the kind and agent chosen so far.
-function optionsArgs(cwd, kind, agent) {
+// The mctl herdr options arguments: where the person is, and the kind chosen so far. The agents
+// and their models come with the kind, so choosing an agent asks nothing more.
+function optionsArgs(cwd, kind) {
   const args = ["herdr", "options"];
   if (cwd) args.push("--cwd", cwd);
   if (kind) args.push("--kind", kind);
-  if (agent) args.push("--agent", agent);
   return args;
 }
 
@@ -162,10 +196,10 @@ export default class MissionControlNewTask extends View {
     this.words.focus();
     cx.spawn(async (cx) => {
       this.profiles = await loadProfiles();
-      await this.load(cx, null, null);
+      await this.load(cx, null);
       // The kind page comes first; the rest of the form follows the kind it opens on.
       const shown = shownPicks(this.form, this.facts);
-      if (shown.kind) await this.load(cx, shown.kind, null);
+      if (shown.kind) await this.load(cx, shown.kind);
     });
   }
 
@@ -173,14 +207,14 @@ export default class MissionControlNewTask extends View {
     return resolveDaemon(this.profiles, shared(KEYS.daemon));
   }
 
-  // Ask the daemon for the choices of a kind and agent. An answer that arrives after a newer
-  // question was asked is dropped.
-  async load(cx, kind, agent) {
+  // Ask the daemon for a kind's choices. An answer that arrives after a newer question was asked
+  // is dropped.
+  async load(cx, kind) {
     const seq = ++this.seq;
     this.loading = true;
     this.error = null;
     cx.notify();
-    const got = await runMctl(this.profile(), optionsArgs(this.cwd, kind, agent), CALL_TIMEOUT_MS);
+    const got = await runMctl(this.profile(), optionsArgs(this.cwd, kind), CALL_TIMEOUT_MS);
     if (seq !== this.seq) return;
     this.loading = false;
     if (got.ok) {
@@ -193,10 +227,8 @@ export default class MissionControlNewTask extends View {
   }
 
   pick(cx, field, value) {
-    this.form = applyPick(this.form, field, value);
-    const shown = shownPicks(this.form, this.facts);
-    if (field === "kind") this.load(cx, value, null);
-    else if (field === "agent") this.load(cx, shown.kind, value);
+    this.form = applyPick(this.form, field, value, this.facts);
+    if (field === "kind") this.load(cx, value);
     else cx.notify();
   }
 
@@ -250,11 +282,13 @@ export default class MissionControlNewTask extends View {
     const shown = shownPicks(this.form, facts);
     const profile = this.profile();
     const fields = [];
+    const agents = agentOptions(facts);
+    const models = modelOptions(facts, shown.agent);
     if (facts.kinds.length > 0) fields.push(this.choice(t, "kind", "Kind", facts.kinds, shown.kind));
     if (facts.repos.length > 0) fields.push(this.choice(t, "repo", "Repo", facts.repos, shown.repo));
+    if (agents.length > 0) fields.push(this.choice(t, "agent", "Agent", agents, shown.agent));
+    if (models.length > 0) fields.push(this.choice(t, "model", "Model", models, shown.model));
     if (facts.afterWork.length > 0) fields.push(this.choice(t, "afterWork", "After work", facts.afterWork, shown.afterWork));
-    if (facts.agents.length > 0) fields.push(this.choice(t, "agent", "Agent", facts.agents, shown.agent));
-    if (facts.models.length > 0) fields.push(this.choice(t, "model", "Model", facts.models, shown.model));
     fields.push(this.choice(t, "when", "When", WHEN_OPTIONS, shown.when));
     return v_flex()
       .id("root")

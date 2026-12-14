@@ -26,12 +26,13 @@ declare module "claude-code" {
       /** A redraw counter for the launcher (hooks/launcher.ts), whose state lives in the module. */
       launcher: Shaped<number>;
       /**
-       * What the `start_dispatch` rows know (hooks/launcher-card.ts `CardState`): each proposal by its
-       * confirmation code, each call by its id, and the rows whose brief is open.
+       * What the `start_dispatch` rows know: each proposal by its confirmation code, each call by its id,
+       * and the rows whose brief is open. This is the one declaration: hooks/launcher-card.ts derives its
+       * `CardState`, `ProposalRecord` and `CallRecord` from it, narrowing `kind` and `intent` to the task kinds and intents.
        */
       "dispatch-card": Shaped<{
-        proposals: Record<string, { kind: "ship" | "bugfix" | "plan" | "scout" | "document" | "chat" | "resident" | "pipeline"; title: string | null; intent: "now" | "backlog"; repo: string | null; afterWork: string | null }>;
-        calls: Record<string, { type: "proposed"; code: string } | { type: "confirmed"; code: string; ok: boolean; line: string } | { type: "refused"; line: string }>;
+        proposals: Record<string, { kind: string; title: string | null; intent: string; repo: string | null; afterWork: string | null }>;
+        calls: Record<string, { type: "proposed"; code: string } | { type: "confirmed"; code: string; ok: boolean; started: boolean; line: string } | { type: "refused"; line: string }>;
         open: string[];
       }>;
     };

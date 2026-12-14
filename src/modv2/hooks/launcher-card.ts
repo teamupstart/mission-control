@@ -1,4 +1,4 @@
-import type { BoxProps, ButtonProps, ElementConstructor, RenderChildren, TextProps } from "claude-code";
+import type { BoxProps, ButtonProps, ElementConstructor, PluginState, RenderChildren, ShapedValue, TextProps } from "claude-code";
 import type { DispatchIntent } from "@shared/home-dispatch.ts";
 import { TASK_KIND_INFO } from "@shared/task.ts";
 import type { TaskKind } from "@shared/types.ts";
@@ -20,27 +20,19 @@ import { PROPOSAL_PREFIX, confirmCodeFrom, proposalFrom } from "./launcher-tool.
  * row, not a noun for a sentence, so it is not used here.
  */
 
-/** What a first call recorded about the proposal it made. */
-export interface ProposalRecord {
-  kind: TaskKind;
-  title: string | null;
-  intent: DispatchIntent;
-  repo: string | null;
-  afterWork: string | null;
-}
+type Stored = ShapedValue<PluginState["mission-controller"]["dispatch-card"]>;
+
+/** What a first call recorded about the proposal it made. The stored shape, with `kind` and `intent` narrowed. */
+export type ProposalRecord = Omit<Stored["proposals"][string], "kind" | "intent"> & { kind: TaskKind; intent: DispatchIntent };
 
 /** What one call to the tool turned out to be, by its `tool_use_id`. */
-export type CallRecord =
-  | { type: "proposed"; code: string }
-  | { type: "confirmed"; code: string; ok: boolean; line: string }
-  | { type: "refused"; line: string };
+export type CallRecord = Stored["calls"][string];
 
 /** The plugin state the row reads: proposals by code, calls by id, and the rows whose brief is open. */
-export interface CardState {
-  proposals: Record<string, ProposalRecord>;
-  calls: Record<string, CallRecord>;
-  open: string[];
-}
+export type CardState = Omit<Stored, "proposals"> & { proposals: Record<string, ProposalRecord> };
+
+/** The atom holds the stored shape; every record in it was written through `withProposal`, so its kinds are task kinds. */
+export const cardStateOf = (stored: Stored): CardState => stored as CardState;
 
 export const EMPTY_CARD_STATE: CardState = { proposals: {}, calls: {}, open: [] };
 
@@ -93,6 +85,8 @@ export interface ToolRow {
   isRunning: boolean;
   isErrored: boolean;
   isExpanded: boolean;
+  /** An abort ended the call: Claude Code draws that row, whatever outcome the tool recorded before it. */
+  isInterrupted?: boolean;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -133,7 +127,7 @@ function look(kind: TaskKind | null): Pick<CardModel, "kind" | "accent"> {
 }
 
 function proposedDetail(rec: Partial<ProposalRecord> | null, kind: TaskKind): string {
-  return [NOT_CREATED_YET, rec?.repo ? `Repository: ${rec.repo}` : null, rec?.afterWork ? `After work: ${rec.afterWork}` : null, TASK_KIND_INFO[kind].blurb]
+  return [NOT_CREATED_YET, rec?.repo ? `Repository: ${rec.repo}` : rec ? "Repository: none chosen, say which one" : null, rec?.afterWork ? `After work: ${rec.afterWork}` : null, TASK_KIND_INFO[kind].blurb]
     .filter((part): part is string => part !== null)
     .join(" · ");
 }
@@ -142,9 +136,9 @@ function briefParts(input: Record<string, unknown>): Pick<CardModel, "preview" |
   const brief = typeof input.brief === "string" ? oneLine(input.brief) : "";
   const context = typeof input.context === "string" && input.context.trim() !== "" ? input.context.trim() : null;
   const preview = brief === "" ? null : clip(brief, BRIEF_PREVIEW_CHARS);
-  const long = brief.length > BRIEF_PREVIEW_CHARS;
   const fullBrief = typeof input.brief === "string" ? input.brief.trim() : "";
-  return { preview, full: long || context !== null ? fullBrief : null, context };
+  // The full brief is offered whenever the preview is not it: cut short, or its line breaks flattened.
+  return { preview, full: fullBrief !== preview || context !== null ? fullBrief : null, context };
 }
 
 /**
@@ -152,7 +146,7 @@ function briefParts(input: Record<string, unknown>): Pick<CardModel, "preview" |
  * any call whose input or answer is not what this reads. Never throws on odd input.
  */
 export function cardModel(row: ToolRow, state: CardState): CardModel | null {
-  if (row.isExpanded || row.toolUseId === "" || !isRecord(row.input)) return null;
+  if (row.isExpanded || row.isInterrupted === true || row.toolUseId === "" || !isRecord(row.input)) return null;
   const input = row.input;
   const code = confirmCodeFrom(input);
   return code === undefined ? firstCall(row, input, state) : confirmCall(row, code, state);
@@ -175,7 +169,9 @@ function firstCall(row: ToolRow, input: Record<string, unknown>, state: CardStat
   if (call?.type === "refused") return { ...look(kind), sentence: failed(kind, reasonFrom(call.line)), detail: failedDetail(title), ...parts };
   // No record (a resumed transcript): the fixed opening of a proposal says this is one.
   if (recorded === undefined && !(answer?.startsWith(PROPOSAL_PREFIX) ?? false)) return null;
-  const when = intent === "backlog" ? "Will be saved to the backlog." : "Starts now.";
+  // A proposal outside any repository names none: it cannot start or be saved until one is chosen.
+  const needsRepo = recorded !== undefined && recorded.repo === null;
+  const when = needsRepo ? `Needs a repository before it can ${intent === "backlog" ? "be saved" : "start"}.` : intent === "backlog" ? "Will be saved to the backlog." : "Starts now.";
   return {
     ...look(kind),
     sentence: `Proposed a ${TASK_KIND_INFO[kind].label} task${titled(title)}. ${when} Waiting for your go-ahead.`,
@@ -201,6 +197,10 @@ function confirmCall(row: ToolRow, code: string, state: CardState): CardModel | 
   }
   if (call === undefined || call.type === "proposed") return null;
   if (call.type === "refused" || !call.ok) return { ...look(proposal.kind), sentence: failed(proposal.kind, reasonFrom(call.line)), detail: failedDetail(proposal.title), ...none };
+  // Filed is not started: a task the daemon saved but could not start says so, and why, from its own receipt.
+  if (proposal.intent !== "backlog" && !call.started) {
+    return { ...look(proposal.kind), sentence: `Saved ${label} task${titled(proposal.title)}. It did not start.`, detail: reasonFrom(call.line), ...none };
+  }
   const sentence = proposal.intent === "backlog" ? `Saved to the backlog${titled(proposal.title)}` : `Started ${label} task${titled(proposal.title)}`;
   return { ...look(proposal.kind), sentence, detail, ...none };
 }

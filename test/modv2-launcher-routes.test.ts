@@ -39,7 +39,7 @@ test("a draft refused for its missing repo is kept, and the retry updates it in 
   assert.deepEqual(first, { ok: false, line: NEEDS_REPO_LINE, draftId: "d-1", repo: true });
   assert.ok(!calls.some((call) => call.body.choice === "cancel"), "the kept draft is not cancelled");
   const second = await fileTask(fetcher, SESSION, { ...TASK, repo: "web" }, "add a flag", "d-1");
-  assert.deepEqual(second, { ok: true, line: "Started: Ship a change in web." });
+  assert.deepEqual(second, { ok: true, line: "Started: Ship a change in web.", started: true });
   const update = calls.find((call) => call.path === "/dispatch/drafts/d-1")!;
   assert.equal(update.body.repo, "web");
   assert.equal(calls.filter((call) => call.path === "/dispatch/drafts").length, 1, "no second draft is created");
@@ -204,7 +204,7 @@ const original = (choice: string, started: boolean) => ({ status: 200, body: { c
 
 test("a lost confirm is asked again, and the daemon's original result is the receipt, with no cancel", async () => {
   const { fetcher, calls, confirmsSent } = lostConfirm([original("start", true)]);
-  assert.deepEqual(await fileTask(fetcher, SESSION, TASK, "add a flag"), { ok: true, line: "Started: Ship a change in web." });
+  assert.deepEqual(await fileTask(fetcher, SESSION, TASK, "add a flag"), { ok: true, line: "Started: Ship a change in web.", started: true });
   assert.equal(cancels(calls), 0, "a draft that became a task is not cancelled");
   assert.deepEqual(confirmsSent().map((call) => call.body.choice), ["start", "start"], "the same confirm is replayed, never a new draft");
   assert.equal(calls.filter((call) => call.path === "/dispatch/drafts").length, 1);
@@ -212,14 +212,14 @@ test("a lost confirm is asked again, and the daemon's original result is the rec
 
 test("a lost confirm for a backlog task replays as a backlog receipt, not a start", async () => {
   const { fetcher, calls } = lostConfirm([original("backlog", false)]);
-  assert.deepEqual(await fileTask(fetcher, SESSION, { ...TASK, when: "backlog" }, "add a flag"), { ok: true, line: "Saved to the backlog: Ship a change in web." });
+  assert.deepEqual(await fileTask(fetcher, SESSION, { ...TASK, when: "backlog" }, "add a flag"), { ok: true, line: "Saved to the backlog: Ship a change in web.", started: false });
   assert.equal(cancels(calls), 0);
 });
 
 test("a lost confirm whose task the daemon filed but could not start is never reported as started", async () => {
   const { fetcher, calls } = lostConfirm([{ status: 409, body: { error: "launches are held", taskId: "t-9", started: false } }]);
   const filed = await fileTask(fetcher, SESSION, TASK, "add a flag");
-  assert.deepEqual(filed, { ok: true, line: 'Saved to the backlog: Ship a change in web. It did not start: launches are held' });
+  assert.deepEqual(filed, { ok: true, line: 'Saved to the backlog: Ship a change in web. It did not start: launches are held', started: false });
   assert.equal(cancels(calls), 0);
 });
 

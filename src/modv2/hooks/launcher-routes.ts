@@ -92,7 +92,8 @@ export function progressLine(when: TaskProposal["when"], what: { title?: string;
 }
 
 /** A refusal carries `draftId` when the daemon kept the draft for a retry with another repository. */
-export type Filed = { ok: true; line: string } | { ok: false; line: string; draftId?: string; repo?: true };
+/** `started` is whether the daemon started the task; false is a task filed to the backlog or one that could not start. */
+export type Filed = { ok: true; line: string; started: boolean } | { ok: false; line: string; draftId?: string; repo?: true };
 
 export const NEEDS_REPO_LINE = "This task needs a repo. Choose or type one in Task details.";
 /** The same refusal said to Claude, which has no Tab to press: it asks the person instead. */
@@ -180,10 +181,10 @@ export async function fileTask(
       if (confirmed.status === 409 && confirmed.error === "this draft is being confirmed") return { ok: false, line: CONFIRM_LOST_LINE, draftId: summary.draftId };
     }
   }
-  if (confirmed.ok) return { ok: true, line: receiptLine(confirmed.value.started, what) };
+  if (confirmed.ok) return { ok: true, line: receiptLine(confirmed.value.started, what), started: confirmed.value.started };
   // The daemon filed the task but could not start it: it exists, shelved, so this is a receipt too.
   if (filedButNotStarted(confirmed) !== null && confirmed.kind === "refused") {
-    return { ok: true, line: `${receiptLine(false, what)} It did not start: ${confirmed.error}` };
+    return { ok: true, line: `${receiptLine(false, what)} It did not start: ${confirmed.error}`, started: false };
   }
   // A refusal about the repository keeps the draft, so the retry with another one updates it in place.
   if (isRepoRefusal(confirmed)) return { ok: false, line: refusal(confirmed, audience), draftId: summary.draftId, repo: true };

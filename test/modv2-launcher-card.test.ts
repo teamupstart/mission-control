@@ -75,7 +75,7 @@ test("a backlog proposal says it will be saved, and never that it started", () =
   assert.ok(proposed?.sentence.includes("Will be saved to the backlog."));
   assert.ok(!proposed?.sentence.includes("Starts now"));
 
-  const confirmState = withCall(state, "toolu_2", { type: "confirmed", code: "mc-1", ok: true, line: "Saved." });
+  const confirmState = withCall(state, "toolu_2", { type: "confirmed", code: "mc-1", ok: true, started: false, line: "Saved." });
   const running = cardModel(row({ toolUseId: "toolu_2", input: { confirm: "mc-1" }, isRunning: true }), confirmState);
   const done = cardModel(row({ toolUseId: "toolu_2", input: { confirm: "mc-1" }, output: "Saved." }), confirmState);
   assert.equal(done?.sentence, "Saved to the backlog: Design retro experience");
@@ -83,7 +83,7 @@ test("a backlog proposal says it will be saved, and never that it started", () =
 });
 
 test("the confirm call names the proposal's kind and title, running and started", () => {
-  const state = withCall(proposedState(), "toolu_2", { type: "confirmed", code: "mc-1", ok: true, line: "Started." });
+  const state = withCall(proposedState(), "toolu_2", { type: "confirmed", code: "mc-1", ok: true, started: true, line: "Started." });
   const running = cardModel(row({ toolUseId: "toolu_2", input: { confirm: "mc-1" }, isRunning: true }), state);
   const done = cardModel(row({ toolUseId: "toolu_2", input: { confirm: "mc-1" }, output: "Started." }), state);
   assert.equal(running?.sentence, "Starting your scout task...");
@@ -217,6 +217,40 @@ test("the preview boundary: exactly 100 characters is whole, 101 is cut, and an 
   assert.equal(over?.full, exact + "b");
   assert.equal(preview(""), null);
   assert.equal(preview("   \n "), null);
+});
+
+test("a proposal outside any repository says a repository is needed, not that it starts now", () => {
+  const state = proposedState(record({ repo: null }));
+  const now = cardModel(row({ input: firstInput, output: proposalText }), state);
+  assert.equal(now?.sentence, "Proposed a scout task: Design retro experience. Needs a repository before it can start. Waiting for your go-ahead.");
+  assert.ok(now?.detail?.includes("Repository: none chosen, say which one"));
+  const backlog = cardModel(row({ input: firstInput, output: proposalText }), proposedState(record({ repo: null, intent: "backlog" })));
+  assert.ok(backlog?.sentence.includes("Needs a repository before it can be saved."));
+  assert.ok(!/Starts now|Will be saved/.test(backlog?.sentence ?? ""));
+});
+
+test("a short brief with line breaks stays expandable, and a plain one line brief does not", () => {
+  const list = "Fix these:\n- the retry\n- the poller";
+  const model = cardModel(row({ input: { brief: list, title: "T" }, isRunning: true }), EMPTY_CARD_STATE);
+  assert.equal(model?.preview, "Fix these: - the retry - the poller");
+  assert.equal(model?.full, list, "the preview flattened it, so the original is offered");
+  assert.equal(cardModel(row({ input: { brief: "One line.", title: "T" }, isRunning: true }), EMPTY_CARD_STATE)?.full, null);
+  assert.equal(cardModel(row({ input: { brief: "  Padded.  ", title: "T" }, isRunning: true }), EMPTY_CARD_STATE)?.full, null);
+});
+
+test("a task filed but not started never reads as Started", () => {
+  const line = "Saved to the backlog: Design retro experience. It did not start: no worker is free";
+  const state = withCall(proposedState(), "toolu_2", { type: "confirmed", code: "mc-1", ok: true, started: false, line });
+  const model = cardModel(row({ toolUseId: "toolu_2", input: { confirm: "mc-1" }, output: line }), state);
+  assert.equal(model?.sentence, "Saved scout task: Design retro experience. It did not start.");
+  assert.ok(model?.detail?.includes("no worker is free"));
+  assert.ok(!/Started/.test(model?.sentence ?? ""));
+});
+
+test("an interrupted call is left to Claude Code, even with an outcome recorded", () => {
+  const state = withCall(proposedState(), "toolu_2", { type: "confirmed", code: "mc-1", ok: true, started: true, line: "Started." });
+  assert.equal(cardModel(row({ toolUseId: "toolu_2", input: { confirm: "mc-1" }, output: "Started.", isInterrupted: true }), state), null);
+  assert.equal(cardModel(row({ input: firstInput, isRunning: true, isInterrupted: true }), EMPTY_CARD_STATE), null);
 });
 
 test("state helpers do not mutate their input, toggle twice to close, and cap what they keep", () => {

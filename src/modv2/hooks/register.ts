@@ -476,6 +476,7 @@ export function register(on: On, options: PluginOptions): void {
       isRunning: e.props.isRunning,
       isErrored: e.props.isErrored,
       isExpanded: e.props.isExpanded === true,
+      isInterrupted: e.props.isInterrupted === true,
     }).catch(() => null);
     return drawn ?? next(e);
   });

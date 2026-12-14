@@ -38,6 +38,23 @@ test("the operator can enable workflow Persona model fallback", async ({ dashboa
   await expect(dashboard.getByRole("button", { name: "Workflow Persona model fallback: on" })).toBeVisible();
 });
 
+test("the operator can find and switch on the Task proposal card preview, and it stays off until then", async ({ dashboard, context, daemon }) => {
+  await dashboard.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  const peer = await context.newPage();
+  await peer.goto(dashboard.url());
+  await dashboard.getByRole("textbox", { name: "Filter feature flags" }).fill("Task proposal card");
+  await expect(dashboard.getByText(/Show Claude Code's start_dispatch call as a short sentence/)).toBeVisible();
+  const off = dashboard.getByRole("button", { name: "Task proposal card: off" });
+  await expect(off).toHaveAttribute("aria-pressed", "false");
+  await off.click();
+  await expect(dashboard.getByRole("button", { name: "Task proposal card: on" })).toHaveAttribute("aria-pressed", "true");
+  // A second window follows with no reload, and the choice survives one.
+  await expect(peer.getByRole("button", { name: /^Task proposal card:/ })).toHaveAttribute("aria-pressed", "true");
+  await dashboard.reload();
+  await dashboard.getByRole("textbox", { name: "Filter feature flags" }).fill("Task proposal card");
+  await expect(dashboard.getByRole("button", { name: "Task proposal card: on" })).toBeVisible();
+});
+
 test("shipped preview, live master and individual changes, reload, search, and alpha opt-in enabling all", async ({ dashboard: page, context, daemon }) => {
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   const tabs = await page.getByRole("tab").allTextContents();

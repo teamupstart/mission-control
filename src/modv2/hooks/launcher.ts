@@ -10,7 +10,7 @@ import { createDaemonFetcher, type DaemonFetcher } from "./daemon.ts";
 import { LAUNCHER_BUSY, LAUNCHER_FLAG_OFF, LAUNCHER_UNAVAILABLE, registrationFailedLine } from "./launcher-command.ts";
 import { CHIP_BUSY, CHIP_TAKEN, PICKER_BLOCKED, PICKER_FAILED, PICKER_TITLE, chordHint, drawChip, drawMenu, drawPicker, pickerFields, repoEntryFor, type ChipControls, type LauncherElements, type PickerField } from "./launcher-draw.ts";
 import { HIDDEN, TOOL_BUSY, canParkPrompt, chipOwnsKeys, decideKey, hasImageChip, initialState, kindEdit, openPickerPane, pickerBlockedByDraft, slotEdit, step, takesPromptText, type ChipChoices, type LauncherEvent, type LauncherState, type PromptKey, type TaskProposal } from "./launcher-model.ts";
-import { EMPTY_CARD_STATE, cardModel, drawCard, withCall, withProposal, withToggled, type CallRecord, type CardElements, type CardState, type ProposalRecord } from "./launcher-card.ts";
+import { EMPTY_CARD_STATE, cardModel, cardStateOf, drawCard, withCall, withProposal, withToggled, type CallRecord, type CardElements, type ProposalRecord } from "./launcher-card.ts";
 import { SLOT_LABEL, cycledValue, slotViews } from "./launcher-slots.ts";
 import { readBoundChords } from "./shortcuts.ts";
 import { NEEDS_REPO_TOOL_LINE, NO_FACTS, OPTIONS_UNAVAILABLE, fetchChipFacts, fileTask, type ChipFacts, type Filed, type RefusalAudience } from "./launcher-routes.ts";
@@ -237,7 +237,7 @@ function chipChoices(): ChipChoices | undefined {
  * Files the task through `fetcher` and tells the state machine how it went: the one path the menu chip
  * and Claude's confirm share. Returns the line, or `null` when the session changed before the daemon answered.
  */
-async function fileAndReport($: EngineInterface, fetcher: DaemonFetcher, session: FlowSession, task: TaskProposal, words: string, draftId: string | undefined, audience: RefusalAudience, settled?: (ok: boolean) => void): Promise<string | null> {
+async function fileAndReport($: EngineInterface, fetcher: DaemonFetcher, session: FlowSession, task: TaskProposal, words: string, draftId: string | undefined, audience: RefusalAudience, settled?: (ok: boolean, started: boolean) => void): Promise<string | null> {
   const mine = generation;
   const progressed = (line: string): void => {
     if (mine === generation) void launcherEvent($, { type: "progress", line });
@@ -249,7 +249,7 @@ async function fileAndReport($: EngineInterface, fetcher: DaemonFetcher, session
     line: `Mission Control could not file the task: ${error instanceof Error ? error.message : String(error)}`,
   }));
   if (mine !== generation) return null;
-  settled?.(filed.ok);
+  settled?.(filed.ok, filed.ok && filed.started);
   await launcherEvent($, filed.ok
     ? { type: "filed", line: filed.line }
     : { type: "refused", line: filed.line, ...(filed.draftId === undefined ? {} : { draftId: filed.draftId }), ...(filed.repo ? { repo: true as const } : {}) });
@@ -581,7 +581,10 @@ const refusedRun = (text: string): ToolRun => ({ text, call: { type: "refused", 
 async function recordCall($: EngineInterface, input: Record<string, unknown>, call: CallRecord, proposal: ToolRun["proposal"]): Promise<void> {
   const id = typeof input.tool_use_id === "string" ? input.tool_use_id : "";
   if (!cardEnabled || id === "") return;
-  await update($, cardAtom, (card) => withCall(proposal ? withProposal(card, proposal.code, proposal.record) : card, id, call)).catch(() => undefined);
+  await update($, cardAtom, (stored) => {
+    const card = cardStateOf(stored);
+    return withCall(proposal ? withProposal(card, proposal.code, proposal.record) : card, id, call);
+  }).catch(() => undefined);
 }
 
 async function proposeTask($: EngineInterface, current: LauncherWiring, input: Record<string, unknown>): Promise<ToolRun> {
@@ -622,10 +625,12 @@ async function confirmTask($: EngineInterface, current: LauncherWiring, code: st
   // The session may have ended while the fetcher was made: nothing is filed for a session that is gone.
   if (mine !== generation) return refusedRun(TOOL_ENDED);
   let ok = false;
-  const line = await fileAndReport($, fetcher, current.session, task, task.words ?? "", undefined, "tool", (filed) => {
+  let started = false;
+  const line = await fileAndReport($, fetcher, current.session, task, task.words ?? "", undefined, "tool", (filed, wasStarted) => {
     ok = filed;
+    started = wasStarted;
   });
-  return line === null ? refusedRun(TOOL_ENDED) : { text: line, call: { type: "confirmed", code, ok, line } };
+  return line === null ? refusedRun(TOOL_ENDED) : { text: line, call: { type: "confirmed", code, ok, started, line } };
 }
 
 /** The preview is on: `start_dispatch` rows draw as a card. */
@@ -639,7 +644,7 @@ export function launcherCardOn(): boolean {
  */
 export async function renderToolCard($: EngineInterface, ui: CardElements, row: ToolCardRow): Promise<RenderElement | null> {
   if (!cardEnabled) return null;
-  const card = await read($, cardAtom);
+  const card = cardStateOf(await read($, cardAtom));
   const model = cardModel(row, card);
   if (model === null) return null;
   return drawCard(ui, model, card.open.includes(row.toolUseId), () => void toggleCard($, row.toolUseId)) as RenderElement;
@@ -649,5 +654,5 @@ export async function renderToolCard($: EngineInterface, ui: CardElements, row: 
 export type ToolCardRow = Parameters<typeof cardModel>[0];
 
 async function toggleCard($: EngineInterface, toolUseId: string): Promise<void> {
-  await update($, cardAtom, (card: CardState) => withToggled(card, toolUseId));
+  await update($, cardAtom, (stored) => withToggled(cardStateOf(stored), toolUseId));
 }

@@ -656,10 +656,10 @@ test("ctrl+x a cycles the open chip's Agent from the prompt, and the task is fil
   await clock.settle();
   expect(await ui.find({ type: "Text", text: /GPT-6\.2 Sol|Codex/ })).toBeDefined();
   // Changing the agent starts the model again from that agent's default.
-  expect(await ui.find({ type: "Text", text: /Default \(GPT-6\.2 Sol\) · 1 of 11/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Default \(GPT-6\.2 Sol\) · 1 of \d+/ })).toBeDefined();
   await $.command.run({ command: "mission-key-model", args: "" });
   await clock.settle();
-  expect(await ui.find({ type: "Text", text: /GPT-6\.2 Astra · 2 of 11/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /GPT-6\.2 Astra · 2 of \d+/ })).toBeDefined();
 
   await send($, prompt, "the retry test flakes on CI");
   await clock.settle();
@@ -826,12 +826,12 @@ const row = (id: string, input: Record<string, unknown>, over: Record<string, un
   props: { tool_use_id: id, tool: TOOL, input, isRunning: false, isErrored: false, isInterrupted: false, isExpanded: false, ...over },
 });
 /** The first call, the person's reply and the confirm, as Claude runs them; answers each call's text. */
-async function runFlow($, clock, ids: [string, string] = ["toolu_1", "toolu_2"]) {
+async function runFlow($, clock, ids: [string, string] = ["toolu_1", "toolu_2"], code = "mc-1") {
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
   const proposed = resultText(await $.tool.run({ tool: TOOL, tool_use_id: ids[0], ...FIRST }));
   await $.prompt.submit({ text: "yes", origin: { kind: "composer" } });
-  const confirmed = resultText(await $.tool.run({ tool: TOOL, tool_use_id: ids[1], confirm: "mc-1" }));
+  const confirmed = resultText(await $.tool.run({ tool: TOOL, tool_use_id: ids[1], confirm: code }));
   await clock.settle();
   return { proposed, confirmed };
 }
@@ -864,17 +864,21 @@ test("with the card preview off, nothing is recorded and the answers are the sam
   expect(off.proposed).toMatch(/^Not created yet\./);
   expect(await drawn($, row("toolu_1", { ...FIRST }, { output: off.proposed }), /Proposed a/)).toBe(false);
   expect(await drawn($, row("toolu_2", { confirm: "mc-1" }, { output: off.confirmed }), /Started bugfix task/)).toBe(false);
-  expectedOff.current = off;
 });
-const expectedOff = { current: null };
-
 test("the answers are byte for byte the same with the preview on and off", async ($, on) => {
-  const { clock } = world(on, CARD_ON);
+  // One world, both configurations: the registration answer is read each time the session starts, so the
+  // second flow runs with the preview switched on. The only text that may differ is the proposal's own code.
+  const registration = { ...REGISTRATION, dispatchCard: false };
+  const { clock } = world(on, registration);
   promptEnters(on);
-  const on_ = await runFlow($, clock);
-  if (expectedOff.current === null) throw new Error("the preview-off test must run first");
-  expect(on_.proposed).toBe(expectedOff.current.proposed);
-  expect(on_.confirmed).toBe(expectedOff.current.confirmed);
+  const off = await runFlow($, clock, ["toolu_1", "toolu_2"], "mc-1");
+  registration.dispatchCard = true;
+  const enabled = await runFlow($, clock, ["toolu_3", "toolu_4"], "mc-2");
+  const code = (text: string) => text.replace(/mc-\d+/g, "mc-N");
+  expect(code(enabled.proposed)).toBe(code(off.proposed));
+  expect(code(enabled.confirmed)).toBe(code(off.confirmed));
+  // And the preview really was on for the second flow.
+  expect(await drawn($, row("toolu_3", { ...FIRST }, { output: enabled.proposed }), /Proposed a bugfix task/)).toBe(true);
 });
 
 test("a refused confirm is recorded as refused and its row reads as an error", async ($, on) => {

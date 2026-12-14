@@ -20,9 +20,8 @@ import { BUILTIN_RESIDENT_SOURCES } from "./builtin-residents.generated.ts";
  * old revision stays in the table for every run that pinned it, and **Restart on new profile**
  * is how a running built-in adopts the upgrade.
  *
- * What the row never becomes is operator data: the store refuses every edit and archive of a
- * `builtin:` id, settings snapshots leave it out, and restore never archives it. Customizing one
- * is **Duplicate to edit**, which makes an ordinary profile.
+ * Built-ins stay outside settings snapshots. The dedicated override paths save customizations,
+ * and **Duplicate to edit** makes an ordinary profile.
  *
  * A built-in's role comes from one of two places, never both:
  * - A document, `residents/<slug>.md`, whose exact bytes are the instructions. Its first heading

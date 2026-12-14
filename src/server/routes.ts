@@ -169,6 +169,7 @@ import { settingsRefreshDomain } from "@shared/session-settings-metadata.ts";
 import { typedSettings, type SettingsOwners } from "./session-settings-owners.ts";
 import { InvalidSettingValue } from "./settings-dispatcher.ts";
 import { registerSessionSettingsRoutes } from "./session-settings.ts";
+import { residentLoopSettings } from "./residents/settings.ts";
 import type { Context, MiddlewareHandler } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { TypeOf, ZodTypeAny } from "zod";
@@ -10502,9 +10503,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   }, settingsChanged);
   const workflowDefaults = workflowDefaultSettings(workflowManager, applyWorkflowPreferences, settingsChanged);
   const pipelineRuntime = pipelineRuntimeSetting(applyPipelineLaunchRuntime);
-  registerSessionSettingsRoutes(app, registry, authorizeSessionSettings, () => [
+  registerSessionSettingsRoutes(app, registry, authorizeSessionSettings, caller => [
     ...getTypedSettings(), ...specialized, ...workflowDefaults, pipelineRuntime,
     ...taskSourceSettings({ read: getTaskSourcesConfig, apply: applyTaskSourceSettings, changed: settingsChanged }),
+    ...(residents ? residentLoopSettings(residents, registry, caller) : []),
   ]);
 
   app.get("/api/storage/reconciles", (c) => {

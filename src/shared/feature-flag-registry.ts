@@ -34,6 +34,7 @@ export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as 
 export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
+export const RESIDENT_LOOP_SETTINGS_FLAG_ID = "resident-loop-settings" as const;
 
 /**
  * The one owner of the resident model fallback preview's id. While it is on, a resident profile
@@ -372,6 +373,15 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["residents", "fallback", "usage limit", "harness", "model", "codex", "exhausted"],
+  },
+  {
+    id: RESIDENT_LOOP_SETTINGS_FLAG_ID,
+    label: "Resident loop settings",
+    description: "Expose resident active hours and wake cadence to session settings. Apply saved schedule edits to live residents.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can give residents access to live schedule edits.",
+    keywords: ["resident", "loop", "active hours", "wake interval", "schedule"],
   },
   {
     id: HEADLESS_MODE_FLAG_ID,

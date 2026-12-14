@@ -6,6 +6,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
 [Resident names on cards](residents.md#finding-a-resident) (`resident-card-names`),
 [Resident model fallback](residents.md#model-fallback-preview) (`resident-model-fallback`),
+[Resident loop settings](residents.md#resident-loop-settings-preview) (`resident-loop-settings`, opt-in),
 [Voice addressing](voice.md) (`voice`),
 [Voice first-preview hold](voice.md#first-preview-hold-preview) (`voice-first-preview-hold`),
 [Voice prefix recovery](voice.md#prefix-recovery-preview) (`voice-prefix-recovery`) and

@@ -16,6 +16,8 @@ process.env.HARNESS_HOME = home;
 const { Registry } = await import("../src/server/registry.ts");
 const { RESIDENT_LAUNCH_TASK_CREATE, TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { ResidentManager, SYSTEM_RESIDENT_LAUNCH_REFUSAL } = await import("../src/server/residents/manager.ts");
+const { residentLoopSettings } = await import("../src/server/residents/settings.ts");
+const { dispatchSetting } = await import("../src/server/settings-dispatcher.ts");
 const store = await import("../src/server/residents/store.ts");
 const { openDb } = await import("../src/server/db.ts");
 const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
@@ -29,9 +31,10 @@ const { copilotLaunchInputsHash } = await import("../src/server/copilot/supervis
 const { SERVICE_VERSION } = await import("../src/server/version.ts");
 const LAUNCH_INPUTS_HASH = copilotLaunchInputsHash();
 const flags = await import("../src/server/feature-flags/index.ts");
-const { COPILOT_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const { COPILOT_FLAG_ID, RESIDENT_LOOP_SETTINGS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { isSystemResident, residentLaunchInput } = await import("../src/shared/residents.ts");
 const { ResidentProfileOverridesSchema } = await import("../src/shared/resident-overrides.ts");
+const { settingsFailure } = await import("../src/shared/settings-mcp.ts");
 
 type Registry = InstanceType<typeof Registry>;
 type Manager = InstanceType<typeof ResidentManager>;
@@ -738,6 +741,105 @@ test("the supervisor launches nothing while another run of the profile is live",
   await settle();
   assert.equal(runs().length, 1);
   assert.equal(s.completed.length, 0);
+});
+
+test("Copilot enforces its cadence bounds through mission_settings and adopts a schedule-only revision without a restart", async t => {
+  const setSchedules = (enabled: boolean) => assert.equal(flags.applyFeatureFlagIntent({
+    kind: "flag", id: RESIDENT_LOOP_SETTINGS_FLAG_ID, enabled,
+  }).ok, true);
+  setSchedules(true);
+  t.after(() => setSchedules(false));
+  const h = harness();
+  const defaults = store.getResidentProfile(COPILOT_PROFILE_ID)!;
+  assert.ok(h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, defaults.revision, {
+    loop: { spendCapUsd: 4 }, teachingLevel: "advanced",
+  }).ok);
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const live = liveRuns()[0]!;
+  const task = h.registry.getTask(store.getResidentRun(live.id)!.run.taskId)!;
+  const session = h.registry.registerSdkSession({
+    id: `sdk:${task.id}`, taskId: task.id, name: task.title, agent: task.agent, cwd: "/copilot",
+    agentSessionId: "native-copilot", initialState: "idle",
+  });
+  h.registry.upsertTask({ ...task, sessionId: session.id });
+
+  const profile = store.getResidentProfile(COPILOT_PROFILE_ID)!;
+  const overrides = store.readResidentProfileOverrides(profile.id);
+  const run = store.getResidentRun(live.id);
+  const schedule = { ...profile.settings.schedule, enabled: true, timeZone: "UTC" };
+  const key = `residents.${profile.id}.loopSchedule`;
+  const catalog = () => residentLoopSettings(h.residents, h.registry, session.id);
+  const get = () => dispatchSetting({ operation: "get", key }, catalog(), () => null);
+  const before = get();
+  assert.ok(before.ok && before.operation === "get" && before.version);
+  const set = (value: typeof schedule & { delaySeconds: number }) =>
+    dispatchSetting({ operation: "set", key, expectedVersion: before.version, value }, catalog(), () => null);
+
+  const descriptor = catalog().find(entry => entry.key === key);
+  assert.ok(descriptor?.access === "read-write" && descriptor.replacement === "composite");
+  const outsideBounds = { ...schedule, delaySeconds: 60 };
+  assert.ok(descriptor.schema.safeParse(outsideBounds).success);
+  assert.deepEqual(set(outsideBounds), settingsFailure("invalid_value"));
+  assert.deepEqual(store.getResidentProfile(profile.id), profile);
+  assert.deepEqual(store.readResidentProfileOverrides(profile.id), overrides);
+  assert.deepEqual(store.getResidentRun(live.id), run);
+  assert.deepEqual(get(), before);
+
+  const delaySeconds = 172_800;
+  const allowed = { ...schedule, delaySeconds };
+  assert.deepEqual(set(allowed), { ok: true, operation: "set", key, value: allowed });
+  assert.equal(store.getResidentProfile(profile.id)?.revision, profile.revision + 1);
+  const after = get();
+  assert.ok(after.ok && after.operation === "get" && after.version);
+  assert.notEqual(after.version, before.version);
+  assert.deepEqual(after.value, allowed);
+  assert.deepEqual(store.readResidentProfileOverrides(profile.id)?.overrides, {
+    loop: { spendCapUsd: 4, delaySeconds }, schedule: { enabled: true, timeZone: "UTC" }, teachingLevel: "advanced",
+  });
+  assert.deepEqual(store.getResidentRun(live.id)?.run.settings.schedule, schedule);
+  assert.equal(store.getResidentRun(live.id)?.run.settings.loop.delaySeconds, delaySeconds);
+  await s.flagChanged();
+  assert.equal(s.supervisor.status().waitingForIdle, null);
+  assert.deepEqual(liveRuns(), [live]);
+  assert.deepEqual(s.completed, []);
+});
+
+test("setting the saved Copilot schedule catches up a live run after re-enabling the preview", async t => {
+  const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  const { completeResidentGeneration } = await import("../src/server/residents/loop-store.ts");
+  const setPreview = overrideFeatureFlag(t, RESIDENT_LOOP_SETTINGS_FLAG_ID, false);
+  const h = harness();
+  const launch = await h.residents.launch(COPILOT_PROFILE_ID, { repoRoot: null, requestId: "copilot:start:saved-schedule" }, { systemLaunch: true });
+  assert.ok(launch.ok && launch.result.state === "launched");
+  const runId = launch.result.run.id;
+  const profile = store.getResidentProfile(COPILOT_PROFILE_ID)!;
+  const run = () => store.getResidentRun(runId)!.run;
+  assert.ok(completeResidentGeneration(runId, 1, clock));
+  assert.equal(run().nextWakeAt, clock + profile.settings.loop.delaySeconds * 1000);
+
+  const schedule = { ...profile.settings.schedule, enabled: true, timeZone: "UTC" };
+  const delaySeconds = 172_800;
+  const saved = h.residents.writeProfileOverrides(profile.id, profile.revision, { schedule, loop: { delaySeconds } });
+  assert.ok(saved.ok && saved.changed);
+  assert.equal(run().settings.loop.delaySeconds, profile.settings.loop.delaySeconds);
+  assert.equal(run().nextWakeAt, clock + profile.settings.loop.delaySeconds * 1000);
+
+  const announcements: number[] = [];
+  h.registry.subscribe(event => {
+    if (event.type === "resident_profile_upsert" && event.profile.id === profile.id) announcements.push(event.profile.revision);
+  });
+  setPreview(true);
+  const applied = h.residents.updateLoopSchedule(profile.id, saved.profile.revision, { schedule, delaySeconds });
+  assert.ok(applied.ok);
+  assert.equal(applied.profile.revision, saved.profile.revision);
+  assert.deepEqual(run().settings.schedule, schedule);
+  assert.equal(run().settings.loop.delaySeconds, delaySeconds);
+  assert.equal(run().nextWakeAt, clock + delaySeconds * 1000);
+  assert.deepEqual(announcements, [saved.profile.revision]);
+  assert.ok(h.residents.updateLoopSchedule(profile.id, saved.profile.revision, { schedule, delaySeconds }).ok);
+  assert.deepEqual(announcements, [saved.profile.revision], "a run already using the schedule needs no rearm");
 });
 
 test("turning the flag off stops relaunching and completes the live run", async () => {

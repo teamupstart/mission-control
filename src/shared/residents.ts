@@ -524,6 +524,8 @@ export function residentCompactionFocus(profileFocus: string): string {
  * profile that omits it starts with the loop off, and an edit that omits it keeps what the
  * revision it edited had (`ResidentManager.updateProfile`).
  */
+export const ResidentWakeDelaySecondsSchema = z.number().int().min(1).max(604_800);
+
 const ResidentLoopInputSchema = z.object({
   /**
    * Whether the daemon wakes the resident on its cadence. Off, the resident runs its opening
@@ -532,7 +534,7 @@ const ResidentLoopInputSchema = z.object({
    */
   enabled: z.boolean().optional(),
   prompt: z.string().trim().min(1).max(8_000).default(RESIDENT_LOOP_PROMPT),
-  delaySeconds: z.number().int().min(1).max(604_800).default(300),
+  delaySeconds: ResidentWakeDelaySecondsSchema.default(300),
   minDelaySeconds: z.number().int().min(1).max(604_800).default(60),
   maxDelaySeconds: z.number().int().min(1).max(604_800).default(3_600),
   iterationCap: z.number().int().positive().max(100_000).nullable().default(200),

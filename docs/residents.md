@@ -164,7 +164,9 @@ resident already running keeps the revision it launched with. Use **Restart on n
 pick up the update. In the desktop app, that Restart click authorizes session control for the
 new run when the new profile revision has **Control other sessions** on.
 
-The daemon refuses edits and archives of a built-in even when they do not come from the editor.
+The daemon refuses full profile edits and archives of a built-in. The
+[Resident loop settings preview](#resident-loop-settings-preview) lets a built-in resident save
+its own active hours and wake cadence as overrides on its shipped defaults.
 New profiles and renames cannot take a built-in's name. A profile you authored under that name
 before it shipped keeps the name and everything in it. Both stay listed: yours under **Yours**,
 the built-in under **Built-in**. The dock and Dispatch tag the built-in, and its Launch button
@@ -203,8 +205,9 @@ change some of its settings:
 **Save** stores only the fields you changed, as overrides on the settings it ships with, and each
 changed field is marked **Overridden** on its card. An upgrade updates every field you have not
 changed, so a new default model reaches it unless you chose one. Setting a field back to its
-shipped value removes that override. **Reset to defaults** removes them all. Each save restarts
-Copilot when it is next idle.
+shipped value removes that override. **Reset to defaults** removes them all. With the
+[Resident loop settings preview](#resident-loop-settings-preview) on, schedule-only saves apply
+to Copilot's running session. Other saves that change the profile restart Copilot when it is next idle.
 
 **View state** reads its durable notes like any resident's. Its run is always live while the flag
 is on, so **Reset state** does not wait for you to close it: it ends Copilot's current
@@ -748,7 +751,10 @@ you, or a compaction - Run now queues the iteration instead of refusing. The sta
 first; the queued iteration then runs once, on the next idle moment, without waiting for the
 cadence. The request is durable across reloads and daemon restarts. Pausing drops it, and Run
 now on a paused, busy resident resumes the loop and queues.
-After a profile edit, **Restart on new profile** ends the old run, so its session stops waking,
+With the [Resident loop settings preview](#resident-loop-settings-preview) on, edits to active
+hours and the default wake cadence apply to the running resident's next scheduled wake. Launch
+settings, such as instructions and permissions, take effect on the next launch.
+To apply those settings now, **Restart on new profile** ends the old run, so its session stops waking,
 and launches the latest revision in a new conversation. The old task and session stay open, and
 Restart ends by opening the Complete dialog for the old session, wherever you clicked it: complete
 it there, or cancel to keep it. The old session's Console band also says it was restarted on the
@@ -802,11 +808,41 @@ On a daylight-saving night that skips the chosen start time, the window opens wh
 jumps past it, never before: a 02:30 start on a spring-forward night opens at 03:00. A start
 time the clocks repeat in autumn opens at its first occurrence.
 
-Like every profile setting, a running resident keeps the hours its launch pinned; **Restart on
-new profile** adopts edited ones. A draft whose active hours cannot be saved, such as one with no
+With the [Resident loop settings preview](#resident-loop-settings-preview) off, a running resident
+adopts edited hours on **Restart on new profile**. A draft whose active hours cannot be saved, such as one with no
 day chosen, keeps the card on screen with the reason under the editor, and **Save** stays disabled
 until a day is chosen or active hours are turned off, so the problem stays reachable and the draft
 can still be fixed and saved.
+
+#### Resident loop settings preview
+
+Turn on **Resident loop settings** in **Settings > Feature flags** and grant session settings
+access in the desktop app's **Settings > Trust**. In `mission_settings`, use `find` with the
+profile name. The label names the profile, and the key `residents.<profile-id>.loopSchedule`
+survives renames. Registered sessions can read each available profile. A live resident can write
+its own schedule, including on a built-in profile. The tool follows the existing convention that
+writes are made at the operator's request after granting desktop Trust consent. No separate
+per-write confirmation is required. Built-in self-edits are limited to schedule fields and
+survive updates to the shipped defaults. Copilot keeps its existing human-turn restriction and
+shipped cadence bounds.
+
+Use `get`, then pass its `version` as `expectedVersion` to `set` with the complete schedule
+object. A dashboard save also advances the revision, so a stale tool write must reread it.
+The value contains `enabled` (whether to sleep outside the window), `days` (Sunday is 0 and
+Saturday is 6), `start` and `end` (HH:MM), `timeZone` (an IANA name, or `null` for the daemon's
+zone), and `delaySeconds` (60 to 604800). Use an end later than the start for same-day windows,
+or matching times for a 24-hour window. The tool can read a saved overnight window. Use the
+dashboard to edit one.
+To schedule all seven days at four-hour intervals, use `days: [0,1,2,3,4,5,6]` and
+`delaySeconds: 14400` with the intended hours. Use `enabled: false` for unrestricted hours.
+
+Both the dashboard and the tool save a new profile revision. Active hours and default cadence
+apply to running residents when saved. The default wake is recalculated from the same turn
+completion. Explicit pacing and compaction retry deadlines keep their timing, subject to the
+current active hours. The loop's on-call switch, guardrails, launch instructions and permissions
+keep their launch behavior. Disabling the preview stops new live edits and keeps schedules
+already applied to a running resident. To apply a schedule saved while the preview was off,
+re-enable the preview and set the saved schedule through `mission_settings`.
 
 ### Compaction and guardrails
 
@@ -1223,7 +1259,7 @@ Text in **Other** goes back to the resident as guidance and is never applied.
 **Dismiss** or **Chat about it** writes nothing.
 
 - **Only your answer applies a proposal.** Foreman and sessions with session control cannot
-  approve one, and no tool lets a resident write its profile or Persona directly (see
+  approve one, and a resident cannot write its profile instructions or Persona directly (see
   [security](security.md#resident-instruction-changes)). The answer applies when you give it, even
   if the resident's tool call timed out first.
 - **Every selection applies.** A proposal is checked against the current text before you see it:
@@ -1235,11 +1271,11 @@ Text in **Other** goes back to the resident as guidance and is never applied.
   longer names, the answer applies none of it and the resident is told to read the text again. A
   selection that would leave the resident with no role, or exceed the instruction limits, also
   writes nothing.
-- **Built-ins stay read-only.** A built-in resident's profile and a built-in Persona cannot be
-  edited. Duplicate the resident to shape its instructions.
+- **Built-in instructions stay read-only.** Duplicate the resident to shape its instructions.
 
-The running resident keeps the revision it launched with. Its band shows **Profile changed since
-launch (now revision N)**; choose **Restart on new profile** when you want it to run on the change.
+A running resident keeps the instructions from its launch revision. After a profile instruction
+edit, its band shows **Profile changed since launch (now revision N)**. Choose **Restart on new
+profile** to run with the updated instructions.
 
 ### Retro before completing
 

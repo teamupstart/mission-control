@@ -20,6 +20,7 @@ const home = tempDir("mission-residents-fallback-");
 process.env.HARNESS_HOME = home;
 
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { residentWorkspaceForTask, residentStateForTask } = await import("../src/server/residents/launch.ts");
 const { dispatchPermissionMode } = await import("../src/server/dispatcher.ts");
 const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
@@ -45,7 +46,7 @@ const {
   residentLaunchInput,
   residentRunSummary,
 } = await import("../src/shared/residents.ts");
-const { RESIDENT_MODEL_FALLBACK_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const { RESIDENT_LOOP_SETTINGS_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 
 type Registry = InstanceType<typeof Registry>;
 type Manager = InstanceType<typeof ResidentManager>;
@@ -593,6 +594,42 @@ test("an exhausted turn moves the run to its fallback once, completes the replac
   // A fallback run does not fall back again.
   const chained = await fallback.relaunchOnFallback(next.id, "Codex usage limit");
   assert.equal("refused" in chained && chained.refused, "A run on its fallback does not fall back again.");
+});
+
+test("a live schedule follows a resident moving to its fallback and back to its primary", async t => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id: RESIDENT_LOOP_SETTINGS_FLAG_ID, enabled: true }).ok);
+  const h = harness();
+  const { fallback } = fallbackFor(h, sessionsView(h));
+  const p = profile(h, { loop: { enabled: true } });
+  const primary = await launched(h, p.id, "move-live-schedule");
+  const schedule = { enabled: true, days: [1, 3, 5], start: "08:00", end: "17:00", timeZone: "UTC" };
+  const delaySeconds = 14_400;
+  const saved = h.residents.updateLoopSchedule(p.id, p.revision, { schedule, delaySeconds });
+  assert.ok(saved.ok);
+  assert.deepEqual(store.getResidentRun(primary.id)?.run.settings.schedule, schedule);
+  assert.notEqual(primary.profileRevision, saved.profile.revision);
+
+  const moved = await fallback.relaunchOnFallback(primary.id, "Claude Code usage limit");
+  assert.ok(moved.ok && moved.result.state === "launched", JSON.stringify(moved));
+  const replacement = store.getResidentRun(moved.result.run.id)!.run;
+  assert.equal(replacement.executionSlot, "fallback");
+  assert.equal(replacement.profileRevision, primary.profileRevision);
+  assert.deepEqual(replacement.settings.schedule, schedule);
+  assert.equal(replacement.settings.loop.delaySeconds, delaySeconds);
+  assert.notEqual(store.getResidentRun(primary.id)?.run.endedAt, null);
+
+  const returned = await fallback.relaunchOnPrimary(replacement.id);
+  assert.ok(returned.ok && returned.result.state === "launched", JSON.stringify(returned));
+  const restored = store.getResidentRun(returned.result.run.id)!.run;
+  assert.equal(restored.executionSlot, "primary");
+  assert.equal(restored.profileRevision, primary.profileRevision);
+  assert.deepEqual(restored.settings.schedule, schedule);
+  assert.equal(restored.settings.loop.delaySeconds, delaySeconds);
+  assert.notEqual(store.getResidentRun(replacement.id)?.run.endedAt, null);
+  const completedAt = Date.now();
+  assert.ok(loopStore.completeResidentGeneration(restored.id, 1, completedAt));
+  assert.equal(store.getResidentRun(restored.id)?.run.nextWakeAt, completedAt + delaySeconds * 1000);
 });
 
 test("a move whose target cannot start is refused before it ends the run it would replace", async (t) => {

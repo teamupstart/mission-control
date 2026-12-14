@@ -37,10 +37,10 @@ Not here: any server or shared contract change (phases 1 and 2 own them), the re
    - It rereads a repository's view on each `repo_setup_changed` for it: phase 1 emits it for choices, and phase 2 for every status change of a setup task, by its `repo_setup_tasks` row and never by label. Each read carries a generation; an event bumps it, and a read that returns with an older generation is dropped. So a launch refusal that arrives before or after the read that first names the task still leaves every other open form showing what the refreshed view says: the note returns when the failed task was the only reason it was hidden, and stays hidden (`task-open`) while another setup task is open.
    - Every visit shows it again until a choice is made (D2), so it keeps no per-window "already shown" state.
 3. **Choices.**
-   - Start posts `start` and replaces the row with the answer's shared `receipt`, plus an Open link whenever the answer carries `task` (started, held with its reason, existing, or refused after filing).
+   - Start posts `start` and replaces the row with the answer's shared `receipt`, plus an Open link whenever the answer carries `task` (started, held with its reason, or existing).
    - Not now and Never post their choice, and the row leaves.
    - A refusal (409, 503) shows its receipt in the row, with the pull request link for `open-pr`.
-   - After a refused launch, the form that pressed Start keeps the refusal receipt, with its links, in place of the controls until the form closes or the repository leaves it.
+   - After its task's launch is refused, the form that pressed Start keeps its `filed` receipt, Open link included, in place of the controls until the form closes or the repository leaves it.
    - A receipt with no link hides on click or through its Dismiss button. A receipt with an Open or pull request link does not hide on click; its link opens its target, and it stays until the form closes or its repository leaves the form.
    - Buttons are disabled while a request is in flight.
    - Nothing touches the form's own fields or its Submit.
@@ -64,9 +64,9 @@ Browser only. It consumes phase 1's routes and event and phase 2's `start`, and 
   - once the note shows, the spec commits the three setup files to the fixture's default branch (a commit emits no event, so the note stays); Start then gets 409 `set-up`, whose linkless receipt hides on click; a receipt with an Open link stays on click, and the link opens the task;
   - after the first form's Start, a second form whose reread is held back (`page.route`) still shows the note, and its Start shows the `existing` receipt with an Open link to the first task;
   - with the fake `gh` listing a setup pull request at filing, Start shows the 409 `open-pr` receipt with its pull request link only;
-  - with none at filing and one at launch, Start shows the launch refusal (409 `open-pr` with `url` and `task`) with the task's Open link and the pull request link;
-  - with the fake `gh` failing at launch, the 503 `unavailable` receipt shows the task's Open link and no pull request link; failing at filing, the 503 receipt has no link;
-  - with two forms open on one repository, after the first form's setup task fails to launch, the first keeps its refusal receipt and no controls, and the second shows the note again without a reload, also when its read is held back (a delayed `GET /api/repos/setup` through `page.route`) until after the failure event, and when the task's `agent-setup` label was removed before it failed; then, with the cause cleared, the second form's Start files and launches task B, and the spec retries the failed task through `POST /api/tasks/:id/requeue` (back to the backlog beside B, as plan 4.3 allows) and `/dispatch`: its recheck finds B open and fails it, and a third open form keeps the note hidden while the first two keep their receipts;
+  - with none at filing and one at launch, Start shows the `filed` receipt with the task's Open link, and the task's card then shows the failure with the pull request link;
+  - with the fake `gh` failing at filing, the 503 `unavailable` receipt has no link;
+  - with two forms open on one repository, after the first form's setup task fails to launch, the first keeps its `filed` receipt and no controls, and the second shows the note again without a reload, also when its read is held back (a delayed `GET /api/repos/setup` through `page.route`) until after the failure event, and when the task's `agent-setup` label was removed before it failed; then, with the cause cleared, the second form's Start files and launches task B, and the spec retries the failed task through `POST /api/tasks/:id/requeue` (back to the backlog beside B, as plan 4.3 allows) and `/dispatch`: its recheck finds B open and fails it, and a third open form keeps the note hidden while the first two keep their receipts;
   - this spec verifies the shared receipt rendering and dismissal rule; phase 2's route tests own each individual refusal response, `not-applicable` and `no-commits` included, which render through the linkless path checked above;
   - a set-up fixture, a plain directory and flag off show nothing.
 - `test/repo-setup-note.test.ts`, with `renderToStaticMarkup`: the row's markup for one, two and three reasons, each label and the tooltip equal to `repoSetupCopy`'s, and the receipt.
@@ -83,5 +83,6 @@ Phase 4 renders the same copy and receipts from the same shared functions. Nothi
 
 ## 10. Cross-phase audit record
 
+- 2026-12-14, D9 (Inspector, #2283): a refused launch keeps the `filed` receipt (step 3, section 7).
 - 2026-12-12, phasing: the never list reads phase 1's `GET /api/repos/setup/never`, so this phase adds no route.
 - 2026-12-13, Plan Validation repair rounds 5 to 7, 10 to 13, 15 to 17, 20, 23 and 29, each recorded in `phased-plan.md` section 2: they changed section 4, steps 3 (receipts and their dismissal) and 7 (docs), the spec cases and commands in section 7, and section 8. The steps above are the current text.

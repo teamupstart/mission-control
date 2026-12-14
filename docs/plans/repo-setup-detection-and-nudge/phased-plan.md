@@ -28,7 +28,7 @@ Read on `main` at `97de065a5`. Each finding is the reason for a choice in a phas
 | Home dispatch's `fileTask` is private, and `createTaskFromDispatch` repeats it | Phase 2 extracts one shared helper |
 | Shared code cannot render a skill invocation | Phase 2's `repoSetupTaskIntent` takes the rendered invocation from the server |
 | Receipt wording is needed by both surfaces and both routes | Phase 1 owns `repoSetupReceipt`; no later phase writes its own wording |
-| Plan Validation repair rounds 1 to 36 (revisions 4 to 28 and 30 to 42) | Each phase file's audit record names the steps they changed; those steps are the current text. |
+| Plan Validation repair rounds 1 to 36 (revisions 4 to 28 and 30 to 42), and Inspector round 1 on #2283 with D9 (revision 43) | Each phase file's audit record names the steps they changed; those steps are the current text. |
 
 ## 3. Size and phase count
 
@@ -77,7 +77,7 @@ flowchart LR
 | `checkRepositorySetup` in `src/server/shaping/builtin/repository-files.ts` | 1 | 2 (preflight), through `src/server/repo-setup/state.ts` | Returns `RepoSetupCheckSchema`; the gatherer's shaping reply is unchanged |
 | `isRepoSetupTask` and `openPreviousSetupRun(repoRoot, { launching? })` in `src/server/repo-setup/state.ts` (the local record reader, plan 4.2) | 1 | 2 (`findPreviousSetupRun`, Pull Request stage), 3a's view | One reading of the record; a candidate is never a refusal by itself |
 | `findPreviousSetupRun(repoRoot, { launching? })` in `src/server/repo-setup/open-pr.ts` (the full lookup, plan 4.3) | 2 | 2 (filer, launch recheck) | The one previous-run lookup |
-| `repoSetupTaskIntent`, `repoSetupTaskTitle`, `REPO_SETUP_TASK_BRANCH_PREFIX`, `isRepoSetupPath`, `repoSetupPrCheckCommand` | 2 | (none) | Fixed |
+| `repoSetupTaskIntent`, `repoSetupTaskTitle`, `REPO_SETUP_TASK_BRANCH_PREFIX`, `REPO_SETUP_PATHS`, `isRepoSetupPath`, `repoSetupPrCheckCommand` | 2 | (none) | Fixed |
 | `repo_setup_prompts` and the append-only `repo_setup_tasks` and `repo_setup_prs` tables and their migration | 1 | 2 (writes each `repo_setup_tasks` row before its task) | No column renamed or reused; append-only rows never updated or deleted |
 | `GET`/`POST /api/repos/setup`, `GET /api/repos/setup/never` | 1 (`start` by 2) | 3 | Shapes fixed |
 | `POST /dispatch/repo-setup` and the registration `repoSetup` block | 1 (`start` by 2) | 4 | Shapes fixed; additive optional fields only |
@@ -91,9 +91,9 @@ Each phase runs its focused tests and the gates its file names. CI runs the full
 
 **When and where.** The cross-surface pass needs both surfaces, and phases 3 and 4 merge in either order. It runs on the branch of whichever of them merges second, rebased onto `main` with phases 1, 2 and the other surface merged, before that pull request merges. It is a merge gate for that pull request and is recorded in it.
 
-**Prerequisites.** The `repo-setup` flag on; `mctl setup` done, with the v2 mod installed; the setup skill from FR-03 phase 1 in the catalog and enabled (if phase 1 has not merged yet, step 1 stops at the skill gate's refusal, which is recorded, and step 1 is rerun once it merges); three scratch git checkouts with a commit and no `AGENTS.md`, so each check starts with the nudge showing on both surfaces; and repository A with a GitHub `origin` the tester may open a draft pull request on.
+**Prerequisites.** The `repo-setup` flag on; `mctl setup` done, with the v2 mod installed; the setup skill from FR-03 phase 1 in the catalog and enabled (if FR-03 phase 1 has not merged yet, step 1 stops at the skill gate's refusal, which is recorded, and step 1 is rerun once it merges); three scratch git checkouts with a commit and no `AGENTS.md`, so each check starts with the nudge showing on both surfaces; and repository A with a GitHub `origin` the tester may open a draft pull request on.
 
-1. **Filing, repository A.** Start a Claude Code session in A and send no prompt, so its row stays drawn; then open a new-task form for A, which shows the note. Press Start in the dashboard first: it files one setup task, and that form keeps its receipt. Then press Start on the row already drawn, which phase 4 keeps until the first prompt or a choice the daemon answers (a transport failure leaves it for another press): its toast shows the `existing` receipt naming the same task, and nothing more is filed. The CLI cannot go first: its Start would hide every open note (`task-open`). While the task is open, a new form shows no note and a new session draws no row. The task opens a draft pull request carrying the marker.
+1. **Filing, repository A.** Start a Claude Code session in A and send no prompt, so its row stays drawn; then open a new-task form for A, which shows the note. Press Start in the dashboard first: it files one setup task, and that form keeps its receipt. Then press Start on the row already drawn, which phase 4 keeps until the first prompt or an answered choice: its toast shows the `existing` receipt naming the same task, and nothing more is filed. The CLI cannot go first: its Start would hide every open note (`task-open`). While the task is open, a new form shows no note and a new session draws no row. The task opens a draft pull request carrying the marker.
 2. **Dismissal, repository B.** With the note and the row both showing, Not now in the CLI hides the note in the open dashboard form at once (it refetches on `repo_setup_changed`), and a new Claude Code session in B draws no row. The 7-day expiry itself is phase 1's faked-clock test.
 3. **Never, repository C.** With the note and the row both showing, Never in the dashboard hides the note at once, and a new Claude Code session in C draws no row; the session already open keeps its row until its first prompt, as plan 4.5 says. Settings > Dispatch lists C, and Ask again brings the note back at once and the row in the next session.
 

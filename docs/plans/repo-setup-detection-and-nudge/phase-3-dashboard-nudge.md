@@ -70,13 +70,13 @@ Browser only. It consumes phase 1's routes and event and phase 2's `start`, and 
   - Never hides it, it appears in Settings > Dispatch, and Ask again brings the note back;
   - Start files a second task (visible on the board) while the person's own task submits unchanged, and the row shows the shared receipt;
   - with the operator's launch hold on, Start shows the receipt naming the hold, with an Open link to the task left in the backlog;
-  - a receipt with no link (a set-up repository's refusal) hides on click; a receipt with an Open link stays on click, and the link opens the task;
-  - a second Start shows the `existing` receipt with an Open link to the first task;
+  - once the note shows, the spec commits the three setup files to the fixture's default branch (a commit emits no event, so the note stays); Start then gets 409 `set-up`, whose linkless receipt hides on click; a receipt with an Open link stays on click, and the link opens the task;
+  - after the first form's Start, a second form whose reread is held back (`page.route`) still shows the note, and its Start shows the `existing` receipt with an Open link to the first task;
   - with the fake `gh` listing a setup pull request at filing, Start shows the 409 `open-pr` receipt with its pull request link only;
   - with none at filing and one at launch, Start shows the launch refusal (409 `open-pr` with `url` and `task`) with the task's Open link and the pull request link;
   - with the fake `gh` failing at launch, the 503 `unavailable` receipt shows the task's Open link and no pull request link; failing at filing, the 503 receipt has no link;
   - receipts with any link stay on click, and the linkless 503 hides on click;
-  - with two forms open on one repository, after the first form's setup task fails to launch, the first keeps its refusal receipt and no controls, and the second shows the note again without a reload; when another setup task is open (the launch refused with `existing`), the first keeps its receipt and the second keeps the note hidden; the same holds when the second form's read is held back (a delayed `GET /api/repos/setup` through `page.route`) until after the failure event, and when the task's `agent-setup` label was removed before it failed;
+  - with two forms open on one repository, after the first form's setup task fails to launch, the first keeps its refusal receipt and no controls, and the second shows the note again without a reload, also when its read is held back (a delayed `GET /api/repos/setup` through `page.route`) until after the failure event, and when the task's `agent-setup` label was removed before it failed; then, with the cause cleared, the second form's Start files and launches task B, and the spec retries the failed task through `POST /api/tasks/:id/requeue` and `/dispatch`: its recheck finds B open, and a third open form keeps the note hidden while the first two keep their receipts;
   - this spec verifies the shared receipt rendering and dismissal rule; phase 2's route tests own each individual refusal response, `not-applicable` and `no-commits` included, which render through the linkless path checked above;
   - a set-up fixture, a plain directory and flag off show nothing.
 - `test/repo-setup-note.test.ts`, with `renderToStaticMarkup`: the row's markup for one, two and three reasons, and the receipt.
@@ -95,4 +95,4 @@ Phase 4 renders the same copy and receipts from the same shared functions. Nothi
 
 - 2026-12-12, phasing: this phase starts on phase 1 and merges after phase 2, so D5's date holds while phase 2 is in review. The 503 "unavailable" receipt covers the interval.
 - 2026-12-12, phasing: the never list reads phase 1's `GET /api/repos/setup/never`, so this phase adds no route.
-- 2026-12-13, Plan Validation repair rounds 5 to 7 and 10 to 13, each recorded in `phased-plan.md` section 2: they changed section 4, steps 3 (receipts and their dismissal) and 7 (docs), and the spec cases in section 7. The steps above are the current text.
+- 2026-12-13, Plan Validation repair rounds 5 to 7, 10 to 13 and 15, each recorded in `phased-plan.md` section 2: they changed section 4, steps 3 (receipts and their dismissal) and 7 (docs), and the spec cases in section 7. The steps above are the current text.

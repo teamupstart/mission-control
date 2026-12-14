@@ -20,7 +20,7 @@ Not here: filing the setup task and the `start` choice (phase 2), any dashboard 
 ## 4. Repository findings and inherited contracts
 
 - `insideWorkTree()` (`src/server/repos.ts`) answers `worktree`, `not-worktree` or `unknown`; `resolveRepoRoot` counts a bare repository, so use `insideWorkTree`. `mainRepoRoot` is in `src/server/util/git.ts`.
-- `sourceRef()` (`src/server/diff.ts`) resolves the default ref locally with no network. It returns null for a repository with no commit, and for one with no `origin/HEAD`, `main` or `master`; the check then reads `HEAD`, or answers `needed` with every presence reason when there is no commit (plan 4.1 step 2).
+- `sourceRef()` (`src/server/diff.ts`) resolves the default ref locally with no network; plan 4.1 step 2 says what the check reads when it returns null.
 - `gitTreeEntries` and `gitBlobPrefix` in `src/server/standards.ts` are module-private. Move them to `src/server/util/git-tree.ts`, imported by `standards.ts` and the gatherer, rather than copying them.
 - The gatherer module (`src/server/shaping/builtin/repository-files.ts`) owns `parseFacts`, `REPOSITORY_FACTS_MAX_BYTES` and the skip vocabulary. The setup check is added to this module so it uses them directly (FR-03 section 8 places the check in this gatherer). Its existing tests are in `test/shaping-builtin-repository-files.test.ts`.
 - `registerSessionHandler` (`src/server/home-dispatch/sessions.ts`) builds the answer from additive optional blocks (`trust`, `global`). The v2 launcher waits about 1.5 s for this answer (`MENU_WAIT_MS`), so the check here must never delay it noticeably.
@@ -66,7 +66,7 @@ Not here: filing the setup task and the `start` choice (phase 2), any dashboard 
   - an invalid facts file, a valid one and a complete repository;
   - a file only on a feature branch, and an uncommitted file;
   - a plain directory, a bare repository and an unanswered git (injected runner), all `not-applicable`;
-  - a repository with no commits (`needed`, every presence reason, null `ref` and `baseOid`), and one whose only branch is `trunk` with no remote (read at `HEAD`);
+  - a repository with no commits (`needed`, every presence reason, null `ref` and `baseOid`), and one whose only branch is `trunk` with no remote, read at `HEAD`: `set-up` when that commit holds all three files, `needed` when it lacks one;
   - an `AGENTS.md` symlink to `CLAUDE.md`, and a symlinked memory index (refused);
   - a linked worktree sharing its main checkout's key.
 - The existing gatherer tests (`test/shaping-builtin-repository-files.test.ts`) and the standards reader's tests pass unchanged.
@@ -93,4 +93,4 @@ All exit criteria in plan section 6.1, plus: the contract commit is separate and
 - 2026-12-12, phasing: `POST /api/repos/setup` answers `{ view, outcome, receipt, task? }`, not a bare view, so phase 3 can show the filed task (plan 4.2 updated).
 - 2026-12-12, phasing: `GET /api/repos/setup/never` added here, so phase 3 stays browser-only.
 - 2026-12-12, phasing: the registration check has a 500 ms budget because the launcher waits about 1.5 s for the answer.
-- 2026-12-13, Plan Validation repair rounds 1 to 10 and 14, each recorded in `phased-plan.md` section 2: they changed section 4 and steps 2 (contract), 3 (check), 4 (migration), 5 (state and readers), 6 (routes), 9 (home route) and 12 (docs), and the tests in section 7. The steps above are the current text.
+- 2026-12-13, Plan Validation repair rounds 1 to 10, 14 and 15, each recorded in `phased-plan.md` section 2: they changed section 4 and steps 2 (contract), 3 (check), 4 (migration), 5 (state and readers), 6 (routes), 9 (home route) and 12 (docs), and the tests in section 7. The steps above are the current text.

@@ -568,7 +568,7 @@ A value with a space in it, such as a session name, is quoted by the shell.
 
 ### When the daemon is not there
 
-Live lookups share one short deadline, one second by default (`MCTL_COMPLETION_TIMEOUT_MS` changes it, from 20 to 10000). When the daemon is down, refuses the token, has headless mode off, answers something unreadable or is too slow, completion offers the built-in words (the enumerations above) and nothing else, finishes within the deadline, exits 0 and writes nothing to stderr, so a Tab never prints an error into the prompt. Because it never needs the daemon to print a script or to complete, `mctl completion` is the one command outside the headless-mode gate.
+Live lookups share one short deadline, one second by default (`MCTL_COMPLETION_TIMEOUT_MS` changes it, from 20 to 10000). When the daemon is down, refuses the token, has headless mode off, answers something unreadable or is too slow, completion offers the built-in words (the enumerations above) and nothing else, finishes within the deadline, exits 0 and writes nothing to stderr, so a Tab never prints an error into the prompt. Printing a script and completing need neither the daemon nor headless mode, so `mctl completion` is not behind the headless-mode gate.
 
 ### How the scripts work
 

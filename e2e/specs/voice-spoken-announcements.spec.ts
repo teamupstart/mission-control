@@ -992,22 +992,23 @@ async function checkDelayedDelivery(page: Page, daemon: DaemonHandle, refresh: "
     expect(count).toBeGreaterThan(1);
     if (slowRefresh) expect(count).toBeGreaterThan(1 + Math.floor(part.elapsedMs * words.length / part.durationMs));
     const caughtUp = words.slice(0, count).join(" ");
+    // Another word can become due between the sample and the DOM read.
     // Keep the assertion shorter than the missing progress so a lagging timer cannot catch up.
-    await expect(line).toHaveText(caughtUp, { timeout: 150 });
+    await expect.poll(async () => (await line.innerText()).startsWith(caughtUp), { timeout: 150, intervals: [10] }).toBe(true);
     expect(speaker.playing).toBe(true);
     await capture(overlay, refresh === "failed" ? "recovered-read" : slowRefresh ? "sustained-latency" : "resynced");
     // Redelivering the stale start cannot rewind the line or start a polling loop.
+    const beforeReplay = await line.innerText();
     await deliver();
-    if (slowRefresh) {
-      await expect(line).toHaveText(caughtUp);
-    } else {
+    expect((await line.innerText()).startsWith(beforeReplay)).toBe(true);
+    if (!slowRefresh) {
       await page.clock.runFor(450);
-      await expect(line).not.toHaveText(caughtUp);
+      await expect(line).not.toHaveText(beforeReplay);
       // Let the real listener reach the words revealed by the virtual clock.
       await waitForPlayback(part.elapsedMs + 450);
     }
     const advanced = await line.innerText();
-    expect(advanced.startsWith(caughtUp)).toBe(true);
+    expect(advanced.startsWith(beforeReplay)).toBe(true);
     expect(samples).toHaveLength(expectedReads);
     expect(requests).toBe(refresh === "fast" ? 1 : 2);
     if (process.env.MC_E2E_EVIDENCE && refresh === "failed") {
@@ -1022,6 +1023,7 @@ async function checkDelayedDelivery(page: Page, daemon: DaemonHandle, refresh: "
 }
 
 type HeldPlaybackEvents = Window & {
+  playbackStream: EventSource;
   replayActive?(): void;
   holdOptIn?: boolean;
   releaseOptIn?(): void;
@@ -1056,6 +1058,7 @@ async function withHeldPlaybackEvents(page: Page, daemon: DaemonHandle,
         constructor(url: string | URL, options?: EventSourceInit) {
           super(url, options);
           if (String(url) !== "/events") return;
+          win.playbackStream = this;
           let heldStop: VoiceState["speech"]["overlay"];
           this.addEventListener("message", event => {
             const frame = JSON.parse(event.data);
@@ -1108,6 +1111,41 @@ async function withHeldPlaybackEvents(page: Page, daemon: DaemonHandle,
 }
 
 const playbackWait = "**/api/voice/mute?whileSpeaking=*";
+
+test("speaker overlay waits for the reconnect snapshot before showing a speaker", async ({ dashboard: page, daemon }) => {
+  await withHeldPlaybackEvents(page, daemon, async (wren, speaker) => {
+    const finch = await runningAgent(page, daemon, "Finch");
+    const overlay = page.getByRole("complementary", { name: "Current speaker" });
+    await postReport(daemon, wren, "Preview status");
+    await expect(overlay.locator("strong")).toHaveText("Wren");
+    await page.evaluate(() => {
+      const stream = (window as HeldPlaybackEvents).playbackStream;
+      stream.close();
+      stream.dispatchEvent(new Event("error"));
+    });
+    await expect(page.locator(".pulse")).toHaveClass(/is-down/);
+    await expect(overlay).toHaveCount(0);
+    await speaker.end();
+    // Opening the transport alone must not remount Wren from the previous connection.
+    await page.evaluate(() => (window as HeldPlaybackEvents).playbackStream.dispatchEvent(new Event("open")));
+    await expect(page.locator(".pulse")).not.toHaveClass(/is-down/);
+    expect(await overlay.count()).toBe(0);
+
+    // The actual reconnect snapshot should identify the new speaker.
+    await postReport(daemon, finch, "Release status");
+    await expect.poll(() => speaker.playing).toBe(true);
+    await page.evaluate(() => {
+      const stream = (window as HeldPlaybackEvents).playbackStream;
+      const replacement = new EventSource("/events");
+      replacement.onmessage = event => {
+        if (JSON.parse(event.data).type !== "snapshot") return;
+        replacement.close();
+        stream.onmessage?.(event);
+      };
+    });
+    await expect(overlay.locator("strong")).toHaveText("Finch");
+  });
+});
 
 async function waitForCaptionTimings(daemon: DaemonHandle) {
   await expect.poll(async () => {

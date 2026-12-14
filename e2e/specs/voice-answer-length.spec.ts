@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { fixtureSupervisorEnv } from "../../test/helpers/voice-supervisor.ts";
@@ -29,7 +30,8 @@ const test = base.extend<{ models: ModelServer }>({
   daemonEnv: async ({ models }, provide) => {
     await provide({ ...fixtureSupervisorEnv, ...models.env,
       MISSION_VOICE_SPEECH_MODEL_MANIFEST: models.env.MISSION_VOICE_MODEL_MANIFEST!,
-      NODE_OPTIONS: "--import=" + new URL("../fixtures/spoken-replies-synth.mjs", import.meta.url).href });
+      NODE_OPTIONS: ["spoken-replies-synth", "daemon-playback-clock"]
+        .map(name => "--import=" + new URL(`../fixtures/${name}.mjs`, import.meta.url).href).join(" ") });
   },
 });
 
@@ -232,6 +234,13 @@ test("a Detailed answer stopped mid-answer files its Reply, and Play speaks the 
   } finally { await speaker.exit(); }
 });
 
+// Publish each step atomically so a concurrent progress read sees one complete value.
+function setPlaybackElapsed(daemon: DaemonHandle, ms: number) {
+  const marker = join(daemon.home, "playback-elapsed-ms");
+  writeFileSync(marker + ".next", String(ms));
+  renameSync(marker + ".next", marker);
+}
+
 async function interruptRecording(page: Page, daemon: DaemonHandle, dashboardAhead: boolean) {
   await enable(daemon);
   await setFlag(daemon, "voice-speaker-overlay", true);
@@ -242,6 +251,7 @@ async function interruptRecording(page: Page, daemon: DaemonHandle, dashboardAhe
     await expect.poll(async () => (await storedReplies(daemon)).liveCaptions).toBe(true);
     await page.goto(daemon.baseURL + "/#/fleet");
     await pausePlaybackClock(page);
+    setPlaybackElapsed(daemon, 0);
     await send(daemon, session, "Use the recorded command. " + QUESTION);
     const overlay = page.getByRole("complementary", { name: "Current speaker" });
     const line = overlay.locator("p");
@@ -267,11 +277,10 @@ async function interruptRecording(page: Page, daemon: DaemonHandle, dashboardAhe
       await page.clock.runFor(550);
       await expect(line).toHaveText(/^Steve, check\b/u);
     }
-    await expect.poll(async () => (await state()).current!.caption!.elapsedMs, { intervals: [10] }).toBeGreaterThanOrEqual(550);
+    setPlaybackElapsed(daemon, 550);
     await speaker.end("stopped");
     const stoppedMs = (await state()).stoppedAt! - part.startedAt;
-    expect(stoppedMs).toBeGreaterThan(450);
-    expect(stoppedMs).toBeLessThan(1000);
+    expect(stoppedMs).toBe(550);
     if (process.env.MC_E2E_EVIDENCE) console.log("Recorded interruption", {
       dashboardAhead, estimatedSecondMs: part.durationMs / 4, measuredSecondMs: part.wordStartsMs?.[1], stoppedMs,
     });
@@ -320,6 +329,7 @@ for (const [timing, title] of [
       }
       await page.goto(daemon.baseURL + "/#/fleet");
       await pausePlaybackClock(page);
+      if (timing !== "opt-in") setPlaybackElapsed(daemon, 0);
       await send(daemon, session, "Use the recorded command. " + QUESTION);
       const overlay = page.getByRole("complementary", { name: "Current speaker" });
       const line = overlay.locator("p");
@@ -353,8 +363,7 @@ for (const [timing, title] of [
       expect(part.wordStartsMs ?? []).toEqual([]);
       expect(part.pcmStartsMs?.slice(0, 2)).toEqual([200, 1043.5625]);
       if (timing !== "late") {
-        // Let the dashboard clock advance before uploading a partial
-        // report. Its real elapsed time would otherwise shift clock zero.
+        // Advance the browser separately so a timing upload cannot race the cutoff.
         await page.clock.runFor(450);
         await expect(line).toHaveText("Steve,", { timeout: 1000 });
         if (!noRecognizer && timing !== "late-partial") {
@@ -378,18 +387,19 @@ for (const [timing, title] of [
             expect(speaker.playing).toBe(true);
             expect((await state()).current!.caption!.wordStartsMs).toHaveLength(4);
             await capture(overlay, "recorded-last-word");
+            setPlaybackElapsed(daemon, part.durationMs);
             await speaker.end();
             return;
           }
           await page.clock.runFor(210);
           await expect(line).toHaveText("Steve, check");
-          await expect.poll(async () => (await state()).current!.caption!.elapsedMs, { intervals: [10] }).toBeGreaterThanOrEqual(1100);
+          setPlaybackElapsed(daemon, 1110);
           await speaker.end("stopped");
           await expect(overlay).toHaveCSS("animation-name", "speaker-fade");
           const stop = await state();
           expect(stop.stoppedPart?.spokenWords).toBe(2);
           expect(stop.stoppedPart?.matchedWords).toBe(timing === "late-partial" ? 0 : 1);
-          expect(stop.stoppedAt! - part.startedAt).toBeLessThan(1330.4375);
+          expect(stop.stoppedAt! - part.startedAt).toBe(1110);
           await expect(line).toHaveText("Steve, check");
           await page.clock.runFor(350);
           if (timing === "after-stop") await speaker.sendRecordingTimings();
@@ -425,17 +435,17 @@ for (const [timing, title] of [
           expect((await state()).current!.caption!.wordStartsMs ?? []).toEqual(noRecognizer ? [] : [200]);
           await capture(overlay, timing + "-live-tail");
           if (process.env.MC_E2E_EVIDENCE) console.log("Live at 1680 ms", { timing, caption: await line.innerText() });
+          setPlaybackElapsed(daemon, part.durationMs);
           await speaker.end("finished");
           await expect(line).toHaveText("Steve, check the build.");
           return;
         }
-        await expect.poll(async () => (await state()).current!.caption!.elapsedMs, { intervals: [10] }).toBeGreaterThanOrEqual(900);
+        setPlaybackElapsed(daemon, 900);
         await speaker.end("stopped");
         const paused = await state();
         expect(paused.stoppedPart?.spokenWords).toBe(1);
         const elapsed = paused.stoppedAt! - part.startedAt;
-        expect(elapsed).toBeGreaterThanOrEqual(900);
-        expect(elapsed).toBeLessThan(1043.5625);
+        expect(elapsed).toBe(900);
         if (process.env.MC_E2E_EVIDENCE) console.log("Stopped before the second onset", { elapsed });
         await expect(overlay).toHaveCSS("animation-name", "speaker-fade");
         await page.clock.runFor(750);
@@ -443,14 +453,13 @@ for (const [timing, title] of [
         await capture(overlay, timing + "-frozen");
         return;
       }
-      // Keep the browser paused before its fallback while real audio reaches
+      // Keep the browser paused before its fallback while playback reaches
       // Steve. Only the late report can establish the spoken prefix.
-      await expect.poll(async () => (await state()).current!.caption!.elapsedMs, { intervals: [10] }).toBeGreaterThanOrEqual(550);
+      setPlaybackElapsed(daemon, 550);
       await speaker.end("stopped");
       const stop = await state();
       const elapsed = stop.stoppedAt! - part.startedAt;
-      expect(elapsed).toBeGreaterThan(200);
-      expect(elapsed).toBeLessThan(1000);
+      expect(elapsed).toBe(550);
       await expect(overlay).toHaveCSS("animation-name", "speaker-fade");
       await page.clock.runFor(300);
       await expect(line).toHaveCount(0);

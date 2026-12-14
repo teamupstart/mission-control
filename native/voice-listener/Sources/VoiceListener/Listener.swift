@@ -16,6 +16,16 @@ struct PlaybackAlignment {
     var alternatives: [[PlaybackWord]] = []
     var reference: [String] = []
     var firstTokens: [PlaybackWord] = []
+
+    // The daemon already accepted these words and onsets. Discard a conflicting
+    // recovery pass rather than moving its tail forward to an invented time.
+    static func extending(_ prefix: [PlaybackWord], with decoded: [PlaybackWord]) -> [PlaybackWord]? {
+        guard decoded.count > prefix.count,
+              zip(prefix, decoded).allSatisfy({ $0.key == $1.key }) else { return nil }
+        let words = prefix + decoded.dropFirst(prefix.count)
+        guard zip(words, words.dropFirst()).allSatisfy({ $0.startMs <= $1.startMs }) else { return nil }
+        return words
+    }
 }
 
 private struct PlaybackTimings: Encodable {
@@ -775,15 +785,8 @@ protocol SegmentTranscriber {
             var alignment = PlaybackAlignment()
             for recovery in [false, true] {
                 guard !Task.isCancelled else { return }
-                guard var words = try? await recognizer.playbackWords(audio.wav, recovery: recovery, alignment: &alignment),
-                      !words.isEmpty else { continue }
-                guard words.count > prefix.count else { return }
-                // A second pass can shift timestamps. Keep the daemon's
-                // accepted onsets only when the same words precede the tail.
-                for (index, previous) in prefix.enumerated() {
-                    guard words[index].key == previous.key else { return }
-                    words[index] = previous
-                }
+                guard let decoded = try? await recognizer.playbackWords(audio.wav, recovery: recovery, alignment: &alignment),
+                      let words = PlaybackAlignment.extending(prefix, with: decoded) else { continue }
                 let timings = PlaybackTimings(part: part, words: words)
                 guard let match = await Self.sendTimings(timings, id: id, daemon: daemon),
                       (0...words.count).contains(match.matchedWords) else { return }

@@ -11,6 +11,21 @@ final class TapFixtureEngine: AVAudioEngine, @unchecked Sendable {
 }
 
 final class ListenerTests: XCTestCase {
+    func testPlaybackRecoveryKeepsAcceptedOnsetsAndRejectsRegressingTail() {
+        let accepted = [PlaybackWord(text: "Steve.", startMs: 200)]
+        let shifted = PlaybackWord(text: "Steve", startMs: 100)
+        let check = PlaybackWord(text: "check", startMs: 1050)
+        let early = PlaybackWord(text: "check", startMs: 180)
+        let tail = PlaybackWord(text: "the", startMs: 900)
+        func merge(_ words: [PlaybackWord]) -> [Double]? {
+            PlaybackAlignment.extending(accepted, with: words)?.map(\.startMs)
+        }
+        XCTAssertEqual(merge([shifted, check]), [200, 1050])
+        XCTAssertNil(merge([shifted, early]), "Restoring Steve would put check before it")
+        XCTAssertNil(merge([shifted, check, tail]), "The entire recovery tail must be ordered")
+        XCTAssertNil(merge([check, tail]), "A different opening cannot extend the accepted prefix")
+    }
+
     func testPlaybackWordSequenceRejectsShiftedSharedInitials() {
         let words = [PlaybackWord(text: "Please", startMs: 0), PlaybackWord(text: "check", startMs: 250),
                      PlaybackWord(text: "cheese.", startMs: 500)]

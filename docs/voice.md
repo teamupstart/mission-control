@@ -1908,6 +1908,7 @@ Enable **Speaker overlay** (`voice-speaker-overlay`) in Settings > Feature flags
 addressing** and **Spoken inbox announcements**. In **Settings > Voice > Spoken replies**,
 **Speaker overlay** shows the current session or resident in a small pill below the top right
 of the title bar. On Fleet, the pill sits below the Line so its counts stay visible.
+After a disconnect, the pill stays hidden until the dashboard receives a fresh snapshot.
 It uses the call sign even when **Always say the agent's call sign** is off.
 Without one, it uses the speaker's display name. Voice samples and Mission Control's own prompts
 have no session speaker and do not show the pill.
@@ -1917,7 +1918,9 @@ current audio part supplies captions. If you turn captions on during playback, t
 uses the WAV already playing. It checks whole words in sequence against a second local speech
 model before using the sound level to locate each later onset. Standalone punctuation stays
 in the caption without taking a word's place. If recognition fails or matches only part of
-the line, the listener tries once more on the same audio without replaying it. If the two
+the line, the listener tries once more on the same audio without replaying it. The listener
+keeps the first pass if the new words conflict with the accepted prefix or their timings
+would run backward after restoring the accepted word starts. If the two
 models disagree on spelling, the listener checks the synthesis text against a competing
 whole word at the same position and time. When the models group words differently,
 the listener matches the full sequence against the caption segments and uses timed

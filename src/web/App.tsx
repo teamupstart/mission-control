@@ -6709,7 +6709,7 @@ export function App(): React.JSX.Element {
         )}
         <VoiceIndicator id="floating" />
         <VoiceIndicator id="status-line" />
-        {connected && speakerOverlayOn && voice && <SpeakerOverlay key={voice.modeVersion?.source} voice={voice}
+        {connected && hasSnapshot && speakerOverlayOn && voice && <SpeakerOverlay key={voice.modeVersion?.source} voice={voice}
           daemonClockSample={daemonClockSample} />}
         </>}
         <DispatchLayer

@@ -31,6 +31,33 @@ export const TrustedFolderRemoveSchema = z.strictObject({
 });
 export type TrustedFolderRemove = z.infer<typeof TrustedFolderRemoveSchema>;
 
+const GrantEntrySchema = z.string().trim().min(1).max(4096);
+
+/**
+ * One change to one of the three folder-bearing allowlists: entries to add and entries to remove,
+ * never a whole replacement list. The daemon applies every change in a request against the lists
+ * as it holds them, in one transaction, so a change can never drop an entry another client saved
+ * since this one last read the list - a folder's, say, which would revoke its grant for every
+ * repository inside it.
+ */
+export const TrustGrantChangeSchema = z.strictObject({
+  grant: z.enum(TRUSTED_FOLDER_GRANTS),
+  add: z.array(GrantEntrySchema).max(500).default([]),
+  remove: z.array(GrantEntrySchema).max(500).default([]),
+});
+
+/** `POST /api/trust/grants`: at most one change per list, applied together or not at all. */
+export const TrustGrantChangesSchema = z.strictObject({
+  changes: z.array(TrustGrantChangeSchema).min(1).max(TRUSTED_FOLDER_GRANTS.length)
+    .refine((changes) => new Set(changes.map((c) => c.grant)).size === changes.length, "Name each allowlist once."),
+});
+export type TrustGrantChanges = z.input<typeof TrustGrantChangesSchema>;
+
+/** What `POST /api/trust/grants` answers: each of the three lists after the write. */
+export interface TrustGrantChangesResult {
+  lists: Record<TrustedFolderGrant, string[]>;
+}
+
 /**
  * `POST /api/trust/repositories`: one repository to trust with the Add repositories set. The
  * daemon resolves the path to its main checkout, so a worktree or a subdirectory trusts the

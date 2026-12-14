@@ -1723,6 +1723,13 @@ export const ResolveRepoSchema = z.object({
 });
 
 /**
+ * The `reason` `POST /api/repos/resolve` adds to its 400 when no repository holds the path, so
+ * a caller that treats such a path differently (Trust trusts it as a folder) reads a stable
+ * code rather than the wording of `error`, which stays the sentence people read.
+ */
+export const RESOLVE_REPO_NOT_A_REPOSITORY = "not-a-repository" as const;
+
+/**
  * Reset a session's worktree to origin's default branch. The body is optional;
  * `clear` controls whether the agent's context is also reset via `/clear`.
  */

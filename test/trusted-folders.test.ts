@@ -659,3 +659,57 @@ test("the grant set is shared with Add repositories, and indexedRootFor picks th
   assert.equal(indexedRootFor("/w/code-backup/a", ["/w/code"]), null);
   assert.equal(indexedRootFor("/w/code", ["/w/code"]), "/w/code");
 });
+
+// ---- POST /api/trust/grants ------------------------------------------------------------------
+
+const grants = (body: unknown) => request("/api/trust/grants", "POST", body);
+
+test("grant changes are additions and removals against the lists as the daemon holds them", async () => {
+  // Another client trusts the folder after this one last read the lists...
+  assert.equal((await folders("POST", { path: code })).status, 200);
+  events.length = 0;
+  // ...and this one then adds a repository and removes nothing it did not hold.
+  const res = await grants({ changes: TRUSTED_FOLDER_GRANTS.map((grant) => ({ grant, add: [repoA] })) });
+  assert.equal(res.status, 200);
+  const body = await res.json() as { lists: Record<string, string[]> };
+  // The folder entry survives beside the repository's: nothing was replaced wholesale.
+  assert.deepEqual(lists(), { foreman: [code, repoA], workflows: [code, repoA], inspector: [code, repoA] });
+  assert.deepEqual(body.lists, lists());
+  assert.deepEqual(configChanges().sort(), ["foreman", "inspector", "workflows"]);
+
+  // A removal takes only the named entry, and adding one already held adds nothing.
+  assert.equal((await grants({ changes: [{ grant: "workflows", remove: [repoA] }, { grant: "foreman", add: [repoA] }] })).status, 200);
+  assert.deepEqual(lists(), { foreman: [code, repoA], workflows: [code], inspector: [code, repoA] });
+  assert.deepEqual(getShippingConfig().repoAllowlist, []);
+});
+
+test("a refused grant change writes nothing to any list", async () => {
+  setForemanConfig({ repoAllowlist: [repoA] });
+  // A broad entry is refused with its sentence, and the other list's change does not land either.
+  const broad = await grants({ changes: [{ grant: "workflows", add: [repoCli] }, { grant: "inspector", add: [home] }] });
+  assert.equal(broad.status, 400);
+  assert.match((await broad.json() as { error: string }).error, /at or above your home directory/);
+  assert.deepEqual(lists(), { foreman: [repoA], workflows: [], inspector: [] });
+  // A list that would pass the cap is refused before anything is written.
+  const full = Array.from({ length: REPO_ALLOWLIST_MAX }, (_, i) => join(root, "r" + String(i)));
+  setInspectorConfig({ repoAllowlist: full });
+  const capped = await grants({ changes: [{ grant: "foreman", add: [repoCli] }, { grant: "inspector", add: [repoCli] }] });
+  assert.equal(capped.status, 409);
+  assert.deepEqual(getForemanConfig().repoAllowlist, [repoA]);
+  assert.equal(getInspectorConfig().repoAllowlist.length, REPO_ALLOWLIST_MAX);
+});
+
+test("grant changes are gated, loopback-only, and name each list once", async () => {
+  assert.equal((await grants({ changes: [{ grant: "foreman", add: [repoA] }, { grant: "foreman", add: [repoCli] }] })).status, 400);
+  assert.equal((await grants({ changes: [{ grant: "shipping", add: [repoA] }] })).status, 400);
+  assert.equal((await grants({ changes: [] })).status, 400);
+  const foreign = await app.request("/api/trust/grants", {
+    method: "POST",
+    headers: { host: "127.0.0.1:7317", "content-type": "text/plain" },
+    body: JSON.stringify({ changes: [{ grant: "foreman", add: [repoA] }] }),
+  });
+  assert.equal(foreign.status, 403);
+  applyFeatureFlagIntent({ kind: "flag", id: TRUSTED_FOLDERS_FLAG_ID, enabled: false });
+  assert.equal((await grants({ changes: [{ grant: "foreman", add: [repoA] }] })).status, 404);
+  assert.deepEqual(lists(), { foreman: [], workflows: [], inspector: [] });
+});

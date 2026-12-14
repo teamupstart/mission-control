@@ -205,6 +205,7 @@ import {
   PipelineAdoptSuccessorSchema,
   PipelineRetrySchema,
   PipelineSettlementSchema,
+  RESOLVE_REPO_NOT_A_REPOSITORY,
   ResolveRepoSchema,
   TourDispatchSchema,
   EditWorkItemSchema,
@@ -4960,7 +4961,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // already discarded. Existing callers read `repoRoot` and ignore the rest.
     const probe = await probeRepoPath(parsed.data.path);
     if (probe.kind === "unanswered") return c.json({ error: "Repository check did not finish. Try again." }, 503);
-    if (probe.kind === "not-a-repo") return c.json({ error: `not a git repository: ${parsed.data.path}` }, 400);
+    if (probe.kind === "not-a-repo") {
+      return c.json({ error: `not a git repository: ${parsed.data.path}`, reason: RESOLVE_REPO_NOT_A_REPOSITORY }, 400);
+    }
     return c.json(probe.resolved);
   });
   // Roundup report (/bearings). The registry readers supply just the data the report folds.

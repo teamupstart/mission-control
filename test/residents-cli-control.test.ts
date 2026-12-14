@@ -16,7 +16,7 @@ import { mkTask } from "./helpers/session-fixture.ts";
 // TaskManager, store and handlers; the dispatcher plays the SDK supervisor.
 
 const home = tempDir("mission-residents-cli-control-");
-process.env.HARNESS_HOME = home;
+process.env.MISSION_HOME = home;
 
 const { Registry } = await import("../src/server/registry.ts");
 const { RESIDENT_LAUNCH_TASK_CREATE, TaskManager } = await import("./helpers/task-manager-fixture.ts");
@@ -279,4 +279,52 @@ test("the control surface survives a resident move, and clearing control removes
   assert.equal(cleared.control.authorizedAt, null);
   const raw = openDb().prepare("SELECT control_surface AS s FROM resident_runs WHERE id = ?").get(target.runId) as { s: string | null };
   assert.equal(raw.s, null);
+});
+
+test("a replay of a launch that is still starting is answered even after the profile stops allowing control", async () => {
+  const h = harness();
+  const profile = profileIn(h, "Builder", true);
+  const requestId = randomUUID();
+  const first = CliResidentLaunchAnswerSchema.parse(await (await h.launch(profile.id, { requestId, controlSessions: true })).json());
+  assert.equal(first.controlSessions, true);
+  const edited = h.residents.updateProfile(profile.id, 1, settings(false, "Builder"));
+  assert.ok(edited.ok);
+  // A new launch with the flag is now refused, but the poll of the existing request is not.
+  assert.equal((await h.launch(profile.id, { controlSessions: true })).status, 409);
+  const replay = await h.launch(profile.id, { requestId, controlSessions: true });
+  assert.equal(replay.status, 200);
+  const again = CliResidentLaunchAnswerSchema.parse(await replay.json());
+  assert.equal(again.runId, first.runId, "the same run, not a second launch");
+  assert.equal(again.revision, 1, "it keeps the revision it pinned");
+  assert.equal(again.controlSessions, true);
+});
+
+test("an authorized grant the Registry has not applied yet is reported pending, not on", async () => {
+  const h = harness();
+  const profile = profileIn(h, "Builder", true);
+  const first = CliResidentLaunchAnswerSchema.parse(await (await h.launch(profile.id, { controlSessions: true })).json());
+  assert.equal(first.controlSessions, true);
+  assert.equal(first.controlPending, false);
+  // Drop the recorded identity, as when the session has no conversation yet.
+  openDb().prepare("UPDATE resident_runs SET control_conversation_id = NULL, control_cwd = NULL, control_episode_id = NULL WHERE id = ?").run(first.runId);
+  const replay = CliResidentLaunchAnswerSchema.parse(await (await h.launch(profile.id, { requestId: store.getResidentRun(first.runId)!.run.launchRequestId, controlSessions: true })).json());
+  assert.equal(replay.controlSessions, false);
+  assert.equal(replay.controlPending, true);
+  assert.equal(replay.controlSurface, "cli");
+});
+
+test("an explicit CLI grant on an initial launch that falls back is refused before anything starts", async () => {
+  const h = harness();
+  const created = h.residents.createProfile(ResidentProfileRevisionSchema.parse({
+    ...settings(true, "Fallbacker"),
+    execution: { agent: "claude", fallback: { agent: "codex", model: "gpt-5", effort: "high", triggers: ["provider-exhausted"], returnPolicy: "next-wake" } },
+  }));
+  assert.ok(created.ok);
+  const outcome = await h.residents.launch(created.profile.id, { repoRoot: REPO, requestId: randomUUID() }, {
+    cliControlGrant: true,
+    execution: { slot: "fallback", reason: "Claude Code usage limit", revision: created.profile.revision },
+  });
+  assert.equal(outcome.ok, false);
+  assert.ok(!outcome.ok && "error" in outcome && /cannot be granted session control/.test(outcome.error), JSON.stringify(outcome));
+  assert.equal(h.registry.listResidentRuns().length, 0);
 });

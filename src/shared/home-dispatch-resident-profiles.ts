@@ -92,6 +92,8 @@ export const CliResidentLaunchAnswerSchema = z.object({
   repository: z.string().nullable(),
   /** Whether this run holds session control, and which surface granted it. */
   controlSessions: z.boolean(),
+  /** The grant is authorized but not applied yet; `controlSessions` turns true once it is. */
+  controlPending: z.boolean().default(false),
   controlSurface: z.enum(["desktop", "cli"]).nullable(),
   /** Why a failed launch failed. */
   error: z.string().nullable(),

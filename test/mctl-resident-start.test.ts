@@ -103,7 +103,7 @@ function fakeFetch(d: Daemon): NonNullable<CliIo["fetch"]> {
         profileId: profile.id, profileName: profile.name, revision: profile.revision, runId: "run-new", taskId: "task-new",
         callSign: "Nova", mode: profile.mode,
         repository: checked.data.repoRoot === undefined ? profile.repository : checked.data.repoRoot,
-        controlSessions: granted, controlSurface: granted ? "cli" : null, error: d.failWith ?? null,
+        controlSessions: granted, controlPending: false, controlSurface: granted ? "cli" : null, error: d.failWith ?? null,
       };
       return reply(200, answer);
     }
@@ -113,7 +113,7 @@ function fakeFetch(d: Daemon): NonNullable<CliIo["fetch"]> {
 
 interface Run { code: number; out: string; err: string; slept: number[]; picked: string[] }
 
-async function run(d: Daemon, argv: string[], options: { tty?: boolean; choices?: Array<number | null>; env?: Record<string, string>; columns?: number; stdin?: string; cwd?: string } = {}): Promise<Run> {
+async function run(d: Daemon, argv: string[], options: { tty?: boolean; choices?: Array<number | null>; env?: Record<string, string>; columns?: number; stdin?: string; cwd?: string; stderrRedirected?: boolean } = {}): Promise<Run> {
   let out = "";
   let err = "";
   const slept: number[] = [];
@@ -127,6 +127,7 @@ async function run(d: Daemon, argv: string[], options: { tty?: boolean; choices?
     cwd: options.cwd ?? "/work/mission-control",
     stdinIsTty: tty,
     stdoutIsTty: tty,
+    stderrIsTty: options.stderrRedirected === true ? false : tty,
     ...(options.columns !== undefined ? { columns: options.columns } : {}),
     now: () => NOW,
     sleep: async (ms) => void slept.push(ms),
@@ -316,6 +317,8 @@ test("the spinner draws on stderr for a terminal, and never for a pipe or --json
   assert.equal(piped.err, "");
   const json = await run(daemon(), ["start", "Doc Gardener", "--json"], { tty: true });
   assert.equal(json.err, "");
+  const redirected = await run(daemon(), ["start", "Doc Gardener"], { tty: true, stderrRedirected: true });
+  assert.equal(redirected.err, "", "stderr redirected to a file gets no animation or escape sequence");
 });
 
 test("with headless mode off it prints the message mctl status prints and exits 1, for start and ls", async () => {
@@ -421,4 +424,20 @@ test("the help lists start and ls, matches the usage, and there is no resident s
   assert.equal(await runCli(["resident", "start", "--help"], io), 0);
   assert.match(out, /^usage: mctl resident start \[<profile>\] \[--repo <name\|path> \| --no-repo\] \[--instructions-file <path\|->\] \[--control-sessions\]/);
   assert.equal(await runCli(["resident", "stop", "x"], io), 2);
+});
+
+test("7d. create --start that is still starting after the wait exits 3 and does not tell the operator to start again", async () => {
+  const d = daemon({ profiles: [], pendingFirst: 10_000 });
+  let clock = NOW;
+  let out = "";
+  let err = "";
+  const code = await runCli(["resident", "create", "Night Owl", "--instructions-file", "-", "--start"], {
+    stdout: (t) => void (out += t), stderr: (t) => void (err += t), env: { MISSION_API_TOKEN: "t" }, cwd: "/", stdinIsTty: false,
+    readStdin: async () => "Watch the logs.", now: () => clock, sleep: async (ms) => void (clock += ms), fetch: fakeFetch(d),
+  });
+  assert.equal(code, 3);
+  assert.match(err, /created and kept, and Night Owl is still starting/);
+  assert.match(err, /Do not start it again; check it with mctl resident ls/);
+  assert.doesNotMatch(err, /did not start|Start it later/);
+  assert.match(out, /^Created resident profile Night Owl$/m);
 });

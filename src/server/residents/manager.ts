@@ -757,6 +757,16 @@ export class ResidentManager {
       return { ok: false, status: 409, code: "conflict", error: SYSTEM_RESIDENT_LAUNCH_REFUSAL };
     }
     const execution = planned;
+    // An initial launch on the fallback starts without session control (its grant is never applied),
+    // so an explicit CLI grant is refused here rather than answered as a start without control.
+    if (options.cliControlGrant && execution.slot === "fallback" && !execution.move && !options.systemLaunch) {
+      return {
+        ok: false,
+        status: 409,
+        code: "conflict",
+        error: "this resident would start on its fallback model, and a launch on the fallback cannot be granted session control. Start it again when its primary is available, or without --control-sessions",
+      };
+    }
     const target = this.launchTarget(profileId, execution, request.additionalRepoRoots.length);
     if (!target.ok) return target;
     const { profile, revision, settings } = target;

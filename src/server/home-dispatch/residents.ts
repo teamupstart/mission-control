@@ -6,7 +6,7 @@ import {
   type HomeDispatchResidents,
 } from "@shared/home-dispatch.ts";
 import { sessionModelLabel } from "@shared/model.ts";
-import { residentGrantScope, residentLoops, residentNewProfileDefaults, withoutSystemResidents, type ResidentRun, type ResidentRunSummary } from "@shared/residents.ts";
+import { residentRunControlRecorded, residentGrantScope, residentLoops, residentNewProfileDefaults, withoutSystemResidents, type ResidentRun, type ResidentRunSummary } from "@shared/residents.ts";
 import {
   CliResidentLaunchRequestSchema,
   SESSION_CONTROL_NOT_ALLOWED,
@@ -18,6 +18,7 @@ import {
   type ResidentRosterStatus,
 } from "@shared/home-dispatch-resident-profiles.ts";
 import { parseBody } from "../http-body.ts";
+import { residentRunIdentityByRequest } from "../residents/store.ts";
 import { resolveCaller } from "./caller.ts";
 import { buildInbox, visibleResidents } from "./inbox.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
@@ -175,10 +176,17 @@ export const launchProfileHandler: AppHandler = (deps) => async (c) => {
   const parsed = await parseBody(c, CliResidentLaunchRequestSchema);
   if (!parsed.ok) return parsed.res;
   const profile = deps.registry.getResidentProfile(c.req.param("id") ?? "");
-  if (!profile || profile.archivedAt !== null) return c.json({ error: "no such resident profile" }, 404);
-  if (parsed.data.controlSessions && residentGrantScope(profile.settings.authority) !== "control") {
-    return c.json({ error: SESSION_CONTROL_NOT_ALLOWED }, 409);
+  // A request id the daemon already holds is a replay of a launch that exists: it is answered from
+  // that reservation, never re-judged against the profile as it reads now (an edit or archive while
+  // the run was starting must not turn the poll into a refusal). Only a new launch is checked.
+  const replay = residentRunIdentityByRequest(parsed.data.requestId) !== null;
+  if (!replay) {
+    if (!profile || profile.archivedAt !== null) return c.json({ error: "no such resident profile" }, 404);
+    if (parsed.data.controlSessions && residentGrantScope(profile.settings.authority) !== "control") {
+      return c.json({ error: SESSION_CONTROL_NOT_ALLOWED }, 409);
+    }
   }
+  if (!profile) return c.json({ error: "no such resident profile" }, 404);
   const { defaultRepoRoot, additionalRepoRoots } = profile.settings.workspace;
   const repoRoot = parsed.data.repoRoot === undefined ? defaultRepoRoot : parsed.data.repoRoot;
   const outcome = await residents.launch(
@@ -193,7 +201,10 @@ export const launchProfileHandler: AppHandler = (deps) => async (c) => {
     { cliControlGrant: parsed.data.controlSessions },
   );
   const answer = (state: CliResidentLaunchAnswer["state"], run: ResidentRun, error: string | null): CliResidentLaunchAnswer => {
-    const granted = run.control.authorizedAt !== null;
+    // Control is on only once the Registry applied the grant (its identity is recorded); a launch that
+    // is authorized but not yet applied reports `controlPending` and `controlSessions: false`.
+    const authorized = run.control.authorizedAt !== null;
+    const granted = authorized && residentRunControlRecorded(run.control);
     return {
       state,
       profileId: profile.id,
@@ -205,7 +216,8 @@ export const launchProfileHandler: AppHandler = (deps) => async (c) => {
       mode: residentLoops(run.settings.loop) ? "loop" : "on-call",
       repository: run.workspaceDir !== null ? null : deps.registry.getTask(run.taskId)?.repoRoot ?? repoRoot,
       controlSessions: granted,
-      controlSurface: granted ? run.controlSurface ?? "desktop" : null,
+      controlPending: authorized && !granted,
+      controlSurface: authorized ? run.controlSurface ?? "desktop" : null,
       error,
     };
   };

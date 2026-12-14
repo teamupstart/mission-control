@@ -270,6 +270,8 @@ The command reads `GET /dispatch/residents/profile-defaults` and writes through 
 
 `--start` creates the profile and then starts it, like `mctl resident start` with no other flag, and reports both steps: the created summary, then the started summary. With `--start` the created summary leaves the launch to the started summary: it drops the *saves the permission only and grants nothing* sentence (with `--control-sessions` it says only *This profile allows control of other sessions.*) and the `Next:` hints, because the next step is already taken. The profile's default repository is used. Passing `--control-sessions` with `--start` sets the profile permission and grants it at launch. With `--json`, stdout carries one object, `{ "created": <profile>, "started": <launch answer> }`.
 
+If the resident is still starting when the wait ends, the command exits 3 and says the profile was kept and the first run is still starting; it does not suggest starting again, because that would launch a second one. Check it with `mctl resident ls`.
+
 If the start fails, the profile still exists. The command exits 1 and says so: *the profile Night Owl was created and kept, but it did not start: <reason>*, with a hint to start it later. With `--json` the object is `{ "created": <profile>, "started": null, "error": "<reason>" }`.
 
 ### Exit codes
@@ -496,11 +498,12 @@ A running resident controls other sessions only when both keys are present: the 
 
 - **Without the flag**, the resident starts without session control even when its profile allows it. The summary says so and names the flag.
 - **With the flag on a profile that does not allow it**, the launch is refused before anything starts, exit 1, with the reason and how to allow it on the profile. No launch request is sent.
-- **With both**, the summary says *Session control is granted* in plain words, in the needs-you accent color on a terminal, and `--json` reports `controlSessions: true` and `controlSurface: "cli"`.
+- **With both**, the summary says *Session control is granted* in plain words, in the needs-you accent color on a terminal, and `--json` reports `controlSessions: true` and `controlSurface: "cli"`. `controlSessions` turns true only once the daemon has applied the grant; until then `controlPending` is true and the summary says the grant is not active yet.
+- **A resident that would start on its fallback model** cannot be granted control, so `--control-sessions` is refused before it launches, with the reason.
 
 ### Output
 
-While it waits on a terminal, a spinner draws on stderr. Without a terminal, or with `--json`, nothing animates and no escape sequence is written. The summary names the resident by its profile name and call sign, and lists the profile revision it pinned, its mode, its repository and whether it has session control. It points at `mctl complete` or `mctl kill` to end the resident once those commands exist; there is no `resident stop`. `--json` prints the launch answer and nothing else, shaped by `CliResidentLaunchAnswerSchema` in `src/shared/home-dispatch-resident-profiles.ts`; a later release only adds fields.
+While it waits on a terminal, a spinner draws on stderr. Without a terminal on stdin, stdout and stderr, or with `--json`, nothing animates and no escape sequence is written. The summary names the resident by its profile name and call sign, and lists the profile revision it pinned, its mode, its repository and whether it has session control. It points at `mctl complete` or `mctl kill` to end the resident once those commands exist; there is no `resident stop`. `--json` prints the launch answer and nothing else, shaped by `CliResidentLaunchAnswerSchema` in `src/shared/home-dispatch-resident-profiles.ts`; a later release only adds fields.
 
 The command reads `GET /dispatch/residents/profiles` and launches through `POST /dispatch/residents/profiles/:id/launch`, the dashboard's own launch called in process with the same validation and eligibility. A launch that is still starting is replayed with the same request id until it settles or two minutes pass (then exit 3).
 

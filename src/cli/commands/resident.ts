@@ -408,6 +408,12 @@ async function create(argv: readonly string[], io: CliIo): Promise<number> {
     { controlSessions: flags.has("control-sessions") },
     flags.has("json"),
   );
+  if (!launched.ok && launched.code === 3) {
+    // Still starting is not a failure: the first run exists, so a second start would launch another.
+    io.stderr("mctl resident create: the profile " + profile.name + " was created and kept, and " + launched.message + ". Do not start it again; check it with mctl resident ls\n");
+    if (flags.has("json")) emitJson(io, { created: profile, started: null, starting: true, error: launched.message });
+    return 3;
+  }
   if (!launched.ok) {
     io.stderr("mctl resident create: the profile " + profile.name + " was created and kept, but it did not start: " + launched.message + "\n");
     if (listed.start) io.stderr("Start it later with: mctl resident start " + shellWord(profile.name) + "\n");
@@ -637,7 +643,7 @@ async function launchProfile(
       if (answer.data.state === "launched") return { ok: true, answer: answer.data };
       if (answer.data.state === "failed") return { ok: false, message: answer.data.error ?? "the launch failed", code: 1 };
       if (now() - began >= LAUNCH_WAIT_MS) {
-        return { ok: false, message: target.name + " is still starting after " + Math.round(LAUNCH_WAIT_MS / 1000) + " seconds. It keeps starting; check it with mctl resident ls", code: 3 };
+        return { ok: false, message: target.name + " is still starting after " + Math.round(LAUNCH_WAIT_MS / 1000) + " seconds", code: 3 };
       }
       await sleep(LAUNCH_POLL_MS);
     }
@@ -663,7 +669,14 @@ function startSummary(answer: CliResidentLaunchAnswer, context: StartSummaryCont
     ["Profile", answer.profileName + ", revision " + answer.revision],
     ["Mode", answer.mode === "loop" ? "loop (keeps working on a cadence)" : "on call (wakes only when you talk to it)"],
     ["Repository", repository],
-    ["Session control", answer.controlSessions ? "on, granted by --control-sessions on this launch" : "off"],
+    [
+      "Session control",
+      answer.controlSessions
+        ? "on, granted by --control-sessions on this launch"
+        : answer.controlPending
+          ? "granted by --control-sessions, not applied yet (it applies once the session is ready)"
+          : "off",
+    ],
   ];
   const width = Math.max(...rows.map(([label]) => label.length));
   const heading = "Started resident " + who;
@@ -672,6 +685,8 @@ function startSummary(answer: CliResidentLaunchAnswer, context: StartSummaryCont
     const warning =
       "Session control is granted: this resident can read and steer your other live sessions for as long as this run lasts. Choose Off in its session control menu to take it back.";
     lines.push("", context.color ? needsYouAccent(warning) : warning);
+  } else if (answer.controlPending) {
+    lines.push("", "Session control was granted for this launch and is not active yet. Check mctl resident ls, or the resident's Console band, for control granted.");
   } else if (context.allowsSessionControl) {
     lines.push(
       "",

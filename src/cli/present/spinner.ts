@@ -17,11 +17,12 @@ export interface Spinner {
 }
 
 /** Whether a spinner may be drawn: a terminal on both ends, and no JSON on stdout. */
-export function mayDrawSpinner(io: Pick<CliIo, "stdinIsTty" | "stdoutIsTty" | "env">, json: boolean): boolean {
-  return !json && io.stdinIsTty && io.stdoutIsTty === true && io.env.TERM !== "dumb";
+export function mayDrawSpinner(io: Pick<CliIo, "stdinIsTty" | "stdoutIsTty" | "stderrIsTty" | "env">, json: boolean): boolean {
+  // stderr is checked too: redirecting it to a file leaves the other two on the terminal.
+  return !json && io.stdinIsTty && io.stdoutIsTty === true && io.stderrIsTty === true && io.env.TERM !== "dumb";
 }
 
-export function startSpinner(io: Pick<CliIo, "stderr" | "stdinIsTty" | "stdoutIsTty" | "env">, text: string, json: boolean): Spinner {
+export function startSpinner(io: Pick<CliIo, "stderr" | "stdinIsTty" | "stdoutIsTty" | "stderrIsTty" | "env">, text: string, json: boolean): Spinner {
   if (!mayDrawSpinner(io, json)) return { stop: () => {} };
   let frame = 0;
   const draw = () => io.stderr("\r" + FRAMES[frame++ % FRAMES.length] + " " + text);

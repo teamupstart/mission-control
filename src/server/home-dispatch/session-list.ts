@@ -128,7 +128,7 @@ function queryOf(c: Parameters<Handler>[0]): ReturnType<typeof SessionListQueryS
   const all = c.req.query("all");
   return SessionListQuerySchema.safeParse({
     ...(all === "1" || all === "true" ? { all: true } : {}),
-    ...(c.req.query("here") ? { here: c.req.query("here") } : {}),
+    ...(c.req.query("here") !== undefined ? { here: c.req.query("here") } : {}),
     ...(many("repo") ? { repo: many("repo") } : {}),
     ...(many("state") ? { state: many("state") } : {}),
     ...(many("provider") ? { provider: many("provider") } : {}),

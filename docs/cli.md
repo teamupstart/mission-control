@@ -38,7 +38,7 @@ Bare `mctl ls` lists every live session: sessions that work a task, residents, a
 | ACTIVE | Time since the last activity, such as `2m ago`. |
 | ASK | `needs you` on a row that holds an open attention-inbox item, blank otherwise. |
 
-`-o wide` adds RUNTIME (`terminal` or `sdk`), EFFORT, COST, CONTEXT (share of the context window used), STARTED (local time) and REPO PATH (the full path, last).
+`-o wide` adds RUNTIME (`terminal` or `sdk`), EFFORT, COST, CONTEXT (share of the context window used), STARTED (local time) and REPO PATH (the full path, last). When the terminal is too narrow to show those values, `-o wide` leaves the extra columns out, rightmost first, and says so on stderr, rather than cutting every value to an ellipsis; `--json` always carries every field.
 
 ### Order
 
@@ -62,7 +62,7 @@ Filters combine as AND. `--repo`, `--state` and `--provider` may be repeated, an
 - `--json` (or `-o json`) prints `{"sessions": [...]}` and nothing else on stdout. Every row carries `sessionId`, `taskId` (absent for an ad-hoc session), `kind` (`task`, `resident` or `ad-hoc`), `name`, `state`, `agent`, `provider`, `runtime`, `needsYou` and, when known, `callSign`, `model`, `task`, `repoRoot`, `repoName`, `branch`, `effort`, `costUsd`, `contextPct`, `startedAt` and `lastActivityAt`. The shape is `SessionListSchema` in `src/shared/home-dispatch-sessions.ts`; a later release only adds fields.
 - `--no-color` forces plain output on a terminal.
 
-An empty result prints one line on stdout and exits 0. With no filters it reads `No live sessions. Start one with `mctl run`.` With filters it names them and suggests dropping one.
+An empty result prints one line on stdout and exits 0. With no filters it reads `No live sessions. Start one with `mctl run`, or from Dispatch in Mission Control.` With filters it names them and suggests dropping one.
 
 ### Exit codes
 

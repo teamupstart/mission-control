@@ -13,7 +13,7 @@ import { readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
 import { matchChoice, type Choice } from "../present/choices.ts";
 import { emitJson, usageError } from "../present/output.ts";
 import { bold, colorFor, needsYouAccent, stateStyle } from "../present/style.ts";
-import { renderTable, type TableColumn, type TableRow } from "../present/table.ts";
+import { layoutTable, type TableColumn, type TableRow } from "../present/table.ts";
 import { clockTime, relativeTime } from "../present/time.ts";
 import type { CliIo, CommandSpec } from "./types.ts";
 
@@ -59,15 +59,15 @@ const COLUMNS: readonly TableColumn[] = [
   { header: "ACTIVE" },
 ];
 const WIDE_COLUMNS: readonly TableColumn[] = [
-  { header: "RUNTIME", flexible: true, minWidth: 7 },
-  { header: "EFFORT", flexible: true, minWidth: 6 },
-  { header: "COST", flexible: true, minWidth: 4 },
-  { header: "CONTEXT", flexible: true, minWidth: 7 },
-  { header: "STARTED", flexible: true, minWidth: 7 },
+  { header: "RUNTIME", droppable: true },
+  { header: "EFFORT", droppable: true },
+  { header: "COST", droppable: true },
+  { header: "CONTEXT", droppable: true },
+  { header: "STARTED", droppable: true },
 ];
 /** The marker column: `needs you` on a row with an open attention-inbox item, blank otherwise. */
 const MARKER_COLUMN: TableColumn = { header: "ASK", keep: true };
-const PATH_COLUMN: TableColumn = { header: "REPO PATH", flexible: true, minWidth: 12 };
+const PATH_COLUMN: TableColumn = { header: "REPO PATH", flexible: true, minWidth: 12, droppable: true };
 
 function tableRow(row: SessionRow, now: number, wide: boolean, color: boolean): TableRow {
   const style = (apply: (text: string) => string) => (color ? { style: apply } : {});
@@ -106,10 +106,13 @@ function repoFilterValue(value: string, io: Pick<CliIo, "cwd" | "env">): string 
   return isAbsolute(expanded) ? expanded : resolve(io.cwd, expanded);
 }
 
+/** Where to start a session: the command the series is building, and the dashboard that works today. */
+const START_HINT = "Start one with `mctl run`, or from Dispatch in Mission Control.";
+
 /** The one line for an empty list: what to do next, named for the filters that emptied it. */
 function emptyLine(filters: readonly string[], all: boolean): string {
   if (filters.length > 0) return `No sessions match ${filters.join(" ")}. Drop a filter to see more${all ? "" : ", or add --all to include ended sessions"}.`;
-  return all ? "No sessions. Start one with `mctl run`." : "No live sessions. Start one with `mctl run`.";
+  return all ? `No sessions. ${START_HINT}` : `No live sessions. ${START_HINT}`;
 }
 
 export const command: CommandSpec = {
@@ -187,11 +190,12 @@ export const command: CommandSpec = {
     const now = (io.now ?? Date.now)();
     const color = colorFor(io, flags.has("no-color"));
     const columns = wide ? [...COLUMNS, ...WIDE_COLUMNS, MARKER_COLUMN, PATH_COLUMN] : [...COLUMNS, MARKER_COLUMN];
-    const lines = renderTable(columns, rows.map((row) => tableRow(row, now, wide, color)), {
+    const { lines, dropped } = layoutTable(columns, rows.map((row) => tableRow(row, now, wide, color)), {
       maxWidth: io.columns,
       headerStyle: color ? bold : undefined,
     });
     io.stdout(`${lines.join("\n")}\n`);
+    if (dropped.length > 0) io.stderr(`mctl ls: ${io.columns} columns is too narrow for -o wide; left out ${dropped.join(", ")}. Widen the terminal or use --json.\n`);
     return 0;
   },
 };

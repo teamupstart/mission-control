@@ -49,6 +49,9 @@ test("with the preview on it needs the token, answers the shared schema, and val
   assert.equal(ok.status, 200);
   assert.deepEqual(SessionListSchema.parse(await ok.json()).sessions.map((r) => r.name), ["Granite"], "the query reaches the handler");
 
+  const emptyHere = await app.request("/dispatch/sessions?here=", { headers: authed });
+  assert.equal(emptyHere.status, 400, "an empty here is refused, not read as no filter");
+
   const badState = await app.request("/dispatch/sessions?state=sleeping", { headers: authed });
   assert.equal(badState.status, 400);
 

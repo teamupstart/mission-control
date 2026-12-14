@@ -15,6 +15,11 @@ export interface TableColumn {
   flexible?: boolean;
   /** The narrowest a flexible column is cut to. Defaults to its header, at least 6. */
   minWidth?: number;
+  /**
+   * A column left out, rightmost first, when the columns that matter cannot show their values at
+   * the terminal's width, rather than cutting every column to an ellipsis.
+   */
+  droppable?: boolean;
   /** A column that is cut only after every other column is at its floor, such as the needs-you marker. */
   keep?: boolean;
 }
@@ -50,7 +55,7 @@ function isWide(cp: number): boolean {
   return (cp >= 0x1100 && cp <= 0x115f) || (cp >= 0x2e80 && cp <= 0xa4cf) || (cp >= 0xac00 && cp <= 0xd7a3)
     || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe30 && cp <= 0xfe6f) || (cp >= 0xff00 && cp <= 0xff60)
     || (cp >= 0xffe0 && cp <= 0xffe6) || (cp >= 0x1f300 && cp <= 0x1f64f) || (cp >= 0x1f900 && cp <= 0x1f9ff)
-    || (cp >= 0x20000 && cp <= 0x3fffd);
+    || (cp >= 0x20000 && cp <= 0x3fffd) || (cp >= 0x1f1e6 && cp <= 0x1f1ff);
 }
 
 /** The columns one grapheme cluster takes: 2 when it starts with a wide character, else 1 (0 for a lone mark). */
@@ -114,6 +119,12 @@ function fitWidths(columns: readonly TableColumn[], natural: number[], maxWidth:
   return widths;
 }
 
+export interface TableLayout {
+  lines: string[];
+  /** Headers of the droppable columns that were left out to fit. */
+  dropped: string[];
+}
+
 export interface RenderTableOptions {
   /** The terminal width; absent means no limit. */
   maxWidth?: number | undefined;
@@ -121,17 +132,39 @@ export interface RenderTableOptions {
   headerStyle?: Style | undefined;
 }
 
+/** The narrowest a column reads usefully: its text for a fixed column, its floor for a flexible one. */
+function comfortable(column: TableColumn, natural: number): number {
+  return column.flexible ? Math.min(natural, column.minWidth ?? Math.max(6, column.header.length)) : natural;
+}
+
 /**
- * Renders a header and rows as lines (no trailing newline, no trailing spaces). Every line is at
- * most `maxWidth` terminal columns wide once escape sequences are removed.
+ * Renders a header and rows as lines (no trailing newline, no trailing spaces), and says which
+ * droppable columns were left out. Droppable columns go rightmost first while the rest could not
+ * show their values at `maxWidth`. Every line is at most `maxWidth` terminal columns wide once
+ * escape sequences are removed.
  */
-export function renderTable(columns: readonly TableColumn[], rows: readonly TableRow[], options: RenderTableOptions = {}): string[] {
-  const cells: TableCell[][] = rows.map((row) => columns.map((_, i) => {
+export function layoutTable(allColumns: readonly TableColumn[], allRows: readonly TableRow[], options: RenderTableOptions = {}): TableLayout {
+  const cellOf = (row: TableRow, i: number): TableCell => {
     const cell = row[i] ?? "";
     const text = sanitizeCell(typeof cell === "string" ? cell : cell.text);
     return typeof cell === "string" ? { text } : { ...cell, text };
-  }));
-  const natural = columns.map((column, i) => Math.max(displayWidth(column.header), ...cells.map((row) => displayWidth(row[i]!.text))));
+  };
+  const naturalOf = (i: number): number => Math.max(displayWidth(allColumns[i]!.header), ...allRows.map((row) => displayWidth(cellOf(row, i).text)));
+  const naturals = allColumns.map((_, i) => naturalOf(i));
+  const kept = allColumns.map((_, i) => i);
+  const dropped: string[] = [];
+  if (options.maxWidth !== undefined) {
+    const need = (): number => kept.reduce((sum, i) => sum + comfortable(allColumns[i]!, naturals[i]!), 0) + GAP.length * (kept.length - 1);
+    while (need() > options.maxWidth) {
+      const last = [...kept].reverse().find((i) => allColumns[i]!.droppable === true);
+      if (last === undefined) break;
+      kept.splice(kept.indexOf(last), 1);
+      dropped.unshift(allColumns[last]!.header);
+    }
+  }
+  const columns = kept.map((i) => allColumns[i]!);
+  const cells: TableCell[][] = allRows.map((row) => kept.map((i) => cellOf(row, i)));
+  const natural = kept.map((i) => naturals[i]!);
   const widths = fitWidths(columns, natural, options.maxWidth);
 
   const line = (parts: readonly { text: string; style?: Style | undefined }[]): string => {
@@ -144,10 +177,15 @@ export function renderTable(columns: readonly TableColumn[], rows: readonly Tabl
     return options.maxWidth !== undefined && displayWidth(stripAnsi(joined)) > options.maxWidth ? clip(joined, options.maxWidth) : joined;
   };
 
-  return [
-    line(columns.map((column) => ({ text: column.header, style: options.headerStyle }))),
-    ...cells.map((row) => line(row)),
-  ];
+  return {
+    lines: [line(columns.map((column) => ({ text: column.header, style: options.headerStyle }))), ...cells.map((row) => line(row))],
+    dropped,
+  };
+}
+
+/** The lines of `layoutTable`, for a caller that does not report dropped columns. */
+export function renderTable(columns: readonly TableColumn[], rows: readonly TableRow[], options: RenderTableOptions = {}): string[] {
+  return layoutTable(columns, rows, options).lines;
 }
 
 const ESC = String.fromCharCode(27);

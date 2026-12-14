@@ -326,7 +326,7 @@ test("a daemon answer this mctl cannot read is a failure, not an empty list", as
 test("no sessions prints one line suggesting the next step and exits 0 (criterion 9)", async () => {
   const none = harness(fakeDaemon({ sessions: [] }));
   assert.equal(await runCli(["ls"], none.io), 0);
-  assert.equal(none.text(), "No live sessions. Start one with `mctl run`.\n");
+  assert.equal(none.text(), "No live sessions. Start one with `mctl run`, or from Dispatch in Mission Control.\n");
   const filtered = harness(fakeDaemon(ALL_THREE));
   assert.equal(await runCli(["ls", "--repo", "nowhere", "--state", "idle"], filtered.io), 0);
   assert.equal(filtered.text(), "No sessions match --repo nowhere --state idle. Drop a filter to see more, or add --all to include ended sessions.\n");
@@ -448,4 +448,26 @@ test("control characters in a cell never reach the terminal", async () => {
     assert.equal(lines.length, 2, "one header and one row, however the name is spelled");
     for (const char of h.text()) assert.ok(char === "\n" || char.codePointAt(0)! >= 0x20, "no control character but the line feeds");
   }
+});
+
+test("wide output that cannot fit leaves extra columns out and says so, instead of cutting every value", async () => {
+  const asking = session({ id: "sdk:a", name: "asker", state: "awaiting_input", runtime: "sdk", lastActivity: NOW, startedAt: NOW - MINUTE, repoRoot: "/work/r", gitBranch: "main", meta: { model: "Opus 4.8" } });
+  const h = harness(fakeDaemon({ sessions: [asking], needsYou: [asking.id] }), { columns: 80 });
+  assert.equal(await runCli(["ls", "-o", "wide"], h.io), 0);
+  const [head, row] = h.text().trimEnd().split("\n");
+  for (const line of [head!, row!]) assert.ok([...line].length <= 80, line);
+  assert.match(row!, /awaiting input/, "the state keeps its whole value");
+  assert.match(row!, /needs you/);
+  assert.doesNotMatch(row!, /awai\u2026|20\u2026/);
+  assert.doesNotMatch(head!, /STARTED|REPO PATH/);
+  assert.match(h.err.join(""), /80 columns is too narrow for -o wide; left out .*STARTED/);
+  // With room, nothing is dropped and nothing is said.
+  const roomy = harness(fakeDaemon({ sessions: [asking] }), { columns: 200 });
+  await runCli(["ls", "-o", "wide"], roomy.io);
+  assert.match(roomy.text(), /STARTED/);
+  assert.deepEqual(roomy.err, []);
+});
+
+test("flag emoji count as two columns", () => {
+  assert.equal(displayWidth("\u{1F1FA}\u{1F1F8}"), 2);
 });

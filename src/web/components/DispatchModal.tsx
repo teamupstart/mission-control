@@ -4292,6 +4292,7 @@ function DispatchModal({
         {!tourDemo && error && repoTrustCardShown && error.repoRoot && (
           <DispatchTrustCard
             repoRoot={error.repoRoot}
+            offerRefreshKey={repos.join("\n")}
             reason={`${error.message}.`}
             returnFocusTo={primaryButtonRef}
             fallbackFocusTo={intentRef}

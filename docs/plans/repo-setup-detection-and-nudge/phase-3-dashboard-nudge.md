@@ -25,7 +25,7 @@ Not here: any server or shared contract change (phases 1 and 2 own them), the re
 - Settings > Dispatch is `src/web/components/DispatchSettingsPanel.tsx` (category `dispatch` in `src/shared/settings-registry.ts`). The never list is operational state read from `GET /api/repos/setup/never`, not a `mission_settings` setting, so the setting-onboarding contract does not apply. Confirm the settings inventory tests agree.
 - Copy is phase 1's `repoSetupCopy` and `repoSetupReceipt`, shown unchanged; the machine-setup phrases plan 4.7 lists ("Setup" alone, "Open Setup", "Fix in Setup" and the rest) appear nowhere in the note.
 - `useFeatureFlag(REPO_SETUP_FLAG_ID)` gates every piece. With the flag off, nothing renders and nothing is fetched.
-- E2E rules: no `data-testid`, select by role and label, fake agents only (`e2e/README.md`). Refusal cases use a fixture with a github.com `origin` and a fake `gh` on the daemon's `PATH` (added beside the fake agents if needed) that answers from a file the spec writes, for filing and launch; the rest use a fixture with no GitHub remote, so the lookup is skipped.
+- E2E rules: no `data-testid`, select by role and label, fake agents only (`e2e/README.md`). Every case that presses Start uses a fixture with a github.com `origin` and a fake `gh` on the daemon's `PATH` (added beside the fake agents if needed) that answers from a file the spec writes, for filing and launch, since Start needs a GitHub origin (plan 4.3).
 
 ## 5. Implementation steps
 
@@ -85,4 +85,4 @@ Phase 4 renders the same copy and receipts from the same shared functions. Nothi
 
 - 2026-12-12, phasing: this phase starts on phase 1 and merges after phase 2, so D5's date holds while phase 2 is in review. The 503 "unavailable" receipt covers the interval.
 - 2026-12-12, phasing: the never list reads phase 1's `GET /api/repos/setup/never`, so this phase adds no route.
-- 2026-12-13, Plan Validation repair rounds 5 to 7, 10 to 13, 15 to 17 and 20, each recorded in `phased-plan.md` section 2: they changed section 4, steps 3 (receipts and their dismissal) and 7 (docs), and the spec cases in section 7. The steps above are the current text.
+- 2026-12-13, Plan Validation repair rounds 5 to 7, 10 to 13, 15 to 17, 20 and 23, each recorded in `phased-plan.md` section 2: they changed section 4, steps 3 (receipts and their dismissal) and 7 (docs), and the spec cases in section 7. The steps above are the current text.

@@ -82,6 +82,7 @@ files:
   - scripts/apply-update.mjs
   - scripts/update-diagnostic.mjs
   - scripts/mac-app-lifecycle.mjs
+  - scripts/launchd-service.mjs
   - scripts/app-bundle-swap.mjs
   - scripts/update-lock.mjs
   - scripts/install-migration.mjs

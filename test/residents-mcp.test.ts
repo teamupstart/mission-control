@@ -28,7 +28,7 @@ const { RESIDENT_LAUNCH_TASK_CREATE, TaskManager } = await import("./helpers/tas
 const { ResidentManager } = await import("../src/server/residents/manager.ts");
 const { upsertSdkSession } = await import("../src/server/sdk/store.ts");
 const { scrubWriteOnlySecrets } = await import("../src/server/database-backups/service.ts");
-const { ResidentProfileRevisionSchema } = await import("../src/shared/residents.ts");
+const { ResidentProfileRevisionSchema, residentFallbackSettings } = await import("../src/shared/residents.ts");
 const {
   CreateResidentMcpServerSchema,
   credentialFormArgument,
@@ -1749,4 +1749,110 @@ test("a move refuses native logins, tool filters, missing secrets and unauthoriz
     assert.match(result.error, reason);
     assert.ok(!result.error.includes(SECRET));
   }
+});
+
+test("all-native moves carry only the custom snapshot and refuse destination name conflicts or an unreadable catalog", async () => {
+  const custom = create({
+    name: "shared",
+    harnesses: ["claude", "codex"],
+    transport: { type: "stdio", command: "shared-mcp", env: [{ name: "TOKEN", secret: true, value: SECRET }] },
+  });
+  const selected = [{ source: "custom", id: custom.id }, { source: "global", agent: "claude", name: "account-login" }];
+  const primary = profile({ nativeSources: "all", selected });
+  const target = profile({ agent: "codex", nativeSources: "all", selected });
+  const deps = {
+    globals: async () => assert.fail("launch-time fallback must not read the unavailable primary's native catalog"),
+    custom: mcpStore.listResidentMcpServers,
+    customSecrets: mcpStore.customSecretValues,
+  };
+  const initial = await launch.resolveMoveMcp(primary, target, deps);
+  assert.ok(initial.ok && initial.servers);
+  assert.deepEqual(initial.servers.map(server => [server.source, server.name, server.launcher]), [["custom", "shared", true]]);
+  const fallbackId = crypto.randomUUID();
+  seedRun(fallbackId, initial.servers);
+  const launchedDeps = {
+    ...deps,
+    customSecrets: () => assert.fail("a move must use the snapshot's secret"),
+    globals: async (agent: GlobalRead["agent"]) => {
+      assert.equal(agent, "claude");
+      return globalsOf(agent, { "account-login": { type: "http", url: "https://example.org/mcp" } });
+    },
+  };
+  const back = await launch.resolveMoveMcp(primary, primary, launchedDeps, fallbackId);
+  assert.deepEqual(back, initial);
+  const collision = await launch.resolveMoveMcp(primary, primary, {
+    ...launchedDeps, globals: async () => globalsOf("claude", { Shared: { command: "collision" } }),
+  }, fallbackId);
+  assert.ok(!collision.ok);
+  assert.match(collision.error, /same name as Claude Code's global server/);
+  const unreadable = await launch.resolveMoveMcp(primary, primary, {
+    ...launchedDeps,
+    globals: async agent => {
+      assert.equal(agent, "claude");
+      return { ...globalsOf(agent, {}), problem: "configuration is unreadable" };
+    },
+  }, fallbackId);
+  assert.deepEqual(unreadable, {
+    ok: false,
+    error: "Cannot move to Claude Code: could not read Claude Code's global MCP servers: configuration is unreadable",
+  });
+
+  const restricted = { ...primary, mcp: { ...primary.mcp, nativeSources: "pinned" as const } };
+  const widened = await launch.resolveMoveMcp(restricted, target, deps, fallbackId);
+  assert.ok(!widened.ok);
+  assert.match(widened.error, /MCP source mode differs/);
+  const denied = await launch.resolveMoveMcp(primary, target, {
+    ...deps, custom: () => deps.custom().map(server => ({ ...server, harnesses: ["claude"] })),
+  }, fallbackId);
+  assert.ok(!denied.ok);
+  assert.match(denied.error, /Authorize the custom MCP server shared for Codex/);
+
+  const unsafeId = crypto.randomUUID();
+  seedRun(unsafeId, [GLOBAL_SERVER]);
+  const unsafe = await launch.resolveMoveMcp(primary, target, deps, unsafeId);
+  assert.ok(!unsafe.ok);
+  assert.match(unsafe.error, /all-native MCP snapshot contains a global server/);
+  const unsupported = await launch.resolveMoveMcp(primary, { ...target, execution: { ...target.execution, agent: "gemini" } }, deps);
+  assert.ok(!unsupported.ok);
+  assert.match(unsupported.error, /cannot start a resident on all of its native MCP sources/);
+});
+
+test("all-native moves refuse a run with no custom MCP snapshot", async () => {
+  const sourceId = crypto.randomUUID();
+  seedRun(sourceId, []);
+  openDb().prepare("UPDATE resident_runs SET mcp_snapshot_at = NULL WHERE id = ?").run(sourceId);
+  const result = await launch.resolveMoveMcp(
+    profile({ nativeSources: "all" }),
+    profile({ agent: "codex", nativeSources: "all" }),
+    {
+      globals: async () => assert.fail("a native move may not replace a missing snapshot from the catalog"),
+      custom: () => assert.fail("a native move may not resolve new custom definitions"),
+      customSecrets: () => assert.fail("a native move may not bind new credentials"),
+    },
+    sourceId,
+  );
+  assert.deepEqual(result, {
+    ok: false,
+    error: "Cannot move to Codex: missing custom MCP snapshot. Review the connector settings and relaunch the resident.",
+  });
+});
+
+test("all-native MCP is refused for a system resident whose fallback must stay connector-free", async () => {
+  const base = profile({ nativeSources: "all" });
+  const primary = ResidentProfileRevisionSchema.parse({
+    ...base,
+    identity: { ...base.identity, system: true },
+    execution: { ...base.execution, fallback: { agent: "codex" } },
+  });
+  const target = residentFallbackSettings(primary);
+  assert.equal(target.mcp.nativeSources, "pinned");
+  const result = await launch.resolveMoveMcp(primary, target, {
+    globals: async () => assert.fail("a connector-free fallback must not read the native catalog"),
+    custom: () => assert.fail("a connector-free fallback must not read custom servers"),
+    customSecrets: () => assert.fail("a connector-free fallback must not read credentials"),
+  });
+  assert.deepEqual(result, {
+    ok: false,
+    error: "Cannot move to Codex: this system resident's connector-free fallback requires pinned MCP sources.",
+  });
 });

@@ -17,6 +17,7 @@ import { readinessHandler } from "./readiness.ts";
 import { createProfileHandler, listResidentsHandler, profileDefaultsHandler, residentActionHandler } from "./residents.ts";
 import { sessionListHandler, sessionStreamHandler } from "./session-list.ts";
 import { runHandler, runStatusHandler, type RunSeams } from "./run.ts";
+import { runWatchHandler } from "./run-watch.ts";
 import { registerSessionHandler } from "./sessions.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
@@ -47,6 +48,7 @@ export function registerHomeDispatchRoutes(
   app.get("/dispatch/sessions/stream", sessionStreamHandler(deps));
   app.post("/dispatch/run", runHandler(deps, run));
   app.get("/dispatch/runs/:taskId", runStatusHandler(deps));
+  app.get("/dispatch/runs/:taskId/events", runWatchHandler(deps));
   app.get("/dispatch/catalog/:name", catalogHandler(deps));
   app.get("/dispatch/open-targets", openTargetsHandler(deps));
   app.get("/dispatch/open-acks/:nonce", openAckStatusHandler(deps));

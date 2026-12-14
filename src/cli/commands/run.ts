@@ -2,6 +2,8 @@ import { parseArgs, type FlagSpec } from "../args.ts";
 import { postDaemon, readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
 import { matchChoice, type Choice } from "../present/choices.ts";
 import { emitJson, usageError } from "../present/output.ts";
+import { printable, watchRun } from "../run-watch.ts";
+import type { RunWatchLine } from "../../shared/home-dispatch-run-watch.ts";
 import {
   failNamed,
   readCatalog,
@@ -34,7 +36,7 @@ import type { CliIo, CommandSpec } from "./types.ts";
 // kept here. After creating, it waits for the session to be confirmed running.
 
 const USAGE =
-  "mctl run <prompt> [--kind <kind>] [--after-work <workflow|none>] [--agent <provider>] [--model <model>] [--effort <effort>] [--repo <name|path>] [--dry-run] [--json] [--timeout <seconds>]";
+  "mctl run <prompt> [--kind <kind>] [--after-work <workflow|none>] [--agent <provider>] [--model <model>] [--effort <effort>] [--repo <name|path>] [--dry-run] [--watch] [--json] [--no-color] [--timeout <seconds>]";
 
 const SPECS: readonly FlagSpec[] = [
   { name: "kind", takesValue: true },
@@ -46,6 +48,8 @@ const SPECS: readonly FlagSpec[] = [
   { name: "timeout", takesValue: true },
   { name: "dry-run", takesValue: false },
   { name: "json", takesValue: false },
+  { name: "watch", takesValue: false },
+  { name: "no-color", takesValue: false },
 ];
 
 /** How long a launch may take before `mctl run` stops waiting: exit 3, the task keeps starting. */
@@ -171,6 +175,7 @@ export const command: CommandSpec = {
     const { flags, values, positionals } = parsed.args;
     const json = flags.has("json");
     const dryRun = flags.has("dry-run");
+    const watch = flags.has("watch") && !dryRun;
     if (positionals.length > 1) return usageError(io, "run", `unexpected argument ${positionals[1]}. Quote the prompt so it is one argument`, USAGE);
     const prompt = positionals[0]?.trim() ?? "";
     if (prompt === "") return usageError(io, "run", "missing <prompt>. Say what the task should do", USAGE);
@@ -242,7 +247,8 @@ export const command: CommandSpec = {
       const { error, code, fix } = refusal.data;
       const hint = fix ? `. Fix it with \`mctl trust grant ${shellQuote(request.repo)}\`` : "";
       // A script that asked for JSON gets the refusal as its one object, with the exit code unchanged.
-      if (json) emitJson(io, { outcome: "refused", reason: error, ...(fix ? { fix } : {}) } satisfies RunResult);
+      // Under --watch no task exists to watch, so the watch stream stays empty: the reason is on stderr.
+      if (json && !watch) emitJson(io, { outcome: "refused", reason: error, ...(fix ? { fix } : {}) } satisfies RunResult);
       if (code === "invalid") return usageError(io, "run", `${error}. Nothing was created`, USAGE);
       io.stderr(`mctl run: ${error}${hint}. Nothing was created\n`);
       return 1;
@@ -259,7 +265,7 @@ export const command: CommandSpec = {
       return 0;
     }
 
-    return await waitForRunning(io, { plan, task, prompt, json, waitSeconds });
+    return await waitForRunning(io, { plan, task, prompt, json, waitSeconds, watch, noColor: flags.has("no-color") });
   },
 };
 
@@ -269,6 +275,9 @@ interface Waiting {
   prompt: string;
   json: boolean;
   waitSeconds: number;
+  /** Keep watching the task after it starts, until it ends. */
+  watch: boolean;
+  noColor: boolean;
 }
 
 async function waitForRunning(io: CliIo, wait: Waiting): Promise<number> {
@@ -299,9 +308,11 @@ async function waitForRunning(io: CliIo, wait: Waiting): Promise<number> {
       const left = Math.max(1, deadline - clock());
       const reading = await readDaemon(io, "/dispatch/runs/" + encodeURIComponent(task.id), Math.min(STATUS_TIMEOUT_MS, left), detach.signal);
       if (interrupted) break;
+      // An answer that arrives after the window is too late to act on: a late `running` must not start a watch.
+      const late = clock() > deadline;
       if (reading.ok) {
-        const read = RunStatusSchema.safeParse(reading.body);
-        if (read.success) {
+        const read = late ? null : RunStatusSchema.safeParse(reading.body);
+        if (read?.success) {
           status = read.data;
           task = read.data.task;
           if (status.outcome !== "starting") break;
@@ -311,14 +322,19 @@ async function waitForRunning(io: CliIo, wait: Waiting): Promise<number> {
         // Headless mode turned off mid-wait is the daemon's feature gate, not a missing task: the task goes on.
         const body = reading.body as { feature?: unknown } | null;
         if (body?.feature === "headless-mode") {
-          if (json) emitJson(io, { outcome: "starting", ...(nameOf(task) ? { name: nameOf(task) } : {}), task, plan } satisfies RunResult);
+          if (wait.watch && json) emitJson(io, { line: "outcome", outcome: "starting", ...(nameOf(task) ? { name: nameOf(task) } : {}), taskId: task.id, reason: reading.problem } satisfies RunWatchLine);
+          else if (json) emitJson(io, { outcome: "starting", ...(nameOf(task) ? { name: nameOf(task) } : {}), task, plan } satisfies RunResult);
           io.stderr(`mctl run: ${reading.problem}. ${nameOf(task) ?? "The task"} was created and keeps starting\n`);
           return 1;
+        }
+        // Under `--watch --json` stdout is watch lines only, so the loss ends with an outcome line.
+        if (wait.watch && json) {
+          emitJson(io, { line: "outcome", outcome: "stream_lost", ...(nameOf(task) ? { name: nameOf(task) } : {}), taskId: task.id, reason: "the daemon no longer has the task" } satisfies RunWatchLine);
         }
         io.stderr(`mctl run: the daemon no longer has ${nameOf(task) ?? "the task"}\n`);
         return 1;
       }
-      if (interrupted || clock() >= deadline) break;
+      if (interrupted || late || clock() >= deadline) break;
       if (spin) {
         const step = status?.step ? RUN_STEP_LABELS[status.step] : "starting";
         io.stderr(`\r\x1b[K${SPINNER[frame++ % SPINNER.length]} ${nameOf(task) ?? "task"}: ${step}`);
@@ -336,6 +352,21 @@ async function waitForRunning(io: CliIo, wait: Waiting): Promise<number> {
   const result = (outcome: RunResult["outcome"], extra: Partial<RunResult> = {}): RunResult => ({ outcome, ...(name ? { name } : {}), task, plan, ...extra });
   const state = status?.taskStatus ?? "starting";
 
+  // A task that ended between two polls (`finished`) can still have After work running, and its ending is
+  // the stream's to report, so a watch opens the stream for it as it does for a running task.
+  if (wait.watch && (status?.outcome === "running" || status?.outcome === "finished")) {
+    // The timeline replaces the one-object result, so `--json` stays one event per line.
+    if (!json) io.stdout(summaryLines(plan, task, false, wait.prompt).join("\n") + "\n\n");
+    const openListed = (await import("./index.ts")).findCommand("open")?.implemented === true;
+    return await watchRun(io, { task, name: name ?? "the task", json, noColor: wait.noColor, openListed });
+  }
+  // Under `--watch --json` every stdout line is a watch line, so a launch that never reached the
+  // timeline ends with a schema-valid outcome instead of the one-object result.
+  const stopped = (outcome: Extract<RunWatchLine, { line: "outcome" }>["outcome"], reason?: string) => {
+    if (!json || !wait.watch) return false;
+    emitJson(io, { line: "outcome", outcome, ...(name ? { name } : {}), taskId: task.id, ...(reason ? { reason } : {}) } satisfies RunWatchLine);
+    return true;
+  };
   if (status?.outcome === "running") {
     if (json) {
       emitJson(io, result("running"));
@@ -357,16 +388,17 @@ async function waitForRunning(io: CliIo, wait: Waiting): Promise<number> {
   }
   if (status?.outcome === "refused") {
     const reason = status.reason ?? "the dispatch was refused";
-    if (json) emitJson(io, result("refused", { reason }));
-    io.stderr(`mctl run: ${reason}\n${name ?? "The task"} is ${state}. Nothing is running for it\n`);
+    if (!stopped("refused", reason) && json) emitJson(io, result("refused", { reason }));
+    io.stderr(`mctl run: ${printable(reason)}\n${name ?? "The task"} is ${state}. Nothing is running for it\n`);
     return 1;
   }
   const step = status?.step;
-  if (json) emitJson(io, result("starting", step ? { step } : {}));
   if (interrupted) {
+    if (!stopped("detached") && json) emitJson(io, result("starting", step ? { step } : {}));
     io.stderr(`mctl run: detached. ${name ?? "The task"} keeps starting. Check it with \`mctl ls\`\n`);
     return 130;
   }
+  if (!stopped("starting", `not confirmed running within ${wait.waitSeconds}s`) && json) emitJson(io, result("starting", step ? { step } : {}));
   io.stderr(
     `mctl run: ${name ?? "The task"} is still starting after ${wait.waitSeconds}s${step ? ` (${RUN_STEP_LABELS[step]})` : ""}. ` +
       "It keeps starting in the background. Check it with `mctl ls`, or wait longer next time with --timeout\n",

@@ -81,6 +81,44 @@ test("dispatchIntentFor needs Mission Control by name and a verb, and a schedule
   assert.equal(sessions.dispatchIntentFor, shared.dispatchIntentFor, "one detector, re-exported");
 });
 
+test("dispatchIntentFor ignores work that is only about Mission Control", () => {
+  const f = shared.dispatchIntentFor;
+  assert.equal(f("users run a retro in headless mode like in the Mission Control Electron app"), null, "too far apart");
+  assert.equal(f("Please run the tests. Mission Control is the app we are building."), null, "two unrelated sentences");
+  assert.equal(f("Explain how start_dispatch interferes with my prompts in Mission Control"), null);
+  assert.equal(f("```\nrun this in Mission Control\n```"), null, "fenced code");
+  assert.equal(f("> run this in Mission Control"), null, "quoted line");
+  assert.equal(f("the docs say `run this in Mission Control`"), null, "inline code");
+  assert.equal(f("```\nx\n```\nrun this in Mission Control"), "now", "text after a fence still counts");
+  assert.equal(f("Mission Control, please run this"), "now", "either order");
+  assert.equal(f("run one two three four five in Mission Control"), "now", "six words apart");
+  assert.equal(f("run one two three four five six in Mission Control"), null, "seven words apart");
+  assert.equal(f("in Mission Control one two three four five six later"), "backlog", "six words apart, schedule word");
+  assert.equal(f("in Mission Control one two three four five six seven later"), null, "seven words apart, schedule word");
+  // Maintenance of the app itself is not a request to hand it work.
+  assert.equal(f("Start Mission Control locally and check the logs"), null);
+  assert.equal(f("Fix the Mission Control backlog view"), null);
+  assert.equal(f("Run the redesign as a task in Mission Control"), "now", "an explicit hand-off still matches");
+  assert.equal(f("Put this on the Mission Control backlog"), "backlog", "on, as the backlog's destination");
+  assert.equal(f("Put this on Mission Control\u2019s backlog"), "backlog", "curly possessive");
+  assert.equal(f("Put this on Mission Control's backlog"), "backlog", "straight possessive");
+  assert.equal(f("Work on the Mission Control backlog view"), null, "on without a filing verb is app work");
+  assert.equal(f("Schedule this as a Mission Control task"), "backlog", "the task-filing phrase");
+  assert.equal(f("Run this as a Mission Control task"), "now");
+  assert.equal(f("Fix the bug as a Mission Control developer would"), null, "as a ... without task is not a filing");
+  assert.equal(f("Use Mission Control to run this"), "now", "an explicit use-to hand-off");
+  assert.equal(f("Use Mission Control and run the tests"), null, "use without to is not a hand-off");
+  // Periods inside file names and versions stay inside the sentence.
+  assert.equal(f("Run the dispatch.test.ts suite in Mission Control"), "now");
+  // Fences close only on a full closing line of the same marker, at least as long.
+  assert.equal(f("~~~text\n~~~not-a-close\nrun this in Mission Control\n~~~"), null);
+  assert.equal(f("````\n```\nrun this in Mission Control\n````"), null, "a shorter marker does not close");
+  assert.equal(f("Explain the `~~~` marker, then run the parser tests in Mission Control"), "now", "an inline marker is not a fence");
+  // Inline code opens and closes with equal-length backtick runs.
+  assert.equal(f("the docs say ``run the checks in Mission Control``"), null);
+  assert.equal(f("a ` stray tick, then run this in Mission Control"), "now", "an unmatched run stays text");
+});
+
 const facts = (over: Record<string, unknown> = {}, reg: Record<string, unknown> = {}) => ({
   registration: { source: "startup" as const, entrypoint: "cli", interactive: true, beforeFirstPrompt: true, launcherDisabled: false, ...reg },
   alreadyOffered: false,

@@ -1732,6 +1732,9 @@ export function TranscriptPanel({
           the rail shows and wherever the log is scrolled. Draws nothing without agents. */}
       {/* Only under Nested sub-cards: Chip and popover lists the agents on the rail's Agents tab. */}
       {!agentsChip && <BackgroundAgentsTray session={session} launches={launches} onJumpToLaunch={jumpToLaunch} />}
+      {session.permissionModeNotice && (
+        <p className="compose-notice" role="status">{session.permissionModeNotice}</p>
+      )}
 
       {/*
         An engine-driven session gets a SENTENCE where the box would be, not a disabled box.

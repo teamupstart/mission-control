@@ -9,7 +9,7 @@ import {
 } from "@shared/workflow-mcp.ts";
 import type { WorkflowBinding, WorkflowRunDetail } from "@shared/workflow.ts";
 import { WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { recoveryChoicesFor } from "@shared/workflow-recovery-moves.ts";
+import { recoveryChoicesFor, recoveryOfferIsStale } from "@shared/workflow-recovery-moves.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { checkToken } from "../auth.ts";
 import { logEvent } from "../db.ts";
@@ -58,8 +58,10 @@ function actionIsOwned(
  * dashboard's moves come from. Absent with the preview flag off, and for a run that is not
  * stopped with a move on offer, so the read is unchanged there.
  */
-async function withRecoveryChoices(response: Response): Promise<Response> {
-  if (!response.ok || !featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID)) return response;
+async function withRecoveryChoices(response: Response, mayAct: boolean): Promise<Response> {
+  // A read-only grant may see the run but not run its moves, so it is offered neither the
+  // executable requests nor a question the operator could only answer into a denial.
+  if (!mayAct || !response.ok || !featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID)) return response;
   const text = await response.text();
   const headers = { "content-type": response.headers.get("content-type") ?? "application/json" };
   try {
@@ -116,7 +118,11 @@ export function registerWorkflowMcpRoutes(
     const stillCurrent = callerFor(c, registry);
     if (stillCurrent.response) return stillCurrent.response;
     if (!allowed()) return denied(c);
-    return withRecoveryChoices(response);
+    const caller = current.caller!;
+    const mayAct = ownsBinding(registry, caller,
+      manager.store.getBinding(manager.store.getRun(parsed.data.runId)?.bindingId ?? ""))
+      || registry.sessionControlEnabled(caller);
+    return withRecoveryChoices(response, mayAct);
   });
 
   app.post("/mcp/workflows/read-command-output", async (c) => {
@@ -217,6 +223,16 @@ export function registerWorkflowMcpRoutes(
     const caller = current.caller!;
     const own = actionIsOwned(manager, registry, caller, request);
     if (!own && !registry.sessionControlEnabled(caller)) return denied(c);
+    // A recovery request names the offer it was made under. If the run now offers something else
+    // (a push changed the Inspector verdict), it is refused rather than run on a stale reading.
+    if (featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID) && "runId" in request
+      && "requestId" in request.parameters && typeof request.parameters.requestId === "string") {
+      const found = manager.run(request.runId);
+      if (found.kind === "found" && recoveryOfferIsStale(found.detail, request.parameters.requestId)) {
+        return c.json({ error: "Already handled: the run no longer offers this move. Read it again with get_workflow_run.",
+          code: "recovery_offer_stale" }, 409);
+      }
+    }
     const response = await app.request(`http://localhost${workflowActionPath(request)}`, {
       method: "POST", headers: { host: "localhost", "content-type": "application/json",
         "x-mission-operation-surface": "mcp", "x-mission-operation-actor": "agent" },

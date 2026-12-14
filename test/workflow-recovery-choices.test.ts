@@ -8,11 +8,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { WorkflowRunDetail, WorkflowVersion } from "../src/shared/workflow.ts";
-import { WorkflowActionRequestSchema, workflowRunTooLargeResult } from "../src/shared/workflow-mcp.ts";
+import { WorkflowActionRequestSchema, workflowActionPath, workflowRunTooLargeResult } from "../src/shared/workflow-mcp.ts";
 import {
   RECOVERY_LEAVE_BLOCKED_LABEL,
   captureAlternativeMove,
   recoveryChoicesFor,
+  recoveryMarkerIsCurrent,
+  recoveryOfferIsStale,
   recoveryKeysIn,
   recoveryQuestionMarker,
   runNextMove,
@@ -185,5 +187,36 @@ test("the too-large fallback keeps choices when present and never throws on a bo
     const plain = JSON.parse(workflowRunTooLargeResult(body));
     assert.equal(plain.code, "workflow_run_detail_too_large");
     assert.equal("recoveryChoices" in plain, false, body);
+  }
+});
+
+test("an offer made while the head read clean is stale once the verdict changes, and its marker no longer matches", () => {
+  const clean = spentGate();
+  const offered = recoveryChoicesFor(clean)!;
+  const cleanRequest = (offered.choices[0] as { request: { parameters: { requestId: string } } }).request.parameters.requestId;
+  assert.equal(recoveryOfferIsStale(clean, cleanRequest), false, "current while the verdict holds");
+  assert.ok(recoveryMarkerIsCurrent(clean, offered.key));
+
+  // A push: the dashboard now offers the ordinary grant for the same run, phase, round and move.
+  const pushed = spentGate((d) => { d.inspectorGate!.inspection!.headSha = "older-head"; });
+  assert.match(recoveryChoicesFor(pushed)!.choices[0]!.label, /^Grant \d+ more rounds$/);
+  assert.equal(recoveryOfferIsStale(pushed, cleanRequest), true, "the clean-head request cannot raise the budget now");
+  assert.equal(recoveryMarkerIsCurrent(pushed, offered.key), false, "its question is obsolete");
+  assert.notEqual(recoveryChoicesFor(pushed)!.key, offered.key);
+
+  // Once the run is no longer stopped the request is left to the existing state checks and replay.
+  const moved = spentGate();
+  moved.run.status = "running";
+  assert.equal(recoveryOfferIsStale(moved, cleanRequest), false);
+});
+
+test("every runnable choice reaches the route its dashboard move names", () => {
+  for (const detail of [spentGate(), blockedDetail({ phase: "round_limit", round: 6 }), blockedDetail({ phase: "unchanged_evidence_exhausted" })]) {
+    for (const move of [runNextMove(detail), captureAlternativeMove(detail)]) {
+      if (!move) continue;
+      const choice = recoveryChoicesFor(detail)!.choices.find((c) => c.id === move.id)!;
+      if (choice.mode !== "session") continue;
+      assert.equal(workflowActionPath(choice.request as never), move.path, move.id);
+    }
   }
 });

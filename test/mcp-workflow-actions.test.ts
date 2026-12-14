@@ -1253,6 +1253,16 @@ test("get_workflow_run returns recovery choices only with the preview flag on, f
   const after = await f.call("get_workflow_run", { runId: own.run.id });
   assert.notEqual(after.recoveryChoices?.key, choices.key);
 
+  // A read-only grant sees the run but is offered no runnable choice and no question to answer.
+  const other0 = f.seed();
+  f.registry.setSessionControlEnabled(f.caller.id, false);
+  f.registry.setSessionControlEnabled(f.caller.id, true, "read");
+  const viewed = await f.call("get_workflow_run", { runId: other0.run.id });
+  assert.equal(viewed.run.id, other0.run.id);
+  assert.equal("recoveryChoices" in viewed, false, "read-only callers get no executable request");
+  f.registry.setSessionControlEnabled(f.caller.id, false, "read");
+  f.registry.setSessionControlEnabled(f.caller.id, true);
+
   // Permissions are unchanged: another session's run is not readable, so not offered either.
   const other = f.seed();
   f.registry.setSessionControlEnabled(f.caller.id, false);

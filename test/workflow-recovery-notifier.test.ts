@@ -8,13 +8,14 @@ import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
+import type { ReviewItem } from "../src/shared/types.ts";
 
 const home = tempDir("mission-recovery-notes-");
 process.env.HARNESS_HOME = join(home, "state");
 
 const { closeDb, openDb } = await import("../src/server/db.ts");
 const { WorkflowStore } = await import("../src/server/workflows/store.ts");
-const { WorkflowRecoveryNotifier } = await import("../src/server/workflows/recovery-notifier.ts");
+const { WorkflowRecoveryNotifier, staleRecoveryMarker } = await import("../src/server/workflows/recovery-notifier.ts");
 const { recoveryChoicesFor, recoveryQuestionMarker } = await import("../src/shared/workflow-recovery-moves.ts");
 const { withWorkflowRecovery } = await import("./helpers/workflow-recovery.ts");
 
@@ -60,9 +61,9 @@ function harness(options: { enabled?: boolean; state?: ReturnType<typeof detail>
       },
     }),
     reviews: () => ({
-      openAsks: () => questions.filter((q) => !withdrawn.includes(q.id)),
+      openAsks: () => questions.filter((q) => !withdrawn.includes(q.id)) as unknown as ReviewItem[],
       withdrawQuestion: (_session: string, id: string) => { withdrawn.push(id); },
-    }) as never,
+    }),
     enabled: () => options.enabled !== false,
   });
   return { notifier, world, sent, questions, withdrawn, store };
@@ -143,4 +144,15 @@ test("the store claims a stop exactly once and can release it", () => {
   assert.equal(store.claimRecoveryNote("run-x", "round_limit", 4), true);
   store.releaseRecoveryNote("run-x", "round_limit", 3);
   assert.equal(store.claimRecoveryNote("run-x", "round_limit", 3), true);
+});
+
+test("a question registered for an offer the run has overtaken is caught before any card opens", () => {
+  const stopped = detail("round_limit", 20);
+  const key = recoveryChoicesFor(stopped)!.key;
+  const body = `Pick one.\n\n${recoveryQuestionMarker(key)}`;
+  const manager = (current: ReturnType<typeof detail>) => ({ run: () => ({ kind: "found" as const, detail: current }) });
+  assert.equal(staleRecoveryMarker(body, manager(stopped)), null, "the current offer is accepted");
+  assert.equal(staleRecoveryMarker(body, manager(detail("persona_review", 21, "running"))), key, "the dashboard acted first");
+  assert.equal(staleRecoveryMarker("no marker here", manager(stopped)), null, "other questions are untouched");
+  assert.equal(staleRecoveryMarker(body, null), null);
 });

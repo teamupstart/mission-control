@@ -635,13 +635,33 @@ export interface RecoveryChoices {
   instructions: string;
 }
 
-const ACTIONS_BY_PATH_SUFFIX: Record<string, RecoveryMoveRequest["action"]> = {
+/**
+ * The typed action a move runs as, per move kind. Exhaustive over `RunNextMove["kind"]`, so a new
+ * kind fails to compile until someone decides whether a session may run it; `null` is dashboard
+ * only. The route itself stays the descriptor's `path`, and a test pins that
+ * `workflowActionPath(request)` reaches that same path.
+ */
+const ACTION_BY_KIND: Record<RunNextMove["kind"], RecoveryMoveRequest["action"] | null> = {
   "grant-rounds": "grant-rounds",
   retry: "retry",
   resubmit: "resubmit",
+  "resubmit-unchanged": "resubmit",
   "prepare-pr": "prepare-pr",
   "recheck-inspector": "recheck-inspector",
+  "run-again": null,
 };
+
+/**
+ * What the Inspector verdict contributes to an offer's identity, so an offer made while the head
+ * read clean is a different offer once a push changes it, even though both are the same grant.
+ */
+export function recoveryOfferTag(detail: WorkflowRunDetail): string {
+  const condition = spentInspectorGateCondition(detail);
+  if (!condition) return "";
+  return condition.kind === "clean_exact_head"
+    ? `clean-${condition.headSha.slice(0, 12)}`
+    : `spent-${condition.kind}`;
+}
 
 /** The identity of one stop: the same run, phase and round is the same stop. */
 export function recoveryKey(runId: string, phase: string, round: number): string {
@@ -676,9 +696,11 @@ function dashboardOnlyReason(move: RunNextMove, action: RecoveryMoveRequest["act
 
 function requestFor(detail: WorkflowRunDetail, move: RunNextMove, action: RecoveryMoveRequest["action"]): RecoveryMoveRequest {
   // Deterministic, so a retry after a lost response is the same intent and the daemon answers it
-  // with the move that already ran. A new stop (another phase or round) is a new intent.
+  // with the move that already ran. A new stop (another phase or round) is a new intent, and so
+  // is the same move offered under a different Inspector verdict (the `@tag` suffix).
+  const tag = recoveryOfferTag(detail);
   const derived = `recovery-${recoveryKey(detail.run.id, detail.run.currentPhase, detail.summary.round)}-${move.id}`
-    .slice(0, 200);
+    .slice(0, 150) + (tag ? `@${tag}` : "");
   const daemonKey = move.kind === "resubmit-unchanged"
     ? detail.summary.recovery?.resubmit?.requestId ?? null
     : null;
@@ -691,8 +713,7 @@ function requestFor(detail: WorkflowRunDetail, move: RunNextMove, action: Recove
 }
 
 function choiceFor(detail: WorkflowRunDetail, move: RunNextMove, role: RecoveryChoice["role"]): RecoveryChoice {
-  const suffix = move.path.split("/").at(-1) ?? "";
-  const action = move.path.startsWith("/api/workflow-runs/") ? ACTIONS_BY_PATH_SUFFIX[suffix] : undefined;
+  const action = ACTION_BY_KIND[move.kind] ?? undefined;
   const reason = dashboardOnlyReason(move, action);
   const base = {
     id: move.id,
@@ -724,7 +745,8 @@ export function recoveryChoicesFor(detail: WorkflowRunDetail): RecoveryChoices |
   if (choices.length === 0) return null;
   const phase = detail.run.currentPhase;
   const round = detail.summary.round;
-  const key = `${recoveryKey(detail.run.id, phase, round)}:${choices.map((choice) => choice.id.replaceAll(/\s/g, "_")).join("+")}`;
+  const tag = recoveryOfferTag(detail);
+  const key = `${recoveryKey(detail.run.id, phase, round)}:${choices.map((choice) => choice.id.replaceAll(/\s/g, "_")).join("+")}${tag ? `@${tag}` : ""}`;
   const runnable = choices.filter((choice) => choice.mode === "session");
   const dashboardOnly = choices.filter((choice) => choice.mode === "dashboard-only");
   const lines = choices.map((choice) =>
@@ -776,4 +798,26 @@ export function recoveryNoteText(choices: RecoveryChoices, workflowName: string)
     + " Read it with get_workflow_run; its `recoveryChoices` lists each move with the dashboard's label,"
     + " explanation and the exact request that performs it. Then ask the operator with request_input using"
     + " `recoveryChoices.ask`, and run only the move they choose. Do nothing else about this note.";
+}
+
+/**
+ * Whether a recovery request was made under an offer that has since changed.
+ *
+ * Only a request this module derived (its id starts `recovery-`) is judged, and only while the run
+ * still offers something: once it is no longer stopped, the existing state checks and the
+ * request id's own idempotency answer it, so a replay after the move ran is still a replay. A
+ * stopped run whose Inspector verdict moved on (a push turned a clean head into an ordinary
+ * grant) makes the old request stale, so it can never raise the budget on a reading that no
+ * longer holds.
+ */
+export function recoveryOfferIsStale(detail: WorkflowRunDetail, requestId: string): boolean {
+  if (!requestId.startsWith("recovery-") || recoveryChoicesFor(detail) === null) return false;
+  const at = requestId.lastIndexOf("@");
+  const offered = at === -1 ? "" : requestId.slice(at + 1);
+  return offered !== recoveryOfferTag(detail);
+}
+
+/** Whether a question's marker still names exactly what the run offers now. */
+export function recoveryMarkerIsCurrent(detail: WorkflowRunDetail, markerKey: string): boolean {
+  return recoveryChoicesFor(detail)?.key === markerKey;
 }

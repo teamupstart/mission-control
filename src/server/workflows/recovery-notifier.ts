@@ -4,12 +4,12 @@ import { WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry
 import {
   recoveryChoicesFor,
   recoveryKeysIn,
+  recoveryMarkerIsCurrent,
   recoveryNoteText,
   type RecoveryChoices,
 } from "@shared/workflow-recovery-moves.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
-import type { ReviewManager } from "../reviews.ts";
 import { workflowLog } from "./log.ts";
 import type { WorkflowStore } from "./store.ts";
 
@@ -18,13 +18,19 @@ export interface RecoveryNoteOutbox {
   submitWorkflowRecoveryNote(sessionId: string, text: string): { ok: boolean; error?: string };
 }
 
+/** The two review operations the notifier consumes; `ReviewManager` satisfies it as it is. */
+export interface RecoveryQuestions {
+  openAsks(sessionId: string): ReviewItem[];
+  withdrawQuestion(sessionId: string, id: string, reason: string): unknown;
+}
+
 export interface WorkflowRecoveryNotifierDeps {
   registry: Registry;
   store: WorkflowStore;
   /** The run as the dashboard reads it, with its recovery summary. */
   run: (runId: string) => { kind: "found"; detail: WorkflowRunDetail } | { kind: "missing" | "corrupt" };
   outbox: () => RecoveryNoteOutbox | null;
-  reviews: () => ReviewManager | null;
+  reviews: () => RecoveryQuestions | null;
   enabled?: () => boolean;
 }
 
@@ -122,4 +128,22 @@ export class WorkflowRecoveryNotifier {
       }
     }
   }
+}
+
+/**
+ * The marker in a question's text that names an offer the run no longer makes, or null.
+ *
+ * Checked when the question is registered, so an operator never sees a card for a decision the
+ * dashboard (or a push that changed the Inspector verdict) has already overtaken.
+ */
+export function staleRecoveryMarker(
+  text: string,
+  manager: { run(runId: string): { kind: "found"; detail: WorkflowRunDetail } | { kind: "missing" | "corrupt" } } | null,
+): string | null {
+  if (!manager) return null;
+  for (const key of recoveryKeysIn(text)) {
+    const found = manager.run(key.split(":")[0]!);
+    if (found.kind === "found" && !recoveryMarkerIsCurrent(found.detail, key)) return key;
+  }
+  return null;
 }

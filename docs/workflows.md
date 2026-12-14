@@ -3098,6 +3098,14 @@ field.
    always does. A stale second action is refused by the existing state checks, and the agent
    reports "already handled" and stops.
 
+An offer has an identity: the run, phase, round, the moves and, for a spent Inspector gate, the
+head the verdict was read on. A question carries it and is refused at registration (409
+`recovery_offer_stale`, nothing shown to the operator) if the run has overtaken it, and a recovery
+request made under an older verdict, such as "Adopt clean Inspector head" after a push, is refused
+the same way before it can raise the budget. Only a caller who may run the move (the owner, or a
+session with **Control other sessions**) is given `recoveryChoices`; a read-only grant sees the run
+without them.
+
 The session never invents a move: it can only run the request a choice carries. What each move
 does server-side, permissions and the set of moves are unchanged.
 

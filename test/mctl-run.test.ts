@@ -44,6 +44,9 @@ const FACTS: RunFacts = {
   defaultModel: (agent) => (agent === "claude" ? "claude-opus-5-5" : null),
   defaultEffort: (agent) => (agent === "claude" ? "high" : null),
   agentUnavailable: () => null,
+  persona: () => null,
+  taskName: () => null,
+  callSignsInUse: () => [],
 };
 
 interface FakeDaemon {
@@ -411,16 +414,17 @@ test("Ctrl-C during the wait detaches, says the task keeps starting, and exits 1
 // ---- usage, gate and streams ----
 
 test("usage errors exit 2: no prompt, two prompts, an unknown flag", async () => {
+  // With no terminal, no prompt is exit 2; two prompt arguments are exit 2 on any stream.
   for (const argv of [[], ["a", "b"], ["x", "--kinds", "ship"], ["x", "--kind"]]) {
     const state = daemon();
     const { io, stderr } = harness(state);
     assert.equal(await run.run(argv, io), 2, argv.join(" "));
-    assert.match(stderr(), /usage: mctl run <prompt>/);
+    assert.match(stderr(), /usage: mctl run \[<prompt> \| -f <file> \| -\]/);
     assert.equal(state.creates.length, 0);
   }
 });
 
-test("a missing prompt is exit 2 even on a terminal: it never prompts", async () => {
+test("a missing prompt on a terminal with no editor configured is exit 2, and nothing is picked", async () => {
   const { io } = harness(daemon(), { ...TERMINAL, pick: async () => { assert.fail("must not pick"); } });
   assert.equal(await run.run([], io), 2);
 });
@@ -440,7 +444,7 @@ test("a daemon that is down is exit 1", async () => {
 test("mctl run --help prints the usage line the docs carry", async () => {
   const out: string[] = [];
   assert.equal(await runCli(["run", "--help"], { stdout: (t) => out.push(t), stderr: () => {}, env: {}, cwd: "/", stdinIsTty: false }), 0);
-  assert.match(out.join(""), /^usage: mctl run <prompt> \[--kind <kind>\]/);
+  assert.match(out.join(""), /^usage: mctl run \[<prompt> \| -f <file> \| -\] \[--shelve\]/);
 });
 
 // ---- the daemon side: the planner and the status read ----

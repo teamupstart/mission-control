@@ -317,7 +317,7 @@ test("Mark done on a Stalled card opens the session's Complete dialog, which off
   } satisfies Stall] }));
   const completions: unknown[] = [];
   page.on("request", (request: Request) => {
-    if (request.method() === "POST" && decodeURIComponent(new URL(request.url()).pathname) === `/api/tasks/${task.id}/complete`) {
+    if (request.method() === "POST" && decodeURIComponent(new URL(request.url()).pathname) === `/api/sessions/${session.id}/complete-and-close`) {
       completions.push(request.postDataJSON());
     }
   });

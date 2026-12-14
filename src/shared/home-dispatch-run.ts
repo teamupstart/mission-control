@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_TASK_DEPENDENCIES, MAX_TASK_EXTRA_REPOS, TASK_PRIORITIES } from "./task.ts";
 import { AGENT_TYPES, TASK_KINDS } from "./types.ts";
 
 /**
@@ -23,6 +24,19 @@ export const RunRequestSchema = z.strictObject({
   effort: z.string().min(1).optional(),
   /** Resolve and validate, create nothing. */
   dryRun: z.boolean().optional(),
+  /** Save to the backlog instead of starting. */
+  shelve: z.boolean().optional(),
+  /** Ids of the tasks this one waits on. The CLI resolves a call sign, title or id to each. */
+  dependsOn: z.array(z.string().min(1)).max(MAX_TASK_DEPENDENCIES).optional(),
+  priority: z.enum(TASK_PRIORITIES).optional(),
+  /** Labels as typed; the daemon normalizes them the way the dashboard does. */
+  labels: z.array(z.string()).optional(),
+  /** Repository roots attached beyond `repo`, in the order given. */
+  attach: z.array(z.string().min(1)).max(MAX_TASK_EXTRA_REPOS).optional(),
+  /** A Library Persona's id. */
+  personaId: z.string().min(1).optional(),
+  /** The task's call sign, checked the way the dashboard checks one. */
+  callSign: z.string().min(1).optional(),
 });
 export type RunRequest = z.infer<typeof RunRequestSchema>;
 
@@ -39,6 +53,14 @@ export const RunPlanSchema = z.object({
   /** The catalog id, or null when the harness decides. */
   model: setting(z.string().nullable()),
   effort: setting(z.string().nullable()),
+  /** Repositories attached beyond the primary, in order; absent when none. */
+  attached: z.array(z.object({ path: z.string().min(1), name: z.string().min(1) })).optional(),
+  priority: z.object({ value: z.enum(TASK_PRIORITIES), label: z.string().min(1) }).optional(),
+  labels: z.array(z.string()).optional(),
+  persona: z.object({ id: z.string().min(1), label: z.string().min(1) }).optional(),
+  callSign: z.string().min(1).optional(),
+  /** The tasks this one is set to wait on, by the name a person knows them by. */
+  dependsOn: z.array(z.object({ id: z.string().min(1), name: z.string().min(1) })).optional(),
 });
 export type RunPlan = z.infer<typeof RunPlanSchema>;
 
@@ -55,6 +77,10 @@ export const RunAnswerSchema = z.object({
   preview: z.boolean(),
   plan: RunPlanSchema,
   task: RunTaskSchema.optional(),
+  /** True when the task was saved to the backlog and nothing was started. */
+  shelved: z.boolean().optional(),
+  /** The tasks the new task still waits on. Present only when there are some. */
+  waitingOn: z.array(z.object({ id: z.string().min(1), name: z.string().min(1) })).optional(),
 });
 export type RunAnswer = z.infer<typeof RunAnswerSchema>;
 
@@ -82,7 +108,7 @@ export const RunStatusSchema = z.object({
   taskStatus: z.string().min(1),
   /** The launch step in progress; absent once the session is running or the task settled. */
   step: z.enum(RUN_STEPS).optional(),
-  /** The daemon's reason, as it gave it, when the outcome is `refused`. */
+  /** The daemon's reason, as it gave it, when the outcome is `refused`; for `starting`, why the status reads kept failing. */
   reason: z.string().min(1).optional(),
   task: RunTaskSchema,
 });
@@ -101,7 +127,7 @@ export const RUN_STEP_LABELS: Readonly<Record<RunStep, string>> = {
  * with their default markers, and the outcome. `preview` is a `--dry-run`, which creates nothing.
  * A later change only adds fields.
  */
-export const RUN_OUTCOMES = ["preview", "running", "finished", "starting", "refused"] as const;
+export const RUN_OUTCOMES = ["preview", "running", "finished", "starting", "refused", "saved", "waiting"] as const;
 export const RunResultSchema = z.object({
   outcome: z.enum(RUN_OUTCOMES),
   /** The call sign, else the task's title; absent for a preview. */
@@ -115,5 +141,7 @@ export const RunResultSchema = z.object({
   step: z.enum(RUN_STEPS).optional(),
   /** The settings screen that clears a trust refusal. */
   fix: z.string().optional(),
+  /** The tasks a `waiting` or `saved` task still waits on. */
+  waitingOn: z.array(z.object({ id: z.string().min(1), name: z.string().min(1) })).optional(),
 });
 export type RunResult = z.infer<typeof RunResultSchema>;

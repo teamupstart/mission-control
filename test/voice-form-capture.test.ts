@@ -795,6 +795,7 @@ for (const beyondRelease of [false, true]) {
     // speech uses the later window on which the detector confirms the onset.
     const delayWindows = 1;
     const uploads: { speechOnset: string | null; formOnset: string | null; accepted: boolean }[] = [];
+    const probes: { speechOnset: number; formOnset: string | null }[] = [];
     let pressed = false;
     let releaseUs: number | undefined;
     let ordinaryId: string | undefined;
@@ -804,6 +805,12 @@ for (const beyondRelease of [false, true]) {
         pressed = true;
         f.move(10_000);
         assert.equal((await shell(f.now(), f.now())).status, 200);
+      }
+      if (request.pathname === "/voice/listener/speech") {
+        const event = JSON.parse(String(init.body));
+        if (event.phase !== "finish") probes.push({
+          speechOnset: event.speechStartUs, formOnset: new Headers(init.headers).get(VOICE_FORM_ONSET_HEADER),
+        });
       }
       if (request.pathname !== "/voice/utterances") return app.request(url, init);
       const wire = new Headers(init.headers);
@@ -837,6 +844,8 @@ for (const beyondRelease of [false, true]) {
     assert.deepEqual(f.events.map(event => event.phase), ["start", "final"]);
     assert.ok(start?.onsetUs !== undefined && settled && releaseUs !== undefined);
     const ordinaryOnset = start.onsetUs + frameUs;
+    assert.ok(probes.length > 0);
+    for (const probe of probes) assert.deepEqual(probe, { speechOnset: ordinaryOnset, formOnset: String(start.onsetUs) });
     assert.equal(settled.id, beyondRelease ? ordinaryId : start.id,
       beyondRelease ? "the final uses the ordinary ID when the private onset is beyond key-up" : "the authorized final settles the private capture");
     assert.equal(settled.onsetUs, beyondRelease ? ordinaryOnset : start.onsetUs);

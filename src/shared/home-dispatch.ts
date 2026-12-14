@@ -774,6 +774,12 @@ export const HOME_DISPATCH_ROUTES = [
   // (`src/shared/home-dispatch-run.ts`).
   { method: "POST", path: "/dispatch/run", owner: "P13" },
   { method: "GET", path: "/dispatch/runs/:taskId", owner: "P13" },
+  // `mctl run --watch`: the task's timeline as server-sent events (`src/shared/home-dispatch-run-watch.ts`).
+  { method: "GET", path: "/dispatch/runs/:taskId/events", owner: "P13" },
+  // `mctl complete` and `mctl kill`: the facts the Kill and Complete dialogs state, and the one
+  // action that runs the dashboard's own routes (`src/shared/home-dispatch-end.ts`).
+  { method: "GET", path: "/dispatch/sessions/:id/end-plan", owner: "P10" },
+  { method: "POST", path: "/dispatch/sessions/:id/end", owner: "P10" },
   { method: "GET", path: "/dispatch/inbox", owner: "P4" },
   { method: "POST", path: "/dispatch/answers", owner: "P4" },
   { method: "GET", path: "/dispatch/config", owner: "P4" },

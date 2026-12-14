@@ -36,6 +36,36 @@ function parse(data: string): ServerEvent {
   return JSON.parse(data) as ServerEvent;
 }
 
+test("only the owning SSE stream receives a voice form request reference", async () => {
+  const registry = new Registry();
+  const owner = crypto.randomUUID();
+  const request = { type: "voice_form_request", windowId: owner, reference: crypto.randomUUID() } satisfies ServerEvent;
+  let snapshots = 0;
+  async function collect(windowId: string) {
+    const frames: ServerEvent[] = [];
+    await streamRegistryEvents(registry, {
+      get aborted() { return frames.at(-1)?.type === "ui_skin_changed"; },
+      onAbort() {},
+      async writeSSE({ data }) {
+        const frame = parse(data);
+        frames.push(frame);
+        if (frame.type === "snapshot" && ++snapshots === 2) {
+          // Both streams are subscribed. The next broadcast proves even the
+          // non-owner drained its queue past the targeted event.
+          registry.emit("event", request);
+          registry.emit("event", { type: "ui_skin_changed" });
+        }
+      },
+    }, windowId);
+    assert.equal(frames[0]?.type, "snapshot");
+    assert.equal(frames.at(-1)?.type, "ui_skin_changed");
+    return frames.filter(frame => frame.type === "voice_form_request");
+  }
+  const [mine, theirs] = await Promise.all([collect(owner), collect(crypto.randomUUID())]);
+  assert.deepEqual(mine, [request]);
+  assert.deepEqual(theirs, []);
+});
+
 test("an upsert during snapshot write is queued after the snapshot", async () => {
   const registry = new Registry();
   const delivered: ServerEvent[] = [];

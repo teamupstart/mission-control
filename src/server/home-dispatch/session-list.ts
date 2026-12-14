@@ -16,8 +16,11 @@ import {
   type SessionStreamEvent,
 } from "@shared/home-dispatch-sessions.ts";
 import { sessionModelLabel } from "@shared/model.ts";
+import { sessionEndEligibility } from "@shared/session-end-actions.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 import { taskHasRepository } from "@shared/task.ts";
-import type { Session } from "@shared/types.ts";
+import { isTerminalTask } from "@shared/task-status.ts";
+import type { Session, Task } from "@shared/types.ts";
 import { isCliRequest, resolveCaller } from "./caller.ts";
 import { endedOnShutdown } from "../http-shutdown.ts";
 import { resolveRepoRoot } from "../repos.ts";
@@ -44,11 +47,23 @@ export interface SessionRowInputs {
   residentName: (taskId: string) => string | null;
   /** Ids of sessions holding an open attention-inbox item. */
   needsYou: ReadonlySet<string>;
+  /** Whether the `managed-session-completion` preview is on, which the end commands' eligibility reads. */
+  managedCompletion?: boolean;
 }
 
 function kindOf(session: Session, residentName: string | null): SessionRowKind {
   if (residentName !== null || session.task?.kind === "resident") return "resident";
   return session.task ? "task" : "ad-hoc";
+}
+
+function endFields(session: Session, preview: boolean): Pick<SessionRow, "canComplete" | "canKill" | "completeRefusal" | "killRefusal"> {
+  const e = sessionEndEligibility(session, preview);
+  return {
+    canComplete: e.canComplete,
+    canKill: e.canKill,
+    ...(e.completeRefusal ? { completeRefusal: e.completeRefusal } : {}),
+    ...(e.killRefusal ? { killRefusal: e.killRefusal } : {}),
+  };
 }
 
 /** One session as a row. Pure, so a test shapes rows from fixtures without a daemon. */
@@ -89,6 +104,31 @@ export function sessionRow(session: Session, inputs: SessionRowInputs): SessionR
     ...(startedAt ? { startedAt } : {}),
     ...(lastActivityAt ? { lastActivityAt } : {}),
     needsYou: inputs.needsYou.has(session.id),
+    ...endFields(session, inputs.managedCompletion === true),
+  };
+}
+
+/**
+ * A task that has no session yet as a row, so a command that names a task (a dependency) finds a
+ * saved or waiting task the same way it finds a running one. The task's id is the row's session id.
+ */
+export function taskRow(task: Task): SessionRow {
+  const callSign = task.callSign;
+  const repoName = repoNameOf(task.repoRoot);
+  return {
+    sessionId: task.id,
+    taskId: task.id,
+    kind: "task",
+    name: callSign ?? task.title,
+    ...(callSign ? { callSign } : {}),
+    state: task.status === "backlog" ? "backlog" : isTerminalTask(task.status) ? "ended" : "starting",
+    agent: task.agent,
+    provider: AGENT_IDENTITY[task.agent].label,
+    task: task.title,
+    ...(task.repoRoot ? { repoRoot: task.repoRoot } : {}),
+    ...(repoName ? { repoName } : {}),
+    ...(task.branch ? { branch: task.branch } : {}),
+    needsYou: false,
   };
 }
 
@@ -135,6 +175,7 @@ function queryOf(c: Parameters<Handler>[0]): ReturnType<typeof SessionListQueryS
   const all = c.req.query("all");
   return SessionListQuerySchema.safeParse({
     ...(all === "1" || all === "true" ? { all: true } : {}),
+    ...(c.req.query("tasks") === "1" ? { tasks: true } : {}),
     ...(c.req.query("here") !== undefined ? { here: c.req.query("here") } : {}),
     ...(many("repo") ? { repo: many("repo") } : {}),
     ...(many("state") ? { state: many("state") } : {}),
@@ -197,15 +238,24 @@ function allRows(registry: HomeDispatchDeps["registry"]): SessionRow[] {
     return registry.getResidentProfile(run.profileId)?.name ?? run.personaName ?? run.profileId;
   };
   const needsYou = registry.sessionsNeedingYou();
-  return registry.sessionList().map((session) => sessionRow(session, { residentName, needsYou }));
+  const managedCompletion = featureEnabled("managed-session-completion");
+  return registry.sessionList().map((session) => sessionRow(session, { residentName, needsYou, managedCompletion }));
 }
 
-/** `GET /dispatch/sessions?all=&here=&repo=&state=&provider=`. */
+/** Tasks that have no session yet, as rows, for a command that names a task. */
+function sessionlessTaskRows(registry: HomeDispatchDeps["registry"], rows: readonly SessionRow[]): SessionRow[] {
+  const seen = new Set(rows.flatMap((row) => (row.taskId ? [row.taskId] : [])));
+  return registry.listTasks().filter((task) => !seen.has(task.id) && task.kind !== "resident").map(taskRow);
+}
+
+/** `GET /dispatch/sessions?all=&tasks=&here=&repo=&state=&provider=`. */
 export const sessionListHandler: HomeDispatchHandler = (deps: HomeDispatchDeps): Handler => async (c) => {
   const resolved = await resolveQuery(c, deps);
   if (!resolved.ok) return resolved.res;
   const { filters, repoFilters, hereRoot } = resolved.query;
-  const body: SessionList = { sessions: orderRows(filterRows(allRows(deps.registry), filters, repoFilters, hereRoot)) };
+  const rows = allRows(deps.registry);
+  if (filters.tasks) rows.push(...sessionlessTaskRows(deps.registry, rows));
+  const body: SessionList = { sessions: orderRows(filterRows(rows, filters, repoFilters, hereRoot)) };
   return c.json(body);
 };
 

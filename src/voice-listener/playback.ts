@@ -15,7 +15,7 @@ type FormChannel = { stream: string; revision: string; pending: number; drained:
 export type ObserveRecording = (sample: Preview) => void;
 type Step = IteratorResult<Segment | null, void>;
 interface SpeechPreview {
-  update(speechStartUs: number, samples: Float32Array): Promise<void>;
+  update(speechStartUs: number, samples: Float32Array, formOnset?: number): Promise<void>;
   finish(): Promise<void>;
 }
 
@@ -135,13 +135,13 @@ export async function playRecording(client: ListenerClient,
       if (speech && speech.revision !== captureRevision) await finishSpeech();
       const preview: SpeechPreview = {
         finish: finishSpeech,
-        async update(onset, samples) {
+        async update(onset, samples, formOnset) {
           if (!speech || speech.onset !== onset) {
             await finishSpeech();
             speech = { revision: captureRevision, onset, dictating: false };
-            speech.dictating = await client.speech(captureRevision, onset, { phase: "start" }, lifetime.signal);
+            speech.dictating = await client.speech(captureRevision, onset, { phase: "start" }, lifetime.signal, formOnset);
           } else if (!speech.dictating) {
-            speech.dictating = await client.speech(captureRevision, onset, { phase: "focus" }, lifetime.signal);
+            speech.dictating = await client.speech(captureRevision, onset, { phase: "focus" }, lifetime.signal, formOnset);
           }
           if (speech.dictating) {
             let result: Recognition;
@@ -156,7 +156,7 @@ export async function playRecording(client: ListenerClient,
             if (result.text.trim()) {
               // Unchanged words can belong to a newly focused field.
               try {
-                speech.dictating = await client.speech(captureRevision, onset, { phase: "preview", text: result.text }, lifetime.signal);
+                speech.dictating = await client.speech(captureRevision, onset, { phase: "preview", text: result.text }, lifetime.signal, formOnset);
               } catch {
                 lifetime.signal.throwIfAborted();
                 console.warn("Voice listener could not deliver a dictation preview.");

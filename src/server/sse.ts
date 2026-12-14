@@ -135,7 +135,7 @@ export async function streamRegistryEvents(
     // Fleet publications during the initial ledger read are reflected in the
     // snapshot. Start queuing them at capture, before the first transport write.
     if (event.type === "cost_fleet" && !snapshotCaptured) return;
-    if ((event.type === "voice_dictation" || event.type === "voice_dictation_probe") && event.windowId !== windowId) return;
+    if ((event.type === "voice_form_request" || event.type === "voice_dictation" || event.type === "voice_dictation_probe") && event.windowId !== windowId) return;
     if (event.type === "achievements" && options.withholdAchievements) return;
     // Capture the cursor with the frame, before a slow write can let later receipts arrive.
     queue.push({ event, id: event.type === "voice_card" ? registry.voiceRouter?.heard.receiptCursor : undefined });

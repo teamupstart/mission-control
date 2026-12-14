@@ -708,6 +708,20 @@ test("the picker fits its lines to the terminal so a redraw clears exactly what 
   assert.equal(canPick({ stdin: false, stdout: true, stderr: true }), false);
 });
 
+test("a row with no session id in its detail keeps its whole name, so near-identical names stay distinct", () => {
+  const prefix = "the same first twenty-five characters, ";
+  const items = [
+    { label: `${prefix}alpha`, detail: "Claude Code, working" },
+    { label: `${prefix}bravo`, detail: "Claude Code, working" },
+  ];
+  const lines = renderPicker("Choose a session", initialPickerState(items), 80);
+  assert.ok(lines.some((line) => line.includes("alpha")), lines.join("\n"));
+  assert.ok(lines.some((line) => line.includes("bravo")), lines.join("\n"));
+  const shared = [{ label: `${prefix}alpha`, detail: "id session-1, Claude Code, working" }];
+  const [, row] = renderPicker("Choose a session", initialPickerState(shared), 80);
+  assert.match(row!, /id session-1/, "a row that shows an id still keeps it on screen");
+});
+
 // ---- 8. unknown commands and flags ----
 
 test("an unknown command gets the nearest listed command, the usage line and exit 2, and runs nothing", async () => {

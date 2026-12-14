@@ -452,10 +452,6 @@ test("an authored workflow saves judge settings and restores the saved limit on 
   dashboard, daemon,
 }) => {
   await dashboard.setViewportSize({ width: 1440, height: 900 });
-  const flag = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
-    data: { kind: "flag", id: "workflow-judge-repair-limits", enabled: true },
-  });
-  expect(flag.ok()).toBe(true);
   const created = await dashboard.request.post(`${daemon.baseURL}/api/workflows`, {
     data: { name: "Authored judge repair settings" },
   });

@@ -500,7 +500,7 @@ For workflows you own, edit these fields in the draft and publish the version.
 
 Set **Maximum repair rounds per judge** and choose what happens when a judge reaches its limit
 in Workflow settings. All built-ins ship with **7** per judge and **Skip this judge and continue**
-selected. [Workflow judge repair limits](feature-flags.md#workflow-judge-repair-limits) is on by default.
+selected. See [Workflow judge repair limits](feature-flags.md#workflow-judge-repair-limits) for the flag controls.
 Each Persona node gets its own allowance after its first review. Repeated attempts and
 evidence captures within one round count once. Commands and GitHub Inspector use their
 own budgets. The workflow pauses at its overall repair limit.
@@ -568,15 +568,20 @@ a seeding step that could half-run. It is compiled into the build beside the Per
 ### Workflow drafts and published versions
 
 A workflow is a chain of **stages**, and the **Pipeline** view is where you author one. It
-draws Session, the stages between it, and the End outcome; you add, remove and reorder stages,
-and everything structural is generated for you. Every fail returns to Session for repair, and
-the last stage's pass reaches End. Nothing is hand-drawn, so none of it can be got wrong.
+draws Session, the stages between it, and the End outcome. You add, remove and reorder stages,
+and Pipeline generates the connections. On the ordinary repair path, a failure returns the submission
+to Session. [Per-judge repair limits](#per-judge-repair-limits-preview) govern what happens when a
+judge reaches its allowance. The last stage's pass reaches End.
 
 There are two kinds of stage, and the difference is what they do to the run:
 
+<a id="evaluation-stage-advancement"></a>
+
 - An **evaluation** stage holds one or more Persona reviewers and deterministic Checks. They
-  all read the same submission, a stage of two or more gets its all-pass Join, and the stage
-  moves on only when every member passes.
+  all read the same submission. A stage with two or more members uses an all-pass Join that
+  waits for a passing result from each member. A judge skipped under
+  [per-judge repair limits](#per-judge-repair-limits-preview) supplies its own passing result.
+  The Join still waits for passing results from the other members.
 - A **[session action](#session-actions)** stage holds exactly one action and no members. It
   does not judge the work - it *sends* an instruction to the bound session, waits for that
   turn to finish, and captures fresh evidence. Its outgoing seam says `complete`, never
@@ -585,8 +590,8 @@ There are two kinds of stage, and the difference is what they do to the run:
 
 A brand-new workflow opens on Session, one empty stage affordance, and End - opening it never
 edits it. Picking a Persona from the stage's inline list makes it stage 1; picking a second
-makes the two run **in parallel on the same submission**, both of which must pass before
-anything moves on. That is the whole gesture: two picks, no validation error. A version
+makes the two run **in parallel on the same submission**. See
+[how an evaluation stage advances](#evaluation-stage-advancement). A version
 published with that shape runs correctly on any build, but an older build refuses to
 re-publish it.
 
@@ -606,7 +611,7 @@ connect the directional handles: Session emits `submitted`; a Persona, Check or 
 `pass` and `fail`; a session action emits only `complete`; failures may return to Session for
 changes. Session needs at least one `submitted` route and may fan out to several. A Join needs
 both outcomes from at least two distinct predecessors, waits for one result from each, and
-passes only when all passed; a predecessor may be a Persona, a Check or another Join, and
+passes only when every result is `pass`. A predecessor may be a Persona, a Check or another Join, and
 never a session action - an action produces no verdict for a join to aggregate. Cycles are
 legal only when they include Session. Persona-only cycles are rejected because they could
 spend repeatedly against unchanged work. There is no checkpoint node and GitHub Inspector is not a

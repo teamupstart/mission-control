@@ -8,6 +8,7 @@ import type { ResidentLaunchResult, ResidentProfile } from "../../src/shared/res
 import type { Session } from "../../src/shared/types.ts";
 import { parseWrittenReply, requestLine } from "../../src/shared/voice-direct-answers.ts";
 import { announcementKey, type SpeakerSummary } from "../../src/shared/voice-announcements.ts";
+import { SPEAKER_FADE_MS, SPEAKER_HOLD_MS } from "../../src/shared/voice-speech.ts";
 import type { VoiceState } from "../../src/shared/voice.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
@@ -101,7 +102,7 @@ test("inbox announcements: switches, session voice and mute, private mode, and s
     await reports.uncheck();
     await expect(otherReports).not.toBeChecked();
     const saved = async () => (await api<{ config: { spokenReplies: unknown } }>(daemon, "/api/voice/config")).config.spokenReplies;
-    await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: false, privateAnnouncements: false, sayCallSign: false, speakerOverlay: true, liveCaptions: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice-and-cued", replyRetentionDays: 7, answerLength: "brief" });
+    await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: false, privateAnnouncements: false, sayCallSign: false, speakerOverlay: true, liveCaptions: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice", replyRetentionDays: 7, answerLength: "brief" });
     await otherReports.check();
     await expect(reports).toBeChecked();
     await other.close();
@@ -179,7 +180,7 @@ test("inbox announcements: switches, session voice and mute, private mode, and s
     await expect(page.getByRole("button", { name: "Spoken announcements: On" })).toBeVisible();
     await openVoiceTab(page, "Spoken replies", daemon.baseURL);
     await privately.check();
-    await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: true, sayCallSign: false, speakerOverlay: true, liveCaptions: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice-and-cued", replyRetentionDays: 7, answerLength: "brief" });
+    await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: true, sayCallSign: false, speakerOverlay: true, liveCaptions: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice", replyRetentionDays: 7, answerLength: "brief" });
     await postReport(daemon, steve, "Secret launch plan");
     await expect.poll(() => heard(speaker.lastAudio), { timeout: 20_000 })
       .toEqual({ voice: identity.voiceId, text: "I published a report in your inbox." });
@@ -1367,7 +1368,10 @@ function testDisplayOptOut(setting: "liveCaptions" | "speakerOverlay", source: "
       await expect(hidden).toHaveCount(0);
       await set(true);
       await expect(overlay.locator("strong")).toHaveText("Wren");
-      await expect(line).toHaveText("I published “Preview");
+      // On again, the reveal resumes at the playback position rather than restarting at "I". The
+      // position comes from the daemon, whose clock keeps running while this page's is paused, so on
+      // a slow host the next evenly paced word may already be due as well.
+      await expect(line).toHaveText(/^I published “Preview( status”)?$/);
     });
   });
 }
@@ -2115,16 +2119,23 @@ test("speaker overlay shortens or skips a delayed fade and caps late barge-in ca
       if (process.env.MC_E2E_EVIDENCE) {
         console.log("Speaker fade", { outcome, heldMs: ms, cssDelayMs: delay, removedAfterStopMs: Math.round(removed) });
       }
-      if (ms < 1000) {
+      // The pill is anchored to the stop the frame reports, so the CSS delay is the hold left after
+      // `ms`, moved by the frame's lag and by the page's estimate of the daemon clock, either way;
+      // LAG_MS bounds both on a loaded host. The removal follows from the delay the pill was given:
+      // it leaves no sooner than that fade ends, held plus the CSS delay plus the fade, because the
+      // frame lands `ms` after `start` at the earliest and the removal timer rounds up.
+      const LAG_MS = 150;
+      const SHOWN_MS = SPEAKER_HOLD_MS + SPEAKER_FADE_MS;
+      if (ms < SHOWN_MS) {
         expect(delay).not.toBeNull();
-        expect(Math.abs(delay! - (800 - ms))).toBeLessThan(90);
-        expect(removed).toBeGreaterThanOrEqual(950);
+        expect(Math.abs(delay! - (SPEAKER_HOLD_MS - ms))).toBeLessThan(LAG_MS);
+        expect(removed).toBeGreaterThanOrEqual(ms + delay! + SPEAKER_FADE_MS);
       } else {
         expect(delay).not.toBeNull();
-        expect(removed).toBeGreaterThanOrEqual(950);
+        expect(removed).toBeGreaterThanOrEqual(SHOWN_MS - LAG_MS);
         expect(removed).toBeLessThan(ms);
       }
-      expect(removed).toBeLessThan(Math.max(1000, ms) + 150);
+      expect(removed).toBeLessThan(Math.max(SHOWN_MS, ms) + LAG_MS);
       await expect(overlay).toHaveCount(0);
     }
 

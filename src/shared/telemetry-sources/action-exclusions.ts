@@ -58,6 +58,7 @@ export const ACTION_EXCLUSIONS = [
   ["POST", "/api/managed-episodes/:id/resume", "A guarded terminal launch is recorded by its existing launch owner."],
   ["POST", "/api/managed-episodes/:id/return", "The return coordinator persists each guarded attempt and its settlement; a retry re-runs the same guarded obligation."],
   ["POST", "/api/recovery-items/:id/restore", "The recovery worker journals each restore attempt and its receipt; a retry for the same destination returns that receipt and is the same action."],
+  ["POST", "/api/sessions/:id/complete-and-close", "Runs the task completion and the kill, each of which the Phase 3 owner already records; add request surface only."],
   ["POST", "/api/sessions/:id/kill", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],
   ["POST", "/api/sessions/:id/interrupt", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],
   ["POST", "/api/sessions/:id/effort", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],

@@ -300,6 +300,11 @@ export interface DispatchResult extends ActionResult {
  * A scout completion refusal that is also a confirmation prompt. The daemon includes the
  * problems it just verified so the operator confirms this exact missing archive state.
  */
+export interface CompleteAndCloseResult extends ActionResult {
+  confirmIncompleteScout?: boolean;
+  problems?: string[];
+}
+
 export interface CompleteTaskResult extends ActionResult {
   sessionClosureRequested?: boolean;
   confirmIncompleteScout?: boolean;
@@ -2938,6 +2943,16 @@ export const api = {
       ...(satisfyDependents ? { satisfyDependents: true } : {}),
       ...(requireStopped ? { requireStopped: true } : {}),
       ...(confirmIncompleteScout ? { confirmIncompleteScout: true } : {}),
+    }),
+  /** The Complete dialog's confirm: mark the session's task done, then close the session, in one daemon call. */
+  completeAndClose: (
+    sessionId: string,
+    choices: { outcome?: string; satisfyDependents?: boolean; confirmIncompleteScout?: boolean },
+  ) =>
+    post<CompleteAndCloseResult>(`/api/sessions/${encodeURIComponent(sessionId)}/complete-and-close`, {
+      ...(choices.outcome ? { outcome: choices.outcome } : {}),
+      ...(choices.satisfyDependents ? { satisfyDependents: true } : {}),
+      ...(choices.confirmIncompleteScout ? { confirmIncompleteScout: true } : {}),
     }),
   deleteTask: (id: string) => del(`/api/tasks/${encodeURIComponent(id)}`),
   /**

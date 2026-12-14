@@ -49,16 +49,18 @@ function describe(row: SessionRow, now: number): string {
 }
 
 /**
- * One picker line per row. Rows that would read the same carry the session's id as well, so the
- * person can tell which one Enter selects.
+ * One picker line per row. Rows that share a name carry the session's id first, whatever else
+ * differs between them: a terminal cut can clip the branch or the activity that told them apart,
+ * and Enter on the wrong one would act on the wrong session.
  */
 export function pickItems(rows: readonly SessionRow[], now: number): PickItem[] {
-  const shown = rows.map((row) => row.name + "\n" + describe(row, now));
-  return rows.map((row, index) => {
+  const named = new Map<string, number>();
+  for (const row of rows) named.set(lower(row.name), (named.get(lower(row.name)) ?? 0) + 1);
+  return rows.map((row) => {
     const detail = describe(row, now);
-    const alone = shown.filter((text) => text === shown[index]).length === 1;
+    const shared = (named.get(lower(row.name)) ?? 0) > 1;
     // The id leads, so a width cut that shortens a long description cannot hide it.
-    return { label: row.name, detail: alone ? detail : "id " + row.sessionId + ", " + detail };
+    return { label: row.name, detail: shared ? "id " + row.sessionId + ", " + detail : detail };
   });
 }
 

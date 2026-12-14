@@ -61,6 +61,12 @@ export const SessionRowSchema = z.object({
   lastActivityAt: z.number().int().nonnegative().optional(),
   /** True while the session holds an open attention-inbox item. */
   needsYou: z.boolean(),
+  /** Whether the dashboard offers Complete & close, and Kill, for this session. Absent from an older daemon. */
+  canComplete: z.boolean().optional(),
+  canKill: z.boolean().optional(),
+  /** Why one is not offered, in words that end the sentence "<name> ...". */
+  completeRefusal: z.string().optional(),
+  killRefusal: z.string().optional(),
 });
 export type SessionRow = z.infer<typeof SessionRowSchema>;
 

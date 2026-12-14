@@ -179,7 +179,7 @@ With no target:
 - On a terminal (stdin and stdout both terminals), a picker lists the eligible items. Type to filter, arrows to move, Enter to choose, Esc or Ctrl-C to cancel. Cancelling exits 130 and no action route is called.
 - Anywhere else the command exits 2 and names the missing argument. It never waits for input.
 
-Each command supplies its own eligibility, so a future `complete` would offer only sessions that can be completed. `mctl open` uses the picker, with its own list from `resolve/open-target.ts`, because it also opens tasks and resident profiles. No registered command consumes `resolve/target.ts` yet; the commands that act on one session arrive in later tasks, and `complete` here is an example. The picker draws on stderr and opens only when stdin, stdout and stderr are all terminals; stdout carries data only. Rows that would read the same also show the session id. Lines are cut to the terminal width.
+Each command supplies its own eligibility. `mctl complete` and `mctl kill` use the resolver and the picker, so each offers only the sessions it may act on; see [mctl complete and mctl kill](#mctl-complete-and-mctl-kill). `mctl open` uses the picker, with its own list from `resolve/open-target.ts`, because it also opens tasks and resident profiles. The picker draws on stderr and opens only when stdin, stdout and stderr are all terminals; stdout carries data only. Rows that would read the same also show the session id. Lines are cut to the terminal width.
 
 ### Unknown commands and flags
 
@@ -273,7 +273,6 @@ The command reads `GET /dispatch/residents/profile-defaults` and writes through 
 | 1 | The daemon did not answer, refused the token or has headless mode off; the daemon refused the profile, such as a name that is already taken; or the editor saved no instructions. |
 | 2 | An unknown flag or name, a value that is not a number or duration, a value the daemon rejects as out of range, a model from another provider, or a name or role missing without a terminal. |
 | 130 | A prompt or picker was cancelled. |
-
 
 ## mctl run
 
@@ -376,6 +375,68 @@ On success it prints a short summary on stdout: the task's title and call sign, 
 | 3 | The task was accepted but not confirmed running within the wait window. It keeps starting. Check it with `mctl ls`; `--timeout` changes the window. |
 | 130 | The repository picker was cancelled, or Ctrl-C detached from the wait or from the watch. |
 
+## mctl complete and mctl kill
+
+```
+mctl complete [<session>] [-y|--yes] [--outcome <text>] [--unblock-dependents] [--close-without-report] [--retro] [--json] [--no-color]
+mctl kill [<session>] [-y|--yes] [--json] [--no-color]
+```
+
+End a session from the terminal exactly as the dashboard does. `mctl complete` is the dashboard's **Complete & close**: it marks the session's task done, then closes the session. `mctl kill` is its **Kill**: it terminates the agent, and a task-backed session's task settles as failed. Residents are ended with these two commands; there is no separate resident stop.
+
+Each command resolves its target through the [shared target resolver](#naming-things): a call sign, a session name (exact, any letter case) or a full id. With no target, a terminal gets a picker that lists **only the sessions the command may act on**, and anything else exits 2.
+
+Eligibility is the dashboard's, decided in the daemon by one rule (`src/shared/session-end-actions.ts`) that the action bar and the dialogs read too. `mctl complete` is offered for a task-backed session, a resident, and a managed session (which ends through its episode). `mctl kill` is offered for every live session except a managed one. An ended session is offered neither. A target that is not eligible exits 1 with the reason the dashboard gives:
+
+```
+mctl complete: scratch has no Mission Control task, so there is nothing to mark done. Use `mctl kill` to close it
+mctl kill: Moss is a managed session, which Kill does not end. Use `mctl complete` to end it
+```
+
+### The confirmation
+
+On a terminal the command prints what the matching dashboard dialog tells the operator, on stderr, then asks `[y/N]`. The default is no: Enter, any other answer and end of input change nothing. The sentences are the dialogs' own (`src/shared/session-end-copy.ts`), so the two cannot drift.
+
+`mctl kill` states what the Kill dialog states: that the agent process ends and whether its terminal home closes; what happens to the worktrees (returned automatically when clean, published and unused, otherwise kept under the retention window); and, for a task-backed session, that the task will settle as failed, which blocks every task waiting on it. It lists each blocked task by title and suggests `mctl complete <name>` when completing is offered.
+
+`mctl complete` states what the Complete dialog states: that the task is marked done and the session closed, what happens to the worktrees, what completing does to the task's pull request (it leaves it as it is and never merges or closes it), and each task waiting on this one, which stays blocked until a pull request from this work is merged. For a resident it also describes the retro, which completing skips.
+
+`-y` or `--yes` skips the prompt anywhere. With no terminal (stdin or stdout is not one) and no `--yes`, the command exits 2 naming `--yes` and requests nothing.
+
+### The Complete dialog's choices
+
+Every choice the Complete dialog offers is a flag, and with no flag the dialog's default applies.
+
+| Dialog choice | Flag | Default |
+| --- | --- | --- |
+| Outcome (optional) | `--outcome <text>` | `completed` |
+| Unblock the tasks waiting on this | `--unblock-dependents` | off, as the dialog never pre-ticks it |
+| Close without report (a scout whose report cannot be archived) | `--close-without-report` | off |
+| Run a retro first | `--retro` | off |
+
+A managed session ends through its episode, which records no outcome and unblocks nothing, so `--outcome`, `--unblock-dependents` and `--close-without-report` are refused for it. The prompt states how it will end (`Completed` or `Ended without shipping`) and is worded as the dialog's button is; if delivery changes while the prompt waits, the command shows the new end and asks again.
+
+`--retro` does what the dialog's button does: it asks the session to run its retro and leaves the task open and the session alive, so it takes none of the other choices. Its prompt shows the retro's effects and asks to run it, not to complete. Run `mctl complete` again once the retro is through.
+
+A scout whose report cannot be verified is refused first, as in the dialog, with the problems found. On a terminal the command then asks a second question, `Close <name> without a report? [y/N]`, which `--yes` does not answer. Without a terminal it exits 1 and names `--close-without-report`.
+
+### Output
+
+The result is one line on stdout naming the outcome, such as `Completed Phase 1: foundations and closed Nova.` or `Killed Nova. Phase 1: foundations will settle as failed.` With `--json` stdout carries the result object alone (`SessionEndResultSchema` in `src/shared/home-dispatch-end.ts`: `ok`, `action`, `sessionId`, `name`, `outcome` of `killed`, `completed`, `ended` or `retro`, `task`, `message`). The warning, the prompts and every error go to stderr.
+
+### Daemon routes
+
+Both commands sit behind the `headless-mode` preview flag. They read `GET /dispatch/sessions` (each row carries `canComplete`, `canKill` and the reason when not), then `GET /dispatch/sessions/:id/end-plan?action=kill|complete` for the facts the dialog states, then make one call, `POST /dispatch/sessions/:id/end`. The daemon runs the dashboard's own routes in the dialog's order (`/api/tasks/:id/complete` then `/api/sessions/:id/kill`, `/api/managed-episodes/:id/end`, `/api/sessions/:id/retro`), so the CLI keeps no copy of a default or a rule.
+
+### Exit codes
+
+| Code | When |
+| --- | --- |
+| 0 | The action was accepted. |
+| 1 | The daemon did not answer, refused the token or has headless mode off; the target is not eligible; the prompt was declined; the daemon refused the action; or a scout needs `--close-without-report`. |
+| 2 | An unknown flag, an unknown or ambiguous target, no target without a terminal, or no `--yes` without a terminal. |
+| 130 | The picker or a prompt was cancelled. |
+
 ## The shared presentation layer
 
-Commands draw through `src/cli/present/`, so none keeps its own copy: `table.ts` (width-fitting tables), `style.ts` (colors, the needs-you accent and the plain-output rule), `time.ts` (relative times), `output.ts` (JSON emission and usage errors), `choices.ts` (exact-name matching with a did-you-mean), `suggest.ts` (the one nearest-word rule) and `picker.ts` (the terminal picker). `src/cli/args.ts` reads flags, and `src/cli/daemon-read.ts` makes the daemon read and words each failure. A new command adds to these files and does not add a second implementation.
+Commands draw through `src/cli/present/`, so none keeps its own copy: `table.ts` (width-fitting tables), `style.ts` (colors, the needs-you accent and the plain-output rule), `time.ts` (relative times), `output.ts` (JSON emission and usage errors), `choices.ts` (exact-name matching with a did-you-mean), `suggest.ts` (the one nearest-word rule) and `picker.ts` (the terminal picker) and `prompt.ts` (the `[y/N]` question). `src/cli/args.ts` reads flags, and `src/cli/daemon-read.ts` makes the daemon read and words each failure. A new command adds to these files and does not add a second implementation.

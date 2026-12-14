@@ -159,6 +159,13 @@ test("a question registered for an offer the run has overtaken is caught before 
   assert.equal(staleRecoveryMarker(body, { run: () => ({ kind: "missing" as const }) }), key, "a run whose record is gone offers nothing");
 });
 
+test("a marker quoted inside other text is not a recovery question", () => {
+  const gone = { run: () => ({ kind: "missing" as const }) };
+  assert.equal(staleRecoveryMarker("The diff adds `[workflow-recovery:run-9:p:1:retry]` to the docs.", gone), null);
+  assert.equal(staleRecoveryMarker("Example:\n    code [workflow-recovery:run-9:p:1:retry] here", gone), null);
+  assert.equal(staleRecoveryMarker("Pick one.\n\n[workflow-recovery:run-9:p:1:retry]", gone), "run-9:p:1:retry", "the marker on its own line still counts");
+});
+
 test("the store finds a recorded request id beyond any page of events", () => {
   const store = new WorkflowStore(db);
   const insert = db.prepare("INSERT INTO workflow_events (run_id, ts, event_kind, payload_json) VALUES (?, ?, ?, ?)");

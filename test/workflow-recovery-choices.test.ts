@@ -176,7 +176,8 @@ test("choices stay small enough for the MCP result ceiling", () => {
 test("the question marker round-trips so a stale question can be found", () => {
   const choices = recoveryChoicesFor(spentGate())!;
   assert.deepEqual(recoveryKeysIn(choices.ask.context), [choices.key]);
-  assert.equal(recoveryKeysIn(`about ${recoveryQuestionMarker("run-1:round_limit:6")} here`)[0], "run-1:round_limit:6");
+  assert.equal(recoveryKeysIn(`Pick one.\n\n${recoveryQuestionMarker("run-1:round_limit:6")}`)[0], "run-1:round_limit:6");
+  assert.deepEqual(recoveryKeysIn(`about ${recoveryQuestionMarker("run-1:round_limit:6")} here`), [], "quoted inline, it is not a marker");
 });
 
 test("the too-large fallback keeps choices when present and never throws on a body that is not JSON", () => {

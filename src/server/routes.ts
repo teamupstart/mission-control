@@ -5713,7 +5713,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // A recovery question names the offer it was built from. If the run has moved on since the
     // agent read it (the operator acted in the dashboard, or a push changed the Inspector
     // verdict), no card opens: an obsolete decision must never reach the inbox.
-    const stale = featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID) ? staleRecoveryMarker(body, workflowManager()) : null;
+    // Only a `request_input` question can be one: a diff or plan review that quotes the marker is not.
+    const stale = featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID) && kind === "input"
+      ? staleRecoveryMarker(body, workflowManager())
+      : null;
     if (stale) {
       return c.json({ error: "Already handled: the workflow run no longer offers what this question asks about."
         + " Nothing was shown to the human. Read the run again with get_workflow_run.", code: "recovery_offer_stale" }, 409);

@@ -673,9 +673,15 @@ export function recoveryQuestionMarker(key: string): string {
   return `[workflow-recovery:${key}]`;
 }
 
-/** Every stop a question's text names, so a withdrawal can compare against the current one. */
+/**
+ * Every stop a question's text names, so a withdrawal can compare against the current one.
+ *
+ * The marker is read only when it stands alone on its own line, the way `recoveryChoicesFor`
+ * writes it, so a diff or plan that merely quotes the syntax inside a sentence or a code line is
+ * not mistaken for a recovery question.
+ */
 export function recoveryKeysIn(text: string): string[] {
-  return [...text.matchAll(/\[workflow-recovery:([^\]\s]+)\]/g)].map((match) => match[1]!);
+  return [...text.matchAll(/^[ \t]*\[workflow-recovery:([^\]\s]+)\][ \t]*$/gm)].map((match) => match[1]!);
 }
 
 /**

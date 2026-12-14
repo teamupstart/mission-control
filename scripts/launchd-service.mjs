@@ -435,8 +435,11 @@ export async function resumeService({ home, labels = SERVICE_LABELS, ld = launch
       if (!(await bootoutAndWait(ld, label, sleep))) {
         // launchd still holds the old definition. Put the old plist back so a retry sees the same pending rewrite,
         // instead of finding a plist that already names the new app and leaving the stale job running.
-        try { writeFileSync(path, text); } catch { /* the failure below already names the job */ }
-        failures.push({ label, message: label + " is still loaded after launchctl bootout" });
+        let restored = "";
+        try { writeFileSync(path, text); } catch (error) {
+          restored = "; the previous " + path + " could not be restored (" + (error?.message ?? error) + "), so run mctl service restart to reload it";
+        }
+        failures.push({ label, message: label + " is still loaded after launchctl bootout" + restored });
         continue;
       }
     }

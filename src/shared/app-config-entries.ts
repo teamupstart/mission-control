@@ -4,6 +4,7 @@ import { FeatureFlagsConfigSchema } from "./feature-flags.ts";
 import { ShapingConfigSchema, ShapingSignInConfigSchema } from "./shaping.ts";
 import { VoiceConfigSchema, type VoiceConfig } from "./voice.ts";
 import { z } from "zod";
+import { SlugLedgerSchema } from "./home-dispatch-catalog.ts";
 import { ResidentSkillSourcesSchema } from "./resident-skills.ts";
 import { ResidentMcpServersDocumentSchema } from "./resident-mcp.ts";
 import {
@@ -514,6 +515,13 @@ export const APP_CONFIG_ENTRIES = {
    * contract is unchanged; `GET /dispatch/config` is its only reader.
    */
   dispatchLauncherPrompt: wholeEntry("dispatch.launcher.prompt", z.boolean(), "operational", null),
+  /**
+   * The slugs `GET /dispatch/catalog/:name` has handed out, by catalog and item identity, so a
+   * slug keeps naming the same item for as long as the install lives, and one a removed item held
+   * is never reissued. `operational` with no backup domain: it names this install's own ids and
+   * paths, and a restored snapshot must not rebind them.
+   */
+  dispatchCatalogSlugs: wholeEntry("dispatch.catalog.slugs", SlugLedgerSchema, "operational", null),
   backlogPlan: wholeEntry("backlog.plan", StoredBacklogPlanSchema, "derived", null),
   /**
    * Whether this Mac should be kept awake (`src/server/keep-awake.ts`). `operational` with no

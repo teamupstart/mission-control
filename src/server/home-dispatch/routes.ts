@@ -2,6 +2,7 @@ import type { Hono, MiddlewareHandler } from "hono";
 import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { checkToken } from "../auth.ts";
 import { requireFeature } from "../feature-flags/index.ts";
+import { catalogHandler } from "./catalog.ts";
 import { answersHandler } from "./answers.ts";
 import { sendHandler, transcriptHandler, transcriptStreamHandler } from "./chat.ts";
 import { configHandler } from "./config.ts";
@@ -39,6 +40,7 @@ export function registerHomeDispatchRoutes(
   app.post("/dispatch/sessions", registerSessionHandler(deps));
   app.get("/dispatch/sessions", sessionListHandler(deps));
   app.get("/dispatch/sessions/stream", sessionStreamHandler(deps));
+  app.get("/dispatch/catalog/:name", catalogHandler(deps));
   app.get("/dispatch/inbox", inboxHandler(deps));
   app.post("/dispatch/answers", answersHandler(deps));
   app.get("/dispatch/config", configHandler(deps));

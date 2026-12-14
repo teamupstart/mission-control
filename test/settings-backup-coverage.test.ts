@@ -110,6 +110,10 @@ test("the initial app_config key and value-class partition is pinned", () => {
       "cost",
       "costOtelLastSeen",
       "costTelemetryEnabledAt",
+      // The slugs `GET /dispatch/catalog/:name` has handed out (`mctl get`), by item identity.
+      // `operational` with NO backup domain: it names this install's ids and paths, so a restore
+      // never rebinds them.
+      "dispatch.catalog.slugs",
       // Headless mode's launcher prompt. `operational` with NO backup domain, so a restore never
       // changes it and the settings backup contract stays as it was.
       "dispatch.launcher.prompt",

@@ -35,8 +35,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   const isDispatch = (key: string) => key.split(" ")[1]?.startsWith("/dispatch/") === true;
   const dispatch = Object.keys(oracle).filter(isDispatch);
   // 17 (with `GET /dispatch/sessions` and its live form `GET /dispatch/sessions/stream`), plus editable intent's GET and POST /dispatch/tasks/:taskId/intent, its
-  // POST /dispatch/tasks/:taskId/intent-stop-asking and POST /dispatch/tasks/:taskId/adopt-intent.
-  assert.equal(dispatch.length, 21);
+    // POST /dispatch/tasks/:taskId/intent-stop-asking and POST /dispatch/tasks/:taskId/adopt-intent, and
+    // `GET /dispatch/catalog/:name` for `mctl get`.
+  assert.equal(dispatch.length, 22);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // Pin the two private capture additions explicitly so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';

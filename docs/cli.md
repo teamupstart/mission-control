@@ -1,6 +1,6 @@
 # mctl, the command line
 
-`mctl` reads and drives a running Mission Control daemon from a terminal. Build it with `npm run build`, then run `node dist/cli/mctl.mjs <command>` (the `bin.mctl` entry in `package.json`). Setup, diagnostics and the Claude Code mod live in [Claude-session control](headless-mode.md); this page is the reference for the data commands.
+`mctl` reads and drives a running Mission Control daemon from a terminal. Build it with `npm run build`, then run `node dist/cli/mctl.mjs <command>` (the `bin.mctl` entry in `package.json`). Setup, diagnostics and the Claude Code mod live in [Claude-session control](headless-mode.md); this page is the reference for the data commands and for how every command names things.
 
 `mctl --help` lists the commands that are implemented, and `mctl <command> --help` prints the command's usage line and summary, which match the sections below.
 
@@ -11,7 +11,8 @@
 - **Exit codes.** `0` success. `1` a runtime failure or refusal: the daemon is down, the token is refused, the preview is off. `2` a usage error: an unknown command or flag, a missing value, an unknown name, an ambiguous target. `130` a picker or prompt was cancelled.
 - **Terminals.** Output is plain text, with no escape sequences, when stdout is not a terminal, when `NO_COLOR` is set to a non-empty value, when `TERM` is `dumb`, or when `--no-color` is given. On a terminal, state colors and the needs-you accent are drawn. Tables fit the terminal width: flexible columns are cut with an ellipsis, a row never wraps, and a pipe gets whole values.
 - **Names, not ids.** Human output names a session or a task by its call sign, session name or title, never by an id alone. Ids appear in `--json` and are accepted as input.
-- **Named options.** A kind, state, provider or similar value matches its stable slug or its exact display name, in any letter case. It never matches by prefix. A miss exits 2 with a did-you-mean and the valid choices.
+- **Named options.** A kind, workflow, provider, model, effort, repository, Persona, resident profile or similar value matches its stable slug or its exact display name, in any letter case. It never matches by prefix. A miss exits 2 with a did-you-mean and the valid choices. See [Naming things](#naming-things).
+- **Targets.** A command that acts on one session takes a call sign or session name (exact, any letter case) or a full id. See [Naming things](#naming-things).
 - **One source of truth.** A command calls the daemon route the dashboard's rules sit behind, and keeps no copy of defaults or eligibility.
 - **The attention inbox is not answered here.** No command answers, approves or withdraws an inbox item. A command shows that something needs you, and you answer it in Mission Control.
 
@@ -84,6 +85,87 @@ An empty result prints one line on stdout and exits 0. With no filters it reads 
 | 1 | The daemon did not answer, refused the token, has headless mode off, or answered something this `mctl` cannot read. |
 | 2 | An unknown flag or value, an unknown state or provider, `--here` outside a repository (with or without `--watch`), or `--watch` without a terminal and without `--json`. |
 
+## Naming things
+
+Every command names things the same way, through two resolvers in `src/cli/resolve/`.
+
+### Named options
+
+`resolve/named.ts` resolves a value the person typed against a catalog the daemon builds from the registry that owns the items (`GET /dispatch/catalog/:name`). It accepts a stable kebab-case slug or the exact display name, in any letter case, and nothing else. `Nightly Audit`, `NIGHTLY AUDIT` and `nightly-audit` are the same workflow. `nightly` is not.
+
+| Option | Where the choices come from | Also accepted |
+| --- | --- | --- |
+| Kind | the task kind registry | |
+| After work workflow | the published workflows | `none` (no workflow) and `default` (the kind's own default) |
+| Provider | the harness registry | the display name, such as `Claude Code` |
+| Model | the chosen provider's model catalog | the model's id or its display name; only that provider's models are offered |
+| Effort | the chosen provider's effort levels | |
+| Repository | the workspace repositories | a name, or a path in explicit path syntax (`/abs/dir`, `./dir`, `../dir`, `~/dir`, `.`) that is, or is inside, a repository; the daemon resolves it through symlinks. An exact name wins, so a repository called `.tools` is `.tools`, and `./.tools` is the path |
+| Persona | the Personas | |
+| Resident profile | the resident profiles | |
+
+A built-in item keeps the slug it ships with. An item of yours takes the kebab-case form of its name. The daemon records every slug it hands out, by the item's id or path, and never reissues one: an item keeps its slug while it lives, and a slug a removed item held stays retired. Typing a retired slug is a miss that says so, even when a new item has the same display name, so a script written for the old item never reaches the new one. The catalog lists them in an optional `retired` array. A new item whose name is already taken, or that two new items share, gets a short tag of its own id or path (`nightly-audit-3k9x2a`). So adding or removing an item never moves a slug onto a different item. A display name two items share is ambiguous: it exits 2 and lists the slugs. Because the lists live in the daemon, an item added to its registry is listed and accepted with no change to `mctl`.
+
+A miss exits 2. The message says what was not found, names the closest choice as "did you mean", and lists the valid choices, or names the `mctl get` command that lists them when there are many. A prefix of a valid slug is a miss, and the did-you-mean names the full slug:
+
+```
+mctl <command>: unknown workflow nightly. Did you mean nightly-audit? Valid workflows: none, default, ...
+```
+
+A model that belongs to another provider is refused with the provider it belongs to:
+
+```
+mctl <command>: model claude-opus-5-5 belongs to Claude Code (claude), not Codex. Run `mctl get models` to list each provider's models.
+```
+
+### Targets
+
+`resolve/target.ts` finds the one session a command acts on. The target is a call sign or session name (exact, any letter case) or a full session or task id. A session id always resolves exactly. A task id resolves to the one of its sessions the command can act on, and lists them when several qualify. A name is matched against every session first, so a name that two sessions share is ambiguous even when only one could be acted on: every match is listed with its provider, state, task, repository and id, and the command exits 2. A name that identifies one session the command cannot act on is a refusal (exit 1) that says why.
+
+With no target:
+
+- On a terminal (stdin and stdout both terminals), a picker lists the eligible items. Type to filter, arrows to move, Enter to choose, Esc or Ctrl-C to cancel. Cancelling exits 130 and no action route is called.
+- Anywhere else the command exits 2 and names the missing argument. It never waits for input.
+
+Each command supplies its own eligibility, so a future `complete` would offer only sessions that can be completed. No registered command consumes the target resolver or the picker yet; the commands that act on one session arrive in later tasks, and `complete` here is an example. The picker draws on stderr and opens only when stdin, stdout and stderr are all terminals; stdout carries data only. Rows that would read the same also show the session id. Lines are cut to the terminal width.
+
+### Unknown commands and flags
+
+An unknown command or flag exits 2 with the nearest real command or flag as a suggestion and the usage line. Only commands that `mctl --help` lists are suggested. A suggestion is words: it is never run.
+
+```
+mctl: unknown command lss. Did you mean mctl ls?
+```
+
+## mctl get
+
+```
+mctl get (kinds|workflows|models|personas|repos|profiles) [--json] [--no-color]
+```
+
+List the named values commands accept.
+
+`mctl get` prints the catalogs that [named options](#named-options) resolve against, so what it lists is exactly what a command accepts. It reads `GET /dispatch/catalog/:name`. These six catalogs are the whole of `mctl get`.
+
+| Catalog | Columns and markers |
+| --- | --- |
+| `kinds` | SLUG, NAME, DEFAULT (the kind a task takes when none is named), DESCRIPTION |
+| `workflows` | SLUG, NAME, DEFAULT FOR (the kinds the workflow is the After work default for). `none` and `default` are also accepted wherever a workflow is |
+| `models` | grouped by provider: the provider's name, slug and effort levels, then SLUG, NAME, DEFAULT for its models. A provider whose harness picks its own model says so |
+| `personas` | SLUG, NAME, SOURCE (`built in` or `yours`) |
+| `repos` | SLUG, NAME, DEFAULT (the repository that holds the working directory), PATH |
+| `profiles` | SLUG, NAME, SOURCE |
+
+`--json` prints the catalog and nothing else on stdout, one line. Each answer is shaped by its schema in `src/shared/home-dispatch-catalog.ts` (`CATALOG_SCHEMAS`); a later release only adds fields.
+
+### Exit codes
+
+| Code | When |
+| --- | --- |
+| 0 | The catalog was printed, including an empty one. |
+| 1 | The daemon did not answer, refused the token, has headless mode off, or answered something this `mctl` cannot read. |
+| 2 | No catalog, an unknown catalog (with a did-you-mean), or an unknown flag. |
+
 ## The shared presentation layer
 
-Commands draw through `src/cli/present/`, so none keeps its own copy: `table.ts` (width-fitting tables), `style.ts` (colors, the needs-you accent and the plain-output rule), `time.ts` (relative times), `output.ts` (JSON emission and usage errors) and `choices.ts` (exact-name matching with a did-you-mean). `src/cli/args.ts` reads flags, and `src/cli/daemon-read.ts` makes the daemon read and words each failure. A new command adds to these files and does not add a second implementation.
+Commands draw through `src/cli/present/`, so none keeps its own copy: `table.ts` (width-fitting tables), `style.ts` (colors, the needs-you accent and the plain-output rule), `time.ts` (relative times), `output.ts` (JSON emission and usage errors), `choices.ts` (exact-name matching with a did-you-mean), `suggest.ts` (the one nearest-word rule) and `picker.ts` (the terminal picker). `src/cli/args.ts` reads flags, and `src/cli/daemon-read.ts` makes the daemon read and words each failure. A new command adds to these files and does not add a second implementation.

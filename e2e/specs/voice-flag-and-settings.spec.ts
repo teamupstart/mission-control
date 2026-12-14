@@ -491,7 +491,9 @@ test("Voice form fill needs explicit opt-in and stops an in-flight turn on a liv
   expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { muted: false } })).ok()).toBe(true);
   await page.goto(daemon.baseURL + "/#/settings/feature-flags");
   const master = page.getByRole("checkbox", { name: /Enable all feature flags/ });
-  await master.check();
+  await master.click();
+  // Fixture daemons start with Copilot and Achievements switched off, so Enable all asks first.
+  await page.getByRole("dialog", { name: "Enable all feature flags" }).getByRole("button", { name: "Keep them off" }).click();
   await expect(master).toBeEnabled();
   await expect(master).toBeChecked();
   const filter = page.getByRole("textbox", { name: "Filter feature flags" });

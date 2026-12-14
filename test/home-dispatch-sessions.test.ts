@@ -103,6 +103,9 @@ test("dispatchIntentFor ignores work that is only about Mission Control", () => 
   assert.equal(f("Put this on Mission Control\u2019s backlog"), "backlog", "curly possessive");
   assert.equal(f("Put this on Mission Control's backlog"), "backlog", "straight possessive");
   assert.equal(f("Work on the Mission Control backlog view"), null, "on without a filing verb is app work");
+  assert.equal(f("Schedule this as a Mission Control task"), "backlog", "the task-filing phrase");
+  assert.equal(f("Run this as a Mission Control task"), "now");
+  assert.equal(f("Fix the bug as a Mission Control developer would"), null, "as a ... without task is not a filing");
   assert.equal(f("Use Mission Control to run this"), "now", "an explicit use-to hand-off");
   assert.equal(f("Use Mission Control and run the tests"), null, "use without to is not a hand-off");
   // Periods inside file names and versions stay inside the sentence.

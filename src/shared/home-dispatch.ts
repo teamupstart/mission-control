@@ -169,6 +169,8 @@ function addressed(sentence: string, start: number, end: number): boolean {
   if (/\b(?:in|into|to|via|through|ask|tell|have|let)\s+(?:(?:the|my|our|your|a)\s+)?$/i.test(before)) return true;
   // "Put this on the Mission Control backlog": a filing verb, then on, then the backlog as the destination.
   if (/\b(?:put|add|file|save|park|queue|move|place|list)\b.*\bon\s+(?:(?:the|my|our|your)\s+)?$/i.test(before) && /^(?:['’]s)?\s*backlog\b/i.test(sentence.slice(end))) return true;
+  // "Schedule this as a Mission Control task": the task-filing phrase.
+  if (/\bas\s+(?:(?:a|an|the|my|our|your)\s+)?$/i.test(before) && /^\s+(?:task|ticket|job|item|todo)\b/i.test(sentence.slice(end))) return true;
   // "Use Mission Control to run this": an explicit hand-off.
   if (/\buse\s+(?:(?:the|my|our|your)\s+)?$/i.test(before) && /^\s*to\b/i.test(sentence.slice(end))) return true;
   return before.trim() === "" && /^\s*,/.test(sentence.slice(end));

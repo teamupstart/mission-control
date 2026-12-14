@@ -1837,7 +1837,7 @@ test("all-native moves refuse a run with no custom MCP snapshot", async () => {
   });
 });
 
-test("all-native MCP is refused for a system resident whose fallback must stay connector-free", async () => {
+test("a native system primary can move only to an explicitly connector-free fallback", async t => {
   const base = profile({ nativeSources: "all" });
   const primary = ResidentProfileRevisionSchema.parse({
     ...base,
@@ -1846,13 +1846,22 @@ test("all-native MCP is refused for a system resident whose fallback must stay c
   });
   const target = residentFallbackSettings(primary);
   assert.equal(target.mcp.nativeSources, "pinned");
-  const result = await launch.resolveMoveMcp(primary, target, {
+  assert.equal(target.mcp.inheritDefaults, false);
+  const deps = {
     globals: async () => assert.fail("a connector-free fallback must not read the native catalog"),
     custom: () => assert.fail("a connector-free fallback must not read custom servers"),
     customSecrets: () => assert.fail("a connector-free fallback must not read credentials"),
-  });
-  assert.deepEqual(result, {
-    ok: false,
-    error: "Cannot move to Codex: this system resident's connector-free fallback requires pinned MCP sources.",
+  };
+  assert.deepEqual(await launch.resolveMoveMcp(primary, target, deps), { ok: true, servers: [], returnServers: [] });
+  for (const mcp of [primary.mcp, { ...target.mcp, inheritDefaults: true }]) {
+    const blocked = await launch.resolveMoveMcp(primary, { ...target, mcp }, deps);
+    assert.ok(!blocked.ok);
+    assert.match(blocked.error, /Mission-only/);
+  }
+  await t.test("one selected custom server blocks a pinned fallback with inheritance off", async () => {
+    const selected = [{ source: "custom" as const, id: "00000000-0000-4000-8000-000000000001" }];
+    const blocked = await launch.resolveMoveMcp(primary, { ...target, mcp: { ...target.mcp, selected } }, deps);
+    assert.ok(!blocked.ok);
+    assert.match(blocked.error, /Mission-only/);
   });
 });

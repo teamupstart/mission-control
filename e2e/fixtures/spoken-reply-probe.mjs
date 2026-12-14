@@ -13,13 +13,13 @@ export function codexDescriptor() {
   return parse(config).mcp_servers["mission-control"];
 }
 
-export function stdioBridge(descriptor) {
+export function stdioBridge(descriptor, name = "spoken_reply") {
   return async () => {
     const client = new Client({ name: "fixture-responder", version: "1" });
     await client.connect(new StdioClientTransport({ ...descriptor, env: { ...process.env, ...descriptor.env }, stderr: "ignore" }));
     return {
       call: async args => {
-        const result = await client.callTool({ name: "spoken_reply", arguments: args });
+        const result = await client.callTool({ name, arguments: args });
         const text = result.content[0]?.text;
         if (result.isError) throw new Error(text);
         return text;

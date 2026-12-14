@@ -543,10 +543,27 @@ function effectiveBuiltinSettings(builtin: { id: string; settings: ResidentProfi
   if (!isSystemResident(builtin)) return builtin.settings;
   const overrides = readResidentProfileOverrides(builtin.id);
   if (!overrides) return builtin.settings;
-  const resolved = resolveProfileOverrides(builtin.settings, overrides.overrides);
+  const resolved = resolveStoredOverrides(builtin.settings, overrides.overrides, getResidentProfile(builtin.id));
   if (resolved.ok) return resolved.settings;
   console.error(`[residents] the overrides of ${builtin.id} no longer apply to this build's defaults (${resolved.error}); it runs its defaults until they are corrected or reset`);
   return builtin.settings;
+}
+
+// Older editors omitted the source mode when it matched the then-current default.
+// Only a saved revision tells us whether a selection or inheritance edit was native
+// or pinned. Preserve that context on upgrade and when an unrelated edit is saved.
+function resolveStoredOverrides(
+  defaults: ResidentProfileRevision,
+  overrides: ResidentProfileOverrides,
+  current: ResidentProfile | null,
+) {
+  const mcp = overrides.mcp;
+  if (current && mcp && mcp.nativeSources === undefined && (mcp.selected !== undefined || mcp.inheritDefaults !== undefined)) {
+    return resolveProfileOverrides(defaults, {
+      ...overrides, mcp: { ...mcp, nativeSources: current.settings.mcp.nativeSources },
+    });
+  }
+  return resolveProfileOverrides(defaults, overrides);
 }
 
 /**
@@ -649,7 +666,7 @@ export function writeResidentProfileOverrides(input: {
       if ((stored?.revision ?? 0) !== input.expectedOverridesRevision) return { status: "stale", profile: current };
     }
     const overrides = input.overrides === null ? null : compactProfileOverrides(input.overrides);
-    const resolved = overrides === null ? { ok: true as const, settings: input.defaults } : resolveProfileOverrides(input.defaults, overrides);
+    const resolved = overrides === null ? { ok: true as const, settings: input.defaults } : resolveStoredOverrides(input.defaults, overrides, current);
     if (!resolved.ok) return { status: "invalid", profile: current, error: resolved.error };
     const problem = overrides === null ? null : input.problem?.(resolved.settings) ?? null;
     if (problem) return { status: "invalid", profile: current, error: problem };

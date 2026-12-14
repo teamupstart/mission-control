@@ -387,8 +387,13 @@ harness loads its own native configuration and logins. Only the scoped custom sn
 with the resident. The Inbox report explains that connectors, tools, logins and access may
 differ. Custom servers must authorize the destination harness in either mode.
 
-Copilot's Codex fallback cannot check connector calls on wakes. Its active MCP snapshot
-is empty. The daemon stores the pinned Claude Code definitions and secrets separately
+Copilot, Sidekick and Agent Shepherd default to all native sources. Copilot's Claude Code
+hook denies connector calls on daily wakes. Its Codex fallback cannot check connector calls
+before they run, so its active MCP snapshot is empty on every turn. Only the restricted
+Mission Control server receives per-tool launch approvals. Command approvals stay at
+`never`, and the daemon enforces Copilot's tool and wake restrictions on every call.
+Claude Code reloads native sources on return. The daemon stores selected custom servers
+(or the pinned set) and their secrets separately
 under a return-only key, outside the run IDs used for ticket issuance and redemption.
 The same backup redaction and end-of-run cleanup apply. A return checks the saved set
 and custom server eligibility before issuing fresh process credentials. A missing or

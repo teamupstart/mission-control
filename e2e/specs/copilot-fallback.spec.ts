@@ -21,7 +21,7 @@ const liveRuns = (daemon: Parameters<typeof withDaemonDb>[0]) => withDaemonDb(da
     WHERE profile_id = ? AND ended_at IS NULL`,
 ).all(COPILOT_PROFILE_ID)) as RunRow[];
 
-test("a usage limit moves Copilot to GPT-6.1 Terra at extra-high effort, shown on the console and tab", async ({ dashboard: page, daemon }) => {
+test("a usage limit moves Copilot to GPT-6.1 Terra and an operator request creates a backlog task on fallback", async ({ dashboard: page, daemon }) => {
   test.setTimeout(240_000);
   await page.setViewportSize({ width: 1400, height: 900 });
   await daemonApi(daemon, "/api/feature-flags", { kind: "flag", id: "resident-model-fallback", enabled: true }, "PUT");
@@ -47,7 +47,7 @@ test("a usage limit moves Copilot to GPT-6.1 Terra at extra-high effort, shown o
     moved = liveRuns(daemon).find((run) => run.id !== live.runId);
     return moved ? [moved.execution_slot, moved.launch_state] : null;
   }, { timeout: 60_000 }).toEqual(["fallback", "launched"]);
-  expect(moved!.fallback_reason).toBeTruthy();
+  expect(moved!.fallback_reason).toContain("Connectors are disabled");
   expect(moved).toMatchObject({ model: "gpt-6.1-terra", effort: "xhigh" });
   // The move is not a failure: the old run has ended, and the supervisor counts no failed launch.
   expect(liveRuns(daemon).map((run) => run.id)).toEqual([moved!.id]);
@@ -59,6 +59,19 @@ test("a usage limit moves Copilot to GPT-6.1 Terra at extra-high effort, shown o
   await expect(chip).toBeVisible({ timeout: 30_000 });
   await expect(chip).toHaveAccessibleDescription(/^Copilot is on its fallback model because of: .+\. It returns to its usual model/);
   await capture(console, "01-console-fallback-chip");
+
+  // A real console message must be attributed to the person on the replacement
+  // run. The Codex fixture calls the built MCP server with its launch arguments.
+  const title = "Document the setup steps";
+  await box.fill("E2E_COPILOT_CALL " + JSON.stringify({
+    name: "create_task", arguments: { title, intent: "Update the README.", repository: daemon.repo, workflowId: null },
+  }));
+  await box.press("Enter");
+  await expect(console.getByText(`Filed ${title} in the backlog.`)).toBeVisible({ timeout: 30_000 });
+  const tasks = await daemonApi<Array<{ title: string; status: string }>>(daemon, "/api/tasks");
+  expect(tasks.filter(task => task.title === title).map(task => task.status)).toEqual(["backlog"]);
+  await expect(page.getByRole("button", { name: /^Backlog, 1 task waiting - next up: Document the setup steps/ })).toBeVisible();
+  await capture(page, "03-fallback-created-task");
 
   // Collapsed, the tab says what Copilot is running on.
   await console.getByRole("button", { name: "Close Copilot" }).click();

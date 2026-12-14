@@ -583,9 +583,14 @@ seconds until one answers.
 
 The folder row's remove button and switching its group off ask first. Folder trust writes are
 sent one at a time, so their answers are applied in order. The confirmation covers every
-repository the folder covers, including ones listed under a trusted folder inside it. It names
-which lose all trust, which lose some grants (and which grants), and which keep every grant,
-from grants of their own or another trusted folder. It always offers **Stop trusting …** and
+repository the pane knows the folder covers, including ones listed under a trusted folder inside
+it. It names which lose all trust, which lose some grants (and which grants), and which keep
+every grant, from grants of their own or another trusted folder. That list is only as complete as
+the pane's last view. When the repository scan behind it did not answer, the confirmation says
+which repositories are inside is unknown right now, never that none are, and that every one of
+them loses the trust the folder gives. When the newest read of the folders failed, it keeps the
+last list and warns that it may be missing repositories added inside the folder since. It always
+offers **Stop trusting …** and
 **Cancel**. It adds **Keep each as its own grant instead** only when that would change something
 and can be done safely: the list of covered repositories is known (not after a scan that failed),
 at least one listed repository would lose a grant, and the entry is not one too broad to be

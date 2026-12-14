@@ -996,7 +996,8 @@ radius first (Foreman, Workflows), then GitHub (GitHub Inspector, YOLO).
   repositories under each indexed directory with a switch that trusts every repository in it,
   and a typed folder path trusts and indexes that folder. The matrix draws each trusted folder
   as one collapsible row, collapsed by default, with the repositories it covers nested under it
-  and a remove button that names every repository that loses trust before anything changes.
+  and a remove button that names the repositories that lose trust before anything changes. That
+  list comes from the pane's last view, so it says when it is unknown or may be incomplete.
   See [Trusted folders](configuration.md#trusted-folders-preview).
 - **Worktrees count too.** A grant names the **repo**, so a session in any worktree of a
   granted repo is covered, wherever that worktree lives on disk.

@@ -9,7 +9,12 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const oracle = JSON.parse(readFileSync(join(root, "test/fixtures/route-surface.json"), "utf8")) as Record<string, string>;
+const {
+  "POST /voice/listener/form-activity": formActivity,
+  "POST /voice/listener/form-coverage": formCoverage,
+  "POST /api/voice/forms": formExchange,
+  ...oracle
+} = JSON.parse(readFileSync(join(root, "test/fixtures/route-surface.json"), "utf8")) as Record<string, string>;
 
 test("guard 2: the route oracle's Focus and terminal entries are the ones `main` recorded", () => {
   // Copied from `main`'s oracle before headless mode. Changing one is a Focus change and must
@@ -30,10 +35,23 @@ test("guard 2: the route oracle's Focus and terminal entries are the ones `main`
 test("guard 2: the regenerated oracle adds /dispatch entries and changes no other entry", () => {
   const isDispatch = (key: string) => key.split(" ")[1]?.startsWith("/dispatch/") === true;
   const dispatch = Object.keys(oracle).filter(isDispatch);
-  // 15, plus editable intent's GET and POST /dispatch/tasks/:taskId/intent, its
-  // POST /dispatch/tasks/:taskId/intent-stop-asking and POST /dispatch/tasks/:taskId/adopt-intent.
-  assert.equal(dispatch.length, 19);
+  // 17 (with `GET /dispatch/sessions` and its live form `GET /dispatch/sessions/stream`), plus editable intent's GET and POST /dispatch/tasks/:taskId/intent, its
+  // POST /dispatch/tasks/:taskId/intent-stop-asking and POST /dispatch/tasks/:taskId/adopt-intent, and
+  // `GET /dispatch/catalog/:name` for `mctl get`, and `GET /dispatch/residents/profile-defaults` and
+  // `POST /dispatch/residents/profiles` for `mctl resident create`,
+  // `GET /dispatch/open-targets` and `GET /dispatch/open-acks/:nonce` for `mctl open`, and `POST /dispatch/run` and `GET /dispatch/runs/:taskId` for `mctl run`,
+  // and `GET /dispatch/runs/:taskId/events` for `mctl run --watch`.
+  // The two routes of `mctl complete` and `mctl kill` (`GET /dispatch/sessions/:id/end-plan` and
+  // `POST /dispatch/sessions/:id/end`).
+  // `GET /dispatch/residents/profiles` and `POST /dispatch/residents/profiles/:id/launch` for `mctl resident ls` and `start`.
+  // `GET /dispatch/workers/:workerSessionId/launch-context` for a headless dispatcher reading a worker's launch context.
+  assert.equal(dispatch.length, 34);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
+  // Pin the private capture and form routes so the historical digest still checks all other routes.
+  const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
+  assert.equal(formActivity, voiceDisabled, "POST /voice/listener/form-activity");
+  assert.equal(formCoverage, voiceDisabled, "POST /voice/listener/form-coverage");
+  assert.equal(formExchange, voiceDisabled, "POST /api/voice/forms");
   // The entries outside /dispatch include the 418 `main` records, plus the four flag-gated routes
   // of task shaping (the three /api/shaping routes, refreshed when one last changed, and
   // `GET /api/tasks/:id/shaping`), the three flag-gated session control request routes
@@ -196,11 +214,27 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/task-sources/config's default body gains `repositories: []`, what each source's blank
   // Repository field resolves to, for the editor's hint (no new route).
   // Antigravity retires the Gemini MCP trust service from POST /api/setup/service.
+  // Pull Request writing adds the operator settings pair and the signed writing and staging tools.
   // The listener's POST /voice/listener/inbox-rewrite answers 404 with Voice off.
+  // GET /api/ui/config adds operatorName and the one-time upgrade marker namePromptSeen.
+  // PUT /api/ui/name-prompt accepts an answer only while onboarding is pending.
+  // POST /api/whats-new/:id/ack refuses unknown cards.
+  // Trusted folders adds GET, POST and DELETE /api/trust/folders, which answer 404 with
+  // `trusted-folders` off.
+  // The Dispatch trust card adds GET and POST /api/trust/repositories, which answer 404 with
+  // `trusted-folders` off.
+  // The background service adds GET /api/service, whose body is host-dependent (fields only), and the
+  // POST /api/service/{install,restart,uninstall} routes, which refuse a non-loopback request with 403.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 591);
+  assert.equal(others.length, 609);
+  // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
+  // answers 404 with headless mode off.
+  // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
+  // dialog's confirm button, which answers 404 for an unknown session.
+  // The automation spend validator now lists voice:form-fill among its accepted roles.
+  // GET /api/health reports the daemon's live-run state (unbounded by default).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "ad4a87184e963cd4d9879639b92b51f032baee845a98a565cc6ada71fadee4ab");
+    "2e79883b054c0f533e6aee9b5a79dd084ba5aba9a7c92bda87f92d36e987638e");
 });
 
 function sourceFiles(dir: string): string[] {

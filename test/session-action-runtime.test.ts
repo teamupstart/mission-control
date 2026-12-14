@@ -58,9 +58,9 @@ test("only PR actions with CI tracking enabled receive the runtime policy", asyn
   }
 });
 
-test("a Pull Request skill action with session-turn completion receives the creation policy", async () => {
+test("a legacy Pull Request skill action with session-turn completion receives shipped writing guidance", async () => {
   const h = await harness("pr-skill-turn-policy", {
-    actions: [{ id: "act", prompt: "# Create a pull request\n", skillId: "pull-request" }],
+    actions: [{ id: "act", prompt: "Inspect the pull request description.", skillId: "pull-request" }],
     pullRequest: false,
     deliveryMode: "live",
   });
@@ -76,10 +76,9 @@ test("a Pull Request skill action with session-turn completion receives the crea
     const delivery = h.store.listDeliveries(runId).find((item) => item.kind === "session_action")!;
     assert.deepEqual(h.injected, [delivery.payload]);
     assert.match(h.injected[0]!, /^\/mission-pull-request\n/);
-    assert.match(h.injected[0]!, /## Pull request creation policy/);
-    assert.match(h.injected[0]!, /get_pull_request_policy/);
-    assert.match(h.injected[0]!, /-F draft=true/);
-    assert.match(h.injected[0]!, /Only the human may promote it/);
+    assert.match(h.injected[0]!, /Use the shipped default writing instructions/);
+    assert.ok(h.injected[0]!.endsWith("Inspect the pull request description."));
+    assert.doesNotMatch(h.injected[0]!, /Pull request creation policy|get_pull_request_policy|-F draft=true|Only the human may promote it/);
   } finally {
     await h.stop();
   }
@@ -99,7 +98,7 @@ test("scripted skill and workflow sessions create PRs from the live draft policy
     const runId = await runToAction(h);
     await waitFor(() => h.injected.length === 1, "the PR workflow packet was not delivered");
     assert.equal(waitingAttempt(h, runId)!.sessionAction?.completion.kind, "pull_request");
-    const skill = readFileSync(new URL("../skills/pull-request/SKILL.md", import.meta.url), "utf8");
+    const skill = readFileSync(new URL("../skills/pull-request/PUBLICATION.md", import.meta.url), "utf8");
     const paths = [
       { name: "pull-request skill", instructions: skill },
       { name: "workflow PR phase", instructions: h.injected[0]! },
@@ -167,7 +166,7 @@ for (const mode of ["create", "update"] as const) {
       const packet = h.injected[0]!;
       assert.match(packet, /After creating or updating the PR, read back its URL, published title and body from GitHub/);
       assert.match(packet, /Verify required notes posted in a comment by reading back that comment/);
-      assert.match(packet, /repair mismatches before reporting this action complete/);
+      assert.match(packet, /For authorized writes, repair mismatches and verify again before reporting completion/);
       assert.equal(waitingAttempt(h, runId)!.sessionAction?.completion.kind, "pull_request");
       h.reportWorking();
       t.diagnostic("Boundary: real workflow delivery, settings/MCP and CLI subprocesses; scripted session and stateful fake GitHub. No model calls or live GitHub writes. Checks below execute the instructed session's read-back procedure, not a daemon-enforced title/notes gate.");

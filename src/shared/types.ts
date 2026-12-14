@@ -1,3 +1,4 @@
+import type { WhatsNewCard } from "./whats-new.ts";
 import type { FeatureFlagsConfig } from "./feature-flags.ts";
 import type { ShapingConfigView, ShapingSignInView } from "./shaping.ts";
 import type { ManagedPlanPolicy, TaskPlanInput, PlanIdentity } from "./managed-plans.ts";
@@ -888,6 +889,8 @@ export interface Session {
    * reports a known built-in mode.
    */
   permissionMode: PermissionMode | null;
+  /** Why the driver kept a stricter mode when it opened the conversation. */
+  permissionModeNotice?: string;
   /**
    * Every terminal pane this session is reachable through, in naming-priority order and at
    * most one per backend. Empty for an unintegrated terminal or an SDK runtime.
@@ -3557,7 +3560,7 @@ export interface MissionReport {
 export type InspectorMode = "dry-run" | "live";
 
 /** How a PR came to be adopted. Older persisted provenance is normalized to `legacy`. */
-export const INSPECTOR_SOURCES = ["hook", "legacy", "pipeline"] as const;
+export const INSPECTOR_SOURCES = ["hook", "legacy", "pipeline", "workflow"] as const;
 export type InspectorSource = (typeof INSPECTOR_SOURCES)[number];
 
 /** Whether the PR is still worth polling. Merged and closed-unmerged are both "closed". */
@@ -3698,6 +3701,8 @@ export interface InspectorPr {
    * completing on a head nobody observed.
    */
   observedHeadSha: string | null;
+  /** The source repository from the same GitHub observation as the PR head. */
+  observedHeadRepository?: string | null;
   /** What that same poll saw the pull request's state to be, or null when never polled. */
   observedState: InspectorObservedState | null;
   /** When that observation was made, epoch ms, or null when never polled. */
@@ -3727,6 +3732,8 @@ export interface InspectorPr {
   title: string | null;
   /** The branch the pull request targets, as of the last poll. Null until polled. */
   baseRefName?: string | null;
+  /** The target repository's default branch from the same GitHub observation. */
+  observedDefaultBranch?: string | null;
   /**
    * The base the review recorded in `headSha` was made against. A base that changed under
    * an unchanged head is a different diff, so the review no longer counts. Null on rows
@@ -4297,6 +4304,8 @@ export type ServerEvent =
       lineSummary: LineSummary;
       /** Bounded to 512 overrides with ids of at most 64 characters. */
       featureFlags: FeatureFlagsConfig;
+      /** At most the shipped registry (64 KiB budget), filtered to eligible unseen cards. */
+      whatsNew?: WhatsNewCard[];
       /**
        * Task shaping's config view at connect time. Present only while the `task-shaping` flag
        * is on, so a window never holds the shaping config while the feature is off. Bounded by
@@ -4327,6 +4336,8 @@ export type ServerEvent =
       voiceCards?: import("./voice-routing.ts").VoiceCard[];
       /** When this SSE connection reached the daemon, paired with the browser request start. */
       voiceStreamStartedAt?: number;
+      /** Daemon monotonic time when the snapshot was sent, on the speech playback clock. */
+      daemonMonotonicTime?: number;
       /** Daemon wall time at transmission, used to translate cancel windows into local time. */
       voiceServerTime?: number;
       /**
@@ -4500,7 +4511,8 @@ export type ServerEvent =
    */
   | { type: "settings_status"; status: SettingsStatus }
   /** Content travels with the event so all windows resolve gates without a second fetch. */
-  | { type: "feature_flags"; config: FeatureFlagsConfig }
+  | { type: "feature_flags"; config: FeatureFlagsConfig; whatsNew?: WhatsNewCard[] }
+  | { type: "whats_new_seen"; id: string }
   /**
    * Task shaping's config view (`shapingConfigView`), sent only while the `task-shaping` flag is
    * on: after every committed write or settings restore, and when the flag turns on. Turning the
@@ -4531,6 +4543,7 @@ export type ServerEvent =
   | { type: "voice_answer"; reviewId: string; answer: import("./voice-answers.ts").VoiceAnswer | null; voiceServerTime?: number; voiceStreamStartedAt?: number }
   | { type: "voice_open_question"; windowId: string; reviewId: string; sessionId: string }
   | { type: "voice_dictation"; windowId: string; target: string; text: string; capture: string; interim: boolean }
+  | { type: "voice_form_request"; windowId: string; reference: string; channel?: import("./voice-form-targets.ts").FormRequestChannel }
   | { type: "voice_dictation_probe"; windowId: string; sequence: number }
   | { type: "voice_confirm_focus"; windowId: string; sequence: number }
   | { type: "voice_open_inbox"; windowId: string; dictation?: { target: string; capture: string } }

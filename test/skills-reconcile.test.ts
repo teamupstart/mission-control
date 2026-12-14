@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SkillCatalogEntry } from "../src/shared/types.ts";
 import type { Catalog } from "../src/server/skills/catalog.ts";
-import type { SkillsConfig } from "../src/shared/protocol.ts";
+import type { SkillsConfig } from "../src/shared/skills-config.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // The reconciler writes into ~/.claude/skills - the operator's own directory, next to
@@ -42,7 +42,7 @@ const { reconcileSkillLinks, uninstallSkillLinks, desiredSkillIds, skillDrift, s
 after(() => rmSync(home, { recursive: true, force: true }));
 
 function mkCfg(over: Partial<SkillsConfig> = {}): SkillsConfig {
-  return { enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, globalInstall: false, skills: {}, generation: 0, generationAt: 0, ...over };
+  return { enabled: true, alwaysDraftPr: false, pullRequestSkillMarkdown: null, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, globalInstall: false, skills: {}, generation: 0, generationAt: 0, ...over };
 }
 
 function mkSkill(id: string): SkillCatalogEntry {
@@ -275,8 +275,8 @@ test("catalog default enables parsed rows, preserves explicit off, and skips mal
     problems: ["skills/alpha/SKILL.md could not be parsed"],
   });
   assert.deepEqual([...desiredSkillIds(mkCfg({ defaultSkillEnabled: true }), unparsed)], ["beta"]);
-  assert.deepEqual([...desiredSkillIds(mkCfg({ alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: true, globalInstall: false, skills: { beta: false } }), CATALOG)], ["alpha"]);
-  assert.deepEqual([...desiredSkillIds(mkCfg({ alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: true, globalInstall: false, skills: { alpha: true } }), unparsed)], ["alpha", "beta"]);
+  assert.deepEqual([...desiredSkillIds(mkCfg({ alwaysDraftPr: false, pullRequestSkillMarkdown: null, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: true, globalInstall: false, skills: { beta: false } }), CATALOG)], ["alpha"]);
+  assert.deepEqual([...desiredSkillIds(mkCfg({ alwaysDraftPr: false, pullRequestSkillMarkdown: null, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: true, globalInstall: false, skills: { alpha: true } }), unparsed)], ["alpha", "beta"]);
 });
 
 test("THE regression: a skill we can't PARSE is still desired, and stays linked", () => {

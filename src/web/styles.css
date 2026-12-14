@@ -4053,6 +4053,84 @@ body {
   }
 }
 
+/* ---- shared card artwork ---- */
+.card-art-svg { display: block; width: 100%; max-height: 148px; }
+.card-art-panel { fill: var(--panel-2); stroke: var(--border); }
+.card-art-tile { fill: var(--panel); stroke: var(--border); }
+.card-art-line { fill: none; stroke: var(--dim); stroke-width: 2; stroke-linecap: round; }
+.card-art-accent { fill: var(--select); }
+.card-art-check { fill: none; stroke: var(--panel); stroke-width: 2; }
+.card-art {
+  --card-art-tone: var(--working);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  border-bottom: 1px solid var(--border);
+  background:
+    radial-gradient(ellipse at 50% 120%, color-mix(in oklab, var(--card-art-tone) 18%, transparent), transparent 85%),
+    radial-gradient(circle, color-mix(in oklab, var(--muted) 16%, transparent) 1px, transparent 1px) center / 12px 12px,
+    var(--bg-2);
+}
+.card-art[data-kind="setup"] { --card-art-tone: var(--idle); }
+.card-art[data-kind="library"] { --card-art-tone: var(--purple); }
+.card-art[data-kind="review"] { --card-art-tone: var(--attention); }
+.card-art[data-kind="residents"] { --card-art-tone: var(--delegated); }
+.card-art[data-kind="voice"] { --card-art-tone: var(--voice-listening); }
+.card-art .card-art-svg { max-width: 252px; }
+.card-art .card-art-accent { fill: var(--card-art-tone); }
+.card-art .card-art-panel { stroke: color-mix(in oklab, var(--muted) 32%, var(--border)); }
+
+/* ---- What's new ---- */
+.whats-new {
+  flex: none;
+  max-height: 46dvh;
+  overflow: auto;
+  padding: 16px 22px 18px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-2);
+}
+.whats-new-stack {
+  display: grid;
+  gap: 12px;
+  max-width: 1024px;
+  margin-inline: auto;
+}
+.whats-new h2 { margin: 0; font-size: 14px; font-weight: 640; }
+.whats-new-card {
+  display: grid;
+  grid-template-columns: clamp(210px, 26%, 292px) minmax(0, 1fr);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.whats-new-card .card-art {
+  border-bottom: 0;
+  border-right: 1px solid var(--border);
+  padding: 14px;
+}
+.whats-new-copy { display: flex; flex-direction: column; padding: 16px 16px 14px 20px; }
+.whats-new-copy h3 { margin: 0 0 5px; font-size: 16px; font-weight: 620; }
+.whats-new-copy p { margin: 0 4px 12px 0; font-size: 13px; line-height: 1.5; }
+.whats-new-copy p:not(.settings-error) { color: var(--muted); }
+.whats-new-card footer, .whats-new-actions, .whats-new-actions .btn {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.whats-new-card footer { justify-content: space-between; margin-top: auto; }
+.whats-new-card small { font: 11px var(--mono); color: var(--muted); }
+.whats-new-actions .btn-ghost { padding-inline: 7px; }
+.whats-new-actions .btn span { font-size: 10px; }
+@media (max-width: 620px) {
+  .whats-new { padding: 14px; max-height: 62dvh; }
+  .whats-new-card { grid-template-columns: minmax(0, 1fr); }
+  .whats-new-card .card-art { border-right: 0; border-bottom: 1px solid var(--border); padding: 8px; }
+  .whats-new-card .card-art .card-art-svg { max-width: 210px; }
+}
+
 /* ---- top bar ---- */
 .topbar {
   position: sticky;
@@ -4210,6 +4288,7 @@ body {
 .is-desktop .copilot-menu,
 .is-desktop .copilot-tab,
 .is-desktop .copilot-highlight,
+.is-desktop .speaker-overlay,
 .is-desktop .voice-transcript,
 .is-desktop .vi-floating {
   -webkit-app-region: no-drag;
@@ -13846,6 +13925,33 @@ button.dispatch-guided-rung .dispatch-guided-num {
   opacity: 0.4;
   cursor: not-allowed;
 }
+.dispatch-voice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding-block: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.dispatch-voice strong { color: var(--fg); }
+.dispatch-voice small {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--panel);
+  font-family: var(--mono);
+}
+.dispatch-voice-warning { color: var(--attention); }
+.dispatch-voice-submission {
+  border-top: 1px solid var(--border);
+  justify-content: space-between;
+}
+.dispatch-modal [data-voice-unsure] {
+  outline: 2px solid var(--attention);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
 .dispatch-body {
   display: flex;
   flex-direction: column;
@@ -14061,6 +14167,43 @@ select:not([multiple]) option:focus-visible {
 .dispatch-error .settings-link {
   color: inherit;
 }
+/* The one non-refusal line the refusal slot prints: an outcome the operator just caused
+   ("Trusted. ..."), in body tone so it does not read as a failure. */
+.dispatch-notice {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+/* The Dispatch trust card (trusted-folders preview): missing trust fixed in place. It sits above
+   the form's buttons, outside the Backlog details fold, so it stays visible while that fold is
+   collapsed. It borrows the autopilot row's bounded shape and the attention tint of a held task -
+   a hold to fix, not an error. */
+.dispatch-trust-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid color-mix(in oklab, var(--attention) 28%, var(--border-soft));
+  border-radius: 8px;
+  background: color-mix(in oklab, var(--attention) 6%, var(--panel));
+}
+.dispatch-trust-reason,
+.dispatch-trust-refusal {
+  margin: 0;
+  font-size: 12.5px;
+}
+.dispatch-trust-refusal {
+  color: var(--danger-soft);
+}
+.dispatch-trust-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.dispatch-trust-actions .btn[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: progress;
+}
 .modal-foot {
   display: flex;
   align-items: center;
@@ -14069,6 +14212,15 @@ select:not([multiple]) option:focus-visible {
   border-top: 1px solid var(--border-soft);
   background: var(--panel-2);
 }
+
+.operator-name-prompt { width: min(440px, 100%); }
+.operator-name-prompt p { font-size: 13px; line-height: 1.5; }
+.operator-name-prompt .modal-foot { justify-content: flex-end; }
+.operator-name-row { flex-wrap: wrap; }
+.operator-name-row .kb-row-text { flex-basis: 200px; }
+.operator-name-row .kb-row-controls { width: min(260px, 100%); }
+.operator-name-row .field-input { min-width: 0; flex: 1 1 0; }
+.setup-panel .operator-name-row { margin-bottom: 12px; }
 
 /* ---- tour catalog ---- */
 /* The fixed picker owns scrolling while open, including over a wider dashboard at zoom. */
@@ -14142,12 +14294,6 @@ select:not([multiple]) option:focus-visible {
 .tour-picker-preview ul { padding-left: 20px; margin: 0 0 24px; }
 .tour-picker-preview li { padding-left: 3px; margin-bottom: 10px; line-height: 1.5; }
 .tour-picker-preview li::marker { color: var(--select); }
-.tour-picker-illustration { display: block; width: 100%; max-height: 148px; }
-.tour-art-panel { fill: var(--panel-2); stroke: var(--border); }
-.tour-art-card { fill: var(--panel); stroke: var(--border); }
-.tour-art-line { fill: none; stroke: var(--dim); stroke-width: 2; stroke-linecap: round; }
-.tour-art-accent { fill: var(--select); }
-.tour-art-check { fill: none; stroke: var(--panel); stroke-width: 2; }
 .tour-picker-footer { justify-content: space-between; flex-wrap: wrap; gap: 16px; }
 .tour-picker-preference { min-width: 0; flex: 1 1 260px; }
 .tour-picker-preference label { display: flex; gap: 9px; align-items: baseline; line-height: 1.5; }
@@ -22230,9 +22376,56 @@ td.wf-command-rule-action {
 .workflow-properties textarea { min-height: 68px; resize: vertical; }
 /* A built-in's round limit: the one live field among disabled ones, with its own Save. */
 .workflow-round-limit { display: flex; flex-direction: column; gap: 6px; }
+.workflow-round-limit.with-judge-limit { gap: 9px; }
 .workflow-round-limit .settings-hint { margin: 0; }
+.workflow-policy-fields > .workflow-round-limit-error { margin: 0; }
 .workflow-round-limit-error { color: var(--danger); }
 .workflow-round-limit-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.workflow-judge-exhaustion {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.workflow-judge-exhaustion legend {
+  padding: 0;
+  margin-bottom: 4px;
+  color: var(--dim);
+  font-size: 10.5px;
+}
+.workflow-judge-exhaustion label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--fg);
+  background: var(--panel);
+  cursor: pointer;
+}
+.workflow-judge-exhaustion label:has(:checked) {
+  border-color: color-mix(in oklab, var(--working) 35%, var(--border));
+  background: color-mix(in oklab, var(--working) 8%, var(--panel));
+}
+.workflow-judge-exhaustion:disabled label { opacity: 0.6; cursor: default; }
+.workflow-judge-exhaustion input[type="radio"] {
+  accent-color: var(--working);
+  width: 13px;
+  height: 13px;
+  margin: 1px 0 0;
+  padding: 0;
+}
+.workflow-judge-exhaustion small {
+  display: block;
+  margin-top: 2px;
+  color: var(--dim);
+  font-size: inherit;
+  line-height: 1.4;
+}
 .workflow-validation { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border-soft); }
 .workflow-validation ul { display: flex; flex-direction: column; gap: 7px; margin: 8px 0 0; padding: 0; list-style: none; }
 .workflow-validation li { display: grid; gap: 2px; font-size: 10.5px; line-height: 1.4; color: var(--muted); }
@@ -23546,14 +23739,16 @@ button.wf-carried.is-link:focus-visible {
 }
 /* Display stacks two panels in one category, and a category may grow a second any time.
    Sections are peers, so they get the same air between them as a group label gets. */
-.settings-pane > .settings-section + .settings-section {
+.settings-pane > .settings-section + .settings-section,
+#setup-view-checks > .settings-section + .settings-section {
   margin-top: 26px;
 }
 /* A measure, not the whole page. These panels are label-left/control-right rows, and the
    pane is now as wide as the window: unbounded, a toggle ends up a screen away from the
    sentence it answers. Task sources opts out - it is master-detail, and the room IS the
    reason it moved off the modal. */
-.settings-pane > .settings-section {
+.settings-pane > .settings-section,
+#setup-view-checks > .settings-section {
   max-width: 900px;
 }
 .settings-pane > .ts-panel {
@@ -24631,6 +24826,64 @@ button.wf-carried.is-link:focus-visible {
   padding: 0;
   margin: 8px 0 0;
   min-width: 0;
+}
+.pr-writing {
+  margin: 2px 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel);
+}
+.pr-writing > summary {
+  padding: 9px 10px;
+  cursor: pointer;
+}
+.pr-writing-status {
+  display: block;
+  margin: 2px 0 0 13px;
+}
+.pr-writing-body {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 10px 12px;
+}
+.pr-writing-body > p {
+  margin: 0;
+}
+.pr-writing-body textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 180px;
+  resize: vertical;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--fg);
+  font: 12px/1.55 var(--mono);
+}
+.pr-writing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.pr-writing-preview {
+  max-height: 320px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  margin: 6px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.pr-writing-review {
+  padding: 8px 0;
+}
+.pr-writing-review summary {
+  color: var(--fg);
+  font-size: 12px;
+  cursor: pointer;
 }
 /* Each skill row is a fieldset, with its box supplied by .kb-row. */
 .skill-row {
@@ -28157,6 +28410,8 @@ button.sc-row:focus-visible {
 .trust-add-error,
 .trust-add-waiting {
   margin: 0;
+  /* A refusal names a path, which has no spaces to wrap at in this narrow pane. */
+  overflow-wrap: anywhere;
 }
 .trust-new-tag {
   flex: none;
@@ -28297,7 +28552,8 @@ button.sc-row:focus-visible {
 .settings-grant.is-armed .settings-grant-dot {
   background: var(--attention);
 }
-.settings-grant:hover:not(:disabled) {
+/* A pill that is not a control (a folder's grant, a legend) keeps its border on hover. */
+.settings-grant:hover:not(:disabled, .is-folder, .is-static, .trust-default) {
   border-color: var(--dim);
 }
 .settings-grant:disabled {
@@ -28337,6 +28593,231 @@ button.sc-row:focus-visible {
    repository grant - Inspector, Shipping and Foreman. */
 .trust-summary {
   margin-top: 8px;
+}
+
+/* ---- Trusted folders (`trusted-folders` preview) ----
+   A trusted folder is one allowlist entry covering every repository beneath it, so it is drawn
+   as one thing: a group with a switch in Add repositories, and one collapsible row in the
+   matrix. What a folder grants is dashed rather than solid, so a cell the folder gives reads
+   differently from a cell the repository holds itself and can revoke with a click. */
+.trust-folders-hint {
+  margin-top: 6px;
+}
+.trust-folder-glyph {
+  flex: none;
+  color: var(--dim);
+}
+.trust-group + .trust-group,
+.trust-group + li:not(.trust-group) {
+  border-top: 1px solid var(--border);
+}
+.trust-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 12px;
+  background: var(--bg-2);
+  border-bottom: 1px solid var(--border-soft);
+}
+.trust-group-head.is-trusted {
+  background: color-mix(in oklab, var(--idle) 7%, var(--bg-2));
+}
+.trust-group-head.is-trusted .trust-folder-glyph {
+  color: var(--idle);
+}
+.trust-group-path {
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.trust-group-count {
+  font-size: 11px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.trust-group-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.trust-group-list .trust-pick {
+  padding-left: 24px;
+}
+.trust-pick.is-covered {
+  cursor: default;
+  color: var(--muted);
+}
+/* No checkbox, so the name is pushed past where one would be: names line up down the group. */
+.trust-group-list .trust-pick.is-covered {
+  padding-left: calc(24px + 13px + 10px);
+}
+.trust-pick.is-covered:hover {
+  background: transparent;
+}
+.trust-pick.is-covered .trust-pick-hint {
+  color: var(--idle);
+}
+/* In the matrix already, not trusted by the folder: a plain note, not the grant's green. */
+.trust-pick.is-in-matrix .trust-pick-hint {
+  color: var(--dim);
+}
+/* The group's switch: the keep-awake switch's shape, in the grant's own green. */
+.trust-folder-switch {
+  position: relative;
+  flex: none;
+  margin-left: auto;
+  width: 30px;
+  height: 18px;
+  padding: 0;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+  transition:
+    background 0.14s ease,
+    border-color 0.14s ease;
+}
+.trust-folder-switch[aria-checked="true"] {
+  background: color-mix(in oklab, var(--idle) 45%, var(--panel));
+  border-color: var(--idle);
+}
+.trust-folder-switch:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.trust-folder-switch:focus-visible {
+  outline: 2px solid var(--working);
+  outline-offset: 1px;
+}
+.trust-folder-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--fg);
+  transition: left 0.14s ease;
+}
+.trust-folder-switch[aria-checked="true"] .trust-folder-knob {
+  left: 14px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .trust-folder-knob {
+    transition: none;
+  }
+}
+/* The folder row: a tinted band, so it reads as a heading over the rows nested under it. */
+.trust-folder-c {
+  background: var(--bg-2);
+}
+.trust-folder-c.is-trap {
+  background: color-mix(in oklab, var(--attention) 7%, var(--bg-2));
+}
+.trust-folder-toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 4px 2px 0;
+  font: inherit;
+  color: var(--fg);
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.trust-folder-toggle:hover .trust-repo-path {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.trust-folder-toggle:focus-visible {
+  outline: 2px solid var(--working);
+  outline-offset: 1px;
+}
+.trust-folder-caret {
+  flex: none;
+  width: 10px;
+  font-size: 10px;
+  color: var(--dim);
+}
+.trust-folder-toggle .trust-repo-path {
+  font-weight: 600;
+}
+.trust-folder-count {
+  flex: none;
+  font-size: 11px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.trust-per-repo {
+  font-size: 11px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+/* A nested repository sits under its folder's name, past the caret and the glyph. */
+.trust-repo.is-nested {
+  padding-left: 38px;
+}
+.trust-folder-warn,
+.trust-folder-empty {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+  margin: 0;
+  padding: 7px 14px 7px 38px;
+  border-top: 1px solid var(--border-soft);
+  border-radius: 0;
+}
+.settings-grant.is-folder {
+  color: var(--idle);
+  border: 1px dashed color-mix(in oklab, var(--idle) 55%, transparent);
+  background: transparent;
+  cursor: default;
+}
+.settings-grant.is-folder .settings-grant-dot {
+  background: color-mix(in oklab, var(--idle) 65%, transparent);
+}
+.settings-grant.is-folder.is-armed {
+  color: var(--attention);
+  border-color: color-mix(in oklab, var(--attention) 55%, transparent);
+}
+.settings-grant.is-folder.is-armed .settings-grant-dot {
+  background: var(--attention);
+}
+.settings-grant.is-static {
+  cursor: default;
+}
+/* The revoke confirmation, drawn beside the control that opened it. */
+.trust-revoke {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 12px;
+  /* A folder path has no spaces to wrap at, and the add pane is narrow. */
+  overflow-wrap: anywhere;
+}
+.trust-group .trust-revoke {
+  margin: 8px 10px;
+}
+.trust-revoke p {
+  margin: 0;
+}
+.trust-revoke-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+.trust-folder-error {
+  margin: 8px 12px;
 }
 
 /* ---- tooltip (reusable, see components/Tooltip.tsx) ---- */
@@ -43117,6 +43598,62 @@ body.foreman-sidecar-open .modal-backdrop {
    One family is read at a time through the rail, so the panel is a fixed frame rather than a
    stack that grows with the catalog - 1060px because the rail costs 208px and the rows still
    need the measure the old single column had. */
+/* Setup shares its tab strip with the other tabbed Settings panels. */
+.setup-tabs small {
+  border-radius: 5px;
+  background: var(--border);
+  color: var(--muted);
+  font: 11px var(--mono);
+  padding: 2px 6px;
+}
+.setup-tours-head, .setup-tour-card footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.setup-tours-head { margin-bottom: 16px; }
+.setup-tours-head p, .setup-tour-card p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.setup-tours-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 14px;
+}
+.setup-tour-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.setup-tour-card:focus-within, .setup-tour-card:hover {
+  border-color: color-mix(in oklab, var(--working) 40%, var(--border));
+}
+.setup-tour-card h3 { margin: 15px 16px 5px; font-size: 15px; font-weight: 620; }
+.setup-tour-card p { margin: 0 16px 16px; }
+.setup-tour-card footer { margin-top: auto; padding: 0 16px 16px; }
+.setup-tour-card small { font: 11px var(--mono); color: var(--muted); }
+.setup-tour-card .btn { display: inline-flex; gap: 6px; align-items: center; }
+.setup-tour-card .btn span { font-size: 10px; }
+
+/* Keep two rows of launch buttons visible above the voice bar on short laptops. */
+@media (max-height: 780px) {
+  .setup-tour-card .card-art { padding: 8px; }
+  .setup-tour-card .card-art-svg { max-width: 216px; }
+  .setup-tour-card h3 { margin-top: 11px; }
+  .setup-tour-card p { margin-bottom: 10px; }
+  .setup-tour-card footer { padding-bottom: 12px; }
+}
+
+#setup-view-tours,
+#setup-view-checks > .setup-panel,
 .settings-pane > .setup-panel {
   max-width: 1060px;
 }
@@ -44355,6 +44892,8 @@ body.foreman-sidecar-open .modal-backdrop {
 /* Wraps, unlike the facts beside it: it is the one sentence here that must be read whole - which
    revision the profile is on now - and on a narrow pane it takes its own line rather than run
    past the edge. */
+.resident-fallback-problem { flex-basis: 100%; }
+.resident-fallback-problem,
 .resident-band-changed {
   color: var(--attention);
   min-width: 0;
@@ -45906,6 +46445,8 @@ button.vi { cursor: pointer; }
 
 .voice-spoken-replies .kb-row, .voice-spoken-replies .kb-row-controls { flex-wrap: wrap; }
 .voice-spoken-replies .kb-row-controls { min-width: 0; max-width: 100%; }
+.voice-speech-speed input { width: 140px; accent-color: var(--select); }
+.voice-speech-speed span { min-width: 11ch; font-size: 12px; font-variant-numeric: tabular-nums; }
 .voice-picker-row {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -47079,3 +47620,10 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   border-top: 1px solid var(--border-soft);
 }
 .copilot-foot-note { flex: 1 1 0; min-width: 0; color: var(--muted); font-size: 12.5px; }
+
+.background-service { margin-top: 16px; }
+.background-service-head { display: flex; align-items: center; gap: 8px; }
+.background-service-head h3 { margin: 0; }
+.background-service-note { color: var(--muted); font-size: 12px; }
+.background-service-actions { display: flex; gap: 8px; margin: 8px 0; }
+.background-service-consent li { margin-bottom: 8px; }

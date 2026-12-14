@@ -88,8 +88,8 @@ test("the config schema holds every contract A field with its default", () => {
     separatorWord: "bagel",
     showTranscript: true, transcriptWords: 20, transcriptStyle: "card", transcriptCorner: "bottom-right",
     cancelWindow: { enabled: true, seconds: 4 },
-    whenUnsure: "show", speech: { voice: null, playback: true },
-    spokenReplies: { workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: false, sayCallSign: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice-and-cued", replyRetentionDays: 7, answerLength: "brief" },
+    whenUnsure: "show", speech: { voice: null, playback: true, speedIncrease: 25 },
+    spokenReplies: { workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: false, sayCallSign: false, speakerOverlay: true, liveCaptions: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice", replyRetentionDays: 7, answerLength: "brief" },
     planFormsByVoice: true,
     focusBringsForward: false,
     focusSpoken: true,
@@ -654,11 +654,11 @@ test("speech output belongs to the daemon and needs a supervised, capable listen
   h.store.acceptHello(listenerId, { ...HELLO, speech: { audio: false, systemVoices: [] } }, instance);
   assert.equal(capability()?.code, "speech_playback_unsupported");
   h.store.acceptHello(listenerId, { ...HELLO, speech }, instance);
-  h.setConfig({ speech: { voice: null, playback: false } });
+  h.setConfig({ speech: { ...VOICE_CONFIG_DEFAULTS.speech, playback: false } });
   assert.deepEqual(capability(), { available: false, code: "speech_playback_off", reason: "Spoken replies are off." });
   assert.equal(h.store.state().speech.voice, null, "no voice is offered while spoken replies are off");
   assert.deepEqual(h.store.state().speech.catalog.system.map(v => v.id), ["speaker"], "the picker still lists the listener's voices");
-  h.setConfig({ speech: { voice: null, playback: true } });
+  h.setConfig({ speech: VOICE_CONFIG_DEFAULTS.speech });
   assert.deepEqual(capability(), { available: true, reason: null });
   assert.equal(JSON.stringify(h.published).includes(instance), false);
 });

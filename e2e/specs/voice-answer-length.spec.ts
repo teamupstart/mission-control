@@ -1,14 +1,16 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { fixtureSupervisorEnv } from "../../test/helpers/voice-supervisor.ts";
 import type { Session } from "../../src/shared/types.ts";
+import type { VoiceConfig, VoiceState } from "../../src/shared/voice.ts";
 import type { SpeakerSummary } from "../../src/shared/voice-announcements.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expect, test as base } from "../fixtures/test.ts";
 import { DETAILED_PROBE_ANSWER, EXTENDED_PROBE_ANSWER } from "../fixtures/spoken-reply-probe.mjs";
-import { runningAgent } from "../fixtures/voice-cards.ts";
+import { pausePlaybackClock, runningAgent } from "../fixtures/voice-cards.ts";
 import { beSpeaker, enableVoice, startModelServer, type ModelServer } from "../fixtures/voice.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
 
@@ -28,7 +30,8 @@ const test = base.extend<{ models: ModelServer }>({
   daemonEnv: async ({ models }, provide) => {
     await provide({ ...fixtureSupervisorEnv, ...models.env,
       MISSION_VOICE_SPEECH_MODEL_MANIFEST: models.env.MISSION_VOICE_MODEL_MANIFEST!,
-      NODE_OPTIONS: "--import=" + new URL("../fixtures/spoken-replies-synth.mjs", import.meta.url).href });
+      NODE_OPTIONS: ["spoken-replies-synth", "daemon-playback-clock"]
+        .map(name => "--import=" + new URL(`../fixtures/${name}.mjs`, import.meta.url).href).join(" ") });
   },
 });
 
@@ -69,13 +72,18 @@ async function enable(daemon: DaemonHandle, filing = false) {
   await enableVoice(daemon);
   await setFlag(daemon, "voice-spoken-replies", true);
   await setFlag(daemon, "voice-answer-length", true);
-  if (filing) await setFlag(daemon, "voice-inbox-replies", true);
+  if (!filing) return;
+  await setFlag(daemon, "voice-inbox-replies", true);
+  // `send` types its requests, which file a Reply only under the scope that adds typed requests
+  // that got a spoken cue. The default scope is spoken requests only.
+  await api(daemon, "/api/voice/config", { spokenReplies: { replyScope: "voice-and-cued" } }, "PUT");
 }
 
 const settingsRegion = (page: Page) => page.getByRole("region", { name: "Spoken replies" });
 const lengthControl = (page: Page) => settingsRegion(page).getByLabel("Spoken answer length");
-const storedLength = async (daemon: DaemonHandle) =>
-  (await api<{ config: { spokenReplies: { answerLength: string } } }>(daemon, "/api/voice/config")).config.spokenReplies.answerLength;
+const storedReplies = async (daemon: DaemonHandle) =>
+  (await api<{ config: VoiceConfig }>(daemon, "/api/voice/config")).config.spokenReplies;
+const storedLength = async (daemon: DaemonHandle) => (await storedReplies(daemon)).answerLength;
 
 /** The voices downloaded and a running Claude session called Finch, with the voice it speaks in. */
 async function prepare(page: Page, daemon: DaemonHandle) {
@@ -227,5 +235,401 @@ test("a Detailed answer stopped mid-answer files its Reply, and Play speaks the 
     expect(heardParts(speaker, 1)).toEqual(sentences.map((text, i) => ({ part: i + 1, voice: identity.voiceId, text })));
     await expect(card.getByRole("button", { name: "Play this reply" })).toBeVisible({ timeout: 15_000 });
     expect(replyState(daemon, requestId), "playing never clears a Reply").toBe("filed");
+  } finally { await speaker.exit(); }
+});
+
+// Publish each step atomically so a concurrent progress read sees one complete value.
+function setPlaybackElapsed(daemon: DaemonHandle, ms: number) {
+  const marker = join(daemon.home, "playback-elapsed-ms");
+  writeFileSync(marker + ".next", String(ms));
+  renameSync(marker + ".next", marker);
+}
+
+async function interruptRecording(page: Page, daemon: DaemonHandle, dashboardAhead: boolean) {
+  await enable(daemon);
+  await setFlag(daemon, "voice-speaker-overlay", true);
+  const speaker = await beSpeaker(daemon, { audioParts: true, holdPlayback: true });
+  try {
+    const { session, settings } = await prepare(page, daemon);
+    await settings.getByRole("checkbox", { name: "Live captions" }).check();
+    await expect.poll(async () => (await storedReplies(daemon)).liveCaptions).toBe(true);
+    await page.goto(daemon.baseURL + "/#/fleet");
+    await pausePlaybackClock(page);
+    setPlaybackElapsed(daemon, 0);
+    await send(daemon, session, "Use the recorded command. " + QUESTION);
+    const overlay = page.getByRole("complementary", { name: "Current speaker" });
+    const line = overlay.locator("p");
+    await expect(overlay.locator("strong")).toHaveText("Finch");
+    await page.clock.runFor(200);
+    await expect(line).toHaveText("Steve,");
+    const pcm = Buffer.from(speaker.lastAudio!);
+    expect(heard(pcm)?.text).toBe("Steve, check the build.");
+    const bytesPerMs = pcm.readUInt32LE(28) / 1000;
+    const samples = (from: number, to: number) => pcm.subarray(44 + from * bytesPerMs, 44 + to * bytesPerMs);
+    expect(samples(500, 600).some(Boolean)).toBe(true);
+    expect(samples(650, 1000).some(Boolean)).toBe(false);
+    expect(samples(1000, 1100).some(Boolean)).toBe(true);
+    const state = async () => (await api<{ state: VoiceState }>(daemon, "/api/voice/mute")).state.speech.overlay!;
+    const part = (await state()).current!.caption!;
+    expect(part.durationMs / 4).toBe(450);
+    expect(part.wordStartsMs?.[1]).toBeGreaterThanOrEqual(1000);
+    await page.clock.runFor(350);
+    await expect(line).toHaveText("Steve,", { timeout: 1000 });
+    if (dashboardAhead) {
+      // Simulate the browser reaching the next onset before learning of
+      // the stop. The daemon's cutoff must take precedence during the fade.
+      await page.clock.runFor(550);
+      await expect(line).toHaveText(/^Steve, check\b/u);
+    }
+    setPlaybackElapsed(daemon, 550);
+    await speaker.end("stopped");
+    const stoppedMs = (await state()).stoppedAt! - part.startedAt;
+    expect(stoppedMs).toBe(550);
+    if (process.env.MC_E2E_EVIDENCE) console.log("Recorded interruption", {
+      dashboardAhead, estimatedSecondMs: part.durationMs / 4, measuredSecondMs: part.wordStartsMs?.[1], stoppedMs,
+    });
+    await expect(overlay).toHaveCSS("animation-name", "speaker-fade");
+    await expect(line).toHaveText("Steve,");
+    if (!dashboardAhead) {
+      await page.clock.runFor(650);
+      await expect(line).toHaveText("Steve,");
+      await capture(overlay, "recorded-interruption");
+    }
+    await page.clock.runFor(dashboardAhead ? 1000 : 350);
+    await expect(overlay).toHaveCount(0);
+  } finally { await speaker.exit(); }
+}
+
+test("speaker overlay stops at the recorded opening word even past the equal-duration boundary", async ({ dashboard, daemon }) => {
+  await interruptRecording(dashboard, daemon, false);
+});
+
+test("speaker overlay trims a late interruption to the recorded opening word when the dashboard is ahead", async ({ dashboard, daemon }) => {
+  await interruptRecording(dashboard, daemon, true);
+});
+
+for (const [timing, title] of [
+  ["missing", "follows recorded speech after a pause without a recognizer"],
+  ["partial", "follows recorded speech after a pause with only the first word matched"],
+  ["missing-stop", "stays on the opening word when interrupted in the pause without a recognizer"],
+  ["partial-stop", "stays on the opening word when interrupted in the pause with a partial match"],
+  ["extend", "extends the recorded prefix during playback"],
+  ["after-stop", "extends the recorded prefix after interruption without moving the fade"],
+  ["fallback-stop", "keeps the spoken fallback word through interruption without another timing report"],
+  ["late-partial", "keeps the spoken fallback word when a late report matches only the first word"],
+  ["opt-in", "acquires recorded word timings after mid-part opt-in without replaying audio"],
+  ["late", "recovers the interrupted word after a late zero-match report without extending the fade"],
+] as const) {
+  test(`speaker overlay ${title}`, async ({ dashboard: page, daemon }) => {
+    await enable(daemon);
+    await setFlag(daemon, "voice-speaker-overlay", true);
+    const noRecognizer = timing.startsWith("missing");
+    const speaker = await beSpeaker(daemon, { audioParts: true, holdPlayback: true, noRecognizer, holdRecordingTimings: timing !== "opt-in" });
+    try {
+      const { session, settings } = await prepare(page, daemon);
+      if (timing !== "opt-in") {
+        await settings.getByRole("checkbox", { name: "Live captions" }).check();
+        await expect.poll(async () => (await storedReplies(daemon)).liveCaptions).toBe(true);
+      }
+      await page.goto(daemon.baseURL + "/#/fleet");
+      await pausePlaybackClock(page);
+      if (timing !== "opt-in") setPlaybackElapsed(daemon, 0);
+      await send(daemon, session, "Use the recorded command. " + QUESTION);
+      const overlay = page.getByRole("complementary", { name: "Current speaker" });
+      const line = overlay.locator("p");
+      await expect(overlay.locator("strong")).toHaveText("Finch");
+      const state = async () => (await api<{ state: VoiceState }>(daemon, "/api/voice/mute")).state.speech.overlay!;
+      const active = (await state()).current!;
+      if (timing === "opt-in") {
+        expect(active.caption).toBeUndefined();
+        await api(daemon, "/api/voice/config", { spokenReplies: { liveCaptions: true } }, "PUT");
+        await expect.poll(async () => (await state()).current?.caption?.wordStartsMs, { timeout: 2500 })
+          .toEqual([200, 1043.5625, 1330.4375, 1565.25]);
+        expect((await state()).current!.jobId).toBe(active.jobId);
+        await page.clock.runFor(200);
+        await expect(line).toHaveText("Steve,");
+        // Opt-in happens partway through the WAV. Advance in increments
+        // shorter than the gap between "check" and "the" to see both steps.
+        for (let ms = 200; ms < 1100 && await line.textContent() === "Steve,"; ms += 100) {
+          await page.clock.runFor(100);
+        }
+        await expect(line).toHaveText("Steve, check");
+        expect(speaker.audioCount).toBe(1);
+        expect(speaker.acceptedStarts).toBe(1);
+        expect(speaker.playing).toBe(true);
+        await capture(overlay, "recording-opt-in");
+        await speaker.end();
+        return;
+      }
+      const part = active.caption!;
+      // A subsequent directive can mark timing as requested even when
+      // this listener has no recognizer and never uploads a report.
+      expect(part.wordStartsMs ?? []).toEqual([]);
+      expect(part.pcmStartsMs?.slice(0, 2)).toEqual([200, 1043.5625]);
+      if (timing !== "late") {
+        // Advance the browser separately so a timing upload cannot race the cutoff.
+        await page.clock.runFor(450);
+        await expect(line).toHaveText("Steve,", { timeout: 1000 });
+        if (!noRecognizer && timing !== "late-partial") {
+          await speaker.sendRecordingTimings(1);
+          expect((await state()).current!.caption!.wordStartsMs).toEqual([200]);
+        }
+        // The recorded pause lasts until "check" at 1043.5625 ms. Both
+        // former estimates (600 and 712.5 ms) have already passed.
+        await page.clock.runFor(450);
+        await expect(line).toHaveText("Steve,", { timeout: 1000 });
+        expect(speaker.playing).toBe(true);
+        if (timing === "extend" || timing === "after-stop" || timing === "fallback-stop" || timing === "late-partial") {
+          if (timing === "extend") {
+            await speaker.sendRecordingTimings();
+            await page.clock.runFor(200);
+            await expect(line).toHaveText(/^Steve, check\b/);
+            expect(speaker.playing).toBe(true);
+            await capture(overlay, "extended-live");
+            await page.clock.runFor(600);
+            await expect(line).toHaveText("Steve, check the build.", { timeout: 1000 });
+            expect(speaker.playing).toBe(true);
+            expect((await state()).current!.caption!.wordStartsMs).toHaveLength(4);
+            await capture(overlay, "recorded-last-word");
+            setPlaybackElapsed(daemon, part.durationMs);
+            await speaker.end();
+            return;
+          }
+          await page.clock.runFor(210);
+          await expect(line).toHaveText("Steve, check");
+          setPlaybackElapsed(daemon, 1110);
+          await speaker.end("stopped");
+          await expect(overlay).toHaveCSS("animation-name", "speaker-fade");
+          const stop = await state();
+          expect(stop.stoppedPart?.spokenWords).toBe(2);
+          expect(stop.stoppedPart?.matchedWords).toBe(timing === "late-partial" ? 0 : 1);
+          expect(stop.stoppedAt! - part.startedAt).toBe(1110);
+          await expect(line).toHaveText("Steve, check");
+          await page.clock.runFor(350);
+          if (timing === "after-stop") await speaker.sendRecordingTimings();
+          if (timing === "late-partial") await speaker.sendRecordingTimings(1);
+          const extended = await state();
+          expect(extended.stoppedAt).toBe(stop.stoppedAt);
+          expect(extended.playbackRevision).toBe(stop.playbackRevision);
+          expect(extended.stoppedPart?.spokenWords).toBe(2);
+          expect(extended.stoppedPart?.matchedWords).toBe(timing === "after-stop" ? 4 : 1);
+          await expect(line).toHaveText("Steve, check");
+          await capture(overlay, timing === "after-stop" ? "extended-interruption" : timing);
+          await page.clock.runFor(649);
+          await expect(line).toHaveText("Steve, check");
+          if (process.env.MC_E2E_EVIDENCE) console.log("Frozen at 999 ms", {
+            timing, stoppedMs: stop.stoppedAt! - part.startedAt, cutoff: extended.stoppedPart, caption: await line.innerText(),
+          });
+          await page.clock.runFor(1);
+          await expect(overlay).toHaveCount(0);
+          return;
+        }
+        await capture(overlay, timing + "-timings-900ms");
+        if (process.env.MC_E2E_EVIDENCE) console.log("Live at 900 ms", { timing, caption: await line.innerText() });
+        if (timing === "missing" || timing === "partial") {
+          await page.clock.runFor(210);
+          await expect(line).toHaveText("Steve, check", { timeout: 1000 });
+          if (process.env.MC_E2E_EVIDENCE) console.log("Live at 1110 ms", { timing, caption: await line.innerText(), pcm: part.pcmStartsMs });
+          await capture(overlay, timing + "-after-pause");
+          await page.clock.runFor(310);
+          await expect(line).toHaveText("Steve, check the", { timeout: 1000 });
+          await page.clock.runFor(260);
+          await expect(line).toHaveText("Steve, check the build.", { timeout: 1000 });
+          expect(speaker.playing).toBe(true);
+          expect((await state()).current!.caption!.wordStartsMs ?? []).toEqual(noRecognizer ? [] : [200]);
+          await capture(overlay, timing + "-live-tail");
+          if (process.env.MC_E2E_EVIDENCE) console.log("Live at 1680 ms", { timing, caption: await line.innerText() });
+          setPlaybackElapsed(daemon, part.durationMs);
+          await speaker.end("finished");
+          await expect(line).toHaveText("Steve, check the build.");
+          return;
+        }
+        setPlaybackElapsed(daemon, 900);
+        await speaker.end("stopped");
+        const paused = await state();
+        expect(paused.stoppedPart?.spokenWords).toBe(1);
+        const elapsed = paused.stoppedAt! - part.startedAt;
+        expect(elapsed).toBe(900);
+        if (process.env.MC_E2E_EVIDENCE) console.log("Stopped before the second onset", { elapsed });
+        await expect(overlay).toHaveCSS("animation-name", "speaker-fade");
+        await page.clock.runFor(750);
+        await expect(line).toHaveText("Steve,");
+        await capture(overlay, timing + "-frozen");
+        return;
+      }
+      // Keep the browser paused before its fallback while playback reaches
+      // Steve. Only the late report can establish the spoken prefix.
+      setPlaybackElapsed(daemon, 550);
+      await speaker.end("stopped");
+      const stop = await state();
+      const elapsed = stop.stoppedAt! - part.startedAt;
+      expect(elapsed).toBe(550);
+      await expect(overlay).toHaveCSS("animation-name", "speaker-fade");
+      await page.clock.runFor(300);
+      await expect(line).toHaveCount(0);
+      await speaker.sendRecordingTimings(0);
+      expect(await state()).toEqual(stop);
+      await expect(line).toHaveCount(0);
+      await speaker.sendRecordingTimings();
+      const aligned = await state();
+      expect(aligned.stoppedAt).toBe(stop.stoppedAt);
+      expect(aligned.playbackRevision).toBe(stop.playbackRevision);
+      expect(aligned.current).toBeNull();
+      expect(aligned.stoppedPart?.spokenWords).toBe(1);
+      await expect(line).toHaveText("Steve,");
+      await capture(overlay, "late-timings");
+      if (process.env.MC_E2E_EVIDENCE) console.log("Interrupted before alignment", { elapsed, cutoff: aligned.stoppedPart });
+      await page.clock.runFor(699);
+      await expect(line).toHaveText("Steve,");
+      await page.clock.runFor(1);
+      await expect(overlay).toHaveCount(0);
+    } finally { await speaker.exit(); }
+  });
+}
+
+test("speaker overlay preserves standalone punctuation without requiring a spoken dash", async ({ dashboard: page, daemon }) => {
+  await enable(daemon);
+  await setFlag(daemon, "voice-speaker-overlay", true);
+  const speaker = await beSpeaker(daemon, { audioParts: true, holdPlayback: true });
+  try {
+    const { session, settings } = await prepare(page, daemon);
+    await settings.getByRole("checkbox", { name: "Live captions" }).check();
+    await expect.poll(async () => (await storedReplies(daemon)).liveCaptions).toBe(true);
+    await page.goto(daemon.baseURL + "/#/fleet");
+    await pausePlaybackClock(page);
+    await send(daemon, session, "Use a standalone dash. " + QUESTION);
+    const overlay = page.getByRole("complementary", { name: "Current speaker" });
+    const line = overlay.locator("p");
+    await expect(line).toHaveText("Build");
+    expect(heard(speaker.lastAudio)?.text).toBe("Build passed - deploy next.");
+    await page.clock.runFor(1200);
+    await expect(line).toHaveText("Build passed - deploy", { timeout: 1500 });
+    await page.clock.runFor(600);
+    await expect(line).toHaveText("Build passed - deploy next.");
+    expect(speaker.playing).toBe(true);
+    await capture(overlay, "standalone-dash");
+    await speaker.end();
+  } finally { await speaker.exit(); }
+});
+
+test("speaker overlay reveals an unspaced Japanese sentence progressively without inserting spaces", async ({ dashboard: page, daemon }) => {
+  await enable(daemon);
+  await setFlag(daemon, "voice-speaker-overlay", true);
+  const speaker = await beSpeaker(daemon, { audioParts: true, holdPlayback: true });
+  try {
+    const { session, settings } = await prepare(page, daemon);
+    await settings.getByRole("checkbox", { name: "Live captions" }).check();
+    await expect.poll(async () => (await storedReplies(daemon)).liveCaptions).toBe(true);
+    await page.goto(daemon.baseURL + "/#/fleet");
+    await pausePlaybackClock(page);
+    await send(daemon, session, "Answer in Japanese. " + QUESTION);
+    const overlay = page.getByRole("complementary", { name: "Current speaker" });
+    const caption = overlay.locator("p");
+    await expect(overlay.locator("strong")).toHaveText("Finch");
+    const sentence = "テストは成功しました";
+    expect(heard(speaker.lastAudio)?.text).toBe(sentence);
+    if (process.env.MC_E2E_JAPANESE_WAV) {
+      const wav = readFileSync(process.env.MC_E2E_JAPANESE_WAV);
+      expect(Buffer.from(speaker.lastAudio!).subarray(0, wav.length).equals(wav)).toBe(true);
+    }
+    const { state } = await api<{ state: VoiceState }>(daemon, "/api/voice/mute");
+    const { durationMs, wordStartsMs } = state.speech.overlay!.current!.caption!;
+    expect(wordStartsMs).toHaveLength(5);
+    expect(wordStartsMs![4]).toBeLessThan(durationMs);
+    if (process.env.MC_E2E_EVIDENCE) console.log("Daemon accepted Japanese onsets", { wordStartsMs, durationMs });
+    await page.clock.runFor(170);
+    await expect(caption).toHaveText("テスト");
+    await capture(overlay, "japanese-start");
+    await page.clock.runFor(450);
+    await expect(caption).toHaveText("テストは");
+    await page.clock.runFor(340);
+    await expect(caption).toHaveText("テストは成功");
+    await capture(overlay, "japanese-middle");
+    await page.clock.runFor(500);
+    await expect(caption).toHaveText("テストは成功しま");
+    await page.clock.runFor(280);
+    await expect(caption).toHaveText(sentence);
+    expect(speaker.playing).toBe(true);
+    await capture(overlay, "japanese-complete");
+    // The listener and its stop timestamp run on the real daemon clock.
+    await expect.poll(async () => (await api<{ state: VoiceState }>(daemon, "/api/voice/mute"))
+      .state.speech.overlay?.current?.caption?.elapsedMs, { intervals: [100] }).toBeGreaterThanOrEqual(durationMs);
+    await speaker.end();
+    await expect(overlay).toHaveCSS("animation-name", "speaker-fade");
+    await expect(caption).toHaveText(sentence);
+  } finally { await speaker.exit(); }
+});
+
+test("speaker overlay follows the spoken sentences of a direct answer without showing its receipt or future parts", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(90_000);
+  await enable(daemon);
+  await setFlag(daemon, "voice-speaker-overlay", true);
+  const speaker = await beSpeaker(daemon, { audioParts: true, holdPlayback: true });
+  try {
+    const { session, settings } = await prepare(page, daemon);
+    await lengthControl(page).selectOption("detailed");
+    await expect.poll(() => storedLength(daemon)).toBe("detailed");
+    await settings.getByRole("checkbox", { name: "Live captions" }).check();
+    await expect.poll(async () => (await storedReplies(daemon)).liveCaptions).toBe(true);
+    // Read the same elapsed sample as the dashboard. A later HTTP snapshot
+    // already includes the time the test spent waiting for the listener.
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Network.enable");
+    let secondState: VoiceState | undefined;
+    cdp.on("Network.eventSourceMessageReceived", ({ data }) => {
+      if (!data || secondState) return;
+      const event = JSON.parse(data);
+      if (event.type === "voice_state" && event.state.speech.overlay?.current?.caption?.part === 2) secondState = event.state;
+    });
+    await page.reload();
+    await page.goto(daemon.baseURL + "/#/fleet");
+    await send(daemon, session, QUESTION);
+    const overlay = page.getByRole("complementary", { name: "Current speaker" });
+    const caption = overlay.locator("p");
+    const lines = sentencesOf(DETAILED_PROBE_ANSWER);
+    for (const [index, line] of lines.entries()) {
+      await expect.poll(() => speaker.parts.length, { timeout: 30_000 }).toBe(index + 1);
+      await expect(overlay.locator("strong")).toHaveText("Finch");
+      expect(heard(speaker.lastAudio)?.text).toBe(line);
+      if (index === 1) {
+        // Fetching the WAV precedes the listener's start event.
+        await expect.poll(() => speaker.acceptedStarts).toBe(2);
+        await expect.poll(() => secondState).toBeDefined();
+        await cdp.detach();
+        const part = secondState!.speech.overlay!.current!.caption!;
+        expect(part.text).toBe(line);
+        await expect(caption).toHaveText("Every");
+        await capture(overlay, "second-part-start");
+        const reveal = Math.ceil(part.durationMs / line.split(" ").length) - part.elapsedMs;
+        await page.clock.runFor(reveal - 1);
+        await expect(caption).toHaveText("Every");
+        await page.clock.runFor(1);
+        await expect(caption).toHaveText("Every check");
+        await capture(overlay, "second-part-next-word");
+        await page.clock.runFor(Math.ceil(part.durationMs) - reveal);
+        await expect.poll(async () => (await api<{ state: VoiceState }>(daemon, "/api/voice/mute"))
+          .state.speech.overlay?.current?.caption?.elapsedMs, { intervals: [100] }).toBeGreaterThanOrEqual(part.durationMs);
+      }
+      if (index === lines.length - 1) {
+        // The listener finishes before Chromium runs the next word timer.
+        await expect(caption).toHaveText("Nothing");
+        await capture(overlay, "final-part-pending");
+        await speaker.end("finished");
+        await expect(overlay).toHaveCSS("animation-name", "speaker-fade");
+        await expect(caption).toHaveText(line);
+        await capture(overlay, "final-part-finished");
+        await page.clock.runFor(1000);
+        break;
+      }
+      await expect(caption).toHaveText(line);
+      if (index === 0) {
+        // Freeze after the first sentence is complete, before releasing part two.
+        await pausePlaybackClock(page);
+        await page.clock.setSystemTime(new Date(Date.now() - 3_600_000));
+      }
+      if (index === 1) await capture(overlay, "speaker-direct-answer");
+      await speaker.end();
+    }
+    await expect(overlay).toHaveCount(0);
   } finally { await speaker.exit(); }
 });

@@ -2,13 +2,16 @@ import {
   DIRECT_ANSWER_SCOPE_LABELS, DIRECT_ANSWER_INTENT_LABELS, SPOKEN_ANSWER_LEVEL_LABELS,
   type DirectAnswerScope, type DirectAnswerIntent, type SpokenAnswerLevel,
 } from "@shared/voice-direct-answers.ts";
-import { useRef, useState } from "react";
+import { useContext, useRef, useState } from "react";
+import { VOICE_SPEECH_SPEED_CONTROL } from "@shared/settings-controls.ts";
 import { REPLY_RETENTION_DAYS, VOICE_CONFIG_DEFAULTS, type ReplyFilingMode, type ReplyScope, type VoiceConfigPatch, type VoiceState } from "@shared/voice.ts";
 import { VOICE_INBOX_REPLIES_FLAG, type ReplyMute } from "@shared/voice-replies.ts";
-import { SPOKEN_REPLIES_PRIVACY_NOTE, VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
-import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { SPEAKER_OVERLAY_FLAGS, SPOKEN_REPLIES_PRIVACY_NOTE, VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { resolveFeatureFlag } from "@shared/feature-flags.ts";
+import { FeatureFlagsContext, useFeatureFlag } from "../useFeatureFlag.ts";
+import { OperatorName } from "./OperatorName.tsx";
 import { VOICE_SPEECH_MODELS, VOICE_SPEECH_NEURAL_VOICES } from "@shared/voice-models.ts";
-import { resolveSpeechVoice, type VoiceSpeechCatalog, type VoiceSpeechVoice } from "@shared/voice-speech.ts";
+import { resolveSpeechVoice, VOICE_SPEECH_SPEED_INCREASE, type VoiceSpeechCatalog, type VoiceSpeechVoice } from "@shared/voice-speech.ts";
 import { api } from "../lib/api.ts";
 import type { VoiceConfigState } from "../useVoiceConfig.ts";
 import { Tooltip } from "./Tooltip.tsx";
@@ -80,13 +83,7 @@ function InboxAnnouncements({ config, update, voice, answerLength }: {
     : !modelReady ? "Announcements use the Mission Control voices and stay silent until they are downloaded. No other voice is used."
     : "Each session and resident speaks in its own Mission Control voice. Mute one from its session toolbar or resident profile.";
   const set = (patch: NonNullable<VoiceConfigPatch["spokenReplies"]>) => void update({ spokenReplies: patch });
-  // Hold spoken replies during calls comes first: the call sign switch keeps its place above Direct answers.
-  return <><div role="group" aria-label="During a call" data-anchor="voice/hold-during-calls">
-    <SwitchRow label="Hold spoken replies during calls" checked={replies.holdDuringCalls} disabled={!config}
-      description="Nothing is spoken while a call is detected. Keep what would have been said and play it from the tray or Recently heard after the call. Off, those lines are dropped. On at first."
-      tooltip={replies.holdDuringCalls ? "Drop spoken replies that arrive during a call" : "Keep spoken replies that arrive during a call to play after it"}
-      onChange={checked => set({ holdDuringCalls: checked })} />
-  </div><div role="group" aria-label="Who is speaking">
+  return <><div role="group" aria-label="Who is speaking">
     <SwitchRow label="Always say the agent's call sign" checked={replies.sayCallSign} disabled={!config}
       description="Start every spoken answer, acknowledgment and inbox announcement with the speaker's call sign, as in “Finch: CI passed.” A session without a call sign speaks without one. Off at first."
       tooltip={replies.sayCallSign ? "Stop saying the call sign before each spoken line" : "Say the call sign before each spoken line"}
@@ -238,14 +235,20 @@ export function SpokenReplies({ state, voice, replyMutes }: {
 }): React.JSX.Element {
   const [pickerPending, setPickerPending] = useState(false);
   const [stopPending, setStopPending] = useState(false);
+  const [waitingForSpeed, setWaitingForSpeed] = useState(false);
   const busy = pickerPending || stopPending;
+  const flags = useContext(FeatureFlagsContext);
+  const overlay = SPEAKER_OVERLAY_FLAGS.every(id => resolveFeatureFlag(id, flags));
   const announcements = useFeatureFlag(VOICE_SPOKEN_REPLIES_FLAG);
   const inboxReplies = useFeatureFlag(VOICE_INBOX_REPLIES_FLAG);
   const answerLength = useFeatureFlag(VOICE_ANSWER_LENGTH_FLAG);
   const auditionRequest = useRef<AbortController | null>(null);
+  const speedSave = useRef<Promise<unknown> | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [sampleId, setSampleId] = useState<string>();
   const { config, update } = state;
+  const replies = config?.spokenReplies ?? VOICE_CONFIG_DEFAULTS.spokenReplies;
+  const setReply = (patch: NonNullable<VoiceConfigPatch["spokenReplies"]>) => void update({ spokenReplies: patch });
   const choice = config?.speech.voice ?? null;
   const speech = voice?.speech;
   const model = speech?.model;
@@ -255,6 +258,7 @@ export function SpokenReplies({ state, voice, replyMutes }: {
   const unlisted = choice && !choices.some(v => v.id === choice.id);
   const canDownload = model?.revision && (model.status === "missing" || model.status === "failed");
   const liveSample = speech?.job?.purpose === "audition" ? speech.job : null;
+  const canCancelSample = waitingForSpeed && !liveSample;
   // The config write is optimistic. Wait for its matching speech state before offering a sample.
   const resolved = config && speech ? resolveSpeechVoice(config, speech.catalog) : null;
   const pendingVoice = !!speech?.voice && optionValue(resolved?.voice ?? null) !== optionValue(speech.voice);
@@ -263,6 +267,8 @@ export function SpokenReplies({ state, voice, replyMutes }: {
   const canPlay = output?.available === true;
   const sampleReason = pendingVoice || !canPlay ? status : speech?.job?.purpose === "ask" ? "Wait for the spoken question to finish." : undefined;
   const playback = config?.speech.playback ?? true;
+  const speedIncrease = config?.speech.speedIncrease ?? VOICE_SPEECH_SPEED_INCREASE.default;
+  const speedLabel = speedIncrease === 0 ? "0% (Normal)" : `${speedIncrease}% faster`;
   const automatic = speech && (canPlay || output?.code === "speech_voice_unavailable" || output?.code === "speech_playback_off")
     ? resolveSpeechVoice(VOICE_CONFIG_DEFAULTS, speech.catalog).voice : null;
   const downloadSize = model?.totalBytes ? `${Number((model.totalBytes / 1_000_000).toFixed(1))} MB` : "";
@@ -294,16 +300,32 @@ export function SpokenReplies({ state, voice, replyMutes }: {
     } else {
       const request = new AbortController();
       auditionRequest.current = request;
-      const result = await api.auditionVoiceSpeech(request.signal);
-      auditionRequest.current = null;
-      if (request.signal.aborted) return;
-      if (!result.ok) setError(result.reason ?? result.error ?? "Could not play the sample.");
-      setSampleId(result.id);
+      const cancelled = new Promise<void>(resolve =>
+        request.signal.addEventListener("abort", () => resolve(), { once: true }));
+      setWaitingForSpeed(true);
+      try {
+        // The slider can queue another save while this sample waits.
+        let pendingSave: typeof speedSave.current;
+        do {
+          pendingSave = speedSave.current;
+          await Promise.race([pendingSave, cancelled]);
+          if (request.signal.aborted) return;
+        } while (pendingSave !== speedSave.current);
+        setWaitingForSpeed(false);
+        const result = await api.auditionVoiceSpeech(request.signal);
+        if (request.signal.aborted) return;
+        if (!result.ok) setError(result.reason ?? result.error ?? "Could not play the sample.");
+        setSampleId(result.id);
+      } finally {
+        setWaitingForSpeed(false);
+        auditionRequest.current = null;
+      }
     }
   }
   return (
     <section className="settings-group voice-spoken-replies" aria-labelledby="spoken-replies-title" data-anchor="voice/spoken-replies">
       <h3 className="settings-group-label" id="spoken-replies-title">Spoken replies</h3>
+      <OperatorName />
       <div className="kb-row">
         <div className="kb-row-text">
           <span className="kb-row-label">Speak replies aloud</span>
@@ -319,6 +341,21 @@ export function SpokenReplies({ state, voice, replyMutes }: {
                 onChange={e => void update({ speech: { playback: e.target.checked } })} aria-label="Speak replies aloud" />
             </label>
           </Tooltip>
+        </div>
+      </div>
+      <div className="kb-row" data-anchor={VOICE_SPEECH_SPEED_CONTROL.anchor}>
+        <div className="kb-row-text">
+          <label className="kb-row-label" htmlFor="speech-speed">{VOICE_SPEECH_SPEED_CONTROL.label}</label>
+          <span className="kb-row-desc">{VOICE_SPEECH_SPEED_CONTROL.description}</span>
+        </div>
+        <div className="kb-row-controls voice-speech-speed">
+          <Tooltip label={VOICE_SPEECH_SPEED_CONTROL.description}>
+            <input id="speech-speed" type="range" min={VOICE_SPEECH_SPEED_INCREASE.min}
+              max={VOICE_SPEECH_SPEED_INCREASE.max} value={speedIncrease} disabled={!config}
+              aria-valuetext={speedLabel}
+              onChange={e => { speedSave.current = update({ speech: { speedIncrease: e.target.valueAsNumber } }); }} />
+          </Tooltip>
+          <span aria-hidden="true">{speedLabel}</span>
         </div>
       </div>
       <div className="kb-row" data-anchor="voice/focus-spoken">
@@ -338,6 +375,22 @@ export function SpokenReplies({ state, voice, replyMutes }: {
           </Tooltip>
         </div>
       </div>
+      {announcements && <div role="group" aria-label="During a call" data-anchor="voice/hold-during-calls">
+        <SwitchRow label="Hold spoken replies during calls" checked={replies.holdDuringCalls} disabled={!config}
+          description="Nothing is spoken while a call is detected. Keep what would have been said and play it from the tray or Recently heard after the call. Off, those lines are dropped. On at first."
+          tooltip={replies.holdDuringCalls ? "Drop spoken replies that arrive during a call" : "Keep spoken replies that arrive during a call to play after it"}
+          onChange={checked => setReply({ holdDuringCalls: checked })} />
+      </div>}
+      {overlay && <div role="group" aria-label="Speaker display">
+        <SwitchRow label="Speaker overlay" checked={replies.speakerOverlay} disabled={!config}
+          description="Show the speaker’s call sign in the top right while a session or resident speaks."
+          tooltip="Show who is speaking on the dashboard"
+          onChange={checked => setReply({ speakerOverlay: checked })} />
+        <SwitchRow label="Live captions" checked={replies.liveCaptions} disabled={!config || !replies.speakerOverlay}
+          description="Show spoken words below the call sign while the overlay is on. Off by default."
+          tooltip="Display spoken words in the speaker overlay"
+          onChange={checked => setReply({ liveCaptions: checked })} />
+      </div>}
       {announcements && <InboxAnnouncements config={state.config} update={state.update} voice={voice} answerLength={answerLength} />}
       {announcements && inboxReplies && <RepliesInInbox config={state.config} update={state.update} mutes={replyMutes ?? []} />}
       <div className="kb-row voice-picker-row">
@@ -356,9 +409,13 @@ export function SpokenReplies({ state, voice, replyMutes }: {
               {unlisted && <option value={optionValue(choice)}>{choice.id}, not available</option>}
             </select>
           </Tooltip>
-          <Tooltip label={liveSample ? "Stop the current voice sample" : sampleReason ?? "Hear a sample in the selected voice"}>
-            <button className="btn btn-ghost" type="button" disabled={liveSample ? stopPending || liveSample.state === "stopping" : busy || !!sampleReason}
-              onClick={() => void perform(sample, liveSample ? setStopPending : setPickerPending)}>{liveSample ? "Stop" : "Play sample"}</button>
+          <Tooltip label={liveSample ? "Stop the current voice sample" : canCancelSample ? "Cancel the queued voice sample" : sampleReason ?? "Hear a sample in the selected voice"}>
+            <button className="btn btn-ghost" type="button"
+              disabled={liveSample ? stopPending || liveSample.state === "stopping" : !canCancelSample && (busy || !!sampleReason)}
+              onClick={() => {
+                if (canCancelSample) auditionRequest.current?.abort();
+                else void perform(sample, liveSample ? setStopPending : setPickerPending);
+              }}>{liveSample ? "Stop" : canCancelSample ? "Cancel sample" : "Play sample"}</button>
           </Tooltip>
         </div>
         <p className="kb-row-desc" id="spoken-voice-status" role="status">{status}</p>

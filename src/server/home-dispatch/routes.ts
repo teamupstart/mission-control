@@ -2,16 +2,23 @@ import type { Hono, MiddlewareHandler } from "hono";
 import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { checkToken } from "../auth.ts";
 import { requireFeature } from "../feature-flags/index.ts";
+import { catalogHandler } from "./catalog.ts";
 import { answersHandler } from "./answers.ts";
 import { sendHandler, transcriptHandler, transcriptStreamHandler } from "./chat.ts";
 import { configHandler } from "./config.ts";
 import { confirmDraftHandler, createDraftHandler, updateDraftHandler } from "./drafts.ts";
 import { inboxHandler } from "./inbox.ts";
+import { openAckStatusHandler } from "./open-acks.ts";
+import { openTargetsHandler } from "./open-targets.ts";
 import { intentAdoptHandler, intentEditHandler, intentReadHandler, intentStopAskingHandler } from "./intent.ts";
-import { launchContextHandler } from "./launch-context.ts";
+import { launchContextHandler, workerLaunchContextHandler } from "./launch-context.ts";
 import { dispatchOptionsHandler } from "./options.ts";
 import { readinessHandler } from "./readiness.ts";
-import { listResidentsHandler, residentActionHandler } from "./residents.ts";
+import { createProfileHandler, launchProfileHandler, listResidentsHandler, profileDefaultsHandler, residentActionHandler, rosterHandler } from "./residents.ts";
+import { endHandler, endPlanHandler } from "./session-end.ts";
+import { sessionListHandler, sessionStreamHandler } from "./session-list.ts";
+import { runHandler, runStatusHandler, type RunSeams } from "./run.ts";
+import { runWatchHandler } from "./run-watch.ts";
 import { registerSessionHandler } from "./sessions.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
@@ -28,6 +35,8 @@ export function registerHomeDispatchRoutes(
   app: Hono,
   deps: HomeDispatchDeps,
   requireLoopback: MiddlewareHandler,
+  /** The dashboard's own dispatch checks and task filing, which `mctl run` goes through. */
+  run: RunSeams,
 ): void {
   const requireToken: MiddlewareHandler = async (c, next) => {
     if (!checkToken(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
@@ -36,6 +45,16 @@ export function registerHomeDispatchRoutes(
   app.use("/dispatch/*", requireLoopback, requireFeature(HEADLESS_MODE_FLAG_ID), requireToken);
 
   app.post("/dispatch/sessions", registerSessionHandler(deps));
+  app.get("/dispatch/sessions", sessionListHandler(deps));
+  app.get("/dispatch/sessions/stream", sessionStreamHandler(deps));
+  app.post("/dispatch/run", runHandler(deps, run));
+  app.get("/dispatch/runs/:taskId", runStatusHandler(deps));
+  app.get("/dispatch/runs/:taskId/events", runWatchHandler(deps));
+  app.get("/dispatch/sessions/:id/end-plan", endPlanHandler(deps, app));
+  app.post("/dispatch/sessions/:id/end", endHandler(deps, app));
+  app.get("/dispatch/catalog/:name", catalogHandler(deps));
+  app.get("/dispatch/open-targets", openTargetsHandler(deps));
+  app.get("/dispatch/open-acks/:nonce", openAckStatusHandler(deps));
   app.get("/dispatch/inbox", inboxHandler(deps));
   app.post("/dispatch/answers", answersHandler(deps));
   app.get("/dispatch/config", configHandler(deps));
@@ -45,10 +64,15 @@ export function registerHomeDispatchRoutes(
   app.post("/dispatch/drafts/:id/confirm", confirmDraftHandler(deps));
   app.get("/dispatch/readiness", readinessHandler(deps));
   app.get("/dispatch/residents", listResidentsHandler(deps, app));
+  app.get("/dispatch/residents/profile-defaults", profileDefaultsHandler(deps, app));
+  app.get("/dispatch/residents/profiles", rosterHandler(deps, app));
+  app.post("/dispatch/residents/profiles", createProfileHandler(deps, app));
+  app.post("/dispatch/residents/profiles/:id/launch", launchProfileHandler(deps, app));
   app.post("/dispatch/residents/:runId/:action", residentActionHandler(deps, app));
   app.get("/dispatch/tasks/:taskId/transcript", transcriptHandler(deps, app));
   app.get("/dispatch/tasks/:taskId/transcript/stream", transcriptStreamHandler(deps, app));
   app.get("/dispatch/tasks/:taskId/launch-context", launchContextHandler(deps, app));
+  app.get("/dispatch/workers/:workerSessionId/launch-context", workerLaunchContextHandler(deps, app));
   app.post("/dispatch/tasks/:taskId/send", sendHandler(deps, app));
   app.get("/dispatch/tasks/:taskId/intent", intentReadHandler(deps));
   app.post("/dispatch/tasks/:taskId/intent", intentEditHandler(deps));

@@ -6,6 +6,7 @@ import { FeatureFlagsContext } from "./useFeatureFlag.ts";
 import { ModelCatalogProvider } from "./model-catalog.tsx";
 
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
+import { availableCardCategory, type WhatsNewCard } from "@shared/whats-new.ts";
 import type { Stall } from "@shared/stall.ts";
 import { useNow } from "./useNow.ts";
 import { anyAwaiting, awaitingSessionIds, keepAwaitingIds, NO_AWAITING_SESSIONS } from "./lib/awaiting.ts";
@@ -15,8 +16,9 @@ import { useVoiceSurface, VoiceCardOutlet, voicePortal } from "./components/Voic
 import { VoiceCardHost } from "./components/VoiceCardHost.tsx";
 import { launchResident } from "./residents/launch.ts";
 import { VoiceIndicator, VoiceWindowProvider } from "./components/VoiceIndicators.tsx";
-import { VOICE_FLAG, voiceCapable, voiceCardsShowCallSigns, voiceCardsShowSpokenNames } from "@shared/voice.ts";
-import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { VOICE_FLAG, VOICE_FORM_FILL_FLAG, voiceCapable, voiceCardsShowCallSigns, voiceCardsShowSpokenNames } from "@shared/voice.ts";
+import { SpeakerOverlay } from "./components/SpeakerOverlay.tsx";
+import { SPEAKER_OVERLAY_FLAGS, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG, type VoiceReplyItem } from "@shared/voice-replies.ts";
 import { replyDraftKey, type InboxReplyControls } from "./components/ReplyCard.tsx";
 import { mutedAuthorKeys, replyTarget, reportToRead, type ReportItem as AgentReport } from "@shared/reports.ts";
@@ -24,6 +26,7 @@ import type { ReportEntryControls } from "./lib/sessionReports.ts";
 import { clearReportDraft } from "./lib/reportDrafts.ts";
 import { ResidentNamesContext } from "./lib/agent-names.ts";
 import { LiveSessionsContext } from "./lib/inbox-subject.ts";
+import { useVoiceForms } from "./lib/voice-forms.ts";
 import { useVoiceOpenCards, VoiceAnswersContext } from "./lib/voice-open-cards.ts";
 import { VoiceHintsContext } from "./lib/agent-names.ts";
 import { NO_SPOKEN_NAMES, VoiceRosterContext } from "./lib/voice-roster.ts";
@@ -64,7 +67,7 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { AchievementsPage } from "./achievements/AchievementsPage.tsx";
 import { achievementsShown } from "@shared/achievements.ts";
 import { isAchievementsRoute } from "./achievements/telemetry.ts";
@@ -109,6 +112,7 @@ import { RequeueModal } from "./components/RequeueModal.tsx";
 import { ReportPanel } from "./components/ReportPanel.tsx";
 import { RecurringMissionsPanel } from "./components/RecurringMissionsPanel.tsx";
 import { AwayDigestCard } from "./components/AwayDigestCard.tsx";
+import { SETUP_TOURS_ANCHOR } from "@shared/settings-controls.ts";
 import { SettingsPage } from "./components/SettingsPage.tsx";
 import {
   DEFAULT_SETTINGS_CATEGORY,
@@ -258,6 +262,7 @@ import { useUpdateDialog } from "./useUpdateDialog.ts";
 import { UpdateBanner } from "./components/UpdateBanner.tsx";
 import { UpdateDialog } from "./components/UpdateDialog.tsx";
 import { SettingsRestoredBanner } from "./components/SettingsRestoredBanner.tsx";
+import { WhatsNew } from "./components/WhatsNew.tsx";
 import { SetupBanner } from "./components/SetupBanner.tsx";
 import { StorageBanner, useStorageNotifications } from "./components/StorageBanner.tsx";
 import { OrganizationTelemetryNotice } from "./components/OrganizationTelemetryNotice.tsx";
@@ -265,6 +270,7 @@ import { useSetupChecks } from "./useSetupChecks.ts";
 import { useGuidedDispatch } from "./lib/guided-dispatch.ts";
 import { activateDeleteShortcut, deleteShortcutMatchesChord } from "./lib/delete-shortcut.ts";
 import { GuidedTourController } from "./tour/GuidedTourController.tsx";
+import { OperatorNamePrompt } from "./components/OperatorName.tsx";
 import { TourPicker } from "./components/TourPicker.tsx";
 import { TourPreferenceNotice } from "./components/TourPreferenceNotice.tsx";
 import { tourCatalog } from "./tour/catalog.ts";
@@ -445,12 +451,14 @@ export function App(): React.JSX.Element {
     fleetCost,
     lineSummary,
     featureFlags,
+    whatsNew,
+    removeWhatsNewCard,
     subscribeFeatureFlags,
     shaping,
     subscribeShaping,
     shapingSignIns,
     voice,
-    voiceCards, voiceAnswers, openVoiceQuestion, consumeVoiceQuestion, voiceWindowId,
+    voiceCards, voiceAnswers, openVoiceQuestion, consumeVoiceQuestion, voiceWindowId, daemonClockSample,
     fadingVoiceCards,
     setVoiceCardRetention,
     dismissVoiceCard,
@@ -473,6 +481,7 @@ export function App(): React.JSX.Element {
     residentRuns,
     connected,
     hasSnapshot,
+    hasLiveSnapshot,
     sessionTransfers,
     latestSessionTransfer,
   } = useEventStream();
@@ -499,8 +508,9 @@ export function App(): React.JSX.Element {
     useWorkflowRoute(workflowDirty);
   const spokenNames = resolveFeatureFlag(VOICE_FLAG, featureFlags);
   // Voice replies in the inbox: effective only with Voice addressing and spoken announcements on.
-  const repliesOn = spokenNames && resolveFeatureFlag(VOICE_SPOKEN_REPLIES_FLAG, featureFlags)
-    && resolveFeatureFlag(VOICE_INBOX_REPLIES_FLAG, featureFlags);
+  const announcementsOn = spokenNames && resolveFeatureFlag(VOICE_SPOKEN_REPLIES_FLAG, featureFlags);
+  const repliesOn = announcementsOn && resolveFeatureFlag(VOICE_INBOX_REPLIES_FLAG, featureFlags);
+  const speakerOverlayOn = spokenNames && SPEAKER_OVERLAY_FLAGS.every(id => resolveFeatureFlag(id, featureFlags));
   // The initial flag defaults precede the snapshot, including on an enabled shell deep link.
   // Voice practice rides the same flag: it exists only while voice does.
   const disabledVoiceRoute = (requestedRoute.page === "voice-card" || requestedRoute.page === "voice-practice")
@@ -511,6 +521,18 @@ export function App(): React.JSX.Element {
   const achievementsFlag = resolveFeatureFlag(ACHIEVEMENTS_FLAG_ID, featureFlags);
   const disabledAchievementsRoute = requestedRoute.page === "achievements" && hasSnapshot && !achievementsFlag;
   const route = disabledVoiceRoute || disabledAchievementsRoute ? VOICE_DISABLED_ROUTE : requestedRoute;
+  // A successful acknowledgment can remove the card via SSE before its HTTP response.
+  const currentRoute = useRef(route);
+  useLayoutEffect(() => { currentRoute.current = route; }, [route]);
+  // A flag frame can precede the HTTP response but still be waiting for React to render.
+  const confirmedFlags = useRef(featureFlags);
+  useLayoutEffect(() => subscribeFeatureFlags(config => {
+    confirmedFlags.current = config;
+  }), [subscribeFeatureFlags]);
+  function canOpenCardShortcut(card: WhatsNewCard, category: SettingsCategoryId) {
+    return currentRoute.current === route && parseMissionRoute(window.location.hash).page === "fleet"
+      && hasLiveSnapshot() && availableCardCategory(card, confirmedFlags.current) === category;
+  }
   useEffect(() => {
     if (disabledVoiceRoute || disabledAchievementsRoute) replace({ page: "fleet" });
   }, [disabledVoiceRoute, disabledAchievementsRoute, replace]);
@@ -623,7 +645,10 @@ export function App(): React.JSX.Element {
   // Storage's size and free-space warnings, as a desktop notification when the operator asked.
   useStorageNotifications(storageHealth);
   const voiceHints = spokenNames && !!voice && voice.mode !== "off";
-  useVoiceOpenCards(voiceHints && connected ? voiceWindowId : undefined, route.page !== "voice-card");
+  const formClient = useVoiceForms(voiceHints && connected && resolveFeatureFlag(VOICE_FORM_FILL_FLAG, featureFlags)
+    && route.page !== "voice-card" && route.page !== "voice-practice"
+    && voice.mode !== "muted" && voice.mode !== "unavailable" ? voiceWindowId : undefined);
+  useVoiceOpenCards(voiceHints && connected ? voiceWindowId : undefined, route.page !== "voice-card", formClient?.available);
   const [reviewRequest, setReviewRequest] = useState<{ sessionId: string; questionId?: string } | null>(null);
   const reviewSessionId = reviewRequest?.sessionId ?? null;
   const setReviewSessionId = useCallback((sessionId: string | null) => {
@@ -1533,8 +1558,9 @@ export function App(): React.JSX.Element {
   // from any page, and `DispatchSettingsPanel` and the dispatch modal's header switch read
   // the same module-level store, so this is a third reader of one value rather than a copy.
   const [guidedDispatch, setGuidedDispatch] = useGuidedDispatch();
-  const { showToursOnStartup, announcedTours } = useUiConfig();
+  const { showToursOnStartup, announcedTours, namePromptSeen } = useUiConfig();
   const tourPreferenceHydrated = useUiConfigHydrated();
+  const namePromptPending = tourPreferenceHydrated && !namePromptSeen && !standalone;
   // A tour that needs a preview (voice practice needs voice) is listed only while it is on.
   const catalog = useMemo(
     () => tourCatalog(availableTourEntries({ voice: spokenNames })),
@@ -1945,7 +1971,12 @@ export function App(): React.JSX.Element {
       startupTourHandled.current = true;
       return true;
     }
-    const snapshot: TourSnapshot = { route, layout, selectedId, boardOpen, filter, lineDrawer };
+    // A tour that returns to its launcher remounts Setup. Open the gallery before
+    // restoring keyboard focus. Tours with an explicit exit still hand over that page.
+    const origin = route.page === "settings" && route.category === "setup"
+      && focus.element?.closest(`[data-anchor="${SETUP_TOURS_ANCHOR}"]`)
+      ? { ...route, anchor: SETUP_TOURS_ANCHOR } : route;
+    const snapshot: TourSnapshot = { route: origin, layout, selectedId, boardOpen, filter, lineDrawer };
     if (!navigate(tourEntry(tourId).entryRoute)) return false;
     const starter = tourStarters[tourId];
     const run: TourRun = {
@@ -1981,7 +2012,7 @@ export function App(): React.JSX.Element {
       // dialog must not open past an opt-out for a debt another window has since settled.
       announcing: owedTourAnnouncement() !== null,
       hasTours: catalog.length > 0,
-      busy: overlaysRef.current.anyOpen || activeTour !== null,
+      busy: namePromptPending || overlaysRef.current.anyOpen || activeTour !== null,
     });
     if (decision === "settle") startupTourHandled.current = true;
     if (decision === "wait") {
@@ -2011,6 +2042,7 @@ export function App(): React.JSX.Element {
     announcedTours,
     catalog,
     hasSnapshot,
+    namePromptPending,
     openTourPicker,
     overlays.anyOpen,
     owedTourAnnouncement,
@@ -2716,6 +2748,24 @@ export function App(): React.JSX.Element {
     if (!voiceFocusFleet.current.some((s) => s.id === sessionId)) setFilter("");
     openSessionOnFleet(sessionId);
   }, [openSessionOnFleet]);
+  // `mctl open` links here (`#/fleet?session=` or `#/fleet?task=`). The item is acted on once the
+  // stream has delivered it, then the address goes back to plain `#/fleet` so a reload or Back does
+  // not reopen it. A link to an item this daemon does not hold stays in the address and does nothing.
+  const fleetLinkSession = route.page === "fleet" ? route.session : undefined;
+  const fleetLinkTask = route.page === "fleet" ? route.task : undefined;
+  // Like the routes `mctl open` reads, the links it prints are headless mode's: with the flag off
+  // a link is left in the address and does nothing.
+  const headlessModeOn = resolveFeatureFlag(HEADLESS_MODE_FLAG_ID, featureFlags);
+  useEffect(() => {
+    if (!headlessModeOn) return;
+    if (fleetLinkSession !== undefined && sessions.some((s) => s.id === fleetLinkSession)) {
+      openSessionFromDock(fleetLinkSession);
+      replace({ page: "fleet" });
+    } else if (fleetLinkTask !== undefined && tasks.some((t) => t.id === fleetLinkTask)) {
+      openTaskEditor(fleetLinkTask);
+      replace({ page: "fleet" });
+    }
+  }, [headlessModeOn, fleetLinkSession, fleetLinkTask, sessions, tasks, openSessionFromDock, openTaskEditor, replace]);
   // Copilot's footer hands ongoing work to Sidekick (R2.2): open its live session, or launch it
   // through the dashboard's own Launch, the click that can give it its session-control grant.
   // Copilot never launches Sidekick itself.
@@ -4962,8 +5012,8 @@ export function App(): React.JSX.Element {
       // The Console's stage dock is a row of ordinary buttons, so Tab and Shift+Tab move along
       // it natively. Without this they would act as they do on a rail row: Tab dives into the
       // reader and Shift+Tab cycles the selected session's permission mode, so a keyboard could
-      // never get from Intake to Backlog. The achievement ribbon's View and dismiss buttons are
-      // reached the same way.
+      // never get from Intake to Backlog. The achievement ribbon and What's new cards
+      // also rely on native Tab order between their buttons.
       // In the Idle preview, Tab enters a section's controls and rows natively.
       // Once a row has focus, Tab and Shift+Tab keep their session shortcuts.
       const inIdleSections = Boolean(target?.closest(".has-idle-sections"));
@@ -4974,7 +5024,10 @@ export function App(): React.JSX.Element {
         return;
       }
       if ((chord === "Tab" || chord === "shift+Tab") && (
-        target?.closest(".line-dock, .voice-card, .voice-card-surface, .unlock-ribbon") || (inIdleSections && !target?.closest(".rail-row"))
+        target?.closest(".line-dock, .voice-card, .voice-card-surface, .unlock-ribbon, .whats-new") ||
+        // Let focus reach the first card through the top bar and any intervening banners.
+        target?.closest(":is(.topbar, .app-banner):has(~ .whats-new)") ||
+        (inIdleSections && !target?.closest(".rail-row"))
       )) return;
 
       if (readerSession && !typing) {
@@ -5820,6 +5873,17 @@ export function App(): React.JSX.Element {
           onReload={() => window.location.reload()}
         />
         <SetupBanner view={setup.view} onDismiss={setup.dismissBanner} />
+        {route.page === "fleet" && whatsNew.length > 0 && (
+          <WhatsNew
+            cards={whatsNew}
+            shortcutsReady={connected && hasSnapshot}
+            canOpenShortcut={canOpenCardShortcut}
+            onAcknowledged={(card, category) => {
+              removeWhatsNewCard(card.id);
+              if (category && canOpenCardShortcut(card, category)) navigate({ page: "settings", category });
+            }}
+          />
+        )}
         <FleetPauseBanner />
         <StorageBanner health={storageHealth} />
         <OrganizationTelemetryNotice
@@ -6076,6 +6140,7 @@ export function App(): React.JSX.Element {
               worktreesRevision={worktreesRevision}
               workflowSummaries={workflowSummaries}
               onOpenPalette={openPalette}
+              tours={catalog}
               onBrowseTours={() => openTourPicker()}
               onStartTour={(tourId) => {
                 startTour(tourId, captureFocusBookmark(document.activeElement));
@@ -6417,6 +6482,8 @@ export function App(): React.JSX.Element {
                 stores={paletteStores}
               />
 
+              <OperatorNamePrompt pending={namePromptPending && !activeTour && !tourPickerOpen
+                && overlays.onlyOpen(OVERLAY_IDS.operatorName)} />
               {tourPickerOpen && (
                 <TourPicker entries={catalog} featuredId={tourPickerFeatured} enabled={showToursOnStartup}
                   hydrated={tourPreferenceHydrated} saving={tourPreferenceSaving}
@@ -6664,9 +6731,14 @@ export function App(): React.JSX.Element {
         )}
         <VoiceIndicator id="floating" />
         <VoiceIndicator id="status-line" />
+        {connected && hasSnapshot && speakerOverlayOn && voice && <SpeakerOverlay key={voice.modeVersion?.source} voice={voice}
+          daemonClockSample={daemonClockSample} />}
         </>}
         <DispatchLayer
           opening={dispatchOpening}
+          formClient={!activeTour && !dispatchRefusal && (!dispatchRequest || (dispatchRequest.kind === "new" && !dispatchRequest.followUp))
+            && (!overlays.anyOpen || overlays.onlyOpen(OVERLAY_IDS.dispatch)) ? formClient : undefined}
+          onVoiceOpen={openDispatch}
           suspended={standalone}
           repairFollowUpId={dispatchRequest?.kind === "repair-follow-up" ? dispatchRequest.followUp.id : undefined}
           tasks={tasks}
@@ -6674,6 +6746,7 @@ export function App(): React.JSX.Element {
           personas={personas}
           workflowSummaries={workflowSummaries}
           foremanEnabled={foreman.config?.enabled ?? false}
+          backlogTrust={backlogTrust}
           harnessesRevision={harnessesRevision}
           stackingDefault={settingsStatus?.shipping.stacking}
           pipelinesRevision={

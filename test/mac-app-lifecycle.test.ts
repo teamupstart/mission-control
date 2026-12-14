@@ -84,6 +84,20 @@ test("preflight finds submitted shell respawners and gives an exact quoted booto
   assert.ok(!f.calls.some((call) => call.includes("bootout")));
 });
 
+test("the background service's own jobs are not a launch conflict, but a lookalike or another job still is", async () => {
+  for (const [label, env, expected] of [
+    ["com.mission-control.daemon", "MISSION_BACKGROUND_SERVICE => 1", []],
+    ["com.mission-control.foreman", "MISSION_BACKGROUND_SERVICE => 1", []],
+    ["com.mission-control.daemon", "PATH => /usr/bin", ["com.mission-control.daemon"]],
+    ["com.mission-control.recovery", "MISSION_BACKGROUND_SERVICE => 1", ["com.mission-control.recovery"]],
+  ] as const) {
+    const f = fixture();
+    f.outputs.set("list", "PID\tStatus\tLabel\n42\t0\t" + label + "\n");
+    f.outputs.set("print gui/501/" + label, "type = LaunchAgent\nprogram = " + binary + "\nenvironment = {\n " + env + "\n}\n");
+    assert.deepEqual((await inspectAppLaunch(bundle, f.ops)).jobs, expected, label + " with " + env);
+  }
+});
+
 test("only a registered runningboard application job is exempt, not a lookalike label", async () => {
   const f = fixture();
   const label = "application.com.mission-control.app.1.2";

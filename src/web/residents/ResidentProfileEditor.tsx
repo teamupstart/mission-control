@@ -1,6 +1,7 @@
 import { ResidentState } from "./ResidentState.tsx";
 import { useContext, useEffect, useState } from "react";
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
+import { RESIDENT_LOOP_SETTINGS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { FeatureFlagsContext } from "../useFeatureFlag.ts";
 import { residentModelSpendAvailable } from "@shared/resident-spend.ts";
@@ -325,6 +326,10 @@ export function ResidentProfileEditor({
   }
 
   const title = draft.identity.name.trim() || (profile ? profile.name : "New resident");
+  const liveSchedule = resolveFeatureFlag(RESIDENT_LOOP_SETTINGS_FLAG_ID, featureFlags);
+  const editTiming = liveSchedule
+    ? "Active hours and wake cadence apply on save. Other edits apply at the next launch."
+    : "Edits apply at the next launch.";
   return (
     <section ref={tourEditorRef} className="resident-editor resident-profile-editor" aria-label={profile ? `Resident profile ${profile.name}` : "New resident profile"}>
       <header className="resident-editor-head">
@@ -332,9 +337,9 @@ export function ResidentProfileEditor({
           <h3>{title}</h3>
           <p className="resident-editor-meta">
             {readOnly && base
-              ? `Built-in · revision ${base.revision}. Updated with Mission Control.`
+              ? `Built-in · revision ${base.revision}.${liveSchedule ? "" : " Updated with Mission Control."}`
               : base
-              ? `Revision ${base.revision}${dirty ? " · unsaved changes" : ""}. Edits apply at the next launch.`
+              ? `Revision ${base.revision}${dirty ? " · unsaved changes" : ""}. ${editTiming}`
               : "Not saved yet."}
           </p>
         </div>
@@ -402,9 +407,9 @@ export function ResidentProfileEditor({
       </header>
       {readOnly && (
         <p className="resident-builtin-note">
-          {profile?.name ?? "This resident"} ships with Mission Control and is read-only. Upgrading
-          Mission Control updates it; a running resident keeps the revision it launched with until
-          you restart it on the new profile. Duplicate it to make a copy you can edit.
+          {liveSchedule
+            ? "This editor is read-only. A running resident can update its own active hours and wake cadence through mission_settings. Duplicate this profile to edit a copy."
+            : `${profile?.name ?? "This resident"} ships with Mission Control and is read-only. Upgrading Mission Control updates it; a running resident keeps the revision it launched with until you restart it on the new profile. Duplicate it to make a copy you can edit.`}
         </p>
       )}
       {archivedElsewhere && (

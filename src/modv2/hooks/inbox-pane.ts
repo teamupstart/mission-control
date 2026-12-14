@@ -160,7 +160,7 @@ export function toggleInboxSheet(): boolean | null {
   return controller?.toggleSheet() ?? null;
 }
 
-/** Tells the pane the `modv2-keys` flag as a registration just answered it. */
+/** Tells the pane the Headless mode flag as a registration just answered it. */
 export function setInboxShortcuts(on: boolean): void {
   controller?.setShortcuts(on);
 }

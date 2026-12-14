@@ -1,14 +1,18 @@
+import { WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
+import { PullRequestDraftScopeSchema, PullRequestDraftCandidateSchema, PullRequestWritingSchema } from "@shared/pull-request-writing.ts";
+import { writingDigest } from "../pull-request-writing-digest.ts";
 import { externalOwnsReview } from "./external-binding.ts";
 import { repositoryProbeEvidence, readRepositoryProbeEvidence } from "./repository-probe-evidence.ts";
 import { PREPARATION_GATE_SQL, RESUMPTION_INDEX } from "./resumption-query.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, INSPECTOR_SEVERITIES } from "@shared/inspector-review.ts";
 import type { ReviewComparison } from "./review-comparison.ts";
-import type { EvidenceRef, WorkflowRetentionMode } from "@shared/workflow.ts";
+import type { EvidenceRef, PersonaVerdict, WorkflowJudgeRepairPolicy, WorkflowRetentionMode } from "@shared/workflow.ts";
 import type { PersonaWorkloadRequest, PersonaWorkloadEvent } from "@shared/repository-access.ts";
 import { PersonaVerdictSchema, SpendReportSchema } from "@shared/protocol.ts";
 import { canOfferEvidenceRecovery, recoveryFromFrozenEvidence } from "./evidence-recovery.ts";
 import {
-  WORKFLOW_RETENTION_MODES, WORKFLOW_RUN_STATUSES,
+  DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY, WORKFLOW_RETENTION_MODES, WORKFLOW_RUN_STATUSES,
   workflowRunIsOpen, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector,
   workflowNodeReadsRepository, workflowRequiresRepositoryCapture,
 } from "@shared/workflow.ts";
@@ -52,6 +56,7 @@ import {
   SessionActionSnapshotSchema,
   PublishedWorkflowGraphSchema,
   WorkflowBindingDefaultsSchema,
+  WorkflowJudgeRepairPolicySchema,
   WorkflowCommandArgvSchema,
   WorkflowCompletionPolicySchema,
   WorkflowDraftGraphSchema,
@@ -158,6 +163,7 @@ import {
   workflowInspectorGateNeedsFreshReview,
   workflowInspectorOnlyRepair,
   workflowRoundLimitParkedPhase,
+  workflowJudgeRepairBlock,
   workflowCaptureFailure,
   isRepositoryCaptureSpaceCode,
   decodeWorkflowRunLifecycle,
@@ -630,6 +636,7 @@ export const WORKFLOW_TABLES = [
   "workflow_expired_submission_receipts",
   "workflow_expired_review_owners",
   "workflow_runs",
+  "workflow_recovery_notes",
   "workflow_submissions",
   "workflow_repository_artifacts",
   "workflow_repository_manifest_objects",
@@ -1505,12 +1512,15 @@ const WorkflowBindingRowSchema = z.object({
   delivery_mode: z.enum(WORKFLOW_DELIVERY_MODES),
   state: z.enum(WORKFLOW_BINDING_STATES),
   max_repair_rounds: integer.min(WORKFLOW_LIMITS.repairRoundsMin).max(WORKFLOW_LIMITS.repairRoundsMax),
+  judge_repair_policy_json: nullableText.optional(),
   created_at: integer,
   updated_at: integer,
 });
 
 export function parseWorkflowBindingRow(value: unknown): WorkflowBinding {
   const row = parseShape("workflow_bindings", WorkflowBindingRowSchema, value);
+  const judgeRepairPolicy = parseNullableJson("workflow_bindings", row.id, "judge_repair_policy_json",
+    row.judge_repair_policy_json ?? null, WorkflowJudgeRepairPolicySchema, 1024);
   return {
     id: row.id,
     workflowVersionId: row.workflow_version_id,
@@ -1525,6 +1535,7 @@ export function parseWorkflowBindingRow(value: unknown): WorkflowBinding {
     deliveryMode: row.delivery_mode,
     state: row.state,
     maxRepairRounds: row.max_repair_rounds,
+    ...(judgeRepairPolicy ? { judgeRepairPolicy } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -2920,6 +2931,7 @@ export interface WorkflowBindingInsert {
   triggerMode: WorkflowBinding["triggerMode"];
   deliveryMode: WorkflowBinding["deliveryMode"];
   maxRepairRounds: number;
+  judgeRepairPolicy?: WorkflowJudgeRepairPolicy | null;
   now: number;
 }
 
@@ -3300,46 +3312,51 @@ function coverageSchemaReason(error: unknown): string {
  * verification it was captured for. So an unknown episode leaves provenance alone; only a known
  * one moves it.
  */
-/** One `workflow_builtin_round_limits` row, read. A null count is a reset to the shipped value. */
+/** Null fields follow the defaults in the installed build. */
 interface BuiltinRoundLimit {
   maxRepairRounds: number | null;
+  judgeRepairPolicy: WorkflowJudgeRepairPolicy | null;
   updatedAt: number;
 }
 
-/**
- * The built-in with the operator's round limit applied to its definition and to every version.
- *
- * Every version, not only the current one, because the setting answers "how many repair
- * rounds does this workflow get" and a new binding may pin any of them. The versions'
- * graphs, policies and other binding defaults are untouched. A limit equal to what this
- * build ships is no change at all, so the built-in comes back exactly as shipped.
- */
+/** Apply installation defaults to binding reads without editing the immutable catalog. */
+const BUILTIN_WORKFLOWS_FOR_BINDING = BUILTIN_WORKFLOWS.map(({ definition, versions }) => {
+  const { maxRepairRounds, judgeRepairPolicy } = definition.bindingDefaults;
+  return {
+    definition,
+    versions: versions.map((version) => ({
+      ...version,
+      bindingDefaults: { ...version.bindingDefaults, maxRepairRounds, judgeRepairPolicy },
+    })),
+  };
+});
+
+/** New bindings can pin any version of a built-in, so all versions offer the same limits. */
 function withBuiltinRoundLimit(
   builtin: BuiltinWorkflow,
   limit: BuiltinRoundLimit | undefined,
 ): BuiltinWorkflow {
-  const shippedMaxRepairRounds = builtin.definition.bindingDefaults.maxRepairRounds;
   if (!limit) return builtin;
-  // A reset, or a value a later build now ships: the shipped built-in, still dated by the
-  // change, so an editor that refetches after a reset sees a newer definition than it holds.
-  if (limit.maxRepairRounds === null || limit.maxRepairRounds === shippedMaxRepairRounds) {
-    return {
-      ...builtin,
-      definition: { ...builtin.definition, updatedAt: Math.max(builtin.definition.updatedAt, limit.updatedAt) },
-    };
-  }
-  const rounds = limit.maxRepairRounds;
-  const withRounds = <T extends { bindingDefaults: WorkflowDefinition["bindingDefaults"] }>(item: T): T => ({
+  const defaults = builtin.definition.bindingDefaults;
+  const shippedJudge = defaults.judgeRepairPolicy ?? DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY;
+  const roundsChanged = limit.maxRepairRounds !== null && limit.maxRepairRounds !== defaults.maxRepairRounds;
+  const judgeChanged = limit.judgeRepairPolicy !== null && !isDeepStrictEqual(limit.judgeRepairPolicy, shippedJudge);
+  const applyLimits = <T extends { bindingDefaults: WorkflowDefinition["bindingDefaults"] }>(item: T): T => ({
     ...item,
-    bindingDefaults: { ...item.bindingDefaults, maxRepairRounds: rounds },
+    bindingDefaults: {
+      ...item.bindingDefaults,
+      ...(roundsChanged ? { maxRepairRounds: limit.maxRepairRounds! } : {}),
+      ...(judgeChanged ? { judgeRepairPolicy: limit.judgeRepairPolicy! } : {}),
+    },
   });
   return {
     definition: {
-      ...withRounds(builtin.definition),
+      ...applyLimits(builtin.definition),
       updatedAt: Math.max(builtin.definition.updatedAt, limit.updatedAt),
-      shippedMaxRepairRounds,
+      ...(roundsChanged ? { shippedMaxRepairRounds: defaults.maxRepairRounds } : {}),
+      ...(judgeChanged ? { shippedJudgeRepairPolicy: shippedJudge } : {}),
     },
-    versions: builtin.versions.map(withRounds),
+    versions: roundsChanged || judgeChanged ? builtin.versions.map(applyLimits) : builtin.versions,
   };
 }
 
@@ -3394,6 +3411,22 @@ export type WorkflowResumptionFailureStreak = z.infer<typeof WorkflowResumptionF
 
 type FinishedRunCursor = { completedAt: number; id: string };
 
+const PullRequestCandidateCheckoutSchema = z.object({ headOid: z.string().min(1).nullable(), treeOid: z.string().min(1) });
+const StagedPullRequestCandidateSchema = z.object({
+  candidate: PullRequestDraftCandidateSchema,
+  candidateCheckout: PullRequestCandidateCheckoutSchema,
+});
+const StoredPullRequestWritingPinSchema = PullRequestDraftScopeSchema.extend({
+  episode: z.string(),
+  writing: PullRequestWritingSchema,
+});
+const StoredPullRequestDraftSchema = z.union([
+  StoredPullRequestWritingPinSchema.extend({ candidate: z.undefined().optional(), candidateCheckout: z.undefined().optional() }),
+  StoredPullRequestWritingPinSchema.extend(StagedPullRequestCandidateSchema.shape),
+]);
+type StoredPullRequestDraft = z.infer<typeof StoredPullRequestDraftSchema>;
+export type PullRequestCandidateCheckout = z.infer<typeof PullRequestCandidateCheckoutSchema>;
+
 export class WorkflowStore {
   private compactionCursor?: FinishedRunCursor;
   private deletionCursor?: FinishedRunCursor;
@@ -3422,7 +3455,7 @@ export class WorkflowStore {
     private readonly builtins: readonly Persona[] = BUILTIN_PERSONAS,
     /** Injectable for the same reason `builtins` is: the merge rules are provable on a
      * fabricated catalog, so they do not depend on what the shipped graph happens to say. */
-    private readonly builtinWorkflows: readonly BuiltinWorkflow[] = BUILTIN_WORKFLOWS,
+    private readonly builtinWorkflows: readonly BuiltinWorkflow[] = BUILTIN_WORKFLOWS_FOR_BINDING,
     private readonly builtinActions: readonly SessionAction[] = BUILTIN_SESSION_ACTIONS,
     /**
      * Which completion adapters this build can EXECUTE. Injectable for the reason the two
@@ -4819,25 +4852,25 @@ export class WorkflowStore {
         || (rounds !== null && (!Number.isInteger(rounds)
           || rounds < WORKFLOW_LIMITS.repairRoundsMin
           || rounds > WORKFLOW_LIMITS.repairRoundsMax))) continue;
-      out.set(row.workflow_id, { maxRepairRounds: rounds, updatedAt });
+      let judgeRepairPolicy: WorkflowJudgeRepairPolicy | null = null;
+      try {
+        judgeRepairPolicy = parseNullableJson("workflow_builtin_round_limits", row.workflow_id,
+          "judge_repair_policy_json", typeof row.judge_repair_policy_json === "string" ? row.judge_repair_policy_json : null,
+          WorkflowJudgeRepairPolicySchema, 1024);
+      } catch (error) {
+        diagnose(error);
+      }
+      out.set(row.workflow_id, { maxRepairRounds: rounds, judgeRepairPolicy, updatedAt });
     }
     return out;
   }
 
-  /**
-   * Change the one setting a built-in workflow lets an operator change in place.
-   *
-   * Everything else about a built-in stays read-only, and nothing here can reach it: the only
-   * input is a round count. `null`, or the value this build ships, stores a NULL count so the
-   * built-in follows the shipped value again, including when a later build changes it, while
-   * the row keeps dating the definition with the time of the reset. The new
-   * value is what every NEW binding of any of its versions starts from; a binding or run that
-   * already exists keeps the budget it copied when it was created.
-   */
+  /** An omitted judge policy preserves the stored override for clients that only set total rounds. */
   setBuiltinRoundLimit(
     id: string,
     maxRepairRounds: number | null,
     updatedAt = Date.now(),
+    judgeRepairPolicy?: WorkflowJudgeRepairPolicy | null,
   ): WorkflowStoreWrite {
     return this.mutate((): WorkflowStoreWrite => {
       const shipped = this.builtinWorkflows.find((builtin) => builtin.definition.id === id);
@@ -4850,13 +4883,18 @@ export class WorkflowStore {
       const stored = maxRepairRounds === shipped.definition.bindingDefaults.maxRepairRounds
         ? null
         : maxRepairRounds;
+      const storedJudgePolicy = judgeRepairPolicy && !isDeepStrictEqual(
+        judgeRepairPolicy,
+        shipped.definition.bindingDefaults.judgeRepairPolicy ?? DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY,
+      ) ? JSON.stringify(judgeRepairPolicy) : null;
       this.db.prepare(
-        `INSERT INTO workflow_builtin_round_limits (workflow_id, max_repair_rounds, updated_at)
-         VALUES (?, ?, ?)
+        `INSERT INTO workflow_builtin_round_limits (workflow_id, max_repair_rounds, judge_repair_policy_json, updated_at)
+         VALUES (?, ?, ?, ?)
          ON CONFLICT(workflow_id) DO UPDATE SET
            max_repair_rounds = excluded.max_repair_rounds,
+           judge_repair_policy_json = CASE WHEN ? THEN excluded.judge_repair_policy_json ELSE judge_repair_policy_json END,
            updated_at = excluded.updated_at`,
-      ).run(id, stored, updatedAt);
+      ).run(id, stored, storedJudgePolicy, updatedAt, Number(judgeRepairPolicy !== undefined));
       return { ok: true, workflow: this.builtinWorkflowById(id)!.definition };
     }, (result) => result.ok ? { kind: "definition", id, now: updatedAt } : null);
   }
@@ -5542,12 +5580,18 @@ export class WorkflowStore {
 
   insertBinding(input: WorkflowBindingInsert): WorkflowBinding {
     return this.mutate(() => {
+      const judgeRepairPolicy = input.judgeRepairPolicy !== undefined
+        ? input.judgeRepairPolicy
+        : featureEnabled(WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID)
+          ? this.getWorkflowVersionById(input.workflowVersionId)?.bindingDefaults.judgeRepairPolicy
+            ?? DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY
+          : null;
       this.db.prepare(
         `INSERT INTO workflow_bindings (
            id, workflow_version_id, note_key, session_id, session_agent, session_name,
            session_cwd, session_repo_root, repo_root, trigger_mode, delivery_mode, state,
-           max_repair_rounds, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
+           max_repair_rounds, judge_repair_policy_json, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
       ).run(
         input.id,
         input.workflowVersionId,
@@ -5561,6 +5605,7 @@ export class WorkflowStore {
         input.triggerMode,
         input.deliveryMode,
         input.maxRepairRounds,
+        judgeRepairPolicy && JSON.stringify(judgeRepairPolicy),
         input.now,
         input.now,
       );
@@ -7960,6 +8005,70 @@ export class WorkflowStore {
     return row ? parseWorkflowSubmissionRow(row) : null;
   }
 
+  private readPullRequestDraft(key: string, bindingId: string, runId: string | null): StoredPullRequestDraft | null {
+    const row = this.db.prepare("SELECT binding_id, run_id, draft_json FROM workflow_pull_request_drafts WHERE owner_key = ?").get(key);
+    if (!row) return null;
+    if (row.binding_id !== bindingId || row.run_id !== runId) {
+      throw new Error("The pull request writing pin does not belong to this workflow binding.");
+    }
+    const draft = StoredPullRequestDraftSchema.parse(JSON.parse(String(row.draft_json)));
+    if (draft.writing.digest !== writingDigest(draft.writing.markdown)) {
+      throw new Error("The pull request writing pin is corrupt. Start a fresh review.");
+    }
+    return draft;
+  }
+
+  readStagedPullRequestDraft(bindingId: string, repoSlot: string): StoredPullRequestDraft | null {
+    const draft = this.readPullRequestDraft(JSON.stringify([bindingId, repoSlot]), bindingId, null);
+    if (draft && draft.repoSlot !== repoSlot) throw new Error("The staged draft belongs to a different repository slot.");
+    return draft;
+  }
+
+  readRunPullRequestDraft(bindingId: string, runId: string): StoredPullRequestDraft | null {
+    return this.readPullRequestDraft(JSON.stringify([runId]), bindingId, runId);
+  }
+
+  writeStagedPullRequestDraft(bindingId: string, draft: StoredPullRequestDraft): void {
+    const key = JSON.stringify([bindingId, draft.repoSlot]);
+    this.db.prepare(`INSERT INTO workflow_pull_request_drafts (owner_key, binding_id, run_id, draft_json)
+      VALUES (?, ?, NULL, ?) ON CONFLICT(owner_key) DO UPDATE SET draft_json = excluded.draft_json`)
+      .run(key, bindingId, JSON.stringify(StoredPullRequestDraftSchema.parse(draft)));
+  }
+
+  claimPullRequestDraft(anchorId: string, bindingId: string, runId: string, repoSlot: string): void {
+    const stagedKey = JSON.stringify([anchorId, repoSlot]);
+    transaction(this.db, () => {
+      if (!this.readStagedPullRequestDraft(anchorId, repoSlot)?.candidate) {
+        throw new Error("The staged pull request draft could not be claimed. Stage a fresh draft.");
+      }
+      const inserted = this.db.prepare(`INSERT INTO workflow_pull_request_drafts (owner_key, binding_id, run_id, draft_json)
+        SELECT ?, ?, ?, draft_json FROM workflow_pull_request_drafts
+        WHERE owner_key = ? AND binding_id = ? AND run_id IS NULL`)
+        .run(JSON.stringify([runId]), bindingId, runId, stagedKey, anchorId);
+      if (Number(inserted.changes) !== 1) throw new Error("The staged pull request draft could not be claimed. Stage a fresh draft.");
+      this.db.prepare("DELETE FROM workflow_pull_request_drafts WHERE owner_key = ?").run(stagedKey);
+    });
+  }
+
+  updateRunPullRequestCandidate(bindingId: string, runId: string, staged: z.infer<typeof StagedPullRequestCandidateSchema>): void {
+    const { candidate, candidateCheckout } = StagedPullRequestCandidateSchema.parse(staged);
+    const result = this.db.prepare(`UPDATE workflow_pull_request_drafts
+      SET draft_json = json_set(draft_json, '$.candidate', json(?), '$.candidateCheckout', json(?))
+      WHERE owner_key = ? AND binding_id = ? AND run_id = ?`)
+      .run(JSON.stringify(candidate), JSON.stringify(candidateCheckout), JSON.stringify([runId]), bindingId, runId);
+    if (Number(result.changes) !== 1) throw new Error("The reviewed pull request writing pin is missing. Start a fresh review.");
+  }
+
+  /** Used only when no live pin exists. A reviewed legacy submission keeps its original contract. */
+  pullRequestReviewHistory(runId: string): "pinned" | "legacy" | "unchanged" | null {
+    const row = this.db.prepare(`SELECT json_type(context_json, '$.pullRequestDraft') AS pin
+      FROM workflow_submissions WHERE run_id = ?
+      AND (evidence_fingerprint NOT LIKE 'capturing:%' OR json_type(context_json, '$.pullRequestDraft') IS NOT NULL)
+      ORDER BY CASE WHEN json_type(context_json, '$.pullRequestDraft') NOT IN ('null') THEN 0 ELSE 1 END,
+        round, segment LIMIT 1`).get(runId);
+    return row ? (row.pin === "null" ? "unchanged" : row.pin ? "pinned" : "legacy") : null;
+  }
+
   /** Capture precedes acceptance. Require durable graph entry or a Workflow-owned
    * preflight gate for this exact submission. Attempts cover runs predating the
    * activation event. Cancellation cannot change any of these receipts. */
@@ -8864,6 +8973,11 @@ export class WorkflowStore {
     return Number(result.changes) === 1;
   }
 
+  blockForJudgeRepairLimit(run: WorkflowRun, nodeId: string, persona: string, maxRounds: number, now: number): void {
+    this.setRunState(run.id, "blocked", "judge_repair_limit",
+      withInspectorGate({ nodeId, persona, maxRounds }, inspectorGateState(run)), now);
+  }
+
   /**
    * Stop a run that has no repair round left to spend, remembering what it was doing.
    *
@@ -9019,7 +9133,13 @@ export class WorkflowStore {
       ).run(nodeIds.length === 0 ? null : JSON.stringify(nodeIds), now, id);
       if (Number(result.changes) !== 1) return null;
       for (const event of events) this.appendEvent(id, event.kind, event.payload, now);
-      return this.mustRun(id);
+      const run = this.mustRun(id);
+      const paused = workflowJudgeRepairBlock(run);
+      if (paused && nodeIds.includes(paused.nodeId)) {
+        const gate = inspectorGateState(run);
+        return this.setRunState(id, "running", "persona_review", gate ? withInspectorGate({}, gate) : null, now);
+      }
+      return run;
     });
   }
 
@@ -9853,6 +9973,35 @@ export class WorkflowStore {
           ORDER BY id DESC LIMIT 1
         ) WHERE event_kind='binding_reattached'`).get(runId);
     return row ? { priorNoteKey: String(row.priorNoteKey), noteKey: String(row.noteKey) } : null;
+  }
+
+  /**
+   * Claim the one recovery note for a stop of a run. `true` exactly once per (run, phase, round),
+   * across restarts: the primary key is the dedupe, so a re-evaluated run answers `false`.
+   */
+  claimRecoveryNote(runId: string, phase: string, round: number, now = Date.now()): boolean {
+    return this.transact(db => db.prepare(
+      "INSERT OR IGNORE INTO workflow_recovery_notes (run_id, phase, round, sent_at) VALUES (?, ?, ?, ?)",
+    ).run(runId, phase, round, now).changes === 1);
+  }
+
+  /**
+   * Whether the run has already recorded this request id on an event or a submission trigger.
+   * Reads the tables, not the 200-event page a run detail carries, so a retry on a long run still
+   * finds the grant it made.
+   */
+  runRecordedRequest(runId: string, requestId: string): boolean {
+    return this.transact(db =>
+      db.prepare("SELECT 1 FROM workflow_events WHERE run_id=? AND json_valid(payload_json) AND json_extract(payload_json, '$.requestId') = ? LIMIT 1").get(runId, requestId) !== undefined
+      // A trigger key is the request id itself or ends `:<request id>`; never a mere substring.
+      || db.prepare("SELECT 1 FROM workflow_submissions WHERE run_id=? AND (trigger_key = ? OR substr(trigger_key, -(length(?) + 1)) = ':' || ?) LIMIT 1").get(runId, requestId, requestId, requestId) !== undefined);
+  }
+
+  /** Whether this stop's note has already been queued. */
+  recoveryNoteRecorded(runId: string, phase: string, round: number): boolean {
+    return this.transact(db => db.prepare(
+      "SELECT 1 FROM workflow_recovery_notes WHERE run_id=? AND phase=? AND round=?",
+    ).get(runId, phase, round) !== undefined);
   }
 
   releaseUnusedRepositoryClaims(runId: string): void {
@@ -10964,6 +11113,24 @@ export class WorkflowStore {
       .get(submissionId, submissionId);
   }
 
+  failedJudgeRoundsBefore(runId: string, nodeId: string, beforeRound: number): number {
+    const row = this.db.prepare(`SELECT COUNT(DISTINCT s.round) AS count
+      FROM workflow_submissions s JOIN workflow_node_attempts a ON a.submission_id = s.id
+      WHERE s.run_id = ? AND s.round < ? AND a.node_id = ?
+        AND a.state = 'completed' AND a.runner_id IS NOT NULL
+        AND json_extract(a.verdict_json, '$.verdict') = 'fail'`).get(runId, beforeRound, nodeId) as { count: number };
+    return row.count;
+  }
+
+  skippedJudgeRepairLimit(runId: string, nodeId: string): number | null {
+    const row = this.db.prepare(`SELECT json_extract(a.output_json, '$.judgeRepairSkip') AS budget
+      FROM workflow_submissions s JOIN workflow_node_attempts a ON a.submission_id = s.id
+      WHERE s.run_id = ? AND a.node_id = ? AND a.state = 'completed'
+        AND json_type(a.output_json, '$.judgeRepairSkip') = 'integer'
+      LIMIT 1`).get(runId, nodeId) as { budget: number } | undefined;
+    return row?.budget ?? null;
+  }
+
   /** The newest executed verdict must pass, and pre-publication-review passes cannot cross
    * the durable fresh-review boundary recorded atomically with its root submission. */
   priorPassedJudge(runId: string, nodeId: string, beforeRound: number): WorkflowNodeAttempt | null {
@@ -11173,6 +11340,14 @@ export class WorkflowStore {
       return attempt;
 
     }, (result) => ({ kind: "attempt", id: result.id, now }));
+  }
+
+  /** Release a completed judge without changing when its review finished. */
+  releasePausedJudgeAttempt(id: string, verdict: PersonaVerdict, output: WorkflowJson, now: number): void {
+    this.mutate(() => {
+      this.db.prepare(`UPDATE workflow_node_attempts SET verdict_json = ?, output_json = ?, updated_at = ?
+        WHERE id = ? AND state = 'completed'`).run(JSON.stringify(verdict), JSON.stringify(output), now, id);
+    }, () => ({ kind: "attempt", id, now }));
   }
 
   finishAttemptWithReceipts(

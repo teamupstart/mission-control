@@ -579,7 +579,7 @@ export class ReviewManager {
    * What an agent may list and withdraw as its own (`isAgentAsk`): its `request_input` questions
    * and its filed plan forms. Not the limit's count, which stays `openQuestions`.
    */
-  openAsks(sessionId: string): ReviewItem[] {
+  openAsks(sessionId?: string): ReviewItem[] {
     return this.registry.outstandingReviews(sessionId).filter(isAgentAsk);
   }
 

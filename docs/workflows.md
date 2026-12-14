@@ -18,7 +18,9 @@ An orphaned or historical binding that cannot establish current ownership requir
 submissions, deliveries, and current recovery options. Inspect that state before taking an action.
 If the serialized result would fill the MCP stdio buffer, the tool returns
 `workflow_run_detail_too_large` and the connection stays open. Open the run in the Mission Control
-dashboard for its full detail and recovery actions.
+dashboard for its full detail and recovery actions. With the
+[recovery preview](#recovery-from-a-session-preview) on, a stopped run's detail also carries
+`recoveryChoices`, and the fallback keeps them.
 Command attempts in that detail carry bounded artifact descriptors, never full output bodies.
 Read one stream with
 `read_workflow_command_output({runId, attemptId, artifactId, cursor?, limit?})`, using the
@@ -103,8 +105,7 @@ checks, and delivery/session matching. Failed calls return the daemon's error wi
 retry or fallback. Workflow definition and Persona authoring remain in the Library.
 
 The **Follow the review** guided tour is the fastest orientation to the run side of
-everything below: it walks one real No-Mistakes Review run stage by stage, from the Settings
-rail's **Help & tours** footer or the ⌘K palette; see [guided tours](ui.md#guided-tours).
+everything below: it walks one real No-Mistakes Review run stage by stage, from Settings or the ⌘K palette; see [guided tours](ui.md#guided-tours).
 
 A Persona is a reusable Markdown review role, not an agent, terminal session, Foreman rule,
 or GitHub Inspector setting. Personas you create or import live in Mission Control's SQLite
@@ -313,8 +314,9 @@ General suits ordinary changes. Bug Fix trades general quality review for causal
 proof. High Rigor adds design and documentation review plus remote Inspector follow-through for
 complex work. The three implementation workflows begin with configured typecheck, test, and lint
 Commands in parallel.
-Unconfigured slots skip and pass. All presets use Foreman complete, live repair delivery, automatic
-resumption, and up to five repair rounds, subject to the existing trust and execution settings.
+Unconfigured slots skip and pass. All presets use Foreman complete, live repair delivery, and
+automatic resumption, subject to the existing trust and execution settings. See
+[Built-in repair settings](#built-in-repair-settings) for the default limits and overrides.
 The current versions pin no provider or model: each judge uses its Persona's routing, then
 the app-wide provider and model defaults. Earlier published versions retain their pinned Codex
 routing for existing bindings.
@@ -387,7 +389,7 @@ The durable No-Mistakes workflow ID remains
 The **Author what runs** guided tour walks No-Mistakes Review - its seven stages, its disabled
 Publish, and its binding control - after teaching the three assets it is composed of, and then
 follows one already-ended run of it - completed, cancelled or failed - into the Runs page and
-its session's Workflows tab. Start it from the Settings rail's **Help & tours** footer or the
+its session's Workflows tab. Start it from Settings or the
 ⌘K palette. See [guided tours](ui.md#guided-tours).
 
 Stage 1 is a deterministic gate: the [`typecheck`, `test`, and `lint` Commands](#command-nodes),
@@ -478,28 +480,44 @@ complete and Live. Live still requires the subsystem switch and repository allow
 every binding can override the version default. Version 1 retains its original Manual and
 Preview defaults for existing pinned bindings.
 
-Like the built-in Personas it is **app data, not your data**, and the workflow list marks it
-`Built-in`. Opening it shows it read-only: it draws in the Pipeline view with every editing
-affordance off, Archive and Publish are disabled, the settings rail does not take an edit, and
-there is a line saying why. **Duplicate** is the way to a version you own - the copy is an
+The workflow list marks it `Built-in`. Its graph is read-only, and Archive and Publish are
+disabled. See [Built-in repair settings](#built-in-repair-settings) for the fields you can
+edit in the settings rail. **Duplicate** is the way to a version you own - the copy is an
 ordinary workflow with its own name, editable, publishable, archivable, and never touched by
 an upgrade. Duplicating changes nothing about the built-in, which stays listed and stays
 bindable. To have new tasks use your copy, publish it and choose it in each task kind's
 **After work** row under **Settings → Tasks** (see
 [Dispatch an agent](dispatch-and-backlog.md), under **After work**).
 
-The one exception is **Maximum repair rounds**. On any built-in, that field stays live in the
-settings rail of both the Pipeline and Graph views, with its own **Save rounds** button. Saving
-it changes the round budget for that built-in on this installation and leaves its graph,
-policies, trigger and delivery as they were. The new value is shown on the workflow and on
-every one of its versions. Every new binding starts from it, including the bindings Foreman
-creates for dispatched tasks. A binding or run that already exists keeps the budget it copied
-when it was created; use the binding dialog or **Grant rounds** on a blocked run to change
-those. **Reset to** returns to the value this build ships, and a later build's new default is
-then followed again. The value is stored in the daemon's database through
-`PUT /api/workflows/:id/round-limit`, which accepts only `{ "maxRepairRounds": 1-40 | null }`
-and refuses a workflow you own (edit and publish its draft instead). Settings backups do not
-carry it yet.
+#### Built-in repair settings
+
+Repair settings are editable on every built-in in both Pipeline and Graph. All built-ins
+ship with **15 maximum repair rounds** for new bindings. Saving repair settings applies to
+new bindings of any published version, including bindings Foreman creates. Existing bindings
+keep the settings they copied. Reset follows the defaults shipped by the installed build.
+For workflows you own, edit these fields in the draft and publish the version.
+
+#### Per-judge repair limits preview
+
+Set **Maximum repair rounds per judge** and choose what happens when a judge reaches its limit
+in Workflow settings. All built-ins ship with **7** per judge and **Skip this judge and continue**
+selected. See [Workflow judge repair limits](feature-flags.md#workflow-judge-repair-limits) for the flag controls.
+Each Persona node gets its own allowance after its first review. Repeated attempts and
+evidence captures within one round count once. Commands and GitHub Inspector use their
+own budgets. Once the workflow uses its full repair allowance, a request for another
+repair is refused and the run moves to a blocked state.
+
+- **Skip this judge and continue** keeps the last verdict in the run record and skips that
+  judge for the rest of the run. Other judges and workflow gates can keep working.
+- **Pause and let me decide** pauses the run at the judge. In **Runs**, choose
+  **Skip judge and continue** or **Cancel run**.
+
+See [judge policy capture and inheritance](workflow-system.md#judge-policy-inheritance) for
+how bindings get their policy. Turning off the feature prevents new judge-limit decisions.
+A run that has already skipped a judge or paused for a decision keeps that state.
+Built-in repair overrides are installation settings
+in the daemon database. They are saved through `PUT /api/workflows/:id/round-limit` and are
+outside the settings backup.
 
 Because it always exists, its name is reserved: creating or renaming a workflow to
 `No-Mistakes Review (High Rigor)` is refused the way any duplicate name is. The one exception is
@@ -553,15 +571,20 @@ a seeding step that could half-run. It is compiled into the build beside the Per
 ### Workflow drafts and published versions
 
 A workflow is a chain of **stages**, and the **Pipeline** view is where you author one. It
-draws Session, the stages between it, and the End outcome; you add, remove and reorder stages,
-and everything structural is generated for you. Every fail returns to Session for repair, and
-the last stage's pass reaches End. Nothing is hand-drawn, so none of it can be got wrong.
+draws Session, the stages between it, and the End outcome. You add, remove and reorder stages,
+and Pipeline generates the connections. On the ordinary repair path, a failure returns the submission
+to Session. [Per-judge repair limits](#per-judge-repair-limits-preview) govern what happens when a
+judge reaches its allowance. The last stage's pass reaches End.
 
 There are two kinds of stage, and the difference is what they do to the run:
 
+<a id="evaluation-stage-advancement"></a>
+
 - An **evaluation** stage holds one or more Persona reviewers and deterministic Checks. They
-  all read the same submission, a stage of two or more gets its all-pass Join, and the stage
-  moves on only when every member passes.
+  all read the same submission. A stage with two or more members uses an all-pass Join that
+  waits for a passing result from each member. A judge skipped under
+  [per-judge repair limits](#per-judge-repair-limits-preview) supplies its own passing result.
+  The Join still waits for passing results from the other members.
 - A **[session action](#session-actions)** stage holds exactly one action and no members. It
   does not judge the work - it *sends* an instruction to the bound session, waits for that
   turn to finish, and captures fresh evidence. Its outgoing seam says `complete`, never
@@ -570,8 +593,8 @@ There are two kinds of stage, and the difference is what they do to the run:
 
 A brand-new workflow opens on Session, one empty stage affordance, and End - opening it never
 edits it. Picking a Persona from the stage's inline list makes it stage 1; picking a second
-makes the two run **in parallel on the same submission**, both of which must pass before
-anything moves on. That is the whole gesture: two picks, no validation error. A version
+makes the two run **in parallel on the same submission**. See
+[how an evaluation stage advances](#evaluation-stage-advancement). A version
 published with that shape runs correctly on any build, but an older build refuses to
 re-publish it.
 
@@ -591,7 +614,7 @@ connect the directional handles: Session emits `submitted`; a Persona, Check or 
 `pass` and `fail`; a session action emits only `complete`; failures may return to Session for
 changes. Session needs at least one `submitted` route and may fan out to several. A Join needs
 both outcomes from at least two distinct predecessors, waits for one result from each, and
-passes only when all passed; a predecessor may be a Persona, a Check or another Join, and
+passes only when every result is `pass`. A predecessor may be a Persona, a Check or another Join, and
 never a session action - an action produces no verdict for a join to aggregate. Cycles are
 legal only when they include Session. Persona-only cycles are rejected because they could
 spend repeatedly against unchanged work. There is no checkpoint node and GitHub Inspector is not a
@@ -810,6 +833,54 @@ after Mission Control has durable proof that a pull request was opened, or verif
 repository has no changes to publish. Duplicating it keeps
 that completion and that skill, so you can rewrite the instruction without losing the adoption
 proof.
+
+The opt-in `pull-request-writing` preview lets the operator
+[edit or import the active skill](skills-and-settings.md#edit-the-pull-request-skill) in Settings.
+For example, a team can use `fix(api): preserve the response (MC-42)`, replace the shipped
+headings with **Impact** and **Verification**, require a migration note, and place screenshot
+proof in a comment. Mandatory repository fields, task requirements and
+[release title rules](release-verification.md#choosing-the-release-version) still apply to each
+changed repository.
+
+The first scoped read holds the selected writing instructions for that repository's draft. The
+session stages its exact title, body and planned comment before review. The daemon pins the
+instructions and candidate to the workflow run when it captures the draft. Staging records the
+checkout's Git HEAD and content tree. If either
+changes before a fresh review, stage a corrected candidate or reaffirm the same candidate under
+its original writing pin. The candidate and its checkout proof are saved together. Preflight
+validates the writing pin and assesses the exact title,
+body, and planned comment against the pinned instructions and task and repository requirements
+before Persona review. This content check runs even when all evidence claims map directly.
+Preflight reports draft changes needed for another review. If assessment is unavailable, an
+unfinished capture can retry with a candidate restaged under the same pin. A verified unchanged
+checkout needs no publication even if the author staged a candidate. An action with Pull Request
+completion asks the session to acknowledge the no-change result. Custom actions with a different
+completion type still receive their authored prompt and any required skill invocation. When
+there is a reviewed draft, those actions can read its pinned writing instructions through the
+scoped draft read. The publication contract applies to Pull Request completion and the Inspector
+handoff. Personas receive the same frozen draft and evidence. Custom headings are supported.
+A settings edit, reset, daemon
+restart, or preview rollback leaves a reviewed draft eligible for publication under its pinned
+instructions. Changing the candidate requires a fresh review. Existing reviews keep the shipped
+writing contract. The publication action and Inspector handoff verify the adopted PR's source
+repository, branch and head, intended base, title, body and planned comment. For a non-stacked
+task, a directive such as `PR base: release+hotfix`, a sentence naming the branch, or a literal
+base argument in a GitHub PR creation example selects the primary repository's base. An explicit
+destination that cannot be resolved requires clarification. The repository default applies when
+the task has no named base. Capture records the base selection for each reviewed repository.
+Changing that selection requires a fresh review, even when the checkout is unchanged. Stacked
+reviews keep their parent identity and follow the parent's live state. An explicit base that
+conflicts with the stack requires confirmation before publication. A no-change proof uses the
+tip advertised by `origin` for the named branch or the repository default. If Git cannot verify
+that tip, the workflow has no proof that publication can be skipped. Legacy Inspector workflows
+check the proof again after review. If the checkout or intended base no longer supports it, stage a draft and submit a
+fresh review. The handoff for a pinned draft directs the publisher to supply an existing PR's URL
+on the signed publication read to verify the same source and base before editing. Legacy handoffs
+select the shipped writing instructions.
+Verify that screenshots render with alt text in their reviewed location. If the published text
+differs from the approved draft, a retry may restore the exact approved text or insert the
+verified URL of the same approved screenshot in its reviewed location. Changes beyond these
+publication steps require fresh review. Surface concurrent human edits before publishing again.
 
 PR phases share **Settings → Skills → Always create draft PRs** with the Pull Request skill.
 When enabled, new PRs are drafts and only the human promotes them to ready for review. A draft
@@ -2991,6 +3062,52 @@ GitHub Inspector findings and failing CI reach the session again, while the run 
 its Shipping veto and CodeRabbit follow-up keeps waiting for it. The list is
 `WORKFLOW_FOLLOWUP_RELEASE_PHASES` in `src/shared/workflow.ts`, and it is an allowlist: every
 other blocked phase, including one added later, keeps holding the follow-through.
+
+### Recovery from a session (preview)
+
+With **Workflow recovery from sessions** (`workflow-session-recovery`) on, a run that stops and
+offers at least one recovery move is handled where its session is, not only in the dashboard. The
+flag is a preview and off by default. With it off no note is sent and `get_workflow_run` adds no
+field.
+
+1. **The note.** When a run owned by a live session becomes blocked, including a spent repair
+   budget, the daemon queues one hidden note to that session. It names the run and says where the
+   choices are; it carries no move to run. The same run, phase and round is announced once, and
+   that record is stored (`workflow_recovery_notes`), so re-evaluating the run or restarting the
+   daemon sends nothing more. A note that could not be queued is retried at the next evaluation.
+2. **The choices.** `get_workflow_run` then returns `recoveryChoices`. Each choice carries the
+   dashboard's own `label`, `explanation` and `confirmation`, built by the same functions the Runs
+   page draws from (`src/shared/workflow-recovery-moves.ts`: `runNextMove`,
+   `captureAlternativeMove`, `spentInspectorGateCondition`), so the two surfaces cannot offer
+   different words for the same run. A spent Inspector-only gate whose current head is open,
+   exactly reviewed, live and has no open findings reads **Adopt clean Inspector head**; any
+   dirty, stale, closed, mismatched, non-live or unavailable evidence reads the ordinary grant.
+   A choice with `mode: "session"` carries the exact `request` for `trigger_workflow_action`, with
+   a stable `requestId`, so repeating it after a lost response answers with the move that already
+   ran. A choice with `mode: "dashboard-only"` carries a `reason` and no request. A fresh capture
+   that needs an image evidence packet is the case today: the operator makes it in the dashboard.
+   The result also holds `ask`, ready to pass to `request_input`, with every runnable choice plus
+   **Leave blocked**. The choices stay in the "too large" fallback of `get_workflow_run`.
+3. **The question.** The session asks the operator through `request_input` and runs a move only
+   when the operator picked it. Reading or running a move on another session's run needs **Control
+   other sessions**, as before.
+4. **First answer wins.** The question carries a marker for what was on offer. When the operator
+   acts in the dashboard first, the run changes, and the daemon withdraws the session's
+   message-mode question; a question that waits inside a call cannot be withdrawn and is left to
+   its call. When the session answers first, the dashboard receives the same run update it
+   always does. A stale second action is refused by the existing state checks, and the agent
+   reports "already handled" and stops.
+
+An offer has an identity: the run, phase, round, the moves and, for a spent Inspector gate, the
+head the verdict was read on. A question carries it and is refused at registration (409
+`recovery_offer_stale`, nothing shown to the operator) if the run has overtaken it, and a recovery
+request made under an older verdict, such as "Adopt clean Inspector head" after a push, is refused
+the same way before it can raise the budget. Only a caller who may run the move (the owner, or a
+session with **Control other sessions**) is given `recoveryChoices`; a read-only grant sees the run
+without them.
+
+The session never invents a move: it can only run the request a choice carries. What each move
+does server-side, permissions and the set of moves are unchanged.
 
 ### One run, one lifecycle state
 

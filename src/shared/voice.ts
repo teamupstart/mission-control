@@ -7,7 +7,10 @@
 // field means or which mode a set of facts produces. A phase that needs a new capability id adds it to
 // `VOICE_CAPABILITY_IDS` below.
 
-import { SpeechVoiceSchema, SpeechHelloSchema, SpeakDirectiveSchema, type VoiceSpeechState } from "./voice-speech.ts";
+import {
+  SpeechVoiceSchema, SpeechHelloSchema, SpeakDirectiveSchema, SpeechSpeedIncreaseSchema,
+  VOICE_SPEECH_SPEED_INCREASE, type VoiceSpeechState,
+} from "./voice-speech.ts";
 import { z } from "zod";
 import type { SpokenName } from "./voice-names.ts";
 import type { HeardCaptureMode } from "./voice-heard-log.ts";
@@ -42,6 +45,9 @@ export const VOICE_PREFIX_RECOVERY_FLAG = "voice-prefix-recovery" as const;
  * as "reply, ..." does. Speech that starts with a call sign is unchanged.
  */
 export const VOICE_CARD_FILL_FLAG = "voice-card-fill" as const;
+
+/** Explicit permission to fill registered forms while Voice is on. */
+export const VOICE_FORM_FILL_FLAG = "voice-form-fill" as const;
 
 /**
  * Voiced audio an Always-on phrase must hold before its first live preview, while
@@ -112,8 +118,8 @@ export const REPLY_FILING_MODES = ["unspoken", "always"] as const;
 export type ReplyFilingMode = (typeof REPLY_FILING_MODES)[number];
 
 /**
- * Which requests can file a Reply: those delivered by voice; those plus typed requests whose start
- * or final line was spoken; or every delivered operator request with a confirmed final.
+ * Which requests can file a Reply: those delivered by voice (the default); those plus typed requests
+ * whose start or final line was spoken; or every delivered operator request with a confirmed final.
  */
 export const REPLY_SCOPES = ["voice", "voice-and-cued", "all"] as const;
 export type ReplyScope = (typeof REPLY_SCOPES)[number];
@@ -139,6 +145,8 @@ const spokenReplyFields = {
   privateAnnouncements: z.boolean(),
   /** Start every line a session or resident speaks with its call sign (`withCallSign`). */
   sayCallSign: z.boolean(),
+  speakerOverlay: z.boolean(),
+  liveCaptions: z.boolean(),
   /**
    * While a call is detected, keep every line a session or resident would speak in the held list
    * (`src/server/voice/call-holds.ts`) to play after the call, instead of dropping it. Nothing is
@@ -161,9 +169,11 @@ const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
   reports: spokenReplyFields.reports.default(true),
   privateAnnouncements: spokenReplyFields.privateAnnouncements.default(false),
   sayCallSign: spokenReplyFields.sayCallSign.default(false),
+  speakerOverlay: spokenReplyFields.speakerOverlay.default(true),
+  liveCaptions: spokenReplyFields.liveCaptions.default(false),
   holdDuringCalls: spokenReplyFields.holdDuringCalls.default(true),
   replyFiling: spokenReplyFields.replyFiling.default("unspoken"),
-  replyScope: spokenReplyFields.replyScope.default("voice-and-cued"),
+  replyScope: spokenReplyFields.replyScope.default("voice"),
   replyRetentionDays: spokenReplyFields.replyRetentionDays.default(REPLY_RETENTION_DAYS.default),
   answerLength: spokenReplyFields.answerLength.default("brief"),
 }).prefault({});
@@ -176,6 +186,30 @@ export const TranscriptSampleSchema = z.discriminatedUnion("phase", [
   z.object({ phase: z.literal("words"), onset: z.int().nonnegative(), text: z.string().trim().min(1).max(4096), final: z.literal(true).optional() }),
 ]);
 export type TranscriptSample = z.infer<typeof TranscriptSampleSchema>;
+
+// A header keeps the hello body compatible with daemons that validate it strictly.
+export const VOICE_FORM_CAPTURE_HEADER = "x-voice-form-capture";
+export const VOICE_FORM_CAPTURE_VERSION = "1";
+export const VOICE_FORM_ONSET_HEADER = "x-voice-form-onset-us";
+const FormHostUs = z.int().nonnegative();
+const FormCaptureFields = {
+  stream: z.uuid(), onsetUs: FormHostUs, atUs: FormHostUs, sequence: z.int().positive(),
+};
+export const VoiceFormActivitySchema = z.discriminatedUnion("phase", [
+  z.strictObject({ ...FormCaptureFields, phase: z.enum(["start", "pause", "invalidated"]) }),
+  z.strictObject({ ...FormCaptureFields, phase: z.literal("words"), text: z.string().trim().min(1).max(16_384) }),
+]);
+export type VoiceFormActivity = z.infer<typeof VoiceFormActivitySchema>;
+const VoiceFormCheckSchema = z.strictObject({
+  id: z.uuid(), revision: z.string().min(1), openedUs: FormHostUs, deadlineUs: FormHostUs,
+});
+export type VoiceFormCheck = z.infer<typeof VoiceFormCheckSchema>;
+export const VOICE_FORM_COVERAGE_ACK_TIMEOUT_MS = 5000;
+export const VoiceFormCoverageSchema = z.strictObject({
+  ...VoiceFormCheckSchema.shape, stream: z.uuid(),
+  coverage: z.strictObject({ fromUs: FormHostUs, throughUs: FormHostUs }).nullable(),
+});
+export type VoiceFormCoverage = z.infer<typeof VoiceFormCoverageSchema>;
 export const TRANSCRIPT_WORD_LIMIT = 100;
 const TranscriptWords = z.int().min(1).max(TRANSCRIPT_WORD_LIMIT);
 export function transcriptTail(text: string, limit = TRANSCRIPT_WORD_LIMIT): string {
@@ -213,6 +247,7 @@ export const VoiceConfigSchema = z.object({
     voice: SpeechVoiceSchema.nullable().default(null),
     /** Whether a listener that can play speech may speak samples and questions aloud. */
     playback: z.boolean().default(true),
+    speedIncrease: SpeechSpeedIncreaseSchema.default(VOICE_SPEECH_SPEED_INCREASE.default),
   }).prefault({}),
   /**
    * What sessions and residents may announce aloud while the `voice-spoken-replies` preview is on.
@@ -269,7 +304,9 @@ export const VoiceConfigPatchSchema = z.object({
     enabled: z.boolean(),
     seconds: z.number().int().min(VOICE_CANCEL_WINDOW_SECONDS.min).max(VOICE_CANCEL_WINDOW_SECONDS.max),
   }).partial().strict(),
-  speech: z.object({ voice: SpeechVoiceSchema.nullable(), playback: z.boolean() }).partial().strict(),
+  speech: z.object({
+    voice: SpeechVoiceSchema.nullable(), playback: z.boolean(), speedIncrease: SpeechSpeedIncreaseSchema,
+  }).partial().strict(),
   spokenReplies: z.strictObject(spokenReplyFields).partial(),
   whenUnsure: z.enum(VOICE_WHEN_UNSURE),
   planFormsByVoice: z.boolean(),
@@ -487,6 +524,7 @@ export const VoiceListenerDirectiveSchema = z.object({
   vocabulary: VoiceListenerVocabularySchema.optional(),
   pauseMs: z.number().nullable().optional(),
   captureRevision: z.string().min(1).optional(),
+  formCapture: z.strictObject({ stream: z.uuid(), check: VoiceFormCheckSchema.optional() }).optional(),
   revision: z.string().min(1),
 });
 export type VoiceListenerDirective = z.infer<typeof VoiceListenerDirectiveSchema>;
@@ -579,6 +617,12 @@ export interface VoiceHotkeyError {
   chordInForce: string | null;
   /** Set only when this refusal came from an attempt to register a proposed shortcut. */
   trialId?: string;
+}
+
+/** Only a settings change can release a wait that should resume for the same part. */
+export interface VoicePlaybackWaitResponse {
+  state: VoiceState;
+  waitReason: "settings" | "playback" | "timeout" | "cancelled";
 }
 
 /**
@@ -738,11 +782,16 @@ export function canonicalVoiceState(state: VoiceState): string {
     const entry = state.capabilities[id];
     if (entry) capabilities[id] = { available: entry.available, reason: entry.reason, code: entry.code };
   }
-  const { voice, reason, catalog, model, job, lastAudition } = state.speech;
+  const { voice, reason, catalog, model, job, lastAudition, overlay } = state.speech;
+  // Progress is sampled for new subscribers. Ticking alone must not rebroadcast voice state.
+  const caption = overlay?.current?.caption;
   const entries = (voices: typeof catalog.system) => voices.map(v => [v.id, v.name, v.detail]);
   return JSON.stringify([
     state.mode,
     state.transcript,
+    state.speech.overlaySettingsRevision,
+    overlay && [overlay.playbackRevision, overlay.captions, overlay.current?.name, overlay.stoppedAt, overlay.stoppedPart,
+      caption && { ...caption, elapsedMs: undefined }],
     state.modeVersion?.source,
     state.modeVersion?.revision,
     state.muted ?? false,

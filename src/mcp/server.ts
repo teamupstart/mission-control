@@ -1,3 +1,6 @@
+import {
+  PULL_REQUEST_WRITING_VERSION, PullRequestRepoSlotSchema, PullRequestWritingReadSchema, PullRequestWritingReadResultSchema, StagePullRequestDraftSchema,
+} from "@shared/pull-request-writing.ts";
 import { finalReceiptLine, SpokenReplyInputSchema, SpokenReplyOutcomeSchema } from "@shared/voice-direct-answers.ts";
 import { resolve } from "node:path";
 import {
@@ -97,6 +100,7 @@ import {
   ListWorkflowRunsSchema,
   ReadWorkflowCommandOutputMcpSchema,
   WorkflowMcpActionSchema,
+  workflowRunTooLargeResult,
 } from "@shared/workflow-mcp.ts";
 
 // This runs as a stdio MCP server in one of two provenance modes. An SDK launch carries
@@ -413,7 +417,7 @@ server.registerTool("list_workflow_runs", {
 const WORKFLOW_RUN_MCP_RESULT_MAX_BYTES = STDIO_DEFAULT_MAX_BUFFER_SIZE - 64 * 1024;
 
 server.registerTool("get_workflow_run", {
-  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
+  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: each move's label, explanation, confirmation and the exact trigger_workflow_action request, plus an `ask` to pass to request_input; run only a move the operator chose. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
   inputSchema: GetWorkflowRunSchema,
 }, async ({ runId }) => {
   try {
@@ -423,10 +427,7 @@ server.registerTool("get_workflow_run", {
     // Embedding the HTTP JSON as MCP text escapes it again. Measure the serialized result.
     if (text.length <= WORKFLOW_RUN_MCP_RESULT_MAX_BYTES
       && Buffer.byteLength(JSON.stringify(result)) <= WORKFLOW_RUN_MCP_RESULT_MAX_BYTES) return result;
-    return textResult(JSON.stringify({
-      code: "workflow_run_detail_too_large",
-      error: "Workflow run detail is too large for MCP. Open this run in the Mission Control dashboard to inspect its details and recovery actions.",
-    }), true);
+    return textResult(workflowRunTooLargeResult(text), true);
   } catch (error) {
     return textResult(String(error), true);
   }
@@ -2342,17 +2343,45 @@ async function managedPlanCall(operation: string, input: unknown) {
   } catch (error) { return textResult(`Managed plan ${operation} failed: ${String(error)}`, true); }
 }
 server.registerTool("get_pull_request_policy", {
-  description: "Read the current machine-wide PR creation policy from Settings > Skills. Call immediately before creating each PR, including workflow PR phases. When alwaysDraftPr is true, create the PR as a draft by adding -F draft=true to the pull-request skill's REST create, and leave promotion to the human. An unavailable policy is not permission to create a ready PR.",
-  inputSchema: {}, annotations: { readOnlyHint: true },
-}, async () => {
+  description: "Read the current machine-wide PR creation policy from Settings > Skills. Call immediately before creating each PR and pass the repoSlot named in a workflow publication handoff. When alwaysDraftPr is true, create the PR as a draft by adding -F draft=true to the pull-request skill's REST create, and leave promotion to the human. An unavailable policy is not permission to create a ready PR.",
+  inputSchema: { writingVersion: z.literal(PULL_REQUEST_WRITING_VERSION).optional(), repoSlot: PullRequestRepoSlotSchema.optional() },
+  annotations: { readOnlyHint: true },
+}, async ({ writingVersion, repoSlot }) => {
   try {
-    const response = await http("/api/skills/pull-request-policy", "GET");
+    const query = new URLSearchParams();
+    if (writingVersion !== undefined) query.set("writingVersion", String(writingVersion));
+    if (repoSlot !== undefined) query.set("repoSlot", repoSlot);
+    const response = await http(`/api/skills/pull-request-policy${query.size ? `?${query}` : ""}`, "GET");
     if (!response.ok) return textResult(`Could not read pull request policy (${response.status}): ${await response.text()}`, true);
     // No default here: an old daemon or malformed response is not an opt-out.
     const policy = z.object({ alwaysDraftPr: z.boolean() }).parse(await response.json());
     return textResult(JSON.stringify(policy));
   } catch (error) {
     return textResult(`Could not read pull request policy: ${String(error)}`, true);
+  }
+});
+server.registerTool("get_pull_request_writing", {
+  description: "Read version 1 pull request writing instructions. Use draft before writing, or publish for a reviewed workflow handoff. Before editing an existing PR for a workflow, include its pullRequestUrl on the publish read so the daemon can verify its repository, branch and head.",
+  inputSchema: PullRequestWritingReadSchema.shape,
+  annotations: { readOnlyHint: false },
+}, async (input) => {
+  try {
+    const response = await http("/mcp/pull-request-writing", "POST", input, true);
+    if (!response.ok) return textResult(`Could not read pull request writing (${response.status}): ${await response.text()}`, true);
+    return textResult(JSON.stringify(PullRequestWritingReadResultSchema.parse(await response.json())));
+  } catch (error) {
+    return textResult(`Could not read pull request writing. Refresh Mission Control's tools and skill if the version is unavailable. ${String(error)}`, true);
+  }
+});
+server.registerTool("stage_pull_request_draft", {
+  description: "Stage the exact title, body and optional planned comment for your workflow's repository review. Use the digest from get_pull_request_writing. This does not publish the pull request.",
+  inputSchema: StagePullRequestDraftSchema.shape,
+}, async (input) => {
+  try {
+    const response = await http("/mcp/pull-request-draft", "POST", input, true);
+    return textResult(await response.text(), !response.ok);
+  } catch (error) {
+    return textResult(`Could not stage pull request draft: ${String(error)}`, true);
   }
 });
 server.registerTool("schedule_next_iteration", {

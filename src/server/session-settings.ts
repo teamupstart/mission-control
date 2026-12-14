@@ -34,17 +34,18 @@ export const baseSessionSettings: readonly SettingDescriptor[] = [
 
 export function registerSessionSettingsRoutes(
   app: Hono, registry: Registry, authorizeWrite: AuthorizeSessionSettings = sessionSettingsAuthorization(),
-  typedSettings: () => readonly SettingDescriptor[] = () => [],
+  typedSettings: (caller: string) => readonly SettingDescriptor[] = () => [],
 ): void {
   function authorize(c: Context) {
     try {
-      if (!sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER))) {
+      const caller = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
+      if (!caller) {
         return settingsFailure("unauthorized");
       }
       if (!sessionSettingsAccess()) {
         return settingsFailure("access_disabled");
       }
-      return null;
+      return caller;
     } catch {
       return settingsFailure("unavailable");
     }
@@ -53,7 +54,7 @@ export function registerSessionSettingsRoutes(
   app.post("/mcp/settings", async (c, next) => {
     if (!checkToken(c.req.header("x-harness-token"))) return c.json(settingsFailure("unauthorized"), 401);
     const refusal = authorize(c);
-    if (refusal) return c.json(refusal, refusal.error === "unavailable" ? 503 : 403);
+    if (typeof refusal !== "string") return c.json(refusal, refusal.error === "unavailable" ? 503 : 403);
     await next();
   }, bodyLimit({
     maxSize: SETTINGS_BODY_MAX_BYTES,
@@ -62,11 +63,14 @@ export function registerSessionSettingsRoutes(
     const parsed = await parseBody(c, SettingsRequestSchema, { strict: true });
     if (!parsed.ok) return c.json(settingsFailure("invalid_request"), 400);
     // Recheck past body intake. Owner preparation and mutation then run synchronously.
-    const refusal = authorize(c);
-    if (refusal) return c.json(refusal, refusal.error === "unavailable" ? 503 : 403);
+    const caller = authorize(c);
+    if (typeof caller !== "string") return c.json(caller, caller.error === "unavailable" ? 503 : 403);
     let result;
     try {
-      result = dispatchSetting(parsed.data, [...baseSessionSettings, ...typedSettings()], () => authorize(c));
+      result = dispatchSetting(parsed.data, [...baseSessionSettings, ...typedSettings(caller)], () => {
+        const current = authorize(c);
+        return typeof current === "string" ? null : current;
+      });
     } catch {
       // Dynamic owners may fail to enumerate their settings. Their diagnostics are private.
       result = settingsFailure("unavailable");

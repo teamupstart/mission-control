@@ -10,7 +10,7 @@ import {
   SETTINGS_BACKUP_DOMAINS,
   SETTINGS_BACKUP_DOMAIN_IDS,
 } from "../src/shared/settings-backup-domains.ts";
-import { SkillsConfigSchema } from "../src/shared/protocol.ts";
+import { SkillsConfigSchema } from "../src/shared/skills-config.ts";
 import { getAppConfig } from "../src/server/db.ts";
 import { SETTINGS_BACKUP_CATALOGS } from "../src/server/settings-backups/catalogs.ts";
 import {
@@ -110,6 +110,10 @@ test("the initial app_config key and value-class partition is pinned", () => {
       "cost",
       "costOtelLastSeen",
       "costTelemetryEnabledAt",
+      // The slugs `GET /dispatch/catalog/:name` has handed out (`mctl get`), by item identity.
+      // `operational` with NO backup domain: it names this install's ids and paths, so a restore
+      // never rebinds them.
+      "dispatch.catalog.slugs",
       // Headless mode's launcher prompt. `operational` with NO backup domain, so a restore never
       // changes it and the settings backup contract stays as it was.
       "dispatch.launcher.prompt",
@@ -119,6 +123,7 @@ test("the initial app_config key and value-class partition is pinned", () => {
       "foreman.lease",
       "harnesses",
       "inspector",
+      "installation.predatesNamePrompt",
       "instructions.standing",
       // Whether this Mac should be kept awake. `operational` with NO backup domain: a snapshot
       // restored from another installation must not hold a laptop awake.
@@ -195,16 +200,18 @@ test("the initial app_config key and value-class partition is pinned", () => {
       assert.ok(Object.values(entry.classification.fields).every((value) => value === "setting"));
     }
   }
-  // Every UI field is a setting except the two achievements keys, which stay `operational` until
-  // Settings > Achievements gives them an owner (achievements Phase 4).
+  // Keep name prompt, card and achievement history local across restores.
   assert.equal(APP_CONFIG_ENTRIES.ui.classification.kind, "fields");
   if (APP_CONFIG_ENTRIES.ui.classification.kind === "fields") {
-    const { achievementsEnabled, achievementsChime, ...uiSettings } = APP_CONFIG_ENTRIES.ui.classification.fields;
+    const { achievementsEnabled, achievementsChime, namePromptSeen, whatsNewSeen, ...uiSettings } = APP_CONFIG_ENTRIES.ui.classification.fields;
+    assert.equal(namePromptSeen, "operational");
+    assert.equal(whatsNewSeen, "operational");
     assert.deepEqual({ achievementsEnabled, achievementsChime }, { achievementsEnabled: "operational", achievementsChime: "operational" });
     assert.ok(Object.values(uiSettings).every((value) => value === "setting"));
   }
   assert.deepEqual(APP_CONFIG_ENTRIES.skills.classification.fields, {
     alwaysDraftPr: "setting",
+    pullRequestSkillMarkdown: "setting",
     enabled: "setting",
     defaultSkillEnabled: "setting",
     globalInstall: "setting",
@@ -236,6 +243,8 @@ test("the initial app_config key and value-class partition is pinned", () => {
   assert.equal(APP_CONFIG_ENTRIES.costOtelLastSeen.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.setupBanner.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.setupBanner.backupDomain, null);
+  assert.equal(APP_CONFIG_ENTRIES.predatesNamePrompt.classification.valueClass, "operational");
+  assert.equal(APP_CONFIG_ENTRIES.predatesNamePrompt.backupDomain, null);
   assert.equal(APP_CONFIG_ENTRIES.keepAwake.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.keepAwake.backupDomain, null);
   assert.equal(APP_CONFIG_ENTRIES.shapingSignIn.classification.valueClass, "operational");
@@ -282,6 +291,7 @@ test("mixed config snapshots include settings and exclude derived or operational
     enabled: true,
     defaultSkillEnabled: true,
     alwaysDraftPr: true,
+    pullRequestSkillMarkdown: "## Impact",
     commitPlanHtml: true,
     planStorage: "local",
     grillFirstKinds: ["plan"],
@@ -293,6 +303,7 @@ test("mixed config snapshots include settings and exclude derived or operational
     enabled: true,
     defaultSkillEnabled: true,
     alwaysDraftPr: true,
+    pullRequestSkillMarkdown: "## Impact",
     commitPlanHtml: true,
     planStorage: "local",
     grillFirstKinds: ["plan"],
@@ -347,6 +358,15 @@ test("the Trust matrix declares every persisted grant source", () => {
     "inspector",
     "shipping",
   ));
+});
+
+test("Trusted folders declares the allowlists a folder is written to and the index it joins", () => {
+  // A trusted folder is one entry in the Foreman, Workflows and GitHub Inspector allowlists
+  // (never Shipping's), and a typed folder outside the index is indexed in the same write.
+  const folders = ALL_SETTINGS_CONTROLS.find((control) => control.id === "trusted-folders");
+  assert.deepEqual(folders?.backup, backupDomains("foreman", "workflow-policy", "inspector", "repo-index"));
+  assert.equal(folders?.featureFlag, "trusted-folders");
+  assert.equal(folders?.anchor, "trust/folders");
 });
 
 function compileTimeCoverageContracts(): void {

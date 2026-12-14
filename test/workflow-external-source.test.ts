@@ -1153,8 +1153,13 @@ test("Live handoff rechecks trust on claim and restarted capture, then replays o
     refused(/Enable Foreman/);
     setForemanConfig({ enabled: true });
     assert.equal(preview().supported, true);
-    const unsupportedAgent = resolveEnsembleWorkflowVersion(workflows, "w-live", 1, "/repo", ["claude", "gemini"]);
-    assert.match(unsupportedAgent?.unsupportedReason ?? "", /hooks and a work queue/);
+    const withGemini = resolveEnsembleWorkflowVersion(workflows, "w-live", 1, "/repo", ["claude", "gemini"]);
+    assert.equal(withGemini?.supported, true);
+    assert.equal(withGemini?.unsupportedReason, null);
+    registry.applyDiscovery([discovered("live-session"), { ...discovered("live-gemini-terminal"), agent: "gemini" }]);
+    const hooklessTerminal = workflows.ensureExternalBinding({ ...request, sessionId: "live-gemini-terminal" });
+    assert.ok(!hooklessTerminal.ok && hooklessTerminal.reason === "unsupported_mode");
+    assert.match(hooklessTerminal.message, /completion boundary detection/);
     const unsupported = workflows.ensureExternalBinding({ ...request, deliveryMode: "preview" });
     assert.ok(!unsupported.ok && unsupported.reason === "unsupported_mode");
     const bound = workflows.ensureExternalBinding(request);

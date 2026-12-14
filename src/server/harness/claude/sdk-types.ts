@@ -252,6 +252,8 @@ export interface ClaudeSdkQueryOptions {
  * a validated grant may populate tools and inline deny settings.
  */
 export interface ClaudeSdkOneShotQueryOptions {
+  persistSession?: false;
+  extraArgs?: Record<string, string | null>;
   resume?: string;
   cwd: string;
   pathToClaudeCodeExecutable: string;

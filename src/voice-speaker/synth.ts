@@ -55,7 +55,7 @@ process.on("message", (msg: SpeechRequest & { id: number }) => {
     // The daemon forks this helper with Electron's runtime, whose V8 memory cage rejects
     // external ArrayBuffers. The default external sample buffer fails every request there.
     const { samples, sampleRate } = tts.generate({ text: msg.text, enableExternalBuffer: false,
-      generationConfig: { sid: voice.index, speed: 1, numSteps: 8, extra: { lang: "en" } } });
+      generationConfig: { sid: voice.index, speed: msg.speed, numSteps: 8, extra: { lang: "en" } } });
     if (!samples.length || !(sampleRate > 0)) throw new Error("No speech generated");
     reply({ id: msg.id, wav: monoWav(samples, sampleRate), durationMs: samples.length * 1000 / sampleRate });
   } catch {

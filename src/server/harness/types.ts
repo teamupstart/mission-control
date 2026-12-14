@@ -1180,7 +1180,10 @@ export interface SdkSessionHandle {
    * silent lie `pastePlaceholder: null` exists to prevent on the pane side. Declare one
    * null only after pointing the driver at a real install.
    */
-  setPermissionMode: ((mode: PermissionMode) => Promise<void>) | null;
+  /** Return "reported" when the driver publishes effective mode through its event stream. */
+  setPermissionMode: ((mode: PermissionMode) => Promise<void | "reported">) | null;
+  /** Latest runtime observation for the bound conversation, even while events are queued. */
+  getEffectivePermissionMode?(): PermissionMode | null;
   setEffort: ((effort: ThinkingLevel) => Promise<void>) | null;
   /** Direct selection for drivers that need no delivery scope. */
   setModel: SdkModelSelector | null;
@@ -1328,6 +1331,8 @@ export type SdkEvent =
       /** Identity, as soon as the harness mints it. This is what keeps the READ path working. */
       kind: "bound";
       effort?: ThinkingLevel | null;
+      /** The mode confirmed by the driver when it applied a launch-time request. */
+      permissionMode?: PermissionMode;
       agentSessionId: string;
       transcriptPath: string | null;
       /**
@@ -1359,6 +1364,9 @@ export type SdkEvent =
       cleared?: true;
     }
   | { kind: "state"; state: "working" | "idle"; activity: string | null }
+  | { kind: "permission_mode_fallback"; message: string }
+  /** The active mode reported by an embedded driver, independent of the saved preference. */
+  | { kind: "permission_mode"; mode: PermissionMode | null }
   /**
    * Account-global subscription windows learned through a pane-less driver.
    *

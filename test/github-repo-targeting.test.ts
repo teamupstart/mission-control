@@ -1,3 +1,4 @@
+import { LEGACY_PULL_REQUEST_PROMPT } from "../src/server/workflows/pull-request-guidance-snapshot.ts";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -1291,7 +1292,6 @@ const AGENT_TEXT_SOURCES = [
  * Shipped action text is snapshotted by built-in workflow versions and pinned by digest in
  * `test/builtin-workflows.test.ts`, so it cannot change here; it defers to the pull-request skill.
  */
-const FROZEN_AGENT_TEXT = new Set(["actions/pull-request.md"]);
 
 function markdownFiles(directory: string): string[] {
   const files: string[] = [];
@@ -1402,7 +1402,6 @@ function agentTextProblems(where: string, quoted: string): string[] {
 function agentTexts(): { where: string; text: string }[] {
   const markdown = [...markdownFiles(join(ROOT, "skills")), ...markdownFiles(join(ROOT, "actions"))]
     .map((path) => relative(ROOT, path))
-    .filter((file) => !FROZEN_AGENT_TEXT.has(file))
     .map((file) => ({ where: file, text: readFileSync(join(ROOT, file), "utf8") }));
   const code = AGENT_TEXT_SOURCES.flatMap((file) =>
     agentStrings(file, readFileSync(join(ROOT, file), "utf8")).map((text) => ({ where: file, text })));
@@ -1419,8 +1418,7 @@ test("agent instructions name their repository and never leave it to gh", () => 
 
 test("the frozen pull-request action is exempt, not clean", () => {
   // If this stops failing the scan, the exemption is dead weight and should go.
-  const text = readFileSync(join(ROOT, "actions/pull-request.md"), "utf8");
-  assert.notDeepEqual(agentTextProblems("actions/pull-request.md", text), []);
+  assert.notDeepEqual(agentTextProblems("legacy published Pull Request prompt", LEGACY_PULL_REQUEST_PROMPT), []);
 });
 
 test("agent text that leaves the repository to gh is refused", () => {

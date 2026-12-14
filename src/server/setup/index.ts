@@ -51,7 +51,7 @@ import { PIPELINE_PROVIDERS } from "../pipelines/providers.ts";
 import { conductorIntegrationEnabled } from "../pipelines/availability.ts";
 import { availableSetupDependencyIds } from "@shared/conductor-integration.ts";
 import { readCatalog } from "../skills/catalog.ts";
-import { getSkillsConfig, installedSkillsDirs } from "../skills/config.ts";
+import { getSkillsDeliveryConfig, installedSkillsDirs } from "../skills/config.ts";
 import { desiredSkillIds, skillDrift } from "../skills/reconcile.ts";
 import { binUnsupportedReason, resolveBin } from "../terminal/bin.ts";
 import { cmuxControlProbe } from "../terminal/cmux.ts";
@@ -762,7 +762,7 @@ export function defaultSetupDeps(): SetupDeps {
     },
     installedPlugins: () => installedPluginsRead(claudePluginsDir(environment.homeDir)),
     skills: (): SetupSkillsRead => {
-      const config = getSkillsConfig();
+      const config = getSkillsDeliveryConfig();
       const catalog = readCatalog();
       // The folders the config fills. One the session-scoped-skills cleanup retired holds none
       // of our links on purpose, so it is neither listed nor checked for drift.

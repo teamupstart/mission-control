@@ -1,8 +1,10 @@
+import { SkillsConfigSchema, type SkillsConfig } from "./skills-config.ts";
 import { SESSION_SETTINGS_ACCESS } from "./session-settings-metadata.ts";
 import { FeatureFlagsConfigSchema } from "./feature-flags.ts";
 import { ShapingConfigSchema, ShapingSignInConfigSchema } from "./shaping.ts";
 import { VoiceConfigSchema, type VoiceConfig } from "./voice.ts";
 import { z } from "zod";
+import { SlugLedgerSchema } from "./home-dispatch-catalog.ts";
 import { ResidentSkillSourcesSchema } from "./resident-skills.ts";
 import { ResidentMcpServersDocumentSchema } from "./resident-mcp.ts";
 import {
@@ -17,7 +19,6 @@ import {
   InspectorConfigSchema,
   LlmConfigSchema,
   ShippingConfigSchema,
-  SkillsConfigSchema,
   StandingInstructionsConfigSchema,
   StoredPauseStateSchema,
   StoredWorkflowPolicySchema,
@@ -34,7 +35,6 @@ import type {
   LlmConfig,
   ReportsSettings,
   ShippingConfig,
-  SkillsConfig,
   TerminalsConfig,
   UiConfig,
   WorktreesConfig,
@@ -176,6 +176,7 @@ const worktreesFields = {
 
 const skillsFields = {
   alwaysDraftPr: "setting",
+  pullRequestSkillMarkdown: "setting",
   commitPlanHtml: "setting",
   planStorage: "setting",
   grillFirstKinds: "setting",
@@ -312,8 +313,11 @@ const uiFields = {
   keybindingHints: "setting",
   guidedDispatch: "setting",
   guidedTour: "setting",
+  operatorName: "setting",
+  namePromptSeen: "operational",
   showToursOnStartup: "setting",
   announcedTours: "setting",
+  whatsNewSeen: "operational",
   trustStaged: "setting",
   hiddenDisplayItems: "setting",
   hiddenDisplayItemsSeed: "setting",
@@ -490,6 +494,9 @@ export const APP_CONFIG_ENTRIES = {
   shipping: fieldsEntry("shipping", ShippingConfigSchema, "shipping", shippingFields),
   pipelines: fieldsEntry("pipelines", PipelinesConfigSchema, "pipelines", pipelinesFields),
   ui: fieldsEntry("ui", UiConfigSchema, "ui", uiFields, "ui"),
+  // Installation history for dashboards without saved preferences. A settings restore
+  // from another machine cannot tell us whether this installation upgraded.
+  predatesNamePrompt: wholeEntry("installation.predatesNamePrompt", z.boolean(), "operational", null),
   // Installation consent stays outside settings snapshots, so a restore cannot undo revocation.
   sessionSettingsAccess: wholeEntry(SESSION_SETTINGS_ACCESS.key, z.boolean(), "operational", null),
   foremanLease: wholeEntry("foreman.lease", ForemanLeaseSchema, "operational", null),
@@ -508,6 +515,13 @@ export const APP_CONFIG_ENTRIES = {
    * contract is unchanged; `GET /dispatch/config` is its only reader.
    */
   dispatchLauncherPrompt: wholeEntry("dispatch.launcher.prompt", z.boolean(), "operational", null),
+  /**
+   * The slugs `GET /dispatch/catalog/:name` has handed out, by catalog and item identity, so a
+   * slug keeps naming the same item for as long as the install lives, and one a removed item held
+   * is never reissued. `operational` with no backup domain: it names this install's own ids and
+   * paths, and a restored snapshot must not rebind them.
+   */
+  dispatchCatalogSlugs: wholeEntry("dispatch.catalog.slugs", SlugLedgerSchema, "operational", null),
   backlogPlan: wholeEntry("backlog.plan", StoredBacklogPlanSchema, "derived", null),
   /**
    * Whether this Mac should be kept awake (`src/server/keep-awake.ts`). `operational` with no

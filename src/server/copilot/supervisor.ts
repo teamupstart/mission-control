@@ -17,6 +17,7 @@ import {
   liveSystemResidentRunId,
   residentMoveAttempt,
   residentRunIdentityByRequest,
+  residentRunUsesProfileSettings,
 } from "../residents/store.ts";
 import { COPILOT_DIGEST_HASH } from "./knowledge.generated.ts";
 import { SERVICE_VERSION } from "../version.ts";
@@ -324,7 +325,7 @@ export class CopilotSupervisor {
     const run = getResidentRun(runId)?.run;
     const profile = getAvailableResidentProfile(this.profileId);
     if (!run || !profile) return false;
-    if (run.profileRevision < profile.revision) return true;
+    if (run.profileRevision < profile.revision && !residentRunUsesProfileSettings(run, profile)) return true;
     const stored = readSystemResidentSupervision(this.profileId);
     // A run a model-fallback move launched to replace the supervisor's own is adopted with the
     // launch inputs of the run it replaced: the move keeps the revision and composes the same

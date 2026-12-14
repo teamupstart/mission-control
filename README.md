@@ -96,9 +96,21 @@ explicitly select **Start this tour**. No tour starts just from opening or brows
 Uncheck **Show tours when Mission Control opens** to save an opt-out for this state home; a
 newly added tour, such as **Meet your residents**, is still announced in the picker once, and
 again after you leave that tour midway.
-**Browse tours** in **Settings > Help & tours** or the command palette always reopens it.
-Tours start at their first stop and do not save progress or resume. See the
-[guided tours reference](docs/ui.md#guided-tours) for details.
+
+Choose **Browse tours** in Settings or the command palette to reopen the picker at any time.
+See [Guided tours](docs/ui.md#guided-tours) for where to find it in Settings.
+Spotlight tours start at their first stop. Practice voice resumes where you left off.
+
+## Your name
+
+After an upgrade, Mission Control asks once what sessions should call you. Close the prompt
+to keep **Commander**, or save a name. Change [Your name](docs/voice.md#your-name) later in
+**Settings > Setup** or **Voice > Spoken replies**.
+
+## Speaker overlay
+
+The [Speaker overlay preview](docs/voice.md#speaker-overlay-preview) shows the speaking session's
+call sign in the top right of the dashboard. Optional live captions start off.
 
 ## The board
 
@@ -253,6 +265,9 @@ Mission Control to Daylight. The same `mission_settings` tool finds and edits in
 preferences through their Settings owners. Trust grants, credentials and actions that require
 confirmation stay with the operator. Turn off access in Trust to revoke it for running sessions.
 [Skills and settings](docs/skills-and-settings.md#let-a-session-change-the-theme)
+
+With the [Resident loop settings preview](docs/residents.md#resident-loop-settings-preview), a
+resident can find profiles by name and change its own active hours and default wake cadence.
 
 ## Mission Control skills
 
@@ -499,6 +514,7 @@ repository:
   To track unreleased builds, enable **Alpha updates** at the top of **Settings → Setup**.
   This defaults off. Alpha recommends the latest `main` commit and includes stable
   release news. See [alpha updates](docs/desktop-and-packaging.md#alpha-updates).
+  [What's new cards](docs/ui.md#whats-new-cards) introduce selected features after an upgrade.
   **Later** on an update banner snoozes that version for 48 hours, including across app restarts.
   You can still check for updates manually at any time. Updating drains owned background
   work; interrupted workflow checks retain a shutdown reason, and the app reopens automatically.

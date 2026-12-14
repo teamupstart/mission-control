@@ -510,6 +510,8 @@ export interface PrSnapshot {
    * lets downstream stages run.
    */
   headRefName: string;
+  /** Owner and repository of the source branch when GitHub reports one. */
+  headRepository?: string | null;
   /**
    * The branch the pull request targets, the repository's default branch, and the merge
    * commit once it merged. Read for stacked pull requests: the merge gate's base checks, the
@@ -622,7 +624,7 @@ const ISSUE_COMMENT_FIELDS = `nodes{ id url body updatedAt author{ __typename lo
 const PR_QUERY = (includeCodeRabbitComments: boolean) => `query($owner:String!,$name:String!,$number:Int!){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
-      state headRefOid headRefName isDraft title body createdAt mergeable reviewDecision
+      state headRefOid headRefName headRepository{nameWithOwner} isDraft title body createdAt mergeable reviewDecision
       baseRefName baseRefOid mergeCommit{ oid } mergedAt repository{ defaultBranchRef{ name } }
       commits(last:1){ nodes{ commit{ oid statusCheckRollup{ state ${CHECK_CONTEXTS} } } } }
       reviewThreads(first:${GITHUB_PAGE_SIZE}){
@@ -793,11 +795,13 @@ function toSnapshot(pr: Record<string, unknown>, state: PrSnapshot["state"]): Pr
     }[]
   )[0]?.commit;
   const createdAt = Date.parse(String(pr.createdAt ?? ""));
+  const headRepository = (pr.headRepository as { nameWithOwner?: unknown } | null)?.nameWithOwner;
   return {
     state,
     ...(ci ? { mergedCiWitness: ci } : {}),
     headSha: typeof pr.headRefOid === "string" ? pr.headRefOid : "",
     headRefName: typeof pr.headRefName === "string" ? pr.headRefName : "",
+    headRepository: typeof headRepository === "string" ? headRepository : null,
     ...refFields(pr),
     title: typeof pr.title === "string" ? pr.title : "",
     body: typeof pr.body === "string" ? pr.body : "",

@@ -305,7 +305,9 @@ Start the daemon with `MISSION_LIVE_DURATION=1h30m npm start` to opt into a time
 The daemon reads the environment variable at startup. It accepts composed integer `h`,
 `m`, `s` units, such as `45s`, `90m`, `2h` or `1h30m`, from one second through 30 days.
 An invalid value prevents startup. Leave the variable unset for an unbounded run.
-Only the operator can configure the duration through the process environment.
+Only the operator can configure the duration through the process environment. The setting applies
+to the daemon being started. A desktop window that attaches to an existing daemon or to the
+[background service](background-service.md) does not set or change its duration.
 When its daemon refuses a timed launch, the desktop shows the configuration error and
 leaves the daemon stopped. The exact reason is recorded in `daemon.log`.
 
@@ -562,6 +564,187 @@ Library repository-root base/severity tuning shares the normal CAS catalog, sett
 and legacy-write preservation. Defaults are major, observed origin/HEAD, 45 minutes and ten
 executions. Enabled unavailable reviews block with Setup diagnostics; exhausted allowance
 always warns and skips. See [workflow behavior](workflows.md#local-coderabbit-command).
+
+## Trusted folders (preview)
+
+Turn on **Trusted folders** (`trusted-folders`) in **Settings > Feature flags** to trust a whole
+folder such as `~/code` instead of one repository at a time.
+
+In **Settings > Trust**, **Add repositories** lists repositories under one group per indexed
+directory that exists, each with a **Trust every repository in …** switch. Turning it on trusts
+the whole directory. Repositories the trusted folders give all three grants stay listed in their
+group as "trusted by folder" and can no longer be picked; one a folder grants only partly stays
+pickable for the grants it lacks (see below), and one with its own row is listed as "in the
+matrix". **N available** counts only the ones that can be picked. Typing a
+folder path into the path field trusts that folder and indexes it in one step. Only a repository
+root (a work tree's top level, a linked worktree's included, or a bare repository) is added as a
+repository; any other folder is trusted as a folder, including one inside another repository's
+work tree, such as `~/code` under a dotfiles repository at home. The daemon's refusal sentence
+appears under the field when it cannot be trusted, and the path stays there to fix. Repositories outside
+every indexed directory keep the plain list.
+
+The **Trusted** matrix draws each trusted folder as one row, collapsed by default: its path (its
+resolved path on hover), how many indexed repositories it covers, dashed **folder** pills for
+Foreman, Workflows and GitHub Inspector, and "per repo" under YOLO merges. Opening the row lists
+the covered repositories under it. A dashed cell is the folder's grant and is not a toggle; a
+solid cell is the repository's own grant and toggles as on any row, so a covered repository's
+YOLO merges cell is one click. A folder entry saved before the broad-entry check existed is drawn
+amber and offers only removal, and a folder whose path now resolves somewhere else says where.
+The filter matches folder paths and the repositories nested under them, and opens a folder whose
+repository matches. YOLO on a covered repository whose folder grants GitHub Inspector is not
+flagged as a blind spot, and the ‡ Commands note names each trusted folder once.
+
+A folder entry can hold fewer than the three grants, for example one saved through Foreman's own
+allowlist. Grants from overlapping folders add up: a repository counts as trusted by folder only
+when the folders covering it give it all three between them, and a group's switch reads on only
+when they do. So a partial folder under a folder that gives the rest reads on. Otherwise its
+switch reads off, and switching it on completes the entry. Its repositories stay pickable for
+the grants they lack, except one that already has its own row in the matrix: the group lists it
+as in the matrix, and it takes the missing grants from its own row's cells instead.
+
+While the preview is on, every Trust write to the Foreman, Workflows or GitHub Inspector allowlist
+(an add, a cell click, removing a row, Grant the review) is sent to `POST /api/trust/grants` as
+entries to add and entries to remove, never as a replacement list. The daemon applies them to
+the lists as it holds them, all in one transaction, under the same broad-entry refusal and
+500-entry cap as every other writer. So a change sent this way never drops an entry another
+change saved meanwhile, such as a folder's. That protection covers only the changes this route
+applies. A writer that still replaces a whole list can overwrite an entry saved after it read
+the list: Trust with the preview off, which writes each list whole as before, or a client that
+sends a subsystem its whole configuration. A refused change writes nothing, and the pane shows
+the daemon's sentence; the write can be tried again.
+
+Until the pane has a folder view read against each of the three allowlists as it currently holds
+them, it cannot tell a folder entry from a repository or say which grants a folder gives. That
+covers the first read, and any change to any one list since the view was read: a new entry, or a
+path already in one list added to another. Every control that writes a grant is paused
+meanwhile, and the pane says why. A failed read, the first or a refresh, is retried every few
+seconds until one answers.
+
+The folder row's remove button and switching its group off ask first. Folder trust writes are
+sent one at a time, so their answers are applied in order. The confirmation covers every
+repository the pane knows the folder covers, including ones listed under a trusted folder inside
+it. It names which lose all trust, which lose some grants (and which grants), and which keep
+every grant, from grants of their own or another trusted folder. That list is only as complete as
+the pane's last view. When the repository scan behind it did not answer, the confirmation says
+which repositories are inside is unknown right now, never that none are, and that every one of
+them loses the trust the folder gives. When the newest read of the folders failed, it keeps the
+last list and warns that it may be missing repositories added inside the folder since. It always
+offers **Stop trusting …** and
+**Cancel**. It adds **Keep each as its own grant instead** only when that would change something
+and can be done safely: the list of covered repositories is known (not after a scan that failed),
+at least one listed repository would lose a grant, and the entry is not one too broad to be
+allowed today. Settings search finds
+the folder groups as **Trusted folders**.
+
+Trusting a folder writes its resolved path once into the **Foreman**, **Workflows** and **GitHub
+Inspector** allowlists, the same grants **Add repositories** gives one repository. Every
+repository inside the folder, at any depth, is covered the moment it exists on disk, including one
+an agent clones there later. A trusted folder never grants **YOLO merges**. If no indexed
+directory covers the folder, it is added to the indexed directories in the same write. When it
+cannot be, because 16 directories are already indexed or `MISSION_WORKSPACE_DIRS` sets them and
+does not cover the folder, the folder is refused and nothing changes. Indexing a directory never
+trusts it.
+
+The daemon refuses, each with its own sentence:
+
+- a relative path, a path that does not exist, or one that is not a folder;
+- the filesystem root, your home directory, or anything above it;
+- Mission Control's state directory or its worktree roots, a folder inside them, and a folder
+  that contains them;
+- a repository itself, the top level of a work tree or a bare repository. Add it in **Add
+  repositories** instead. A folder that only sits inside another work tree, such as `~/code` under
+  a dotfiles repository at home, is allowed.
+
+While the preview is on, the root, home and Mission Control root refusals also apply to every
+newly added entry in the Foreman, Workflows, GitHub Inspector and Shipping allowlists, to `mctl
+trust`, and to **Trust repositories Claude Code starts in**. Entries already stored are left
+alone. With the preview off those writers behave as before. Those writers still store each entry
+as given. A folder trusted through the trusted-folders routes is stored as its resolved path, so
+re-pointing a symlink later never moves or widens that folder's trust.
+
+Stopping trust removes the folder's entry from all three lists. **Keep each as its own grant**
+first gives every covered repository its own entry, and is refused while the repository scan
+cannot answer. A write that would take any list past 500 entries is refused before any list
+changes, and every write commits in one transaction, so a failure part-way changes nothing.
+If the repository scan cannot answer after a write has committed, the write still succeeds and
+its answer carries `repositoryScanError`: the covered repositories are then unknown, not none.
+Removing a folder whose path now resolves to another folder removes only the entry you named.
+Removal goes by the stored entry, not by what the path holds today, so a trusted folder that has
+since become a Git repository can still be removed; Shipping's list is never changed. The routes are `GET`, `POST` and
+`DELETE /api/trust/folders` and `POST /api/trust/grants`; with the flag off they answer 404, and folder entries already stored
+are still honoured. Sessions cannot change trusted folders: `mission_settings` refuses the
+`trust.folders` key for reads and writes.
+
+### Fixing trust from Dispatch
+
+With the preview on, the dispatch form fixes missing trust where you meet it instead of sending
+you to **Settings > Trust**. A card appears in two cases:
+
+- A workflow that uses Live delivery is refused because this repository is not granted ("This
+  workflow uses Live delivery, which is not granted for this repository"). The card replaces the
+  **Grant it in Trust** link. After a trust write, a refusal that saved nothing clears, so
+  **Dispatch now** works on the next press. When the task was already saved, the form says
+  "Trusted. The saved task can launch from the backlog." The machine-wide **Turn on Live
+  delivery** link is unchanged, because that is a switch in Settings, not a grant.
+- Before you submit, Foreman is enabled, Live and running with backlog autopilot on, the draft
+  keeps **Allow backlog autopilot** on, and one of its repositories is not trusted for Foreman.
+  A repository the picker lists is judged at once. A path you type that the picker does not list
+  is judged once the field has stopped changing for half a second, and the card appears only
+  after the daemon confirms it is a repository, so a path still being typed raises no card. Each
+  repository is judged as the main checkout the daemon resolves it to, the one a trust grant
+  names and a filed task carries, so a subdirectory or a linked worktree is held, and cleared, as
+  its main checkout. If the daemon cannot answer for a repository, the form retries, backing off
+  to every 30 seconds while the form stays open, and leaves that repository out meanwhile rather
+  than hiding the card for the others. The card appears in the dispatch form, above its buttons, with the backlog's own sentence
+  ("Autopilot cannot schedule this task: … Manual launch still works."). It shows even while
+  **Backlog details**, which holds the autopilot switch, is collapsed. With several untrusted
+  repositories it offers them one at a time, and it leaves once Foreman's allowlist covers every
+  repository.
+
+The card offers **Trust ~/code (N repositories)** when an indexed directory covers the repository
+and the daemon would accept it as a trusted folder, and **Trust only this repository**, which
+writes the same Foreman, Workflows and GitHub Inspector grants **Add repositories** writes, never
+YOLO merges. A list that already covers the repository through a folder is left alone. If the
+daemon cannot yet say which folder to offer, the card offers only the repository and keeps asking,
+on the same backoff, while it is shown; the folder button appears once the daemon answers. A
+closed form stops asking. Pressing the folder button first asks the daemon for a fresh scan of
+the folder and compares it with what the card shows:
+
+The outcomes, in the order they are checked:
+
+- If the request itself fails (no answer, or the daemon refuses it), nothing is trusted, the card
+  keeps the offer it showed and says the scope could not be confirmed and why. It asks you to try
+  again only when the failure may clear (no answer, a server error, a timeout or a rate limit).
+  A new scan that stalls or is refused does not fail the request: the daemon answers with the
+  folder's count unknown, and the count rules below decide.
+- If the folder is no longer offered, nothing is trusted and the card says so.
+- If the card showed a count but the scan cannot count the folder it now names (including a scan
+  that stalled or was refused), whether that is the same folder or a different one, nothing is
+  trusted, the card keeps the offer it showed and says the folder could not be counted.
+- If the scan names a different folder or a different count, nothing is trusted, and the card
+  shows the new offer to press again.
+- If it names the same folder with the same count, the folder is trusted. That includes a folder
+  the card showed without a count (**Trust ~/code**, because the daemon could not count it) that
+  the scan still cannot count, for example because it stalled again: no count was offered, so
+  there is none to contradict.
+
+The comparison is made when you press, and trusting the folder is a separate request after it. A
+repository that lands in the folder in between, or at any time afterwards, is trusted too: a
+trusted folder covers whatever it holds, which is what trusting a folder means.
+
+The card
+never disables or blocks a dispatch: you can still send or shelve the task untrusted. A refusal
+from the daemon is shown inside the card. The routes are `GET /api/trust/repositories?path=`, which
+answers which grants already cover the repository and the folder it may offer, and
+`POST /api/trust/repositories`. Both expand `~` and resolve the path to the main checkout of the
+repository it belongs to, so a subdirectory or a linked worktree trusts the repository that owns
+it. They refuse a path that is not inside a repository and a checkout whose main checkout cannot be
+proven, such as one whose Git metadata was relocated outside `<root>/.git`, and the write also refuses every entry the broad-entry rule above refuses. When git
+cannot answer whether the path is a repository, both answer 503 and the write changes nothing. With the flag off both answer 404 and the **Grant it in Trust**
+link works as before.
+
+This is not **Trust repositories Claude Code starts in** (`workflows.autoTrustRepos`), which adds
+one repository at a time to the Workflows allowlist when a Claude Code session first starts in it.
 
 ## Mission Control MCP trust
 

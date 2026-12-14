@@ -74,15 +74,15 @@ into its private session folders under `mission-<id>`, and each harness loads th
 The **Pull Request** row applies whenever a session prepares, opens, or reports a
 PR. GitHub Inspector-gated workflows also require it for **Prepare PR in session** and invoke it
 through the bound harness's native skill syntax, so that final handoff is enforced rather
-than left to model selection. Its reviewer-ready description contract has two sections: a
+than left to model selection. The shipped writing instructions use two sections, a
 concise **For Humans** with change bullets and verification, including tradeoffs, known gaps,
 and follow-ups only when significant and specific to the task, with empty subsections omitted;
 and **For Agents** for direct links to the plan and technical documentation, technical context those documents do not cover, and deliberately
 handled failure modes. Links and technical context are descriptive references, without
 instructions to the reviewer. It does not inventory changed tests or repeat design detail
 already covered by the linked documents. Already-published workflow versions retain their frozen action prompts; newly published
-workflows capture the revised action. The full contract lives in
-[`skills/pull-request/SKILL.md`](../skills/pull-request/SKILL.md).
+workflows capture the revised action. The skill links to both the shipped writing instructions
+and the mandatory publication rules. [Pull Request skill](../skills/pull-request/SKILL.md)
 
 **Always create draft PRs**, beside that row, defaults off. Turning it on makes new PRs
 created through the Pull Request skill or a workflow PR phase drafts in every repository.
@@ -96,8 +96,91 @@ It stays editable and applies to workflow PR phases even when the Skills master 
 The skill and workflow packets use `get_pull_request_policy` immediately before each creation,
 so already-running sessions and older published workflow actions read the current choice.
 An unavailable tool or invalid stored configuration blocks creation instead of assuming off.
+With personal PR writing instructions active, the policy call tells a signed standalone
+session using the older cached wrapper to reload or restart and draft again from the selected
+instructions. The current standalone wrapper identifies its writing version on the live
+policy read. A workflow handoff supplies its repository slot for the live draft-status read
+and uses that repository's reviewed writing contract. Successful reads still return only
+`alwaysDraftPr`.
+When reporting an existing standalone PR, the skill reads the current writing instructions
+and checks GitHub's published content against them and the mandatory requirements. It reports
+any mismatch and corrects it only when the task authorizes an edit.
+
+### Edit the Pull Request skill
+
+Turn on **Pull request writing instructions** in **Settings → Feature flags**, then open
+**Settings → Skills → Pull request writing instructions** beneath the Pull Request skill.
+The editor shows the active Markdown, its content revision, and whether it is **Shipped**
+or a **Personal copy**. The setting is machine-wide, applies across repositories and is
+included in Skills settings snapshots. Only the operator can save it.
+
+Edit **Instruction Markdown** directly or use **Choose SKILL.md** to load a local file into
+the editor. The 16 KiB UTF-8 limit applies to the edited Markdown and to the entire
+selected file, including any frontmatter. The file may contain a Markdown body alone or
+supported native frontmatter such as `name` and `description`. In a Markdown-only file,
+put a blank line after a leading `---` rule to separate it from the Markdown that follows.
+This preserves consecutive horizontal rules. Adjacent `---` lines mark empty frontmatter.
+Use `***` when the text after the rule could also be read as YAML frontmatter, such as
+a dash-bulleted list or quoted string between two `---` lines.
+Mission Control uses the instruction body and supplies the
+Pull Request name, trigger and publication requirements.
+Execution directives and companion imports are rejected.
+
+**Preview** renders the instructions and any examples you wrote. Open **Fixed publication
+requirements** alongside the preview to see the rules that apply to every draft. Preview
+suppresses HTML and images and runs locally. The actual title and body are crafted and
+checked against the task and repository when the session drafts the PR.
+
+For example, you can save these instructions.
+
+```markdown
+Use `fix(api): preserve the response (MC-42)` as an example title.
+Use **Impact** and **Verification** as the body headings.
+Include a migration note under Impact, even when no migration is needed.
+Place required screenshots with alt text in a pull request comment.
+```
+
+**Save** activates the personal copy, and **Cancel** returns the editor to the saved
+revision. Mission Control leaves the selected file untouched. Choose it again to import
+later edits made outside Settings. **Restore shipped default** removes the override and
+loads the current shipped instructions. If another dashboard saves first, review the
+active revision. With a pending draft, choose **Keep edits against this revision** before
+retrying. If Restore was interrupted and there are no unsaved edits, review the newly
+loaded copy and click **Restore shipped default** again.
+
+The selected outline takes precedence over suggested repository templates. Explicit task
+requirements, mandatory repository fields, title checks, CI and evidence still apply.
+Mission Control's own PR title must be a Conventional Commit subject. Include a breaking
+`!` when appropriate under the [release rules](release-verification.md#choosing-the-release-version).
+Each changed repository gets its own draft, and reviewed workflows
+[keep their pinned instructions](workflows.md#pull-request-actions). The **Always create
+draft PRs** switch is read live before creation.
+
+New drafts read the saved Markdown at runtime. If a session still has an older Pull Request
+wrapper or MCP tool, refresh or restart that session and redraft. The Skills panel describes
+which managed sessions pick up wrapper changes while idle and which harnesses load the
+wrapper at launch or resume. Turning the preview off hides the editor and makes new drafts
+use the shipped text. Turning it back on restores access to the saved personal copy.
+
+For a standalone title or body edit under personal writing instructions, the native skill
+uses the digest from its scoped read on the `gh pr edit` command. Mission Control's shell
+hooks and SDK command gates stop cached or stale edits that reach them and explain how to
+refresh. An edit prepared under a previous revision needs the current scoped instructions
+before retrying, including after resetting the override or turning off the preview. Unversioned
+edits can still use the shipped format. A workflow edit uses its reviewed contract when the PR
+URL matches a PR whose GitHub-observed source repository, branch, and head match the reviewed
+work in that checkout's `origin`. A handoff with a pinned draft supplies the signed `publish`
+read instructions and asks for the PR URL when updating an existing PR. Mission Control verifies
+the source and intended base before recording the adoption. If the hook cannot determine the
+checkout for an edit, run it in a separate tool call from that checkout. Existing PRs keep their
+draft or ready status.
 The option is an agent instruction, not an interception of arbitrary GitHub commands outside
 the skill and workflow paths.
+
+The writing settings endpoint returns a conflict with the current revision if the saved
+override is invalid. The operator can send that revision with a replacement or with
+`markdown: null` to restore the shipped instructions when the other Skills settings validate.
+Scoped writing reads continue to report the error until the override is repaired.
 
 The **Retro** row carries the retrospective procedure: read a finished session back
 from its transcript, propose at most three durable memories, have each one approved, edited,
@@ -887,7 +970,9 @@ radius first (Foreman, Workflows), then GitHub (GitHub Inspector, YOLO).
   checkout the scan missed, and **Add** them in one batch. Each path is resolved and
   canonicalized first, so a typo is refused. **Trusted**, on the right, is the matrix with a
   filter of its own. Each pane scrolls inside itself, so the add controls never sit below a
-  long table.
+  long table. The add list reads the workspace when the page opens and rescans it whenever the
+  window regains focus or its tab becomes visible, so a repository you clone while Settings is
+  open appears, and the **available** count rises, when you come back to the window.
 - **New repositories start with three grants.** An added repo gets **Foreman sends live**,
   **Workflows act** and **GitHub Inspector posts reviews** straight away; **YOLO merges**
   stays off until you click its cell. Every default is one click to revoke. Because the
@@ -907,6 +992,13 @@ radius first (Foreman, Workflows), then GitHub (GitHub Inspector, YOLO).
   two repositories with the same directory name, it shows their full paths in the warning so
   the entries remain distinguishable. Repository inputs keep the full path because that is the
   value being edited.
+- **Trust a whole folder (preview).** With the **Trusted folders** flag on, the add pane groups
+  repositories under each indexed directory with a switch that trusts every repository in it,
+  and a typed folder path trusts and indexes that folder. The matrix draws each trusted folder
+  as one collapsible row, collapsed by default, with the repositories it covers nested under it
+  and a remove button that names the repositories that lose trust before anything changes. That
+  list comes from the pane's last view, so it says when it is unknown or may be incomplete.
+  See [Trusted folders](configuration.md#trusted-folders-preview).
 - **Worktrees count too.** A grant names the **repo**, so a session in any worktree of a
   granted repo is covered, wherever that worktree lives on disk.
 - **Bare clones count too.** Add the bare repository or one of its linked worktrees. Trust

@@ -42,7 +42,11 @@ function requireStableCodexTerminalConfig(result: unknown, serverName: string, r
 }
 
 /** Check Codex's merged configuration while leaving the operator's filters intact. */
-export function requireCodexInputTools(result: unknown, serverName: string, terminal?: { auto: boolean }): void {
+export function requireCodexInputTools(
+  result: unknown,
+  serverName: string,
+  options?: { auto: boolean } | { systemTools: readonly string[] },
+): void {
   const parsed = effectiveConfig.safeParse(result);
   if (!parsed.success) throw new Error("Codex did not report its effective MCP configuration.");
   const config = parsed.data.config;
@@ -51,17 +55,25 @@ export function requireCodexInputTools(result: unknown, serverName: string, term
   const path = `mcp_servers.${serverName}`;
   if (!server.success) throw new Error(`Codex reported invalid tool filters for ${path}.`);
   const { enabled, enabled_tools, disabled_tools } = server.data;
+  // A restricted system server offers its own list (including request_input,
+  // excluding plan decisions). Its sandbox cannot prompt for missing approvals.
+  const systemTools = options && "systemTools" in options ? options.systemTools : null;
   const conflicts = [
     ...(enabled === false ? [`${path}.enabled disables the server`] : []),
-    ...OPERATOR_INPUT_TOOLS.flatMap((tool) => [
+    ...(systemTools ?? OPERATOR_INPUT_TOOLS).flatMap((tool) => [
       ...(enabled_tools && !enabled_tools.includes(tool) ? [`${path}.enabled_tools excludes ${tool}`] : []),
       ...(disabled_tools?.includes(tool) ? [`${path}.disabled_tools disables ${tool}`] : []),
     ]),
   ];
   if (conflicts.length) {
-    throw new Error(`Codex cannot route operator input because ${conflicts.join(", ")}. Update the effective Codex configuration and retry.`);
+    const action = systemTools ? "run Copilot's Mission Control tools" : "route operator input";
+    throw new Error(`Codex cannot ${action} because ${conflicts.join(", ")}. Update the effective Codex configuration and retry.`);
   }
-  if (terminal) {
+  if (systemTools) {
+    const blocked = systemTools.filter(tool => server.data.tools?.[tool]?.approval_mode !== "approve");
+    if (blocked.length) throw new Error(`Codex did not apply Copilot's per-tool approvals for ${blocked.join(", ")}. Check the effective Codex configuration and retry.`);
+  }
+  if (options && "auto" in options) {
     if (hooksDisabled.safeParse(config.features).success) {
       throw new Error("Codex has disabled hooks. Enable Codex hooks so terminal dispatch can route questions to the Attention inbox.");
     }
@@ -69,7 +81,7 @@ export function requireCodexInputTools(result: unknown, serverName: string, term
       (server.data.tools?.[tool]?.approval_mode ?? server.data.default_tools_approval_mode ?? "auto") !== "approve");
     // Codex auto-approves MCP prompts under Full Access with approvals set to Never.
     // Dispatch Auto replaces that posture with workspace-write and on-request.
-    const fullAccess = !terminal.auto && config.approval_policy === "never"
+    const fullAccess = !options.auto && config.approval_policy === "never"
       && (config.default_permissions == null
         ? config.sandbox_mode === "danger-full-access"
         : config.default_permissions === ":danger-full-access");

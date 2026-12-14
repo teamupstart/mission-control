@@ -5,6 +5,8 @@ import { parseBody } from "../http-body.ts";
 import { newPlanPolicy, PlanStoreError } from "../plans/store.ts";
 import { listRepos, resolveRepoRoot } from "../repos.ts";
 import { getWorkflowPolicy } from "../workflows/config.ts";
+import { resolveTaskAgent } from "../harnesses.ts";
+import { runnableLauncherAgents } from "./launch-choices.ts";
 import { requireHomeSession } from "./sessions.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
@@ -57,6 +59,8 @@ export const dispatchOptionsHandler: HomeDispatchHandler = (deps): Handler => as
       configured: getWorkflowPolicy().kindWorkflowDefaults,
       planStorage: defaultPlanStorage(),
     }),
+    // The chip's Agent and Model slots need the kind, which a dialog's first page does not have yet.
+    ...(body.kind === undefined ? {} : { agents: await runnableLauncherAgents(body.kind), kindAgent: resolveTaskAgent(body.kind) }),
   };
   return c.json(response);
 };

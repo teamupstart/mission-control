@@ -2,11 +2,15 @@ import { z } from "zod";
 import type { VoiceConfig, VoiceModelState, VoiceState } from "./voice.ts";
 
 export const VOICE_SPEECH_DEFAULT_NEURAL = "supertonic-3/F4";
+export const VOICE_SPEECH_SPEED_INCREASE = { min: 0, max: 100, default: 25 } as const;
+export const SpeechSpeedIncreaseSchema = z.int().min(VOICE_SPEECH_SPEED_INCREASE.min).max(VOICE_SPEECH_SPEED_INCREASE.max);
 export const VOICE_SPEECH_PREPARE_LIMIT_MS = 15_000;
 export const VOICE_SPEECH_START_LIMIT_MS = 2000;
 export const VOICE_SPEECH_END_MARGIN_MS = 1500;
 export const VOICE_SPEECH_SYSTEM_LIMIT_MS = 10000;
 export const VOICE_SPEECH_CONFIRM_LIMIT_MS = 5000;
+export const SPEAKER_HOLD_MS = 800;
+export const SPEAKER_FADE_MS = 200;
 export const VOICE_INSTANCE_HEADER = "x-mission-voice-instance";
 export const SpeechInstanceSchema = z.string().min(22).max(256).regex(/^[A-Za-z0-9_+/=-]+$/u);
 export const SpeechVoiceSchema = z.object({ engine: z.enum(["neural", "system"]), id: z.string().min(1).max(256) }).strict();
@@ -41,7 +45,85 @@ export interface VoiceSpeechJob {
   /** A multi-part job's current part (1-based) and how many it has. Absent on a single-part job. */
   part?: number; parts?: number;
 }
+export interface SpeechPartId {
+  jobId: string;
+  /** One-based, including 1 for a single-part job. */
+  part: number;
+}
+
+const segmenter = new Intl.Segmenter(undefined, { granularity: "word" });
+
+/** Slice the original text at spoken words only. Standalone punctuation
+ * stays in the preceding slice, or with the first word at the start. */
+export function captionWordOffsets(text: string) {
+  const starts: number[] = [];
+  for (const token of text.matchAll(/\S+/gu)) {
+    let first = true;
+    for (const word of segmenter.segment(token[0])) {
+      if (!word.isWordLike || !/[\p{L}\p{N}]/u.test(word.segment)) continue;
+      starts.push(starts.length === 0 ? 0 : first ? token.index : token.index + word.index);
+      first = false;
+    }
+  }
+  return starts;
+}
+
+/** Live reveals and interruption cutoffs use the same playback cues.
+ * A burst already reached by the listener's prefix cannot time another word. */
+export function captionTiming(wordStartsMs: number[] = [], pcmStartsMs: number[] = []) {
+  const matched = wordStartsMs.length;
+  const lastMatch = wordStartsMs.at(-1) ?? -1;
+  const times = wordStartsMs.concat(pcmStartsMs.slice(matched).filter(time => time > lastMatch));
+  return {
+    matched, times,
+    countAt(elapsed: number) {
+      const next = times.findIndex(time => time > elapsed);
+      return next < 0 ? times.length : next;
+    },
+  };
+}
+
+export function sameSpeechPart(a: SpeechPartId, b: SpeechPartId): boolean {
+  return a.jobId === b.jobId && a.part === b.part;
+}
+
+/** Only the currently playing part can carry words, and only while captions are enabled. */
+export interface SpeakerOverlayState {
+  /** Orders listener starts and stops across progress reads and the event stream on this daemon. */
+  playbackRevision: number;
+  captions: boolean;
+  /** Daemon monotonic time when the outgoing part finished or was interrupted. */
+  stoppedAt?: number;
+  /** Identifies the outgoing part even on interruption, without retaining its text. */
+  stoppedPart?: SpeechPartId & {
+    completed: boolean;
+    /** Listener and fallback cues reached by the original stop time. */
+    spokenWords?: number;
+    /** Length of the listener's matched prefix, including onsets past the stop. */
+    matchedWords?: number;
+  };
+  /** The call sign belongs to a specific part even when caption text is withheld. */
+  current: SpeechPartId & {
+    name: string;
+    caption?: SpeechPartId & {
+      text: string;
+      /** Monotonic daemon time, meaningful only on that daemon. */
+      startedAt: number;
+      /** Playback progress at publication, including for a mid-part reconnect. */
+      elapsedMs: number;
+      durationMs: number;
+      /** Speech activity in the WAV, used only beyond the matched prefix. */
+      pcmStartsMs?: number[];
+      /** Confirmed word onsets relative to this WAV. Empty while alignment is pending. */
+      wordStartsMs?: number[];
+    };
+  } | null;
+}
 export interface VoiceSpeechState {
+  /** Orders display preference changes even when the overlay itself is absent. */
+  overlaySettingsRevision?: number;
+  /** Absent when disabled, so even a fading line can be removed immediately. */
+  overlay?: SpeakerOverlayState;
   voice: VoiceSpeechVoice | null; reason: string | null; catalog: VoiceSpeechCatalog; model: VoiceModelState;
   job: Pick<VoiceSpeechJob, "id" | "purpose" | "state" | "cardId"> | null;
   lastAudition: { id: string; state: "finished" | "stopped" | "failed" | "timed-out" } | null;

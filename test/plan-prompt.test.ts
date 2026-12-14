@@ -5,7 +5,7 @@ import test from "node:test";
 
 import { PLAN_PAGE_FILENAME, PLAN_SOURCE_PATH_SHAPE } from "../src/shared/plans.ts";
 import { skillCommand } from "../src/shared/harness-capabilities.ts";
-import type { SkillsConfig } from "../src/shared/protocol.ts";
+import type { SkillsConfig } from "../src/shared/skills-config.ts";
 import type { AgentType, Task } from "../src/shared/types.ts";
 import { MISSION_MCP_TOOLS, kindMissionMcpRequirement } from "../src/server/mission-mcp.ts";
 import {
@@ -94,7 +94,7 @@ function mkTask(overrides: Partial<Task> = {}): Task {
 /** Both planning skills on, one generation old, catalog healthy. */
 const config: SkillsConfig = {
   enabled: true,
-  alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, globalInstall: false,
+  alwaysDraftPr: false, pullRequestSkillMarkdown: null, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, globalInstall: false,
   skills: Object.fromEntries(PLAN_SKILL_IDS.map((id) => [id, true])),
   generation: 3,
   generationAt: 100,

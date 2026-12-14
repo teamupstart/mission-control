@@ -769,7 +769,15 @@ builtins, loads nothing beside itself and never opens the state database.
 `test/operator-satellites.test.ts` rebuilds each one from its `package.json` command and checks
 that. It also fails when the build emits a satellite the list neither includes nor names as
 daemon-launched, such as `dist/satellites/codex-hook.mjs`, which only dispatched sessions run. An
-operator satellite's next launch runs the new build. Any other
+operator satellite's next launch runs the new build. The opt-in
+[background service](background-service.md) is the exception to waiting: its daemon and Foreman
+worker run from inside the bundle and launchd keeps them alive, so the install transaction stops
+them after the app exits and before any bundle or port wait, records the jobs it stopped in its
+journal, starts them from the new build before the new app launches, and starts them from the
+restored app after a rollback or a crash recovery. The new app's readiness check accepts the one
+daemon on the port that the journal, launchd and the process location all name as the service
+restarted from the new build. A holder that is the service is named as such, with the advice to
+turn it off, retry and turn it back on. Any other
 Node-mode script, including an orphaned workflow check, is still waited on. A timeout names it as
 a script on Mission Control's bundled Node and names the program that started it, never as the
 app itself. Retry cleanup likewise neither refuses over nor signals a Node-mode main process.
@@ -859,11 +867,13 @@ gates use [`scripts/assert-release-commit.mjs`](../scripts/assert-release-commit
 accepted shape is `type(optional-scope)!: description`. Use `fix:` for a patch and `feat:` for a
 feature; other lowercase Conventional Commit types are parseable but may not create a release on
 their own.
-The title workflow runs as `pull_request_target` and executes the validator from the base SHA, so a
-pull request cannot change its own gate. A pull request that first introduces the workflow or moves
-its event ownership between `pull_request` and `pull_request_target` is not title-checked during
-that transition; its merge subject is still checked by the release preflight on the resulting push
-to `main`. Later pull requests run the base-owned title gate normally.
+The title workflow runs on `pull_request` and executes the validator checked out from the base SHA,
+so a pull request cannot change the script that judges its title. It does not use
+`pull_request_target`, which GitHub restricts by default on public repositories: a restricted run
+ends in `startup_failure` with no jobs. The cost is that the workflow file now comes from the pull
+request's merge commit, so a pull request can edit the workflow to skip the check. The job holds no
+secrets and only `contents: read`, and the Release workflow still rechecks every subject added to
+`main`. The check is not a required status check.
 
 The first release was pinned to `v1.0.0` through the package's `release-as` setting. That one-time
 pin was removed once `v1.0.0` published, so releases now resume normal version calculation from the

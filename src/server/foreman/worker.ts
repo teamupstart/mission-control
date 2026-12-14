@@ -1,3 +1,4 @@
+import "../service-bundle-watch.ts";
 import { isActiveTask } from "@shared/task-status.ts";
 import {
   heldGapRecoveryApplies,

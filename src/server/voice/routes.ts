@@ -1,14 +1,18 @@
-import { OpenCardsSchema, VOICE_CALIBRATING_HEADER, VOICE_CONFIRM_FOCUS_HEADER, VOICE_CARDS_EARLIEST_HEADER, VOICE_CARDS_OBSERVED_HEADER, VOICE_FOCUS_TIME_HEADER, VOICE_MONOTONIC_TIME_HEADER, VOICE_OBSERVATION_ID_HEADER, VOICE_REPORT_REVISION_HEADER } from "@shared/voice-answers.ts";
+import { OpenCardsSchema, VOICE_DASHBOARD_CONFIRM_MS, VOICE_CALIBRATING_HEADER, VOICE_CONFIRM_FOCUS_HEADER, VOICE_CARDS_EARLIEST_HEADER, VOICE_CARDS_OBSERVED_HEADER, VOICE_FOCUS_TIME_HEADER, VOICE_MONOTONIC_TIME_HEADER, VOICE_OBSERVATION_ID_HEADER, VOICE_REPORT_REVISION_HEADER } from "@shared/voice-answers.ts";
 import type { VoiceQuestions } from "./questions.ts";
 import { desktopVoiceVerifier } from "./desktop-verifier.ts";
 import { verifySupervisorReport, VOICE_SUPERVISOR_PROOF_HEADER } from "./supervisor-auth.ts";
 import { askAloudPossible, askSentence, focusLinePossible, SpeechInstanceSchema, VOICE_INSTANCE_HEADER } from "@shared/voice-speech.ts";
+import { SPEAKER_OVERLAY_FLAGS } from "@shared/voice-announcements.ts";
 import { spokenNameLabel } from "@shared/voice-names.ts";
 import { VOICE_FOCUS_RESULTS } from "@shared/voice-commands.ts";
 import { focusBackgroundLine, focusConfirmationLine } from "@shared/voice-focus-lines.ts";
 import { z } from "zod";
 import { isUnaddressedInboxCommand, TYPED_CAPTURE_PREFIX, VoiceListenerUtteranceSchema, VoiceUtteranceSchema, type VoiceCard, type VoiceUtterance } from "@shared/voice-routing.ts";
 import { VoiceRouter, type VoiceDeliverer } from "./router.ts";
+import { VoiceFormExchange } from "@shared/voice-form-targets.ts";
+import { VoiceFormOwner } from "./form-owner.ts";
+import { voiceFormConversations } from "./form-conversation.ts";
 import { VoiceHeardLog } from "./heard-log.ts";
 import { heardLogQueryRequested, HeardLogQuerySchema } from "@shared/voice-heard-log.ts";
 import { defaultVoiceDecider, type VoiceDecider } from "./decide.ts";
@@ -23,12 +27,12 @@ import {
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
-import { endedOnShutdown } from "../http-shutdown.ts";
+import { endedOnShutdown, openEndedRequests } from "../http-shutdown.ts";
 import { trustedLoopbackJsonRequest } from "../loopback.ts";
 import { createMiddleware } from "hono/factory";
 import {
   heardCaptureMode,
-  VOICE_FLAG,
+  VOICE_FLAG, VOICE_FORM_FILL_FLAG,
   VOICE_BACKENDS,
   VOICE_CAPTURE_LOCK_HEADER, VOICE_CAPTURE_PID_HEADER,
   VOICE_CAPTURE_END_HEADER,
@@ -37,6 +41,9 @@ import {
   VOICE_DICTATION_SEQ_HEADER,
   VOICE_DRAINING_REVISIONS_HEADER,
   VOICE_FOCUS_UNCONFIRMED_HEADER,
+  VOICE_FORM_CAPTURE_HEADER,
+  VOICE_FORM_CAPTURE_VERSION,
+  VOICE_FORM_ONSET_HEADER,
   VOICE_HOLD_BLOCK_TEXT,
   VOICE_HELD_REVISION_HEADER,
   VOICE_LISTENER_ID_HEADER,
@@ -47,6 +54,8 @@ import {
   VoiceUiConfigPatchSchema,
   TranscriptSampleSchema,
   VoiceConfigPatchSchema,
+  VoiceFormActivitySchema,
+  VoiceFormCoverageSchema,
   VoiceIndicatorSelectionSchema,
   VoiceListenerHelloSchema,
   VoiceMuteRequestSchema,
@@ -54,6 +63,7 @@ import {
   VoiceRevisionSchema,
   VoiceShellReportSchema,
   type VoiceRevision,
+  type VoicePlaybackWaitResponse,
 } from "@shared/voice.ts";
 import { getTask } from "../db.ts";
 import { checkToken } from "../auth.ts";
@@ -100,7 +110,42 @@ const limitBody = bodyLimit({
   onError: (c) => c.json({ error: "request_too_large", reason: "The request body is too large." }, 413),
 });
 
+/** Observe a part or display change independently of caption text and listening mode. */
+async function waitForPlaybackChange(store: VoiceStateStore, revision: number, signal: AbortSignal): Promise<VoicePlaybackWaitResponse> {
+  const state = store.state();
+  const overlay = state.speech.overlay;
+  // An opt-out can precede this request or release it after subscription.
+  // An absent overlay carries no information about whether playback ended.
+  if (!overlay) return { state, waitReason: "settings" };
+  if (!overlay.current || overlay.playbackRevision !== revision) return { state, waitReason: "playback" };
+  let resolve!: (value: VoicePlaybackWaitResponse) => void;
+  const done = new Promise<VoicePlaybackWaitResponse>(finish => { resolve = finish; });
+  const cancel = () => resolve({ state: store.state(), waitReason: "cancelled" });
+  const unsubscribe = store.onChange(next => {
+    const current = next.speech.overlay;
+    if (next.speech.overlaySettingsRevision !== state.speech.overlaySettingsRevision) {
+      resolve({ state: next, waitReason: "settings" });
+    } else if (!current?.current || current.playbackRevision !== revision) {
+      resolve({ state: next, waitReason: "playback" });
+    }
+  });
+  const timeout = setTimeout(() => resolve({ state: store.state(), waitReason: "timeout" }),
+    store.speech.playbackRemainingMs(overlay.current.jobId));
+  const release = openEndedRequests.add(cancel);
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    if (signal.aborted) cancel();
+    return await done;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    release();
+    clearTimeout(timeout);
+    unsubscribe();
+  }
+}
+
 function waitForDirective(store: VoiceStateStore, revision: string, signal: AbortSignal, instance?: string, owner?: string): Promise<void> {
+  const formStream = store.formCaptureDirective(owner)?.stream;
   return new Promise((resolve) => {
     const finish = () => {
       unsubscribe();
@@ -110,7 +155,9 @@ function waitForDirective(store: VoiceStateStore, revision: string, signal: Abor
     };
     const unsubscribe = store.onChange((state) => {
       const next = store.directiveFor(instance, state);
-      if (next.revision !== revision || (owner && store.pendingOnsetCheck(owner, next.localHold?.grant))) finish();
+      const form = store.formCaptureDirective(owner);
+      if (next.revision !== revision || form?.stream !== formStream || form?.check ||
+          (owner && store.pendingOnsetCheck(owner, next.localHold?.grant))) finish();
     });
     const timeout = setTimeout(finish, 25_000);
     signal.addEventListener("abort", finish, { once: true });
@@ -245,6 +292,13 @@ export function registerVoiceRoutes(
     const parsed = await parseBody(c, VoiceConfigPatchSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
     if (!featureEnabled(VOICE_FLAG)) return c.json({ error: "This feature is disabled.", feature: VOICE_FLAG }, 404);
+    const replies = parsed.data.spokenReplies;
+    if (replies?.speakerOverlay !== undefined || replies?.liveCaptions !== undefined) {
+      for (const id of SPEAKER_OVERLAY_FLAGS) {
+        const disabled = disabledFeatureResponse(c, id);
+        if (disabled) return disabled;
+      }
+    }
     if (writeExpired(c.req.header("x-voice-config-expires-at"))) {
       return c.json({ error: "The settings change expired.", config: getVoiceConfig() }, 409);
     }
@@ -282,9 +336,12 @@ export function registerVoiceRoutes(
   });
   // A lost reply to a toggle is ambiguous. The desktop reads the authoritative
   // state through the same pinned endpoint without issuing a second toggle.
-  app.get("/api/voice/mute", gate, c => {
+  app.get("/api/voice/mute", gate, async c => {
     c.header("Cache-Control", "no-store");
-    return c.json({ state: store.state() });
+    const wait = z.coerce.number().int().positive().optional().safeParse(c.req.query("whileSpeaking"));
+    if (!wait.success) return c.json({ error: "invalid_playback_revision" }, 400);
+    if (wait.data === undefined) return c.json({ state: store.state() });
+    return c.json(await waitForPlaybackChange(store, wait.data, c.req.raw.signal));
   });
   app.post("/api/voice/mute", gate, limitBody, async (c) => {
     const parsed = await parseBody(c, VoiceMuteRequestSchema, { strict: true });
@@ -420,12 +477,17 @@ export function registerVoiceRoutes(
     if (part !== undefined && !/^[1-9]\d{0,3}$/u.test(part)) return c.notFound();
     const wav = store.speech.audio(c.req.param("id"), c.req.header(VOICE_INSTANCE_HEADER), part === undefined ? undefined : Number(part));
     if (!wav) return c.notFound();
+    if (c.req.query("timings") === "1" && store.state().speech.overlay?.captions && store.speech.requestTimings(c.req.param("id"))) {
+      c.header("X-Mission-Caption-Timing", "1");
+    }
     return c.body(wav, 200, { "Content-Type": "audio/wav", "Cache-Control": "no-store" });
   });
   app.post("/voice/speech/jobs/:id/events", drainGate, limitBody, async c => {
     if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, z.discriminatedUnion("type", [
       z.object({ type: z.literal("started"), part: z.int().min(1).optional() }),
+      z.object({ type: z.literal("timings"), part: z.int().positive(), includeReference: z.boolean().optional(),
+        words: z.array(z.object({ text: z.string().max(512), startMs: z.number().nonnegative() })).max(2048) }),
       z.object({ type: z.literal("ended"), outcome: z.enum(["finished", "stopped", "failed"]), part: z.int().min(1).optional() }),
       // A multi-part job's part other than the last ended; the hold stays until `ended`.
       z.object({ type: z.literal("part-ended"), part: z.int().min(1) }),
@@ -434,6 +496,14 @@ export function registerVoiceRoutes(
     const disabled = disabledFeatureResponse(c, VOICE_FLAG);
     if (disabled && (parsed.data.type !== "ended" || !store.disabledSpeech()?.held)) return disabled;
     const event = parsed.data;
+    if (event.type === "timings") {
+      const match = store.speech.playbackTimings(c.req.param("id"), c.req.header(VOICE_INSTANCE_HEADER), event.part, event.words);
+      if (!match) return c.json({ ok: false }, 409);
+      const { reference, ...ack } = match;
+      c.header("Cache-Control", "no-store");
+      return c.json({ ok: true, ...ack,
+        ...(event.includeReference && reference && store.state().speech.overlay?.captions && { reference }) });
+    }
     const result = store.speech.event(c.req.param("id"), c.req.header(VOICE_INSTANCE_HEADER), event.type,
       event.type === "ended" ? event.outcome : undefined, store.capturePausePending, event.part);
     if (result === "hold_unavailable") return c.json({ error: "speech_hold_unavailable" }, 503);
@@ -459,7 +529,10 @@ export function registerVoiceRoutes(
     const current = store.directiveFor(instance);
     const signal = c.req.raw.signal;
     const owner = c.req.header(VOICE_LISTENER_ID_HEADER);
-    if (c.req.query("revision") === current.revision && !store.pendingOnsetCheck(owner, current.localHold?.grant)) {
+    const form = store.formCaptureDirective(owner);
+    const knownFormStream = c.req.query("formStream");
+    if (c.req.query("revision") === current.revision && !store.pendingOnsetCheck(owner, current.localHold?.grant) &&
+        !form?.check && (knownFormStream === undefined || knownFormStream === (form?.stream ?? ""))) {
       await waitForDirective(store, current.revision, signal, instance, owner);
     }
     await next();
@@ -468,6 +541,11 @@ export function registerVoiceRoutes(
     const refusal = directiveRefusal(c);
     if (refusal) return refusal;
     const next = store.directiveFor(c.req.header(VOICE_INSTANCE_HEADER), state);
+    const caption = state.speech.overlay?.current?.caption;
+    if (caption && next.speak && !("stop" in next.speak) && next.speak.kind === "audio" &&
+        caption.jobId === next.speak.id && caption.part === (next.speak.part ?? 1) && store.speech.requestTimings(caption.jobId)) {
+      c.header("X-Mission-Caption-Timing", "1");
+    }
     if (next.capture && state.mode === "push-to-talk") c.header(VOICE_HELD_REVISION_HEADER, next.revision);
     const draining = store.drainingRevisions();
     if (draining.length) c.header(VOICE_DRAINING_REVISIONS_HEADER, draining.join(","));
@@ -491,7 +569,8 @@ export function registerVoiceRoutes(
         c.header("x-voice-onset-deadline-us", String(check.deadlineUs));
       }
     }
-    return c.json(next);
+    const formCapture = c.req.raw.signal.aborted ? undefined : store.formCaptureDirective(c.req.header(VOICE_LISTENER_ID_HEADER), true);
+    return c.json(formCapture ? { ...next, formCapture } : next);
   });
   // The capture owner's dictation opened or settled, between directive polls. See `noteDictation`.
   app.post("/voice/listener/dictation", gate, limitBody, async c => {
@@ -508,6 +587,22 @@ export function registerVoiceRoutes(
     const parsed = await parseBody(c, z.object({ id: z.uuid(), reported: z.boolean() }).strict(), { strict: true });
     if (!parsed.ok) return parsed.res;
     return c.json({ accepted: store.acknowledgeOnsetCheck(c.req.header(VOICE_LISTENER_ID_HEADER), parsed.data.id, parsed.data.reported) });
+  });
+  app.post("/voice/listener/form-activity", gate, limitBody, async c => {
+    if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, VoiceFormActivitySchema);
+    if (!parsed.ok) return parsed.res;
+    const owner = c.req.header(VOICE_LISTENER_ID_HEADER);
+    const sample = parsed.data;
+    if (!featureEnabled(VOICE_FLAG) || !store.ownsCapture(owner)) return c.json({ accepted: false });
+    return c.json({ accepted: store.reportFormActivity(owner, c.req.query("revision"), sample.phase === "words"
+      ? { ...sample, text: correctHeardText(sample.text, store) } : sample) });
+  });
+  app.post("/voice/listener/form-coverage", gate, limitBody, async c => {
+    if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, VoiceFormCoverageSchema);
+    if (!parsed.ok) return parsed.res;
+    return c.json({ accepted: featureEnabled(VOICE_FLAG) && store.acknowledgeFormCoverage(c.req.header(VOICE_LISTENER_ID_HEADER), parsed.data) });
   });
   // Classify a native correction with the same roster rules as final routing, without accepting a capture.
   app.post("/voice/listener/inbox-rewrite", gate, limitBody, async c => {
@@ -537,7 +632,8 @@ export function registerVoiceRoutes(
     if (!parsed.ok) return parsed.res;
     const pid = z.coerce.number().int().positive().max(0x7fffffff).optional().safeParse(c.req.header(VOICE_CAPTURE_PID_HEADER));
     if (!pid.success) return c.json({ error: "invalid_capture_process" }, 400);
-    const result = store.acceptHello(c.req.header(VOICE_LISTENER_ID_HEADER), parsed.data, c.req.header(VOICE_INSTANCE_HEADER), pid.data);
+    const result = store.acceptHello(c.req.header(VOICE_LISTENER_ID_HEADER), parsed.data, c.req.header(VOICE_INSTANCE_HEADER), pid.data,
+      c.req.header(VOICE_FORM_CAPTURE_HEADER) === VOICE_FORM_CAPTURE_VERSION);
     if (!result.ok) {
       return c.json({ error: result.error, reason: result.reason, protocol: result.protocol }, result.error === "invalid_listener_id" ? 400 : result.error === "launch_unavailable" ? 503 : 409);
     }
@@ -629,6 +725,58 @@ export function registerVoiceUtteranceRoutes(
         voiceStateStore.speech.open("confirmation", line, null);
       },
     }, open => voiceStateStore.setCancelWindowOpen(open), deadlineUs => voiceStateStore.beginOnsetWindow(deadlineUs));
+  // The subscriber runs synchronously inside finishFormCapture. The fresh
+  // dictation probe wins even if the DOM focus report has not arrived yet.
+  let finalHasEditor = false;
+  if (questions?.requestForm) {
+    const enabled = () => featureEnabled(VOICE_FLAG) && featureEnabled(VOICE_FORM_FILL_FLAG);
+    const owner = router.formOwner = new VoiceFormOwner({
+      enabled: () => enabled() && !["off", "unavailable", "muted"].includes(voiceStateStore.state().mode),
+      current: () => router.openCards.current,
+      protected: text => router.formSpeechProtected(text),
+      editorClaimed: () => finalHasEditor || router.formEditorClaimed(),
+      async confirm(windowId) {
+        const [field, focused] = await Promise.all([
+          router.resolveDictation(),
+          router.openCards.confirmFocus(windowId, questions.confirmFocus, AbortSignal.timeout(VOICE_DASHBOARD_CONFIRM_MS)),
+        ]);
+        return field === undefined && focused;
+      },
+      request: questions.requestForm,
+      open: scope => voiceFormConversations.open(scope),
+      nowUs: () => voiceStateStore.hostNowUs(),
+      cover: (deadline, signal) => voiceStateStore.beginFormDeadlineCheck(deadline, signal),
+      listener: () => voiceStateStore.formCaptureOwner(),
+    });
+    let unsubscribe: (() => void) | undefined;
+    let updating = false;
+    const sync = () => {
+      if (updating) return;
+      updating = true;
+      try {
+        owner.reconcile();
+        if (enabled()) {
+          // The bounded capture ledger retires its subscription on overflow.
+          if (!voiceStateStore.formCaptureActive) unsubscribe = voiceStateStore.subscribeFormCapture(update => owner.receive(update));
+        } else {
+          unsubscribe?.();
+          unsubscribe = undefined;
+        }
+      } finally { updating = false; }
+    };
+    const stop = voiceStateStore.onChange(sync);
+    router.stopFormCapture = () => { stop(); owner.dispose(); unsubscribe?.(); };
+    // A new listener publishes its hello. Avoid opening the flag store during
+    // route construction unless a listener is already attached.
+    if (voiceStateStore.formCaptureCapability() !== "unavailable") sync();
+  }
+  app.post("/api/voice/forms", gate, requireFeature(VOICE_FORM_FILL_FLAG), limitBody, async c => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
+    const parsed = await parseBody(c, VoiceFormExchange);
+    if (!parsed.ok) return parsed.res;
+    const result = router.formOwner?.exchange(parsed.data);
+    return result ? c.json(result) : c.json({ error: "Expired form request." }, 409);
+  });
   // The text of what voice heard, kept on this machine while Settings > Voice keeps the log on.
   const heardLog = new VoiceHeardLog({
     enabled: () => getVoiceConfig().heardLog,
@@ -721,33 +869,41 @@ export function registerVoiceUtteranceRoutes(
     const revision = c.req.query("revision");
     const key = speechCaptureKey(owner, revision, parsed.data.speechStartUs);
     const { phase, speechStartUs } = parsed.data;
+    const formOnset = c.req.header(VOICE_FORM_ONSET_HEADER);
+    const activityKey = formOnset && router.formOwner && /^\d+$/.test(formOnset) && Number.isSafeInteger(Number(formOnset))
+      ? voiceStateStore.formCaptureId(owner, revision, Number(formOnset)) : undefined;
     const capture = () => voiceStateStore.ownsCapture(owner) && featureEnabled(VOICE_FLAG)
       ? voiceStateStore.speechCapture(revision, speechStartUs, phase === "start" || phase === "capture-limit") : undefined;
     const authorized = () => capture() !== undefined;
     if (phase === "capture-limit") {
       const accepted = authorized();
       if (accepted) router.captureLimit(key);
+      voiceStateStore.invalidateFormCapture(revision, speechStartUs);
       router.speechFinished(key);
       return c.json({ accepted });
     }
     if (phase === "preview" || phase === "focus") {
       // Words typed into a focused field while the phrase continues are written with custom words.
-      const claimed = await router.probeDictationCapture(key, authorized, parsed.data.phase === "preview" ? correctHeardText(parsed.data.text, voiceStateStore) : undefined);
+      const preview = parsed.data.phase === "preview" ? correctHeardText(parsed.data.text, voiceStateStore) : undefined;
+      const claimed = await router.probeDictationCapture(key, authorized, preview, activityKey);
       if (claimed) c.header("x-voice-dictation", "1");
       return c.json({ accepted: claimed });
     }
-    if (phase === "finish") router.speechFinished(key);
-    else {
+    if (phase === "finish") {
+      voiceStateStore.invalidateFormCapture(revision, speechStartUs);
+      router.speechFinished(key);
+    } else {
       const kind = capture();
       if (!kind) return c.json({ accepted: false });
       // Reserve a possible spoken cancel at receipt, before the focus round trip. A held capture
       // reports its transcript only after key-up, so its reservation lasts the whole hold.
-      router.speechStarted(key, speechStartUs, { held: kind !== "current", direct: kind === "direct" });
+      router.speechStarted(key, speechStartUs, { held: kind !== "current", direct: kind === "direct",
+        formKey: router.formOwner && voiceStateStore.formCaptureId(owner, revision, speechStartUs) });
       // Sherpa reports quiet and audio in order through its transcript endpoint.
       if (voiceStateStore.routingState().backend !== "sherpa-onnx") {
         voiceStateStore.reportTranscript(owner, revision, { phase: "audio", onset: parsed.data.speechStartUs });
       }
-      const claimed = await router.probeDictationCapture(key, authorized);
+      const claimed = await router.probeDictationCapture(key, authorized, undefined, activityKey);
       if (!authorized()) return c.json({ accepted: false });
       if (claimed) c.header("x-voice-dictation", "1");
     }
@@ -809,6 +965,7 @@ export function registerVoiceUtteranceRoutes(
     const { reason, released, holdMs, phrases } = parsed.data;
     const revision = c.req.query("revision");
     voiceStateStore.noteListenerOutcome(revision);
+    voiceStateStore.invalidateFormCapture(revision);
     console.warn(`[voice] listener dropped dictation reason=${reason} released=${released} holdMs=${holdMs} ` +
       `phrases=${phrases} revision=${logToken(revision)}`);
     if (!featureEnabled(VOICE_FLAG)) return c.json({ accepted: false });
@@ -905,6 +1062,20 @@ export function registerVoiceUtteranceRoutes(
       // Final correction and command classification use the same roster, after the focus wait.
       const state = voiceStateStore.routingState();
       const utterance = corrected(state);
+      const formOnset = c.req.header(VOICE_FORM_ONSET_HEADER);
+      finalHasEditor = !!dictation;
+      try {
+        if (state.backend === utterance.backend &&
+            voiceStateStore.finishFormCapture(owner, submitted, onsetUs, utterance.id, utterance.text, release, formOnset)) {
+          return c.json({ accepted: true });
+        }
+      } finally { finalHasEditor = false; }
+      // A retired form stream can no longer publish finals. Its claims still
+      // exclude ordinary routing, including after opting out mid-capture.
+      if (router.formOwner && (router.formOwner.claimed(voiceStateStore.formCaptureId(owner, submitted, onsetUs ?? utterance.id)) ||
+          (formOnset && router.formOwner.claimed(voiceStateStore.formCaptureId(owner, submitted, Number(formOnset)))))) {
+        return c.json({ accepted: true });
+      }
       if (!heldBeforeRelease && onsetUs !== undefined) {
         voiceStateStore.reportTranscript(owner, submitted, { phase: "words", onset: onsetUs, text: utterance.text, final: true });
       }

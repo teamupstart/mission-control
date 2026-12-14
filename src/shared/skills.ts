@@ -13,10 +13,14 @@
 
 import { AGENT_IDENTITY } from "./agent.ts";
 import { skillLoadingAgents } from "./harness-capabilities.ts";
-import type { SkillsConfig } from "./protocol.ts";
+export interface SkillSelection {
+  enabled: boolean;
+  defaultSkillEnabled: boolean;
+  skills: Readonly<Record<string, boolean>>;
+}
 
 /** An explicit row choice wins over the catalog-wide default. */
-export function skillEnabled(config: SkillsConfig, id: string): boolean {
+export function skillEnabled(config: Pick<SkillSelection, "skills" | "defaultSkillEnabled">, id: string): boolean {
   return config.skills[id] ?? config.defaultSkillEnabled;
 }
 

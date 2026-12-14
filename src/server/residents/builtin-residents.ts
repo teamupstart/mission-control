@@ -20,9 +20,8 @@ import { BUILTIN_RESIDENT_SOURCES } from "./builtin-residents.generated.ts";
  * old revision stays in the table for every run that pinned it, and **Restart on new profile**
  * is how a running built-in adopts the upgrade.
  *
- * What the row never becomes is operator data: the store refuses every edit and archive of a
- * `builtin:` id, settings snapshots leave it out, and restore never archives it. Customizing one
- * is **Duplicate to edit**, which makes an ordinary profile.
+ * Built-ins stay outside settings snapshots. The dedicated override paths save customizations,
+ * and **Duplicate to edit** makes an ordinary profile.
  *
  * A built-in's role comes from one of two places, never both:
  * - A document, `residents/<slug>.md`, whose exact bytes are the instructions. Its first heading
@@ -101,9 +100,8 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
         triggers: ["harness-unavailable", "provider-exhausted"],
       },
     },
-    // No connectors and no other MCP servers by default (R2.11): only Mission Control's own,
-    // which a gate narrows to Copilot's tool list.
-    mcp: { nativeSources: "pinned", inheritDefaults: false, selected: [] },
+    // Native on Claude. Keep Mission-only as the base when an operator opts into pinning.
+    mcp: { nativeSources: "all", inheritDefaults: false, selected: [] },
     // At most one wake a day: the delay bounds are not overridable, so this clamp holds.
     loop: {
       enabled: true,
@@ -114,8 +112,8 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
       spendCapUsd: 10,
       iterationCap: 200,
     },
-    // The daily wake comes inside these active hours; a message from you is never held.
-    schedule: { enabled: true, days: [1, 2, 3, 4, 5], start: "09:00", end: "18:00", timeZone: null },
+    // Active hours are optional; the daily wake is unrestricted until the operator enables them.
+    schedule: { enabled: false, days: [1, 2, 3, 4, 5], start: "09:00", end: "18:00", timeZone: null },
     // Launched by the supervisor, never by a desktop click, so no grant could exist anyway.
     authority: { controlOtherSessions: false, inspectOtherSessions: false },
   },
@@ -128,8 +126,7 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
   },
   "agent-shepherd": {
     identity: { referenceName: "Shepherd" },
-    // Preserve this shipped profile’s existing server set when reconciling an upgrade.
-    mcp: { nativeSources: "pinned" },
+    mcp: { nativeSources: "all" },
     execution: SONNET_EXTRA_HIGH_EXECUTION,
     board: { colorId: "amber", label: null, pin: true },
     loop: { enabled: true, spendCapUsd: 40 },
@@ -214,11 +211,3 @@ export const BUILTIN_RESIDENTS: readonly BuiltinResident[] = builtinResidentsFro
   BUILTIN_RESIDENT_SOURCES,
   BUILTIN_RESIDENT_SETTINGS,
 );
-
-export function builtinResidentsForFallbackPreview(enabled: boolean): readonly BuiltinResident[] {
-  if (!enabled) return BUILTIN_RESIDENTS;
-  // Automatic handoffs require a pinned set so both harnesses can verify the same servers.
-  return BUILTIN_RESIDENTS.map((profile) => profile.id === builtinResidentProfileId("sidekick")
-    ? { ...profile, settings: { ...profile.settings, mcp: { ...profile.settings.mcp, nativeSources: "pinned" } } }
-    : profile);
-}

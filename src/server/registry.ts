@@ -5,16 +5,18 @@ import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt, MissionReport } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import { COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
+import { whatsNewSnapshot } from "./whats-new.ts";
+import type { WhatsNewCard } from "@shared/whats-new.ts";
 import { featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
 import { recordSessionRetroCorrection } from "./outcome-ledger/store.ts";
 import type { VoiceRouter } from "./voice/router.ts";
 import type { VoiceCard } from "@shared/voice-routing.ts";
-import { canonicalVoiceRoster, canonicalVoiceState, VOICE_FLAG, voiceStateOff, type VoiceState } from "@shared/voice.ts";
+import { canonicalVoiceRoster, canonicalVoiceState, VOICE_FLAG, VOICE_FORM_FILL_FLAG, voiceStateOff, type VoiceState } from "@shared/voice.ts";
 import type { SpokenName } from "@shared/voice-names.ts";
 import { answeringCallSign } from "@shared/voice-practice.ts";
 import { voiceStateStore } from "./voice/state.ts";
 import { getUiConfig, onUiConfigChanged, storedVoiceUi, voiceIndicatorVersion } from "./ui-config.ts";
-import { computeInboxFigures, type DaemonInboxFigures, type InboxFiguresInputs } from "./inbox-figures.ts";
+import { computeInboxFigures, sessionsHoldingAsks, type DaemonInboxFigures, type InboxFiguresInputs } from "./inbox-figures.ts";
 import { listAttentionDismissals } from "./attention-dismissals.ts";
 import { listAttentionSnoozes } from "./attention-snoozes.ts";
 import type { Stall } from "@shared/stall.ts";
@@ -752,7 +754,7 @@ const LINE_IDLE_INTERVAL_MS = 30 * 1000;
  * `settings_restored` is deliberately absent: it invalidates browser configuration and
  * catalogs, none of which is a Line fold input.
  */
-// feature_flags is not a Line input: flags gate surfaces, and supply no stage data.
+// Neither whats_new_seen nor feature_flags is a Line input: flags gate surfaces, and supply no stage data.
 // shaping_config is not one either: shapers are authoring state, read at dispatch, never folded.
 // Nor is shaping_sign_ins: whether a shaper is signed in is no stage figure.
 // voice_state is not one: whether voice is listening is no stage figure. Nor is voice_roster:
@@ -1839,6 +1841,17 @@ export class Registry extends EventEmitter {
     return figures;
   }
 
+  /** The sessions holding an open attention-inbox item right now: what `mctl ls` marks as needing the operator. */
+  sessionsNeedingYou(): ReadonlySet<string> {
+    // Like the counts, a fold that fails must not take every reader down: rows still list, unmarked.
+    try {
+      return sessionsHoldingAsks(this.inboxFiguresInputs());
+    } catch (err) {
+      console.error("[registry] could not work out which sessions need the operator:", err);
+      return new Set();
+    }
+  }
+
   private inboxFiguresInputs(): InboxFiguresInputs {
     const sources = this.inboxFiguresSources;
     const stalls = sources.stalls?.();
@@ -1961,6 +1974,7 @@ export class Registry extends EventEmitter {
     fleetCost: FleetCost | null;
     lineSummary: LineSummary;
     featureFlags: FeatureFlagsConfig;
+    whatsNew?: WhatsNewCard[];
     shaping?: ShapingConfigView;
     shapingSignIns?: ShapingSignInView[];
     voice?: VoiceState;
@@ -1975,6 +1989,7 @@ export class Registry extends EventEmitter {
     storageHealth: StorageHealth | null;
     latestSettingsRestore: SettingsRestoredEvent | null;
   } {
+    const featureFlags = getFeatureFlagsConfig();
     const voiceUi = featureEnabled(VOICE_FLAG) ? storedVoiceUi() : undefined;
     return {
       sessionTransfers: sessionTransferPage(),
@@ -2009,7 +2024,8 @@ export class Registry extends EventEmitter {
       // first mutation: the strip is permanent chrome, so a dashboard opened onto a quiet
       // fleet must read "nothing waiting · no sessions open" rather than six blanks.
       lineSummary: this.lineSummaryNow(now, fleetCost),
-      featureFlags: getFeatureFlagsConfig(),
+      featureFlags,
+      ...whatsNewSnapshot(featureFlags),
       // Behind its flag, like the routes: with it off nothing reads the stored shapers, and no
       // window is handed them. The view, never raw envelopes.
       ...(featureEnabled("task-shaping") ? { shaping: daemonShapingView(getShapingConfig()) } : {}),
@@ -2116,6 +2132,10 @@ export class Registry extends EventEmitter {
     this.emitEvent({ type: "keep_awake_status", status });
   }
 
+  emitWhatsNewSeen(id: string): void {
+    this.emitEvent({ type: "whats_new_seen", id });
+  }
+
   /** Publish the full bounded config, suppressing identical writes. */
   emitFeatureFlags(config: FeatureFlagsConfig): void {
     if (this.lastFeatureFlags && sameFeatureFlagsConfig(this.lastFeatureFlags, config)) return;
@@ -2124,7 +2144,7 @@ export class Registry extends EventEmitter {
     const amendmentsWereOn = this.lastFeatureFlags && resolveFeatureFlag(RELAYED_GOAL_FLAG, this.lastFeatureFlags);
     const intentWasOn = this.lastFeatureFlags && resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, this.lastFeatureFlags);
     this.lastFeatureFlags = { ...config, overrides: { ...config.overrides } };
-    this.emitEvent({ type: "feature_flags", config });
+    this.emitEvent({ type: "feature_flags", config, ...whatsNewSnapshot(config) });
     if (amendmentsWereOn !== resolveFeatureFlag(RELAYED_GOAL_FLAG, config)) {
       const sessions = new Set(this.pendingReviews().filter(isGoalAmendmentReview).map(review => review.sessionId));
       for (const id of sessions) this.refreshPendingCount(id);
@@ -2204,6 +2224,13 @@ export class Registry extends EventEmitter {
     if (!featureEnabled(VOICE_FLAG)) return;
     const selection = { confirmation: storedVoiceUi().confirmation, indicators };
     this.emitEvent({ type: "voice_indicators", ...selection, voiceIndicatorVersion: voiceIndicatorVersion(selection) });
+  }
+
+  // Single-use reference only. Neither the Line nor reconnect snapshots consume draft events.
+  emitVoiceFormRequest(windowId: string, reference: string, channel?: import("@shared/voice-form-targets.ts").FormRequestChannel): void {
+    if (featureEnabled(VOICE_FLAG) && featureEnabled(VOICE_FORM_FILL_FLAG)) {
+      this.emitEvent({ type: "voice_form_request", windowId, reference, channel });
+    }
   }
 
   emitQuestionEvent(event: Extract<ServerEvent, { type: "voice_dictation_probe" | "voice_dictation" | "voice_focus_session" | "voice_form_fill" | "voice_form_submit" | "voice_inbox_action" | "voice_answer" | "voice_open_question" | "voice_open_inbox" | "voice_confirm_focus" | "voice_card_remove" }>): void {
@@ -4333,6 +4360,15 @@ export class Registry extends EventEmitter {
       case "bound":
         this.applyDriverBinding(s, evt, now);
         return;
+      case "permission_mode_fallback": {
+        const next: Session = { ...s, permissionModeNotice: evt.message };
+        this.sessions.set(id, next);
+        this.emitSession(next);
+        return;
+      }
+      case "permission_mode":
+        this.applyObservedPermissionMode(s, evt.mode);
+        return;
       case "state":
         this.applyDriverState(
           s,
@@ -4479,6 +4515,8 @@ export class Registry extends EventEmitter {
     const next: Session = {
       ...s,
       agentSessionId,
+      permissionMode: evt.permissionMode ?? s.permissionMode,
+      permissionModeNotice: undefined,
       transcriptPath,
       // A bound driver knows the actual model before the passive file reader does. Seed
       // the confirmed level too when the driver owns the live effort setting.
@@ -5046,11 +5084,11 @@ export class Registry extends EventEmitter {
     this.applyObservedPermissionMode(s, mode);
   }
 
-  private applyObservedPermissionMode(s: Session, mode: PermissionMode): void {
+  private applyObservedPermissionMode(s: Session, mode: PermissionMode | null): void {
     if (s.permissionMode === mode) return;
     const overlay = this.overlayFor(s);
     if (overlay) overlay.permissionMode = mode;
-    const updated: Session = { ...s, permissionMode: mode };
+    const updated: Session = { ...s, permissionMode: mode, permissionModeNotice: undefined };
     this.sessions.set(s.id, updated);
     this.emitSession(updated);
   }
@@ -14286,6 +14324,7 @@ export const SESSION_FIELD_COMPARATORS: SessionFieldComparators = {
   repoRoot: byValue,
   pid: byValue,
   permissionMode: byValue,
+  permissionModeNotice: byValue,
   terminals: terminalsEqual,
   agentSessionId: byValue,
   transcriptPath: byValue,

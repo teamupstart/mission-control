@@ -16,16 +16,14 @@
 // would be injected into the model's context - and never let the daemon being slow, down or
 // unintelligible block a session.
 //
-// That last clause used to read "a hook never blocks", full stop, and the one exception now
-// carved out of it is deliberate and narrow. `POST /hooks/:event` may answer a
-// `UserPromptSubmit` with a block decision, which is how Mission Control stops a prompt from
-// starting a turn on a session it has already concluded and is closing. It is FAIL-OPEN in
+// The daemon can explicitly refuse a prompt for a concluded session or a pull request
+// edit relying on stale writing instructions. The transport is FAIL-OPEN in
 // every direction: no answer, a slow answer, a non-JSON answer, a 204, or any error at all
 // means the prompt goes ahead exactly as it always did. Only an explicit, well-formed refusal
-// stops one, and the daemon only ever issues one for a session its durable closure ledger
-// says is owed a close.
+// stops one.
 
 import { BASE_URL, readClientToken } from "./harness-runtime.mjs";
+import { pullRequestEdit } from "./pr-command.mjs";
 
 /** How long to wait for the daemon before giving up on an event. */
 const POST_TIMEOUT_MS = 800;
@@ -82,4 +80,20 @@ export async function postHookEvent(body) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** SDK command gates use the same daemon check as terminal hooks. */
+export function pullRequestEditRefusal(command, agent, sessionId, cwd) {
+  const edit = pullRequestEdit(command);
+  if (!edit || typeof sessionId !== "string") return null;
+  return checkPullRequestEdit(edit, agent, sessionId, cwd);
+}
+
+export function checkPullRequestEdit(edit, agent, sessionId, cwd) {
+  return postHookEvent({
+    agent, event: "PreToolUse", sessionId, cwd, env: {},
+    pullRequestEdit: { ...edit, checkOnly: true },
+  }).then(decision =>
+    decision?.decision === "block" && typeof decision.reason === "string" ? decision.reason : null,
+  );
 }

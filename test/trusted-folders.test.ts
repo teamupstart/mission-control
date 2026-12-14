@@ -1,0 +1,715 @@
+// Trusted folders (`src/server/trust/`): the `/api/trust/folders` routes, their refusals, the
+// all-lists-first cap check and its boundary, indexing in the same transaction and its rollback,
+// an unavailable repository scan, the folder view, and the broad-entry refusal the existing
+// allowlist writers share while the preview is on. In process, against a private HOME and state.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, beforeEach, test } from "node:test";
+import { tempDir } from "./temp-root.mjs";
+
+// Above the imports: `homedir()` reads HOME on every call, and `openDb` refuses a state home
+// this file did not name. The state home sits inside HOME so a folder can contain it without
+// also being at or above home.
+const root = realpathSync(tempDir("mission-trusted-folders-"));
+const home = join(root, "home");
+const box = join(home, "box");
+const state = join(box, "state");
+mkdirSync(box, { recursive: true });
+process.env.HOME = home;
+process.env.MISSION_HOME = state;
+// Short enough for the stalled-scan case to finish quickly, long enough that no ordinary walk of
+// these small fixture trees reaches it. Read when `repos.ts` loads.
+process.env.MISSION_REPOS_SCAN_TIMEOUT_MS = "2000";
+for (const name of ["MISSION_WORKSPACE_DIRS", "MISSION_WORKSPACE_DIR", "FLEET_WORKSPACE_DIRS", "FLEET_WORKSPACE_DIR", "HARNESS_WORKSPACE_DIRS", "HARNESS_WORKSPACE_DIR"]) {
+  delete process.env[name];
+}
+
+const { closeDb, openDb } = await import("../src/server/db.ts");
+const { Registry } = await import("../src/server/registry.ts");
+const { buildApp } = await import("../src/server/routes.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { getForemanConfig, setForemanConfig } = await import("../src/server/foreman/config.ts");
+const { getWorkflowPolicy, patchWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+const { getInspectorConfig, setInspectorConfig } = await import("../src/server/inspector/config.ts");
+const { getShippingConfig, setShippingConfig } = await import("../src/server/shipping/config.ts");
+const { getRepoIndexConfig } = await import("../src/server/repo-index-config.ts");
+const { setRepoIndexConfig } = await import("../src/server/repo-index.ts");
+const { TRUSTED_FOLDERS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const { REPO_ALLOWLIST_MAX } = await import("../src/shared/protocol.ts");
+const { indexedRootFor, TRUSTED_FOLDER_GRANTS } = await import("../src/shared/trusted-folders.ts");
+const { isRepositoryDirectory } = await import("../src/server/trust/folder-validation.ts");
+const { scanRepos } = await import("../src/server/repos.ts");
+const { DEFAULT_ADD_GRANTS } = await import("../src/web/lib/trust.ts");
+type ServerEvent = import("../src/shared/types.ts").ServerEvent;
+type TrustedFolderWriteResult = import("../src/shared/trusted-folders.ts").TrustedFolderWriteResult;
+
+openDb();
+// The fixture lives in the worker's private temp root, which the preload removes when the worker
+// exits; removing it here would race the repository scan cache a rescan writes behind its answer.
+after(() => closeDb());
+
+const git = (...args: string[]) => execFileSync("git", args, { stdio: "ignore" });
+const code = join(home, "code");
+const repoA = join(code, "a");
+const repoCli = join(code, "tools", "cli");
+git("init", "-q", repoA);
+git("init", "-q", repoCli);
+const bare = join(home, "bare.git");
+git("init", "-q", "--bare", bare);
+const dotfiles = join(home, "dot");
+git("init", "-q", dotfiles);
+const insideWorkTree = join(dotfiles, "projects");
+mkdirSync(insideWorkTree);
+const pools = join(state, "worktree-pools");
+mkdirSync(join(pools, "slot"), { recursive: true });
+const file = join(home, "notes.txt");
+writeFileSync(file, "not a folder");
+
+const registry = new Registry();
+const events: ServerEvent[] = [];
+registry.subscribe((event) => events.push(event));
+const app = buildApp({ registry, reviews: {} as never, tasks: {} as never, queues: {} as never });
+const request = (path: string, method: string, body?: unknown) => app.request(path, {
+  method,
+  headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+  ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+});
+const folders = (method: "GET" | "POST" | "DELETE", body?: unknown) => request("/api/trust/folders", method, body);
+
+const lists = () => ({
+  foreman: getForemanConfig().repoAllowlist,
+  workflows: getWorkflowPolicy().repoAllowlist,
+  inspector: getInspectorConfig().repoAllowlist,
+});
+const configChanges = () => events.flatMap((e) => (e.type === "settings_config_changed" ? [e.domain] : []));
+
+beforeEach(() => {
+  setForemanConfig({ repoAllowlist: [] });
+  patchWorkflowPolicy({ repoAllowlist: [] });
+  setInspectorConfig({ repoAllowlist: [] });
+  setShippingConfig({ repoAllowlist: [] });
+  setRepoIndexConfig({ directories: [] });
+  applyFeatureFlagIntent({ kind: "flag", id: TRUSTED_FOLDERS_FLAG_ID, enabled: true });
+  events.length = 0;
+});
+
+test("with the flag off every route answers 404 and nothing is written", async () => {
+  applyFeatureFlagIntent({ kind: "flag", id: TRUSTED_FOLDERS_FLAG_ID, enabled: false });
+  for (const [method, body] of [["GET"], ["POST", { path: code }], ["DELETE", { path: code }]] as const) {
+    const res = await folders(method, body);
+    assert.equal(res.status, 404, method);
+    assert.deepEqual(await res.json(), { error: "This feature is disabled.", feature: TRUSTED_FOLDERS_FLAG_ID });
+  }
+  assert.deepEqual(lists(), { foreman: [], workflows: [], inspector: [] });
+});
+
+test("adding a folder writes its resolved path to all three lists, indexes it, and announces both", async () => {
+  const res = await folders("POST", { path: "~/code/" });
+  assert.equal(res.status, 200);
+  const body = await res.json() as TrustedFolderWriteResult;
+  assert.deepEqual(lists(), { foreman: [code], workflows: [code], inspector: [code] });
+  assert.deepEqual(getShippingConfig().repoAllowlist, [], "a folder never grants YOLO merges");
+  assert.deepEqual(getRepoIndexConfig().directories, [{ path: "~/code" }]);
+  assert.equal(body.indexWarning, null);
+  assert.equal(body.repositoryScanError, null, "the covered repositories come from a scan that answered");
+  assert.equal(body.indexManagedBy, "settings");
+  assert.deepEqual(body.folders, [{
+    path: code,
+    displayPath: "~/code",
+    resolvedNow: code,
+    drift: false,
+    grants: { foreman: true, workflows: true, inspector: true },
+    indexed: true,
+    coveredRepos: [{ path: repoA, firstSeenAt: null }, { path: repoCli, firstSeenAt: null }],
+    unsafe: false,
+  }]);
+  assert.deepEqual(configChanges().sort(), ["foreman", "inspector", "repoIndex", "workflows"]);
+  assert.ok(events.some((e) => e.type === "repo_index_changed"), "windows are told the index changed");
+
+  const read = await (await folders("GET")).json() as TrustedFolderWriteResult;
+  assert.deepEqual(read.folders, body.folders);
+});
+
+test("adding a folder again changes nothing and announces nothing", async () => {
+  assert.equal((await folders("POST", { path: code })).status, 200);
+  events.length = 0;
+  const res = await folders("POST", { path: `${code}/` });
+  assert.equal(res.status, 200);
+  assert.deepEqual(lists(), { foreman: [code], workflows: [code], inspector: [code] });
+  assert.deepEqual(getRepoIndexConfig().directories, [{ path: "~/code" }]);
+  assert.deepEqual(configChanges(), []);
+});
+
+test("a folder an indexed directory already covers is not indexed twice", async () => {
+  setRepoIndexConfig({ directories: [{ path: "~/code" }] });
+  mkdirSync(join(code, "tools"), { recursive: true });
+  assert.equal((await folders("POST", { path: join(code, "tools") })).status, 200);
+  assert.deepEqual(getRepoIndexConfig().directories, [{ path: "~/code" }]);
+  assert.ok(!configChanges().includes("repoIndex"));
+});
+
+test("each unsafe or unsuitable folder is refused with its own sentence and writes nothing", async () => {
+  const cases: [string, RegExp][] = [
+    ["code", /is not an absolute path/],
+    [join(home, "missing"), /does not exist/],
+    [file, /is not a folder/],
+    ["/", /is the filesystem root/],
+    ["~", /is at or above your home directory/],
+    [root, /is at or above your home directory/],
+    [state, /is Mission Control's state directory\./],
+    [box, /contains Mission Control's state directory/],
+    [pools, /is Mission Control's worktree pools\./],
+    [join(pools, "slot"), /is inside Mission Control's state directory/],
+    [repoA, /is a repository; add it in Add repositories/],
+    [bare, /is a repository; add it in Add repositories/],
+  ];
+  for (const [path, sentence] of cases) {
+    const res = await folders("POST", { path });
+    assert.equal(res.status, 400, path);
+    const { error } = await res.json() as { error: string };
+    assert.match(error, sentence, path);
+  }
+  assert.deepEqual(lists(), { foreman: [], workflows: [], inspector: [] });
+  assert.deepEqual(getRepoIndexConfig().directories, []);
+  assert.deepEqual(configChanges(), []);
+});
+
+test("folder validation and the index walk agree on what is a repository", async () => {
+  const kinds = join(home, "kinds");
+  const linked = join(kinds, "linked");
+  const dangling = join(kinds, "dangling");
+  const plain = join(kinds, "plain");
+  mkdirSync(dangling, { recursive: true });
+  mkdirSync(plain);
+  symlinkSync(join(kinds, "nowhere"), join(dangling, ".git"));
+  execFileSync("git", ["-C", repoA, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "base"]);
+  execFileSync("git", ["-C", repoA, "worktree", "add", "-q", linked], { stdio: "ignore" });
+  try {
+    const cases: [string, string, boolean][] = [
+      ["work tree", repoA, true],
+      ["linked worktree", linked, true],
+      ["bare repository", bare, true],
+      ["dangling .git", dangling, true],
+      [".git directory of a work tree", join(repoA, ".git"), false],
+      ["plain folder", plain, false],
+      ["folder inside a work tree", insideWorkTree, false],
+    ];
+    for (const [name, path, repository] of cases) {
+      const indexed = (await scanRepos([path])).length > 0;
+      assert.equal(indexed, repository, `index walk: ${name}`);
+      assert.equal(isRepositoryDirectory(path), indexed, `validation agrees with the index walk: ${name}`);
+    }
+  } finally {
+    execFileSync("git", ["-C", repoA, "worktree", "remove", "--force", linked], { stdio: "ignore" });
+    rmSync(kinds, { recursive: true, force: true });
+  }
+});
+
+test("a write from another site, or not declared as JSON, is refused before the body is read", async () => {
+  const send = (method: "POST" | "DELETE", headers: Record<string, string>) => app.request("/api/trust/folders", {
+    method, headers: { host: "127.0.0.1:7317", ...headers }, body: JSON.stringify({ path: code }),
+  });
+  for (const method of ["POST", "DELETE"] as const) {
+    const refused: Record<string, string>[] = [{ "content-type": "text/plain" }, { "content-type": "application/json", origin: "https://evil.example" }];
+    for (const headers of refused) {
+      const res = await send(method, headers);
+      assert.equal(res.status, 403, `${method} ${JSON.stringify(headers)}`);
+    }
+  }
+  assert.deepEqual(lists(), { foreman: [], workflows: [], inspector: [] });
+  const sameOrigin = await send("POST", { "content-type": "application/json", origin: "http://127.0.0.1:7317" });
+  assert.equal(sameOrigin.status, 200, "the dashboard's own origin is accepted");
+});
+
+test("on a case-insensitive volume, a case alias of home is refused and a folder is stored as spelled on disk", async (t) => {
+  const alias = join(root, "HOME");
+  let caseInsensitive = false;
+  try { caseInsensitive = realpathSync(alias) !== undefined; } catch { /* case-sensitive volume */ }
+  if (!caseInsensitive) {
+    t.skip("the fixture volume is case-sensitive");
+    return;
+  }
+  const res = await folders("POST", { path: alias });
+  assert.equal(res.status, 400);
+  assert.match((await res.json() as { error: string }).error, /is at or above your home directory/);
+  const writer = await request("/api/foreman/config", "PUT", { repoAllowlist: [alias] });
+  assert.equal(writer.status, 400, "the existing writers compare home by identity too");
+  // The home sentence, not the state-directory one this fixture's layout would also produce.
+  assert.match((await writer.json() as { error: string }).error, /is at or above your home directory/);
+  assert.deepEqual(lists(), { foreman: [], workflows: [], inspector: [] });
+
+  assert.equal((await folders("POST", { path: join(home, "CODE") })).status, 200);
+  assert.deepEqual(lists().foreman, [code], "the entry the matcher compares is the folder's on-disk spelling");
+});
+
+test("a plain folder inside another work tree is trusted: the entry covers only what is beneath it", async () => {
+  const res = await folders("POST", { path: insideWorkTree });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.deepEqual(lists().workflows, [insideWorkTree]);
+});
+
+test("a symlinked folder is stored as the folder it resolves to", async () => {
+  const link = join(home, "code-link");
+  symlinkSync(code, link);
+  try {
+    assert.equal((await folders("POST", { path: link })).status, 200);
+    assert.deepEqual(lists().foreman, [code]);
+  } finally {
+    rmSync(link);
+  }
+});
+
+test("a list at the cap refuses the folder before any list is written", async () => {
+  const full = Array.from({ length: REPO_ALLOWLIST_MAX }, (_, i) => `/r/${i}`);
+  patchWorkflowPolicy({ repoAllowlist: full });
+  const res = await folders("POST", { path: code });
+  assert.equal(res.status, 409);
+  assert.match((await res.json() as { error: string }).error, /Workflows allowlist already holds 500 entries/);
+  assert.deepEqual(lists(), { foreman: [], workflows: full, inspector: [] });
+  assert.deepEqual(getRepoIndexConfig().directories, []);
+  assert.deepEqual(configChanges(), []);
+});
+
+test("a list one short of the cap and an index one short of full still take the folder", async () => {
+  const almost = Array.from({ length: REPO_ALLOWLIST_MAX - 1 }, (_, i) => `/r/${i}`);
+  patchWorkflowPolicy({ repoAllowlist: almost });
+  const fifteen = Array.from({ length: 15 }, (_, i) => ({ path: join(root, `indexed-${i}`) }));
+  setRepoIndexConfig({ directories: fifteen });
+  const res = await folders("POST", { path: code });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.deepEqual(lists(), { foreman: [code], workflows: [...almost, code], inspector: [code] });
+  assert.equal(lists().workflows.length, REPO_ALLOWLIST_MAX);
+  assert.deepEqual(getRepoIndexConfig().directories, [...fifteen, { path: "~/code" }]);
+});
+
+test("an index the environment sets refuses a folder it does not cover, and trusts one it does", async () => {
+  process.env.MISSION_WORKSPACE_DIRS = join(home, "elsewhere");
+  try {
+    const res = await folders("POST", { path: code });
+    assert.equal(res.status, 409);
+    assert.match((await res.json() as { error: string }).error,
+      /"~\/code" is not in the indexed directories, which MISSION_WORKSPACE_DIRS sets, so it was not trusted/);
+    assert.deepEqual(lists(), { foreman: [], workflows: [], inspector: [] });
+    assert.deepEqual(getRepoIndexConfig().directories, []);
+    assert.deepEqual(configChanges(), []);
+
+    process.env.MISSION_WORKSPACE_DIRS = code;
+    const covered = await folders("POST", { path: code });
+    assert.equal(covered.status, 200);
+    const body = await covered.json() as TrustedFolderWriteResult;
+    assert.equal(body.indexManagedBy, "environment");
+    assert.equal(body.folders[0]?.indexed, true);
+    assert.equal(body.indexWarning, null);
+    assert.deepEqual(lists(), { foreman: [code], workflows: [code], inspector: [code] });
+    assert.deepEqual(getRepoIndexConfig().directories, [], "the saved index is not touched while the environment sets it");
+    assert.ok(!configChanges().includes("repoIndex"));
+  } finally {
+    delete process.env.MISSION_WORKSPACE_DIRS;
+  }
+});
+
+test("a full index refuses the folder and changes nothing", async () => {
+  const sixteen = Array.from({ length: 16 }, (_, i) => ({ path: join(root, `indexed-${i}`) }));
+  setRepoIndexConfig({ directories: sixteen });
+  const res = await folders("POST", { path: code });
+  assert.equal(res.status, 409);
+  assert.match((await res.json() as { error: string }).error, /"~\/code" cannot be indexed: the repository index already holds 16 directories/);
+  assert.deepEqual(lists(), { foreman: [], workflows: [], inspector: [] });
+  assert.deepEqual(getRepoIndexConfig().directories, sixteen);
+  assert.deepEqual(configChanges(), []);
+});
+
+test("a write that fails after the allowlists are written rolls all of them back", async () => {
+  // A saved index row that has since become a link to home: the read skips it, so the folder is
+  // not covered, but the index write re-validates every row and refuses it. That write runs after
+  // the three allowlists in the same transaction, so their writes must roll back with it.
+  const later = join(home, "later");
+  setRepoIndexConfig({ directories: [{ path: "~/later" }] });
+  symlinkSync(home, later);
+  try {
+    const res = await folders("POST", { path: code });
+    assert.equal(res.status, 409);
+    assert.match((await res.json() as { error: string }).error, /"~\/code" cannot be indexed: "~\/later" is at or above your home directory/);
+    assert.deepEqual(lists(), { foreman: [], workflows: [], inspector: [] });
+    assert.deepEqual(getRepoIndexConfig().directories, [{ path: "~/later" }]);
+    assert.deepEqual(configChanges(), []);
+  } finally {
+    rmSync(later);
+  }
+});
+
+test("removing a folder takes its entry out of all three lists and leaves the rest", async () => {
+  await folders("POST", { path: code });
+  setForemanConfig({ repoAllowlist: [...getForemanConfig().repoAllowlist, "/other/repo"] });
+  events.length = 0;
+  const res = await folders("DELETE", { path: code });
+  assert.equal(res.status, 200);
+  assert.deepEqual(lists(), { foreman: ["/other/repo"], workflows: [], inspector: [] });
+  assert.deepEqual((await res.json() as TrustedFolderWriteResult).folders, []);
+  assert.deepEqual(configChanges().sort(), ["foreman", "inspector", "workflows"]);
+
+  events.length = 0;
+  assert.equal((await folders("DELETE", { path: code })).status, 200, "removing it again is a no-op");
+  assert.deepEqual(configChanges(), []);
+});
+
+test("removing with keepRepositories gives every covered repository its own entry first", async () => {
+  await folders("POST", { path: code });
+  // Inspector already covers one repository by its own entry, which is not duplicated.
+  setInspectorConfig({ repoAllowlist: [code, repoA] });
+  const res = await folders("DELETE", { path: code, keepRepositories: true });
+  assert.equal(res.status, 200);
+  assert.deepEqual(lists(), { foreman: [repoA, repoCli], workflows: [repoA, repoCli], inspector: [repoA, repoCli] });
+});
+
+test("adding a folder one list already holds fills only the missing grants, without a duplicate", async () => {
+  setRepoIndexConfig({ directories: [{ path: "~/code" }] });
+  setForemanConfig({ repoAllowlist: ["/other/repo", `${code}/`] });
+  events.length = 0;
+  const res = await folders("POST", { path: code });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.deepEqual(lists(), { foreman: ["/other/repo", `${code}/`], workflows: [code], inspector: [code] });
+  assert.deepEqual(getShippingConfig().repoAllowlist, []);
+  assert.deepEqual(configChanges().sort(), ["inspector", "workflows"], "the list that already held it is not rewritten");
+  const [folder] = (await res.json() as TrustedFolderWriteResult).folders;
+  assert.deepEqual(folder?.grants, { foreman: true, workflows: true, inspector: true });
+});
+
+test("removing with keepRepositories grants the covered repositories only in the lists that held the folder", async () => {
+  setRepoIndexConfig({ directories: [{ path: "~/code" }] });
+  setForemanConfig({ repoAllowlist: ["/other/repo"] });
+  patchWorkflowPolicy({ repoAllowlist: [code] });
+  const view = await (await folders("GET")).json() as TrustedFolderWriteResult;
+  assert.deepEqual(view.folders.map((f) => [f.path, f.grants]), [[code, { foreman: false, workflows: true, inspector: false }]]);
+  events.length = 0;
+  const res = await folders("DELETE", { path: code, keepRepositories: true });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.deepEqual(lists(), { foreman: ["/other/repo"], workflows: [repoA, repoCli], inspector: [] });
+  assert.deepEqual(getShippingConfig().repoAllowlist, []);
+  assert.deepEqual(configChanges(), ["workflows"]);
+});
+
+test("keepRepositories that would pass the cap refuses before anything changes", async () => {
+  await folders("POST", { path: code });
+  // 500 entries: the folder plus 499 others. Swapping the folder for its two repositories leaves 501.
+  const foreman = [code, ...Array.from({ length: REPO_ALLOWLIST_MAX - 1 }, (_, i) => `/r/${i}`)];
+  setForemanConfig({ repoAllowlist: foreman });
+  const before = lists();
+  events.length = 0;
+  const res = await folders("DELETE", { path: code, keepRepositories: true });
+  assert.equal(res.status, 409);
+  assert.match((await res.json() as { error: string }).error, /would put 501 entries in the Foreman allowlist/);
+  assert.deepEqual(lists(), before);
+  assert.deepEqual(configChanges(), []);
+});
+
+test("keepRepositories that leaves exactly 500 entries is accepted", async () => {
+  await folders("POST", { path: code });
+  const others = Array.from({ length: REPO_ALLOWLIST_MAX - 2 }, (_, i) => `/r/${i}`);
+  // The folder plus 498 others; the folder leaves and its two repositories arrive: 500.
+  setForemanConfig({ repoAllowlist: [code, ...others] });
+  const res = await folders("DELETE", { path: code, keepRepositories: true });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.deepEqual(getForemanConfig().repoAllowlist, [...others, repoA, repoCli]);
+  assert.equal(getForemanConfig().repoAllowlist.length, REPO_ALLOWLIST_MAX);
+});
+
+test("a full list can still swap its folder for the one repository it does not already hold", async () => {
+  await folders("POST", { path: code });
+  const others = Array.from({ length: REPO_ALLOWLIST_MAX - 2 }, (_, i) => `/r/${i}`);
+  // Already at the cap: the folder, one of its repositories by its own entry, and 498 others.
+  const full = [code, repoA, ...others];
+  setForemanConfig({ repoAllowlist: full });
+  assert.equal(full.length, REPO_ALLOWLIST_MAX);
+  const res = await folders("DELETE", { path: code, keepRepositories: true });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.deepEqual(getForemanConfig().repoAllowlist, [repoA, ...others, repoCli]);
+});
+
+test("a repository scan that cannot answer is a 503, and keepRepositories then changes nothing", async (t) => {
+  // Trusted straight to the stores, with the index naming a directory whose walk stalls.
+  const stalled = join(home, "stalled");
+  mkdirSync(join(stalled, "inner"), { recursive: true });
+  setForemanConfig({ repoAllowlist: [code] });
+  patchWorkflowPolicy({ repoAllowlist: [code] });
+  setInspectorConfig({ repoAllowlist: [code] });
+  const fsPromises = (await import("node:fs/promises")).default;
+  const { syncBuiltinESMExports } = await import("node:module");
+  const realReaddir = fsPromises.readdir;
+  let recover!: () => void;
+  const recovered = new Promise<void>((resolve) => { recover = resolve; });
+  t.mock.method(fsPromises, "readdir", async (...args: Parameters<typeof realReaddir>) => {
+    if (String(args[0]) === stalled) await recovered;
+    return await (realReaddir as (...a: unknown[]) => Promise<unknown>)(...args);
+  });
+  syncBuiltinESMExports();
+  t.mock.method(console, "warn", () => {});
+  try {
+    setRepoIndexConfig({ directories: [{ path: "~/stalled" }] });
+    const read = await folders("GET");
+    assert.equal(read.status, 503);
+    assert.match((await read.json() as { error: string }).error, /^workspace scan unavailable: .*did not finish within 2 s/);
+
+    const before = lists();
+    const removed = await folders("DELETE", { path: code, keepRepositories: true });
+    assert.equal(removed.status, 503);
+    assert.match((await removed.json() as { error: string }).error, /^workspace scan unavailable: /);
+    assert.deepEqual(lists(), before);
+    assert.deepEqual(configChanges().filter((d) => d !== "repoIndex"), []);
+  } finally {
+    recover();
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
+test("a write that commits and then finds the scan unavailable still answers success with its view", async (t) => {
+  // The folder sits under an indexed directory, so trusting it needs no index write and nothing
+  // is scanned before the write; only the view read after the commit meets the stalled walk.
+  const stalled = join(home, "stalled-after");
+  const inner = join(stalled, "inner");
+  mkdirSync(inner, { recursive: true });
+  setRepoIndexConfig({ directories: [{ path: "~/stalled-after" }] });
+  events.length = 0;
+  const fsPromises = (await import("node:fs/promises")).default;
+  const { syncBuiltinESMExports } = await import("node:module");
+  const realReaddir = fsPromises.readdir;
+  let recover!: () => void;
+  const recovered = new Promise<void>((resolve) => { recover = resolve; });
+  t.mock.method(fsPromises, "readdir", async (...args: Parameters<typeof realReaddir>) => {
+    if (String(args[0]) === stalled) await recovered;
+    return await (realReaddir as (...a: unknown[]) => Promise<unknown>)(...args);
+  });
+  syncBuiltinESMExports();
+  t.mock.method(console, "warn", () => {});
+  try {
+    const added = await folders("POST", { path: inner });
+    assert.equal(added.status, 200, await added.clone().text());
+    const addedView = await added.json() as TrustedFolderWriteResult;
+    assert.deepEqual(lists(), { foreman: [inner], workflows: [inner], inspector: [inner] });
+    assert.deepEqual(addedView.folders.map((f) => [f.path, f.indexed, f.coveredRepos]), [[inner, true, []]],
+      "the view is drawn without a repository list rather than failing the committed write");
+    assert.match(addedView.repositoryScanError ?? "", /^workspace scan unavailable: /,
+      "an unknown repository list is told apart from a scan that found none");
+    assert.equal(addedView.indexWarning, null);
+    assert.deepEqual(configChanges().sort(), ["foreman", "inspector", "workflows"]);
+
+    const removed = await folders("DELETE", { path: inner });
+    assert.equal(removed.status, 200, await removed.clone().text());
+    assert.deepEqual(lists(), { foreman: [], workflows: [], inspector: [] });
+    const removedView = await removed.json() as TrustedFolderWriteResult;
+    assert.deepEqual(removedView.folders, []);
+    assert.match(removedView.repositoryScanError ?? "", /^workspace scan unavailable: /);
+  } finally {
+    recover();
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
+test("removing a folder that now resolves to another trusted folder removes only the one named", async () => {
+  const first = join(home, "first");
+  const second = join(home, "second");
+  mkdirSync(first);
+  mkdirSync(second);
+  try {
+    assert.equal((await folders("POST", { path: first })).status, 200);
+    assert.equal((await folders("POST", { path: second })).status, 200);
+    rmSync(first, { recursive: true });
+    symlinkSync(second, first);
+    const res = await folders("DELETE", { path: first });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(lists(), { foreman: [second], workflows: [second], inspector: [second] });
+  } finally {
+    rmSync(first, { force: true });
+    rmSync(second, { recursive: true, force: true });
+  }
+});
+
+test("removing through a symlinked spelling of a trusted folder finds the stored entry", async () => {
+  const link = join(home, "code-alias");
+  await folders("POST", { path: code });
+  symlinkSync(code, link);
+  try {
+    const res = await folders("DELETE", { path: link });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(lists(), { foreman: [], workflows: [], inspector: [] });
+  } finally {
+    rmSync(link);
+  }
+});
+
+test("a trusted folder that has since become a repository can still be removed", async () => {
+  const project = join(home, "project");
+  mkdirSync(project);
+  try {
+    assert.equal((await folders("POST", { path: project })).status, 200);
+    git("init", "-q", project);
+    const rescan = await (await request("/api/repo-index/rescan", "POST")).json() as { directories: { path: string; repoCount: number | null }[] };
+    assert.equal(rescan.directories.find((d) => d.path === "~/project")?.repoCount, 1, "the index now lists the folder itself as a repository");
+    // Now a repository: the view leaves it to the matrix's ordinary rows, but its grant stands.
+    assert.deepEqual((await (await folders("GET")).json() as TrustedFolderWriteResult).folders, []);
+    assert.deepEqual(lists(), { foreman: [project], workflows: [project], inspector: [project] });
+    for (const keepRepositories of [true, false]) {
+      const res = await folders("DELETE", { path: project, keepRepositories });
+      assert.equal(res.status, 200, await res.clone().text());
+      // The index now lists the folder itself as a repository; keeping repositories must not
+      // re-add the very entry being removed.
+      assert.deepEqual(lists(), { foreman: [], workflows: [], inspector: [] }, `keepRepositories: ${keepRepositories}`);
+      // Restore the grant for the next pass.
+      setForemanConfig({ repoAllowlist: [project] });
+      patchWorkflowPolicy({ repoAllowlist: [project] });
+      setInspectorConfig({ repoAllowlist: [project] });
+    }
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test("naming a repository's own entry removes it from the three folder lists and never from Shipping", async () => {
+  setForemanConfig({ repoAllowlist: [repoA, "/other/repo"] });
+  setShippingConfig({ repoAllowlist: [repoA] });
+  const res = await folders("DELETE", { path: repoA });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.deepEqual(lists(), { foreman: ["/other/repo"], workflows: [], inspector: [] });
+  assert.deepEqual(getShippingConfig().repoAllowlist, [repoA]);
+});
+
+test("the view flags an entry written before the refusal existed, and a folder that now resolves elsewhere", async () => {
+  const moving = join(home, "moving");
+  const target = join(home, "target");
+  mkdirSync(moving);
+  mkdirSync(target);
+  try {
+    await folders("POST", { path: moving });
+    rmSync(moving, { recursive: true });
+    symlinkSync(target, moving);
+    // The home directory, stored by a build without the refusal; and a repository entry, which is
+    // a grant of its own rather than a folder.
+    setForemanConfig({ repoAllowlist: [...getForemanConfig().repoAllowlist, home, repoA] });
+    const view = await (await folders("GET")).json() as TrustedFolderWriteResult;
+    const byPath = new Map(view.folders.map((f) => [f.path, f]));
+    assert.deepEqual([...byPath.keys()], [home, moving]);
+    assert.equal(byPath.get(home)?.unsafe, true);
+    assert.deepEqual(byPath.get(home)?.grants, { foreman: true, workflows: false, inspector: false });
+    assert.equal(byPath.get(home)?.displayPath, "~");
+    assert.equal(byPath.get(moving)?.drift, true);
+    assert.equal(byPath.get(moving)?.resolvedNow, target);
+    assert.equal(byPath.get(moving)?.unsafe, false);
+  } finally {
+    rmSync(moving, { force: true });
+    rmSync(target, { recursive: true, force: true });
+  }
+});
+
+test("the existing allowlist writers refuse a new broad entry and keep one already stored", async () => {
+  const refused: [string, string, unknown, RegExp][] = [
+    ["/api/foreman/config", "PUT", { repoAllowlist: [home] }, /at or above your home directory/],
+    ["/api/workflows/config", "PATCH", { repoAllowlist: ["/"] }, /is the filesystem root/],
+    ["/api/inspector/config", "PUT", { repoAllowlist: [box] }, /contains Mission Control's state directory/],
+    ["/api/shipping/config", "PUT", { repoAllowlist: [state] }, /is Mission Control's state directory/],
+  ];
+  for (const [path, method, body, sentence] of refused) {
+    const res = await request(path, method, body);
+    assert.equal(res.status, 400, path);
+    assert.match((await res.json() as { error: string }).error, sentence, path);
+  }
+  assert.deepEqual(lists(), { foreman: [], workflows: [], inspector: [] });
+  assert.deepEqual(getShippingConfig().repoAllowlist, []);
+
+  // A repository inside a worktree pool is an ordinary grant.
+  assert.equal((await request("/api/foreman/config", "PUT", { repoAllowlist: [join(pools, "slot")] })).status, 200);
+  // An entry stored before the refusal does not block an unrelated save of the same list.
+  setForemanConfig({ repoAllowlist: [home] });
+  assert.equal((await request("/api/foreman/config", "PUT", { repoAllowlist: [home, repoA] })).status, 200);
+  assert.deepEqual(getForemanConfig().repoAllowlist, [home, repoA]);
+});
+
+test("the legacy Workflows PUT refuses a broad entry with the preview on and accepts it with it off", async () => {
+  const current = await (await request("/api/workflows/config", "GET")).json() as Record<string, unknown>;
+  const refused = await request("/api/workflows/config", "PUT", { ...current, repoAllowlist: [home] });
+  assert.equal(refused.status, 400);
+  assert.match((await refused.json() as { error: string }).error, /is at or above your home directory/);
+  assert.deepEqual(getWorkflowPolicy().repoAllowlist, []);
+  assert.equal((await request("/api/workflows/config", "PUT", { ...current, repoAllowlist: [repoA] })).status, 200);
+  assert.deepEqual(getWorkflowPolicy().repoAllowlist, [repoA]);
+
+  applyFeatureFlagIntent({ kind: "flag", id: TRUSTED_FOLDERS_FLAG_ID, enabled: false });
+  const accepted = await request("/api/workflows/config", "PUT", { ...current, repoAllowlist: [repoA, home] });
+  assert.equal(accepted.status, 200, await accepted.clone().text());
+  assert.deepEqual(getWorkflowPolicy().repoAllowlist, [repoA, home]);
+});
+
+test("with the preview off the existing writers accept a broad entry, as before", async () => {
+  applyFeatureFlagIntent({ kind: "flag", id: TRUSTED_FOLDERS_FLAG_ID, enabled: false });
+  assert.equal((await request("/api/foreman/config", "PUT", { repoAllowlist: [home] })).status, 200);
+  assert.equal((await request("/api/workflows/config", "PATCH", { repoAllowlist: ["/"] })).status, 200);
+  assert.equal((await request("/api/inspector/config", "PUT", { repoAllowlist: [box] })).status, 200);
+  assert.equal((await request("/api/shipping/config", "PUT", { repoAllowlist: [state] })).status, 200);
+  assert.deepEqual(lists(), { foreman: [home], workflows: ["/"], inspector: [box] });
+  assert.deepEqual(getShippingConfig().repoAllowlist, [state]);
+});
+
+test("the grant set is shared with Add repositories, and indexedRootFor picks the deepest root", () => {
+  assert.equal(DEFAULT_ADD_GRANTS, TRUSTED_FOLDER_GRANTS);
+  assert.deepEqual([...TRUSTED_FOLDER_GRANTS], ["foreman", "workflows", "inspector"]);
+  assert.equal(indexedRootFor("/w/code/a", ["/w", "/w/code/", "/w/co"]), "/w/code/");
+  assert.equal(indexedRootFor("/w/code-backup/a", ["/w/code"]), null);
+  assert.equal(indexedRootFor("/w/code", ["/w/code"]), "/w/code");
+});
+
+// ---- POST /api/trust/grants ------------------------------------------------------------------
+
+const grants = (body: unknown) => request("/api/trust/grants", "POST", body);
+
+test("grant changes are additions and removals against the lists as the daemon holds them", async () => {
+  // Another client trusts the folder after this one last read the lists...
+  assert.equal((await folders("POST", { path: code })).status, 200);
+  events.length = 0;
+  // ...and this one then adds a repository and removes nothing it did not hold.
+  const res = await grants({ changes: TRUSTED_FOLDER_GRANTS.map((grant) => ({ grant, add: [repoA] })) });
+  assert.equal(res.status, 200);
+  const body = await res.json() as { lists: Record<string, string[]> };
+  // The folder entry survives beside the repository's: nothing was replaced wholesale.
+  assert.deepEqual(lists(), { foreman: [code, repoA], workflows: [code, repoA], inspector: [code, repoA] });
+  assert.deepEqual(body.lists, lists());
+  assert.deepEqual(configChanges().sort(), ["foreman", "inspector", "workflows"]);
+
+  // A removal takes only the named entry, and adding one already held adds nothing.
+  assert.equal((await grants({ changes: [{ grant: "workflows", remove: [repoA] }, { grant: "foreman", add: [repoA] }] })).status, 200);
+  assert.deepEqual(lists(), { foreman: [code, repoA], workflows: [code], inspector: [code, repoA] });
+  assert.deepEqual(getShippingConfig().repoAllowlist, []);
+});
+
+test("a refused grant change writes nothing to any list", async () => {
+  setForemanConfig({ repoAllowlist: [repoA] });
+  // A broad entry is refused with its sentence, and the other list's change does not land either.
+  const broad = await grants({ changes: [{ grant: "workflows", add: [repoCli] }, { grant: "inspector", add: [home] }] });
+  assert.equal(broad.status, 400);
+  assert.match((await broad.json() as { error: string }).error, /at or above your home directory/);
+  assert.deepEqual(lists(), { foreman: [repoA], workflows: [], inspector: [] });
+  // A list that would pass the cap is refused before anything is written.
+  const full = Array.from({ length: REPO_ALLOWLIST_MAX }, (_, i) => join(root, "r" + String(i)));
+  setInspectorConfig({ repoAllowlist: full });
+  const capped = await grants({ changes: [{ grant: "foreman", add: [repoCli] }, { grant: "inspector", add: [repoCli] }] });
+  assert.equal(capped.status, 409);
+  assert.deepEqual(getForemanConfig().repoAllowlist, [repoA]);
+  assert.equal(getInspectorConfig().repoAllowlist.length, REPO_ALLOWLIST_MAX);
+});
+
+test("grant changes are gated, loopback-only, and name each list once", async () => {
+  assert.equal((await grants({ changes: [{ grant: "foreman", add: [repoA] }, { grant: "foreman", add: [repoCli] }] })).status, 400);
+  assert.equal((await grants({ changes: [{ grant: "shipping", add: [repoA] }] })).status, 400);
+  assert.equal((await grants({ changes: [] })).status, 400);
+  const foreign = await app.request("/api/trust/grants", {
+    method: "POST",
+    headers: { host: "127.0.0.1:7317", "content-type": "text/plain" },
+    body: JSON.stringify({ changes: [{ grant: "foreman", add: [repoA] }] }),
+  });
+  assert.equal(foreign.status, 403);
+  applyFeatureFlagIntent({ kind: "flag", id: TRUSTED_FOLDERS_FLAG_ID, enabled: false });
+  assert.equal((await grants({ changes: [{ grant: "foreman", add: [repoA] }] })).status, 404);
+  assert.deepEqual(lists(), { foreman: [], workflows: [], inspector: [] });
+});

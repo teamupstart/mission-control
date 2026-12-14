@@ -21,6 +21,9 @@ import { registerVoiceRoutes } from "../src/server/voice/routes.ts";
 import { VOICE_LISTENER_PROTOCOL_VERSION, voiceStateOff } from "../src/shared/voice.ts";
 import { tempDir } from "./temp-root.mjs";
 
+// Swift uses its minor version to distinguish a listener without the desktop hold pipe.
+const SWIFT_PROTOCOL_WITHOUT_HOLD_PIPE = "4.2";
+
 async function until(condition: () => boolean, description: string, timeoutMs = 5000) {
   const deadline = Date.now() + timeoutMs;
   while (!condition()) {
@@ -40,7 +43,7 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
   });
   after(() => rmSync(dir, { recursive: true, force: true }));
 
-  async function launch(t: TestContext, { localPipe = false, permissionFile = "", fixedHostUs = undefined as number | undefined, sherpa = false, initialCapture = true, roster = [] as string[], inputDevice = "built-in", firstPostStatus = 200, firstPostAccepted = true, firstPostCutoff = 0, firstPostHeld = false, repeatedHeld = false, holdEndReports = false, holdAudioFetch = false, speechInstance = "", slowLoad = false, held = false, microphone = "granted", daemonProtocol = VOICE_LISTENER_PROTOCOL_VERSION } = {}) {
+  async function launch(t: TestContext, { alignment = "", localPipe = false, permissionFile = "", fixedHostUs = undefined as number | undefined, sherpa = false, initialCapture = true, roster = [] as string[], inputDevice = "built-in", firstPostStatus = 200, firstPostAccepted = true, firstPostCutoff = 0, firstPostHeld = false, repeatedHeld = false, holdEndReports = false, holdAudioFetch = false, speechInstance = "", slowLoad = false, held = false, microphone = "granted", daemonProtocol = VOICE_LISTENER_PROTOCOL_VERSION } = {}) {
     const events: string[] = [];
     const diagnostics: string[] = [];
     const hellos: { modelLoaded: boolean; version: string; microphone: string }[] = [];
@@ -48,9 +51,12 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     function holdNextHello() {
       return new Promise<ServerResponse>(resolve => { onHeldHello = resolve; });
     }
-    const speechEvents: { path: string; type: string; outcome?: string }[] = [];
+    const speechEvents: { path: string; type: string; outcome?: string; words?: { text: string; startMs: number }[] }[] = [];
     const transcripts: { phase: string; revision: string | null }[] = [];
     const audioRequests: string[] = [];
+    const timingReports: ServerResponse[] = [];
+    let serveTimedAudio = false;
+    let timingAtFetch = true;
     const endReports: ServerResponse[] = [];
     const instanceIds = new Set<string | undefined>();
     const modelDir = slowLoad ? join(dir, "slow-load") : dir;
@@ -60,6 +66,8 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     const captureBounds: { start: unknown; onset: unknown; end: unknown }[] = [];
     const uploads: string[] = [];
     let stallUpload = false;
+    let stalledFormReport = false;
+    let stallFormReport = false;
     let acknowledgeStart!: () => void;
     let stallStart = false;
     const onsetChecks: { id: string; reported: boolean }[] = [];
@@ -80,6 +88,11 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
       }
       if (url.pathname.endsWith("/audio")) {
         audioRequests.push(url.pathname);
+        if (serveTimedAudio && url.searchParams.get("timings") === "1") {
+          if (timingAtFetch) res.setHeader("X-Mission-Caption-Timing", "1");
+          res.end(readFileSync("test/fixtures/voice/steve-check-the-build.wav"));
+          return;
+        }
         if (!holdAudioFetch) res.writeHead(404).end();
         return;
       }
@@ -102,9 +115,22 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
         res.end(JSON.stringify({ accepted: true }));
         return;
       }
+      if (url.pathname === "/voice/listener/form-activity") {
+        if (stallFormReport) {
+          stallFormReport = false;
+          stalledFormReport = true;
+          return;
+        }
+        res.end(JSON.stringify({ accepted: true }));
+        return;
+      }
       if (url.pathname.endsWith("/events")) {
         const event = JSON.parse(body);
         speechEvents.push({path: url.pathname, ...event});
+        if (event.type === "timings") {
+          timingReports.push(res);
+          return;
+        }
         if (holdEndReports && event.type === "ended") {
           endReports.push(res);
           return;
@@ -179,7 +205,7 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     const executable = sherpa ? process.execPath : join(dir, "listener");
     const args = sherpa ? ["--import", "tsx", "test/helpers/sherpa-protocol-fixture.ts"] : [];
     const child = spawn(executable, args, { env: {
-      ...process.env, ...(localPipe && { MISSION_VOICE_HOLD_PIPE: "1" }), ...(speechInstance ? { MISSION_VOICE_LISTENER_INSTANCE: speechInstance } : {}), VOICE_FIXTURE_PERMISSION: microphone, MISSION_VOICE_DAEMON_URL: "http://127.0.0.1:" + address.port,
+      ...process.env, VOICE_FIXTURE_ALIGNMENT: alignment, ...(localPipe && { MISSION_VOICE_HOLD_PIPE: "1" }), ...(speechInstance ? { MISSION_VOICE_LISTENER_INSTANCE: speechInstance } : {}), VOICE_FIXTURE_PERMISSION: microphone, MISSION_VOICE_DAEMON_URL: "http://127.0.0.1:" + address.port,
       ...(permissionFile && { VOICE_FIXTURE_PERMISSION_FILE: permissionFile }),
       ...(fixedHostUs !== undefined && { VOICE_FIXTURE_HOST_US: String(fixedHostUs) }),
       MISSION_VOICE_TOKEN_FILE: join(dir, "token"), MISSION_VOICE_MODEL_DIR: modelDir,
@@ -209,7 +235,9 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     if (held) initial.setHeader("x-voice-held-revision", "first");
     apply(initial, "first", initialCapture);
     return { events, diagnostics, posted, localReleases, captureBounds, child, closed, nextPoll, apply, hellos, instanceIds,
+      timingReports, enableTimingReports: (atFetch = true) => { serveTimedAudio = true; timingAtFetch = atFetch; },
       uploads, stallNextUpload: () => { stallUpload = true; },
+      stallNextFormReport: () => { stallFormReport = true; }, formReportStalled: () => stalledFormReport,
       onsetChecks, drops, dictationReports, pollDictation, stallNextStart: () => { stallStart = true; }, heldAttempts, audioRequests, speechEvents, endReports, speechReports, transcripts, acknowledgeStart, holdNextHello };
   }
 
@@ -264,13 +292,14 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     });
   });
 
-  async function armedPipe(t: TestContext, inputDevice = "built-in", { captureSeconds, holdLimitMs, ...options }: { captureSeconds?: 300; holdLimitMs?: number; fixedHostUs?: number; permissionFile?: string; speechInstance?: string; firstPostStatus?: number } = {}) {
+  async function armedPipe(t: TestContext, inputDevice = "built-in", { captureSeconds, holdLimitMs, formStream, ...options }: { captureSeconds?: 300; holdLimitMs?: number; formStream?: string; fixedHostUs?: number; permissionFile?: string; speechInstance?: string; firstPostStatus?: number } = {}) {
     ensureNativeStateLockAddon();
     const peer = await launch(t, { localPipe: true, initialCapture: false, inputDevice, ...options });
     const session = crypto.randomUUID();
     const grant = crypto.randomUUID();
     (await peer.nextPoll("first")).end(JSON.stringify({ revision: "armed", capture: false,
-      roster: [], inputDevice, captureSeconds, localHold: { session, grant, holdLimitMs } }));
+      roster: [], inputDevice, captureSeconds, localHold: { session, grant, holdLimitMs },
+      ...(formStream && { formCapture: { stream: formStream } }) }));
     const armedPoll = await peer.nextPoll("armed");
     function start(press = voiceHostTimeUs()) {
       peer.child.stdin.write(JSON.stringify({ session, action: "start", press }) + "\n");
@@ -725,23 +754,30 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     assert.equal(peer.drops.length, 1, "no notice for a tap");
   });
 
-  it("evicting a hold whose upload is in flight says delivery is unconfirmed, not that it was not sent", async t => {
-    const peer = await armedPipe(t, "partial-hold");
-    peer.stallNextUpload();
-    const first = peer.start();
-    await until(() => peer.events.includes("holding audio"), "first hold");
-    peer.release(first);
-    await until(() => peer.uploads.length === 1, "first upload in flight");
-    // Eight more releases queue behind it; the ninth hold in draining evicts the oldest.
-    for (let index = 0; index < 8; index++) {
-      const press = peer.start();
-      await until(() => peer.events.filter(e => e === "holding audio").length === index + 2, "hold " + (index + 2));
-      peer.release(press);
-    }
-    await until(() => peer.drops.length === 1, "eviction report");
-    assert.equal(peer.drops[0]!.reason, "post-failed");
-    assert.equal(peer.drops[0]!.revision, `${peer.grant}:${first}`);
-  });
+  for (const waitingOnForm of [false, true]) {
+    it(waitingOnForm ? "evicting a hold during form drain reports queue-full before any upload"
+      : "evicting a hold whose upload is in flight says delivery is unconfirmed, not that it was not sent", async t => {
+      const peer = await armedPipe(t, waitingOnForm ? "form-drain-hold" : "partial-hold",
+        waitingOnForm ? { formStream: crypto.randomUUID() } : {});
+      if (waitingOnForm) peer.stallNextFormReport();
+      else peer.stallNextUpload();
+      const first = peer.start();
+      await until(() => peer.events.includes("holding audio"), "first hold");
+      if (waitingOnForm) await until(peer.formReportStalled, "the private onset report is in flight");
+      peer.release(first);
+      if (waitingOnForm) await until(() => peer.events.includes("decode final phrase"), "first hold decodes before the drain");
+      else await until(() => peer.uploads.length === 1, "first upload in flight");
+      // Eight more releases queue behind it; the ninth hold in draining evicts the oldest.
+      for (let index = 0; index < 8; index++) {
+        const press = peer.start();
+        await until(() => peer.events.filter(e => e === "holding audio").length === index + 2, "hold " + (index + 2));
+        peer.release(press);
+      }
+      await until(() => peer.drops.length === 1, "eviction report");
+      assert.equal(peer.drops[0]!.reason, waitingOnForm ? "queue-full" : "post-failed");
+      assert.equal(peer.drops[0]!.revision, `${peer.grant}:${first}`);
+    });
+  }
 
   it("a hold still held at its limit is cut by the deadline and reported as not sent", async t => {
     const peer = await armedPipe(t, "partial-hold", { holdLimitMs: 400 });
@@ -991,6 +1027,94 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     assert.deepEqual(events.filter(line => line.startsWith("opened ")), ["opened 1", "opened 2"]);
   });
 
+  for (const alignment of ["partial", "empty", "error"]) it(`recovers a native ${alignment} alignment once on the playing WAV`, async t => {
+    const peer = await launch(t, { speechInstance: crypto.randomUUID(), alignment });
+    peer.enableTimingReports();
+    const speak = { id: crypto.randomUUID(), kind: "audio", durationMs: 5000 };
+    const directive = { capture: true, roster: [], inputDevice: "built-in", speak };
+    (await peer.nextPoll("first")).end(JSON.stringify({ ...directive, revision: "playing" }));
+    const reports = () => peer.speechEvents.filter(event => event.type === "timings");
+    const partial = alignment === "partial";
+    if (partial) {
+      await until(() => peer.timingReports.length === 1, "initial word");
+      assert.deepEqual(reports()[0]!.words, [{ text: "Steve.", startMs: 200 }]);
+      peer.timingReports[0]!.end(JSON.stringify({ ok: true, matchedWords: 1, complete: false }));
+    }
+    await until(() => peer.timingReports.length === (partial ? 2 : 1), "recovered word timings");
+    assert.deepEqual(reports().at(-1)!.words, [
+      partial ? { text: "Steve.", startMs: 200 } : { text: "Steve", startMs: 220 }, { text: "check", startMs: 1050 },
+    ]);
+    peer.timingReports.at(-1)!.end(JSON.stringify({ ok: true, matchedWords: 2, complete: false }));
+    const poll = await peer.nextPoll("playing");
+    poll.setHeader("X-Mission-Caption-Timing", "1");
+    poll.end(JSON.stringify({ ...directive, revision: "again" }));
+    await peer.nextPoll("again");
+    const bytes = readFileSync("test/fixtures/voice/steve-check-the-build.wav").length;
+    assert.deepEqual(peer.events.filter(event => event.startsWith("alignment ")), [`alignment first ${bytes}`, `alignment recovery ${bytes}`]);
+    assert.equal(peer.audioRequests.length, 1);
+    assert.equal(peer.speechEvents.filter(event => event.type === "started").length, 1);
+  });
+
+  it("recovers the native timing prefix after losing the first acknowledgement", async t => {
+    const peer = await launch(t, { speechInstance: crypto.randomUUID(), alignment: "lost" });
+    peer.enableTimingReports();
+    const speak = { id: crypto.randomUUID(), kind: "audio", durationMs: 5000 };
+    (await peer.nextPoll("first")).end(JSON.stringify({ capture: false, roster: [], inputDevice: "", revision: "playing", speak }));
+    const reports = () => peer.speechEvents.filter(event => event.type === "timings");
+    await until(() => peer.timingReports.length === 1, "first timing upload");
+    const original = reports()[0]!;
+    assert.deepEqual(original.words, [{ text: "Steve.", startMs: 200 }]);
+    assert.equal("includeReference" in original && original.includeReference, true);
+    peer.timingReports[0]!.destroy();
+    await until(() => peer.timingReports.length === 2, "resend after the connection closed");
+    assert.deepEqual(reports()[1], original);
+    peer.timingReports[1]!.end(JSON.stringify({ ok: true, matchedWords: 1, complete: false, reference: ["steve", "check"] }));
+    await until(() => peer.timingReports.length === 3, "fresh decode with the returned reference");
+    assert.deepEqual(reports()[2]!.words, [{ text: "Steve.", startMs: 200 }, { text: "check", startMs: 1050 }]);
+    peer.timingReports[2]!.end(JSON.stringify({ ok: true, matchedWords: 2, complete: true }));
+    assert.equal(peer.audioRequests.length, 1);
+    assert.equal(peer.speechEvents.filter(event => event.type === "started").length, 1);
+  });
+
+  it("aligns the playing WAV on mid-part opt-in without fetching or playing it again", async t => {
+    const peer = await launch(t, { speechInstance: crypto.randomUUID() });
+    peer.enableTimingReports(false);
+    const speak = { id: crypto.randomUUID(), kind: "audio", durationMs: 5000 };
+    const directive = { capture: true, roster: [], inputDevice: "built-in", speak };
+    (await peer.nextPoll("first")).end(JSON.stringify({ ...directive, revision: "playing" }));
+    await until(() => peer.speechEvents.some(event => event.type === "started"), "playing without captions");
+    assert.equal(peer.timingReports.length, 0);
+    const poll = await peer.nextPoll("playing");
+    poll.setHeader("X-Mission-Caption-Timing", "1");
+    poll.end(JSON.stringify({ ...directive, revision: "playing:timings" }));
+    await until(() => peer.timingReports.length === 1, "alignment of the current part");
+    peer.timingReports[0]!.end("{}");
+    assert.equal(peer.audioRequests.length, 1);
+    assert.equal(peer.speechEvents.filter(event => event.type === "started").length, 1);
+  });
+
+  for (const interrupted of [false, true]) it(`retries a failed timing POST ${interrupted ? "after interruption" : "during playback"}`, async t => {
+    const peer = await launch(t, { speechInstance: crypto.randomUUID() });
+    peer.enableTimingReports();
+    const id = crypto.randomUUID();
+    const directive = { capture: true, roster: [], inputDevice: "built-in" };
+    (await peer.nextPoll("first")).end(JSON.stringify({
+      ...directive, revision: "playing", speak: { id, kind: "audio", durationMs: 5000 },
+    }));
+    const reported = (type: string) => peer.speechEvents.some(event => event.type === type);
+    await until(() => reported("started") && peer.timingReports.length === 1, "playing with timing POST in flight");
+    if (interrupted) {
+      (await peer.nextPoll("playing")).end(JSON.stringify({ ...directive, revision: "stop", speak: { id, stop: true } }));
+      await until(() => reported("ended"), "stop reported without waiting for alignment");
+    }
+    peer.timingReports[0]!.writeHead(503).end();
+    await until(() => peer.timingReports.length === 2, "one retry of the failed timing report");
+    peer.timingReports[1]!.end("{}");
+    const timings = peer.speechEvents.filter(event => event.type === "timings");
+    assert.deepEqual(timings[1], timings[0]);
+    assert.equal(reported("ended"), interrupted);
+  });
+
   it("confirms a held job's stop after repeated report failures before resuming capture", async t => {
     const { nextPoll, apply, audioRequests, speechEvents, endReports, events } = await launch(t, {
       speechInstance: crypto.randomUUID(), holdAudioFetch: true, holdEndReports: true,
@@ -1134,8 +1258,9 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     });
 
     it(backend + " waits through mute, primes the resumed roster and posts under the new capture revision", async t => {
+      const sherpa = backend === "sherpa-onnx";
       const { nextPoll, apply, events, posted, hellos, instanceIds } = await launch(t, {
-        sherpa: backend === "sherpa-onnx", initialCapture: false, inputDevice: "two-utterances",
+        sherpa, initialCapture: false, inputDevice: "two-utterances",
       });
       const muted = await nextPoll("first");
       assert.deepEqual(posted, []);
@@ -1143,7 +1268,8 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
       await until(() => posted.length > 0, "fixture transcription to reach the daemon");
       assert.ok(events.includes('prime ["Steve"]'));
       assert.deepEqual(posted[0], { text: "first", revision: "resumed" });
-      assert.ok(hellos.some(hello => hello.modelLoaded && hello.version === VOICE_LISTENER_PROTOCOL_VERSION));
+      assert.equal(hellos.find(hello => hello.modelLoaded)?.version,
+        sherpa ? VOICE_LISTENER_PROTOCOL_VERSION : SWIFT_PROTOCOL_WITHOUT_HOLD_PIPE);
       assert.equal(instanceIds.size, 1);
       assert.ok([...instanceIds][0]);
     });
@@ -1286,7 +1412,7 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     const { hellos } = await launch(t, { slowLoad: true });
     await until(() => hellos.length >= 3, "ready hello and delayed heartbeat");
     assert.deepEqual(hellos.map(h => h.modelLoaded), [false, false, true]);
-    assert.ok(hellos.every(h => h.version === VOICE_LISTENER_PROTOCOL_VERSION));
+    for (const hello of hellos) assert.equal(hello.version, SWIFT_PROTOCOL_WITHOUT_HOLD_PIPE);
   });
 
   it("a stopped engine refreshes the directive and reopens the same selection with fresh audio", async (t) => {

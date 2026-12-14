@@ -7,6 +7,8 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { openSetupFamily, setupRow } from "../fixtures/setup-panel.ts";
 import { beListener, enableVoice, say, sendHello, voiceToken, type Listener } from "../fixtures/voice.ts";
+import { formTurns, offered, releaseTurn } from "../fixtures/voice-form.ts";
+import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
 
 // Voice addressing's first phase, end to end against the shipped registry: the flag row toggles,
@@ -270,6 +272,7 @@ test("the voice flag brings Settings > Voice and the Setup family, and the mode 
     await peer.goto(`${daemon.baseURL}/#/settings/voice`);
     await expect(peer.getByRole("tab", { name: "Display", selected: true })).toBeVisible();
     await expect(voiceTab(peer)).toHaveCount(0);
+    await expect(peer.getByRole("slider", { name: "Speech speed" })).toHaveCount(0);
     let peerNavigations = 0;
     peer.on("framenavigated", (frame) => { if (frame === peer.mainFrame()) peerNavigations++; });
 
@@ -291,6 +294,7 @@ test("the voice flag brings Settings > Voice and the Setup family, and the mode 
     await expect(panel.getByRole("radio", { name: "Show" })).toBeChecked();
     await openVoiceTab(peer, "Spoken replies");
     await expect(panel.getByRole("checkbox", { name: "Plan forms by voice" })).toBeChecked();
+    await expect(panel.getByRole("slider", { name: "Speech speed" })).toHaveValue("25");
 
     await openVoiceTab(peer, "Listening");
     await panel.getByRole("combobox", { name: "Cancel window" }).selectOption("8");
@@ -480,4 +484,86 @@ test("Voice settings edits are saved in order, and a refused first edit leaves a
   await expect(panel.getByText(/That change didn't stick/)).toHaveCount(0);
   await openVoiceTab(page, "Spoken replies");
   await expect(planForms).not.toBeChecked();
+});
+
+test("Voice form fill needs explicit opt-in and stops an in-flight turn on a live peer", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { muted: false } })).ok()).toBe(true);
+  await page.goto(daemon.baseURL + "/#/settings/feature-flags");
+  const master = page.getByRole("checkbox", { name: /Enable all feature flags/ });
+  await master.check();
+  await expect(master).toBeEnabled();
+  await expect(master).toBeChecked();
+  const filter = page.getByRole("textbox", { name: "Filter feature flags" });
+  await filter.fill("Voice form fill");
+  const row = page.locator('[data-anchor="feature-flags/voice-form-fill"]');
+  await expect(row).toContainText("Opt-in: Enable all leaves this off");
+  await expect(row).toContainText("model providers can receive");
+  await expect(row).toContainText("standalone send commands locally");
+  await expect(row).toContainText("If you pause before finishing a send command, a provider may receive the partial speech.");
+  const toggle = row.getByRole("button", { name: /^Voice form fill:/ });
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(toggle).toBeInViewport();
+  // Chromium can keep both pages focused. Release the Settings editor before
+  // the new dashboard reports the most recent focus transition.
+  const focusedWithoutEditor = (dashboard: Page) => dashboard.waitForResponse(response => {
+    if (!response.ok() || !response.url().endsWith("/api/voice/open-cards")) return false;
+    const report = response.request().postDataJSON();
+    return report.focused && !report.dictationTarget;
+  });
+  const released = focusedWithoutEditor(page);
+  await toggle.focus();
+  await expect(toggle).toBeFocused();
+  await released;
+  const listener = await beListener(daemon);
+  const peer = await page.context().newPage();
+  try {
+    const focus = focusedWithoutEditor(peer);
+    await peer.goto(daemon.baseURL + "/#/fleet");
+    await peer.bringToFront();
+    await focus;
+    await expect.poll(() => peer.evaluate(() => document.hasFocus())).toBe(true);
+    await expect(filter).not.toBeFocused();
+    let navigations = 0;
+    peer.on("framenavigated", frame => { if (frame === peer.mainFrame()) navigations++; });
+    const dialog = peer.getByRole("dialog", { name: "Dispatch an agent" });
+    expect((await say(daemon, "Dispatch before opt in")).ok).toBe(true);
+    await expect(filter).toHaveValue("Voice form fill");
+    expect(formTurns(daemon)).toHaveLength(0);
+    await expect(dialog).toHaveCount(0);
+    await capture(page, "voice-form-before-opt-in");
+    const ready = offered(peer);
+    await toggle.click();
+    await peer.bringToFront();
+    await ready;
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await say(daemon, "Dispatch slow task");
+    await expectContentClearsBorder(dialog);
+    const status = dialog.getByRole("status", { name: "Voice form fill" });
+    await expect(status).toContainText("Filling draft");
+    await expect.poll(() => formTurns(daemon).length).toBe(1);
+    await capture(peer, "voice-form-peer-filling");
+    const disabled = peer.waitForResponse(r => r.ok() && r.url().endsWith("/api/voice/open-cards") && !r.request().postDataJSON().formTargets);
+    // Keep the receiving dashboard focused. A foreground Settings click can
+    // retire the binding through window blur before the flag event arrives.
+    expect(await peer.evaluate(() => document.hasFocus())).toBe(true);
+    await toggle.evaluate(button => button.click());
+    await disabled;
+    expect(await peer.evaluate(() => document.hasFocus())).toBe(true);
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await expect(status).toBeHidden();
+    releaseTurn(daemon);
+    const field = dialog.getByPlaceholder("What should this agent do?");
+    await field.focus();
+    await say(daemon, "Dispatch ordinary typing");
+    await expect(field).toHaveValue("Dispatch ordinary typing");
+    await field.fill("Edited manually after disabling voice fill");
+    await expect(field).toHaveValue("Edited manually after disabling voice fill");
+    await capture(peer, "voice-form-peer-disabled");
+    expect(formTurns(daemon)).toHaveLength(1);
+    expect(navigations).toBe(0);
+  } finally {
+    listener.stop();
+    await peer.close();
+  }
 });

@@ -1,3 +1,4 @@
+import { SkillsConfigPatchSchema } from "@shared/skills-config.ts";
 import { advisorOverrideKey } from "@shared/advisor.ts";
 import { modelChoicesFor } from "@shared/model.ts";
 import { skillEnabled } from "@shared/skills.ts";
@@ -18,7 +19,7 @@ import {
   BackgroundAgentsStyleSchema, BlockedPlacementSchema, CallSignCardStyleSchema, ConversationViewSchema, CostConfigPatchSchema,
   ForemanConfigPatchSchema, ForemanConfigSchema, HarnessesConfigPatchSchema, InspectorConfigPatchSchema, LayoutModeSchema,
   LineDensitySchema, LlmConfigPatchSchema, RESIDENT_CARD_NAME_STYLES, ResidentPlacementSchema,
-  ShippingConfigPatchSchema, ShippingConfigSchema, SkillsConfigPatchSchema, TaskKindCardStyleSchema, TaskKindHeaderStyleSchema,
+  ShippingConfigPatchSchema, ShippingConfigSchema, TaskKindCardStyleSchema, TaskKindHeaderStyleSchema,
   TerminalsConfigPatchSchema, UiConfigPatchSchema, WorkflowPolicyPatchSchema, WorktreesConfigPatchSchema,
   type UiConfig,
 } from "@shared/protocol.ts";
@@ -368,6 +369,8 @@ export function typedSettings(
         "Installs skills into every harness's global folder, reaching sessions Mission Control didn't start."),
       available: () => featureEnabled(SESSION_SCOPED_SKILLS_FLAG_ID),
     },
+    operatorSetting("skills.pullRequestSkillMarkdown", "skills-pull-request-writing",
+      "Keeps an author session from changing the writing requirements for its own review."),
     ...bindTypedSettings({ schema: SkillsConfigPatchSchema, read: getSkillsConfig, apply: owners.skills, changed },
       readCatalog().skills.map(skill => field("skills", `skills.${skill.id}`, "skills-catalog", {
         label: `Enable ${skill.name} skill`,

@@ -8,7 +8,8 @@ import { HOST } from "../../shared/harness-runtime.mjs";
 
 const routes = new Set(["/events", "/api/voice/mute", "/api/voice/speech/stop", "/voice/listener/supervised", "/voice/shell-report",
   "/voice/listener/onset-check", "/voice/listener/hello", "/voice/listener/speech", "/voice/listener/transcript", "/voice/listener/directive",
-  "/voice/listener/dictation", "/voice/listener/dropped", "/voice/listener/inbox-rewrite", "/voice/utterances"]);
+  "/voice/listener/dictation", "/voice/listener/dropped", "/voice/listener/inbox-rewrite", "/voice/listener/form-activity",
+  "/voice/listener/form-coverage", "/voice/utterances"]);
 
 export const DESKTOP_VOICE_DAEMON_STOPPING = Symbol("desktop voice daemon stopping");
 

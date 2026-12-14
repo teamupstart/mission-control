@@ -24,7 +24,7 @@ import {
   backgroundTasksTruncated,
   hookText,
 } from "../src/shared/hook-subagents.mjs";
-import { opensPullRequest, pullRequestUrlsIn } from "../src/shared/pr-command.mjs";
+import { opensPullRequest, pullRequestEdit, pullRequestUrlsIn } from "../src/shared/pr-command.mjs";
 
 /**
  * Sniff the PR URLs out of a PostToolUse payload. `gh pr create` prints the new
@@ -89,6 +89,8 @@ function toIngest(payload, event) {
     ts: Date.now(),
     env: captureTerminalEnv(),
     toolName: payload.tool_name,
+    pullRequestEdit: event === "PreToolUse" && payload.tool_name === "Bash"
+      ? pullRequestEdit(payload.tool_input?.command) : undefined,
     prompt: payload.prompt,
     message: payload.message,
     source: payload.source,
@@ -133,20 +135,22 @@ async function main() {
     payload = {};
   }
   const event = process.argv[2] || payload.hook_event_name || "";
-  const decision = await postHookEvent(toIngest(payload, event));
-  // The one thing this bridge ever writes to stdout, and only when the daemon asked for it.
+  const ingest = toIngest(payload, event);
+  const decision = await postHookEvent(ingest);
+  // A refusal reaches stdout only when it applies to this prompt or edit.
   // Claude reads `{"decision":"block","reason":…}` on a `UserPromptSubmit` as "do not process
   // this prompt", and shows the reason to the person who typed it. That is how a prompt typed
   // straight into a concluded mission's pane is stopped BEFORE a turn begins, rather than
   // having its turn killed afterwards.
-  //
-  // Guarded on the event as well as the shape: nothing else may be refused through here, so a
-  // daemon that answered oddly on some other event can only be ignored.
   if (event === "UserPromptSubmit" && decision?.decision === "block") {
     process.stdout.write(JSON.stringify({
       decision: "block",
       reason: typeof decision.reason === "string" ? decision.reason : "Mission Control closed this session.",
     }));
+  } else if (ingest.pullRequestEdit && decision?.decision === "block" && typeof decision.reason === "string") {
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: {
+      hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: decision.reason,
+    } }));
   }
 }
 

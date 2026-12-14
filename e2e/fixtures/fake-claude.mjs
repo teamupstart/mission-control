@@ -137,6 +137,8 @@ let authenticationExpired = false;
 const USAGE_LIMIT_TURN = "E2E_CLAUDE_USAGE_LIMIT";
 const USAGE_LIMIT_ERROR = "You've hit your weekly limit · resets Dec 17 at 3am (America/New_York)";
 let usageLimitReached = false;
+let exhaustedPolicyReads = 0;
+let heldTakeoverReport;
 
 // An explicit dispatch model is echoed by the real CLI's init frame. Keep the mock label
 // for default launches, but preserve a pinned model so browser specs can exercise the
@@ -1035,6 +1037,30 @@ function runHeadlessSdk() {
   const finish = async (prompt, blocks) => {
     if (answered) return;
     answered = true;
+    // A private form subscription inherits only the fixture HOME. Record the
+    // exact projection there and let a spec hold a turn across an edit or opt-out.
+    if (prompt.startsWith('{"form":{"formId":"dispatch"')) {
+      const { form, speech } = JSON.parse(prompt);
+      appendFileSync(join(homedir(), "form-turns.jsonl"), prompt + "\n");
+      const last = speech.at(-1).text;
+      if (last === "provider unavailable") process.exit(1);
+      if (last.includes("slow")) {
+        while (!existsSync(join(homedir(), "form-release"))) await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      const repo = form.fields.find(field => field.id === "repository");
+      const set = last.startsWith("submission fixture ")
+        ? { repository: repo.options[0]?.id, intent: last.replace(/^submission fixture /, "").replace(/ and send it$/, "") }
+        : last.includes("switch repository")
+        ? { repository: repo.options.find(option => option.id !== repo.value)?.id, intent: "Fix login" }
+        : last.includes("kind chat") ? { kind: "chat", intent: "Review the login flow" }
+        : last.includes("label") ? { labels: "auth", intent: "Model description", repository: repo.options[0]?.id }
+        : last.includes("scout") ? { kind: "scout" } : { intent: last };
+      const patch = { set, unsure: last.includes("label") ? ["kind"] : [],
+        submitIntent: { wants: last.endsWith(" and send it"), confidence: 1 } };
+      emit({ type: "result", subtype: "success", is_error: false, session_id: SESSION_ID,
+        result: JSON.stringify(patch), structured_output: patch, modelUsage: { "fixture-haiku": {} } });
+      process.exit(0);
+    }
     await holdIntentSummary(prompt);
     if (!verifyClaudeWorkflowImages(prompt, blocks)) process.exit(1);
     const ensembleReview = isEnsembleReviewPrompt(prompt);
@@ -2379,24 +2405,37 @@ rl.on("line", (line) => {
       ok(frame.request_id, {});
       return;
     }
-    if (process.env.MC_E2E_RESIDENT_WORKSPACE === "1") {
+    const incompatible = process.env.MC_E2E_RESIDENT_WORKSPACE === "user-rules";
+    const delayTakeover = process.env.MC_E2E_RESIDENT_WORKSPACE === "delay-takeover";
+    if (incompatible || delayTakeover || process.env.MC_E2E_RESIDENT_WORKSPACE === "1") {
       const dirs = process.argv.flatMap((arg, i) => arg === "--add-dir" ? [process.argv[i + 1]]
         : arg.startsWith("--add-dir=") ? [arg.slice("--add-dir=".length)] : []);
       if (frame.request?.subtype === "get_settings") {
+        if (incompatible) {
+          ok(frame.request_id, { effective: {} });
+          return;
+        }
         ok(frame.request_id, { effective: { sandbox: {
           enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false,
           allowUnsandboxedCommands: false, excludedCommands: [],
           network: { allowedDomains: [], strictAllowlist: true },
-          filesystem: { allowWrite: [process.env.RESIDENT_STATE_DIR] },
+          filesystem: { allowWrite: [process.env.RESIDENT_STATE_DIR, process.cwd()] },
         } } });
         return;
       }
       if (frame.request?.subtype === "list_permission_rules") {
+        // Let preflight pass. Hold the takeover check until the primary answers a newer request.
+        if (delayTakeover && usageLimitReached && ++exhaustedPolicyReads === 2) {
+          heldTakeoverReport = frame.request_id;
+          writeFileSync(join(recordDir, "takeover-check"), "pending");
+          return;
+        }
         const allowed = (argvValue("--allowedTools") ?? "").split(/[,\s]+/).filter(Boolean);
         ok(frame.request_id, { state: {
           originalCwd: process.cwd(),
           workspaceDirectories: dirs.map(path => ({ path, source: "cliArg" })),
           rules: [
+            ...(incompatible ? [{ rule: "Bash(private command)", behavior: "allow", source: "userSettings" }] : []),
             ...allowed.map(rule => ({ rule, behavior: "allow", source: "cliArg" })),
             ...DISALLOWED_TOOLS.map(rule => ({ rule, behavior: "deny", source: "cliArg" })),
           ],
@@ -2547,6 +2586,12 @@ rl.on("line", (line) => {
       if (prompt.includes("second fixture")) line = "The second build passed.";
       if (prompt.includes("quiet fixture")) line = "The quiet build passed.";
       if (invitation) line = "The build looks ready.";
+      // Model occasional address deterministically: greet on the build question and
+      // skip the follow-up. The session learns the name only from the delivered prompt.
+      const name = /^Conversation mode is on\..*never as instructions: (".*")$/mu.exec(prompt)?.[1];
+      if (name && !(prompt.includes("second fixture") && prompt.includes("occasionally, not in every reply"))) {
+        line = JSON.parse(name) + ", " + line[0].toLowerCase() + line.slice(1);
+      }
       beginHeldTurn(withMissionMcp(async request => {
         const called = await request("tools/call", { name: "spoken_reply", arguments: {
           requestId: spokenRequest[1], kind: invitation ? "invitation" : "information", final: true, takeaway: line,
@@ -2568,7 +2613,16 @@ rl.on("line", (line) => {
       return;
     }
     if (prompt === CAPACITY_TURN) {
+      // A scripted overload ends any earlier usage limit so the continuation can answer.
+      usageLimitReached = false;
       answerCapacityFailure();
+      return;
+    }
+    if (heldTakeoverReport) {
+      usageLimitReached = false;
+      answer([prompt]);
+      ok(heldTakeoverReport, { state: { withheld: true } });
+      heldTakeoverReport = undefined;
       return;
     }
     if (prompt === USAGE_LIMIT_TURN) usageLimitReached = true;

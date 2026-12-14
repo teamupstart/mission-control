@@ -3,6 +3,7 @@ import { LiveRunDraining } from "../../live-run.ts";
 import { cumulativeUsageBaseline, cumulativeUsageDelta as claudeUsageDelta } from "../../sdk/cumulative-usage.ts";
 export { cumulativeUsageDelta as claudeUsageDelta } from "../../sdk/cumulative-usage.ts";
 import { resolveTranscriptPath } from "./transcript.ts";
+import { ResidentWorkspaceError } from "../resident-workspace.ts";
 import { CompactionCompletion } from "../compaction.ts";
 import { defaultWindowForModel } from "@shared/model.ts";
 import { isDeepStrictEqual } from "node:util";
@@ -18,6 +19,7 @@ import type {
   ThinkingLevel,
 } from "@shared/types.ts";
 import { opensPullRequest, pullRequestUrlsIn } from "@shared/pr-command.mjs";
+import { pullRequestEditRefusal } from "@shared/hook-bridge.mjs";
 import type {
   SdkEvent,
   ResidentMcpEntry,
@@ -366,15 +368,29 @@ class ClaudeSdkSession implements SdkSessionHandle {
   async checkWorkspace(query: ClaudeSdkQuery, writeDirs: string[], options: ClaudeSdkQueryOptions): Promise<void> {
     const check = ++this.workspaceCheck;
     this.checkedWorkspace = null;
-    const report = Promise.all([query.getSettings?.(), query.listPermissionRules?.()]);
-    const [applied, rules] = await settlesWithin(report, 5000) ? await report.catch(() => []) : [];
-    if (!applied || applied.errors?.length || !residentSandboxMatches(applied.effective?.sandbox, options.cwd, writeDirs)) {
-      throw new Error("Claude Code could not confirm the applied command sandbox. Check sandbox overrides and update Claude Code before relaunching.");
+    const report = Promise.allSettled([
+      Promise.resolve().then(() => query.getSettings?.()),
+      Promise.resolve().then(() => query.listPermissionRules?.()),
+    ]);
+    if (!(await settlesWithin(report, 5000))) {
+      throw new ResidentWorkspaceError("Claude Code timed out reporting its sandbox and tool permissions. Retry after Claude responds.");
     }
-    if (!workspaceRulesMatch(rules?.state, options)) {
-      throw new Error("Claude Code could not confirm equivalent tool permissions. Check for missing tool approvals, a missing AskUserQuestion denial, custom permission rules or extra workspace directories. Update Claude Code and relaunch.");
+    const [settings, permissions] = await report;
+    const applied = settings.status === "fulfilled" ? settings.value : undefined;
+    const problems: string[] = [];
+    if (applied?.errors?.length) {
+      problems.push("Claude Code reported settings errors. Fix the invalid settings and relaunch.");
+    } else if (!applied?.effective) {
+      problems.push("Claude Code could not read the command sandbox. Check the Claude Code version and relaunch.");
+    } else if (!applied.effective.sandbox) {
+      problems.push("Claude Code reported no command sandbox. Require sandboxed commands with workspace-only writes and no direct network access.");
+    } else if (!residentSandboxMatches(applied.effective.sandbox, options.cwd, writeDirs)) {
+      problems.push("Claude Code could not confirm the applied command sandbox. Check write directories, network access and unsandboxed commands.");
     }
-    if (check !== this.workspaceCheck || this.query !== query) throw new Error("Claude permissions changed during verification. Retry the move.");
+    const rules = workspaceRulesProblem(permissions.status === "fulfilled" ? permissions.value?.state : undefined, options);
+    if (rules) problems.push(rules);
+    if (problems.length) throw new ResidentWorkspaceError(problems.join(" "));
+    if (check !== this.workspaceCheck || this.query !== query) throw new ResidentWorkspaceError("Claude permissions changed during verification. Retry the move.");
     this.checkedWorkspace = query;
   }
   private latestQueryStart?: Promise<ClaudeSdkQuery | null>;
@@ -1121,6 +1137,12 @@ class ClaudeSdkSession implements SdkSessionHandle {
         return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: refusal } };
       }
       const toolInput = (input.tool_input ?? {}) as Record<string, unknown>;
+      const editRefusal = input.tool_name === "Bash"
+        ? await pullRequestEditRefusal(toolInput.command, "claude", input.session_id ?? this.agentSessionId, this.cwd)
+        : null;
+      if (editRefusal) {
+        return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: editRefusal } };
+      }
       const toolUseId = typeof input.tool_use_id === "string" ? input.tool_use_id : null;
       if (input.tool_name === "Bash" && toolUseId && opensPullRequest(toolInput.command)) {
         this.prPending.add(toolUseId);
@@ -1874,25 +1896,32 @@ async function refuseUnauthenticatedResident(
 
 /** Only the exact Mission tool approvals and question redirect injected by
  * this launch are portable. An identical spelling from user settings is not. */
-function workspaceRulesMatch(
+function workspaceRulesProblem(
   state: import("@anthropic-ai/claude-agent-sdk").SDKControlPermissionRulesState | undefined,
   options: Pick<ClaudeSdkQueryOptions, "cwd" | "additionalDirectories" | "allowedTools" | "disallowedTools">,
-): boolean {
-  if (!state || state.withheld || state.errors?.length || state.originalCwd !== options.cwd
-    || !Array.isArray(state.rules) || !Array.isArray(state.workspaceDirectories)) return false;
+): string | null {
+  if (!state || state.withheld || state.errors?.length || !Array.isArray(state.rules) || !Array.isArray(state.workspaceDirectories)) {
+    return "Claude Code could not read tool permissions. Check for withheld or invalid settings and update Claude Code.";
+  }
   const dirs = options.additionalDirectories ?? [];
-  const roots = new Set(state.workspaceDirectories.map(dir => dir.path));
-  if (dirs.some(dir => !roots.has(dir)) || [...roots].some(dir => dir !== options.cwd && !dirs.includes(dir))) return false;
+  const roots = new Set(state.workspaceDirectories.map(dir => dir?.path));
+  if (state.originalCwd !== options.cwd || dirs.some(dir => !roots.has(dir)) || [...roots].some(dir => dir !== options.cwd && !dirs.includes(dir))) {
+    return "Claude Code reported different workspace directories. Check the working directory and additional directories.";
+  }
   // Consume each required rule once. A repeated approval cannot stand in
   // for an omitted restriction, and an inactive rule proves nothing.
   const allowances = new Set(options.allowedTools);
   const denials = new Set(options.disallowedTools);
-  for (const { source, behavior, rule, notInEffect } of state.rules) {
-    if (source !== "cliArg" || notInEffect) return false;
-    const expected = behavior === "allow" ? allowances : behavior === "deny" ? denials : undefined;
-    if (!expected?.delete(rule)) return false;
+  const custom = "Claude Code cannot transfer custom permission rules. Review user and project settings before relaunching.";
+  for (const entry of state.rules) {
+    if (entry?.source !== "cliArg") return custom;
+    if (entry.notInEffect) return "Claude Code tool permissions are inactive. Check managed policy before relaunching.";
+    const expected = entry.behavior === "allow" ? allowances : entry.behavior === "deny" ? denials : undefined;
+    if (!expected?.delete(entry.rule)) return "Claude Code tool permissions include duplicate or custom permission rules. Check the launch approvals and restrictions.";
   }
-  return allowances.size === 0 && denials.size === 0;
+  if (denials.size) return "Claude Code tool permissions lack the AskUserQuestion denial. Update Claude Code and relaunch.";
+  if (allowances.size) return "Claude Code tool permissions lack required Mission Control approvals. Update Claude Code and relaunch.";
+  return null;
 }
 
 function residentSandbox(allowWrite: string[]): NonNullable<ClaudeSdkQueryOptions["sandbox"]> {
@@ -1906,8 +1935,13 @@ function residentSandbox(allowWrite: string[]): NonNullable<ClaudeSdkQueryOption
 
 // Claude includes cwd by default. Every additional write root must be explicit.
 function residentSandboxMatches(sandbox: unknown, cwd: string, dirs: string[]): boolean {
-  return isDeepStrictEqual(sandbox, residentSandbox(dirs))
-    || isDeepStrictEqual(sandbox, residentSandbox([cwd, ...dirs]));
+  // A merged settings file can list the same roots in another order. Compare
+  // the exact multiset, then require every other setting to match verbatim.
+  const roots = (sandbox as { filesystem?: { allowWrite?: unknown } } | null)?.filesystem?.allowWrite;
+  if (!Array.isArray(roots) || !roots.every(root => typeof root === "string")) return false;
+  const sorted = [...roots].sort();
+  return (isDeepStrictEqual(sorted, [...dirs].sort()) || isDeepStrictEqual(sorted, [cwd, ...dirs].sort()))
+    && isDeepStrictEqual(sandbox, residentSandbox(roots));
 }
 
 /** Ask the configured CLI, even when signed out. Never inject the sandbox
@@ -1933,7 +1967,7 @@ async function verifyNativeWorkspace(deps: ClaudeSdkDeps, input: Parameters<NonN
       if ((await query.setPermissionMode("auto"))?.mode !== "auto") return false;
       const rules = (await query.listPermissionRules?.())?.state;
       const settings = await query.getSettings?.();
-      if (settings?.errors?.length || !workspaceRulesMatch(rules, { cwd: input.cwd, additionalDirectories: dirs })) return false;
+      if (settings?.errors?.length || workspaceRulesProblem(rules, { cwd: input.cwd, additionalDirectories: dirs })) return false;
       return residentSandboxMatches(settings?.effective?.sandbox, input.cwd, dirs);
     } finally {
       prompt.close();

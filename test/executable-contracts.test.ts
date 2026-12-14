@@ -51,11 +51,18 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/cli/claude-cli.ts": [
     { operation: "execFile", command: "executable", contract: "resolved-path-parameter", reason: "mctl runs the claude CLI that findClaude resolved (MISSION_CLAUDE_BIN, PATH or a known install place) for its version, plugin list, install and validate calls; the CLI has no locator snapshot and uses no shell" },
   ],
+  "src/cli/present/prompt.ts": [
+    { operation: "spawn", command: "executable", contract: "operator-command", reason: "mctl opens the editor the operator named in VISUAL or EDITOR on a private temporary file; the command is the operator's own, run directly with no shell" },
+  ],
   "src/pi/mcp-client.ts": [
     { operation: "spawn", command: "runtime.command", contract: "current-runtime", reason: "Pi runs Mission's bridge with the daemon-owned runtime descriptor; explicit custom bridge overrides retain Pi's runtime" },
   ],
   "src/main/startup-handover.ts": [
     { operation: "spawnSync", command: "executable", contract: "fixed-os-utility", reason: "Launch Services hands a launch to this account's installed app before the locator snapshot exists" },
+  ],
+  "src/cli/open/system-opener.ts": [
+    { operation: "spawn", command: "executable", contract: "fixed-os-utility", reason: "mctl open hands a link to Launch Services or xdg-open at their fixed OS paths without waiting for the browser they start; a failing launcher means the link is printed instead" },
+    { operation: "execFile", command: "executable", contract: "fixed-os-utility", reason: "mctl open asks pgrep, at its fixed OS path, whether the desktop app is running; a missing tool means it is not" },
   ],
   "src/main/mctl-shim.ts": [
     { operation: "execFile", command: "executable", contract: "fixed-os-utility", reason: "Spotlight, at its fixed OS path, says where a moved app is; the answer is only a place to look and a missing tool means no extra place is tried" },
@@ -349,7 +356,7 @@ function validBoundaryCommand(boundary: ChildProcessBoundary): boolean {
     case "verified-migration-source":
       return boundary.command === 'join(plan.source, "Contents/MacOS/Mission Control")';
     case "operator-command":
-      return boundary.command === "runtime.command";
+      return ["runtime.command", "executable"].includes(boundary.command);
     case "resolved-path-parameter":
       return ["executable", "options.command", "gitPath"].includes(boundary.command);
     case "test-provider":

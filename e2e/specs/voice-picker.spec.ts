@@ -1,5 +1,5 @@
 import { mkdirSync } from "node:fs";
-import type { Locator } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { fixtureSupervisorEnv } from "../../test/helpers/voice-supervisor.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expect, test as base } from "../fixtures/test.ts";
@@ -24,6 +24,23 @@ async function capture(group: Locator, name: string) {
   const dir = artifactsDir("voice-picker");
   mkdirSync(dir, { recursive: true });
   await group.screenshot({ path: dir + name + ".png" });
+}
+
+async function holdSpeechSpeedSave(page: Page, speedIncrease: number, refuseWith?: string) {
+  const arrived = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.route("**/api/voice/config", async route => {
+    const request = route.request();
+    if (request.method() !== "PUT" || request.postDataJSON()?.speech?.speedIncrease !== speedIncrease) {
+      await route.fallback();
+      return;
+    }
+    arrived.resolve();
+    await release.promise;
+    if (refuseWith) await route.fulfill({ status: 503, json: { error: refuseWith } });
+    else await route.continue();
+  });
+  return { arrived: arrived.promise, release: release.resolve };
 }
 
 test("selecting F4 starts the shared download and preserves the choice across cancel, failure and retry", async ({ dashboard: page, daemon, models }) => {
@@ -206,9 +223,10 @@ test("Speak replies aloud stops a playing sample, keeps samples off until turned
   } finally { await speaker.exit(); }
 });
 
-test("Play sample sends the selected ready F4 audition to the listener as audio", async ({ dashboard: page, daemon }) => {
+test("Play sample waits for the speech speed save and sends the saved speed to the F4 helper", async ({ dashboard: page, daemon }) => {
   await enableVoice(daemon);
   const speaker = await beSpeaker(daemon, { holdPlayback: true });
+  const speedSave = await holdSpeechSpeedSave(page, 100);
   try {
     await openVoiceTab(page, "Spoken replies", daemon.baseURL);
     const group = page.getByRole("region", { name: "Spoken replies" });
@@ -220,8 +238,20 @@ test("Play sample sends the selected ready F4 audition to the listener as audio"
     await select.selectOption({ label: "F4" });
     await expect(group.getByRole("status")).toHaveText("Mission Control voice F4 will speak.");
 
-    const audition = page.waitForResponse(response => response.url().endsWith("/api/voice/speech/audition") && response.request().method() === "POST");
+    const auditionRequests: string[] = [];
+    page.on("request", request => {
+      if (request.url().endsWith("/api/voice/speech/audition")) auditionRequests.push(request.method());
+    });
+    await group.getByRole("slider", { name: "Speech speed" }).press("End");
+    await speedSave.arrived;
+    const audition = page.waitForResponse(response => response.url().endsWith("/api/voice/speech/audition"));
     await play.click();
+    await expect(group.getByRole("button", { name: "Cancel sample", exact: true })).toBeEnabled();
+    expect(auditionRequests).toEqual([]);
+    const config = await page.request.get(daemon.baseURL + "/api/voice/config");
+    expect((await config.json()).config.speech.speedIncrease).toBe(25);
+    expect(auditionRequests).toEqual([]);
+    speedSave.release();
     const response = await audition;
     expect(response.ok()).toBe(true);
     const { id } = await response.json();
@@ -229,11 +259,139 @@ test("Play sample sends the selected ready F4 audition to the listener as audio"
     // it from this job's audio route before acknowledging playback.
     await expect.poll(() => speaker.playing).toBe(true);
     expect(await speaker.poll()).toMatchObject({ capture: false, speak: { id, kind: "audio" } });
+    expect(Buffer.from(speaker.lastAudio!).toString("latin1")).toContain("\nMC-SPEED:2\n");
+    expect(auditionRequests).toEqual(["POST"]);
     await expect(group.getByRole("button", { name: "Stop" })).toBeVisible();
     await capture(group, "f4-audition");
     await speaker.end();
     await expect(play).toBeEnabled();
-  } finally { await speaker.exit(); }
+  } finally { speedSave.release(); await speaker.exit(); }
+});
+
+test("Play sample waits for a newer speech speed save before starting", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  const speaker = await beSpeaker(daemon, { holdPlayback: true });
+  const firstSave = await holdSpeechSpeedSave(page, 50);
+  const newerSave = await holdSpeechSpeedSave(page, 100);
+  try {
+    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    const group = page.getByRole("region", { name: "Spoken replies" });
+    const slider = group.getByRole("slider", { name: "Speech speed" });
+    const play = group.getByRole("button", { name: "Play sample" });
+    await group.getByRole("combobox", { name: "Voice" }).selectOption({ label: "F4" });
+    await expect(group.getByRole("status")).toHaveText("Mission Control voice F4 will speak.");
+
+    const auditionRequests: string[] = [];
+    page.on("request", request => {
+      if (request.url().endsWith("/api/voice/speech/audition")) auditionRequests.push(request.method());
+    });
+    await slider.fill("50");
+    await firstSave.arrived;
+    await play.click();
+    await expect(group.getByRole("button", { name: "Cancel sample", exact: true })).toBeEnabled();
+    await slider.press("End");
+    await expect(slider).toHaveValue("100");
+    expect(auditionRequests).toEqual([]);
+
+    firstSave.release();
+    await newerSave.arrived;
+    const config = await page.request.get(daemon.baseURL + "/api/voice/config");
+    expect((await config.json()).config.speech.speedIncrease).toBe(50);
+    expect(auditionRequests, "the newer speed save is still pending").toEqual([]);
+    expect((await speaker.poll()).speak).toBeNull();
+    newerSave.release();
+
+    await expect.poll(() => speaker.playing).toBe(true);
+    expect(Buffer.from(speaker.lastAudio!).toString("latin1")).toContain("\nMC-SPEED:2\n");
+    expect(auditionRequests).toEqual(["POST"]);
+    await expect(group.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+    await capture(group, "newer-speech-speed-save");
+    await speaker.end();
+    await expect(play).toBeEnabled();
+  } finally {
+    firstSave.release();
+    newerSave.release();
+    await speaker.exit();
+  }
+});
+
+type AuditionProbe = Window & { auditionAttempts: number };
+
+test("Cancel sample drops an audition waiting for a speech speed save", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  const speaker = await beSpeaker(daemon, { holdPlayback: true });
+  const speedSave = await holdSpeechSpeedSave(page, 0);
+  try {
+    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    const group = page.getByRole("region", { name: "Spoken replies" });
+    const play = group.getByRole("button", { name: "Play sample" });
+    // Count fetch attempts even if an already-aborted signal prevents a network request.
+    await page.evaluate(() => {
+      const probe = window as AuditionProbe;
+      const fetchFromPage = window.fetch.bind(window);
+      probe.auditionAttempts = 0;
+      window.fetch = (input, init) => {
+        if (String(input).endsWith("/api/voice/speech/audition")) probe.auditionAttempts++;
+        return fetchFromPage(input, init);
+      };
+    });
+    await group.getByRole("slider", { name: "Speech speed" }).press("Home");
+    await speedSave.arrived;
+    await play.click();
+    expect(await page.evaluate(() => (window as AuditionProbe).auditionAttempts)).toBe(0);
+
+    const cancel = group.getByRole("button", { name: "Cancel sample", exact: true });
+    await expect(cancel).toBeEnabled();
+    await capture(group, "cancel-waiting-sample");
+    await cancel.click();
+    await expect(play).toBeEnabled({ timeout: 5000 });
+    const config = await page.request.get(daemon.baseURL + "/api/voice/config");
+    expect((await config.json()).config.speech.speedIncrease).toBe(25);
+
+    const saved = page.waitForResponse(response => response.url().endsWith("/api/voice/config") && response.request().method() === "PUT");
+    speedSave.release();
+    expect((await saved).ok()).toBe(true);
+    const updated = await page.request.get(daemon.baseURL + "/api/voice/config");
+    expect((await updated.json()).config.speech.speedIncrease).toBe(0);
+    expect(await page.evaluate(() => (window as AuditionProbe).auditionAttempts)).toBe(0);
+    expect(speaker.acceptedStarts).toBe(0);
+  } finally { speedSave.release(); await speaker.exit(); }
+});
+
+test("a refused speech speed save restores the slider and plays the waiting sample at the last saved speed", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  const configUrl = daemon.baseURL + "/api/voice/config";
+  expect((await page.request.put(configUrl, { data: { speech: { speedIncrease: 50 } } })).ok()).toBe(true);
+  const speaker = await beSpeaker(daemon, { holdPlayback: true });
+  const speedSave = await holdSpeechSpeedSave(page, 100, "Speech speed save refused");
+  try {
+    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    const group = page.getByRole("region", { name: "Spoken replies" });
+    const slider = group.getByRole("slider", { name: "Speech speed" });
+    const play = group.getByRole("button", { name: "Play sample" });
+    await group.getByRole("combobox", { name: "Voice" }).selectOption({ label: "F4" });
+    await expect(group.getByRole("status")).toHaveText("Mission Control voice F4 will speak.");
+    await expect(slider).toHaveValue("50");
+
+    await slider.press("End");
+    await speedSave.arrived;
+    await expect(slider).toHaveValue("100");
+    await play.click();
+    await expect(group.getByRole("button", { name: "Cancel sample", exact: true })).toBeEnabled();
+    expect((await speaker.poll()).speak).toBeNull();
+    speedSave.release();
+
+    await expect(page.getByText("That change didn't stick: Speech speed save refused", { exact: true })).toBeVisible();
+    await expect(slider).toHaveValue("50");
+    await expect(group.getByText("50% faster", { exact: true })).toBeVisible();
+    const { config } = await (await page.request.get(configUrl)).json();
+    expect(config.speech.speedIncrease).toBe(50);
+    await expect.poll(() => speaker.playing).toBe(true);
+    expect(Buffer.from(speaker.lastAudio!).toString("latin1")).toContain("\nMC-SPEED:1.5\n");
+    await speaker.end();
+    await expect(play).toBeEnabled();
+    await capture(page.locator(".voice-settings"), "speech-speed-save-refused");
+  } finally { speedSave.release(); await speaker.exit(); }
 });
 
 test("a refused voice save restores the standard Mac voice; a refused download keeps the saved F4", async ({ dashboard: page, daemon, models }) => {

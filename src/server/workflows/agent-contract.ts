@@ -24,3 +24,12 @@ export function workflowEvidenceContractAppendix(): string {
     "Do not commit evidence artifacts. Native registration carries proof to the Persona and does not replace focused tests or verification.",
   ].join("\n");
 }
+
+export function pullRequestWritingDraftInstructions(): string {
+  return [
+    "## Prepare the pull request draft for review",
+    "For each issued repository with changes, call get_pull_request_writing with version 1, operation draft, and its repoSlot. Draft the title, body, any required comment, and the placement of required screenshot attachments using those instructions and the repository and task requirements.",
+    "If the reader returns workflow=true, call stage_pull_request_draft with version 1, the same repoSlot and writing digest, and that exact candidate before completing this turn. After changing the checkout, stage the corrected candidate or reaffirm the same candidate under its pinned instructions. A draft registration does not authorize publication.",
+    "If the scoped tools or version 1 Pull Request skill are unavailable, refresh the session through the harness's supported skill and MCP reload or restart.",
+  ].join("\n");
+}

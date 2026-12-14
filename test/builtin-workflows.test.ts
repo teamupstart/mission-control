@@ -244,7 +244,12 @@ test("ids are prefixed, versions ascend, and the definition names the newest", (
       versions[versions.length - 1]!.completionPolicy,
       "the definition exposes the newest version's completion policy",
     );
-    assert.deepEqual(definition.bindingDefaults, versions[versions.length - 1]!.bindingDefaults);
+    const { triggerMode, deliveryMode } = versions[versions.length - 1]!.bindingDefaults;
+    assert.deepEqual(definition.bindingDefaults, {
+      ...DEFAULT_WORKFLOW_BINDING_DEFAULTS,
+      triggerMode,
+      deliveryMode,
+    });
     // The draft is the newest version's graph with the snapshots taken back off, so opening
     // the built-in shows what a binding to its current version would run.
     assert.deepEqual(
@@ -327,11 +332,12 @@ test("No-Mistakes Review ships the adopted graph, defaults and Inspector complet
   }
   for (const recent of builtin.versions.slice(5)) {
     assert.deepEqual(recent.bindingDefaults, {
-      ...DEFAULT_WORKFLOW_BINDING_DEFAULTS,
+      triggerMode: "foreman_complete",
       deliveryMode: "live",
+      maxRepairRounds: 5,
     });
   }
-  assert.deepEqual(builtin.definition.bindingDefaults, builtin.versions.at(-1)!.bindingDefaults);
+  assert.deepEqual(builtin.definition.bindingDefaults, DEFAULT_WORKFLOW_BINDING_DEFAULTS);
   assert.deepEqual(builtin.definition.completionPolicy, { kind: "inspector", onFindings: "inspector_only", missingPrAction: "wait" });
 
   // Version 1's shape, read from version 1 rather than from the draft: the draft is now
@@ -645,7 +651,6 @@ test("version 8 opens the pull request as a stage, and waits rather than prepari
   });
   assert.equal(version.resumptionPolicy, "auto");
   assert.deepEqual(version.bindingDefaults, builtin.versions[6]!.bindingDefaults);
-  assert.deepEqual(builtin.definition.bindingDefaults, version.bindingDefaults);
 });
 
 test("appending version 8 rewrote no earlier version", () => {
@@ -1296,7 +1301,7 @@ test("the review presets ship the agreed judges and delivery boundaries", () => 
     assert.deepEqual(shapeOf(builtin.definition.draft), stages);
     assert.deepEqual(builtin.definition.completionPolicy, { kind: "none" });
     assert.deepEqual(builtin.definition.bindingDefaults, {
-      triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 5,
+      ...DEFAULT_WORKFLOW_BINDING_DEFAULTS,
     });
   }
 });

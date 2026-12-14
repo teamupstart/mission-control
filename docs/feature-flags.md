@@ -2,24 +2,31 @@
 
 The flag core stores one set of operator choices for this machine. The registry includes
 [Bug Fix Inspector](residents.md#built-in-residents),
-**Headless mode** (`headless-mode`), [Claude Code launcher](headless-mode.md) (`modv2-launcher`), [Claude Code keyboard shortcuts](headless-mode.md) (`modv2-keys`), [Task shaping](task-shaping.md),
+**Headless mode** (`headless-mode`), [Task shaping](task-shaping.md),
 [Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
 [Resident names on cards](residents.md#finding-a-resident) (`resident-card-names`),
 [Resident model fallback](residents.md#model-fallback-preview) (`resident-model-fallback`),
+[Resident loop settings](residents.md#resident-loop-settings-preview) (`resident-loop-settings`, opt-in),
 [Voice addressing](voice.md) (`voice`),
+[Voice form fill](voice.md#voice-form-fill-preview) (`voice-form-fill`),
 [Voice first-preview hold](voice.md#first-preview-hold-preview) (`voice-first-preview-hold`),
 [Voice prefix recovery](voice.md#prefix-recovery-preview) (`voice-prefix-recovery`) and
 [Voice card fill without a name](voice.md#card-fill-without-a-name-preview) (`voice-card-fill`) and
 [Voice custom words](voice.md#custom-words-preview) (`voice-custom-words`) and
 [Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview) (`voice-spoken-replies`) and
 [Voice replies in the inbox](voice.md#replies-in-the-inbox-preview) (`voice-inbox-replies`) and
+[Speaker overlay](voice.md#speaker-overlay-preview) (`voice-speaker-overlay`) and
+[Task proposal card](headless-mode.md#the-task-proposal-card-preview) (`task-proposal-card`) and
 [Spoken answer length](voice.md#spoken-answer-length-preview) (`voice-answer-length`) and
+[Workflow recovery from sessions](workflows.md#recovery-from-a-session-preview) (`workflow-session-recovery`) and
 [Achievements](achievements.md) (`achievements`) and
 [Copilot](copilot.md) (`copilot`) and
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`) and
+[Trusted folders](configuration.md#trusted-folders-preview) (`trusted-folders`) and
 [Leftover checkouts](worktrees-and-checks.md#leftover-checkouts-preview) (`leftover-checkouts`) and
 [Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state-preview) (`lease-owned-slot-state`) and
-[Did not start in the inbox](attention-and-alerts.md#did-not-start-preview) (`inbox-launch-failures`) as previews.
+[Did not start in the inbox](attention-and-alerts.md#did-not-start-preview) (`inbox-launch-failures`) and
+[Background service](background-service.md#the-preview-flag) (`background-service`) as previews.
 [Session-scoped skills](skills-and-settings.md#session-scoped-skills) (`session-scoped-skills`) and
 [Workflow history retention](workflows.md#retention-history-exports-and-workflow-health) are on by default.
 Settings > Feature flags controls these choices. The ai-conductor integration switch is unchanged.
@@ -35,8 +42,37 @@ controls and skips the stage when a saved workflow reaches it. It is an
 operator, including those on alpha and those who had switched it on, and each turns it on again
 by hand. See [Local Inspector Command](workflows.md#local-inspector-command-preview).
 
+**Pull request writing instructions** (`pull-request-writing`) is opt-in. It enables the scoped
+writing reader and the [Markdown editor in Settings → Skills](skills-and-settings.md#edit-the-pull-request-skill).
+Turning it off returns new drafts to the shipped instructions and keeps the saved personal copy
+available when re-enabled. Already reviewed workflow drafts retain their pinned instructions.
+See [Pull Request workflow phases](workflows.md#pull-request-actions).
+
 **Enterprise package recommendations** (`enterprise-packages`) lists packages under each coding
 agent in Setup. Organizations can deploy their own [JSON catalog](enterprise-packages.md).
+
+**Voice form fill** needs Voice addressing and an explicit choice on its own switch.
+Enable all and Alpha updates leave it off. Only the operator can opt in to sending speech,
+the four eligible Dispatch fields and available choices to model providers. Turning off either
+flag stops active filling in every window and leaves the draft available for manual editing.
+
+## What's new cards
+
+See [when cards appear](ui.md#whats-new-cards) and
+[how card acknowledgments work](event-stream.md#card-acknowledgments).
+
+## Workflow judge repair limits
+
+[Workflow judge repair limits](workflows.md#per-judge-repair-limits-preview)
+(`workflow-judge-repair-limits`) adds a per-judge allowance and a skip-or-pause choice to
+Workflow settings and is on by default. Its switch is under **Advanced**. Only the operator
+can change it because it can let a workflow continue after a judge ran out of repairs.
+
+## Guided tours in Setup
+
+Turn on **Guided tours in Setup** (`setup-tours`) to replace the sidebar links with an
+illustrated gallery. Turning it off restores the links in every window. A tour already
+running continues. See [where to browse and start tours in Settings](ui.md#guided-tours).
 
 ## Factory Droid readiness preview
 
@@ -82,29 +118,15 @@ problems. `mctl setup --off` disables the flag without uninstalling the mod. Wit
 has an expandable `mctl setup` sub-menu that checks and fixes the install; see
 [Set up from Settings](headless-mode.md#set-up-from-settings).
 
-`headless-mode` is the only flag for everything headless. The Workflows and Residents tabs and chat
+`headless-mode` is the only flag for everything headless: the launcher menu and its `start_dispatch`
+tool, the `ctrl+x` keyboard shortcuts, and the pane all turn on and off together with it. The Workflows and Residents tabs and chat
 in the [Mission Control pane](headless-mode.md#the-mission-control-pane) are part of it: the residents,
 transcript, transcript stream and send routes answer, and `home-dispatch-pane-extras-v1` is listed in
-`GET /api/health`, exactly while Headless mode is on. The earlier `headless-pane-extras` preview is
+`GET /api/health`, exactly while Headless mode is on. The earlier `headless-pane-extras`, `modv2-launcher` and `modv2-keys` previews are
 retired: its id is in `RETIRED_FEATURE_FLAG_IDS`, a stored choice for it is ignored and dropped on the
 next flag write, and Settings no longer lists it. `test/home-dispatch-routes.test.ts` fails if a
 dispatch route answers with the flag off, and `e2e/specs/headless-mode-extras.spec.ts` covers the
 live toggle.
-
-**Claude Code launcher** (`modv2-launcher`) adds the v2 mod's first menu and its `start_dispatch`
-tool. It needs Headless mode, because both reach the daemon through `/dispatch/*`. The daemon reads
-it at registration: it offers the menu to a client that sends `launcherMenu: true` only while the
-flag is on, and answers `launcherMenu` with the flag's state, so the mod registers the tool only
-then. Turning it off takes effect at the next session start; a tool already registered in a running
-session stays until that session ends. v1's dialog launcher is not affected.
-
-**Claude Code keyboard shortcuts** (`modv2-keys`) adds the v2 mod's `ctrl+x` shortcuts, which open
-the inbox pane, the launcher, and a numbered session or resident. It needs Headless mode. The daemon
-answers `keyboardShortcuts` with the flag's state at registration and on every inbox read, so the
-pane follows a toggle on its next poll. While it is off the mod's
-shortcut commands say so and run nothing, and the pane draws no keycaps and keeps Running in its
-most recently changed order. A command reads the
-flag again when it runs, so a toggle applies to the next keypress.
 
 **Enable all feature flags** opts in to current and future preview features, except opt-in flags, while preserving
 individual choices. If you previously switched anything off, enabling it asks: **Keep them
@@ -231,6 +253,13 @@ Do not skip the default-on release: it gives operators a way to disable a proble
 feature becomes permanent. Removing a flag makes the feature unconditional by deleting its
 gates, not by resolving an unknown id as on.
 
+### Preview exception for What's new cards
+
+The operator approved a one-time exception to the preview policy for the
+[What's new card stack](ui.md#whats-new-cards). A separate preview switch would
+hide announcements for released features that need no opt-in. The exception
+covers only the stack. Each announced feature keeps its own rollout rules.
+
 ### Workflow history retention starts at default-on
 
 The operator approved an exception to the preview stage for `workflow-history-retention`.
@@ -301,6 +330,7 @@ authority require an operator. Each new feature flag declares its session policy
 
 | Id | Stage | Gates | Guide |
 | --- | --- | --- | --- |
+| `setup-tours` | preview | An illustrated tour gallery with a Start button for each tour | [Guided tours](ui.md#guided-tours) |
 | `achievements` | preview | The achievements tracker and its backfill, `GET /api/achievements`, the dashboard's tour signal (`POST /api/achievements/tour`), the `achievements` event, the ✦ title-bar glyph and its Display > Title bar row, the `#/achievements` page, Settings > Achievements and the palette's Achievements row. Off, nothing is tracked or written, the routes answer 404, none of those surfaces renders (`#/achievements` lands on the fleet), and stored unlocks are kept | [Achievements](achievements.md) |
 | `copilot` | preview | The Copilot system resident and its docs lookup routes. On, the daemon's supervisor starts Copilot's one live run when the daemon starts, relaunches it when it ends, and restarts it on new settings. The `builtin:copilot` profile is listed and launchable by that supervisor alone, the Residents page shows its **Copilot** section, and its overrides routes (`/api/residents/profiles/builtin:copilot/overrides`) serve it. The lookup routes are `POST /mcp/copilot/docs/search` and `POST /mcp/copilot/docs/read`, behind `copilot_search_docs` and `copilot_read_doc`. Off, the supervisor stops relaunching and ends the live run when it is next idle, the profile is neither listed nor launchable, the section is not shown, and the overrides and lookup routes answer 404. `GET /api/copilot/status` answers either way and reports whether the flag is on. Not gated: the generated knowledge digest and `dist/copilot/docs-index.json`, which every build carries. Copilot itself can never switch the flag off | [Copilot](copilot.md) |
 | `outcome-ledger` | preview | The outcome ledger's completion write (one `task_outcomes` row per task completion, from both writers of `done`), the durable `session_retro_corrections` signal and its 180-day startup prune, the retro report route (`POST /mcp/retros/outcome`, behind `report_retro_outcome`), and `GET /api/outcomes`, `GET /api/outcomes/:id` and `GET /api/lessons`. Off, nothing is written, the routes answer 404, and completion behaves as before. Not gated: the schema 121 and 122 migrations that create the empty tables, the `report_retro_outcome` tool and its launch grant, the retro skill's reporting step, and the review id on a waited `request_plan_decisions` result | [Outcome ledger](outcome-ledger.md) |
@@ -311,11 +341,10 @@ authority require an operator. Each new feature flag declares its session policy
 | `pooled-ignored-sweep` | default-on | Ignored file sweep on native lease return and check reuse | [Worktree sweep](worktrees-and-checks.md#ignored-file-sweep) |
 | `lease-owned-slot-state` | preview | Native pool slots keep only their prepared layer between leases: every other top-level ignored entry is deleted at return and before a reused slot's next lease, the prepared-layer record and its self-healing, the skipped legacy Go scan for checks, the main checkout's Git-ignored `.env` files copied into every lease as lease output, and **Rebuild layer** with each slot's layer in Settings > Worktrees; automatic rebuild and replacement of lease-free quarantined slots, quarantined slots left out of pool capacity, the archive hold for task slots and the pool rebuild notice; and proved check runs reporting their own result when hand-back fails. On, it takes precedence over `pooled-ignored-sweep` for native slots; disposable Git checkouts keep the sweep. Off, native slots follow the sweep, quarantines wait for an operator, stored layer records and rebuild history are kept | [Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state-preview) |
 | `workflow-decision-recording` | preview | Direct decision recording in the desktop run's Intent tab and its write endpoint | [Workflow decisions](workflows.md#operator-decision-cutoff) |
+| `workflow-session-recovery` | preview | A hidden note to the session that owns a blocked or spent workflow run, the `recoveryChoices` on `get_workflow_run`, and the withdrawal of the session's open question once the dashboard acts first. Off, no note is sent and no new field appears | [Recovery from a session](workflows.md#recovery-from-a-session-preview) |
 | `bug-fix-inspector` | preview | Built-in Bug Fix Inspector profile discovery and new launches | [Residents](residents.md#built-in-residents) |
 | `inspector-review-recovery` | opt-in preview | One operator grant per exhausted GitHub pull request | [Inspector review allowance](inspector-and-shipping.md#recover-an-exhausted-review-allowance-preview) |
 | `headless-mode` | preview | Dispatch from a Claude Code terminal session | [Feature flags](#feature-flags) (above) |
-| `modv2-launcher` | preview | The v2 mod's first menu (`offerLauncher` for a `launcherMenu` client), the registration answer's `launcherMenu`, and with it the mod's `start_dispatch` tool | [The v2 mod's launcher](headless-mode.md) |
-| `modv2-keys` | preview | The v2 mod's `ctrl+x` shortcut commands, the pane's keycaps and launch order, and the registration answer's `keyboardShortcuts` | [Keyboard shortcuts](headless-mode.md) |
 | `task-shaping` | preview | `/api/shaping` and `/api/shaping/test`, the shaping engine, the Settings > Task shaping category, and the `shaping_config` event and snapshot field | [Task shaping](task-shaping.md) |
 | `shaper-sign-in` | preview | Whether a remote shaper whose server carries the `auth` marker may be called, the sign-in routes (`/api/shaping/sign-in`, its callback and `/api/shaping/sign-out`), `signIns` in `GET /api/shaping`, and the `shaping_sign_ins` event and snapshot field. While it is off such a shaper is `unavailable` and is not called; while it is on it is still `unavailable` until calls use the sign-in in a later release. The schema accepts the marker either way, so a marked shaper is always a known shaper | [A shaper that signs in](task-shaping.md#a-shaper-that-signs-in) |
 | `resident-card-names` | preview | The Resident name with call sign checkboxes in Settings > Display and the profile name they add to a resident's Board card beside its call sign. Off, the card shows the call sign alone and the stored styles are kept | [Residents](residents.md#finding-a-resident) |

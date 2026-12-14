@@ -15,6 +15,7 @@ import {
   isPersonReply,
   proposalFrom,
   resolveAfterWork,
+  resolveLaunchPick,
 } from "../src/modv2/hooks/launcher-tool.ts";
 
 const SHIP_FACTS: ChipFacts = {
@@ -36,6 +37,7 @@ test("the tool promises a summary the person confirms in the conversation before
   assert.match(LAUNCHER_TOOL_DESCRIPTION, /never create the task another way/, "a failure must not fall back to create_task, which skips the person's confirmation");
   assert.match(LAUNCHER_TOOL_DESCRIPTION, /only when the person asks/);
   assert.match(LAUNCHER_TOOL_DESCRIPTION, /Never offer it unprompted/);
+  assert.match(LAUNCHER_TOOL_DESCRIPTION, /Do not call it when Mission Control is only the subject of the work, such as designing, changing or discussing Mission Control itself\./);
   assert.match(LAUNCHER_TOOL_DESCRIPTION, /`brief`/);
   assert.match(LAUNCHER_TOOL_DESCRIPTION, /Never put secrets in `brief` or `context`/);
   assert.doesNotMatch(LAUNCHER_TOOL_DESCRIPTION, /\/mission-dispatch/, "Claude never sends the person to a command; the tool is its own way in");
@@ -76,7 +78,7 @@ test("a call with no brief is told the brief is what the task should do", () => 
 test("the schema offers exactly the kinds the launcher can file, and requires nothing a confirm leaves out", () => {
   assert.deepEqual(LAUNCHER_TOOL_SCHEMA.properties.kind.enum, [...HOME_DISPATCH_OFFERED_KINDS]);
   assert.equal("required" in LAUNCHER_TOOL_SCHEMA, false, "a confirm carries only `confirm`; a first call's brief is checked by proposalFrom");
-  assert.deepEqual(Object.keys(LAUNCHER_TOOL_SCHEMA.properties), ["brief", "context", "title", "kind", "intent", "repo", "afterWork", "confirm"]);
+  assert.deepEqual(Object.keys(LAUNCHER_TOOL_SCHEMA.properties), ["brief", "context", "title", "kind", "intent", "repo", "afterWork", "agent", "model", "confirm"]);
 });
 
 test("a call is a confirm only when it carries a code", () => {
@@ -152,4 +154,70 @@ test("only the person's own message counts as a reply", () => {
   assert.equal(isPersonReply({ origin: { kind: "composer" }, isMeta: true }), false);
   for (const kind of ["sdk", "notification", "peer", "plugin", "unclassified"]) assert.equal(isPersonReply({ origin: { kind } }), false, kind);
   assert.equal(isPersonReply({}), false);
+});
+
+const PICK_FACTS: ChipFacts = {
+  afterWork: [{ value: "wf-bug", label: "Bug Fix Review" }, { value: "none", label: "None" }],
+  repos: [],
+  agents: [{ value: "claude", label: "Claude Code", defaultModel: "Opus 5.5" }, { value: "codex", label: "Codex", defaultModel: "GPT-6.2 Sol" }],
+};
+
+test("an agent and model Claude names are checked against the chip's own catalog, in the first call", () => {
+  assert.deepEqual(resolveLaunchPick(undefined, undefined, PICK_FACTS), { agent: null, model: null }, "naming neither keeps today's behaviour");
+  assert.deepEqual(resolveLaunchPick("codex", "GPT-6.2 Sol", PICK_FACTS), { agent: "codex", model: "gpt-6.2-sol" }, "by label, case aside");
+  assert.deepEqual(resolveLaunchPick("Claude Code", undefined, PICK_FACTS), { agent: "claude", model: null });
+  assert.deepEqual(resolveLaunchPick(undefined, "sonnet 5.5", PICK_FACTS), { agent: "claude", model: "claude-sonnet-5-5" }, "a model alone is checked against the kind's own agent, which is filed with it");
+  assert.deepEqual(resolveLaunchPick("claude", "default", PICK_FACTS), { agent: "claude", model: null });
+});
+
+test("an agent that cannot run, or a model of another agent, is refused with the valid choices", () => {
+  const unknownAgent = resolveLaunchPick("pi", undefined, PICK_FACTS);
+  assert.ok("refusal" in unknownAgent && unknownAgent.refusal.includes("Claude Code, Codex") && unknownAgent.refusal.endsWith("Nothing was created."));
+  const onlyClaude = { ...PICK_FACTS, agents: [PICK_FACTS.agents![0]!] };
+  const codex = resolveLaunchPick("codex", undefined, onlyClaude);
+  assert.ok("refusal" in codex && codex.refusal.includes("Claude Code") && !codex.refusal.includes("Codex,"), "an agent that cannot run now is not listed");
+  const wrongModel = resolveLaunchPick("codex", "Opus 5.5", PICK_FACTS);
+  assert.ok("refusal" in wrongModel && wrongModel.refusal.includes("is not a Codex model") && wrongModel.refusal.includes("GPT-6.2 Sol"), JSON.stringify(wrongModel));
+  const invented = resolveLaunchPick(undefined, "nonsense", PICK_FACTS);
+  assert.ok("refusal" in invented && invented.refusal.includes("Default"));
+  const noAgents = resolveLaunchPick("codex", undefined, { afterWork: [], repos: [] });
+  assert.ok("refusal" in noAgents, "with no list to check against, nothing is proposed");
+});
+
+test("the proposal names the agent and model when Claude named them, and says nothing new when it did not", () => {
+  const base = { kind: "bugfix" as const, repo: null, afterWork: null, when: "now" as const };
+  const named = confirmationText({ ...base, agent: "codex", model: "gpt-6.2-sol" }, PICK_FACTS, "mission-control", "mc-1");
+  assert.match(named, /Agent: Codex/);
+  assert.match(named, /Model: GPT-6\.2 Sol/);
+  const modelOnly = confirmationText({ ...base, model: "claude-sonnet-5-5" }, PICK_FACTS, "mission-control", "mc-1");
+  assert.match(modelOnly, /Agent: Claude Code \(the default\)/);
+  assert.match(modelOnly, /Model: Sonnet 5\.5/);
+  const plain = confirmationText(base, PICK_FACTS, "mission-control", "mc-1");
+  assert.equal(/Agent:|Model:/.test(plain), false);
+});
+
+test("a model alone is filed with the agent it was checked against, even when the kind's own agent cannot run", () => {
+  // The kind is configured for Codex, only Claude Code can run: the model is checked against, and filed on, Claude Code.
+  const facts = { ...PICK_FACTS, kindAgent: "codex" as const, agents: [PICK_FACTS.agents![0]!] };
+  assert.deepEqual(resolveLaunchPick(undefined, "Opus 5.5", facts), { agent: "claude", model: "claude-opus-5-5" });
+  // The kind's own agent, when it can run, is the one a model alone is checked against, wherever it is listed.
+  const codexKind = { ...PICK_FACTS, kindAgent: "codex" as const };
+  assert.deepEqual(resolveLaunchPick(undefined, "GPT-6.2 Sol", codexKind), { agent: "codex", model: "gpt-6.2-sol" });
+  const wrong = resolveLaunchPick(undefined, "Opus 5.5", codexKind);
+  assert.ok("refusal" in wrong, "a Claude model is not a Codex model");
+});
+
+test("a model alone on a kind that runs on Pi is checked against Pi and filed with no agent named", () => {
+  const piKind = { ...PICK_FACTS, kindAgent: "pi" as const };
+  assert.deepEqual(resolveLaunchPick(undefined, "Default", piKind), { agent: null, model: null }, "Default keeps the kind on Pi, not Claude Code");
+  const opus = resolveLaunchPick(undefined, "Opus 5.5", piKind);
+  assert.ok("refusal" in opus && opus.refusal.includes("is not a Pi model"), JSON.stringify(opus));
+  assert.deepEqual(resolveLaunchPick("codex", "GPT-6.2 Sol", piKind), { agent: "codex", model: "gpt-6.2-sol" }, "naming an agent still switches off Pi");
+});
+
+test("a model alone on a Pi kind is checked against Pi even when no Claude Code or Codex agent can run", () => {
+  const noneOffered = { afterWork: [], repos: [], kindAgent: "pi" as const, agents: [] };
+  assert.deepEqual(resolveLaunchPick(undefined, "Default", noneOffered), { agent: null, model: null });
+  const named = resolveLaunchPick("codex", "Default", noneOffered);
+  assert.ok("refusal" in named, "naming an agent still needs the offered list");
 });

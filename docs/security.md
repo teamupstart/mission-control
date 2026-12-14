@@ -187,12 +187,15 @@ as task creation, dispatch and deletion, without a **Control other sessions** gr
 
 The per-session **Control other sessions** grant is opt-in and held by the Registry for the
 current daemon run. Its identity includes the process, native conversation id, working
-directory, work episode and task. Exactly three things create a grant, and each is a trusted
-click in the desktop dashboard: the session's own control menu, **Accept** on the session's own
+directory, work episode and task. Exactly four things create a grant. Three are trusted clicks in
+the desktop dashboard: the session's own control menu, **Accept** on the session's own
 ask for control (see [Session control requests](#session-control-requests)), and the **Launch**
 click for a resident profile whose pinned revision turns **Control other sessions** on (see
-[Resident launch grants](#resident-launch-grants)). Dispatch defaults, a launch from any other
-surface and session-control tools cannot create one; a tool can only ask. Resetting or
+[Resident launch grants](#resident-launch-grants)). The fourth is the operator's explicit
+`mctl resident start --control-sessions` for such a profile, which needs the machine token and
+the headless-mode preview (see [Resident launch grants](#resident-launch-grants)). Dispatch
+defaults, a launch from any other surface and session-control tools cannot create one; a tool can
+only ask. Resetting or
 replacing that identity revokes it.
 
 Copilot, the built-in guide, never holds a session-control grant. Its supervisor launches it,
@@ -268,6 +271,15 @@ A resident profile's **Control other sessions** setting is off by default and gr
 its own. It lets the operator's **Launch** or **Restart on new profile** click in the desktop
 app give a resident run the grant above. Restart authorizes the replacement launch, never
 copies the old run's grant.
+
+`mctl resident start <profile> --control-sessions` is the command-line equivalent of that click and
+is the only other way to give a launch the grant. It takes two keys together: the profile's pinned
+revision must allow control, and this launch must pass the flag. The daemon refuses a flag on a
+profile that does not allow it before it reserves a run, and no default, config value or
+environment variable stands in for the flag. The grant is applied and recorded exactly like a
+consumed click, consumes no desktop click, and the run records which surface granted it (`cli` or
+`desktop`), so an audit can tell them apart. A launch without the flag starts without control even
+when the profile allows it.
 
 An [automatic model fallback or return](residents.md#model-fallback-preview) continues the same
 authorized work on the same revision. A daemon-only reservation links the two runs. A request
@@ -368,6 +380,10 @@ The live driver must confirm the policy before a move and again at takeover. Cod
 access and on-request automatic review. Claude Code must run in auto mode with command
 sandboxing required, no unsandboxed fallback and an empty network allowlist. A missing
 Claude Code settings report or a merged sandbox override fails the check.
+The write roots may appear in any order. Each additional workspace and the
+resident state directory must still appear explicitly. The Console and daemon
+log report sandbox and permission checks separately, without copying rule
+contents or raw SDK errors into the refusal.
 The daemon refreshes Claude's live permission rules and workspace directories
 before dispatch and at takeover. Claude must report every tool approval supplied by Mission Control
 and the denial of `AskUserQuestion` that routes questions to the attention inbox.
@@ -377,11 +393,19 @@ apply to command execution. External MCP servers retain their separately authori
 
 The replacement has fresh session credentials. Pinned server definitions and their secret
 values stay in daemon storage under the new run. Scoped launchers receive single-use tickets
-for that run, server and start. Native logins, all-native configurations and untranslatable
-tool policies block a move. Custom servers must authorize the destination harness.
+for that run, server and start. A pinned server that requires a native login or uses
+untranslatable tool policies blocks a move. In **All native sources (not pinned)** mode, each
+harness loads its own native configuration and logins. Only the scoped custom snapshot travels
+with the resident. The Inbox report explains that connectors, tools, logins and access may
+differ. Custom servers must authorize the destination harness in either mode.
 
-Copilot's Codex fallback cannot check connector calls on wakes. Its active MCP snapshot
-is empty. The daemon stores the pinned Claude Code definitions and secrets separately
+Copilot, Sidekick and Agent Shepherd default to all native sources. Copilot's Claude Code
+hook denies connector calls on daily wakes. Its Codex fallback cannot check connector calls
+before they run, so its active MCP snapshot is empty on every turn. Only the restricted
+Mission Control server receives per-tool launch approvals. Command approvals stay at
+`never`, and the daemon enforces Copilot's tool and wake restrictions on every call.
+Claude Code reloads native sources on return. The daemon stores selected custom servers
+(or the pinned set) and their secrets separately
 under a return-only key, outside the run IDs used for ticket issuance and redemption.
 The same backup redaction and end-of-run cleanup apply. A return checks the saved set
 and custom server eligibility before issuing fresh process credentials. A missing or

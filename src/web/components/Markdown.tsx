@@ -210,6 +210,8 @@ export function blockAnchorLabel(range: MarkdownBlockRange): string {
 interface MarkdownProps {
   children: string;
   breaks?: boolean;
+  /** Render instructions locally without raw HTML or image requests. */
+  textOnly?: boolean;
   /** Return true when a session-aware caller claimed the href as a workspace file. */
   onLinkClick?: WorkspaceLinkHandler;
   /** This session's checkout listing, once it is known. Null renders no path links. */
@@ -255,6 +257,7 @@ export interface MarkdownFindRequest {
 function MarkdownBody({
   children,
   breaks = false,
+  textOnly = false,
   onLinkClick,
   filePaths = null,
   diagramRenderers,
@@ -443,6 +446,8 @@ function MarkdownBody({
   });
   return (
     <ReactMarkdown
+      skipHtml={textOnly}
+      disallowedElements={textOnly ? ["img"] : undefined}
       remarkPlugins={breaks ? CHAT_REMARK_PLUGINS : MARKDOWN_REMARK_PLUGINS}
       rehypePlugins={rehypePlugins}
       urlTransform={(url, key) => key === "href" ? markdownLinkUrl(url) : defaultUrlTransform(url)}
@@ -473,6 +478,7 @@ export function markdownPropsEqual(before: MarkdownProps, after: MarkdownProps):
   return (
     before.children === after.children &&
     before.breaks === after.breaks &&
+    before.textOnly === after.textOnly &&
     before.filePaths === after.filePaths &&
     before.onLinkClick === after.onLinkClick &&
     before.diagramRenderers === after.diagramRenderers &&

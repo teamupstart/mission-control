@@ -83,6 +83,29 @@ older build with no precomputed run identity can still bind once when a child in
 inside a projected provider worktree. A discovered child can confirm a matching prebound identity,
 but cannot replace it with a different run.
 
+## Filling Dispatch by voice
+
+With [Voice form fill](voice.md#voice-form-fill-preview) enabled, say “Dispatch” outside
+an editor. You can continue with the task in the same breath. Dispatch identifies a resumed
+draft and fills **Repo**, **Task**, **Kind** (also called “ship type”) and explicitly spoken
+**Labels**. Say “label it auth” to add a new label. Only indexed primary repositories are
+offered. Additional repositories, attachments and advanced controls stay manual.
+
+A highlighted field needs clarification. Say the correction or edit it yourself. Manual
+changes take precedence over a reply already in flight. Say “send it” on its own for
+**Dispatch now** or **Schedule after dependencies**, whichever the draft shows. Say
+“Add to backlog” on its own when that button is available. The normal keyboard shortcut
+and buttons still work.
+
+“Dispatch fix login in demo repo, kind bugfix, and send it” can start a two-second
+countdown when the draft is ready. See
+[how to stop or correct a voice submission](voice.md#stopping-or-correcting-a-submission).
+
+If Dispatch cannot confirm a submission, the retained draft
+cannot submit again. Check Fleet and the backlog for the original task, then clear the draft
+before starting a new one. A confirmed refusal leaves the draft available to retry.
+Voice fill remains scoped to the ordinary single-task draft.
+
 ## The guided pass
 
 The form has eight controls, and for most dispatches five of them are already right. Guided
@@ -578,7 +601,9 @@ no list and no scan has answered yet.
 
 That Setup family is also where the index is maintained; see
 [Repositories in the setup guide](setup.md#repositories). This same repository picker is reused by Dispatch,
-**Settings → Trust**, **Standing instructions**, and **Task sources**.
+**Standing instructions**, and **Task sources**. **Settings → Trust** has its own list, with the
+picker's name matching and labels; when that list refreshes is described under
+[Trust](skills-and-settings.md#trust-who-may-act-in-which-repository).
 
 Each row is the checkout's **directory name**, not its path: every repo under one workspace
 root shares a long leading prefix, and a list of paths as narrow as the field ellipsizes away
@@ -1437,9 +1462,13 @@ with no layout change and no stylesheet edit. The master toggle sits above them 
 each supported harness's declared auto-mode posture. Claude's terminal launch carries
 `--permission-mode auto`, while its embedded driver applies the same mode directly. Codex's
 embedded driver applies **Approve for me** through app-server; a terminal launch uses
-Codex's own widened-sandbox launch treatment instead. Claude's terminal mode is on the
-launch argv, not typed in afterwards, so it holds even when a fresh worktree's folder-trust
-dialog is still covering the session's mode-line footer.
+Codex's own widened-sandbox launch treatment instead. Gemini's embedded driver requests
+Antigravity's **Auto** approval mode before sending the first prompt. If Antigravity
+doesn't offer Auto or refuses it, Mission Control can continue in the existing, more
+restrictive mode and reports the reason when the first turn settles. With the toggle off,
+Gemini keeps Antigravity's own starting mode. Bypass permissions is a separate launch option.
+Claude's terminal launch sets the mode in its arguments, so it applies even when a fresh
+worktree's folder-trust dialog covers the session's mode-line footer.
 
 ### Default model
 

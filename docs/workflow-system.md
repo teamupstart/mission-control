@@ -14,6 +14,23 @@ atomically emits the usual pass receipts without a model call. The original atte
 the authority, including after daemon recovery; no second pass ledger is stored. Runs resolves
 that reference to display the original round. Checks and Session actions continue through
 their existing execution paths.
+
+<a id="judge-policy-inheritance"></a>
+
+Ordinary new bindings capture the judge policy while
+[per-judge repair limits](workflows.md#per-judge-repair-limits-preview) are enabled.
+Bindings saved without a judge policy keep ordinary repair behavior if the feature is enabled
+later. Reattached bindings and sibling repository bindings inherit the anchor binding's policy,
+including an absent policy.
+
+The engine counts distinct earlier rounds in which the same Persona node returned a failing
+verdict. The initial failure can request a repair. Failure after the configured number of
+repairs triggers the exhaustion action.
+A skip records the original verdict alongside an effective pass receipt and is carried through
+later rounds. A pause withholds the receipt until the operator disables that judge for this run
+or cancels it. The attempt record is the durable source of the skip or pause, including when
+the daemon restarts between finishing the attempt and advancing the graph.
+
 A Persona node with `recheckAfterRepair: true` bypasses pass reuse. The optional flag survives
 stage edits and publication beside the Persona snapshot; omission preserves legacy behavior.
 Documentation Review enables it for every judge.

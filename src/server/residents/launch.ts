@@ -267,7 +267,7 @@ export async function residentWorkspaceForTask(agent: AgentType, taskId: string 
     // Fallback eligibility must never change a primary's own command policy.
     // Inspect its native settings on launch and restore, fail only the move.
     const fallback = run.settings.execution.fallback;
-    if (!fallback || !featureEnabled(RESIDENT_MODEL_FALLBACK_FLAG_ID) || run.settings.mcp.nativeSources === "all"
+    if (!fallback || !featureEnabled(RESIDENT_MODEL_FALLBACK_FLAG_ID)
       || !required || mode !== required || !capabilitiesFor(fallback.agent).permissionModes?.residentWorkspaceMode) return undefined;
     return "observe";
   }
@@ -325,9 +325,12 @@ export async function residentSystemBoundaryForTask(agent: AgentType, taskId: st
  */
 export async function systemResidentWakeToolRefusal(runId: string, missionServer: string): Promise<(toolName: string) => string | null> {
   const { residentTurnOrigin } = await import("./loop-store.ts");
-  const own = `mcp__${missionServer}__`;
+  const { copilotRequirementTools } = await import("../mission-mcp.ts");
+  // A native server name may itself contain "__". Only exact Mission tools
+  // qualify for the daemon-side check, never a matching prefix.
+  const own = new Set(copilotRequirementTools().map(tool => `mcp__${missionServer}__${tool}`));
   return (toolName) => {
-    if (toolName.startsWith(own)) return null;
+    if (own.has(toolName)) return null;
     return residentTurnOrigin(runId) === "wake"
       ? `Copilot may not call ${toolName} on a wake turn: a wake only suggests, and never acts through a connector. Keep it as a suggestion for the next time the person talks to you.`
       : null;

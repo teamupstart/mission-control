@@ -1,3 +1,4 @@
+import type { PullRequestDraft, PullRequestReviewBase } from "./pull-request-writing.ts";
 import type { LlmSpendModelUsage } from "./llm-spend.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, type LocalInspectorReview } from "./inspector-review.ts";
 import type { WorkflowFindingReason } from "./workflow-reasons.ts";
@@ -2492,10 +2493,23 @@ export function externalWorkflowModeIssue(
   return "Choose a published workflow with Preview and Manual, or Live with Manual or Foreman Complete.";
 }
 
+export const WORKFLOW_JUDGE_EXHAUSTION_ACTIONS = ["skip", "pause"] as const;
+
+export interface WorkflowJudgeRepairPolicy {
+  maxRounds: number;
+  exhaustion: (typeof WORKFLOW_JUDGE_EXHAUSTION_ACTIONS)[number];
+}
+
+export const DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY: WorkflowJudgeRepairPolicy = {
+  maxRounds: 7,
+  exhaustion: "skip",
+};
+
 export interface WorkflowBindingDefaults {
   triggerMode: WorkflowTriggerMode;
   deliveryMode: WorkflowDeliveryMode;
   maxRepairRounds: number;
+  judgeRepairPolicy?: WorkflowJudgeRepairPolicy;
 }
 
 /**
@@ -2506,7 +2520,8 @@ export interface WorkflowBindingDefaults {
 export const DEFAULT_WORKFLOW_BINDING_DEFAULTS: WorkflowBindingDefaults = {
   triggerMode: "foreman_complete",
   deliveryMode: "live",
-  maxRepairRounds: 5,
+  maxRepairRounds: 15,
+  judgeRepairPolicy: DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY,
 };
 
 export const WORKFLOW_BINDING_STATES = ["active", "paused", "orphaned", "archived"] as const;
@@ -2997,6 +3012,7 @@ export const WORKFLOW_LLM_PURPOSES = [
   "context_reconciliation",
   "criterion_fulfillment",
   "inspector_review",
+  "pull_request_draft_preflight",
 ] as const;
 export type WorkflowLlmPurpose = (typeof WORKFLOW_LLM_PURPOSES)[number];
 
@@ -4203,6 +4219,8 @@ export interface WorkflowDefinition {
    * built-in) already carries the operator's value; this is what Reset returns to.
    */
   shippedMaxRepairRounds?: number;
+  /** Shipped judge policy, present while an installation override is in effect. */
+  shippedJudgeRepairPolicy?: WorkflowJudgeRepairPolicy;
 }
 
 export interface WorkflowVersion {
@@ -4374,6 +4392,8 @@ export interface WorkflowBinding {
   deliveryMode: WorkflowDeliveryMode;
   state: WorkflowBindingState;
   maxRepairRounds: number;
+  /** Captured at binding creation. Older bindings do not have a per-judge limit. */
+  judgeRepairPolicy?: WorkflowJudgeRepairPolicy;
   createdAt: number;
   updatedAt: number;
 }
@@ -5091,6 +5111,10 @@ export interface WorkflowCheckEvidence {
 }
 
 export type WorkflowContextSnapshot = WorkflowSteeringContext & {
+  /** Operator's publication destination at capture. Stacked parent state is resolved live. */
+  pullRequestBase?: PullRequestReviewBase;
+  /** Null records a positively verified no-change review. Absence is the legacy format. */
+  pullRequestDraft?: PullRequestDraft | null;
   primaryGoal: {
     rawPrompt: string;
     openingAsk?: string | null;

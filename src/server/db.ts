@@ -31,6 +31,8 @@ import { createHash } from "node:crypto";
 import { mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { WORKFLOW_STEERING_LIMITS, type WorkflowOperatorAnswer, type WorkflowSteeringNote } from "@shared/workflow.ts";
+import { RELEASED_CARDS } from "./whats-new-release.ts";
+import { freshUiConfigSeed } from "./ui-config-seed.ts";
 import {
   APP_CONFIG_ENTRIES,
   type AppConfigEntry,
@@ -480,7 +482,14 @@ let checkpointer: WalCheckpointer | undefined;
 // 140: bind a resident exhaustion to the specific outbox claim awaiting confirmation.
 // 141: remember a Live capture refusal on an external claim until round one is reserved.
 // 142: retain accepted external handoff identities when Workflow history expires.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 142;
+// 143: reviewed pull request drafts (`workflow_pull_request_drafts`) and the nullable
+//      Inspector observations `observed_default_branch` and `observed_head_repository`.
+//      The draft table starts empty and existing Inspector rows need a fresh GitHub observation.
+// 144: record whether the installation predates the name prompt, even with no UI preferences.
+// 145: `workflow_recovery_notes`, a new empty table recording that a run's owning session was told
+//      about one stop (run, phase, round), so the hidden recovery note is sent once, across restarts.
+// 146: a live resident's latest saved schedule revision, separate from its launch revision.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 146;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -616,19 +625,28 @@ const CREATE_APP_CONFIG = `
 `;
 
 function createAppConfig(d: DatabaseSync): void {
-  const fresh = databaseSchemaVersion(d) === 0 && !d.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get();
-  if (!fresh) {
-    d.exec(CREATE_APP_CONFIG);
-    return;
+  const version = databaseSchemaVersion(d);
+  const fresh = version === 0 && !d.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get();
+  d.exec(CREATE_APP_CONFIG);
+  if (version < 144) {
+    // Store the marker separately so a missing UI row still allows legacy preference adoption.
+    d.prepare("INSERT OR IGNORE INTO app_config (key, value) VALUES (?, ?)")
+      .run(APP_CONFIG_ENTRIES.predatesNamePrompt.key, JSON.stringify(!fresh));
   }
+  if (!fresh) return;
 
   // Commit the first table and the install default together. An interrupted first start
   // either retries as a fresh database or resumes with the default already recorded. The
   // transaction that does it is the schema's own (`upgradeDatabaseToCurrentSchema`), which
   // this runs first inside, so it opens none of its own.
-  d.exec(CREATE_APP_CONFIG);
   d.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
     .run(APP_CONFIG_ENTRIES.inspector.key, JSON.stringify({ enabled: true, mode: "live" }));
+  // Even hidden features predate this install. Leave future releases unseen.
+  const seen = RELEASED_CARDS.map(card => card.id);
+  if (seen.length) {
+    d.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
+      .run(APP_CONFIG_ENTRIES.ui.key, JSON.stringify(freshUiConfigSeed(seen)));
+  }
   // A fresh install has no allowlist anyone curated, so it starts with auto-trust on and says so
   // in the row. An existing database has no such row until its operator saves a Workflows policy,
   // and reads auto-trust as off (`keepPreFieldCommandConsent`): this write is the only thing that
@@ -728,9 +746,8 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
 }
 
 /**
- * Every table and index the current schema declares, created where missing. The one row it
- * writes is a fresh database's install default (`createAppConfig`), which has to commit with
- * the first table; upgrade steps still belong in `migrate`.
+ * Every table and index the current schema declares, created where missing. Installation
+ * history and fresh defaults (`createAppConfig`) must commit with the first table.
  */
 function createSchemaObjects(d: DatabaseSync): void {
   createAppConfig(d);
@@ -1830,6 +1847,14 @@ function createSchemaObjects(d: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_workflow_runs_version_updated
       ON workflow_runs(workflow_version_id, updated_at DESC, id DESC);
 
+    -- A draft starts under conversation ownership and is claimed by one repository run.
+    CREATE TABLE IF NOT EXISTS workflow_pull_request_drafts (
+      owner_key TEXT PRIMARY KEY,
+      binding_id TEXT NOT NULL REFERENCES workflow_bindings(id) ON DELETE CASCADE,
+      run_id TEXT REFERENCES workflow_runs(id) ON DELETE CASCADE,
+      draft_json TEXT NOT NULL
+    );
+
     -- One immutable evidence snapshot, identified by (round, segment).
     --
     -- round counts REPAIR and nothing else, so max_repair_rounds compares it alone.
@@ -1890,6 +1915,17 @@ function createSchemaObjects(d: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_workflow_expired_receipts_binding
       ON workflow_expired_submission_receipts(binding_id);
+
+    -- One row per stop of a run whose session was sent the recovery note (flag
+    -- workflow-session-recovery). The primary key IS the dedupe: the same run, phase and round
+    -- can be claimed once, however often the run is re-evaluated or the daemon restarts.
+    CREATE TABLE IF NOT EXISTS workflow_recovery_notes (
+      run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+      phase TEXT NOT NULL,
+      round INTEGER NOT NULL,
+      sent_at INTEGER NOT NULL,
+      PRIMARY KEY (run_id, phase, round)
+    );
 
     CREATE TABLE IF NOT EXISTS workflow_repository_workloads (
       id TEXT PRIMARY KEY REFERENCES workflow_llm_calls(id) ON DELETE CASCADE,
@@ -2881,11 +2917,13 @@ function createSchemaObjects(d: DatabaseSync): void {
       -- Written every tick from the snapshot fetchPr already pays for, so this is the
       -- durable form of a signal that was otherwise transient, not a second poller.
       observed_head_sha  TEXT,
+      observed_head_repository TEXT,
       observed_state     TEXT,           -- OPEN | CLOSED | MERGED
       observed_at        INTEGER,
       head_ref_name      TEXT,           -- the branch the PR is opened FROM
       title              TEXT,           -- as of the last poll; NULL until one happens
       base_ref_name      TEXT,           -- the branch the PR targets, as of the last poll
+      observed_default_branch TEXT,      -- the target repository's default branch, as of the last poll
       reviewed_base_ref  TEXT,           -- the base head_sha's review was made against
       reviewed_base_sha  TEXT,           -- that base's tip, for the merge-base check
       merge_commit_sha   TEXT,           -- GitHub's merge commit once it merged
@@ -3078,6 +3116,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       control_conversation_id TEXT,
       control_cwd             TEXT,
       control_episode_id      TEXT,
+      control_surface         TEXT,
       mcp_snapshot_at         INTEGER,
       mcp_return_count        INTEGER,
       handoff                 TEXT,
@@ -4723,6 +4762,9 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "resident_runs", "control_conversation_id", "TEXT");
   addColumn(d, "resident_runs", "control_cwd", "TEXT");
   addColumn(d, "resident_runs", "control_episode_id", "TEXT");
+  // Which surface granted the run's control: 'desktop' (a Launch click) or 'cli'. NULL reads as
+  // 'desktop' on a run that has a grant, because that was the only surface before this column.
+  addColumn(d, "resident_runs", "control_surface", "TEXT");
   // When the run's MCP snapshot was taken. NULL on a run launched before snapshots existed,
   // which keeps the native MCP behaviour it launched with; set (even for an empty set) on
   // every run since, which starts exactly its snapshot.
@@ -4895,6 +4937,8 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_bindings", "session_cwd", "TEXT");
   addColumn(d, "workflow_bindings", "session_repo_root", "TEXT");
   addColumn(d, "workflow_bindings", "has_run", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "workflow_bindings", "judge_repair_policy_json", "TEXT");
+  addColumn(d, "workflow_builtin_round_limits", "judge_repair_policy_json", "TEXT");
   addColumn(d, "workflow_binding_claims", "pre_reservation_refusal", "TEXT NOT NULL DEFAULT ''");
   // Older receipts also cover cancelled captures. A key alone cannot prove acceptance.
   addColumn(d, "workflow_expired_submission_receipts", "accepted_run_id", "TEXT");
@@ -6154,6 +6198,9 @@ function migrate(d: DatabaseSync): void {
   // if one is ever wanted it belongs here, beside the ALTER, never in the CREATE block.
   addColumn(d, "inspector_prs", "title", "TEXT");
   addColumn(d, "inspector_prs", "code_rabbit_state", "TEXT");
+  // Reviewed pull request publication (schema 143). Only a GitHub observation can fill these.
+  addColumn(d, "inspector_prs", "observed_default_branch", "TEXT");
+  addColumn(d, "inspector_prs", "observed_head_repository", "TEXT");
   // Stacked pull requests. All nullable with no default. A row written before these existed
   // has no recorded base (its review counts only while the base is the default branch), no
   // merge commit, and no stack lineage - so neither stacking gate ever evaluates it.
@@ -6645,6 +6692,7 @@ function migrate(d: DatabaseSync): void {
   migrateRunIntentAdoptions(d);
   migrateSystemResidents(d);
   migrateResidentTurnOrigin(d);
+  addColumn(d, "resident_runs", "schedule_revision", "INTEGER");
   addColumn(d, "resident_runs", "handoff", "TEXT");
   addColumn(d, "resident_runs", "returned_message", "TEXT");
   addColumn(d, "resident_runs", "retained_messages", "TEXT");
@@ -6990,9 +7038,8 @@ function migrateIntentProposals(d: DatabaseSync): void {
 /**
  * Schema 135: system residents (C5 and C6 in `docs/plans/copilot/phased-plan.md`).
  *
- * - `resident_profile_overrides`: one row per system resident the operator customized, the
- *   overrides as canonical JSON (`ResidentProfileOverridesSchema`). Only system residents accept
- *   them; Reset to defaults deletes the row. `revision` counts writes of the row itself.
+ * - `resident_profile_overrides`: one row per customized built-in, stored as canonical JSON.
+ *   System residents accept full overrides. Other built-ins accept schedule-only overrides.
  * - `resident_runs.system_live_slot`: the profile id on a system resident's open run, NULL on
  *   every other run and cleared when the run ends or fails. The partial unique index is what
  *   refuses a second live run of a system resident, whichever launch path asks.
@@ -20607,11 +20654,13 @@ interface InspectorPrRow {
   merged_at: number | null;
   merge_block: string | null;
   observed_head_sha: string | null;
+  observed_head_repository?: string | null;
   observed_state: string | null;
   observed_at: number | null;
   head_ref_name: string | null;
   title: string | null;
   base_ref_name?: string | null;
+  observed_default_branch?: string | null;
   reviewed_base_ref?: string | null;
   reviewed_base_sha?: string | null;
   merge_commit_sha?: string | null;
@@ -20676,7 +20725,7 @@ function rowToInspectorPr(r: InspectorPrRow): InspectorPr {
     cwd: r.cwd,
     sessionId: r.session_id,
     noteKey: r.note_key ?? null,
-    source: r.source === "hook" || r.source === "pipeline" ? r.source : "legacy",
+    source: r.source === "hook" || r.source === "pipeline" || r.source === "workflow" ? r.source : "legacy",
     state: r.state as InspectorPrState,
     headSha: r.head_sha,
     reviewPosture: (r.review_posture as InspectorPr["reviewPosture"]) ?? null,
@@ -20697,6 +20746,8 @@ function rowToInspectorPr(r: InspectorPrRow): InspectorPr {
     headRefName: r.head_ref_name,
     title: r.title,
     baseRefName: r.base_ref_name ?? null,
+    observedDefaultBranch: r.observed_default_branch ?? null,
+    observedHeadRepository: r.observed_head_repository ?? null,
     reviewedBaseRef: r.reviewed_base_ref ?? null,
     reviewedBaseSha: r.reviewed_base_sha ?? null,
     mergeCommitSha: r.merge_commit_sha ?? null,
@@ -20798,6 +20849,8 @@ export function updateInspectorPr(
     /** Re-recorded every tick, so a retitled pull request stops being stale. */
     title?: string | null;
     baseRefName?: string | null;
+    observedDefaultBranch?: string | null;
+    observedHeadRepository?: string | null;
     /** Written beside `headSha` by a completed review. */
     reviewedBaseRef?: string | null;
     /** Written beside `reviewedBaseRef`; advanced when GitHub confirms the same merge base. */
@@ -20819,8 +20872,8 @@ export function updateInspectorPr(
               last_reviewed_at = ?, last_error = ?, fail_count = ?, last_fail_kind = ?,
               next_attempt_at = ?, last_attempt_sha = ?,
               merged_at = ?, merge_block = ?,
-              observed_head_sha = ?, observed_state = ?, observed_at = ?, head_ref_name = ?,
-              title = ?, base_ref_name = ?, reviewed_base_ref = ?, reviewed_base_sha = ?, merge_commit_sha = ?,
+              observed_head_sha = ?, observed_head_repository = ?, observed_state = ?, observed_at = ?, head_ref_name = ?,
+              title = ?, base_ref_name = ?, observed_default_branch = ?, reviewed_base_ref = ?, reviewed_base_sha = ?, merge_commit_sha = ?,
               local_review_head_sha = ?, updated_at = ?
         WHERE key = ?`,
     )
@@ -20840,11 +20893,13 @@ export function updateInspectorPr(
       next.mergedAt,
       next.mergeBlock,
       next.observedHeadSha,
+      next.observedHeadRepository ?? null,
       next.observedState,
       next.observedAt,
       next.headRefName,
       next.title,
       next.baseRefName ?? null,
+      next.observedDefaultBranch ?? null,
       next.reviewedBaseRef ?? null,
       next.reviewedBaseSha ?? null,
       next.mergeCommitSha ?? null,
@@ -21178,6 +21233,13 @@ export function getInspectorPr(key: string, db = openDb()): InspectorPr | null {
     | InspectorPrRow
     | undefined;
   return r ? rowToInspectorPr(r) : null;
+}
+
+/** Match GitHub's case-insensitive owner and repository names without guessing between ledger rows. */
+export function getInspectorPrForTarget(repository: string, number: number): InspectorPr | null {
+  const rows = openDb().prepare("SELECT * FROM inspector_prs WHERE key = ? COLLATE NOCASE LIMIT 2")
+    .all(`${repository}#${number}`) as unknown as InspectorPrRow[];
+  return rows.length === 1 ? rowToInspectorPr(rows[0]!) : null;
 }
 
 export function getInspectorReviewGrant(by: "pr" | "request", key: string): InspectorReviewGrant | null {

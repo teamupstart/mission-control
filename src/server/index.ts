@@ -3,6 +3,7 @@
 // before ./config.ts resolves STATE_DIR - move it down and the daemon would open its db
 // under a path that is about to be renamed. See migrate-state.ts.
 import "./migrate-state.ts";
+import "./service-bundle-watch.ts";
 // Next, before anything else can log: timestamps every stdout and stderr line, so daemon.log
 // can be read against a clock (issue #1843). The migration above writes nothing, and this
 // imports nothing that resolves state. See log-timestamps.ts.
@@ -17,7 +18,7 @@ import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
 import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
-import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { CopilotSupervisor } from "./copilot/supervisor.ts";
 import { CopilotMemory } from "./copilot/memory.ts";
 import { readCopilotMemorySettings } from "./copilot/settings.ts";
@@ -154,7 +155,7 @@ import { ScheduleManager } from "./schedules/manager.ts";
 import { ResidentManager } from "./residents/manager.ts";
 import { ResidentRecovery } from "./residents/recovery.ts";
 import { transferForSource } from "./session-transfers/store.ts";
-import { builtinResidentsForFallbackPreview } from "./residents/builtin-residents.ts";
+import { BUILTIN_RESIDENTS } from "./residents/builtin-residents.ts";
 import { listLiveResidentProfiles, reconcileBuiltinResidentProfiles } from "./residents/store.ts";
 import { ResidentMcpCatalogCache, readGlobalMcp } from "./residents/mcp-catalog.ts";
 import { startScheduleManager } from "./schedules/loop.ts";
@@ -314,20 +315,16 @@ setInterval(reconcileManagedResumeResources, 30_000).unref();
 // Install this build's built-in residents before the Registry reads the profile catalog, so the
 // first snapshot already carries them and an upgrade's new revision. A failure costs the
 // built-ins, never startup: operator profiles are untouched by it.
-let builtinResidentFallbackPreview: boolean | undefined;
 const installBuiltinResidents = () => {
-  const enabled = featureEnabled(RESIDENT_MODEL_FALLBACK_FLAG_ID);
-  if (builtinResidentFallbackPreview === enabled) return false;
   try {
-    reconcileBuiltinResidentProfiles(builtinResidentsForFallbackPreview(enabled), Date.now());
-    builtinResidentFallbackPreview = enabled;
+    reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, Date.now());
     return true;
   } catch (error) {
     console.error("[residents] could not install the built-in resident profiles:", error);
     return false;
   }
 };
-installBuiltinResidents();
+let builtinResidentsInstalled = installBuiltinResidents();
 const registry = new Registry();
 // The outcome ledger reads the live transcript-correction flag at completion, from either
 // writer of `done`, and keeps its durable correction rows for 180 days.
@@ -360,11 +357,13 @@ const seedInbox = () => {
 const stopFeatureFlags = onFeatureFlagsChanged((config) => {
   registry.emitFeatureFlags(config);
   seedInbox();
-  // Preview flags can change a built-in's settings or add or remove it from the catalog.
+  // Retry a failed installation on the next notification. Once installed, flags
+  // only change catalog visibility, never the shipped settings.
+  const recovered = !builtinResidentsInstalled && installBuiltinResidents();
+  if (recovered) builtinResidentsInstalled = true;
   const available = featureEnabled(BUG_FIX_INSPECTOR_FLAG_ID);
   const copilot = featureEnabled(COPILOT_FLAG_ID);
-  const installed = installBuiltinResidents();
-  if (installed || available !== inspectorAvailable || copilot !== copilotAvailable) {
+  if (recovered || available !== inspectorAvailable || copilot !== copilotAvailable) {
     inspectorAvailable = available;
     copilotAvailable = copilot;
     registry.replaceResidentProfiles(listLiveResidentProfiles());
@@ -721,6 +720,10 @@ const worktreeOperations = new WorktreeOperationsService(worktrees, {
 // other's store. The guard hands back only a reason string or null.
 let ensembles: EnsembleManager;
 const workflows = new WorkflowManager(registry, personas.store, {
+  // The hidden recovery note rides the composer's outbox; the question it prompts is withdrawn
+  // through the review manager once the run moves on (`workflow-session-recovery`).
+  recoveryNoteOutbox: () => pendingTurns,
+  recoveryReviews: () => reviews,
   trackCiFailures: () => getForemanConfig().trackCiFailures,
   afterWorkSkills,
   queueManager: queues,
@@ -766,12 +769,16 @@ tasks.registerWorkflowEvidenceEligibility((task) =>
 tasks.registerWorkflowNames((workflowId) => workflows.workflowName(workflowId));
 // A task's dispatch Persona: creation, editing and launch all read the Library through this.
 tasks.registerPersonaLookup((id) => personas.store.getPersona(id));
+// Reports own durable Inbox notices, including a resident's change of native MCP sources.
+// The first snapshot after a restart carries the reports still waiting to be read.
+const reports = new ReportManager(registry, { announcements: inboxAnnouncer, replies });
 // Resident profiles and the one resident launch path. It creates its tasks through
 // `TaskManager.create` with the resident capability, and the dispatcher asks it for each
 // resident's standing instructions, so both directions are installed here, after both exist.
 // Its startup reconciliation writes durable rows and starts after the port is won, below.
 const residents = new ResidentManager({
   refreshOpening: key => registry.refreshPendingTurns(key),
+  postNotice: notice => { reports.postNotice(notice); },
   registry,
   createTask: (input, internal) => tasks.create(input, internal, RESIDENT_LAUNCH_TASK_CREATE),
   persona: (id) => personas.store.getPersona(id),
@@ -1184,10 +1191,6 @@ fileComments.start();
 const fileCommentWalkthrough = createFileCommentWalkthrough(registry, pendingTurns);
 // Sending a comment is the request to deliver it: there is no separate Start step.
 fileComments.onQueued((sessionId) => fileCommentWalkthrough.onQueued(sessionId));
-// Agent reports. The one owner of the `reports` table; it hands every report still waiting to be
-// read to the registry now, so the first snapshot after a restart carries them. It reads session
-// events only to stamp how a new report is announced; a session leaving never clears a report.
-const reports = new ReportManager(registry, { announcements: inboxAnnouncer, replies });
 // The one-time "skills are no longer installed globally" notice (session-scoped-skills) is a
 // report Mission Control posts itself. A cleanup at startup, before this point, is raised now.
 setGlobalSkillCleanupNoticeSink((notice) => {

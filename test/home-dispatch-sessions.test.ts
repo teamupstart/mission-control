@@ -100,6 +100,8 @@ test("dispatchIntentFor ignores work that is only about Mission Control", () => 
   assert.equal(f("Fix the Mission Control backlog view"), null);
   assert.equal(f("Run the redesign as a task in Mission Control"), "now", "an explicit hand-off still matches");
   assert.equal(f("Put this on the Mission Control backlog"), "backlog", "on, as the backlog's destination");
+  assert.equal(f("Put this on Mission Control\u2019s backlog"), "backlog", "curly possessive");
+  assert.equal(f("Put this on Mission Control's backlog"), "backlog", "straight possessive");
   assert.equal(f("Work on the Mission Control backlog view"), null, "on without a filing verb is app work");
   assert.equal(f("Use Mission Control to run this"), "now", "an explicit use-to hand-off");
   assert.equal(f("Use Mission Control and run the tests"), null, "use without to is not a hand-off");

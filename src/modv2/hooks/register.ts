@@ -26,6 +26,7 @@ import { dispatchIntentFor } from "@shared/home-dispatch.ts";
 import { intentNudge } from "../../mod/flows/tool.ts";
 import { HEADLESS_SHORTCUTS, type ShortcutTarget } from "@shared/headless-shortcuts.ts";
 import { CONTROL_DISPATCH_COMMAND, LAUNCHER_COMMAND, parseLauncherCommand, registrationFailedLine } from "./launcher-command.ts";
+import type { CardElements } from "./launcher-card.ts";
 import type { LauncherElements } from "./launcher-draw.ts";
 import { isPersonReply } from "./launcher-tool.ts";
 import {
@@ -39,6 +40,7 @@ import {
   launcherSubmit,
   launcherTool,
   launcherToolReady,
+  renderToolCard,
   renderLauncherBand,
   renderLauncherPicker,
   startLauncher,
@@ -463,6 +465,20 @@ export function register(on: On, options: PluginOptions): void {
 
   // The run comes after the person's permission: a first call proposes, a confirm files.
   on("tool.run", { tool: LAUNCHER_TOOL_ID }, async ($, e) => ({ result: await launcherTool($, e as unknown as Record<string, unknown>) }));
+
+  // A display-only card for the call's row; anything it cannot read leaves the row as Claude Code draws it.
+  on("ui.render", { component: "ToolUse" }, async ($, e, next) => {
+    if (e.props.tool !== LAUNCHER_TOOL_ID) return next(e);
+    const drawn = await renderToolCard($, $.ui.resolve(e) as unknown as CardElements, {
+      toolUseId: e.props.tool_use_id,
+      input: e.props.input,
+      output: e.props.output,
+      isRunning: e.props.isRunning,
+      isErrored: e.props.isErrored,
+      isExpanded: e.props.isExpanded === true,
+    }).catch(() => null);
+    return drawn ?? next(e);
+  });
 
   on("command.run", { command: LAUNCHER_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : ""));
   on("command.run", { command: CONTROL_DISPATCH_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : "", false));

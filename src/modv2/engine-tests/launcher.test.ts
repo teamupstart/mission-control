@@ -656,10 +656,10 @@ test("ctrl+x a cycles the open chip's Agent from the prompt, and the task is fil
   await clock.settle();
   expect(await ui.find({ type: "Text", text: /GPT-6\.2 Sol|Codex/ })).toBeDefined();
   // Changing the agent starts the model again from that agent's default.
-  expect(await ui.find({ type: "Text", text: /Default \(GPT-6\.2 Sol\) · 1 of 10/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Default \(GPT-6\.2 Sol\) · 1 of 11/ })).toBeDefined();
   await $.command.run({ command: "mission-key-model", args: "" });
   await clock.settle();
-  expect(await ui.find({ type: "Text", text: /GPT-6\.2 Astra · 2 of 10/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /GPT-6\.2 Astra · 2 of 11/ })).toBeDefined();
 
   await send($, prompt, "the retry test flakes on CI");
   await clock.settle();
@@ -811,4 +811,109 @@ test("clicking More opens Task details", async ($, on) => {
   await clock.settle();
   expect(seen.opened).toContain("mission-controller-task");
   await ui.unmount();
+});
+
+// The tool-call card (`task-proposal-card`): what `launcherTool` records for the transcript row, and how the
+// registered `ui.render` hook draws it or leaves the row alone. The card's own wording is covered by
+// `test/modv2-launcher-card.test.ts`; these drive the real tool and hook.
+const CARD_ON = { ...REGISTRATION, dispatchCard: true };
+const FIRST = { brief: "the retry test flakes", title: "Fix flaky retry test", kind: "bugfix", context: "poller.ts line 40" };
+const row = (id: string, input: Record<string, unknown>, over: Record<string, unknown> = {}) => ({
+  plugin: "mission-controller",
+  surface: "terminal",
+  component: "ToolUse",
+  requestId: id,
+  props: { tool_use_id: id, tool: TOOL, input, isRunning: false, isErrored: false, isInterrupted: false, isExpanded: false, ...over },
+});
+/** The first call, the person's reply and the confirm, as Claude runs them; answers each call's text. */
+async function runFlow($, clock, ids: [string, string] = ["toolu_1", "toolu_2"]) {
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const proposed = resultText(await $.tool.run({ tool: TOOL, tool_use_id: ids[0], ...FIRST }));
+  await $.prompt.submit({ text: "yes", origin: { kind: "composer" } });
+  const confirmed = resultText(await $.tool.run({ tool: TOOL, tool_use_id: ids[1], confirm: "mc-1" }));
+  await clock.settle();
+  return { proposed, confirmed };
+}
+const drawn = async ($, props, pattern) => {
+  const ui = await $.ui.mount(props);
+  const found = await ui.find({ type: "Text", text: pattern });
+  await ui.unmount();
+  return found !== undefined;
+};
+
+test("with the card preview on, the tool records the proposal by code and each call by id, and answers as before", async ($, on) => {
+  const { clock, seen } = world(on, CARD_ON);
+  promptEnters(on);
+  const { proposed, confirmed } = await runFlow($, clock);
+  expect(proposed).toMatch(/^Not created yet\./);
+  expect(proposed).toContain('call start_dispatch with only confirm: "mc-1"');
+  expect(confirmed).toMatch(/Started|started/);
+  expect(seen.posts.some((post) => post.path === "/dispatch/drafts")).toBe(true);
+  // The first row draws from the proposal recorded under its id, the confirm row from the one recorded under its code.
+  expect(await drawn($, row("toolu_1", { ...FIRST }, { output: proposed }), /Proposed a bugfix task: Fix flaky retry test\./)).toBe(true);
+  expect(await drawn($, row("toolu_2", { confirm: "mc-1" }, { output: confirmed }), /Started bugfix task: Fix flaky retry test/)).toBe(true);
+  expect(await drawn($, row("toolu_2", { confirm: "mc-1" }, { isRunning: true }), /Starting your bugfix task\.\.\./)).toBe(true);
+});
+
+test("with the card preview off, nothing is recorded and the answers are the same text", async ($, on) => {
+  const { clock } = world(on, REGISTRATION);
+  promptEnters(on);
+  const off = await runFlow($, clock);
+  // Same call on the same data with the preview on, in its own world below, must answer these exact strings.
+  expect(off.proposed).toMatch(/^Not created yet\./);
+  expect(await drawn($, row("toolu_1", { ...FIRST }, { output: off.proposed }), /Proposed a/)).toBe(false);
+  expect(await drawn($, row("toolu_2", { confirm: "mc-1" }, { output: off.confirmed }), /Started bugfix task/)).toBe(false);
+  expectedOff.current = off;
+});
+const expectedOff = { current: null };
+
+test("the answers are byte for byte the same with the preview on and off", async ($, on) => {
+  const { clock } = world(on, CARD_ON);
+  promptEnters(on);
+  const on_ = await runFlow($, clock);
+  if (expectedOff.current === null) throw new Error("the preview-off test must run first");
+  expect(on_.proposed).toBe(expectedOff.current.proposed);
+  expect(on_.confirmed).toBe(expectedOff.current.confirmed);
+});
+
+test("a refused confirm is recorded as refused and its row reads as an error", async ($, on) => {
+  const { clock } = world(on, CARD_ON);
+  promptEnters(on);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const proposed = resultText(await $.tool.run({ tool: TOOL, tool_use_id: "toolu_1", ...FIRST }));
+  // Before any reply: refused, nothing created.
+  const tooSoon = resultText(await $.tool.run({ tool: TOOL, tool_use_id: "toolu_2", confirm: "mc-1" }));
+  expect(tooSoon).toMatch(/has not replied/);
+  expect(await drawn($, row("toolu_2", { confirm: "mc-1" }, { output: tooSoon }), /Could not start the bugfix task: The person has not replied/)).toBe(true);
+  // A wrong code: refused, and it names no proposal, so the row stays as it is.
+  const wrong = resultText(await $.tool.run({ tool: TOOL, tool_use_id: "toolu_3", confirm: "mc-0" }));
+  expect(wrong).toMatch(/not the latest proposal/);
+  expect(await drawn($, row("toolu_3", { confirm: "mc-0" }, { output: wrong }), /Started|Starting|Proposed/)).toBe(false);
+  expect(proposed).toMatch(/^Not created yet\./);
+});
+
+test("the ToolUse hook leaves other tools, the preview off, ctrl+o and a card that cannot read the row to the default row", async ($, on) => {
+  const { clock } = world(on, CARD_ON);
+  promptEnters(on);
+  const { proposed } = await runFlow($, clock);
+  const card = /Proposed a bugfix task/;
+  expect(await drawn($, row("toolu_1", { ...FIRST }, { output: proposed }), card)).toBe(true);
+  // Another tool is never drawn as a card, even with the same input.
+  expect(await drawn($, row("toolu_1", { ...FIRST }, { output: proposed, tool: "mcp__other__thing" }), card)).toBe(false);
+  // ctrl+o and --verbose draw the raw row.
+  expect(await drawn($, row("toolu_1", { ...FIRST }, { output: proposed, isExpanded: true }), card)).toBe(false);
+  // Input of an unexpected shape throws nothing and draws the default row.
+  for (const input of [null, "text", [], {}, { brief: 7 }]) {
+    expect(await drawn($, row("toolu_9", input, { output: proposed }), card)).toBe(false);
+  }
+});
+
+test("with the preview off the ToolUse hook leaves a start_dispatch row to the default", async ($, on) => {
+  const { clock } = world(on, REGISTRATION);
+  promptEnters(on);
+  const { proposed } = await runFlow($, clock);
+  expect(await drawn($, row("toolu_1", { ...FIRST }, { output: proposed }), /Proposed a bugfix task|Preparing a/)).toBe(false);
+  expect(await drawn($, row("toolu_1", { ...FIRST }, { isRunning: true }), /Preparing a/)).toBe(false);
 });

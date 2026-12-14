@@ -61,6 +61,7 @@ Mission Control's product reference is organized by feature below.
 - [Feature flags](feature-flags.md): flag core, live gates and the three-release lifecycle.
 - [Background service](background-service.md): run the daemon and Foreman as per-user launchd jobs so headless mode works with the app closed.
 - [Claude-session control](headless-mode.md): setup, diagnostics and recovery for the headless preview, and the v2 mod that setup installs in place of v1.
+- [mctl command line](cli.md): the reference for `mctl ls` and the rules every `mctl` command follows.
 - [Desktop shell and packaging](desktop-and-packaging.md)
 - [Owned runtimes and integration repair](owned-runtimes.md)
 - [Signed release production and verification](release-verification.md)

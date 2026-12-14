@@ -16,7 +16,7 @@ import type { SpokenName } from "@shared/voice-names.ts";
 import { answeringCallSign } from "@shared/voice-practice.ts";
 import { voiceStateStore } from "./voice/state.ts";
 import { getUiConfig, onUiConfigChanged, storedVoiceUi, voiceIndicatorVersion } from "./ui-config.ts";
-import { computeInboxFigures, type DaemonInboxFigures, type InboxFiguresInputs } from "./inbox-figures.ts";
+import { computeInboxFigures, sessionsHoldingAsks, type DaemonInboxFigures, type InboxFiguresInputs } from "./inbox-figures.ts";
 import { listAttentionDismissals } from "./attention-dismissals.ts";
 import { listAttentionSnoozes } from "./attention-snoozes.ts";
 import type { Stall } from "@shared/stall.ts";
@@ -1839,6 +1839,11 @@ export class Registry extends EventEmitter {
     }
     this.inboxFiguresMemo = { figures };
     return figures;
+  }
+
+  /** The sessions holding an open attention-inbox item right now: what `mctl ls` marks as needing the operator. */
+  sessionsNeedingYou(): ReadonlySet<string> {
+    return sessionsHoldingAsks(this.inboxFiguresInputs());
   }
 
   private inboxFiguresInputs(): InboxFiguresInputs {

@@ -17,6 +17,7 @@
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { ZodType } from "zod";
+import { SessionListSchema } from "../../src/shared/home-dispatch-sessions.ts";
 import { DispatchIntentAdoptSchema, DispatchIntentStopAskingSchema, IntentEditSchema } from "../../src/shared/protocol.ts";
 import {
   HOME_DISPATCH_ROUTES,
@@ -267,6 +268,7 @@ const CANNED_INTENT_CHANGE = {
 /** One canned, schema-valid reply for every `/dispatch/*` route. */
 export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "POST /dispatch/sessions": json(CANNED_REGISTRATION),
+  "GET /dispatch/sessions": json({ sessions: [] }),
   "GET /dispatch/inbox": json(CANNED_INBOX),
   "POST /dispatch/answers": json(CANNED_RECEIPT),
   "GET /dispatch/config": json(CANNED_CONFIG),
@@ -303,6 +305,7 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
 /** The response each route's canned reply must satisfy; the stream has none. */
 export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "POST /dispatch/sessions": HomeSessionRegistrationAnswerSchema,
+  "GET /dispatch/sessions": SessionListSchema,
   "GET /dispatch/inbox": HomeDispatchInboxSchema,
   "POST /dispatch/answers": HomeDispatchReceiptSchema,
   "GET /dispatch/config": HomeDispatchConfigSchema,

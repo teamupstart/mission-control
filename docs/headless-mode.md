@@ -197,7 +197,7 @@ Notices are the toasts above and the inbox pane opening itself for a new ask. Th
 
 The poller runs while the banner or notices are shown. It compares and remembers every change either way, so turning notices on later announces only what changes afterwards and never replays what came while they were off.
 
-In a terminal of the [Herdr app](herdr-app.md) whose Mission Control panels are installed (the daemon's registration answer says `herdrAppBoard`), the session draws no inbox pane of its own, because the panels list the same sessions in the same window. `/mission-control-inbox` and `/mission-control-focus` say so instead of opening one, and the pane returns if the panels are removed or the preview is turned off.
+In a terminal of the [Herdr app](herdr-app.md) whose Mission Control panels are installed (the daemon's registration answer says `herdrAppBoard`), the session draws no inbox pane of its own, because the panels list the same sessions in the same window. `/mission-control-inbox` and `/mission-control-focus` say so instead of opening one, and the pane returns if the panels are removed or Headless mode is turned off.
 
 ## The v2 mod's inbox pane
 

@@ -103,7 +103,7 @@ const FILLED = new Set([
   "/dispatch/tasks/:taskId/intent-stop-asking",
   "/dispatch/tasks/:taskId/adopt-intent",
   "/dispatch/workflow-fixes",
-  // The Herdr app's panels: 404 while `herdr-workers` is off, never 501.
+  // The Herdr app's panels: 404 while `headless-mode` is off, never 501.
   "/dispatch/herdr/tree",
   "/dispatch/herdr/answers",
   "/dispatch/herdr/requests/:reviewId",
@@ -139,34 +139,24 @@ test("a flag change takes effect on the next request, in both directions, with n
 });
 
 
-test("the Herdr app routes need the herdr-workers preview on top of headless mode, read on each request", async () => {
+test("the Herdr app routes follow headless mode alone, read on each request", async () => {
   const herdr = HOME_DISPATCH_ROUTES.filter((r) => r.path.startsWith("/dispatch/herdr/"));
   assert.equal(herdr.length, 6);
-  const setHerdr = (enabled: boolean) => assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "herdr-workers", enabled }).ok, true);
 
-  setFlag(true);
-  setHerdr(false);
+  setFlag(false);
   for (const route of herdr) {
     const res = await call(route, authed);
     assert.equal(res.status, 404, route.method + " " + route.path);
-    assert.deepEqual(await res.json(), { error: "This feature is disabled.", feature: "herdr-workers" });
+    assert.deepEqual(await res.json(), { error: "This feature is disabled.", feature: "headless-mode" });
   }
-  assert.notEqual((await call({ method: "GET", path: "/dispatch/inbox" }, authed)).status, 404, "the rest of headless mode is unaffected");
 
-  setHerdr(true);
+  setFlag(true);
   for (const route of herdr) {
-    // A route can still answer 404 for what it was asked about (no such request); it must not be the preview's.
+    // A route can still answer 404 for what it was asked about (no such request); it must not be the flag's.
     const body = (await (await call(route, authed)).json().catch(() => ({}))) as { feature?: string };
-    assert.notEqual(body.feature, "herdr-workers", route.method + " " + route.path);
+    assert.notEqual(body.feature, "headless-mode", route.method + " " + route.path);
+    assert.equal((await call(route, loopback)).status, 401, route.path + " still needs the token");
   }
-  for (const route of herdr) assert.equal((await call(route, loopback)).status, 401, route.path + " still needs the token");
-
-  // Headless mode off wins: the group answers its own disabled 404 first.
-  setFlag(false);
-  const off = await call(herdr[0]!, authed);
-  assert.equal(off.status, 404);
-  assert.equal(((await off.json()) as { feature: string }).feature, "headless-mode");
-  setHerdr(false);
 });
 
 test("the pane extras routes and their capability follow headless mode alone", async () => {

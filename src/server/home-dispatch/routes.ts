@@ -1,5 +1,5 @@
 import type { Hono, MiddlewareHandler } from "hono";
-import { HEADLESS_MODE_FLAG_ID, HERDR_WORKERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { checkToken } from "../auth.ts";
 import { requireFeature } from "../feature-flags/index.ts";
 import { catalogHandler } from "./catalog.ts";
@@ -47,9 +47,6 @@ export function registerHomeDispatchRoutes(
     await next();
   };
   app.use("/dispatch/*", requireLoopback, requireFeature(HEADLESS_MODE_FLAG_ID), requireToken);
-
-  // The Herdr app's panels: a preview of their own on top of Headless mode, read for each request.
-  app.use("/dispatch/herdr/*", requireFeature(HERDR_WORKERS_FLAG_ID));
 
   app.post("/dispatch/sessions", registerSessionHandler(deps));
   app.get("/dispatch/sessions", sessionListHandler(deps));

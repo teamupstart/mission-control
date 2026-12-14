@@ -31,7 +31,7 @@ import { dispatchOptionsFor } from "./options.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
 // The Herdr app's panels reach Mission Control through these routes, by `mctl herdr`. They are
-// behind `herdr-workers` and, through the group they sit in, `headless-mode` (`routes.ts`).
+// behind `headless-mode`, through the group they sit in (`routes.ts`).
 
 /** The tree as `GET /dispatch/herdr/tree` serves it, read as `mctl get tasks --all` reads the inbox. */
 export function currentHerdrTree(deps: HomeDispatchDeps, terminals: HerdrBoardTerminals, seq = 0) {

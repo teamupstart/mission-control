@@ -21,7 +21,7 @@ import { registrationCounts, registrationGlobal } from "./inbox.ts";
 import { launcherPromptSetting, shouldOfferLauncher } from "./launcher.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { TASK_PROPOSAL_CARD_FLAG } from "@shared/task-proposal-card.ts";
-import { HEADLESS_MODE_FLAG_ID, HERDR_WORKERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { defaultHomeDeps, herdrPanelsStatus } from "../herdr-panels/status.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
@@ -353,7 +353,7 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
     launcherMenu: featureEnabled(HEADLESS_MODE_FLAG_ID),
     keyboardShortcuts: featureEnabled(HEADLESS_MODE_FLAG_ID),
     dispatchCard: featureEnabled(HEADLESS_MODE_FLAG_ID) && featureEnabled(TASK_PROPOSAL_CARD_FLAG),
-    herdrAppBoard: featureEnabled(HERDR_WORKERS_FLAG_ID) && herdrPanelsStatus(defaultHomeDeps()).installed,
+    herdrAppBoard: featureEnabled(HEADLESS_MODE_FLAG_ID) && herdrPanelsStatus(defaultHomeDeps()).installed,
     counts,
     global,
     daemonVersion: SERVICE_VERSION,

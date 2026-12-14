@@ -94,7 +94,7 @@ const TROUBLE = {
   "no-run": ["mctl couldn't start.", "Run mctl doctor in a terminal, then run Setup again."],
   unreachable: ["Mission Control isn't running.", "Open it and this panel fills in on its own."],
   token: ["Mission Control didn't accept mctl.", "Run mctl doctor in a terminal."],
-  "preview-off": ["Mission Control in the Herdr app is off.", "Turn it on in Mission Control's feature flags."],
+  "preview-off": ["Headless mode is off.", "Turn it on in Mission Control's feature flags."],
   unreadable: ["These panels and Mission Control are out of step.", "Run Setup in Mission Control again."],
 };
 

@@ -56,8 +56,7 @@ test("every failure is a reason on stdout for the mod and a sentence on stderr f
   const cases: Array<[string, Answer, string, RegExp]> = [
     ["down", new Error("ECONNREFUSED"), "unreachable", /did not answer/],
     ["token", { status: 401, body: { error: "unauthorized" } }, "token", /refused the token/],
-    ["preview off", { status: 404, body: { error: "off", feature: "herdr-workers" } }, "preview-off", /herdr-workers preview is off/],
-    ["headless off", { status: 404, body: { error: "off", feature: "headless-mode" } }, "preview-off", /headless-mode preview is off/],
+        ["headless off", { status: 404, body: { error: "off", feature: "headless-mode" } }, "preview-off", /headless-mode preview is off/],
     ["server error", { status: 500, body: { error: "boom" } }, "other", /boom/],
     ["no words", { status: 502 }, "other", /HTTP 502/],
     ["not a tree", { status: 200, body: { seq: "x" } }, "unreadable", /not one this mctl reads/],

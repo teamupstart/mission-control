@@ -389,7 +389,7 @@ test("the mctl wrapper carries the dev port and home and drops an inherited toke
 test("--herdr-app turns on the preview, routes Claude to the Herdr app, then installs the panels, in order", () => {
   const steps = herdrAppSteps();
   assert.deepEqual(steps.map((step) => step.path), ["/api/feature-flags", "/api/harnesses/config", "/api/setup/service"]);
-  assert.deepEqual(steps[0]?.body, { kind: "flag", id: "herdr-workers", enabled: true });
+  assert.deepEqual(steps[0]?.body, { kind: "flag", id: "headless-mode", enabled: true });
   assert.deepEqual(steps[1]?.body, { terminalBackend: { claude: "herdr-app" } });
   assert.deepEqual(steps[2]?.body, { service: "herdr-app-layout" });
   assert.ok(steps[2]?.label.includes(HERDR_APP_LABEL));

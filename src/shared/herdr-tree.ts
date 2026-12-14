@@ -171,7 +171,7 @@ export type HerdrOpenResult = z.infer<typeof HerdrOpenResultSchema>;
  * person what to do, never `mctl`'s own error text.
  * - `unreachable`: no daemon answered.
  * - `token`: the daemon refused `mctl`'s token.
- * - `preview-off`: `herdr-workers` (or Headless mode) is off.
+ * - `preview-off`: Headless mode is off.
  * - `unreadable`: the daemon answered with something this `mctl` cannot read (versions apart).
  * - `other`: anything else; the message says what.
  */

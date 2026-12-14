@@ -119,7 +119,7 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
    */
   dispatchCard: z.boolean().optional(),
   /**
-   * Whether the Mission Control panels are installed in the Herdr app with the `herdr-workers` preview on, so
+   * Whether the Mission Control panels are installed in the Herdr app with Headless mode on, so
    * a session running in a Herdr app terminal shows its sessions there and draws no inbox pane
    * (`boardReplacesInbox`). Optional so an older daemon's answer still parses; absent means off.
    */
@@ -1075,7 +1075,7 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "POST", path: "/dispatch/tasks/:taskId/adopt-intent", owner: "editable-intent" },
   // Run one fix a blocked workflow run offered in the inbox (`run.fixes`).
   { method: "POST", path: "/dispatch/workflow-fixes", owner: "workflow-fixes" },
-  // The Herdr app's panels (docs/plans/herdr-app-headless): gated by the `herdr-workers` preview as well.
+  // The Herdr app's panels (docs/plans/herdr-app-headless): gated by Headless mode like the rest.
   { method: "GET", path: "/dispatch/herdr/tree", owner: "herdr-app" },
   { method: "POST", path: "/dispatch/herdr/answers", owner: "herdr-app" },
   { method: "GET", path: "/dispatch/herdr/requests/:reviewId", owner: "herdr-app" },

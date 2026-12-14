@@ -70,7 +70,7 @@ selected agent in the directory you ran this from. Leaving the agent stops them.
 app is untouched.
 
   --<agent> The agent to open: ${agentFlags()}. Defaults to --${DEFAULT_AGENT}.
-  --herdr-app Also turn on Mission Control in the Herdr app, send Claude workers to the Herdr app, and add this
+  --herdr-app Also turn on Headless mode, send Claude workers to the Herdr app, and add this
             stack's "Mission Control (${HERDR_APP_LABEL})" profile to the Herdr app's Mission Control panels.
             Switch the app to its Mission Control layout, then pick ${HERDR_APP_LABEL} in the status bar.
   --fresh   Delete ${STATE_DIR_NAME}/ first and start from an empty fleet.
@@ -194,7 +194,7 @@ export function mctlWrapper(repoRoot, port, paths, node = process.execPath) {
  */
 export function herdrAppSteps() {
   return [
-    { label: "turn on Mission Control in the Herdr app", method: "PUT", path: "/api/feature-flags", body: { kind: "flag", id: "herdr-workers", enabled: true } },
+    { label: "turn on Headless mode", method: "PUT", path: "/api/feature-flags", body: { kind: "flag", id: "headless-mode", enabled: true } },
     { label: "send Claude workers to the Herdr app", method: "PUT", path: "/api/harnesses/config", body: { terminalBackend: { claude: "herdr-app" } } },
     { label: `add the Mission Control (${HERDR_APP_LABEL}) panels`, method: "POST", path: "/api/setup/service", body: { service: "herdr-app-layout" } },
   ];

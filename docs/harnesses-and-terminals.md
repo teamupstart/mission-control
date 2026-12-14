@@ -315,7 +315,7 @@ the `terminals` domain. Which sessions are shown while it is off is defined in
 
 ## Herdr app
 
-The Herdr app (`herdr-app`, with herdr-core `herdr-core`) is a separate terminal target from the `herdr` multiplexer below. It is offered only while the `herdr-workers` preview is on, and its Mission Control panels, routes and `mctl herdr` are described in [Mission Control in the Herdr app](herdr-app.md).
+The Herdr app (`herdr-app`, with herdr-core `herdr-core`) is a separate terminal target from the `herdr` multiplexer below. It is offered only while Headless mode is on, and its Mission Control panels, routes and `mctl herdr` are described in [Mission Control in the Herdr app](herdr-app.md).
 
 ## Herdr
 

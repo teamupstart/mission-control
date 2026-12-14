@@ -61,6 +61,7 @@
     "build:modv2": "node --import tsx scripts/build-modv2.ts",
     "dev:modv2": "node --import tsx scripts/build-modv2.ts --watch",
     "dev:headless-mode": "node scripts/dev-headless-mode.mjs",
+    "herdr:install": "node --import tsx scripts/install-herdr-panels.ts",
     "test:mod": "node scripts/test-mod-engine.mjs",
     "test:modv2": "node scripts/test-modv2-engine.mjs",
     "mctl": "tsx src/cli/main.ts",

@@ -1,5 +1,5 @@
 // The Herdr app's board routes: the tree, the board's answers, a request's text and opening a
-// session. Each is behind `herdr-workers` as well as `headless-mode` (`home-dispatch-routes.test.ts`
+// session. Each is behind `headless-mode` (`home-dispatch-routes.test.ts`
 // pins the gate); this file pins what they serve.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -40,9 +40,7 @@ const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken(), "con
 const cliHeaders = { ...headers, "x-harness-surface": "cli" };
 
 beforeEach(() => {
-  for (const id of ["headless-mode", "herdr-workers"]) {
-    assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id, enabled: true }).ok, true);
-  }
+  assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "headless-mode", enabled: true }).ok, true);
 });
 
 const QUESTION: PlanDecision = { id: "q", question: "Keep or delete?", options: [{ id: "keep", label: "Keep" }, { id: "del", label: "Delete" }] };
@@ -261,7 +259,7 @@ test("opening refuses with a reason: no session, nothing to show, a focus the ap
 
 // ---- registration ----------------------------------------------------------------------
 
-test("registration says whether the panels are installed, only with the preview on, from the Herdr app home named by the environment", async () => {
+test("registration says whether the panels are installed, only with Headless mode on, from the Herdr app home named by the environment", async () => {
   const appHome = join(home, "herdr-app-home");
   const previous = process.env.HERDR_APP_HOME;
   process.env.HERDR_APP_HOME = appHome; // a scratch home: the operator's is never read
@@ -289,10 +287,8 @@ test("registration says whether the panels are installed, only with the preview 
     writeFileSync(join(appHome, "keys.json"), fixture("keys.json"));
     const installed = installHerdrPanels({ env: process.env, home: "/unused", mctlArgv: () => ["/bin/mctl"], boardKey: () => "k".repeat(64), panelMods });
     assert.equal(installed.ok, true, JSON.stringify(installed));
-    assert.equal(await register(), true, "installed with the preview on");
+    assert.equal(await register(), true, "installed with Headless mode on");
 
-    assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "herdr-workers", enabled: false }).ok, true);
-    assert.equal(await register(), false, "installed, but the preview is off");
   } finally {
     if (previous === undefined) delete process.env.HERDR_APP_HOME;
     else process.env.HERDR_APP_HOME = previous;

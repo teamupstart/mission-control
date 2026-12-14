@@ -61,9 +61,7 @@ let dispatched: string[] = [];
 let dispatchResult: { ok: true } | { ok: false; error: string } = { ok: true };
 
 beforeEach(() => {
-  for (const id of ["headless-mode", "herdr-workers"]) {
-    assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id, enabled: true }).ok, true);
-  }
+  assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "headless-mode", enabled: true }).ok, true);
   patchWorkflowPolicy({ autoTrustRepos: false, repoAllowlist: [] });
   mock.restoreAll();
   dispatched = [];

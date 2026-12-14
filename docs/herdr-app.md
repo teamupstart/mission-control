@@ -5,10 +5,9 @@ terminals run in herdr-core, `hc`): requests are answered from an Inbox panel, t
 from a Sessions panel, tasks are filed from a dialog, and the daemon and Foreman status is always
 in view. Mission Control stays the one place decisions are made and the Herdr app is the surface.
 
-It needs two preview flags, both off by default (see [Feature flags](feature-flags.md)):
-**Headless mode** (`headless-mode`) and **Mission Control in the Herdr app** (`herdr-workers`). With
-`herdr-workers` off, every route below answers 404, the Herdr app is not offered as a terminal, and
-Setup draws no panels row.
+It has no flag of its own: it ships with **Headless mode** (`headless-mode`, a preview that is off by
+default; see [Feature flags](feature-flags.md)). With Headless mode off, every route below answers 404,
+the Herdr app is not offered as a terminal, and Setup draws no panels row.
 
 ## Who does what
 
@@ -29,12 +28,15 @@ pane. Mission Control chooses the space and tab ids it launches into, because th
 to know the address of what it made at the moment it made it. A session ends by ending every
 terminal labelled with its space, which works with the app's window closed. Pick it per harness in
 **Settings > Terminals**, or leave the default. Setup lists `herdr-app` and `herdr-core` in the
-Terminals family only while `herdr-workers` is on.
+Terminals family only while Headless mode is on.
 
 ## The panels
 
 Setup's **Herdr app** service (`herdr-app-layout`, button **Add the Mission Control panels**)
-writes the panels into the Herdr app's home, `HERDR_APP_HOME` or `~/.config/herdr-app`:
+writes the panels into the Herdr app's home, `HERDR_APP_HOME` or `~/.config/herdr-app`. From a
+checkout, `npm run herdr:install` does the same install without the dashboard or a daemon; it also
+writes the board key into the state home (`MISSION_HOME`). Point both variables at scratch folders
+to try it without touching the real ones. Running it again changes nothing:
 
 | File | What it is |
 |---|---|
@@ -65,12 +67,12 @@ layout and this daemon's entry in `daemons.json` are present.
 
 `MISSION_HERDR_APP_LABEL` gives an install its own names, layout and `daemons.json` entry, so two
 daemons can share one Herdr app. An unlabelled install is `prod`. The dev stack uses `dev`:
-`npm run dev:headless-mode -- --herdr-app` turns on the preview, sends Claude workers to the Herdr
+`npm run dev:headless-mode -- --herdr-app` turns on Headless mode, sends Claude workers to the Herdr
 app and adds "Mission Control (dev)" beside `prod`; pick it in the status bar.
 
 ## Routes and `mctl herdr`
 
-All behind `headless-mode` and `herdr-workers`, under the daemon token:
+All behind `headless-mode`, under the daemon token:
 
 | Route | `mctl herdr` | Purpose |
 |---|---|---|
@@ -88,7 +90,7 @@ example, a `ship` task refused for Live delivery trust). Terminal access sits be
 ## Claude sessions inside the app
 
 A Claude Code session started in a Herdr app terminal (the terminal sets `HC_TERMINAL_ID`) hears
-`herdrAppBoard` in its registration answer when the panels are installed and the preview is on.
+`herdrAppBoard` in its registration answer when the panels are installed and Headless mode is on.
 It then draws no inbox pane of its own, and `/mission-control-inbox` says the board is in the Herdr
 app. If the panels go away the pane comes back as the person left it. See
 [the v2 mod](headless-mode.md#the-v2-mods-notices).

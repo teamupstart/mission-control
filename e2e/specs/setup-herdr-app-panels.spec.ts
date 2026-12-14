@@ -18,8 +18,8 @@ const ROW = "dependency-herdr-app";
 test("Setup adds the Mission Control panels to the Herdr app's home and the row turns ready", async ({ page, context, daemon }) => {
   const flags = await context.newPage();
   await flags.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  await flags.getByRole("button", { name: "Mission Control in the Herdr app: off" }).click();
-  await expect(flags.getByRole("button", { name: "Mission Control in the Herdr app: on" })).toBeVisible();
+  await flags.getByRole("button", { name: "Headless mode: off" }).click();
+  await expect(flags.getByRole("button", { name: "Headless mode: on" })).toBeVisible();
 
   await page.goto(`${daemon.baseURL}/#/settings/setup`);
   await openSetupFamily(page, "terminals");

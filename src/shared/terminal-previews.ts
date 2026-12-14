@@ -1,4 +1,4 @@
-import { HERDR_WORKERS_FLAG_ID } from "./feature-flag-registry.ts";
+import { HEADLESS_MODE_FLAG_ID } from "./feature-flag-registry.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
 import type { TerminalBackendId } from "./terminal.ts";
 
@@ -11,7 +11,7 @@ import type { TerminalBackendId } from "./terminal.ts";
  * here where both can read it. Retiring a preview is deleting its line.
  */
 export const TERMINAL_PREVIEW_FLAGS: Partial<Record<TerminalBackendId, FeatureFlagId>> = {
-  "herdr-app": HERDR_WORKERS_FLAG_ID,
+  "herdr-app": HEADLESS_MODE_FLAG_ID,
 };
 
 /** Whether `id` is a previewed terminal backend at all, whatever its flag says right now. */

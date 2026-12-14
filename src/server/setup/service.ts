@@ -1,17 +1,13 @@
 import { enableMcpTrust } from "./mcp-trust.ts";
 import type { FeatureFlagId } from "@shared/feature-flags.ts";
-import { HERDR_WORKERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import {
   SETUP_SERVICE_INFO,
   type SetupServiceId,
   type SetupServicePrerequisite,
 } from "@shared/setup-catalog.ts";
 
-import { ensureBoardKey } from "../home-dispatch/herdr-board-key.ts";
-import { defaultHomeDeps } from "../herdr-panels/status.ts";
-import { installHerdrPanels } from "../herdr-panels/install.ts";
-import { resolveMctlArgv } from "../herdr-panels/mctl.ts";
-import { panelMods } from "../herdr-panels/mods.ts";
+import { installHerdrPanelsHere } from "../herdr-panels/install-here.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { cmuxAppStart } from "../terminal/cmux.ts";
 import { herdrServerStart } from "../terminal/herdr.ts";
@@ -24,16 +20,11 @@ import { enableCmuxSocketControl } from "./cmux-config.ts";
  * person switches layouts when they want it.
  */
 async function herdrAppPanelsAdd(): Promise<SetupServiceStartResult> {
-  // Setup lists the row only with the preview on; a request that skips the row is refused too.
-  if (!featureEnabled(HERDR_WORKERS_FLAG_ID)) {
-    return { ok: false, error: "Turn on Mission Control in the Herdr app in Feature flags first.", outcomeUnknown: false };
+  // Setup lists the row only with Headless mode on; a request that skips the row is refused too.
+  if (!featureEnabled(HEADLESS_MODE_FLAG_ID)) {
+    return { ok: false, error: "Turn on Headless mode in Feature flags first.", outcomeUnknown: false };
   }
-  const installed = installHerdrPanels({
-    ...defaultHomeDeps(),
-    mctlArgv: () => resolveMctlArgv(),
-    boardKey: () => ensureBoardKey(),
-    panelMods,
-  });
+  const installed = installHerdrPanelsHere();
   if (!installed.ok) return { ok: false, error: installed.warnings.join(" "), outcomeUnknown: false };
   // The mods and the profile are in either way; a warning is a part the Herdr app's own files did not allow.
   return { ok: true, outcomeUnknown: false, ...(installed.warnings.length > 0 ? { note: installed.warnings.join(" ") } : {}) };

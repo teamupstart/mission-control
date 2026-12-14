@@ -2,7 +2,7 @@
 
 The flag core stores one set of operator choices for this machine. The registry includes
 [Bug Fix Inspector](residents.md#built-in-residents),
-**Headless mode** (`headless-mode`), [Mission Control in the Herdr app](herdr-app.md) (`herdr-workers`), [Task shaping](task-shaping.md),
+**Headless mode** (`headless-mode`), [Task shaping](task-shaping.md),
 [Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
 [Resident loop settings](residents.md#resident-loop-settings-preview) (`resident-loop-settings`, opt-in),
 [Voice form fill](voice.md#voice-form-fill-preview) (`voice-form-fill`),
@@ -207,14 +207,6 @@ retired: its id is in `RETIRED_FEATURE_FLAG_IDS`, a stored choice for it is igno
 next flag write, and Settings no longer lists it. `test/home-dispatch-routes.test.ts` fails if a
 dispatch route answers with the flag off, and `e2e/specs/headless-mode-extras.spec.ts` covers the
 live toggle.
-
-**Mission Control in the Herdr app** (`herdr-workers`) is an opt-in preview: Enable all never turns it
-on, because it starts terminals in an operator's Herdr app. It needs Headless mode, since every route
-it adds lives under `/dispatch/herdr` and answers 404 with either flag off. While it is on, the Herdr
-app is a terminal Mission Control can dispatch into (it is absent from the chooser, Setup and dispatch
-otherwise), and `mctl herdr` can read the session tree, answer a request as the panels, read a request's
-text and open a session. Nothing is written into the Herdr app's home until Setup's **Add the Mission
-Control panels** is clicked.
 
 **Enable all feature flags** opts in to current and future preview features, except opt-in flags, while preserving
 individual choices. If you previously switched anything off, enabling it asks: **Keep them
@@ -633,7 +625,6 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `ensemble-live-review` | default-on | The **Live** delivery mode for the Workflow handoff to a confirmed ensemble winner, in Ensemble dispatch and on external bindings. Off, Live is refused and Preview with Manual remains | [The Workflow handoff](ensembles.md#the-workflow-handoff) |
 | `persona-repository-access` | default-on | The Persona editor's **Read-only repository access** control, saving and publishing a read grant, and dispatching a read-enabled reviewer against the captured checkout. Off, a read grant is refused and a read-enabled reviewer blocks before it can read the checkout; published grants and audit history stay readable | [Persona repository access](#persona-repository-access) |
 | `headless-mode` | preview | Dispatch from a Claude Code terminal session | [Feature flags](#feature-flags) (above) |
-| `herdr-workers` | opt-in preview | The Herdr app as a terminal target (chooser, Setup and dispatch), `GET /dispatch/herdr/tree`, `POST /dispatch/herdr/answers`, `GET /dispatch/herdr/requests/:reviewId`, `POST /dispatch/herdr/sessions/:id/open` and `mctl herdr`, all also behind `headless-mode`. Off, they answer 404 and the Herdr app is not offered | [Mission Control in the Herdr app](herdr-app.md) |
 | `task-shaping` | preview | `/api/shaping` and `/api/shaping/test`, the shaping engine, the Settings > Task shaping category, and the `shaping_config` event and snapshot field | [Task shaping](task-shaping.md) |
 | `shaper-sign-in` | preview | Whether a remote shaper whose server carries the `auth` marker may be called, the sign-in routes (`/api/shaping/sign-in`, its callback and `/api/shaping/sign-out`), `signIns` in `GET /api/shaping`, and the `shaping_sign_ins` event and snapshot field. While it is off such a shaper is `unavailable` and is not called; while it is on it is still `unavailable` until calls use the sign-in in a later release. The schema accepts the marker either way, so a marked shaper is always a known shaper | [A shaper that signs in](task-shaping.md#a-shaper-that-signs-in) |
 | `resident-card-names` | default-on | The Resident name with call sign checkboxes in Settings > Display and the profile name they add to a resident's Board card beside its call sign. Off, the card shows the call sign alone and the stored styles are kept | [Residents](residents.md#finding-a-resident) |

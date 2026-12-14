@@ -199,6 +199,12 @@ test("bash gives the engine unquoted, re-joined words, and quotes what it insert
   // Every backslash escape the insert step writes is undone, not only an escaped space.
   run(["mctl", "open", "Bob\\'s\\ ta"], 2);
   assert.deepEqual(fake.read(), ["open", "Bob's ta"]);
+  // Bash also splits at ':', and readline replaces only what follows the last one.
+  writeFileSync(join(fake.dir, "answer"), "--repo=./reports:2024\n");
+  const colon = run(["mctl", "run", "--repo", "=", "./reports", ":", "20"], 6);
+  assert.deepEqual(fake.read(), ["run", "--repo=./reports:20"]);
+  assert.equal(colon.stdout, "2024 \n", "only the text after the last colon is inserted");
+  writeFileSync(join(fake.dir, "answer"), "pi 200\tclaude\n");
   // Bash splits at '=': the pieces are put back together for the engine.
   run(["mctl", "run", "--repo", "=", "mis"], 4);
   assert.deepEqual(fake.read(), ["run", "--repo=mis"]);
@@ -265,6 +271,8 @@ test("zsh gives the engine unquoted words and completes a path after --flag= on 
     `compadd() { print -r -- "compadd $*" }; compset() { print -r -- "compset $*" }; _files() { print -r -- "_files" }`,
     `words=(mctl run --repo=./pro); CURRENT=3; _mctl`,
     `words=(mctl run '--repo="./Cli'); CURRENT=3; _mctl; print -r -- "ran: $(tail -n +4 ${JSON.stringify(fake.record)} | tr "\\n" " ")"`,
+    `words=(mctl run '--agent="cl"'); CURRENT=3; _mctl; print -r -- "ran: $(tail -n +4 ${JSON.stringify(fake.record)} | tr "\\n" " ")"`,
+    `words=(mctl open '"./Cli"'); CURRENT=3; _mctl; print -r -- "ran: $(tail -n +4 ${JSON.stringify(fake.record)} | tr "\\n" " ")"`,
     `words=(mctl open '"pi 2'); CURRENT=3; _mctl`,
   ].join("\n");
   const result = spawnSync("zsh", ["-fc", script], { encoding: "utf8", env: { PATH: `${fake.dir}:${process.env.PATH}`, HOME: fake.dir } });
@@ -272,6 +280,8 @@ test("zsh gives the engine unquoted words and completes a path after --flag= on 
   assert.ok(lines.includes("compset -P *="), "the --repo= prefix is set aside before files are completed");
   assert.ok(lines.includes("_files"));
   assert.ok(lines.includes("ran: run --repo=./Cli "), "the quote opening a --flag= value is removed");
+  assert.ok(lines.includes("ran: run --agent=cl "), "a closed quoted value loses nothing more");
+  assert.ok(lines.includes("ran: open ./Cli "), "a closed quoted word loses nothing more");
   assert.deepEqual(fake.read(), ["open", "pi 2"]);
 });
 

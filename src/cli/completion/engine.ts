@@ -175,7 +175,7 @@ async function candidatesOf(source: CompletionValues, typed: Typed, lookups: Loo
     case "profile-name": {
       // `mctl open` matches a profile by display name or id, never by slug, so offer the name.
       const catalog = await lookups.catalog("profiles");
-      return { list: (catalog?.profiles ?? []).map((p) => ({ value: p.name, description: p.slug })), files: false };
+      return { list: (catalog?.profiles ?? []).map((p) => ({ value: /[\t\r\n]/.test(p.name) ? p.id : p.name, description: p.slug })), files: false };
     }
     case "session": {
       const rows = (await lookups.rows()).filter((row) => row.state !== "ended");

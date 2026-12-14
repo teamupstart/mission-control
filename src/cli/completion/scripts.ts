@@ -16,9 +16,10 @@ _mctl() {
   local -a lines vals disp typed
   # Remove the shell's quoting from every word, including a quote still open on the one being typed.
   typed=("\${(@Q)words[2,CURRENT]}")
-  if [[ $raw == [\\"\\']* ]]; then
+  # Quote removal leaves a quote behind only when it is still open, so a closed word loses nothing more.
+  if [[ \${typed[-1]} == [\\"\\']* ]]; then
     typed[-1]="\${typed[-1]#?}"
-  elif [[ $raw == --*=[\\"\\']* ]]; then
+  elif [[ \${typed[-1]} == --*=[\\"\\']* ]]; then
     # A quote opening the value after --flag= is still open too.
     typed[-1]="\${typed[-1]%%=*}=\${typed[-1]#*=?}"
   fi
@@ -64,13 +65,13 @@ _mctl_quote() {
   _mctl_quoted="$v"
 }
 _mctl_complete() {
-  local i w un pre head out entry value cur raw lead="" quote="" joined=0 probe
+  local i w un pre head out entry value cur raw lead="" flag="" tp quote="" joined=0 probe
   local -a words=()
   # Bash splits a word at '=' and ':', so put --flag=value back together.
   for ((i = 0; i <= COMP_CWORD; i++)); do
     w="\${COMP_WORDS[i]}"
-    if [[ "$w" == "=" ]]; then
-      words[\${#words[@]}-1]+="="
+    if [[ "$w" == [=:]* && "$w" != *[!=:]* ]]; then
+      words[\${#words[@]}-1]+="$w"
       joined=1
     elif (( joined )); then
       words[\${#words[@]}-1]+="$w"
@@ -118,7 +119,12 @@ _mctl_complete() {
   cur="\${words[\${#words[@]}-1]}"
   # Readline replaces only the part after the '=', so a --flag=value candidate keeps just its value.
   if [[ "$cur" == --*=* ]]; then
-    lead="\${cur%%=*}="
+    flag="\${cur%%=*}="
+    lead="$flag"
+  fi
+  # Readline also starts the replaced text after the last ':', which is a word break too.
+  if [[ "$cur" == *:* ]]; then
+    lead="\${cur%"\${cur##*:}"}"
   fi
   out="$(command mctl completion candidates -- "\${words[@]:1}" 2>/dev/null)"
   COMPREPLY=()
@@ -134,6 +140,9 @@ _mctl_complete() {
         if [[ -d "$probe" ]]; then
           value+="/"
         fi
+        # A path with a ':' in it: readline keeps the text up to the last ':' as typed.
+        tp="\${cur#"$flag"}"
+        value="\${value#"\${tp%"\${tp##*:}"}"}"
         if [[ -z "$quote" && "$value" == "~"?* ]]; then
           # Leave a leading ~ or ~user bare so the shell still expands it, and escape the rest.
           head="\${value%%/*}"
@@ -144,7 +153,7 @@ _mctl_complete() {
           value="$_mctl_quoted"
         fi
         COMPREPLY+=("$value")
-      done < <(compgen -f -- "\${cur#"$lead"}")
+      done < <(compgen -f -- "\${cur#"$flag"}")
       continue
     fi
     value="\${entry%%$'\\t'*}"
@@ -168,10 +177,16 @@ function __mctl_candidates
     set -e tokens[1]
     set -l current (commandline -ct)
     # Remove the shell's quoting from the word being typed, including a quote still open.
-    if string match -qr '^["\\']' -- $current
-        set current (string sub -s 2 -- $current)
-    else if string match -qr '^--[^=]+=["\\']' -- $current
-        set current (string replace -r '^(--[^=]+=)["\\']' '$1' -- $current)
+    # A closed quote (the same one ends the word) loses both, an open one only the first.
+    set -l flag (string match -r '^--[^=]+=' -- $current)
+    set -l rest (string replace -r '^--[^=]+=' '' -- $current)
+    if string match -qr '^["\\']' -- "$rest"
+        set -l q (string sub -l 1 -- "$rest")
+        set rest (string sub -s 2 -- "$rest")
+        if test (string length -- "$rest") -gt 0; and test (string sub -s -1 -- "$rest") = "$q"
+            set rest (string sub -e -2 -- "$rest")
+        end
+        set current "$flag$rest"
     else
         set current (string unescape -- $current)
     end

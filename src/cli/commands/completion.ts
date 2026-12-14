@@ -28,8 +28,10 @@ bash-completion package, save the script to its directory instead and nothing ne
 
   bash (bash-completion):  mctl completion bash > ~/.local/share/bash-completion/completions/mctl
 
-zsh also needs the directory on its fpath and the completion system started. Add these lines to
-~/.zshrc, in this order (skip the last two if your setup already runs compinit):
+zsh also needs the directory on its fpath and the completion system started. compinit reads
+fpath once, when it runs, so the fpath line must come before any compinit in ~/.zshrc. That
+includes the one a framework such as Oh My Zsh runs when it loads: put the line above it. Add the
+last two lines only if nothing in your setup runs compinit:
 
   fpath=(~/.zsh/completions $fpath)
   autoload -Uz compinit

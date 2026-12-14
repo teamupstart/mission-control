@@ -37,6 +37,26 @@ final class HeldMessageTests: XCTestCase {
         }
     }
 
+    func testFormCaptureSharesHeldTapWithOneReleasedMessage() async throws {
+        let form = FormAudioFeed(stream: UUID().uuidString, held: true)
+        var ordinaryOnsets: [Int64] = []
+        let mic = try microphone(held: true, onSpeechStart: { ordinaryOnsets.append($0) })
+        mic.installFormFeed(form)
+        let phrase = try speech()
+        let quiet = Array(repeating: Float.zero, count: 16_000)
+        let pcm = phrase + quiet + phrase + quiet + phrase
+        try feed(mic, pcm, at: 0)
+        let final = mic.stop(releasedAt: Int64(pcm.count / 16))
+        form.finish()
+        var activity: [FormAudioFeed.Sample] = []
+        for await boundary in form.samples { activity.append(boundary) }
+        XCTAssertEqual(final.count, 3)
+        XCTAssertEqual(ordinaryOnsets.count, 1)
+        XCTAssertEqual(Set(activity.map(\.onsetUs)), Set(ordinaryOnsets))
+        // The recording itself contains enough trailing quiet for the last pause.
+        XCTAssertEqual(activity.map(\.phase), ["start", "pause", "start", "pause", "start", "pause"])
+    }
+
     func testTapKeepsExactFiveMinuteSpanWhenFinalActiveFrameEndsInQuiet() async throws {
         // Offset onset within the VAD frame so the frame crossing the limit contains both
         // strong speech and quiet. The last audible sample is exactly 300 seconds from onset.
@@ -388,23 +408,39 @@ final class HeldMessageTests: XCTestCase {
         XCTAssertEqual(drops, [.captureLimit])
     }
 
-    func testSpeechLostToAnInputGapDiscardsTheWholeHoldAndSettlesItsOnsetOnce() throws {
+    func testSpeechLostToAnInputGapDiscardsTheWholeHoldAndSettlesItsOnsetOnce() async throws {
         let speech = try speech()
         let quiet = Array(repeating: Float(0), count: 16_000)
         var onsets: [Int64] = []
         var dropped: [(Int64, SpeechDrop)] = []
         let mic = try microphone(held: true, onSpeechStart: { onsets.append($0) }, onSegmentDropped: { dropped.append(($0, $1)) })
+        let form = FormAudioFeed(stream: UUID().uuidString, held: true)
+        mic.installFormFeed(form)
         try feed(mic, speech + quiet, at: 0)
         // The second phrase is interrupted by a jump in the input timeline, and speech continues after it.
         let split = speech.count / 2
         try feed(mic, Array(speech.prefix(split)), at: speech.count + quiet.count)
         let resumed = speech.count + quiet.count + split + 3200
         try feed(mic, Array(speech.dropFirst(split)), at: resumed)
+        form.finish()
         XCTAssertEqual(onsets.count, 1)
         // Key-up after the gap cannot recover the interrupted speech, so nothing of the hold is delivered.
         let phrases = mic.stop(releasedAt: Int64((resumed + speech.count - split) / 16))
         XCTAssertEqual(phrases.count, 0)
         XCTAssertEqual(dropped.map(\.0), onsets, "The hold's reservation is settled once, under its own onset")
         XCTAssertEqual(dropped.map(\.1), [.interrupted])
+
+        var activity: [FormAudioFeed.Sample] = []
+        for await sample in form.samples { activity.append(sample) }
+        let start = try XCTUnwrap(activity.first)
+        XCTAssertEqual(start.phase, "start")
+        XCTAssertEqual(start.onsetUs, try XCTUnwrap(onsets.first))
+        let invalidations = activity.filter { $0.phase == "invalidated" }
+        XCTAssertEqual(invalidations.count, 1)
+        let invalidation = try XCTUnwrap(invalidations.first)
+        XCTAssertEqual(invalidation.onsetUs, start.onsetUs)
+        XCTAssertEqual(invalidation.stream, start.stream)
+        XCTAssertEqual(activity.map(\.sequence), Array(1...activity.count))
+        XCTAssertEqual(activity.last?.phase, "invalidated", "The gap retires the open capture with the next sequence")
     }
 }

@@ -21,6 +21,9 @@ import { registerVoiceRoutes } from "../src/server/voice/routes.ts";
 import { VOICE_LISTENER_PROTOCOL_VERSION, voiceStateOff } from "../src/shared/voice.ts";
 import { tempDir } from "./temp-root.mjs";
 
+// Swift uses its minor version to distinguish a listener without the desktop hold pipe.
+const SWIFT_PROTOCOL_WITHOUT_HOLD_PIPE = "4.2";
+
 async function until(condition: () => boolean, description: string, timeoutMs = 5000) {
   const deadline = Date.now() + timeoutMs;
   while (!condition()) {
@@ -1134,8 +1137,9 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     });
 
     it(backend + " waits through mute, primes the resumed roster and posts under the new capture revision", async t => {
+      const sherpa = backend === "sherpa-onnx";
       const { nextPoll, apply, events, posted, hellos, instanceIds } = await launch(t, {
-        sherpa: backend === "sherpa-onnx", initialCapture: false, inputDevice: "two-utterances",
+        sherpa, initialCapture: false, inputDevice: "two-utterances",
       });
       const muted = await nextPoll("first");
       assert.deepEqual(posted, []);
@@ -1143,7 +1147,8 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
       await until(() => posted.length > 0, "fixture transcription to reach the daemon");
       assert.ok(events.includes('prime ["Steve"]'));
       assert.deepEqual(posted[0], { text: "first", revision: "resumed" });
-      assert.ok(hellos.some(hello => hello.modelLoaded && hello.version === VOICE_LISTENER_PROTOCOL_VERSION));
+      assert.equal(hellos.find(hello => hello.modelLoaded)?.version,
+        sherpa ? VOICE_LISTENER_PROTOCOL_VERSION : SWIFT_PROTOCOL_WITHOUT_HOLD_PIPE);
       assert.equal(instanceIds.size, 1);
       assert.ok([...instanceIds][0]);
     });
@@ -1286,7 +1291,7 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     const { hellos } = await launch(t, { slowLoad: true });
     await until(() => hellos.length >= 3, "ready hello and delayed heartbeat");
     assert.deepEqual(hellos.map(h => h.modelLoaded), [false, false, true]);
-    assert.ok(hellos.every(h => h.version === VOICE_LISTENER_PROTOCOL_VERSION));
+    for (const hello of hellos) assert.equal(hello.version, SWIFT_PROTOCOL_WITHOUT_HOLD_PIPE);
   });
 
   it("a stopped engine refreshes the directive and reopens the same selection with fresh audio", async (t) => {

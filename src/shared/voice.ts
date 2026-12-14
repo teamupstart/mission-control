@@ -179,6 +179,30 @@ export const TranscriptSampleSchema = z.discriminatedUnion("phase", [
   z.object({ phase: z.literal("words"), onset: z.int().nonnegative(), text: z.string().trim().min(1).max(4096), final: z.literal(true).optional() }),
 ]);
 export type TranscriptSample = z.infer<typeof TranscriptSampleSchema>;
+
+// A header keeps the hello body compatible with daemons that validate it strictly.
+export const VOICE_FORM_CAPTURE_HEADER = "x-voice-form-capture";
+export const VOICE_FORM_CAPTURE_VERSION = "1";
+export const VOICE_FORM_ONSET_HEADER = "x-voice-form-onset-us";
+const FormHostUs = z.int().nonnegative();
+const FormCaptureFields = {
+  stream: z.uuid(), onsetUs: FormHostUs, atUs: FormHostUs, sequence: z.int().positive(),
+};
+export const VoiceFormActivitySchema = z.discriminatedUnion("phase", [
+  z.strictObject({ ...FormCaptureFields, phase: z.enum(["start", "pause", "invalidated"]) }),
+  z.strictObject({ ...FormCaptureFields, phase: z.literal("words"), text: z.string().trim().min(1).max(16_384) }),
+]);
+export type VoiceFormActivity = z.infer<typeof VoiceFormActivitySchema>;
+const VoiceFormCheckSchema = z.strictObject({
+  id: z.uuid(), revision: z.string().min(1), openedUs: FormHostUs, deadlineUs: FormHostUs,
+});
+export type VoiceFormCheck = z.infer<typeof VoiceFormCheckSchema>;
+export const VOICE_FORM_COVERAGE_ACK_TIMEOUT_MS = 5000;
+export const VoiceFormCoverageSchema = z.strictObject({
+  ...VoiceFormCheckSchema.shape, stream: z.uuid(),
+  coverage: z.strictObject({ fromUs: FormHostUs, throughUs: FormHostUs }).nullable(),
+});
+export type VoiceFormCoverage = z.infer<typeof VoiceFormCoverageSchema>;
 export const TRANSCRIPT_WORD_LIMIT = 100;
 const TranscriptWords = z.int().min(1).max(TRANSCRIPT_WORD_LIMIT);
 export function transcriptTail(text: string, limit = TRANSCRIPT_WORD_LIMIT): string {
@@ -493,6 +517,7 @@ export const VoiceListenerDirectiveSchema = z.object({
   vocabulary: VoiceListenerVocabularySchema.optional(),
   pauseMs: z.number().nullable().optional(),
   captureRevision: z.string().min(1).optional(),
+  formCapture: z.strictObject({ stream: z.uuid(), check: VoiceFormCheckSchema.optional() }).optional(),
   revision: z.string().min(1),
 });
 export type VoiceListenerDirective = z.infer<typeof VoiceListenerDirectiveSchema>;

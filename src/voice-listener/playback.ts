@@ -1,11 +1,15 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { transcriptTail, VOICE_FOCUS_UNCONFIRMED_HEADER, VOICE_HELLO_INTERVAL_MS } from "../shared/voice.ts";
+import { transcriptTail, VOICE_FOCUS_UNCONFIRMED_HEADER, VOICE_HELLO_INTERVAL_MS, type VoiceFormActivity,
+  type VoiceFormCheck, type VoiceFormCoverage } from "../shared/voice.ts";
 import { ListenerClient, type CaptureBounds } from "./client.ts";
 import { tokenWords, type Recognition } from "./words.ts";
 import type { VoiceListenerVocabulary } from "../shared/voice-custom-words.ts";
 
-type Segment = { samples: Float32Array; capture?: CaptureBounds; onset?: number };
+type Segment = { samples: Float32Array; capture?: CaptureBounds; onset?: number; formOnset?: number; formPause?: () => void };
 type Preview = { preview: "ready" } | { preview: "audio"; onset: number; samples?: Float32Array };
+type FormCapture = { sequence: number; decoding: boolean; reportFailed: boolean };
+type FormChannel = { stream: string; revision: string; pending: number; drained: Promise<void>; closed: boolean;
+  unprovenThroughUs: number; checks: Map<string, VoiceFormCheck>; captures: Map<number, FormCapture> };
 export type ObserveRecording = (sample: Preview) => void;
 type Step = IteratorResult<Segment | null, void>;
 interface SpeechPreview {
@@ -13,10 +17,20 @@ interface SpeechPreview {
   finish(): Promise<void>;
 }
 
+export interface RecordingFormObserver {
+  stream: string;
+  checks: ReadonlyMap<string, VoiceFormCheck>;
+  activity(phase: "start" | "pause" | "invalidated", onsetUs: number, atUs: number): void;
+  prefix(onsetUs: number, atUs: number, samples: Float32Array): void;
+  cover(check: VoiceFormCheck, coverage: VoiceFormCoverage["coverage"]): void;
+}
+
 export interface RecordingSegments {
   /** EOF can be checked while muted without reading more audio. */
   readonly exhausted: boolean;
-  next(directive: { revision: string; captureRevision?: string; endOfSpeechMs?: number; held?: true; preview?: SpeechPreview; observe?: ObserveRecording }): Step | Promise<Step>;
+  readonly hostNowUs?: () => number;
+  next(directive: { revision: string; captureRevision?: string; endOfSpeechMs?: number; held?: true; preview?: SpeechPreview;
+    observe?: ObserveRecording; form?: RecordingFormObserver }): Step | Promise<Step>;
   return?(): unknown;
 }
 
@@ -52,6 +66,20 @@ export async function playRecording(client: ListenerClient,
   let previewRunning = false;
   let previewCapture: AbortController | undefined;
   let previewRevision: string | undefined;
+  let formChannel: FormChannel | undefined;
+  function noteReportGap(feed: FormChannel, capture: FormCapture | undefined) {
+    feed.unprovenThroughUs = Math.max(feed.unprovenThroughUs, segments.hostNowUs?.() ?? Infinity);
+    if (capture) capture.reportFailed = true;
+  }
+  function retireFormCapture(feed: FormChannel | undefined, onsetUs: number) {
+    const capture = feed?.captures.get(onsetUs);
+    if (feed && capture?.reportFailed) noteReportGap(feed, capture);
+    feed?.captures.delete(onsetUs);
+    return capture?.sequence;
+  }
+  async function drainFormReports() {
+    if (formChannel?.pending) await Promise.race([formChannel.drained, sleep(1000, undefined, { ref: false })]);
+  }
   function discardPreviews() {
     pending = undefined;
     previewCapture?.abort();
@@ -87,6 +115,8 @@ export async function playRecording(client: ListenerClient,
       let directive = await client.poll(undefined, lifetime.signal);
       while (!directive.capture) {
         discardPreviews();
+        if (formChannel) formChannel.closed = true;
+        formChannel = undefined;
         await finishSpeech();
         directive = await client.poll(directive.revision, lifetime.signal);
       }
@@ -131,28 +161,134 @@ export async function playRecording(client: ListenerClient,
         pending = { sample, revision: captureRevision, signal: previewCapture.signal, vocabulary: directive.vocabulary };
         void drainPreviews();
       });
-      const segment = await segments.next({ ...directive, preview, observe });
-      if (segment.done) return;
+      const channel = directive.formCapture;
+      if (formChannel?.stream !== channel?.stream || formChannel?.revision !== captureRevision) {
+        if (formChannel) formChannel.closed = true;
+        formChannel = channel ? { stream: channel.stream, revision: captureRevision, pending: 0, drained: Promise.resolve(),
+          unprovenThroughUs: -Infinity, closed: false, checks: new Map(), captures: new Map() } : undefined;
+      }
+      const feed = formChannel;
+      let form: RecordingFormObserver | undefined;
+      if (feed) {
+        if (channel?.check) feed.checks.set(channel.check.id, channel.check);
+        const push = (report: VoiceFormActivity | VoiceFormCoverage) => {
+          if (feed.closed) return;
+          const capture = "phase" in report ? feed.captures.get(report.onsetUs) : undefined;
+          if (feed.pending >= 64) {
+            if ("phase" in report) noteReportGap(feed, capture);
+            return;
+          }
+          feed.pending++;
+          feed.drained = feed.drained.then(async () => {
+            try {
+              if (feed.closed || capture?.reportFailed) return;
+              if ("coverage" in report) {
+                // The queue has settled the preceding activity. A later check
+                // can confirm once its whole window follows any lost capture.
+                const gap = report.openedUs <= feed.unprovenThroughUs || [...feed.captures.values()].some(item => item.reportFailed);
+                const coverage = !gap && report.coverage ? { ...report.coverage,
+                  fromUs: Math.max(report.coverage.fromUs, feed.unprovenThroughUs + 1) } : null;
+                await client.formReport({ ...report, coverage }, captureRevision, lifetime.signal);
+              } else if (!await client.formReport(report, captureRevision, lifetime.signal)) {
+                noteReportGap(feed, capture);
+                if (report.phase !== "invalidated") {
+                  // Consume the next sequence if the daemon saw this report,
+                  // or let gap handling invalidate the earlier reservation.
+                  await client.formReport({ stream: report.stream, onsetUs: report.onsetUs, atUs: report.atUs,
+                    phase: "invalidated", sequence: report.sequence + 1 }, captureRevision, lifetime.signal);
+                }
+              }
+            } finally {
+              feed.pending--;
+            }
+          });
+        };
+        const number = (sample: VoiceFormActivity) => {
+          const capture = feed.captures.get(sample.onsetUs) ?? { sequence: 0, decoding: false, reportFailed: false };
+          capture.sequence++;
+          feed.captures.set(sample.onsetUs, capture);
+          return { ...sample, sequence: capture.sequence };
+        };
+        form = {
+          stream: feed.stream,
+          checks: feed.checks,
+          activity(phase, onsetUs, atUs) {
+            push(number({ stream: feed.stream, phase, onsetUs, atUs, sequence: 1 }));
+            if (phase === "invalidated") retireFormCapture(feed, onsetUs);
+          },
+          prefix(onsetUs, atUs, samples) {
+            // A private preview belongs to one capture. Its native decode can
+            // outlive the final, but its completion cannot publish or block later words.
+            const capture = feed.captures.get(onsetUs);
+            if (!decodePreview || !capture || capture.decoding || capture.reportFailed) return;
+            capture.decoding = true;
+            void Promise.resolve().then(() => decodePreview(samples, directive.vocabulary)).then(({ text }) => {
+              if (!feed.closed && feed.captures.get(onsetUs) === capture && text.trim() && text.length <= 16_384) {
+                push(number({ stream: feed.stream, phase: "words", onsetUs, atUs, sequence: 1, text }));
+              }
+            }).catch(() => {}).finally(() => { capture.decoding = false; });
+          },
+          cover(check, coverage) {
+            feed.checks.delete(check.id);
+            push({ ...check, stream: feed.stream, coverage });
+          },
+        };
+      }
+      const segment = await segments.next({ ...directive, preview, observe, form });
+      if (segment.done) {
+        await drainFormReports();
+        return;
+      }
       if (segment.value === null) continue;
       lifetime.signal.throwIfAborted();
       // The final starts immediately. A short recording can still have its first
       // audio report in flight, so let that preview publish until the final supersedes it.
       const capturedAt = Date.now();
-      const result = await decode(segment.value.samples, speech?.dictating ? [] : directive.roster, directive.vocabulary);
+      const { formOnset, formPause } = segment.value;
+      const pause = formPause && setImmediate(formPause);
+      let formSequence: number | undefined;
+      const invalidateForm = async () => {
+        if (form && formOnset !== undefined && formSequence !== undefined) {
+          await drainFormReports();
+          await client.formReport({ stream: form.stream, onsetUs: formOnset, atUs: formOnset,
+            phase: "invalidated", sequence: formSequence + 1 }, captureRevision, lifetime.signal);
+        }
+      };
+      let result: Recognition | undefined;
+      try {
+        result = await decode(segment.value.samples, speech?.dictating ? [] : directive.roster, directive.vocabulary);
+      } finally {
+        if (pause) clearImmediate(pause);
+        if (formOnset !== undefined) formSequence = retireFormCapture(feed, formOnset);
+        if (!result) await invalidateForm();
+      }
       lifetime.signal.throwIfAborted();
       if (!result.text.trim()) {
+        await invalidateForm();
         await finishSpeech();
         discardPreviews();
         continue;
       }
-      const response = await client.utterance(result.text, tokenWords(result), captureRevision, capturedAt, lifetime.signal, segment.value.capture);
+      if (formOnset !== undefined) await drainFormReports();
+      let response: Response | null;
+      try {
+        response = await client.utterance(result.text, tokenWords(result), captureRevision, capturedAt, lifetime.signal,
+          segment.value.capture, segment.value.formOnset);
+      } catch (error) {
+        await invalidateForm();
+        // Preserve the upload error if the connection also dropped before cleanup.
+        await finishSpeech().catch(() => {});
+        throw error;
+      }
       discardPreviews();
       if (!response) {
+        await invalidateForm();
         await finishSpeech();
         console.warn("Voice listener dropped one segment after waiting for push-to-talk release.");
         continue;
       }
       if (!response.ok) {
+        await invalidateForm();
         await response.body?.cancel();
         throw new Error("Utterance HTTP " + response.status);
       }
@@ -166,6 +302,7 @@ export async function playRecording(client: ListenerClient,
           captureRevision, lifetime.signal);
         speech = undefined; // The final utterance closes its onset on the daemon.
       } else {
+        await invalidateForm();
         await finishSpeech();
         if (response.headers.get(VOICE_FOCUS_UNCONFIRMED_HEADER) === "1") {
           console.warn("Voice listener skipped one phrase because editor focus could not be confirmed.");

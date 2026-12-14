@@ -52,7 +52,7 @@ Not here: any daemon, route or shared contract change (phases 1 and 2), the bann
    - It marks the choice made, so the row leaves at once.
    - A failed or unreachable daemon toasts one line naming the failure and leaves the row, so the person can try again.
 5. **Memory.** Keep "drawn this process" and "choice made" in the mod's process state, alongside `liveOffShown`. A resume, fork or compact start never draws the row, because the daemon omits the block for those.
-6. **Docs.** Add the row to `docs/headless-mode.md`, in the start-up section: what it says, its keys, and that Not now quiets the repository for 7 days across the dashboard and the CLI.
+6. **Docs.** Add the row to `docs/headless-mode.md`, in the start-up section (phase 1 adds only the link to `docs/repo-setup.md` there): what it says, its keys, and that Not now quiets the repository for 7 days across the dashboard and the CLI.
 
 ## 6. Data, API and compatibility
 
@@ -71,9 +71,10 @@ Mod only. An older daemon never sends `repoSetup`, so the row never draws. Nothi
   - a 409 `open-pr` toasts its receipt;
   - a 503 toasts the unavailable receipt;
   - `/clear` does not redraw;
+  - a row drawn before a dashboard choice is not withdrawn and still leaves at the first prompt, and a key pressed on it toasts the daemon's answer from the current state;
   - the banner and launcher trees are unchanged with and without the row.
 - Commands: `npm run test:modv2` and `node --test --import ./test/setup-state.mjs --import tsx test/modv2-repo-setup-row.test.ts`, then `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm run build` and `npm run smoke`. The mod has no Playwright harness (`docs/plans/modv2-launcher/plan.md`); the engine tests stand in. CI runs the full suites.
-- By hand once phase 2 is on `main`: `mctl setup` and the `repo-setup` flag on, with two scratch repositories that have no `AGENTS.md`. In the first, check that the row shows and Start files the task. In the second, with the row and the dashboard note both showing, choose Not now in the CLI and check that the nudge is gone from the CLI (in a new session) and from the dashboard. Record the result in the pull request.
+- By hand once phase 2 is on `main`: `mctl setup` and the `repo-setup` flag on, with two scratch repositories that have no `AGENTS.md`. In the first, check that the row shows and Start files the task. In the second, with the row and the dashboard note both showing, choose Not now in the CLI and check that the note leaves the open dashboard form at once and that a new session draws no row (plan 4.5). Record the result in the pull request.
 
 ## 8. Merge and exit criteria
 
@@ -88,3 +89,4 @@ The last phase. Default-on and retirement of the `repo-setup` flag are later pul
 - 2026-12-12, phasing: this phase starts on phase 1 and merges after phase 2 (D5 needs the early start). The 503 "unavailable" receipt covers the interval.
 - 2026-12-12, phasing: every `src/modv2/` change stays in this phase and with its builder (D3); phases 1 and 2 add only daemon and shared code and test fakes.
 - 2026-12-13, repair round 4 (Plan Consistency): the by-hand check tests Start and Not now on separate scratch repositories, so the nudge is showing when each is chosen; an open setup task also hides the row, which would otherwise pass as a dismissal.
+- 2026-12-13, repair round 7 (Plan Consistency): the row reads the view once, at registration. A row already drawn is not withdrawn by a choice made elsewhere, and a key pressed on it is answered from the current state (plan 4.5). The by-hand check and an engine test say so. This phase owns only the start-up paragraph in `docs/headless-mode.md`.

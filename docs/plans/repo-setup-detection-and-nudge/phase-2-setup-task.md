@@ -28,6 +28,7 @@ Not here: any dashboard component (phase 3), any `src/modv2/` file (phase 4), th
 - **Running `gh`.** `src/server/pr.ts` runs `gh pr list --head <branch>` in the repository root. The previous-run lookup follows its runner and timeout style, but lists every open pull request once and matches four signals.
 - **Branch names and tracked pull requests.** `slugify` (`src/server/dispatcher.ts`) cuts a title to 32 characters, so the git-fallback branch of a task titled `Set up agent context in {repoName}` always starts `harness/set-up-agent-context-in-`; a native lease names its own branch. `primaryRepoPrForTask` (`src/server/db.ts`) reads a pull request closed unmerged as `open` and returns one URL, preferring a merged one, so the candidates come from phase 1's `unmergedPrUrlsForTask` and GitHub confirms them.
 - **Pull Request stage.** In `src/server/workflows/manager.ts`, the `pull_request` session action reads `readUnchangedRepository(root, headOid)` (`src/server/workflows/unchanged-repository.ts`). That proof counts a clean head contained in the default branch as unchanged. This is the seam for R8's check.
+- **Workflow default.** `taskDefaultWorkflowId` (`src/shared/task.ts`) resolves a kind's default workflow; a session action marks a pull request stage with `completion.kind` `pull_request` (`src/shared/workflow.ts`); the built-in No-Mistakes Review is `NO_MISTAKES_REVIEW_WORKFLOW_ID` (`src/shared/builtin-workflow.ts`).
 - **Empty diff.** Foreman decides an empty diff without a model call (`src/server/foreman/worker.ts`), so a setup run that changed nothing opens no pull request, and every setup pull request changes a file the skill writes.
 - **Launch refusals.** `dispatch` in `src/server/dispatcher.ts` already resolves the pinned base and the planning skills before anything is provisioned; a throw there lands the task in `failed` with the reason on its card. The launch recheck joins them. `TaskManager.dispatch` (`src/server/tasks.ts`) refuses earlier, at its door (the launch hold, a disabled agent, dependency blockers), and leaves the task in the backlog with `{ ok: false, error }`.
 - **Worktree base.** A task worktree is `git worktree add <path> -b <branch> <base>`, which needs a commit, so a repository with no commit cannot start a setup task.
@@ -51,7 +52,7 @@ Not here: any dashboard component (phase 3), any `src/modv2/` file (phase 4), th
    - An `existing` lookup answers 200 `existing`.
    - An `open` lookup answers 409 `open-pr` with its URL; `unknown` answers 503 `unavailable`.
    - A disabled skill refuses through the gate: 503 `unavailable`, with the gate's fix as its receipt.
-   - Otherwise create the `ship` task with the title, label and intent, add its `repo_setup_tasks` row, emit `repo_setup_changed`, and dispatch when `start` is true.
+   - Otherwise create the `ship` task with the title, label, intent and an explicit `workflowId` (plan 4.3 step 6: the operator's `ship` default when its current version has a `pull_request` session-action stage, otherwise `NO_MISTAKES_REVIEW_WORKFLOW_ID`), add its `repo_setup_tasks` row, emit `repo_setup_changed`, and dispatch when `start` is true.
    - After dispatch, answer by plan 4.3's refusal table. A refusal at `TaskManager.dispatch`'s door (for example the launch hold) leaves the task in the backlog and answers 200 `filed` with a receipt that names the refusal. A launch recheck refusal leaves it `failed` and answers 200 `existing` with the other open setup task, 409 `open-pr` with `url` and `task`, or 503 `unavailable` with `task`. Every answer carries `repoSetupReceipt`'s receipt.
 4. **Wire `start`.** Replace the phase 1 503 in `POST /api/repos/setup` (dashboard origin) and in `src/server/home-dispatch/repo-setup.ts` (home-session origin, repository from `requireHomeSession`, `stampTaskOrigin`). Answers keep the phase 1 shapes.
 5. **Pull Request stage check.** In the `pull_request` session action, for a setup task (phase 1's `isRepoSetupTask(taskId)`: the task has a `repo_setup_tasks` row, however many setup tasks were filed after it), fail the stage with the reason "Agent setup work reached the default branch without a pull request" instead of accepting it as unchanged when all three hold. A head equal to the provisioned base stays unchanged (nothing to do).
@@ -60,7 +61,7 @@ Not here: any dashboard component (phase 3), any `src/modv2/` file (phase 4), th
    - Mission Control recorded no pull request for the task.
    - Before the push is asked for: when the branch the action would name for a setup task is the repository's default branch (the branch `sourceRef` resolves), the stage fails with the same reason, so no push to it is ever requested.
 6. **Launch recheck.** In `dispatch` (`src/server/dispatcher.ts`), beside the pinned base and the planning-skill resolution, a task that `isRepoSetupTask` reports as a setup task, however old, calls the step 2 lookup, `findPreviousSetupRun(repoRoot, { launching: taskId })`, before anything is provisioned: its own open status does not count, another open setup task does, and its own recorded pull request is a candidate. An `existing` or `open` answer, or `unknown`, throws with the reason and any URL, so the task lands in `failed` before any worktree or model turn.
-7. **Docs.** Extend `docs/repo-setup.md` with the setup task, the preflight, the launch recheck and the stage check. Add a pointer from `docs/dispatch-and-backlog.md`.
+7. **Docs.** Add the "The setup task" section to `docs/repo-setup.md` (the setup task, its workflow, the preflight, the launch recheck and the stage check), and the one pointer from `docs/dispatch-and-backlog.md`. No other section of either file.
 
 ## 6. Data, API and compatibility
 
@@ -74,6 +75,7 @@ Not here: any dashboard component (phase 3), any `src/modv2/` file (phase 4), th
 - `test/repo-setup-task.test.ts`, with temporary repositories, an injected `gh` runner and fake agents:
   - Start files one task with the title, label and intent.
   - A second Start returns `existing`.
+  - With a `ship` default whose workflow has no Pull Request action, or no default, the filed task's `workflowId` is the built-in No-Mistakes Review; with a default that has one, the default is used.
   - A marked open pull request answers 409 with its URL and files nothing.
   - An unmarked open pull request on the setup branch prefix answers 409.
   - An unmarked open pull request on any other branch, with no record, answers 409 when it changes `AGENTS.md`, `CLAUDE.md`, `.agents/repo-facts.json` or a file under `.agents/memory/`, each case on its own.
@@ -122,3 +124,4 @@ All exit criteria in plan section 6.2. Phases 3 and 4 rebase onto this merge bef
   - every check identifies setup tasks by phase 1's `repo_setup_tasks` row (steps 2, 5 and 6);
   - each refusal has one task state and receipt (step 3, plan 4.3), with `no-commits` for a repository with no commit;
   - the marker is phase 1's constant (step 1), and the Pull Request stage checks the push target before any push is asked for (step 5).
+- 2026-12-13, repair round 7 (Plan Consistency): the filer names the setup task's workflow explicitly, so a `ship` default without a Pull Request action still ends in a draft pull request (step 3). This phase owns the "The setup task" section of `docs/repo-setup.md` and the only pointer from `docs/dispatch-and-backlog.md` (step 7).

@@ -50,7 +50,7 @@ Not here: filing the setup task and the `start` choice (phase 2), any dashboard 
 9. **Home route.** Add `POST /dispatch/repo-setup` to `HOME_DISPATCH_ROUTES` and `routes.ts`, with its handler in `src/server/home-dispatch/repo-setup.ts`. The repository comes from `requireHomeSession`. `later` and `never` record state and answer `{ choice, outcome: "recorded", receipt }`. `start` answers 503 until phase 2. With the flag off it answers 404 `{ feature: "repo-setup" }`.
 10. **Standards reader.** Point `src/server/standards.ts` at the moved tree helpers, with no change to what it reads or returns.
 11. **Fakes.** Add registration answers with and without `repoSetup` to `test/helpers/home-dispatch-fakes.ts` for phase 4.
-12. **Docs.** Write `docs/repo-setup.md` (the check, the state, the routes, the contract), and add the setup check to "The built-in gatherer" in `docs/task-shaping.md`. Link `docs/repo-setup.md` from `docs/README.md`, `docs/repository-memory.md`, `docs/headless-mode.md` and `docs/feature-flags.md`.
+12. **Docs.** Write `docs/repo-setup.md` with its check, state, routes and contract sections (phase 2 adds "The setup task" and phase 3 "In the dashboard"; no other phase edits these sections), and add the setup check to "The built-in gatherer" in `docs/task-shaping.md`. Link `docs/repo-setup.md` from `docs/README.md`, `docs/repository-memory.md`, `docs/headless-mode.md` and `docs/feature-flags.md`.
 
 ## 6. Data, API and compatibility
 

@@ -11,7 +11,7 @@ The implementation index for [the repository setup plan](plan.md). Each phase is
 
 ## 1. Source and decisions
 
-- Source: `docs/plans/repo-setup-detection-and-nudge/plan.md`, managed plan `a6d193a9-cfda-4c6e-a929-de6a63e46143`. Revision 2 was approved as filed. Revision 3 recorded the decisions below, added the phase files, and was approved in review `68cf487e-b816-4cfb-8b50-cfa9c9542506`. Revisions 4 to 10 answer the Plan Validation workflow's repair rounds; section 2's rows that start "Repair round" record each change, and revision 7 rendered every page in full.
+- Source: `docs/plans/repo-setup-detection-and-nudge/plan.md`, managed plan `a6d193a9-cfda-4c6e-a929-de6a63e46143`. Revision 2 was approved as filed. Revision 3 recorded the decisions below, added the phase files, and was approved in review `68cf487e-b816-4cfb-8b50-cfa9c9542506`. Revisions 4 to 11 answer the Plan Validation workflow's repair rounds; section 2's rows that start "Repair round" record each change, and revision 7 rendered every page in full.
 - Decisions D1 to D7, submitted on 2026-12-12 in review `c88741fd-72c6-4685-9d94-ad31dfd91a3b`, are in `plan.md` section 10, and the requirements in `plan.md` section 3. This index applies them unchanged: Ife builds phase 4 (D3), the cut order is 3a, 2, 3b, 4 (D4), and all four phases target about 2026-12-23 (D5).
 
 ## 2. What the repository showed during phasing
@@ -37,6 +37,7 @@ Read on `main` at `97de065a5`. Each finding is the reason for a choice in a phas
 | Repair round 4: setup-task identity, the launching task's own pull request, refusal states, the marker owner, dismissal checks | `repo_setup_tasks` and `launching` (phase 1), the refusal table (plan 4.3), phase 1's marker, section 6 |
 | Repair round 5: one name for two lookups, a merged-first pull request reader, no 503 shape, no push-step test | `findPreviousSetupRun` over `openPreviousSetupRun`, `unmergedPrUrlsForTask`, one refusal shape and the dashboard receipts, the push-target check (plan 4.2 to 4.4) |
 | Repair round 6: the lookup's timing, receipt dismissal and the default-branch exit disagreed between files | The view stays local, and the full lookup runs at filing and before every launch (plan 4.2); receipts follow the status-notice rule by what they draw (plan 4.4, phase 3); plan 4.3 and 6.2 carry the stage check's full condition and its no-change exception |
+| Repair round 7: a `ship` default without a Pull Request action, when each surface reflects a choice, and two phases editing the same docs | Setup tasks name their workflow explicitly (plan 4.3 step 6); a choice is stored at once, an open form refetches, and the next session reads it (plan 1, 4.5); section 4 gives each shared file's parts one owner |
 
 ## 3. Size and phase count
 
@@ -73,7 +74,7 @@ flowchart LR
 - **Merge order** (stated in the phase files and in each pull request): 1, then 2, then 3 and 4 in either order. Phases 3 and 4 rebase onto phase 2 before merging, so their Start buttons file real tasks when they land. Until then the route answers 503 with the "unavailable" receipt, which both surfaces show like any refusal.
 - **Concurrency:** phases 2, 3 and 4 build at the same time once phase 1 merges.
   - They change different files: phase 2 server and shared, phase 3 `src/web/`, phase 4 `src/modv2/`.
-  - The only shared file is `src/shared/repo-setup.ts`, which phase 2 changes additively and phases 3 and 4 only read.
+  - Shared files, each part with one owner: `src/shared/repo-setup.ts` (phase 1 creates it, phase 2 adds to it, phases 3 and 4 only read it); `docs/repo-setup.md` (phase 1 writes its check, state, routes and contract sections, phase 2 adds "The setup task", phase 3 adds "In the dashboard"); `docs/dispatch-and-backlog.md` (phase 2 alone adds the pointer); `docs/headless-mode.md` (phase 1 adds the link, phase 4 the start-up paragraph). A later phase adds only its own section, so concurrent pull requests touch different lines.
   - Phases 3 and 4 merge in either order.
 - **If time forces a cut** (D4): phase 4 slips first, then phase 3. Phases 1 and 2 stand alone, and phase 3 stands without phase 4.
 
@@ -98,8 +99,8 @@ flowchart LR
 Each phase runs its focused tests and the gates its file names. CI runs the full unit and E2E suites. After phase 4 merges, one by-hand pass with the flag on and `mctl setup` done, on three scratch repositories with no `AGENTS.md`, so that each check starts with the nudge showing on both surfaces:
 
 1. **Filing, repository A.** The dashboard note and the CLI row both show. Start files one setup task, and a second Start from either surface returns that task. While it is open, neither surface shows the nudge. The task opens a draft pull request carrying the marker.
-2. **Dismissal, repository B.** With the note and the row both showing, Not now in the CLI hides the nudge on both surfaces. The 7-day expiry itself is phase 1's faked-clock test.
-3. **Never, repository C.** With the note and the row both showing, Never in the dashboard hides the nudge on both surfaces, Settings > Dispatch lists C, and Ask again brings the nudge back on both surfaces.
+2. **Dismissal, repository B.** With the note and the row both showing, Not now in the CLI hides the note in the open dashboard form at once (it refetches on `repo_setup_changed`), and a new Claude Code session in B draws no row. The 7-day expiry itself is phase 1's faked-clock test.
+3. **Never, repository C.** With the note and the row both showing, Never in the dashboard hides the note at once, and a new Claude Code session in C draws no row; the session already open keeps its row until its first prompt, as plan 4.5 says. Settings > Dispatch lists C, and Ask again brings the note back at once and the row in the next session.
 
 The pass is recorded in phase 4's pull request.
 

@@ -55,7 +55,7 @@ Not here: any server or shared contract change (phases 1 and 2 own them), the re
 4. **Place it** in `DispatchModal.tsx` directly under `StandingInstructionsNote`, with the same `repoRoots`.
 5. **Settings list.** In `DispatchSettingsPanel.tsx`, add "Repositories that never show the agent setup note". It lists each repository's name and when it was marked, with **Ask again** (`reset`), and shows an empty state when there are none. It is hidden with the flag off.
 6. **Styles** in `src/web/styles.css`, reusing the `dispatch-wait-note` family. Light and dark both legible, no new colors outside the theme tokens.
-7. **Docs.** Add the dashboard behavior to `docs/repo-setup.md`, and a pointer from `docs/dispatch-and-backlog.md`.
+7. **Docs.** Add the "In the dashboard" section to `docs/repo-setup.md`. No pointer from `docs/dispatch-and-backlog.md`: phase 2 adds the one pointer to the guide.
 
 ## 6. Data, API and compatibility
 
@@ -89,3 +89,4 @@ Phase 4 renders the same copy and receipts from the same shared functions. Nothi
 - 2026-12-12, phasing: the never list reads phase 1's `GET /api/repos/setup/never`, so this phase adds no route.
 - 2026-12-13, repair round 5 (Plan Consistency): after Start, the row shows the answer's shared receipt for every outcome, filed, held, existing or refused; the spec checks a held launch's hold reason.
 - 2026-12-13, repair round 6 (Plan Consistency): receipts follow the status-notice rule by what each draws. One without a link hides on click; one with an Open or pull request link does not, and stays until the form closes or its repository leaves it.
+- 2026-12-13, repair round 7 (Plan Consistency): this phase owns only the "In the dashboard" section of `docs/repo-setup.md`; phase 2 adds the pointer from `docs/dispatch-and-backlog.md`.

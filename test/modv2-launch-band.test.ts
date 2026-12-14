@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { HomeDispatchLaunchContextSection } from "../src/shared/home-dispatch.ts";
-import { ADDED_COMMAND, HIDE_BAND, SHOW_BAND, collapsedLine, drawBand, hasSomethingToShow, orderedSections, problemLine, type BandElements } from "../src/modv2/hooks/launch-band-draw.ts";
+import { ADDED_COMMAND, HIDE_BAND, SHOW_BAND, collapsedLine, detailsText, drawBand, hasSomethingToShow, orderedSections, problemLine, type BandElements } from "../src/modv2/hooks/launch-band-draw.ts";
 import { EMPTY_BAND_STATE, withContext, withToggledBand, withWorker } from "../src/modv2/hooks/launch-band-state.ts";
 import { LAUNCH_SECTION_CHAR_BUDGET, summaryTokens } from "../src/modv2/hooks/inbox-launch.ts";
 
@@ -67,9 +67,9 @@ test("a skipped section's text is never drawn", () => {
   assert.ok(!flat(drawBand(els, [sent, withText], true, () => undefined, 1)).includes("never delivered"));
 });
 
-test("each band's line names its own task's command, to read when closed and to hide when open; a surface without buttons opens by state", () => {
+test("each band's line names its own task's command; a surface without buttons opens by state", () => {
   assert.ok(flat(drawBand(els, [sent], false, () => undefined, 3)).includes("/" + ADDED_COMMAND.name + " 3 to read"));
-  assert.ok(flat(drawBand(els, [sent], true, () => undefined, 2)).includes("/" + ADDED_COMMAND.name + " 2 to hide"));
+  assert.ok(flat(drawBand(els, [sent], true, () => undefined, 2)).includes("/" + ADDED_COMMAND.name + " 2 to read"));
   const plain: BandElements = { Box: els.Box, Text: els.Text };
   assert.ok(!flat(drawBand(plain, [sent], false, () => undefined, 1)).includes("Always run the tests."));
   assert.ok(flat(drawBand(plain, [sent], true, () => undefined, 1)).includes("Always run the tests."));
@@ -113,4 +113,15 @@ test("dropping a call also drops its open flag", () => {
   assert.deepEqual(state.open, ["t1"]);
   for (let i = 2; i <= 41; i += 1) state = withWorker(state, "t" + i, "w" + i);
   assert.deepEqual(state.open, []);
+});
+
+test("the printed details carry the line, the problems first, and each sent text in full, never a skipped or absent one", () => {
+  const withText = section({ id: "s", label: "Skipped one", state: "skipped", text: "never delivered" });
+  const out = detailsText([sent, withText, degraded, absent]);
+  assert.ok(out.startsWith("Added by Mission Control"));
+  assert.ok(out.indexOf("! Shaping") < out.indexOf("Always run the tests."));
+  assert.ok(out.includes("partial shaping"));
+  assert.ok(!out.includes("never delivered"));
+  const long = "y".repeat(LAUNCH_SECTION_CHAR_BUDGET + 10) + "END";
+  assert.ok(detailsText([section({ text: long })]).includes(long));
 });

@@ -1087,7 +1087,7 @@ test("an opened band shows a section longer than the inbox card's display budget
   await ui.unmount();
 });
 
-test("/mission-control-added opens and closes the band from the keyboard, with no click", async ($, on) => {
+test("/mission-control-added prints the details from the keyboard, with no click, and leaves the row alone", async ($, on) => {
   workerRead.current = { status: 200, body: LAUNCH };
   const { clock, seen } = world(on, REGISTRATION, undefined, 0, {}, STARTED);
   promptEnters(on);
@@ -1096,18 +1096,32 @@ test("/mission-control-added opens and closes the band from the keyboard, with n
   const props = row("toolu_2", { confirm: "mc-1" }, { output: confirmed });
   await drawnTwice($, clock, props, BAND_LINE);
   const ui = await $.ui.mount(props);
-  // Collapsed, the line names the command, so a person on the classic renderer knows how to open it.
+  // The line names the command, so a person on the classic renderer knows how to read it.
   expect(await ui.find({ type: "Text", text: /\/mission-control-added 1 to read/ })).toBeDefined();
-  expect(await ui.find({ type: "Text", text: "Always run the tests." })).toBeUndefined();
-  const run = () => $.command.run({ command: "mission-control-added", args: "" });
-  expect(JSON.stringify(await run())).toMatch(/Showing what Mission Control added/);
+  const printed = JSON.stringify(await $.command.run({ command: "mission-control-added", args: "" }));
+  expect(printed).toMatch(/! Task skill \(skipped\): too large to send/);
+  expect(printed).toMatch(/Always run the tests\./);
+  // Problems come before the sent section's text.
+  expect(printed.indexOf("! Task skill")).toBeLessThan(printed.indexOf("Always run the tests."));
   await clock.settle();
-  expect(await ui.find({ type: "Text", text: "! Task skill (skipped): too large to send" })).toBeDefined();
-  expect(await ui.find({ type: "Text", text: "Always run the tests." })).toBeDefined();
-  expect(JSON.stringify(await run())).toMatch(/Hid what Mission Control added/);
-  await clock.settle();
+  // Printing is not opening: the row's band is as it was.
   expect(await ui.find({ type: "Text", text: "Always run the tests." })).toBeUndefined();
   await ui.unmount();
+});
+
+test("/mission-control-added reads a task whose row was only ever drawn expanded", async ($, on) => {
+  workerRead.paths = [];
+  workerRead.current = { status: 200, body: LAUNCH };
+  const { clock } = world(on, REGISTRATION, undefined, 0, {}, STARTED);
+  promptEnters(on);
+  const { confirmed } = await runFlow($, clock);
+  // Ctrl+O draws the raw row, which never asks for the read.
+  await drawn($, row("toolu_2", { confirm: "mc-1" }, { output: confirmed, isExpanded: true }), BAND_LINE);
+  expect(workerRead.paths).toEqual([]);
+  const printed = JSON.stringify(await $.command.run({ command: "mission-control-added", args: "" }));
+  expect(printed).toMatch(/Always run the tests\./);
+  expect(printed).not.toMatch(/still reading/);
+  expect(workerRead.paths.length).toBe(1);
 });
 
 test("/mission-control-added with nothing read says so and changes nothing", async ($, on) => {
@@ -1116,9 +1130,7 @@ test("/mission-control-added with nothing read says so and changes nothing", asy
   promptEnters(on);
   const { confirmed } = await runFlow($, clock);
   const command = async () => JSON.stringify(await $.command.run({ command: "mission-control-added", args: "" }));
-  // Nothing has drawn the row yet, so nothing has been read.
-  expect(await command()).toMatch(/still reading/);
-  await drawnTwice($, clock, row("toolu_2", { confirm: "mc-1" }, { output: confirmed }), BAND_LINE);
+  // Nothing has drawn the row yet, so the command reads it itself, and a refused read is said so.
   expect(await command()).toMatch(/could not be read/);
 });
 
@@ -1152,12 +1164,9 @@ test("/mission-control-added leaves an older task's band alone when the newest t
   const second = await runFlow($, clock, ["toolu_3", "toolu_4"], "mc-2");
   await drawnTwice($, clock, row("toolu_4", { confirm: "mc-2" }, { output: second.confirmed }), BAND_LINE);
   expect(JSON.stringify(await $.command.run({ command: "mission-control-added", args: "" }))).toMatch(/could not be read/);
-  // A number names a task: the first task's own command still opens its own band.
-  expect(JSON.stringify(await $.command.run({ command: "mission-control-added", args: "1" }))).toMatch(/Showing what Mission Control added/);
+  // A number names a task: the first task's own command prints its own details.
+  expect(JSON.stringify(await $.command.run({ command: "mission-control-added", args: "1" }))).toMatch(/Always run the tests\./);
   expect(JSON.stringify(await $.command.run({ command: "mission-control-added", args: "9" }))).toMatch(/Usage/);
-  const ui = await $.ui.mount(row("toolu_2", { confirm: "mc-1" }, { output: first.confirmed }));
-  expect(await ui.find({ type: "Text", text: "Always run the tests." })).toBeDefined();
-  await ui.unmount();
 });
 
 test("a task that started without a named worker is still the newest, and the bare command changes no older band", async ($, on) => {

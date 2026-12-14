@@ -51,7 +51,7 @@ import {
   workerLaunchSections,
 } from "./launcher.ts";
 import { noticeText, type Notice } from "./notices.ts";
-import { ADDED_COMMAND, toggleBand, withLaunchBand, type BandElements } from "./launch-band.ts";
+import { ADDED_COMMAND, resetBands, showDetails, withLaunchBand, type BandElements } from "./launch-band.ts";
 import { trustToasts } from "./trust-notice.ts";
 import { createPoller, type Poller } from "./poller.ts";
 import { INITIAL_STATUS } from "./status.ts";
@@ -425,6 +425,8 @@ export function register(on: On, options: PluginOptions): void {
   // the session id has changed, so the poller registers the new one with the daemon.
   on("session.load", async ($, e, next) => {
     const result = await next(e);
+    // The tasks of the conversation that is gone are not in the one that loaded.
+    await resetBands($);
     if (launch && result.id !== undefined) {
       // The directory may have changed since the process started, so the new session registers the
       // one it is bound to now, not the one captured at start-up.
@@ -496,7 +498,7 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   on("command.run", { command: LAUNCHER_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : ""));
-  on("command.run", { command: ADDED_COMMAND.name }, async ($, e) => (launcherToolReady() ? toggleBand($, typeof e.args === "string" ? e.args : "") : { text: "Mission Control's Headless mode is off, so there is nothing to show." }));
+  on("command.run", { command: ADDED_COMMAND.name }, async ($, e) => (launcherToolReady() ? showDetails($, typeof e.args === "string" ? e.args : "", (workerSessionId) => workerLaunchSections($, workerSessionId)) : { text: "Mission Control's Headless mode is off, so there is nothing to show." }));
   on("command.run", { command: CONTROL_DISPATCH_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : "", false));
 
   on("turn.complete", async ($, e, next) => {

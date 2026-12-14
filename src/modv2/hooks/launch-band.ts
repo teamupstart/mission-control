@@ -2,7 +2,7 @@ import { atom, read, update } from "claude-code";
 import type { EngineInterface, RenderElement } from "claude-code";
 import type { HomeDispatchLaunchContextSection } from "@shared/home-dispatch.ts";
 import { EMPTY_BAND_STATE, withContext, withToggledBand, withWorker } from "./launch-band-state.ts";
-import { drawBand, hasSomethingToShow, type BandElements } from "./launch-band-draw.ts";
+import { detailsText, drawBand, hasSomethingToShow, type BandElements } from "./launch-band-draw.ts";
 
 export { ADDED_COMMAND } from "./launch-band-draw.ts";
 
@@ -87,16 +87,16 @@ export async function withLaunchBand($: EngineInterface, ui: BandElements, row: 
 export const NOTHING_ADDED = "No task started in this session has anything from Mission Control to show yet.";
 export const STILL_READING = "Mission Control is still reading what it added to that task. Try again in a moment.";
 export const UNAVAILABLE = "What Mission Control added to that task could not be read, so there is nothing to show for it.";
-export const BAND_OPENED = "Showing what Mission Control added to that task, under its row.";
-export const BAND_CLOSED = "Hid what Mission Control added to that task.";
-export const usageLine = (count: number): string => `Usage: /${"mission-control-added"} [task number from 1 to ${count}]. With no number it acts on the newest task.`;
+export const usageLine = (count: number): string => `Usage: /mission-control-added [task number from 1 to ${count}]. With no number it acts on the newest task.`;
 
 /**
- * `/mission-control-added [n]`: opens or closes the band of the nth started task (the number each band's
- * own line names), or of the newest when none is given. The keyboard path for a terminal that takes no
- * mouse clicks. A task still being read, or with nothing to show, is said so and no other band changes.
+ * `/mission-control-added [n]`: prints what Mission Control added to the nth started task (the number its
+ * band's line names), or the newest when none is given. The keyboard path for a terminal that takes no
+ * mouse clicks. It prints, rather than opening the band, because a row already printed to the terminal's
+ * history cannot be redrawn. A task whose read has not started (its row was drawn expanded, so the band
+ * never asked) is read now. A task still being read, or with nothing to show, is said so.
  */
-export async function toggleBand($: EngineInterface, args: string): Promise<{ text: string }> {
+export async function showDetails($: EngineInterface, args: string, readSections: SectionReader): Promise<{ text: string }> {
   try {
     const stored = await read($, bandAtom);
     const tasks = Object.keys(stored.workers);
@@ -106,13 +106,22 @@ export async function toggleBand($: EngineInterface, args: string): Promise<{ te
     const picked = word === "" ? tasks.at(-1) : tasks[Number(word) - 1];
     if (picked === undefined) return { text: usageLine(tasks.length) };
     const worker = stored.workers[picked]!;
-    const sections = worker === "" ? null : stored.contexts[worker];
+    if (worker === "") return { text: UNAVAILABLE };
+    let sections = stored.contexts[worker];
+    if (sections === undefined) {
+      // No read in flight is the common case here: start it and wait for it. One already running is left to finish.
+      await readOnce($, worker, readSections);
+      sections = (await read($, bandAtom)).contexts[worker];
+    }
     if (sections === undefined) return { text: STILL_READING };
     if (sections === null || !hasSomethingToShow(sections)) return { text: UNAVAILABLE };
-    const wasOpen = stored.open.includes(picked);
-    await update($, bandAtom, (s) => withToggledBand(s, picked));
-    return { text: wasOpen ? BAND_CLOSED : BAND_OPENED };
+    return { text: detailsText(sections) };
   } catch {
     return { text: NOTHING_ADDED };
   }
+}
+
+/** A conversation swap (`/clear`, `/resume`, a rewind): no earlier conversation's task is addressable by the command. */
+export async function resetBands($: EngineInterface): Promise<void> {
+  await update($, bandAtom, () => EMPTY_BAND_STATE).catch(() => undefined);
 }

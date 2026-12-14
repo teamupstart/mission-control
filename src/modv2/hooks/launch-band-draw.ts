@@ -16,18 +16,19 @@ import { LAUNCH_HEADING, summaryTokens } from "./inbox-launch.ts";
  */
 
 /**
- * The keyboard way to open and close the band. A button press needs the mouse, which Claude Code's
- * classic renderer does not take (only fullscreen does), so the collapsed line names this command.
+ * The keyboard way to read the band. A button press needs the mouse, which Claude Code's classic
+ * renderer does not take (only fullscreen does), and a row already printed to the terminal's own
+ * history cannot be redrawn, so the command prints the details as its own output instead.
  */
 export const ADDED_COMMAND = {
   name: "mission-control-added",
-  description: "Show or hide what Mission Control added to the latest task it started",
+  description: "Print what Mission Control added to a task it started",
   argumentHint: "[task number]",
   isTerminalOnly: true,
 } as const;
 /** The command that opens or closes the band of the nth started task (1 is the oldest still recorded); bare, the newest. */
 export const addedCommandFor = (ordinal: number): string => `/${ADDED_COMMAND.name} ${ordinal}`;
-export const addedHint = (ordinal: number, open: boolean): string => `  ${addedCommandFor(ordinal)} to ${open ? "hide" : "read"}`;
+export const addedHint = (ordinal: number): string => `  ${addedCommandFor(ordinal)} to read`;
 
 export const SHOW_BAND = "Show what was added";
 export const HIDE_BAND = "Hide what was added";
@@ -66,7 +67,7 @@ function lineChildren(els: BandElements, sections: readonly HomeDispatchLaunchCo
     els.Text({ dimColor: true, children: open ? "▾ " : "▸ " }),
     els.Text({ dimColor: true, bold: true, children: LAUNCH_HEADING }),
     ...tokens.map((part) => els.Text({ ...(part.role === "waiting" ? { color: BRAND.amber } : { dimColor: true }), children: part.text })),
-    els.Text({ dimColor: true, children: addedHint(ordinal, open) }),
+    els.Text({ dimColor: true, children: addedHint(ordinal) }),
   ];
 }
 
@@ -90,3 +91,15 @@ export function drawBand(els: BandElements, sections: readonly HomeDispatchLaunc
   return els.Box({ key: "launch-band", flexDirection: "column", children: lines });
 }
 
+
+/** What the command prints: the same content as the open band (problems first, then each text in full), as plain lines. */
+export function detailsText(sections: readonly HomeDispatchLaunchContextSection[]): string {
+  const ordered = orderedSections(sections);
+  const lines = [collapsedLine(sections)];
+  for (const section of ordered.filter(problem)) lines.push(problemLine(section));
+  for (const section of ordered) {
+    if (section.text === null || section.state === "skipped" || section.state === "absent") continue;
+    lines.push("", section.label, section.text);
+  }
+  return lines.join("\n");
+}

@@ -53,6 +53,12 @@ interface Daemon {
   failWith?: string;
   /** Created profiles, by name. */
   created: string[];
+  /** The launch request with this 1-based number gets no HTTP answer at all. */
+  dropLaunchAt?: number;
+  /** Each launch request takes this long on the clock the CLI reads. */
+  launchTakes?: { ms: number; advance: (ms: number) => void };
+  /** A requested grant the daemon did not apply: left off, or authorized and not yet applied. */
+  grant?: "dropped" | "pending";
 }
 
 function daemon(over: Partial<Daemon> = {}): Daemon {
@@ -92,18 +98,20 @@ function fakeFetch(d: Daemon): NonNullable<CliIo["fetch"]> {
     if (launch && method === "POST") {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       d.launches.push(body);
+      d.launchTakes?.advance(d.launchTakes.ms);
+      if (d.dropLaunchAt === d.launches.length) throw new Error("socket closed");
       const checked = CliResidentLaunchRequestSchema.safeParse(body);
       if (!checked.success) return reply(400, { error: checked.error.message });
       const profile = d.profiles.find((p) => p.id === decodeURIComponent(launch[1]!));
       if (!profile) return reply(404, { error: "no such resident profile" });
       if (checked.data.controlSessions && !profile.allowsSessionControl) return reply(409, { error: SESSION_CONTROL_NOT_ALLOWED });
-      const granted = checked.data.controlSessions;
+      const granted = checked.data.controlSessions && d.grant === undefined;
       const answer: CliResidentLaunchAnswer = {
         state: d.failWith ? "failed" : pending-- > 0 ? "pending" : "launched",
         profileId: profile.id, profileName: profile.name, revision: profile.revision, runId: "run-new", taskId: "task-new",
         callSign: "Nova", mode: profile.mode,
         repository: checked.data.repoRoot === undefined ? profile.repository : checked.data.repoRoot,
-        controlSessions: granted, controlPending: false, controlSurface: granted ? "cli" : null, error: d.failWith ?? null,
+        controlSessions: granted, controlPending: d.grant === "pending", controlSurface: granted ? "cli" : null, error: d.failWith ?? null,
       };
       return reply(200, answer);
     }
@@ -439,4 +447,67 @@ test("7d. create --start that is still starting after the wait exits 3 and does 
   assert.match(err, /Do not start it again; check it with mctl resident ls/);
   assert.doesNotMatch(err, /did not start|Start it later/);
   assert.match(out, /^Created resident profile Night Owl$/m);
+});
+
+test("a launch that gets no HTTP answer is reported as unconfirmed with exit 3, never as a refusal", async () => {
+  const d = daemon({ dropLaunchAt: 2, pendingFirst: 5 });
+  const r = await run(d, ["start", "Builder"]);
+  assert.equal(r.code, 3);
+  assert.match(r.err, /its launch could not be confirmed/);
+  assert.match(r.err, /mctl resident ls/);
+  assert.match(r.err, /could launch a second run/);
+  assert.doesNotMatch(r.err, /did not start/);
+});
+
+test("create --start with a lost answer says the profile was kept and not to start it again", async () => {
+  const d = daemon({ profiles: [], dropLaunchAt: 1 });
+  const r = await run(d, ["create", "Night Owl", "--instructions-file", "-", "--start"], { stdin: "Watch the logs." });
+  assert.equal(r.code, 3);
+  assert.match(r.err, /created and kept, and its launch could not be confirmed/);
+  assert.match(r.err, /Do not start it again/);
+  assert.doesNotMatch(r.err, /did not start/);
+});
+
+test("the wait is bounded by its deadline: the last sleep is cut short and no request follows it", async () => {
+  let clock = NOW;
+  const d = daemon({ pendingFirst: 10_000, launchTakes: { ms: 119_000, advance: (ms) => void (clock += ms) } });
+  let err = "";
+  const slept: number[] = [];
+  const code = await runCli(["resident", "start", "Builder"], {
+    stdout: () => undefined, stderr: (t) => void (err += t), env: { MISSION_API_TOKEN: "t" }, cwd: "/", stdinIsTty: false,
+    now: () => clock, sleep: async (ms) => { slept.push(ms); clock += ms; }, fetch: fakeFetch(d),
+  });
+  assert.equal(code, 3);
+  assert.deepEqual(slept, [1000], "the sleep is the time left, not the full poll interval");
+  assert.equal(d.launches.length, 1, "no request is sent once the deadline has passed");
+  assert.match(err, /still starting after 120 seconds/);
+});
+
+test("a requested grant the daemon did not apply is not answered with advice to pass the flag again", async () => {
+  const dropped = await run(daemon({ grant: "dropped" }), ["start", "Builder", "--control-sessions"]);
+  assert.equal(dropped.code, 0, dropped.err);
+  assert.match(dropped.out, /requested with --control-sessions, but it was not applied/);
+  assert.doesNotMatch(dropped.out, /Add --control-sessions/);
+  const omitted = await run(daemon(), ["start", "Builder"]);
+  assert.match(omitted.out, /Add --control-sessions to grant it/, "the hint stays for a launch that left the flag off");
+});
+
+test("a pending grant points to the Console band, not to mctl resident ls, which shows no control state", async () => {
+  const r = await run(daemon({ grant: "pending" }), ["start", "Builder", "--control-sessions"]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /not active yet/);
+  assert.match(r.out, /Console band/);
+  assert.doesNotMatch(r.out, /mctl resident ls/);
+});
+
+test("an exact display name starts its profile when another live name shares its slug", async () => {
+  const twin = entry({ id: "profile-4", name: "Doc-Gardener" });
+  const d = daemon({ profiles: [GARDENER, twin, BUILDER] });
+  const exact = await run(d, ["start", "Doc-Gardener"]);
+  assert.equal(exact.code, 0, exact.err);
+  assert.match(d.calls.find((c) => c.endsWith("/launch"))!, /profile-4/);
+  const ambiguous = await run(daemon({ profiles: [GARDENER, twin, BUILDER] }), ["start", "doc-gardener"]);
+  assert.equal(ambiguous.code, 2);
+  assert.match(ambiguous.err, /Doc Gardener \(profile-1\)/);
+  assert.match(ambiguous.err, /Doc-Gardener \(profile-4\)/);
 });

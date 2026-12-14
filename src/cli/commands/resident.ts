@@ -424,7 +424,7 @@ async function create(argv: readonly string[], io: CliIo): Promise<number> {
     emitJson(io, { created: profile, started: launched.answer });
     return 0;
   }
-  io.stdout("\n" + startSummary(launched.answer, { color, listed, profileName: profile.name, allowsSessionControl, repoName: undefined }));
+  io.stdout("\n" + startSummary(launched.answer, { color, listed, profileName: profile.name, allowsSessionControl, controlRequested: flags.has("control-sessions"), repoName: undefined }));
   return 0;
 }
 
@@ -631,9 +631,21 @@ async function launchProfile(
   const began = now();
   const spinner = startSpinner(io, "Starting " + target.name, json);
   try {
+    const stillStarting = (): Launched => ({
+      ok: false,
+      message: target.name + " is still starting after " + Math.round(LAUNCH_WAIT_MS / 1000) + " seconds",
+      code: 3,
+    });
     for (;;) {
       // Replaying the same request id reads the same launch, so a slow start is waited on, never repeated.
-      const reading = await postDaemon(io, path, body, LAUNCH_REQUEST_TIMEOUT_MS);
+      // Each request is bounded by what is left of the wait, and none is sent once it has run out.
+      const left = LAUNCH_WAIT_MS - (now() - began);
+      if (left <= 0) return stillStarting();
+      const reading = await postDaemon(io, path, body, Math.max(1, Math.min(LAUNCH_REQUEST_TIMEOUT_MS, left)));
+      if (!reading.ok && reading.status === null) {
+        // No HTTP answer: the daemon may have started the launch, so this is unknown, never a refusal.
+        return { ok: false, message: "its launch could not be confirmed (" + reading.problem + ")", code: 3 };
+      }
       if (!reading.ok) {
         const reason = typeof reading.body === "object" && reading.body !== null ? (reading.body as { error?: unknown }).error : undefined;
         return { ok: false, message: typeof reason === "string" ? refusalReason(reason) : reading.problem, code: 1 };
@@ -642,10 +654,9 @@ async function launchProfile(
       if (!answer.success) return { ok: false, message: UNREADABLE_ANSWER_PROBLEM, code: 1 };
       if (answer.data.state === "launched") return { ok: true, answer: answer.data };
       if (answer.data.state === "failed") return { ok: false, message: answer.data.error ?? "the launch failed", code: 1 };
-      if (now() - began >= LAUNCH_WAIT_MS) {
-        return { ok: false, message: target.name + " is still starting after " + Math.round(LAUNCH_WAIT_MS / 1000) + " seconds", code: 3 };
-      }
-      await sleep(LAUNCH_POLL_MS);
+      const remaining = LAUNCH_WAIT_MS - (now() - began);
+      if (remaining <= 0) return stillStarting();
+      await sleep(Math.min(LAUNCH_POLL_MS, remaining));
     }
   } finally {
     spinner.stop();
@@ -657,6 +668,8 @@ interface StartSummaryContext {
   listed: Listed;
   profileName: string;
   allowsSessionControl: boolean;
+  /** Whether this launch passed `--control-sessions`. */
+  controlRequested: boolean;
   /** The repository's display name when the person named one. */
   repoName: string | undefined;
 }
@@ -686,7 +699,9 @@ function startSummary(answer: CliResidentLaunchAnswer, context: StartSummaryCont
       "Session control is granted: this resident can read and steer your other live sessions for as long as this run lasts. Choose Off in its session control menu to take it back.";
     lines.push("", context.color ? needsYouAccent(warning) : warning);
   } else if (answer.controlPending) {
-    lines.push("", "Session control was granted for this launch and is not active yet. Check mctl resident ls, or the resident's Console band, for control granted.");
+    lines.push("", "Session control was granted for this launch and is not active yet. Check the resident's Console band for control granted.");
+  } else if (context.controlRequested) {
+    lines.push("", "Session control was requested with --control-sessions, but it was not applied to this run. Check the resident's Console band.");
   } else if (context.allowsSessionControl) {
     lines.push(
       "",
@@ -737,6 +752,19 @@ async function start(argv: readonly string[], io: CliIo): Promise<number> {
   // A full id is accepted as input; otherwise a name matches by slug or exact display name, in any case.
   const byId = profiles.find((p) => p.id === input);
   if (byId) return startProfile(io, byId, flags, values, json);
+  // An exact display name wins over a slug two live names share ("Doc Gardener" and "Doc-Gardener").
+  const exact = profiles.filter((p) => p.name === input);
+  if (exact.length === 1) return startProfile(io, exact[0]!, flags, values, json);
+  const lowered = input.toLowerCase();
+  const sharing = profiles.filter((p) => nameSlug(p.name) === lowered || p.name.toLowerCase() === lowered);
+  if (sharing.length > 1) {
+    return usageError(
+      io,
+      "resident start",
+      '"' + input + '" names ' + sharing.length + " resident profiles. Use the exact display name or an id: " + sharing.map((p) => p.name + " (" + p.id + ")").join(", "),
+      START_USAGE,
+    );
+  }
   const match = matchChoice("resident profile", input, profiles.map((p) => ({ slug: nameSlug(p.name), label: p.name })), { listCommand: "mctl resident ls" });
   if (!match.ok) return usageError(io, "resident start", match.message, START_USAGE);
   return startProfile(io, profiles.find((p) => nameSlug(p.name) === match.slug && p.name === match.choice.label)!, flags, values, json);
@@ -777,6 +805,7 @@ async function startProfile(
   );
   if (!launched.ok) {
     io.stderr("mctl resident start: " + launched.message + "\n");
+    if (launched.code === 3) io.stderr("Check it with mctl resident ls. Starting it again could launch a second run.\n");
     return launched.code;
   }
   if (json) {
@@ -789,6 +818,7 @@ async function startProfile(
       listed: await listedNow(),
       profileName: entry.name,
       allowsSessionControl: entry.allowsSessionControl,
+      controlRequested: flags.has("control-sessions"),
       repoName,
     }),
   );

@@ -18,7 +18,7 @@ import {
   type ResidentRosterStatus,
 } from "@shared/home-dispatch-resident-profiles.ts";
 import { parseBody } from "../http-body.ts";
-import { residentRunIdentityByRequest } from "../residents/store.ts";
+import { getResidentProfile as getStoredResidentProfile, residentRunIdentityByRequest } from "../residents/store.ts";
 import { resolveCaller } from "./caller.ts";
 import { buildInbox, visibleResidents } from "./inbox.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
@@ -175,11 +175,14 @@ export const launchProfileHandler: AppHandler = (deps) => async (c) => {
   if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
   const parsed = await parseBody(c, CliResidentLaunchRequestSchema);
   if (!parsed.ok) return parsed.res;
-  const profile = deps.registry.getResidentProfile(c.req.param("id") ?? "");
+  const profileId = c.req.param("id") ?? "";
   // A request id the daemon already holds is a replay of a launch that exists: it is answered from
   // that reservation, never re-judged against the profile as it reads now (an edit or archive while
   // the run was starting must not turn the poll into a refusal). Only a new launch is checked.
-  const replay = residentRunIdentityByRequest(parsed.data.requestId) !== null;
+  const known = residentRunIdentityByRequest(parsed.data.requestId);
+  const replay = known !== null;
+  // An archived profile has left the live registry, but its stored row still names the launch's answer.
+  const profile = deps.registry.getResidentProfile(profileId) ?? (replay ? getStoredResidentProfile(profileId) ?? undefined : undefined);
   if (!replay) {
     if (!profile || profile.archivedAt !== null) return c.json({ error: "no such resident profile" }, 404);
     if (parsed.data.controlSessions && residentGrantScope(profile.settings.authority) !== "control") {
@@ -188,12 +191,16 @@ export const launchProfileHandler: AppHandler = (deps) => async (c) => {
   }
   if (!profile) return c.json({ error: "no such resident profile" }, 404);
   const { defaultRepoRoot, additionalRepoRoots } = profile.settings.workspace;
-  const repoRoot = parsed.data.repoRoot === undefined ? defaultRepoRoot : parsed.data.repoRoot;
+  // A replay that omitted the repository reads the spelling the reservation recorded, never the
+  // profile's default as it reads now; only an explicit, different repository is a different launch.
+  const omitted = parsed.data.repoRoot === undefined;
+  const repoRoot = omitted ? (known ? known.repoSpelling || null : defaultRepoRoot) : parsed.data.repoRoot ?? null;
+  const extras = omitted && repoRoot !== null ? (known ? known.extraRepoSpellings : additionalRepoRoots) : [];
   const outcome = await residents.launch(
     profile.id,
     {
       repoRoot,
-      additionalRepoRoots: parsed.data.repoRoot === undefined && repoRoot !== null ? additionalRepoRoots : [],
+      additionalRepoRoots: extras,
       ...(parsed.data.instructions !== undefined ? { instructions: parsed.data.instructions } : {}),
       requestId: parsed.data.requestId,
       answerWhen: "settled",

@@ -270,7 +270,7 @@ The command reads `GET /dispatch/residents/profile-defaults` and writes through 
 
 `--start` creates the profile and then starts it, like `mctl resident start` with no other flag, and reports both steps: the created summary, then the started summary. With `--start` the created summary leaves the launch to the started summary: it drops the *saves the permission only and grants nothing* sentence (with `--control-sessions` it says only *This profile allows control of other sessions.*) and the `Next:` hints, because the next step is already taken. The profile's default repository is used. Passing `--control-sessions` with `--start` sets the profile permission and grants it at launch. With `--json`, stdout carries one object, `{ "created": <profile>, "started": <launch answer> }`.
 
-If the resident is still starting when the wait ends, the command exits 3 and says the profile was kept and the first run is still starting; it does not suggest starting again, because that would launch a second one. Check it with `mctl resident ls`.
+If the resident is still starting when the wait ends, the command exits 3 and says the profile was kept and the first run is still starting; it does not suggest starting again, because that would launch a second one. Check it with `mctl resident ls`. If the daemon stops answering mid-wait, the launch may have begun, so the command exits 3 with "its launch could not be confirmed" and the same advice, never a "did not start".
 
 If the start fails, the profile still exists. The command exits 1 and says so: *the profile Night Owl was created and kept, but it did not start: <reason>*, with a hint to start it later. With `--json` the object is `{ "created": <profile>, "started": null, "error": "<reason>" }`.
 
@@ -281,7 +281,7 @@ If the start fails, the profile still exists. The command exits 1 and says so: *
 | 0 | The profile was created (and started, with `--start`). |
 | 1 | The daemon did not answer, refused the token or has headless mode off; the daemon refused the profile, such as a name that is already taken; or the editor saved no instructions; or, with `--start`, the profile was created but did not start. |
 | 2 | An unknown flag or name, a value that is not a number or duration, a value the daemon rejects as out of range, a model from another provider, or a name or role missing without a terminal. |
-| 3 | With `--start`, the profile was created and its first run is still starting after two minutes. Check it with `mctl resident ls`. |
+| 3 | With `--start`, the profile was created and its first run is still starting after two minutes, or the daemon stopped answering and the launch could not be confirmed. Check it with `mctl resident ls`. |
 | 130 | A prompt or picker was cancelled. |
 
 ## mctl run
@@ -506,7 +506,7 @@ A running resident controls other sessions only when both keys are present: the 
 
 While it waits on a terminal, a spinner draws on stderr. Without a terminal on stdin, stdout and stderr, or with `--json`, nothing animates and no escape sequence is written. The summary names the resident by its profile name and call sign, and lists the profile revision it pinned, its mode, its repository and whether it has session control. It points at `mctl complete` or `mctl kill` to end the resident once those commands exist; there is no `resident stop`. `--json` prints the launch answer and nothing else, shaped by `CliResidentLaunchAnswerSchema` in `src/shared/home-dispatch-resident-profiles.ts`; a later release only adds fields.
 
-The command reads `GET /dispatch/residents/profiles` and launches through `POST /dispatch/residents/profiles/:id/launch`, the dashboard's own launch called in process with the same validation and eligibility. A launch that is still starting is replayed with the same request id until it settles or two minutes pass (then exit 3).
+The command reads `GET /dispatch/residents/profiles` and launches through `POST /dispatch/residents/profiles/:id/launch`, the dashboard's own launch called in process with the same validation and eligibility. A launch that is still starting is replayed with the same request id until it settles or two minutes pass (then exit 3). The wait is bounded by that deadline: no request is sent after it, and the last sleep is cut to the time left.
 
 ### Exit codes
 
@@ -515,7 +515,7 @@ The command reads `GET /dispatch/residents/profiles` and launches through `POST 
 | 0 | The resident is running. |
 | 1 | The daemon did not answer, refused the token or has headless mode off; the daemon refused the launch (a harness that cannot run, or a failed start); or `--control-sessions` was passed for a profile that does not allow it. |
 | 2 | An unknown flag, an unknown profile or repository, `--repo` with `--no-repo`, an unreadable instructions file, or no profile name without a terminal. |
-| 3 | The resident was accepted but not running after two minutes, as for `mctl run`. It keeps starting. Check it with `mctl resident ls`. |
+| 3 | The resident was accepted but not running after two minutes, as for `mctl run`, or the daemon stopped answering and the launch could not be confirmed. It may keep starting. Check it with `mctl resident ls`. |
 | 130 | The picker was cancelled. |
 
 ## mctl resident ls

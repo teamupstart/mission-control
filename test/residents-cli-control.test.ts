@@ -325,3 +325,54 @@ test("an explicit CLI grant on an initial launch that falls back is refused befo
   assert.ok(!outcome.ok && "error" in outcome && /cannot be granted session control/.test(outcome.error), JSON.stringify(outcome));
   assert.equal(h.registry.listResidentRuns().length, 0);
 });
+
+test("a replay that omitted the repository is answered after the profile's default repository changes", async () => {
+  const h = harness();
+  const profile = profileIn(h, "Builder", true);
+  const requestId = randomUUID();
+  const first = CliResidentLaunchAnswerSchema.parse(await (await h.launch(profile.id, { requestId })).json());
+  const moved = ResidentProfileRevisionSchema.parse({
+    identity: { name: "Builder" },
+    persona: { personaId: PERSONA.id },
+    workspace: { defaultRepoRoot: "/work/elsewhere" },
+    authority: { controlOtherSessions: true },
+    loop: { enabled: false, delaySeconds: 300 },
+  });
+  assert.ok(h.residents.updateProfile(profile.id, 1, moved).ok);
+  const replay = await h.launch(profile.id, { requestId });
+  assert.equal(replay.status, 200, "an identical replay is not a conflict");
+  assert.equal(CliResidentLaunchAnswerSchema.parse(await replay.json()).runId, first.runId);
+});
+
+test("a replay of a launch is answered after its profile is archived", async () => {
+  const h = harness();
+  const profile = profileIn(h, "Builder", true);
+  const requestId = randomUUID();
+  const first = CliResidentLaunchAnswerSchema.parse(await (await h.launch(profile.id, { requestId })).json());
+  assert.ok(h.residents.archiveProfile(profile.id, 1).ok);
+  assert.equal(h.registry.getResidentProfile(profile.id), undefined, "the archived profile has left the live registry");
+  const replay = await h.launch(profile.id, { requestId });
+  assert.equal(replay.status, 200);
+  const again = CliResidentLaunchAnswerSchema.parse(await replay.json());
+  assert.equal(again.runId, first.runId);
+  assert.equal(again.profileName, "Builder");
+  assert.equal((await h.launch(profile.id, {})).status, 404, "a new launch of an archived profile is still refused");
+});
+
+test("the manager refuses a CLI grant the pinned revision does not allow, before any run is reserved", async () => {
+  const h = harness();
+  const profile = profileIn(h, "Builder", false);
+  // The route's own check is bypassed, as when the profile is edited between that check and the pin.
+  const outcome = await h.residents.launch(
+    profile.id,
+    { repoRoot: REPO, additionalRepoRoots: [], requestId: randomUUID(), answerWhen: "settled" },
+    { cliControlGrant: true },
+  );
+  assert.ok(!("result" in outcome));
+  if (!("result" in outcome)) {
+    assert.equal(outcome.status, 409);
+    assert.equal(outcome.error, SESSION_CONTROL_NOT_ALLOWED);
+  }
+  const runs = openDb().prepare("SELECT COUNT(*) AS n FROM resident_runs").get() as { n: number };
+  assert.equal(runs.n, 0, "nothing was reserved");
+});

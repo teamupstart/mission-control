@@ -66,6 +66,7 @@ import {
   type ResidentProfileRevisionRequest,
   type ResidentRun,
 } from "@shared/residents.ts";
+import { SESSION_CONTROL_NOT_ALLOWED } from "@shared/home-dispatch-resident-profiles.ts";
 import type { StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
 import type { Persona } from "@shared/workflow.ts";
@@ -772,6 +773,11 @@ export class ResidentManager {
     const { profile, revision, settings } = target;
     const system = isSystemResident(profile);
     const move = execution.move;
+    // The grant is judged against the revision this launch pins, not the profile as the caller read it
+    // earlier: an edit in between must refuse here, before a run is reserved without the control asked for.
+    if (options.cliControlGrant && !move && !options.systemLaunch && residentGrantScope(settings.authority) !== "control") {
+      return { ok: false, status: 409, code: "conflict", error: SESSION_CONTROL_NOT_ALLOWED };
+    }
     const source = move && getResidentRun(move.sourceId);
     if (move && (!source || source.run.endedAt !== null || source.run.profileId !== profile.id
       || source.run.launchState !== "launched" || source.run.loopState !== "paused"

@@ -14,6 +14,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview) (`voice-spoken-replies`) and
 [Voice replies in the inbox](voice.md#replies-in-the-inbox-preview) (`voice-inbox-replies`) and
 [Speaker overlay](voice.md#speaker-overlay-preview) (`voice-speaker-overlay`) and
+[Task proposal card](headless-mode.md#the-task-proposal-card-preview) (`task-proposal-card`) and
 [Spoken answer length](voice.md#spoken-answer-length-preview) (`voice-answer-length`) and
 [Achievements](achievements.md) (`achievements`) and
 [Copilot](copilot.md) (`copilot`) and

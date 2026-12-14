@@ -235,6 +235,23 @@ An inbox word counts only when it is the whole argument, so `check the flaky log
 
 The daemon decides whether to offer the menu (`offerLauncher`) with the same rule as v1's launcher, plus Headless mode for a client that sends `launcherMenu: true`, and answers `launcherMenu` and `keyboardShortcuts` with Headless mode's state so the mod knows whether to register the tool. The state machine is `src/modv2/hooks/launcher-model.ts`. `test/modv2-launcher-model.test.ts`, `test/modv2-launcher-draw.test.ts` and `test/modv2-launcher-tool.test.ts` cover it, the trees and the tool, and `src/modv2/engine-tests/launcher.test.ts` runs the menu, the chip, the tool path (the first call answering at once, a confirm refused before your reply and filed after it) and `/mission-dispatch` (mid-session, with a kind and words, with the flag off, and over an open chip) and `/mission-control-dispatch` (through filing, and with Headless mode off for a kind, `inbox` and `pane`) in the engine.
 
+### The task proposal card (preview)
+
+Claude Code draws a plugin tool's call as one generic row, which for `start_dispatch` dumps the whole brief and context inline and says nothing about what the call does. Turn on **Task proposal card** (`task-proposal-card`) in Settings > Feature flags, with Headless mode already on, and the mod draws the call as a short sentence instead. It is off by default, and it changes only how the row looks: the call, its input, its answer and the confirmation flow are the same with it on or off.
+
+| Call | Reads |
+| --- | --- |
+| First call, running | `Preparing a scout task: Design retro experience` |
+| First call, answered | `Proposed a scout task: Design retro experience. Starts now. Waiting for your go-ahead.` With intent backlog, `Will be saved to the backlog.` replaces `Starts now.` |
+| Confirm, running | `Starting your scout task...` (backlog: `Saving your scout task to the backlog...`) |
+| Confirm, answered | `Started scout task: Design retro experience`, or `Saved to the backlog: Design retro experience` |
+| Confirm, filed but not started | `Saved scout task: Design retro experience. It did not start.`, with the daemon's reason on the line below |
+| A refusal or an error | `Could not start the scout task: <the reason>`, with the title on the line below |
+
+A muted line under a proposal says nothing is created yet and names the repository, After work and the kind's one-line description. Outside a repository the proposal names none, so the sentence says `Needs a repository before it can start.` and the line says none is chosen; Claude asks which one before the task can be filed. Under it, a one-line preview of the brief (cut near 100 characters, line breaks flattened) comes with **Show full brief** whenever the preview is not the whole brief, which opens the whole brief and, under **Details for the agent**, the context the model added. The kind's name and color are the ones the banner and the dashboard use, and the kind and title are the ones the proposal resolved, which can differ from the model's own choice.
+
+The confirming call carries only a code, so the mod remembers each proposal by its code when the tool runs and looks it up when the confirm row draws. Ctrl+O and `--verbose` draw the raw row as before. A row the mod cannot read with confidence, or one whose proposal it no longer remembers after a resume, is left as Claude Code draws it, so a display problem never hides a real dispatch.
+
 ## The packaged app
 
 With the `headless-mode` flag on, the desktop app stages its bundled mod to `{stateDir}/mod/` each time it starts, by writing a sibling folder and renaming it into place. Staging does not install the mod. If the installed version differs from the staged one, `mctl doctor` reports `mod-current` as failed and `mctl setup` replaces the install.

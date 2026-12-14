@@ -527,3 +527,16 @@ test("a fresh interactive v2 session is offered the startup menu with only headl
   assert.equal(answer.offerLauncher, true);
   assert.equal(answer.launcherMenu, true);
 });
+
+test("registration offers the task proposal card only with its own preview and headless-mode both on", async () => {
+  const setCard = (enabled: boolean) => assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "task-proposal-card", enabled }).ok, true);
+  const answerFor = async (sessionId: string) => shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId }))).json());
+  try {
+    assert.equal((await answerFor("card-default")).dispatchCard, false, "the preview defaults off");
+    setCard(true);
+    assert.equal((await answerFor("card-on")).dispatchCard, true);
+  } finally {
+    setCard(false);
+  }
+  assert.equal((await answerFor("card-off-again")).dispatchCard, false);
+});

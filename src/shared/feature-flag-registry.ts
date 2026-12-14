@@ -4,6 +4,7 @@ import { VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_
 import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPEAKER_OVERLAY_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
+import { TASK_PROPOSAL_CARD_FLAG } from "./task-proposal-card.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
@@ -365,6 +366,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Enables terminal dispatch authority.",
     keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod"],
+  },
+  {
+    id: TASK_PROPOSAL_CARD_FLAG,
+    label: "Task proposal card",
+    description: "Show Claude Code's start_dispatch call as a short sentence with the task's kind and title, and not as the raw argument list. Requires Headless mode.",
+    stage: "preview",
+    sessionSetting: "Changes how a dispatch call is drawn in Claude Code. The call itself is unchanged.",
+    keywords: ["headless", "dispatch", "start_dispatch", "tool call", "claude code", "card", "mod"],
   },
   {
     id: "task-shaping",

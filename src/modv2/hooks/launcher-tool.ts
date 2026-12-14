@@ -163,17 +163,31 @@ function afterWorkPart(task: TaskProposal, facts: ChipFacts): string {
   return `After work: ${name}${tag}${others.length > 0 ? `; other choices: ${others.join(", ")}` : ""}`;
 }
 
+/** How a first call's answer opens, which also tells the tool-call card that a resumed row is a proposal. */
+export const PROPOSAL_PREFIX = "Not created yet.";
+
+/** The repository a proposal would file to: the one named, else the session's own, else `null`. */
+export function proposalRepo(task: TaskProposal, facts: ChipFacts, repoName: string | null): string | null {
+  return task.repo === null ? repoName : labelOf(facts.repos, task.repo);
+}
+
+/** The After work a proposal would run, by name, or `null` when its kind has none. The tool-call card shows it. */
+export function proposalAfterWork(task: TaskProposal, facts: ChipFacts): string | null {
+  const [standard] = facts.afterWork;
+  return standard === undefined ? null : labelOf(facts.afterWork, task.afterWork ?? standard.value);
+}
+
 /**
  * What the first call answers: the task as it would be filed, for Claude to tell the person, and
  * the code that files it. Repository falls back to the session's own; outside one it asks for one.
  */
 export function confirmationText(task: TaskProposal, facts: ChipFacts, repoName: string | null, code: string): string {
-  const repo = task.repo === null ? repoName : labelOf(facts.repos, task.repo);
+  const repo = proposalRepo(task, facts, repoName);
   const repoPart = repo === null
     ? `Repo: none chosen; ask which one${facts.repos.length > 0 ? ` (${facts.repos.map((option) => option.label).join(", ")})` : ""}`
     : `Repo: ${repo}`;
   const lines = [
-    "Not created yet. Tell the person this and ask them to go ahead or change it, then wait for their reply:",
+    `${PROPOSAL_PREFIX} Tell the person this and ask them to go ahead or change it, then wait for their reply:`,
     `Kind: ${launcherKindLabel(task.kind)} (${task.kind})`,
     repoPart,
     afterWorkPart(task, facts),

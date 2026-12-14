@@ -111,6 +111,12 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
    * numbers its cards, only then. Optional so an older daemon's answer still parses; absent means off.
    */
   keyboardShortcuts: z.boolean().optional(),
+  /**
+   * Whether the dispatch tool-call card preview is on (and Headless mode, which it needs): the modv2
+   * plugin draws a `start_dispatch` row as a sentence only then. Optional so an older daemon's answer
+   * still parses; absent means off.
+   */
+  dispatchCard: z.boolean().optional(),
   /** The start-up banner as plain lines (7.21), present only for a `startup` registration. Additive. */
   banner: z.array(z.string()).optional(),
   /** The repository's workflow trust (`src/server/home-dispatch/trust.ts`); absent outside a repository or from an older daemon. */

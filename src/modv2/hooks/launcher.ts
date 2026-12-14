@@ -10,6 +10,7 @@ import { createDaemonFetcher, type DaemonFetcher } from "./daemon.ts";
 import { LAUNCHER_BUSY, LAUNCHER_FLAG_OFF, LAUNCHER_UNAVAILABLE, registrationFailedLine } from "./launcher-command.ts";
 import { CHIP_BUSY, CHIP_TAKEN, PICKER_BLOCKED, PICKER_FAILED, PICKER_TITLE, chordHint, drawChip, drawMenu, drawPicker, pickerFields, repoEntryFor, type ChipControls, type LauncherElements, type PickerField } from "./launcher-draw.ts";
 import { HIDDEN, TOOL_BUSY, canParkPrompt, chipOwnsKeys, decideKey, hasImageChip, initialState, kindEdit, openPickerPane, pickerBlockedByDraft, slotEdit, step, takesPromptText, type ChipChoices, type LauncherEvent, type LauncherState, type PromptKey, type TaskProposal } from "./launcher-model.ts";
+import { EMPTY_CARD_STATE, cardModel, cardStateOf, drawCard, withCall, withProposal, withToggled, type CallRecord, type CardElements, type ProposalRecord } from "./launcher-card.ts";
 import { SLOT_LABEL, cycledValue, slotViews } from "./launcher-slots.ts";
 import { readBoundChords } from "./shortcuts.ts";
 import { NEEDS_REPO_TOOL_LINE, NO_FACTS, OPTIONS_UNAVAILABLE, fetchChipFacts, fileTask, type ChipFacts, type Filed, type RefusalAudience } from "./launcher-routes.ts";
@@ -22,7 +23,9 @@ import {
   confirmRefusal,
   confirmationText,
   isPersonReply,
+  proposalAfterWork,
   proposalFrom,
+  proposalRepo,
   resolveAfterWork,
   resolveLaunchPick,
   type PendingProposal,
@@ -39,6 +42,9 @@ import {
 
 /** Bumped on every change, so the band and the picker redraw. */
 const launcherAtom = atom({ plugin: "mission-controller", key: "launcher" } as const, 0, { shape: "launcher-1" });
+
+/** What the `start_dispatch` rows know: proposals by code, calls by id, and which briefs are open. */
+const cardAtom = atom({ plugin: "mission-controller", key: "dispatch-card" } as const, EMPTY_CARD_STATE, { shape: "dispatch-card-1" });
 
 export const PICKER_PANE_ID = "mission-controller-task";
 /** Said when a chip's description holds an attached image, which Mission Control cannot take. */
@@ -80,6 +86,8 @@ const rows = launcherMenuRows();
 let toolRegistered = false;
 /** The daemon's latest answer: the flag is on. The tool stays registered for the session, but only works while this holds. */
 let toolEnabled = false;
+/** The daemon's latest answer: the tool-call card preview is on. Off, every row draws as Claude Code does. */
+let cardEnabled = false;
 /** The daemon's latest answer: Headless mode is on, so the chip's hint names the chords. */
 let keysOn = false;
 /** The chords the person bound, read once a chip needs them; `null` until then. */
@@ -144,6 +152,7 @@ export async function launcherRegistered($: EngineInterface, answer: HomeSession
   repoName = answer.repoRoot ? (answer.repoRoot.split("/").filter(Boolean).at(-1) ?? null) : null;
   outsideRepo = !answer.repoRoot;
   toolEnabled = answer.launcherMenu === true;
+  cardEnabled = answer.dispatchCard === true;
   keysOn = answer.keyboardShortcuts === true;
   if (!keysOn) boundChordMap = null;
   // The preview was turned off under an open menu or chip: they close, so Enter cannot file a task. The
@@ -228,7 +237,7 @@ function chipChoices(): ChipChoices | undefined {
  * Files the task through `fetcher` and tells the state machine how it went: the one path the menu chip
  * and Claude's confirm share. Returns the line, or `null` when the session changed before the daemon answered.
  */
-async function fileAndReport($: EngineInterface, fetcher: DaemonFetcher, session: FlowSession, task: TaskProposal, words: string, draftId: string | undefined, audience: RefusalAudience): Promise<string | null> {
+async function fileAndReport($: EngineInterface, fetcher: DaemonFetcher, session: FlowSession, task: TaskProposal, words: string, draftId: string | undefined, audience: RefusalAudience, settled?: (ok: boolean, started: boolean) => void): Promise<string | null> {
   const mine = generation;
   const progressed = (line: string): void => {
     if (mine === generation) void launcherEvent($, { type: "progress", line });
@@ -240,6 +249,7 @@ async function fileAndReport($: EngineInterface, fetcher: DaemonFetcher, session
     line: `Mission Control could not file the task: ${error instanceof Error ? error.message : String(error)}`,
   }));
   if (mine !== generation) return null;
+  settled?.(filed.ok, filed.ok && filed.started);
   await launcherEvent($, filed.ok
     ? { type: "filed", line: filed.line }
     : { type: "refused", line: filed.line, ...(filed.draftId === undefined ? {} : { draftId: filed.draftId }), ...(filed.repo ? { repo: true as const } : {}) });
@@ -550,43 +560,99 @@ export async function launcherTool($: EngineInterface, input: Record<string, unk
   if (!wiring) return TOOL_UNAVAILABLE;
   if (!toolEnabled) return TOOL_OFF;
   const code = confirmCodeFrom(input);
-  return code === undefined ? proposeTask($, wiring, input) : confirmTask($, wiring, code);
+  const run = code === undefined ? await proposeTask($, wiring, input) : await confirmTask($, wiring, code);
+  await recordCall($, input, run.call, run.proposal);
+  return run.text;
 }
 
-async function proposeTask($: EngineInterface, current: LauncherWiring, input: Record<string, unknown>): Promise<string> {
+/** What one call answered, and what the transcript row needs to know about it. */
+interface ToolRun {
+  text: string;
+  call: CallRecord;
+  proposal?: { code: string; record: ProposalRecord };
+}
+
+const refusedRun = (text: string): ToolRun => ({ text, call: { type: "refused", line: text } });
+
+/**
+ * Notes the call for its transcript row: display only, so a failure here never reaches the call. Kept
+ * only while the card preview is on, so with it off nothing is recorded and no row changes.
+ */
+async function recordCall($: EngineInterface, input: Record<string, unknown>, call: CallRecord, proposal: ToolRun["proposal"]): Promise<void> {
+  const id = typeof input.tool_use_id === "string" ? input.tool_use_id : "";
+  if (!cardEnabled || id === "") return;
+  await update($, cardAtom, (stored) => {
+    const card = cardStateOf(stored);
+    return withCall(proposal ? withProposal(card, proposal.code, proposal.record) : card, id, call);
+  }).catch(() => undefined);
+}
+
+async function proposeTask($: EngineInterface, current: LauncherWiring, input: Record<string, unknown>): Promise<ToolRun> {
   const proposal = proposalFrom(input);
-  if (!proposal) return NEEDS_BRIEF;
+  if (!proposal) return refusedRun(NEEDS_BRIEF);
   const fetcher = await createDaemonFetcher($);
   const offered = await fetchChipFacts(fetcher, current.session, proposal.kind).catch(() => null);
-  if (offered === null) return OPTIONS_UNAVAILABLE;
+  if (offered === null) return refusedRun(OPTIONS_UNAVAILABLE);
   const resolved = resolveAfterWork(input.afterWork, proposal.kind, offered);
-  if ("refusal" in resolved) return resolved.refusal;
+  if ("refusal" in resolved) return refusedRun(resolved.refusal);
   // Agent and model are checked here, in the first call, against what the chip offers.
   const pick = resolveLaunchPick(input.agent, input.model, offered);
-  if ("refusal" in pick) return pick.refusal;
+  if ("refusal" in pick) return refusedRun(pick.refusal);
   const task: TaskProposal = { ...proposal, afterWork: resolved.afterWork, ...(pick.agent ? { agent: pick.agent } : {}), ...(pick.model ? { model: pick.model } : {}) };
   proposals += 1;
   // A new proposal replaces the last: only the latest code files, and only after a reply to it.
   pending = { code: `mc-${proposals}`, task, replied: false };
-  return confirmationText(task, offered, repoName, pending.code);
+  const text = confirmationText(task, offered, repoName, pending.code);
+  const record: ProposalRecord = { kind: task.kind, title: task.title ?? null, intent: task.when, repo: proposalRepo(task, offered, repoName), afterWork: proposalAfterWork(task, offered) };
+  return { text, call: { type: "proposed", code: pending.code }, proposal: { code: pending.code, record } };
 }
 
-async function confirmTask($: EngineInterface, current: LauncherWiring, code: string): Promise<string> {
+async function confirmTask($: EngineInterface, current: LauncherWiring, code: string): Promise<ToolRun> {
   const refused = confirmRefusal(pending, code);
-  if (refused !== null) return refused;
-  if (chipOwnsKeys(state)) return TOOL_BUSY;
+  if (refused !== null) return refusedRun(refused);
+  if (chipOwnsKeys(state)) return refusedRun(TOOL_BUSY);
   const task = pending!.task;
-  if (task.repo === null && outsideRepo) return NEEDS_REPO_TOOL_LINE;
+  if (task.repo === null && outsideRepo) return refusedRun(NEEDS_REPO_TOOL_LINE);
   // The proposal was made while the preview was on; whether it still is is the daemon's to say now.
   const live = await previewState(current);
-  if (live === "off") return TOOL_OFF;
-  if (live === "unknown") return PREVIEW_UNCONFIRMED_TOOL;
-  if (pending === null || pending.code !== code) return CONFIRM_UNKNOWN_AFTER_CHECK;
+  if (live === "off") return refusedRun(TOOL_OFF);
+  if (live === "unknown") return refusedRun(PREVIEW_UNCONFIRMED_TOOL);
+  if (pending === null || pending.code !== code) return refusedRun(CONFIRM_UNKNOWN_AFTER_CHECK);
   pending = null;
   const mine = generation;
   await launcherEvent($, { type: "toolFiling", task });
   const fetcher = await createDaemonFetcher($);
   // The session may have ended while the fetcher was made: nothing is filed for a session that is gone.
-  if (mine !== generation) return TOOL_ENDED;
-  return (await fileAndReport($, fetcher, current.session, task, task.words ?? "", undefined, "tool")) ?? TOOL_ENDED;
+  if (mine !== generation) return refusedRun(TOOL_ENDED);
+  let ok = false;
+  let started = false;
+  const line = await fileAndReport($, fetcher, current.session, task, task.words ?? "", undefined, "tool", (filed, wasStarted) => {
+    ok = filed;
+    started = wasStarted;
+  });
+  return line === null ? refusedRun(TOOL_ENDED) : { text: line, call: { type: "confirmed", code, ok, started, line } };
+}
+
+/** The preview is on: `start_dispatch` rows draw as a card. */
+export function launcherCardOn(): boolean {
+  return cardEnabled;
+}
+
+/**
+ * A `start_dispatch` row as a card, or `null` to draw it as Claude Code does: the preview is off, the
+ * row is drawn in full (ctrl+o, `--verbose`), or what it holds is not what the card reads.
+ */
+export async function renderToolCard($: EngineInterface, ui: CardElements, row: ToolCardRow): Promise<RenderElement | null> {
+  if (!cardEnabled) return null;
+  const card = cardStateOf(await read($, cardAtom));
+  const model = cardModel(row, card);
+  if (model === null) return null;
+  return drawCard(ui, model, card.open.includes(row.toolUseId), () => void toggleCard($, row.toolUseId)) as RenderElement;
+}
+
+/** The row parts the card reads, as `ToolUse` gives them. */
+export type ToolCardRow = Parameters<typeof cardModel>[0];
+
+async function toggleCard($: EngineInterface, toolUseId: string): Promise<void> {
+  await update($, cardAtom, (stored) => withToggled(cardStateOf(stored), toolUseId));
 }

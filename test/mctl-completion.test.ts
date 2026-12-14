@@ -7,7 +7,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { complete, renderCandidates } from "../src/cli/completion/engine.ts";
+import { COMPLETION_TIMEOUT_MS, complete, completionDeadline, renderCandidates } from "../src/cli/completion/engine.ts";
 import { COMPLETION_SHELLS, completionScript } from "../src/cli/completion/scripts.ts";
 import { COMMANDS, type CliIo, type CommandSpec } from "../src/cli/commands/index.ts";
 import { runCli, usageText } from "../src/cli/index.ts";
@@ -237,11 +237,38 @@ test("zsh gives the engine unquoted words and completes a path after --flag= on 
   assert.deepEqual(fake.read(), ["open", "pi 2"]);
 });
 
-test("the fish script unquotes the word and keeps --flag= in front of path matches (fish is not run here)", () => {
-  const script = completionScript("fish");
-  assert.match(script, /string match -qr/);
-  assert.match(script, /string unescape/);
-  assert.ok(script.includes('echo "$lead$path"'));
+test("fish gives the engine unquoted words and keeps --flag= in front of path matches", { skip: !hasShell("fish") }, () => {
+  const fake = fakeMctl("pi 200\\tclaude\\n");
+  const work = tempDir("mctl-completion-fish-");
+  mkdirSync(join(work, "projects"));
+  writeFileSync(join(fake.dir, "mctl.fish"), completionScript("fish"));
+  const env = { PATH: `${fake.dir}:${process.env.PATH}`, HOME: fake.dir };
+  // `complete -C` runs the registered completion for a command line, as Tab would.
+  const complete = (line: string, cwd: string) =>
+    spawnSync("fish", ["--no-config", "-c", `source ${JSON.stringify(join(fake.dir, "mctl.fish"))}; complete -C ${JSON.stringify(line)}`], { encoding: "utf8", env, cwd });
+
+  const quoted = complete('mctl open "pi 2', work);
+  assert.deepEqual(fake.read(), ["open", "pi 2"]);
+  assert.match(quoted.stdout, /pi 200/);
+
+  writeFileSync(join(fake.dir, "answer"), "@files\n");
+  const path = complete("mctl run --repo=./pro", work);
+  assert.deepEqual(fake.read(), ["run", "--repo=./pro"]);
+  assert.match(path.stdout, /^--repo=\.\/projects\/?/m);
+});
+
+test("completionDeadline clamps MCTL_COMPLETION_TIMEOUT_MS to 20..10000 ms and defaults to one second", () => {
+  const deadline = (value?: string) => completionDeadline(value === undefined ? {} : { MCTL_COMPLETION_TIMEOUT_MS: value });
+  assert.equal(deadline(), COMPLETION_TIMEOUT_MS);
+  assert.equal(COMPLETION_TIMEOUT_MS, 1000);
+  assert.equal(deadline("abc"), 1000);
+  assert.equal(deadline(""), 1000);
+  assert.equal(deadline("19"), 20);
+  assert.equal(deadline("20"), 20);
+  assert.equal(deadline("100"), 100);
+  assert.equal(deadline("10000"), 10000);
+  assert.equal(deadline("10001"), 10000);
+  assert.equal(deadline("-5"), 20);
 });
 
 // ---- 2. commands, subcommands and flags come from the registry ----

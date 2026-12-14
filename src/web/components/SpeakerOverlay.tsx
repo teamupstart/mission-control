@@ -170,8 +170,9 @@ export function SpeakerOverlay({ voice, daemonClockSample }: {
 
   // A negative CSS delay enters the fade partway through. An already expired
   // pill is removed before paint, including when captions are off.
+  const visible = shown !== null;
   useLayoutEffect(() => {
-    if (!enabled || name) {
+    if (!enabled || name || !visible) {
       fadeReceived.current = null;
       return;
     }
@@ -188,7 +189,7 @@ export function SpeakerOverlay({ voice, daemonClockSample }: {
     setFadeDelay(SPEAKER_HOLD_MS - (received - stop));
     const timer = window.setTimeout(() => setShown(null), Math.ceil(remaining));
     return () => window.clearTimeout(timer);
-  }, [enabled, name, stoppedAt, offset]);
+  }, [enabled, name, stoppedAt, offset, visible]);
 
   useLayoutEffect(() => {
     if (!enabled) {

@@ -281,6 +281,7 @@ If the start fails, the profile still exists. The command exits 1 and says so: *
 | 0 | The profile was created (and started, with `--start`). |
 | 1 | The daemon did not answer, refused the token or has headless mode off; the daemon refused the profile, such as a name that is already taken; or the editor saved no instructions; or, with `--start`, the profile was created but did not start. |
 | 2 | An unknown flag or name, a value that is not a number or duration, a value the daemon rejects as out of range, a model from another provider, or a name or role missing without a terminal. |
+| 3 | With `--start`, the profile was created and its first run is still starting after two minutes. Check it with `mctl resident ls`. |
 | 130 | A prompt or picker was cancelled. |
 
 ## mctl run

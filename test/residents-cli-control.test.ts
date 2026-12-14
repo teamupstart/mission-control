@@ -6,7 +6,6 @@ import { Hono } from "hono";
 import type { Persona } from "../src/shared/workflow.ts";
 import type { ResidentLaunchAuthorization } from "../src/shared/session-control-authorization.ts";
 import { tempDir } from "./temp-root.mjs";
-import { mkTask } from "./helpers/session-fixture.ts";
 
 // The daemon's half of `mctl resident start` and `mctl resident ls`: the launch route pins the
 // profile's current revision, grants session control only when the profile allows it and the
@@ -31,7 +30,6 @@ const { CliResidentLaunchAnswerSchema, ResidentRosterAnswerSchema, SESSION_CONTR
 
 type Registry = InstanceType<typeof Registry>;
 type Manager = InstanceType<typeof ResidentManager>;
-void mkTask;
 
 const PERSONA: Persona = {
   id: "builtin:fleet-triage", name: "Fleet Triage", normalizedName: "fleet triage", description: "Watches the fleet.",
@@ -215,7 +213,6 @@ test("8. the roster lists live profiles, built-ins included, with the status of 
   const order = roster.profiles.map((p) => p.builtIn);
   assert.deepEqual(order, [...order].sort((a, b) => Number(a) - Number(b)));
   assert.equal(h.registry.listResidentRuns().length >= 2, true);
-  void SESSION_CONTROL_NOT_ALLOWED;
 });
 
 test("roster status and next wake come from the newest live run of each profile", async () => {

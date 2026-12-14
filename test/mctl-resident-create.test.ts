@@ -349,8 +349,7 @@ test("the summary lists the profile, and hints name only commands help lists", a
   assert.equal(r.code, 0, r.err);
   for (const label of ["Name", "Mode", "Role", "Provider", "Model", "Repository", "Loop", "Caps"]) assert.match(r.out, new RegExp(`^  ${label}\\s`, "m"), label);
   assert.match(r.out, /^Created resident profile Doc Gardener$/m);
-  // `resident start` and `open` are both listed now; any `mctl x` a hint does name must be a
-  // command the help lists, and `resident start` is listed now.
+  // Any `mctl x` a hint names must be a command the help lists.
   const listed = new Set(usageText().split("\n").map((l) => /^ {2}(\S+)/.exec(l)?.[1]).filter(Boolean));
   for (const [, name] of r.out.matchAll(/mctl (\w+)/g)) assert.ok(listed.has(name), `hint names ${name}`);
   assert.match(r.out, /mctl resident start "Doc Gardener"/);

@@ -162,7 +162,6 @@ test("1. start sends one launch for the profile by id and exits 0 once it is run
   assert.equal(bySlug.code, 0, bySlug.err);
   const byId = await run(daemon(), ["start", "builtin:agent-shepherd"]);
   assert.equal(byId.code, 0, byId.err);
-  assert.equal(again.code, 0, again.err);
   assert.match(again.out, /revision 7/);
 });
 

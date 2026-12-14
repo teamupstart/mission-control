@@ -72,7 +72,11 @@ export async function readDaemonStream(io: Pick<CliIo, "env" | "fetch">, path: s
       clearTimeout(connectTimer);
     }
     if (!response.ok) {
-      const body: unknown = await response.json().catch(() => null);
+      // A refusal whose body never finishes still reports its status: the read gets the connect deadline.
+      const body: unknown = await Promise.race([
+        response.json().catch(() => null),
+        new Promise<null>((resolve) => { setTimeout(() => resolve(null), options.connectTimeoutMs).unref?.(); }),
+      ]);
       return { kind: "refused", problem: refusalProblem(response.status, body), status: response.status, body };
     }
     if (!response.body) return { kind: "closed" };
@@ -91,9 +95,12 @@ export async function readDaemonStream(io: Pick<CliIo, "env" | "fetch">, path: s
         if (done) break;
         watchdog();
         for (const data of parser.push(decoder.decode(value, { stream: true }))) {
+          // The wait is on the consumer (a backed-up stdout), not the network, so the watchdog rests.
+          clearTimeout(idleTimer);
           await options.onData(data);
           if (options.signal.aborted) break;
         }
+        watchdog();
       }
     } catch {
       // An abort (Ctrl-C or the idle limit) and a socket reset both end the read the same way.

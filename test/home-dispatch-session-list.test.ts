@@ -198,7 +198,49 @@ test("the stream route is gated, needs the token, validates its query, and opens
     let removed = await next();
     while (removed.type !== "remove") removed = await next();
     assert.deepEqual(removed, { type: "remove", sessionId: "s-streamed" });
+
+    // Dismissing the last ask changes needsYou without a session event, and with the inbox flag off
+    // report-counts invalidation stays quiet, so the dismissal event itself must wake the stream.
+    const real = registry.sessionsNeedingYou.bind(registry);
+    registry.sessionsNeedingYou = () => new Set();
+    try {
+      registry.emitAttentionDismissalsChanged();
+      let cleared = await next();
+      while (!(cleared.type === "upsert" && cleared.session.name === "Granite")) cleared = await next();
+      assert.ok(cleared.type === "upsert" && cleared.session.needsYou === false, "the marker cleared live");
+    } finally {
+      registry.sessionsNeedingYou = real;
+    }
   } finally {
     await reader.cancel();
+  }
+});
+
+test("a caller that is not mctl needs a registered home session, so the list and the stream never show every repository", async () => {
+  setFlag(true);
+  const mod = { host: "127.0.0.1:7317", "x-harness-token": ensureToken() };
+  for (const path of ["/dispatch/sessions", "/dispatch/sessions/stream"]) {
+    const none = await app.request(path, { headers: mod });
+    assert.equal(none.status, 400, path + " without a session");
+    const stranger = await app.request(path + "?session=not-registered", { headers: mod });
+    assert.ok(stranger.status === 403 || stranger.status === 404 || stranger.status === 400, path + " with an unknown session: " + stranger.status);
+    assert.equal(((await stranger.json()) as { sessions?: unknown }).sessions, undefined, "no rows leak");
+  }
+});
+
+test("a failing needs-you fold leaves the list readable, with no row marked", async () => {
+  setFlag(true);
+  const real = registry.sessionsNeedingYou.bind(registry);
+  const logged = console.error;
+  console.error = () => {};
+  try {
+    // The real method, with its fold failing underneath it.
+    const broken = Object.create(registry) as typeof registry;
+    broken.sessionsNeedingYou = Registry.prototype.sessionsNeedingYou;
+    Object.defineProperty(broken, "inboxFiguresInputs", { value: () => { throw new Error("fold failed"); } });
+    assert.deepEqual([...broken.sessionsNeedingYou()], []);
+  } finally {
+    console.error = logged;
+    registry.sessionsNeedingYou = real;
   }
 });

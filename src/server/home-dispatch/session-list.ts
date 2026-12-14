@@ -18,6 +18,7 @@ import {
 import { sessionModelLabel } from "@shared/model.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import type { Session } from "@shared/types.ts";
+import { isCliRequest, resolveCaller } from "./caller.ts";
 import { endedOnShutdown } from "../http-shutdown.ts";
 import { resolveRepoRoot } from "../repos.ts";
 import { unref } from "../util/timers.ts";
@@ -148,13 +149,25 @@ export interface ResolvedQuery {
 }
 
 /** Reads and resolves the query shared by the list and its stream; a refusal is the response to send. */
-async function resolveQuery(c: Parameters<Handler>[0]): Promise<{ ok: true; query: ResolvedQuery } | { ok: false; res: Response }> {
+async function resolveQuery(c: Parameters<Handler>[0], deps: HomeDispatchDeps): Promise<{ ok: true; query: ResolvedQuery } | { ok: false; res: Response }> {
   const parsed = queryOf(c);
   if (!parsed.success) return { ok: false, res: c.json({ error: "invalid query" }, 400) };
   const filters = parsed.data;
 
+  // `mctl` reads every repository. Any other caller must be a registered home session and sees only
+  // the repository it is registered in, like every other /dispatch read.
+  let scopeRoot: string | null | undefined;
+  if (!isCliRequest(c)) {
+    const outcome = await resolveCaller(deps, c, { sessionId: c.req.query("session") });
+    if (!outcome.ok) return { ok: false, res: c.json({ error: outcome.error }, outcome.status) };
+    scopeRoot = outcome.resolved.caller.repoRoot;
+  }
+
   let hereRoot: string | null = null;
-  if (filters.here !== undefined) {
+  if (scopeRoot !== undefined) {
+    // A home session with no repository sees no rows: "" matches no row's repository.
+    hereRoot = scopeRoot ?? "";
+  } else if (filters.here !== undefined) {
     hereRoot = await resolveRepoRoot(filters.here);
     if (hereRoot === null) {
       return { ok: false, res: c.json({ error: "the working directory is not inside a repository", code: NOT_IN_REPOSITORY_CODE }, 400) };
@@ -188,7 +201,7 @@ function allRows(registry: HomeDispatchDeps["registry"]): SessionRow[] {
 
 /** `GET /dispatch/sessions?all=&here=&repo=&state=&provider=`. */
 export const sessionListHandler: HomeDispatchHandler = (deps: HomeDispatchDeps): Handler => async (c) => {
-  const resolved = await resolveQuery(c);
+  const resolved = await resolveQuery(c, deps);
   if (!resolved.ok) return resolved.res;
   const { filters, repoFilters, hereRoot } = resolved.query;
   const body: SessionList = { sessions: orderRows(filterRows(allRows(deps.registry), filters, repoFilters, hereRoot)) };
@@ -198,8 +211,12 @@ export const sessionListHandler: HomeDispatchHandler = (deps: HomeDispatchDeps):
 /** Changes arriving together are shown together: one diff per burst, not one per event. */
 export const SESSION_STREAM_COALESCE_MS = 100;
 
-/** The registry events that can change a row. Report-counts invalidation covers `needsYou`. */
-const ROW_EVENTS: ReadonlySet<string> = new Set(["session_upsert", "session_remove"]);
+/**
+ * The registry events that can change a row. `needsYou` follows the attention inbox, which also
+ * changes when an ask is dismissed; that event is listed here because report-counts invalidation
+ * reports it only while the `inbox-title-bar` flag is on.
+ */
+const ROW_EVENTS: ReadonlySet<string> = new Set(["session_upsert", "session_remove", "attention_dismissals_changed"]);
 
 /**
  * What one connection sends next, given what it has sent. Pure, so a test drives it without a
@@ -248,7 +265,7 @@ export function diffSessionStream(
  * snapshot, so no change falls between the two.
  */
 export const sessionStreamHandler: HomeDispatchHandler = (deps: HomeDispatchDeps): Handler => async (c) => {
-  const resolved = await resolveQuery(c);
+  const resolved = await resolveQuery(c, deps);
   if (!resolved.ok) return resolved.res;
   const { query } = resolved;
   const { registry } = deps;

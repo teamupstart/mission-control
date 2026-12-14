@@ -1843,7 +1843,13 @@ export class Registry extends EventEmitter {
 
   /** The sessions holding an open attention-inbox item right now: what `mctl ls` marks as needing the operator. */
   sessionsNeedingYou(): ReadonlySet<string> {
-    return sessionsHoldingAsks(this.inboxFiguresInputs());
+    // Like the counts, a fold that fails must not take every reader down: rows still list, unmarked.
+    try {
+      return sessionsHoldingAsks(this.inboxFiguresInputs());
+    } catch (err) {
+      console.error("[registry] could not work out which sessions need the operator:", err);
+      return new Set();
+    }
   }
 
   private inboxFiguresInputs(): InboxFiguresInputs {

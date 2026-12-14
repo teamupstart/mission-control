@@ -700,3 +700,42 @@ test("in JSON mode an idle watch writes a heartbeat line so a closed pipe is not
   assert.equal(drawn.out.length, before, "no heartbeat when drawing a table");
   assert.equal(await stop(drawn), 0);
 });
+
+test("a refusal whose body never finishes still reports its status and exits 1", async () => {
+  const daemon = new FakeDaemon([GRANITE]);
+  const watch = new FakeWatch();
+  const stalled: NonNullable<CliIo["fetch"]> = async () => new Response(new ReadableStream<Uint8Array>({ start: () => {} }), { status: 404 });
+  const { io, err } = terminalIo(daemon, watch, { now: NOW }, { fetch: stalled });
+  assert.equal(await watchSessions(io, { ...PLAN, limits: { connectTimeoutMs: 40 } }), 1);
+  assert.match(err.join(""), /the daemon answered HTTP 404/);
+});
+
+test("a consumer that is slow to drain does not trip the idle watchdog or force a reconnect", async () => {
+  let release!: () => void;
+  let blocked = false;
+  const waitForDrain = (signal: AbortSignal) => {
+    if (!blocked) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      release = () => { blocked = false; resolve(); };
+      signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+  };
+  const daemon = new FakeDaemon([GRANITE]);
+  const watch = new FakeWatch();
+  const clock = { now: NOW };
+  const { io, out } = terminalIo(daemon, watch, clock, { stdinIsTty: false, stdoutIsTty: false, waitForDrain });
+  blocked = true;
+  const done = watchSessions(io, { ...PLAN, json: true, limits: { idleTimeoutMs: 40 } });
+  await until(() => out.length === 1, "the snapshot line, then a stalled reader");
+  await sleepFor(150);
+  assert.equal(watch.waiting, false, "the stalled reader did not look like a dropped stream");
+  assert.equal(daemon.connections.length, 1, "no second connection");
+  release();
+  await sleepFor(10);
+  daemon.sessions = [GRANITE, BASALT];
+  daemon.publish();
+  await until(() => out.length === 2, "the next change after the reader caught up");
+  assert.deepEqual(out.map((l) => SessionWatchEventSchema.parse(JSON.parse(l)).type), ["snapshot", "upsert"]);
+  watch.interrupt.abort();
+  assert.equal(await done, 0);
+});

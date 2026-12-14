@@ -1,4 +1,4 @@
-import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, SETUP_TOURS_FLAG_ID, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
 
 // One entry per approved announcement, in display order. Never change or reuse an id.
@@ -24,5 +24,14 @@ export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
     title: "Track your achievements",
     body: "Achievements and your Mission Control level are now on, counted on this machine from what you have already done and never sent through telemetry. Open the ✦ in the title bar to see your track, or hide them in Settings > Achievements.",
     action: { label: "Open Achievements settings", target: "settings/achievements" },
+  },
+  {
+    id: "setup-tours-default-on",
+    introducedIn: "2.6.0",
+    featureFlag: SETUP_TOURS_FLAG_ID,
+    title: "Guided tours moved to Setup",
+    body: "Help & tours has moved from the Settings sidebar to a Guided tours tab in Settings > Setup, with a card and a Start button for each tour. Browse tours in the command palette still opens the picker.",
+    illustration: "setup",
+    action: { label: "Open Setup", target: "settings/setup" },
   },
 ];

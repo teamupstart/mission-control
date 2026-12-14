@@ -569,7 +569,7 @@ export const FEATURE_FLAGS = [
     id: SETUP_TOURS_FLAG_ID,
     label: "Guided tours in Setup",
     description: "Move Help & tours from the Settings sidebar to an illustrated Guided tours tab in Setup.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["setup", "tours", "walkthroughs", "gallery", "help"],
   },

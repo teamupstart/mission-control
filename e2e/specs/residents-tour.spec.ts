@@ -167,9 +167,10 @@ test("the tour advertises Agent Shepherd, walks authoring, and hands over the op
   const writes = recordWrites(page);
   const before = await uiConfig(daemon);
 
-  // Discovery: the Settings rail's Help & tours footer draws a row for it from the registry.
-  await page.goto(`${daemon.baseURL}/#/settings/display`);
-  await page.getByRole("button", { name: "Start Meet your residents tour" }).click();
+  // Discovery: Settings > Setup > Guided tours, on by default, draws a card for it from the registry.
+  await page.goto(`${daemon.baseURL}/#/settings/setup`);
+  await page.getByRole("tab", { name: "Guided tours" }).click();
+  await page.getByRole("tabpanel", { name: "Guided tours" }).getByRole("button", { name: "Start Meet your residents tour" }).click();
 
   let step = tourStep(page, "Agents that stay on the job");
   await expect(step).toBeVisible();

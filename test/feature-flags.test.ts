@@ -65,6 +65,10 @@ test("Copilot defaults on and keeps an explicit off", () => {
   assertDefaultOn(registry.COPILOT_FLAG_ID);
 });
 
+test("Guided tours in Setup default on and keep an explicit off", () => {
+  assertDefaultOn(registry.SETUP_TOURS_FLAG_ID);
+});
+
 test("resolution: explicit choice, stage, then master; unknown ids stay off", () => {
   for (const flag of definitions) for (const enableAll of [false, true]) {
     for (const override of [undefined, false, true]) {

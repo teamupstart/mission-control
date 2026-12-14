@@ -516,7 +516,9 @@ test("daemon-backed toggles get no binding until their config has loaded", () =>
 
 test("Guided tours is a Setup jump only while the gallery is available", () => {
   const tours = (flags: typeof FLAGS_ON) => settingsControls(flags).find(control => control.id === "setup-tours");
-  assert.equal(tours(FLAGS_OFF), undefined);
+  // On by default: an untouched install finds it, and only a stored off removes it.
+  assert.equal(tours(FLAGS_OFF)?.anchor, "setup/tours");
+  assert.equal(tours({ enableAll: false, overrides: { "setup-tours": false } }), undefined);
   assert.equal(tours(FLAGS_ON)?.anchor, "setup/tours");
   assert.equal(tours(FLAGS_ON)?.kind, "jump");
 });

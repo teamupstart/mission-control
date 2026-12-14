@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
+import { pinSidebarTourLinks } from "../fixtures/tours.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
@@ -296,6 +297,8 @@ test("an empty machine seeds the demonstration run, once, and walks it whole", a
 }) => {
   await dashboard.emulateMedia({ reducedMotion: "reduce" });
   await dashboard.setViewportSize({ width: 1440, height: 900 });
+  // From the sidebar's Help & tours links, so Guided tours in Setup (on by default) is switched off.
+  await pinSidebarTourLinks(daemon);
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
   await dashboard.getByRole("button", { name: "Start Follow the review tour" }).click();
 

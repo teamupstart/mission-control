@@ -33,6 +33,14 @@ after(() => {
 
 const shipped = BUILTIN_WORKFLOWS.find((builtin) => builtin.definition.id === NO_MISTAKES_REVIEW_WORKFLOW_ID)!;
 const SHIPPED_ROUNDS = shipped.definition.bindingDefaults.maxRepairRounds;
+const shippedVersions = shipped.versions.map((version) => ({
+  ...version,
+  bindingDefaults: {
+    ...version.bindingDefaults,
+    maxRepairRounds: SHIPPED_ROUNDS,
+    judgeRepairPolicy: shipped.definition.bindingDefaults.judgeRepairPolicy,
+  },
+}));
 
 function fixture(options?: WorkflowManagerOptions) {
   clearWorkflowTables(db);
@@ -75,7 +83,7 @@ test("an unchanged built-in reads exactly as shipped", () => {
   assert.equal(store.getWorkflow(NO_MISTAKES_REVIEW_WORKFLOW_ID)?.shippedMaxRepairRounds, undefined);
   assert.deepEqual(
     store.listWorkflowVersions(NO_MISTAKES_REVIEW_WORKFLOW_ID),
-    [...shipped.versions].reverse(),
+    [...shippedVersions].reverse(),
   );
 });
 
@@ -95,7 +103,7 @@ test("a built-in's round limit reaches its definition and every version, and not
     9,
   );
 
-  for (const version of shipped.versions) {
+  for (const version of shippedVersions) {
     for (const read of [
       store.getWorkflowVersionById(version.id),
       store.getWorkflowVersion(NO_MISTAKES_REVIEW_WORKFLOW_ID, version.version),
@@ -132,7 +140,7 @@ test("null or the shipped value restores the shipped built-in, and every later r
   assert.deepEqual({ ...reread, updatedAt: shipped.definition.updatedAt }, shipped.definition);
   assert.deepEqual(
     store.listWorkflowVersions(NO_MISTAKES_REVIEW_WORKFLOW_ID),
-    [...shipped.versions].reverse(),
+    [...shippedVersions].reverse(),
     "the versions are exactly as shipped again",
   );
 

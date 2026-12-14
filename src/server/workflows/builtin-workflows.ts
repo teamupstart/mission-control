@@ -255,7 +255,7 @@ interface BuiltinWorkflowSource {
      */
     resumptionPolicy: WorkflowResumptionPolicy;
     evidenceReadinessPolicy: WorkflowEvidenceReadinessPolicy;
-    bindingDefaults: Pick<WorkflowBindingDefaults, "triggerMode" | "deliveryMode">;
+    bindingDefaults: WorkflowBindingDefaults;
     sourceDraftRevision: number;
   }[];
 }
@@ -393,12 +393,18 @@ function builtinWorkflow(source: BuiltinWorkflowSource): BuiltinWorkflow {
     completionPolicy: source.versions[index]!.completionPolicy,
     resumptionPolicy: source.versions[index]!.resumptionPolicy,
     evidenceReadinessPolicy: source.versions[index]!.evidenceReadinessPolicy,
-    bindingDefaults: { ...DEFAULT_WORKFLOW_BINDING_DEFAULTS, ...source.versions[index]!.bindingDefaults },
+    bindingDefaults: source.versions[index]!.bindingDefaults,
     // Not published on this machine and carrying no edit history, so there is no instant to
     // report. Surfaces print "Built-in" where they print a row's dates.
     publishedAt: 0,
   }));
   const current = versions[versions.length - 1]!;
+  // Installation defaults are applied to new bindings. Published version bytes stay frozen.
+  const bindingDefaults: WorkflowBindingDefaults = {
+    ...current.bindingDefaults,
+    maxRepairRounds: DEFAULT_WORKFLOW_BINDING_DEFAULTS.maxRepairRounds,
+    judgeRepairPolicy: DEFAULT_WORKFLOW_BINDING_DEFAULTS.judgeRepairPolicy,
+  };
   const duplicateSeed = {
     name: source.name,
     description: source.description,
@@ -406,7 +412,7 @@ function builtinWorkflow(source: BuiltinWorkflowSource): BuiltinWorkflow {
     completionPolicy: current.completionPolicy,
     resumptionPolicy: current.resumptionPolicy,
     evidenceReadinessPolicy: "off" as const,
-    bindingDefaults: current.bindingDefaults,
+    bindingDefaults,
   };
   const duplicable = CreateWorkflowSchema.safeParse(duplicateSeed);
   if (!duplicable.success) {
@@ -424,7 +430,7 @@ function builtinWorkflow(source: BuiltinWorkflowSource): BuiltinWorkflow {
       completionPolicy: current.completionPolicy,
       resumptionPolicy: current.resumptionPolicy,
       evidenceReadinessPolicy: current.evidenceReadinessPolicy,
-      bindingDefaults: current.bindingDefaults,
+      bindingDefaults,
       draftRevision: current.sourceDraftRevision,
       currentVersionId: current.id,
       archivedAt: null,
@@ -1132,23 +1138,25 @@ verify the behavior it describes.
 /**
  * The binding posture shipped before Foreman Complete became the application default.
  *
- * Keep the version-specific trigger and delivery explicit. Repair settings are installation
- * defaults for new bindings of any version; existing bindings already copied their settings.
+ * Published versions keep their original defaults. The catalog definition supplies the
+ * current repair limits for new bindings.
  */
-const LEGACY_WORKFLOW_BINDING_DEFAULTS = {
+const LEGACY_WORKFLOW_BINDING_DEFAULTS: WorkflowBindingDefaults = {
   triggerMode: "manual",
   deliveryMode: "preview",
-} as const;
+  maxRepairRounds: 5,
+};
 
-const NO_MISTAKES_REVIEW_LEGACY_LIVE_DEFAULTS = {
+const NO_MISTAKES_REVIEW_LEGACY_LIVE_DEFAULTS: WorkflowBindingDefaults = {
   ...LEGACY_WORKFLOW_BINDING_DEFAULTS,
   deliveryMode: "live",
-} as const;
+};
 
-const NO_MISTAKES_REVIEW_LIVE_DEFAULTS = {
+const NO_MISTAKES_REVIEW_LIVE_DEFAULTS: WorkflowBindingDefaults = {
   triggerMode: "foreman_complete",
   deliveryMode: "live",
-} as const;
+  maxRepairRounds: 5,
+};
 
 /**
  * The resumption posture every version shipped before the engine could resume itself.
@@ -1517,7 +1525,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       completionPolicy: { kind: "none" },
       resumptionPolicy: "auto",
       evidenceReadinessPolicy: "criterion_mapped_v1",
-      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live" },
+      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 5 },
       sourceDraftRevision: 1,
     }, {
       // Version 2 adds lint to the first gate; version 1 stays frozen.
@@ -1566,7 +1574,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       completionPolicy: { kind: "none" },
       resumptionPolicy: "auto",
       evidenceReadinessPolicy: "criterion_mapped_v1",
-      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live" },
+      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 5 },
       sourceDraftRevision: 2,
     }])),
   }),
@@ -1616,7 +1624,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       completionPolicy: { kind: "none" },
       resumptionPolicy: "auto",
       evidenceReadinessPolicy: "criterion_mapped_v1",
-      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live" },
+      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 5 },
       sourceDraftRevision: 1,
     }, {
       // Version 2 adds lint to the first gate; version 1 stays frozen.
@@ -1665,7 +1673,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       completionPolicy: { kind: "none" },
       resumptionPolicy: "auto",
       evidenceReadinessPolicy: "criterion_mapped_v1",
-      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live" },
+      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 5 },
       sourceDraftRevision: 2,
     }])),
   }),
@@ -1701,7 +1709,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       completionPolicy: { kind: "none" },
       resumptionPolicy: "auto",
       evidenceReadinessPolicy: "off",
-      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live" },
+      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 5 },
       sourceDraftRevision: 1,
     }, {
       pipeline: {
@@ -1732,7 +1740,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       completionPolicy: { kind: "none" },
       resumptionPolicy: "auto",
       evidenceReadinessPolicy: "off",
-      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live" },
+      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 5 },
       sourceDraftRevision: 2,
     }])),
   }),
@@ -1751,7 +1759,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       ] },
       personaExecution: { default: { runner: "codex", model: "gpt-6-sol" } },
       completionPolicy: { kind: "none" }, resumptionPolicy: "auto", evidenceReadinessPolicy: "off",
-      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live" },
+      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 5 },
       sourceDraftRevision: 1,
     }]),
   }),
@@ -1779,7 +1787,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       completionPolicy: { kind: "none" },
       resumptionPolicy: "auto",
       evidenceReadinessPolicy: "off",
-      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live" },
+      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 5 },
       sourceDraftRevision: 1,
     }])),
   }),

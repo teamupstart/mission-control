@@ -18,7 +18,6 @@ import type {
   PublishedWorkflowGraph,
   WorkflowDraftGraph,
   WorkflowDraftNode,
-  WorkflowVersion,
 } from "../src/shared/workflow.ts";
 import { taskDefaultWorkflowId } from "../src/shared/task.ts";
 import { validateWorkflowGraph } from "../src/shared/workflow-graph.ts";
@@ -245,7 +244,12 @@ test("ids are prefixed, versions ascend, and the definition names the newest", (
       versions[versions.length - 1]!.completionPolicy,
       "the definition exposes the newest version's completion policy",
     );
-    assert.deepEqual(definition.bindingDefaults, versions[versions.length - 1]!.bindingDefaults);
+    const { triggerMode, deliveryMode } = versions[versions.length - 1]!.bindingDefaults;
+    assert.deepEqual(definition.bindingDefaults, {
+      ...DEFAULT_WORKFLOW_BINDING_DEFAULTS,
+      triggerMode,
+      deliveryMode,
+    });
     // The draft is the newest version's graph with the snapshots taken back off, so opening
     // the built-in shows what a binding to its current version would run.
     assert.deepEqual(
@@ -310,36 +314,30 @@ const shapeOf = (graph: WorkflowDraftGraph) => {
         member.kind === "persona" ? member.personaId : `check:${member.slot}`));
 };
 
-// The historical digests predate installation-wide repair defaults. Keep verifying every
-// pinned version field, including its trigger and delivery, against those snapshots.
-function historicalVersionSnapshot(version: WorkflowVersion): WorkflowVersion {
-  const { triggerMode, deliveryMode } = version.bindingDefaults;
-  return { ...version, bindingDefaults: { triggerMode, deliveryMode, maxRepairRounds: 5 } };
-}
-
 test("No-Mistakes Review ships the adopted graph, defaults and Inspector completion", () => {
   const builtin = noMistakesReview();
   assert.equal(builtin.definition.name, "No-Mistakes Review (High Rigor)");
   assert.equal(builtin.versions.length, 24);
   assert.deepEqual(builtin.versions[0]!.bindingDefaults, {
-    ...DEFAULT_WORKFLOW_BINDING_DEFAULTS,
     triggerMode: "manual",
     deliveryMode: "preview",
+    maxRepairRounds: 5,
   });
   for (const historical of builtin.versions.slice(1, 5)) {
     assert.deepEqual(historical.bindingDefaults, {
-      ...DEFAULT_WORKFLOW_BINDING_DEFAULTS,
       triggerMode: "manual",
       deliveryMode: "live",
+      maxRepairRounds: 5,
     });
   }
   for (const recent of builtin.versions.slice(5)) {
     assert.deepEqual(recent.bindingDefaults, {
-      ...DEFAULT_WORKFLOW_BINDING_DEFAULTS,
+      triggerMode: "foreman_complete",
       deliveryMode: "live",
+      maxRepairRounds: 5,
     });
   }
-  assert.deepEqual(builtin.definition.bindingDefaults, builtin.versions.at(-1)!.bindingDefaults);
+  assert.deepEqual(builtin.definition.bindingDefaults, DEFAULT_WORKFLOW_BINDING_DEFAULTS);
   assert.deepEqual(builtin.definition.completionPolicy, { kind: "inspector", onFindings: "inspector_only", missingPrAction: "wait" });
 
   // Version 1's shape, read from version 1 rather than from the draft: the draft is now
@@ -539,7 +537,9 @@ test("version 6 defaults submission to Foreman complete without rewriting histor
   assert.deepEqual(current.graph, previous.graph, "v6 changes defaults without rewriting v5");
   assert.deepEqual(current.completionPolicy, previous.completionPolicy);
   assert.deepEqual(current.bindingDefaults, {
-    ...DEFAULT_WORKFLOW_BINDING_DEFAULTS,
+    triggerMode: "foreman_complete",
+    deliveryMode: "live",
+    maxRepairRounds: 5,
   });
 });
 
@@ -563,7 +563,9 @@ test("version 7 turns on engine-owned resumption and leaves every prior version 
     missingPrAction: "prepare_pr",
   });
   assert.deepEqual(version7.bindingDefaults, {
-    ...DEFAULT_WORKFLOW_BINDING_DEFAULTS,
+    triggerMode: "foreman_complete",
+    deliveryMode: "live",
+    maxRepairRounds: 5,
   });
   assert.equal(builtin.definition.resumptionPolicy, "auto");
 });
@@ -649,7 +651,6 @@ test("version 8 opens the pull request as a stage, and waits rather than prepari
   });
   assert.equal(version.resumptionPolicy, "auto");
   assert.deepEqual(version.bindingDefaults, builtin.versions[6]!.bindingDefaults);
-  assert.deepEqual(builtin.definition.bindingDefaults, version.bindingDefaults);
 });
 
 test("appending version 8 rewrote no earlier version", () => {
@@ -1308,7 +1309,7 @@ test("the review presets ship the agreed judges and delivery boundaries", () => 
 test("Plan Validation appends publication without changing its existing version", () => {
   const builtin = BUILTIN_WORKFLOWS.find((entry) => entry.definition.id === builtinWorkflowId("plan-validation"))!;
   assert.equal(builtin.versions.length, 4);
-  assert.equal(createHash("sha256").update(JSON.stringify(historicalVersionSnapshot(builtin.versions[0]!))).digest("hex"),
+  assert.equal(createHash("sha256").update(JSON.stringify(builtin.versions[0])).digest("hex"),
     "a58d4a956619419b693461dffd9e48f42110a69545b2b2d39b216d6ef8995899");
   assert.equal(builtin.definition.currentVersionId, builtinWorkflowVersionId("plan-validation", 4));
   const graph = builtin.versions[1]!.graph;
@@ -1386,7 +1387,7 @@ for (const [slug, versionNumber, lintId, historicalDigest] of [
     assert.equal(version.sourceDraftRevision, prior.sourceDraftRevision + 1);
     // Captured from the shipped catalog before adding lint, including all snapshots and IDs.
     assert.equal(createHash("sha256")
-      .update(JSON.stringify(builtin.versions.slice(0, versionNumber - 1).map(historicalVersionSnapshot)))
+      .update(JSON.stringify(builtin.versions.slice(0, versionNumber - 1)))
       .digest("hex"), historicalDigest, "a previously shipped version changed");
     for (const historical of builtin.versions.slice(0, versionNumber - 1)) {
       assert.equal(historical.graph.nodes.some((node) =>
@@ -1450,7 +1451,7 @@ for (const [slug, previousCount, historicalDigest] of [
     // No-Mistakes appended CodeRabbit (22) and the Local Inspector (23) after this one, and
     // both workflows then appended inherited routing.
     assert.equal(builtin.versions.length, previousCount + (slug === "no-mistakes-review" ? 4 : 2));
-    assert.equal(createHash("sha256").update(JSON.stringify(builtin.versions.slice(0, previousCount).map(historicalVersionSnapshot)))
+    assert.equal(createHash("sha256").update(JSON.stringify(builtin.versions.slice(0, previousCount)))
       .digest("hex"), historicalDigest, "a previously published snapshot changed");
     const previous = builtin.versions[previousCount - 1]!;
     const current = builtin.versions[previousCount]!;
@@ -1488,7 +1489,7 @@ test("version 23 runs the Local Inspector last before the Pull Request action an
   const builtin = noMistakesReview();
   assert.equal(builtin.versions.length, 24);
   assert.equal(
-    createHash("sha256").update(JSON.stringify(builtin.versions.slice(0, 22).map(historicalVersionSnapshot))).digest("hex"),
+    createHash("sha256").update(JSON.stringify(builtin.versions.slice(0, 22))).digest("hex"),
     NO_MISTAKES_REVIEW_V1_TO_V22_DIGEST,
     "a previously published No-Mistakes version changed",
   );

@@ -367,6 +367,8 @@ test("built-in judge repair settings use shipped defaults, validate input, and s
     await expect(pause).toBeVisible();
     await expect(choices.getByText("Leave this judge out for the rest of the run.", { exact: true })).toBeVisible();
     await expect(choices.getByText("Wait for your decision before continuing.", { exact: true })).toBeVisible();
+    await expect(skip).toHaveAccessibleDescription("Leave this judge out for the rest of the run.");
+    await expect(pause).toHaveAccessibleDescription("Wait for your decision before continuing.");
   };
   await expect(perJudge).toHaveValue("7");
   await expect(skip).toBeChecked();

@@ -312,8 +312,9 @@ General suits ordinary changes. Bug Fix trades general quality review for causal
 proof. High Rigor adds design and documentation review plus remote Inspector follow-through for
 complex work. The three implementation workflows begin with configured typecheck, test, and lint
 Commands in parallel.
-Unconfigured slots skip and pass. All presets use Foreman complete, live repair delivery, automatic
-resumption, and up to five repair rounds, subject to the existing trust and execution settings.
+Unconfigured slots skip and pass. All presets use Foreman complete, live repair delivery, and
+automatic resumption, subject to the existing trust and execution settings. See
+[Built-in repair settings](#built-in-repair-settings) for the default limits and overrides.
 The current versions pin no provider or model: each judge uses its Persona's routing, then
 the app-wide provider and model defaults. Earlier published versions retain their pinned Codex
 routing for existing bindings.
@@ -486,6 +487,8 @@ an upgrade. Duplicating changes nothing about the built-in, which stays listed a
 bindable. To have new tasks use your copy, publish it and choose it in each task kind's
 **After work** row under **Settings → Tasks** (see
 [Dispatch an agent](dispatch-and-backlog.md), under **After work**).
+
+#### Built-in repair settings
 
 Repair settings are editable on every built-in in both Pipeline and Graph. All built-ins
 ship with **15 maximum repair rounds** for new bindings. Saving repair settings applies to

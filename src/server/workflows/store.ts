@@ -3318,6 +3318,18 @@ interface BuiltinRoundLimit {
   updatedAt: number;
 }
 
+/** Apply installation defaults to binding reads without editing the immutable catalog. */
+const BUILTIN_WORKFLOWS_FOR_BINDING = BUILTIN_WORKFLOWS.map(({ definition, versions }) => {
+  const { maxRepairRounds, judgeRepairPolicy } = definition.bindingDefaults;
+  return {
+    definition,
+    versions: versions.map((version) => ({
+      ...version,
+      bindingDefaults: { ...version.bindingDefaults, maxRepairRounds, judgeRepairPolicy },
+    })),
+  };
+});
+
 /** New bindings can pin any version of a built-in, so all versions offer the same limits. */
 function withBuiltinRoundLimit(
   builtin: BuiltinWorkflow,
@@ -3442,7 +3454,7 @@ export class WorkflowStore {
     private readonly builtins: readonly Persona[] = BUILTIN_PERSONAS,
     /** Injectable for the same reason `builtins` is: the merge rules are provable on a
      * fabricated catalog, so they do not depend on what the shipped graph happens to say. */
-    private readonly builtinWorkflows: readonly BuiltinWorkflow[] = BUILTIN_WORKFLOWS,
+    private readonly builtinWorkflows: readonly BuiltinWorkflow[] = BUILTIN_WORKFLOWS_FOR_BINDING,
     private readonly builtinActions: readonly SessionAction[] = BUILTIN_SESSION_ACTIONS,
     /**
      * Which completion adapters this build can EXECUTE. Injectable for the reason the two

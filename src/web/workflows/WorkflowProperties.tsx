@@ -26,7 +26,7 @@ import {
   withNodeExecutionOverride,
 } from "@shared/workflow.ts";
 import type { LlmProviderView } from "@shared/types.ts";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { NodeExecutionEditor } from "./NodeExecutionEditor.tsx";
 import { NodeReviewPolicyEditor } from "./NodeReviewPolicyEditor.tsx";
 import { personaNodeRouting } from "./node-execution.ts";
@@ -98,6 +98,7 @@ function JudgeRepairFields({ rounds, onRounds, onRoundsBlur, exhaustion, onExhau
   onExhaustion: (action: WorkflowJudgeRepairPolicy["exhaustion"]) => void;
   disabled: boolean;
 }): React.JSX.Element {
+  const detailId = useId();
   return (
     <>
       <label>Maximum repair rounds per judge
@@ -114,16 +115,18 @@ function JudgeRepairFields({ rounds, onRounds, onRoundsBlur, exhaustion, onExhau
         <legend>When a judge reaches its limit</legend>
         <label>
           <input type="radio" name="judge-exhaustion" checked={exhaustion === "skip"}
-            onChange={() => onExhaustion("skip")} aria-label="Skip this judge and continue" />
+            onChange={() => onExhaustion("skip")} aria-label="Skip this judge and continue"
+            aria-describedby={`${detailId}-skip`} />
           <span>Skip this judge and continue
-            <small>Leave this judge out for the rest of the run.</small>
+            <small className="decision-option-detail" id={`${detailId}-skip`}>Leave this judge out for the rest of the run.</small>
           </span>
         </label>
         <label>
           <input type="radio" name="judge-exhaustion" checked={exhaustion === "pause"}
-            onChange={() => onExhaustion("pause")} aria-label="Pause and let me decide" />
+            onChange={() => onExhaustion("pause")} aria-label="Pause and let me decide"
+            aria-describedby={`${detailId}-pause`} />
           <span>Pause and let me decide
-            <small>Wait for your decision before continuing.</small>
+            <small className="decision-option-detail" id={`${detailId}-pause`}>Wait for your decision before continuing.</small>
           </span>
         </label>
       </fieldset>

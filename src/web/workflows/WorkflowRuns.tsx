@@ -4134,11 +4134,13 @@ export function WorkflowRunView({
 
         <div className="wf-run-actions">
           {judgeRepairBlock && onToggleNodesDisabled && (
-            <button type="button" className="btn btn-primary"
-              disabled={isActionPending(`set-nodes-disabled:true:${judgeRepairBlock.nodeId}`)}
-              onClick={() => onToggleNodesDisabled([judgeRepairBlock.nodeId], true)}>
-              Skip judge and continue
-            </button>
+            <Tooltip label="Leave this judge out for the rest of the run and continue the review">
+              <button type="button" className="btn btn-primary"
+                disabled={isActionPending(`set-nodes-disabled:true:${judgeRepairBlock.nodeId}`)}
+                onClick={() => onToggleNodesDisabled([judgeRepairBlock.nodeId], true)}>
+                Skip judge and continue
+              </button>
+            </Tooltip>
           )}
           {[nextMove, alternativeMove].map(move => {
             if (!move) return null;

@@ -1,6 +1,6 @@
 import type { SessionRow } from "../../shared/home-dispatch-sessions.ts";
 import { bold, needsYouAccent, stateStyle } from "../present/style.ts";
-import { renderTable, type TableColumn, type TableRow } from "../present/table.ts";
+import { layoutTable, type TableColumn, type TableRow } from "../present/table.ts";
 import { clockTime, relativeTime } from "../present/time.ts";
 
 // The `mctl ls` table: its columns and how a row fills them. `ls` draws it once, `ls --watch`
@@ -25,15 +25,15 @@ const COLUMNS: readonly TableColumn[] = [
   { header: "ACTIVE" },
 ];
 const WIDE_COLUMNS: readonly TableColumn[] = [
-  { header: "RUNTIME" },
-  { header: "EFFORT" },
-  { header: "COST" },
-  { header: "CONTEXT" },
-  { header: "STARTED" },
+  { header: "RUNTIME", droppable: true },
+  { header: "EFFORT", droppable: true },
+  { header: "COST", droppable: true },
+  { header: "CONTEXT", droppable: true },
+  { header: "STARTED", droppable: true },
 ];
 /** The marker column: `needs you` on a row with an open attention-inbox item, blank otherwise. */
-const MARKER_COLUMN: TableColumn = { header: "ASK" };
-const PATH_COLUMN: TableColumn = { header: "REPO PATH", flexible: true, minWidth: 12 };
+const MARKER_COLUMN: TableColumn = { header: "ASK", keep: true };
+const PATH_COLUMN: TableColumn = { header: "REPO PATH", flexible: true, minWidth: 12, droppable: true };
 
 export function tableRow(row: SessionRow, now: number, wide: boolean, color: boolean): TableRow {
   const style = (apply: (text: string) => string) => (color ? { style: apply } : {});
@@ -68,10 +68,10 @@ export interface SessionTableOptions {
   maxWidth: number | undefined;
 }
 
-/** The table as lines (header first) for `rows` in the order given. */
-export function sessionTableLines(rows: readonly SessionRow[], options: SessionTableOptions): string[] {
+/** The table as lines (header first) for `rows` in the order given, and the wide columns left out to fit. */
+export function sessionTable(rows: readonly SessionRow[], options: SessionTableOptions): { lines: string[]; dropped: string[] } {
   const columns = options.wide ? [...COLUMNS, ...WIDE_COLUMNS, MARKER_COLUMN, PATH_COLUMN] : [...COLUMNS, MARKER_COLUMN];
-  return renderTable(columns, rows.map((row) => tableRow(row, options.now, options.wide, options.color)), {
+  return layoutTable(columns, rows.map((row) => tableRow(row, options.now, options.wide, options.color)), {
     maxWidth: options.maxWidth,
     headerStyle: options.color ? bold : undefined,
   });

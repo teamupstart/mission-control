@@ -12,7 +12,7 @@ import { dim, green, stripAnsi, yellow } from "../present/style.ts";
 import { clockTime, relativeTime } from "../present/time.ts";
 import { truncate } from "../present/table.ts";
 import { createWatchSeam } from "../watch-seam.ts";
-import { sessionTableLines } from "./ls-table.ts";
+import { sessionTable } from "./ls-table.ts";
 import type { CliIo, WatchSeam } from "./types.ts";
 
 // `mctl ls --watch`: the `mctl ls` table kept on screen and redrawn as the daemon's session stream
@@ -118,8 +118,9 @@ export async function watchSessions(io: CliIo, plan: WatchPlan): Promise<number>
     if (sorted.length === 0) {
       lines.push(fit(connection.state === "live" ? "No live sessions. Waiting for one to start." : "No sessions to show."));
     } else {
-      const table = sessionTableLines(sorted, { wide: plan.wide, color: plan.color && !stale, now: now(), maxWidth: size.columns });
+      const { lines: table, dropped } = sessionTable(sorted, { wide: plan.wide, color: plan.color && !stale, now: now(), maxWidth: size.columns });
       lines.push(...(stale && plan.color ? table.map((line) => dim(stripAnsi(line))) : table));
+      if (dropped.length > 0) lines.push(fit(`-o wide: ${size.columns} columns is too narrow, left out ${dropped.join(", ")}`));
     }
     if (size.rows !== undefined && lines.length > size.rows) {
       const hidden = lines.length - (size.rows - 1);

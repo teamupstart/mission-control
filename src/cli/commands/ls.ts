@@ -1,8 +1,10 @@
+import { isAbsolute, resolve } from "node:path";
 import { AGENT_IDENTITY } from "../../shared/agent.ts";
 import {
   NOT_IN_REPOSITORY_CODE,
   SESSION_ROW_STATES,
   SessionListSchema,
+  repoFilterIsPath,
 } from "../../shared/home-dispatch-sessions.ts";
 import { AGENT_TYPES, type AgentType } from "../../shared/types.ts";
 import { parseArgs, type FlagSpec } from "../args.ts";
@@ -10,7 +12,7 @@ import { readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
 import { matchChoice, type Choice } from "../present/choices.ts";
 import { emitJson, usageError } from "../present/output.ts";
 import { colorFor } from "../present/style.ts";
-import { sessionTableLines } from "./ls-table.ts";
+import { sessionTable } from "./ls-table.ts";
 import { watchSessions } from "./ls-watch.ts";
 import type { CliIo, CommandSpec } from "./types.ts";
 
@@ -47,10 +49,25 @@ function isNotInRepository(status: number | null, body: unknown): boolean {
 const notInRepositoryMessage = (cwd: string): string =>
   `--here needs a repository, and ${cwd} is not inside one. Run it from a repository, or use --repo <name|path>`;
 
+/**
+ * A `--repo` value as the daemon should read it. A name goes as written. A path is made absolute
+ * against the caller's working directory (and `~` against its home), because the daemon runs
+ * somewhere else and would resolve `./packages/app` against its own directory.
+ */
+function repoFilterValue(value: string, io: Pick<CliIo, "cwd" | "env">): string {
+  if (!repoFilterIsPath(value)) return value;
+  const home = io.env.HOME ?? io.env.USERPROFILE;
+  const expanded = home && (value === "~" || value.startsWith("~/")) ? home + value.slice(1) : value;
+  return isAbsolute(expanded) ? expanded : resolve(io.cwd, expanded);
+}
+
+/** Where to start a session: the command the series is building, and the dashboard that works today. */
+const START_HINT = "Start one with `mctl run`, or from Dispatch in Mission Control.";
+
 /** The one line for an empty list: what to do next, named for the filters that emptied it. */
 function emptyLine(filters: readonly string[], all: boolean): string {
   if (filters.length > 0) return `No sessions match ${filters.join(" ")}. Drop a filter to see more${all ? "" : ", or add --all to include ended sessions"}.`;
-  return all ? "No sessions. Start one with `mctl run`." : "No live sessions. Start one with `mctl run`.";
+  return all ? `No sessions. ${START_HINT}` : `No live sessions. ${START_HINT}`;
 }
 
 export const command: CommandSpec = {
@@ -90,7 +107,7 @@ export const command: CommandSpec = {
     const query = new URLSearchParams();
     if (all) query.set("all", "1");
     if (flags.has("here")) query.set("here", io.cwd);
-    for (const repo of repos) query.append("repo", repo);
+    for (const repo of repos) query.append("repo", repoFilterValue(repo, io));
     for (const state of states) query.append("state", state);
     for (const provider of providers) query.append("provider", provider);
     const suffix = query.size > 0 ? `?${query.toString()}` : "";
@@ -136,10 +153,11 @@ export const command: CommandSpec = {
       io.stdout(`${emptyLine(filterWords, all)}\n`);
       return 0;
     }
-    const lines = sessionTableLines(rows, {
+    const { lines, dropped } = sessionTable(rows, {
       wide, color, now: (io.now ?? Date.now)(), maxWidth: io.columns,
     });
     io.stdout(`${lines.join("\n")}\n`);
+    if (dropped.length > 0) io.stderr(`mctl ls: ${io.columns} columns is too narrow for -o wide; left out ${dropped.join(", ")}. Widen the terminal or use --json.\n`);
     return 0;
   },
 };

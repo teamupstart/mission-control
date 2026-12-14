@@ -4359,6 +4359,9 @@ export class Registry extends EventEmitter {
         this.emitSession(next);
         return;
       }
+      case "permission_mode":
+        this.applyObservedPermissionMode(s, evt.mode);
+        return;
       case "state":
         this.applyDriverState(
           s,
@@ -5074,7 +5077,7 @@ export class Registry extends EventEmitter {
     this.applyObservedPermissionMode(s, mode);
   }
 
-  private applyObservedPermissionMode(s: Session, mode: PermissionMode): void {
+  private applyObservedPermissionMode(s: Session, mode: PermissionMode | null): void {
     if (s.permissionMode === mode) return;
     const overlay = this.overlayFor(s);
     if (overlay) overlay.permissionMode = mode;

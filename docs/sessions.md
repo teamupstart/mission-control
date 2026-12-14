@@ -715,11 +715,34 @@ stay on disk. Mission Control omits their historical messages and model metadata
   Control answers its own operator-input tools (`request_input`, `request_plan_decisions`)
   itself, so the question, not an approval card, reaches the inbox.
 - **Modes.** Default, Accept edits, Plan and Auto map to agy's `default`, `accept-edits`,
-  `plan` and `auto` modes through `session/set_mode`, at launch and live from the card. A
-  dispatch with auto mode on starts in Accept edits. Bypass permissions starts agy with
-  `--dangerously-skip-permissions` and cannot be switched to or from on a running session. A
-  tool call that ran without asking in auto mode, or that agy marks as auto-reviewed, shows
-  **Auto-approved** on the card.
+  `plan` and `auto` modes at launch and live from the card. When Antigravity advertises the
+  mode config option, Mission Control confirms the selection from its ACP reply. Older
+  sessions without the option use `session/set_mode` and a mode notification. A dispatch with
+  auto mode on requests native Auto before the first prompt. The session card follows Antigravity's mode
+  notifications and config-option updates. A live change saves the selected mode once
+  Antigravity confirms it. If a switch goes unconfirmed, the picker shows the latest
+  mode reported during the switch. The mode is unknown if no report arrived, a config
+  write only received an echo of its previous mode, or a notification could come from
+  an earlier write whose reply reported a different mode or whose confirmation was superseded.
+  A late echo of the pre-write mode leaves the mode unknown after an unconfirmed config write,
+  including when the opening reply supplied that mode.
+  A report matching the last confirmed mode restores the display after a delayed notification.
+  After an unconfirmed switch, any subsequent selection in that conversation requires
+  Antigravity to report the active mode in its reply. Returning to a mode selected through
+  `session/set_mode` also requires that reply, since a delayed duplicate can still report
+  the earlier selection. If an older Antigravity version cannot confirm the change,
+  start a new Gemini session and choose the required mode at launch.
+  To update Antigravity first, run `agy update`.
+  Bypass permissions starts agy with `--dangerously-skip-permissions`
+  and cannot be switched to or from on a running session.
+- **Auto can still ask.** Antigravity runs eligible commands automatically and can escalate a
+  command for manual review. The Inbox shows an escalation and the reason when Antigravity
+  supplies them. Choose **Yes** or **No** for that request, even if you switch modes while it
+  is pending. If a harmless command regularly triggers review, check the matching Ask rule
+  in Antigravity's `/permissions`. [Antigravity CLI permissions](https://antigravity.google/docs/permissions/?tab=cli)
+- **Auto-approved activity.** The card counts completed calls that ran in Auto without a
+  permission request. A running call gets the **Auto-approved** label when agy explicitly
+  reports approval.
 - **Mission tools ride the launch.** Mission Control passes its MCP server in every
   `session/new`, resume and fork, so scouts, managed plans, operator questions, Ensemble
   workers and workflow and session control all work here.

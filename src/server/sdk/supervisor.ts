@@ -1103,13 +1103,22 @@ export class SdkSupervisor {
     return this.serialize(id, (handle) => handle.answer(requestId, answer));
   }
 
-  setPermissionMode(id: string, mode: PermissionMode): Promise<void> {
+  setPermissionMode(id: string, mode: PermissionMode): Promise<void | "reported"> {
     return this.serialize(id, async (handle) => {
       if (!handle.setPermissionMode) {
         throw new Error("this session's embedded driver cannot change permission mode");
       }
-      await handle.setPermissionMode(mode);
+      const observation = await handle.setPermissionMode(mode);
+      // The driver can publish a newer observation while the write is pending.
+      // Validate and persist in the same serialized operation.
+      if (observation === "reported") {
+        const effective = this.registry.getSession(id)?.permissionMode ?? null;
+        if (effective !== mode) {
+          throw new Error(`The session reports ${effective ?? "an unknown mode"} after the request for ${mode}.`);
+        }
+      }
       setSdkSessionPermissionMode(id, mode);
+      return observation;
     });
   }
 

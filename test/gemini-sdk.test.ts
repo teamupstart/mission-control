@@ -44,7 +44,7 @@ const {
 const { AgyNotInstalledError } = await import("../src/server/harness/gemini/auth-diagnosis.ts");
 const { AgyVersionError } = await import("../src/server/agy/version.ts");
 const { OPERATOR_INPUT_TOOLS } = await import("../src/server/ask-channel-prompt.ts");
-const { AppServerError } = await import("../src/server/harness/codex/app-server/client.ts");
+const { AppServerClient, AppServerError } = await import("../src/server/harness/codex/app-server/client.ts");
 type AppServerTransport = import("../src/server/harness/codex/app-server/client.ts").AppServerTransport;
 type AcpInitializeResponse = import("../src/server/harness/gemini/acp-protocol.ts").AcpInitializeResponse;
 type SdkEvent = import("../src/server/harness/types.ts").SdkEvent;
@@ -65,6 +65,7 @@ type SdkLaunchOptions = import("../src/server/harness/types.ts").SdkLaunchOption
 // recording step by step).
 
 const HOLD = Symbol("hold");
+const CONFIRM_MODE = Symbol("confirm mode");
 
 class Fail {
   constructor(
@@ -110,6 +111,12 @@ class FakeAcp implements AppServerTransport {
         : reply;
     if (result === HOLD) {
       if (method === "session/prompt") this.prompts.push(id);
+      return;
+    }
+    if (result === CONFIRM_MODE) {
+      const { sessionId, modeId } = msg.params as { sessionId: string; modeId: string };
+      this.answer(id, {});
+      this.update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: modeId });
       return;
     }
     this.answer(id, result);
@@ -233,7 +240,12 @@ function recordedResult(method: string): Record<string, unknown> {
 }
 
 const INIT = recordedResult("initialize") as AcpInitializeResponse;
-const NEW_SESSION = recordedResult("session/new");
+const RECORDED_NEW_SESSION = recordedResult("session/new");
+// The scripted set_mode cases exercise the legacy path without an advertised mode option.
+const NEW_SESSION: Record<string, unknown> = {
+  ...RECORDED_NEW_SESSION,
+  configOptions: (RECORDED_NEW_SESSION.configOptions as Array<{ id: string }>).filter(option => option.id !== "mode"),
+};
 const RECORDED_MODEL = (NEW_SESSION.models as { currentModelId: string }).currentModelId;
 const ALL_SESSION_CAPS = (INIT.agentCapabilities as { sessionCapabilities: Record<string, unknown> }).sessionCapabilities;
 
@@ -273,7 +285,7 @@ function replies(overrides: Record<string, Reply> = {}): Record<string, Reply> {
     "session/resume": (p: Record<string, unknown>) => ({ sessionId: p.sessionId, modes: NEW_SESSION.modes, models: NEW_SESSION.models }),
     "session/fork": { ...NEW_SESSION, sessionId: FORKED },
     "session/close": {},
-    "session/set_mode": {},
+    "session/set_mode": CONFIRM_MODE,
     "session/set_model": {},
     "session/prompt": HOLD,
     ...overrides,
@@ -1176,11 +1188,42 @@ test("a resident's clear starts a new process, since its credentials served the 
   await handle.stop();
 });
 
+test("a failed process replacement restores the original session's mode confirmation requirement", async (t) => {
+  const first: FakeAcp = new FakeAcp(replies({
+    initialize: REMOTE_INIT,
+    "session/set_mode": ({ modeId }: Record<string, unknown>) => {
+      if (modeId === "plan") return CONFIRM_MODE;
+      first.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "plan" });
+      return {};
+    },
+    "session/set_config_option": { configOptions: [{ id: "mode", currentValue: "auto" }] },
+  }));
+  const second = new FakeAcp(replies({
+    initialize: REMOTE_INIT,
+    "session/new": { ...NEW_SESSION, sessionId: SECOND },
+    "session/set_mode": new Fail(-32602, "Plan mode is unavailable"),
+  }));
+  const { handle, events, starts } = await launchOn([first, second], { residentMcp: pinned(), permissionMode: "plan" });
+  t.after(() => handle.stop());
+  await assert.rejects(handle.setPermissionMode!("auto"), /Antigravity reported Plan instead of Auto/);
+  await assert.rejects(handle.clearContext!(), /Plan approvals/);
+  assert.equal(starts.length, 2);
+  assert.equal(first.closed, false);
+  assert.equal(second.closed, true);
+  assert.equal(kinds(events, "bound").length, 1);
+  assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode: "plan" });
+  await assert.rejects(handle.setPermissionMode!("plan"), /Antigravity reported Auto instead of Plan/);
+  assert.deepEqual(first.calls("session/set_config_option").map(call => call.params), [
+    { sessionId: SESSION, configId: "mode", value: "plan" },
+  ]);
+  await until(() => events.findLast(e => e.kind === "permission_mode")?.mode === "auto", "the restored session's correlated reply");
+});
+
 // ---- approval modes --------------------------------------------------------------------
 
 const UNAVAILABLE = new Fail(-32603, "Internal error", { details: "That mode is unavailable here." });
 
-test("the opening prompt waits for agy to acknowledge Auto, without launching in bypass", async (t) => {
+test("the opening prompt waits for agy to confirm Auto, without launching in bypass", async (t) => {
   const server = new FakeAcp(replies({
     "session/set_mode": HOLD,
     "session/prompt": { stopReason: "end_turn" },
@@ -1197,6 +1240,9 @@ test("the opening prompt waits for agy to acknowledge Auto, without launching in
   assert.equal(server.calls("session/prompt").length, 0, "a sent request is not an acknowledgement");
 
   server.answer(mode.id as number, {});
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(server.calls("session/prompt").length, 0, "an empty acknowledgement does not confirm the mode");
+  server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
   const { handle, connected } = await opening;
   assert.deepEqual(connected.args, []);
   assert.deepEqual(server.calls("session/prompt").map((call) => call.params), [
@@ -1233,6 +1279,8 @@ test("Auto refused at launch keeps Default for the opening turn and reports the 
         assert.equal(server.calls("session/prompt").length, 1);
         await until(() => kinds(events, "bound").length === 1, "the bound mode");
         assert.equal(events.find((event) => event.kind === "bound")?.permissionMode, "default");
+        await until(() => kinds(events, "permission_mode").length === 1, "the reported fallback mode");
+        assert.deepEqual(kinds(events, "permission_mode"), [{ kind: "permission_mode", mode: "default" }]);
         assert.equal(settledWith(events, /kept/), false);
         assert.equal(kinds(events, "permission_mode_fallback").length, 0);
         server.finishPrompt();
@@ -1283,10 +1331,614 @@ test("a live mode change maps onto agy's modes and never degrades: a refusal rea
     await handle.setPermissionMode!(mode);
     assert.deepEqual(server.calls("session/set_mode").at(-1)!.params, { sessionId: SESSION, modeId });
   }
-  server.replies["session/set_mode"] = UNAVAILABLE;
+  server.replies["session/set_config_option"] = UNAVAILABLE;
   await assert.rejects(handle.setPermissionMode!("acceptEdits"), /refused Accept edits approvals: That mode is unavailable here/);
+  assert.deepEqual(server.calls("session/set_config_option")[0]?.params, {
+    sessionId: SESSION, configId: "mode", value: "accept-edits",
+  });
   await assert.rejects(handle.setPermissionMode!("dontAsk" as never), /no approval mode/);
   await assert.rejects(handle.setPermissionMode!("bypassPermissions"), /only from launch/);
+});
+
+test("a live mode change tracks later mode notifications only for the bound conversation", async () => {
+  const server = new FakeAcp(replies());
+  const { handle, events } = await launch(server);
+  await handle.setPermissionMode!("auto");
+  server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+  server.update("different-session", { sessionUpdate: "current_mode_update", currentModeId: "plan" });
+  server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "accept-edits" });
+  server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "custom-policy" });
+  await until(() => kinds(events, "permission_mode").length === 4, "agy's effective mode clears");
+  assert.deepEqual(kinds(events, "permission_mode"), [
+    { kind: "permission_mode", mode: "default" },
+    { kind: "permission_mode", mode: "auto" },
+    { kind: "permission_mode", mode: "acceptEdits" },
+    { kind: "permission_mode", mode: null },
+  ]);
+});
+
+test("a live mode report during launch configuration supersedes the open reply", async (t) => {
+  const billingRead = deferred();
+  const finishBilling = deferred();
+  const server = new FakeAcp(replies({
+    "session/new": {
+      ...NEW_SESSION, sessionId: SESSION, _meta: undefined,
+      configOptions: [{ id: "mode", currentValue: "auto" }],
+    },
+    "session/set_config_option": HOLD,
+  }));
+  server.readLoginBilling = async () => {
+    billingRead.resolve();
+    await finishBilling.promise;
+    return "unknown";
+  };
+  t.after(() => server.close());
+  const opening = launch(server, { permissionMode: "auto" });
+  await billingRead.promise;
+  server.update(SESSION, {
+    sessionUpdate: "config_option_update", configOptions: [{ id: "mode", currentValue: "plan" }],
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  finishBilling.resolve();
+  await until(() => server.calls("session/set_config_option").length === 1, "Auto checked against the updated Plan mode");
+  const call = server.calls("session/set_config_option")[0]!;
+  assert.deepEqual(call.params, { sessionId: SESSION, configId: "mode", value: "auto" });
+  assert.equal(await Promise.race([opening, new Promise(resolve => setImmediate(() => resolve("waiting")))]), "waiting");
+  server.answer(call.id as number, { configOptions: [{ id: "mode", currentValue: "plan" }] });
+  const { events } = await opening;
+  await until(() => kinds(events, "permission_mode").length === 1, "the bound mode");
+  assert.equal(kinds(events, "bound").length, 1);
+  assert.deepEqual(kinds(events, "permission_mode"), [{ kind: "permission_mode", mode: "plan" }]);
+});
+
+test("reselecting confirmed Auto on a legacy session needs no ACP write", async (t) => {
+  const server = new FakeAcp(replies());
+  const { handle, events } = await launch(server);
+  t.after(() => handle.stop());
+  assert.equal(await handle.setPermissionMode!("auto"), "reported");
+  await until(() => events.findLast(e => e.kind === "permission_mode")?.mode === "auto", "confirmed Auto");
+  assert.equal(await handle.setPermissionMode!("auto"), "reported");
+  assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode: "auto" });
+  assert.deepEqual(server.calls("session/set_mode").map(call => call.params), [{ sessionId: SESSION, modeId: "auto" }]);
+  assert.equal(server.calls("session/set_config_option").length, 0);
+});
+
+test("a duplicate Auto report cannot confirm a legacy selection after switching away", async (t) => {
+  const staleAuto = { sessionUpdate: "config_option_update", configOptions: [{ id: "mode", currentValue: "auto" }] };
+  let autoWrites = 0;
+  const server: FakeAcp = new FakeAcp(replies({
+    "session/set_mode": ({ modeId }: Record<string, unknown>, id: number) => {
+      if (modeId !== "auto" || ++autoWrites === 1) return CONFIRM_MODE;
+      server.answer(id, {});
+      server.update(SESSION, staleAuto);
+      return HOLD;
+    },
+    "session/set_config_option": () => {
+      server.update(SESSION, staleAuto);
+      return new Fail(-32601, "Method not found");
+    },
+  }));
+  const { handle, events } = await launch(server);
+  t.after(() => handle.stop());
+  assert.equal(await handle.setPermissionMode!("auto"), "reported");
+  assert.equal(await handle.setPermissionMode!("plan"), "reported");
+  await until(() => events.findLast(e => e.kind === "permission_mode")?.mode === "plan", "confirmed Plan");
+  const beforeRetry = events.length;
+
+  const recovery = /Start a new Gemini session in the mode you need/;
+  await assert.rejects(handle.setPermissionMode!("auto"), recovery);
+  server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(kinds(events.slice(beforeRetry), "permission_mode"), [{ kind: "permission_mode", mode: null }]);
+  await assert.rejects(handle.setPermissionMode!("auto"), recovery);
+
+  server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "plan" });
+  await until(() => events.findLast(e => e.kind === "permission_mode")?.mode === "plan", "the latest confirmed Plan is visible again");
+  assert.equal(await handle.setPermissionMode!("plan"), "reported");
+  assert.deepEqual(server.calls("session/set_mode").map(call => call.params), [
+    { sessionId: SESSION, modeId: "auto" },
+    { sessionId: SESSION, modeId: "plan" },
+  ]);
+  assert.deepEqual(server.calls("session/set_config_option").map(call => call.params), [
+    { sessionId: SESSION, configId: "mode", value: "auto" },
+    { sessionId: SESSION, configId: "mode", value: "auto" },
+  ]);
+});
+
+for (const update of [
+  { sessionUpdate: "current_mode_update", currentModeId: "plan" },
+  { sessionUpdate: "config_option_update", configOptions: [{ id: "mode", currentValue: "plan" }] },
+]) {
+  test(`a conflicting ${update.sessionUpdate} received after the correlated reply keeps the later mode`, async (t) => {
+    const server = new FakeAcp(replies({
+      "session/new": { ...RECORDED_NEW_SESSION, sessionId: SESSION },
+      "session/set_config_option": HOLD,
+    }));
+    const { handle, events } = await launch(server);
+    t.after(() => handle.stop());
+    const request = AppServerClient.prototype.request;
+    t.mock.method(AppServerClient.prototype, "request", function (
+      this: InstanceType<typeof AppServerClient>,
+      ...args: Parameters<typeof request>
+    ) {
+      const reply = request.apply(this, args);
+      if (args[0] !== "session/set_config_option") return reply;
+      return reply.then(async result => {
+        // Let both frames reach the driver before the awaiting mode switch resumes.
+        await until(() => events.findLast(e => e.kind === "permission_mode")?.mode === "plan", "the later Plan notification");
+        return result;
+      });
+    });
+    const change = handle.setPermissionMode!("auto");
+    const refused = assert.rejects(change, /Antigravity reported Plan instead of Auto/);
+    await until(() => server.calls("session/set_config_option").length === 1, "the mode configuration write");
+    const call = server.calls("session/set_config_option")[0]!;
+    server.answer(call.id as number, { configOptions: [{ id: "mode", currentValue: "auto" }] });
+    server.update(SESSION, update);
+    await refused;
+    assert.deepEqual(kinds(events, "permission_mode").slice(-2), [
+      { kind: "permission_mode", mode: "auto" },
+      { kind: "permission_mode", mode: "plan" },
+    ]);
+  });
+}
+
+for (const [requested, requestedLabel, observed, observedLabel] of [
+  ["auto", "Auto", "plan", "Plan"],
+  ["plan", "Plan", "auto", "Auto"],
+] as const) {
+  test(`a live request for ${requestedLabel} fails when agy reports ${observedLabel} before acknowledging it`, async () => {
+    const server = new FakeAcp(replies({ "session/set_mode": HOLD }));
+    const { handle, events } = await launch(server);
+    const changing = handle.setPermissionMode!(requested);
+    const call = server.calls("session/set_mode")[0]!;
+    assert.deepEqual(call.params, { sessionId: SESSION, modeId: requested });
+    server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: observed });
+    await until(() => kinds(events, "permission_mode").length === 2, `${observedLabel} reported before the response`);
+    server.answer(call.id as number, {});
+    await assert.rejects(changing, new RegExp(`Antigravity reported ${observedLabel} instead of ${requestedLabel}`));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(kinds(events, "permission_mode"), [
+      { kind: "permission_mode", mode: "default" },
+      { kind: "permission_mode", mode: observed },
+    ]);
+  });
+}
+
+test("a live Plan request waits for the mode report after acknowledgement and refuses Auto", async () => {
+  const server = new FakeAcp(replies({ "session/set_mode": HOLD }));
+  const { handle, events } = await launch(server);
+  const changing = handle.setPermissionMode!("plan");
+  const observed = changing.then(() => "applied", () => "refused");
+  server.answer(server.calls("session/set_mode")[0]!.id as number, {});
+  // Let the RPC acknowledgement reach the driver before sending the independent mode report.
+  const afterAck = await Promise.race([observed, new Promise(resolve => setImmediate(() => resolve("waiting")))]);
+  assert.equal(afterAck, "waiting");
+  assert.deepEqual(kinds(events, "permission_mode"), [{ kind: "permission_mode", mode: "default" }]);
+  server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "accept-edits" });
+  server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+  await assert.rejects(changing, /Antigravity reported Auto instead of Plan/);
+  await until(() => kinds(events, "permission_mode").length === 3, "the observed Auto mode");
+  assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode: "auto" });
+});
+
+for (const report of [
+  { sessionUpdate: "current_mode_update", currentModeId: "plan" },
+  { sessionUpdate: "config_option_update", configOptions: [{ id: "mode", currentValue: "plan" }] },
+]) {
+  test(`a matching ${report.sessionUpdate} alone completes a legacy switch after an empty acknowledgement`, async (t) => {
+    const server = new FakeAcp(replies({ "session/set_mode": HOLD }));
+    const { handle, events } = await launch(server);
+    t.after(() => handle.stop());
+    const changing = handle.setPermissionMode!("plan");
+    server.answer(server.calls("session/set_mode")[0]!.id as number, {});
+    const afterAck = await Promise.race([changing, new Promise(resolve => setImmediate(() => resolve("waiting")))]);
+    assert.equal(afterAck, "waiting");
+    assert.deepEqual(kinds(events, "permission_mode"), [{ kind: "permission_mode", mode: "default" }]);
+    server.update(SESSION, report);
+    assert.equal(await changing, "reported");
+    await until(() => kinds(events, "permission_mode").length === 2, "the observed Plan mode");
+    assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode: "plan" });
+  });
+}
+
+test("a matching Auto report before the legacy acknowledgement confirms the switch once acknowledged", async (t) => {
+  const server = new FakeAcp(replies({ "session/set_mode": HOLD }));
+  const { handle, events } = await launch(server);
+  t.after(() => handle.stop());
+  const changing = handle.setPermissionMode!("auto");
+  const call = server.calls("session/set_mode")[0]!;
+  server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+  await until(() => events.findLast(e => e.kind === "permission_mode")?.mode === "auto", "Auto reported before the response");
+  const settledOrWaiting = () => Promise.race([changing, new Promise(resolve => setImmediate(() => resolve("waiting")))]);
+  assert.equal(await settledOrWaiting(), "waiting");
+
+  server.answer(call.id as number, {});
+  assert.equal(await settledOrWaiting(), "reported");
+  assert.equal(await handle.setPermissionMode!("auto"), "reported");
+  assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode: "auto" });
+  assert.deepEqual(server.calls("session/set_mode").map(write => write.params), [{ sessionId: SESSION, modeId: "auto" }]);
+  assert.equal(server.calls("session/set_config_option").length, 0);
+});
+
+test("a delayed Auto report after a timeout does not decide the next Plan switch", async () => {
+  const server = new FakeAcp(replies({ "session/set_mode": {}, "session/set_config_option": HOLD }));
+  const { handle, events } = await launch(server);
+  await assert.rejects(handle.setPermissionMode!("auto"), /Antigravity did not report the active mode/);
+  const changing = handle.setPermissionMode!("plan");
+  const outcome = changing.then(() => "applied", () => "refused");
+  server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+  await until(() => kinds(events, "permission_mode").length === 3, "the card still observes delayed Auto");
+  assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode: "auto" });
+  const afterAuto = await Promise.race([outcome, new Promise(resolve => setImmediate(() => resolve("waiting")))]);
+  assert.equal(afterAuto, "waiting");
+  const configCall = server.calls("session/set_config_option")[0]!;
+  assert.deepEqual(configCall.params, { sessionId: SESSION, configId: "mode", value: "plan" });
+  server.answer(configCall.id as number, { configOptions: [{ id: "mode", currentValue: "plan" }] });
+  assert.equal(await changing, "reported");
+  await until(() => kinds(events, "permission_mode").length === 4, "the observed Plan mode");
+  assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode: "plan" });
+});
+
+test("returning to a previously confirmed mode after an unconfirmed switch still requires an ACP write", async () => {
+  const server = new FakeAcp(replies({
+    "session/set_config_option": { configOptions: [{ id: "mode", currentValue: "plan" }] },
+  }));
+  const { handle, events } = await launch(server);
+  assert.equal(await handle.setPermissionMode!("auto"), "reported");
+  await until(() => kinds(events, "permission_mode").length === 2, "the original Auto confirmation");
+  server.replies["session/set_mode"] = () => {
+    server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+    return {};
+  };
+  await assert.rejects(handle.setPermissionMode!("plan"), /Antigravity reported Auto instead of Plan/);
+  assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode: "auto" });
+  await assert.rejects(handle.setPermissionMode!("auto"), /Antigravity reported Plan instead of Auto/);
+  assert.deepEqual(server.calls("session/set_config_option")[0]?.params, {
+    sessionId: SESSION, configId: "mode", value: "auto",
+  });
+  await until(() => kinds(events, "permission_mode").length === 3, "Plan reported in the correlated response");
+  assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode: "plan" });
+});
+
+test("a live switch without a mode report fails and clears the effective mode until a report arrives", async () => {
+  const server = new FakeAcp(replies({ "session/set_mode": {} }));
+  const { handle, events } = await launch(server);
+  const changing = handle.setPermissionMode!("plan");
+  server.update("different-session", { sessionUpdate: "current_mode_update", currentModeId: "plan" });
+  await assert.rejects(changing, /Antigravity did not report the active mode after the change/);
+  await until(() => kinds(events, "permission_mode").length === 2, "the effective mode becomes unknown");
+  assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode: null });
+  server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+  await until(() => kinds(events, "permission_mode").length === 3, "the late runtime report");
+  assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode: "auto" });
+});
+
+for (const confirmed of [true, false]) {
+  test(`a same-mode retry ${confirmed ? "uses the mode in its own response" : "fails without a mode in its own response"}`, async () => {
+    const server = new FakeAcp(replies({
+      "session/set_mode": {},
+      "session/set_config_option": confirmed ? { configOptions: [{ id: "mode", currentValue: "auto" }] } : {},
+    }));
+    const { handle, events } = await launch(server);
+    await assert.rejects(handle.setPermissionMode!("auto"), /Antigravity did not report the active mode/);
+    await until(() => kinds(events, "permission_mode").length === 2, "the unconfirmed first switch");
+    if (confirmed) {
+      assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode: null });
+      assert.equal(await handle.setPermissionMode!("auto"), "reported");
+      await until(() => kinds(events, "permission_mode").length === 3, "Auto reported in the retry response alone");
+      assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode: "auto" });
+    } else {
+      server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+      await until(() => kinds(events, "permission_mode").length === 3, "a late Auto report visible before the retry");
+      await assert.rejects(handle.setPermissionMode!("auto"), /Antigravity did not confirm the active mode in its response/);
+      await until(() => kinds(events, "permission_mode").length === 4, "the unconfirmed retry clears the old Auto observation");
+      assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode: null });
+    }
+    assert.equal(server.calls("session/set_mode").length, 1);
+    assert.deepEqual(server.calls("session/set_config_option")[0]?.params, {
+      sessionId: SESSION, configId: "mode", value: "auto",
+    });
+  });
+}
+
+test("a timed-out mode RPC requires confirmation on retry and projects Plan from the response alone", { timeout: 5000 }, async () => {
+  const server = new FakeAcp(replies({
+    "session/set_mode": HOLD,
+    "session/set_config_option": { configOptions: [{ id: "mode", currentValue: "plan" }] },
+  }));
+  const { handle, events } = await launch(server);
+  await assert.rejects(handle.setPermissionMode!("auto"), /Antigravity did not acknowledge the mode change/);
+  await until(() => kinds(events, "permission_mode").length === 2, "the timed-out write clears the active mode");
+  assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode: null });
+  server.answer(server.calls("session/set_mode")[0]!.id as number, {});
+  server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+  await until(() => kinds(events, "permission_mode").length === 3, "the late Auto report");
+  assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode: "auto" });
+  await assert.rejects(handle.setPermissionMode!("auto"), /Antigravity reported Plan instead of Auto/);
+  assert.equal(server.calls("session/set_mode").length, 1);
+  assert.deepEqual(server.calls("session/set_config_option")[0]?.params, {
+    sessionId: SESSION, configId: "mode", value: "auto",
+  });
+  await until(() => kinds(events, "permission_mode").length === 4, "the correlated Plan response updates the card");
+  assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode: "plan" });
+});
+
+for (const [label, legacyReply, refusal] of [
+  ["an RPC timeout", HOLD, /Antigravity did not acknowledge the mode change/],
+  ["a report timeout", {}, /Antigravity did not report the active mode/],
+] as const) {
+  test(`a legacy Auto notification after ${label} cannot overwrite confirmed Plan`, { timeout: 5000 }, async (t) => {
+    const server = new FakeAcp(replies({
+      "session/set_mode": legacyReply,
+      "session/set_config_option": { configOptions: [{ id: "mode", currentValue: "plan" }] },
+    }));
+    const { handle, events } = await launch(server);
+    t.after(() => handle.stop());
+    await assert.rejects(handle.setPermissionMode!("auto"), refusal);
+    assert.equal(await handle.setPermissionMode!("plan"), "reported");
+    await until(() => events.findLast(e => e.kind === "permission_mode")?.mode === "plan", "Plan confirmed by its reply");
+    const beforeLateReport = events.length;
+
+    server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+    server.update(SESSION, {
+      sessionUpdate: "config_option_update", configOptions: [{ id: "mode", currentValue: "auto" }],
+    });
+    const barrier = server.request("test/barrier", {});
+    await until(() => server.responseTo(barrier) !== undefined, "the pump processed both late notifications");
+    assert.deepEqual(kinds(events.slice(beforeLateReport), "permission_mode"), [{ kind: "permission_mode", mode: null }]);
+  });
+}
+
+for (const report of [
+  { sessionUpdate: "current_mode_update", currentModeId: "auto" },
+  { sessionUpdate: "config_option_update", configOptions: [{ id: "mode", currentValue: "auto" }] },
+]) {
+  for (const outcome of ["successful", "timed-out", "conflicting"] as const) {
+    test(`a late ${report.sessionUpdate} from a ${outcome} config write cannot restore Auto after Plan`, { timeout: 5000 }, async (t) => {
+      const server = new FakeAcp(replies({
+        "session/new": { ...RECORDED_NEW_SESSION, sessionId: SESSION },
+        "session/set_config_option": ({ value }: Record<string, unknown>) =>
+          value === "auto" && outcome === "timed-out"
+            ? HOLD
+            : { configOptions: [{ id: "mode", currentValue: outcome === "conflicting" ? "plan" : value }] },
+      }));
+      const { handle, events } = await launch(server);
+      t.after(() => handle.stop());
+      const auto = handle.setPermissionMode!("auto");
+      if (outcome === "timed-out") {
+        await assert.rejects(auto, /Antigravity did not acknowledge the mode change/);
+      } else if (outcome === "conflicting") {
+        await assert.rejects(auto, /Antigravity reported Plan instead of Auto/);
+      } else {
+        assert.equal(await auto, "reported");
+      }
+      if (outcome !== "conflicting") assert.equal(await handle.setPermissionMode!("plan"), "reported");
+      await until(() => events.findLast(e => e.kind === "permission_mode")?.mode === "plan", "Plan confirmed by its reply");
+      const beforeLateReport = events.length;
+
+      server.update(SESSION, report);
+      const barrier = server.request("test/barrier", {});
+      await until(() => server.responseTo(barrier) !== undefined, "the pump processed the late notification");
+      assert.deepEqual(kinds(events.slice(beforeLateReport), "permission_mode"), [{ kind: "permission_mode", mode: null }]);
+      const requested = outcome === "conflicting" ? ["auto"] : ["auto", "plan"];
+      assert.deepEqual(server.calls("session/set_config_option").map(write => write.params),
+        requested.map(value => ({ sessionId: SESSION, configId: "mode", value })));
+      assert.equal(server.calls("session/set_mode").length, 0);
+    });
+  }
+}
+
+for (const report of [
+  { sessionUpdate: "current_mode_update", currentModeId: "plan" },
+  { sessionUpdate: "config_option_update", configOptions: [{ id: "mode", currentValue: "plan" }] },
+]) {
+  test(`a delayed ${report.sessionUpdate} from a conflicting reply cannot restore its reported Plan over Accept edits`, async (t) => {
+    const server = new FakeAcp(replies({
+      "session/new": { ...RECORDED_NEW_SESSION, sessionId: SESSION },
+      "session/set_config_option": ({ value }: Record<string, unknown>) => ({
+        configOptions: [{ id: "mode", currentValue: value === "auto" ? "plan" : value }],
+      }),
+    }));
+    const { handle, events } = await launch(server);
+    t.after(() => handle.stop());
+    await assert.rejects(handle.setPermissionMode!("auto"), /Antigravity reported Plan instead of Auto/);
+    await until(() => events.findLast(e => e.kind === "permission_mode")?.mode === "plan", "the conflicting reply's Plan mode");
+    assert.equal(await handle.setPermissionMode!("acceptEdits"), "reported");
+    await until(() => events.findLast(e => e.kind === "permission_mode")?.mode === "acceptEdits", "confirmed Accept edits");
+    const beforeLateReport = events.length;
+
+    server.update(SESSION, report);
+    const barrier = server.request("test/barrier", {});
+    await until(() => server.responseTo(barrier) !== undefined, "the pump processed the superseded Plan report");
+    assert.deepEqual(kinds(events.slice(beforeLateReport), "permission_mode"), [{ kind: "permission_mode", mode: null }]);
+  });
+}
+
+for (const [outcome, error, echo] of [
+  ["times out", /Antigravity did not acknowledge the mode change/, { sessionUpdate: "current_mode_update", currentModeId: "auto" }],
+  [
+    "returns an empty reply",
+    /Antigravity did not confirm the active mode in its response/,
+    { sessionUpdate: "config_option_update", configOptions: [{ id: "mode", currentValue: "auto" }] },
+  ],
+] as const) {
+  test(`an old Auto echo does not keep Auto displayed when the Plan config write ${outcome}`, { timeout: 5000 }, async (t) => {
+    const server = new FakeAcp(replies({
+      "session/new": { ...RECORDED_NEW_SESSION, sessionId: SESSION },
+      "session/set_config_option": ({ value }: Record<string, unknown>) =>
+        value === "plan" ? HOLD : { configOptions: [{ id: "mode", currentValue: value }] },
+    }));
+    const { handle, events } = await launch(server);
+    t.after(() => handle.stop());
+    assert.equal(await handle.setPermissionMode!("auto"), "reported");
+    await until(() => events.findLast(e => e.kind === "permission_mode")?.mode === "auto", "Auto confirmed by its reply");
+
+    const refused = assert.rejects(handle.setPermissionMode!("plan"), error);
+    const request = server.calls("session/set_config_option")[1]!;
+    assert.deepEqual(request.params, { sessionId: SESSION, configId: "mode", value: "plan" });
+    server.update(SESSION, echo);
+    const barrier = server.request("test/barrier", {});
+    await until(() => server.responseTo(barrier) !== undefined, "the pump processed the echo before the Plan reply");
+    assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode: "auto" });
+    if (outcome === "returns an empty reply") server.answer(request.id as number, {});
+    await refused;
+    await until(() => events.findLast(e => e.kind === "permission_mode")?.mode === null, "unknown mode after the unconfirmed Plan write");
+  });
+}
+
+test("a late echo of the opening Auto mode cannot restore it after an unconfirmed Plan write", async (t) => {
+  const server = new FakeAcp(replies({
+    "session/new": {
+      ...RECORDED_NEW_SESSION, sessionId: SESSION,
+      configOptions: [{ id: "mode", currentValue: "auto" }],
+    },
+    "session/set_config_option": {},
+  }));
+  const { handle, events } = await launch(server);
+  t.after(() => handle.stop());
+  await until(() => events.findLast(e => e.kind === "permission_mode")?.mode === "auto", "Auto from the opening reply");
+  assert.equal(server.calls("session/set_config_option").length, 0);
+
+  await assert.rejects(handle.setPermissionMode!("plan"), /Antigravity did not confirm the active mode in its response/);
+  await until(() => events.findLast(e => e.kind === "permission_mode")?.mode === null, "unknown mode after the failed write");
+  const beforeLateEcho = events.length;
+  server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+  server.update(SESSION, { sessionUpdate: "config_option_update", configOptions: [{ id: "mode", currentValue: "auto" }] });
+  const barrier = server.request("test/barrier", {});
+  await until(() => server.responseTo(barrier) !== undefined, "the pump processed both echoes of the opening mode");
+  assert.deepEqual(kinds(events.slice(beforeLateEcho), "permission_mode"), []);
+});
+
+test("closing the ACP connection rejects a pending mode config request before its deadline", { timeout: 1000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const server = new FakeAcp(replies({ "session/set_config_option": HOLD }));
+  const client = new AppServerClient(server, { request() {}, notification() {} }, "agy");
+  const pumping = client.pump();
+  const params = { sessionId: SESSION, configId: "mode", value: "auto" };
+  const rejected = assert.rejects(client.request("session/set_config_option", params, { timeoutMs: 30_000 }), {
+    message: "the agy connection ended during session/set_config_option",
+  });
+  assert.deepEqual(server.calls("session/set_config_option").map(call => call.params), [params]);
+  assert.equal(client.ended, false);
+  await server.close();
+  await rejected;
+  await pumping;
+  assert.equal(client.ended, true);
+});
+
+test("a late reply to a timed-out mode config request cannot overwrite a later confirmation", { timeout: 5000 }, async (t) => {
+  const server = new FakeAcp(replies({
+    "session/new": { ...RECORDED_NEW_SESSION, sessionId: SESSION },
+    "session/set_config_option": HOLD,
+  }));
+  const { handle, events } = await launch(server);
+  t.after(() => handle.stop());
+  await assert.rejects(handle.setPermissionMode!("auto"), /Antigravity did not acknowledge the mode change/);
+  const expired = server.calls("session/set_config_option")[0]!;
+
+  const plan = handle.setPermissionMode!("plan");
+  const pending = server.calls("session/set_config_option")[1]!;
+  assert.deepEqual(pending.params, { sessionId: SESSION, configId: "mode", value: "plan" });
+  server.answer(pending.id as number, { configOptions: [{ id: "mode", currentValue: "plan" }] });
+  assert.equal(await plan, "reported");
+  await until(() => events.findLast(e => e.kind === "permission_mode")?.mode === "plan", "confirmed Plan");
+  const beforeLateReply = kinds(events, "permission_mode");
+
+  server.answer(expired.id as number, { configOptions: [{ id: "mode", currentValue: "auto" }] });
+  const barrier = server.request("test/barrier", {});
+  await until(() => server.responseTo(barrier) !== undefined, "the pump processed the expired reply");
+  assert.deepEqual(kinds(events, "permission_mode"), beforeLateReply);
+});
+
+test("a legacy runtime that cannot confirm a retry directs the operator to a fresh session", async (t) => {
+  const unsupported = new Fail(-32601, "Method not found");
+  const server = new FakeAcp(replies({
+    "session/set_mode": {},
+    "session/set_config_option": unsupported,
+  }));
+  const { handle, events } = await launch(server);
+  t.after(() => handle.stop());
+  await assert.rejects(handle.setPermissionMode!("auto"), /Antigravity did not report the active mode/);
+  server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+  await until(() => events.findLast(e => e.kind === "permission_mode")?.mode === "auto", "the late Auto observation");
+
+  const recovery = /Start a new Gemini session in the mode you need.*agy update/;
+  await assert.rejects(handle.setPermissionMode!("auto"), recovery);
+  await assert.rejects(handle.setPermissionMode!("plan"), recovery);
+  assert.deepEqual(server.calls("session/set_mode").map(call => call.params), [{ sessionId: SESSION, modeId: "auto" }]);
+  assert.deepEqual(server.calls("session/set_config_option").map(call => call.params), [
+    { sessionId: SESSION, configId: "mode", value: "auto" },
+    { sessionId: SESSION, configId: "mode", value: "plan" },
+  ]);
+  assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode: "auto" });
+
+  const fresh = new FakeAcp(replies({
+    "session/new": { ...NEW_SESSION, sessionId: SECOND },
+    "session/set_config_option": unsupported,
+  }));
+  const restarted = await launch(fresh, { permissionMode: "plan" });
+  t.after(() => restarted.handle.stop());
+  await until(() => restarted.events.some(e => e.kind === "permission_mode" && e.mode === "plan"), "confirmed Plan on the new session");
+  assert.deepEqual(fresh.calls("session/set_mode").map(call => call.params), [{ sessionId: SECOND, modeId: "plan" }]);
+  assert.equal(fresh.calls("session/set_config_option").length, 0);
+});
+
+for (const [mode, update] of [
+  ["plan", { sessionUpdate: "current_mode_update", currentModeId: "plan" }],
+  ["auto", { sessionUpdate: "config_option_update", configOptions: [{ id: "mode", currentValue: "auto" }] }],
+] as const) {
+  test(`a ${update.sessionUpdate} updates the display while a retry with an empty reply still fails`, async (t) => {
+    const server: FakeAcp = new FakeAcp(replies({
+      "session/set_mode": {},
+      "session/set_config_option": () => {
+        server.update(SESSION, update);
+        return {};
+      },
+    }));
+    const { handle, events } = await launch(server);
+    t.after(() => handle.stop());
+    await assert.rejects(handle.setPermissionMode!("auto"), /Antigravity did not report the active mode/);
+    await assert.rejects(handle.setPermissionMode!("auto"), /Antigravity did not confirm the active mode in its response/);
+    assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode });
+  });
+}
+
+test("launch refuses a less restrictive mode reported before the acknowledgement", async () => {
+  const server: FakeAcp = new FakeAcp(replies({
+    "session/set_mode": () => {
+      server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "default" });
+      return {};
+    },
+  }));
+  await assert.rejects(launch(server, { permissionMode: "plan" }), /could not switch this session to Plan approvals/);
+  assert.equal(server.closed, true);
+});
+
+test("launch closes without binding when Plan is acknowledged without a mode report", async (t) => {
+  const server = new FakeAcp(replies({ "session/set_mode": {} }));
+  const emit = t.mock.method(EventStream.prototype, "emit");
+  await assert.rejects(launch(server, { permissionMode: "plan" }), /Plan approvals: Antigravity did not report the active mode/);
+  assert.deepEqual(server.calls("session/set_mode")[0]?.params, { sessionId: SESSION, modeId: "plan" });
+  assert.equal(server.closed, true);
+  assert.ok(!emit.mock.calls.some(({ arguments: [event] }) => event.kind === "bound"));
+});
+
+test("a same-mode retry after a launch fallback also requires confirmation in its own response", async () => {
+  const server: FakeAcp = new FakeAcp(replies({
+    "session/set_mode": () => {
+      server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "default" });
+      return {};
+    },
+    "session/set_config_option": { configOptions: [{ id: "mode", currentValue: "auto" }] },
+  }));
+  const { handle, events } = await launch(server, { permissionMode: "auto" });
+  await until(() => kinds(events, "permission_mode").length === 1, "the stricter launch mode");
+  assert.deepEqual(kinds(events, "permission_mode")[0], { kind: "permission_mode", mode: "default" });
+  assert.equal(await handle.setPermissionMode!("auto"), "reported");
+  assert.deepEqual(server.calls("session/set_config_option")[0]?.params, {
+    sessionId: SESSION, configId: "mode", value: "auto",
+  });
 });
 
 // ---- resume ----------------------------------------------------------------------------
@@ -1619,7 +2271,8 @@ test("a call auto mode runs without asking is marked Auto-approved, and the sett
   await handle.send({ text: "clean up" });
   // As 1.5.28 records it: `run_command`, no ask, completed.
   server.update(SESSION, { sessionUpdate: "tool_call", toolCallId: "r1", name: "run_command", title: "rm allow.txt", kind: "execute", status: "in_progress" });
-  await until(() => states(events).some((e) => e.activity === "Auto-approved: Running: rm allow.txt"), "the auto-approved activity");
+  await until(() => states(events).some((e) => e.activity === "Running: rm allow.txt"), "the command activity");
+  assert.ok(!states(events).some((e) => e.activity === "Auto-approved: Running: rm allow.txt"));
   server.update(SESSION, { sessionUpdate: "tool_call_update", toolCallId: "r1", title: "rm allow.txt", kind: "execute", status: "completed" });
   // A call the operator approved is theirs, not agy's.
   server.request("session/request_permission", {
@@ -1629,6 +2282,7 @@ test("a call auto mode runs without asking is marked Auto-approved, and the sett
   });
   await until(() => kinds(events, "request").length === 1, "the ask");
   const request = (kinds(events, "request")[0] as Extract<SdkEvent, { kind: "request" }>).request;
+  assert.match(request.prompt, /Antigravity requested manual review while Auto was active/);
   await handle.answer(request.id, { kind: "option", number: 1, label: "Yes" });
   server.update(SESSION, { sessionUpdate: "tool_call_update", toolCallId: "r2", title: "git push", kind: "execute", status: "in_progress" });
   await until(() => states(events).some((e) => e.activity === "Running: git push"), "the operator-approved activity");
@@ -1637,6 +2291,197 @@ test("a call auto mode runs without asking is marked Auto-approved, and the sett
   server.finishPrompt();
   await until(() => settledWith(events, /./), "the settled turn");
   assert.equal(states(events).at(-1)!.activity, "agy auto-approved 1 call: rm allow.txt");
+});
+
+test("a command agy escalates after a live switch to Auto waits for the operator", async () => {
+  const server: FakeAcp = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle, events } = await launch(server);
+  await handle.setPermissionMode!("auto");
+  // agy 1.5.30 answers {} first, then publishes the effective mode.
+  server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+  await handle.send({ text: "Run printf probe-ok" });
+  const title = `printf probe-ok # ${"scratch ".repeat(300)}`;
+  const toolCall = { toolCallId: "printf", kind: "execute", name: "run_command", title };
+  server.update(SESSION, { sessionUpdate: "tool_call", ...toolCall, status: "in_progress" });
+  const id = server.request("session/request_permission", {
+    sessionId: SESSION,
+    toolCall: { ...toolCall, status: "pending" },
+    _meta: { antigravity: { autoReview: { decision: "escalated", mode: "auto", trigger: { type: "effective_grant", detail: "command(printf)" } } } },
+    options: AGY_OPTIONS,
+  });
+  await until(() => kinds(events, "request").length === 1, "the runtime escalation");
+  const { request } = kinds(events, "request")[0] as Extract<SdkEvent, { kind: "request" }>;
+  assert.match(request.prompt, /Antigravity Auto escalated this request for manual review/);
+  assert.match(request.prompt, /permission rule command\(printf\)/);
+  assert.match(request.prompt, /printf probe-ok/);
+  assert.ok(request.prompt.length < title.length);
+  assert.ok(request.prompt.endsWith("…"));
+  assert.equal(server.responseTo(id), undefined);
+  assert.ok(!states(events).some(e => e.activity?.startsWith("Auto-approved")));
+  await handle.setPermissionMode!("default");
+  assert.equal(server.responseTo(id), undefined, "a mode change does not answer a pending request");
+  await handle.answer(request.id, { kind: "option", number: 2, label: "No" });
+  assert.deepEqual(server.responseTo(id)?.result, { outcome: { outcome: "selected", optionId: "deny" } });
+  server.finishPrompt();
+  await until(() => kinds(events, "turn_done").length === 1, "the turn ended");
+});
+
+test("a permission request overrides an earlier Auto-approved marker for the same call", async () => {
+  const server: FakeAcp = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle, events } = await launch(server, { permissionMode: "auto" });
+  await handle.send({ text: "Run printf probe-ok" });
+  const toolCall = { toolCallId: "printf", kind: "execute", title: "printf probe-ok" };
+  server.update(SESSION, {
+    sessionUpdate: "tool_call", ...toolCall, status: "in_progress",
+    _meta: { antigravity: { autoReview: { decision: "approve" } } },
+  });
+  await until(() => states(events).some(e => e.activity === "Auto-approved: Running: printf probe-ok"), "the explicit marker");
+  const id = server.request("session/request_permission", {
+    sessionId: SESSION,
+    toolCall: { ...toolCall, status: "pending" },
+    options: AGY_OPTIONS,
+  });
+  await until(() => kinds(events, "request").length === 1, "the later permission request");
+  const { request } = kinds(events, "request")[0] as Extract<SdkEvent, { kind: "request" }>;
+  assert.equal(server.responseTo(id), undefined);
+  await handle.answer(request.id, { kind: "option", number: 1, label: "Yes" });
+  assert.deepEqual(server.responseTo(id)?.result, { outcome: { outcome: "selected", optionId: "allow" } });
+  const continuing = events.length;
+  server.update(SESSION, { sessionUpdate: "tool_call_update", ...toolCall, status: "in_progress" });
+  await until(() => states(events.slice(continuing)).some(e => e.activity === "Running: printf probe-ok"), "ordinary activity after Yes");
+  server.update(SESSION, { sessionUpdate: "tool_call_update", ...toolCall, status: "completed" });
+  server.finishPrompt();
+  await until(() => states(events.slice(continuing)).at(-1)?.state === "idle", "the settled turn");
+  assert.equal(states(events).at(-1)?.activity, null);
+});
+
+test("partial tool and permission updates preserve the matching tool's escalation across a mode change", async () => {
+  const server: FakeAcp = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle, events } = await launch(server, { permissionMode: "auto" });
+  await handle.send({ text: "Run printf probe-ok" });
+  const toolCall = { toolCallId: "printf", kind: "execute", title: "printf probe-ok" };
+  server.update(SESSION, {
+    sessionUpdate: "tool_call_update", ...toolCall, status: "pending",
+    _meta: { antigravity: { autoReview: { decision: "escalated", trigger: { type: "effective_grant", detail: "command(printf)" } } } },
+  });
+  server.update(SESSION, {
+    sessionUpdate: "tool_call_update", toolCallId: toolCall.toolCallId, status: "pending",
+    _meta: { antigravity: { autoReview: { decision: "escalated" } } },
+  });
+  server.update(SESSION, {
+    sessionUpdate: "tool_call_update", toolCallId: "other", kind: "execute", title: "pwd", status: "pending",
+    _meta: { antigravity: { autoReview: { decision: "escalated", trigger: { type: "effective_grant", detail: "command(pwd)" } } } },
+  });
+  await handle.setPermissionMode!("default");
+  const id = server.request("session/request_permission", {
+    sessionId: SESSION,
+    toolCall: { ...toolCall, status: "pending" },
+    _meta: { antigravity: { autoReview: { decision: "escalated" } } },
+    options: AGY_OPTIONS,
+  });
+  await until(() => kinds(events, "request").length === 1, "the runtime escalation from the tool update");
+  const { request } = kinds(events, "request")[0] as Extract<SdkEvent, { kind: "request" }>;
+  assert.match(request.prompt, /Antigravity Auto escalated this request for manual review/);
+  assert.match(request.prompt, /permission rule command\(printf\)/);
+  assert.doesNotMatch(request.prompt, /command\(pwd\)/);
+  assert.equal(server.responseTo(id), undefined);
+  await handle.answer(request.id, { kind: "option", number: 2, label: "No" });
+  assert.deepEqual(server.responseTo(id)?.result, { outcome: { outcome: "selected", optionId: "deny" } });
+  server.finishPrompt();
+});
+
+const commandReviewPolicy = "This workspace has a command review policy.";
+const sandboxReview = "Review is required outside the workspace sandbox.";
+for (const [description, topLevelReason, nestedReason] of [
+  ["the top-level permission explanation takes precedence over the same tool's earlier update", commandReviewPolicy, undefined],
+  ["the nested permission explanation takes precedence over the same tool's earlier update", undefined, sandboxReview],
+  ["the top-level permission explanation takes precedence over the nested explanation", commandReviewPolicy, sandboxReview],
+] as const) {
+  test(description, async () => {
+    const server: FakeAcp = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+    const { handle, events } = await launch(server, { permissionMode: "auto" });
+    await handle.send({ text: "Check the workspace" });
+    const toolCall = { toolCallId: "pwd", kind: "execute", title: "pwd", status: "pending" };
+    const earlier = "The terminal sandbox requires a decision.";
+    server.update(SESSION, {
+      sessionUpdate: "tool_call_update", ...toolCall,
+      _meta: { antigravity: { autoReview: { decision: "escalated", reason: earlier } } },
+    });
+    const id = server.request("session/request_permission", {
+      sessionId: SESSION,
+      toolCall: nestedReason
+        ? { ...toolCall, _meta: { antigravity: { autoReview: { decision: "escalated", reason: nestedReason } } } }
+        : toolCall,
+      _meta: { antigravity: { autoReview: { decision: "escalated", ...(topLevelReason ? { reason: topLevelReason } : {}) } } },
+      options: AGY_OPTIONS,
+    });
+    await until(() => kinds(events, "request").length === 1, "the competing escalation explanations");
+    const { request } = kinds(events, "request")[0] as Extract<SdkEvent, { kind: "request" }>;
+    const expected = topLevelReason ?? nestedReason;
+    assert.ok(expected && request.prompt.includes(expected));
+    if (topLevelReason && nestedReason) assert.ok(!request.prompt.includes(nestedReason));
+    assert.ok(!request.prompt.includes(earlier));
+    assert.equal(server.responseTo(id), undefined);
+    await handle.answer(request.id, { kind: "option", number: 2, label: "No" });
+    assert.deepEqual(server.responseTo(id)?.result, { outcome: { outcome: "selected", optionId: "deny" } });
+    server.finishPrompt();
+  });
+}
+
+for (const [description, explanation, expected] of [
+  ["a reason", { reason: "The command requires review outside the workspace sandbox." }, "The command requires review outside the workspace sandbox."],
+  ["only a trigger detail", { trigger: { type: "sandbox", detail: "The terminal sandbox requires manual review." } }, "The terminal sandbox requires manual review."],
+  ["no explanation fields", {}, ""],
+] as const) {
+  test(`a tool-call escalation reports its heading with ${description}`, async () => {
+    const server: FakeAcp = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+    const { handle, events } = await launch(server);
+    await handle.send({ text: "Check the workspace" });
+    const id = server.request("session/request_permission", {
+      sessionId: SESSION,
+      toolCall: {
+        toolCallId: "reviewed-command",
+        kind: "execute",
+        title: "pwd",
+        status: "pending",
+        _meta: { antigravity: { autoReview: { decision: "escalated", ...explanation } } },
+      },
+      options: AGY_OPTIONS,
+    });
+    await until(() => kinds(events, "request").length === 1, "the tool-call escalation");
+    const { request } = kinds(events, "request")[0] as Extract<SdkEvent, { kind: "request" }>;
+    const notice = `Antigravity Auto escalated this request for manual review. ${expected}`.trim();
+    assert.equal(request.prompt, `Gemini wants to run a command.\n\n${notice}\n\npwd`);
+    assert.equal(server.responseTo(id), undefined);
+    await handle.answer(request.id, { kind: "option", number: 2, label: "No" });
+    assert.deepEqual(server.responseTo(id)?.result, { outcome: { outcome: "selected", optionId: "deny" } });
+    server.finishPrompt();
+  });
+}
+
+test("a completed call is counted under the mode it started in across live switches", async () => {
+  const server: FakeAcp = new FakeAcp(replies({
+    "session/prompt": acceptAndHold(() => server),
+    "session/set_config_option": { configOptions: [{ id: "mode", currentValue: "auto" }] },
+  }));
+  const { handle, events } = await launch(server, { permissionMode: "auto" });
+  await handle.send({ text: "Check the workspace twice" });
+  const inAuto = { toolCallId: "in-auto", title: "printf auto", kind: "execute" };
+  const inDefault = { toolCallId: "in-default", title: "printf default", kind: "execute" };
+  server.update(SESSION, { sessionUpdate: "tool_call", ...inAuto, status: "in_progress" });
+  await until(() => states(events).some(e => e.activity === "Running: printf auto"), "the call started in Auto");
+  await handle.setPermissionMode!("default");
+  server.update(SESSION, { sessionUpdate: "tool_call_update", ...inAuto, status: "completed" });
+  server.update(SESSION, { sessionUpdate: "tool_call", ...inDefault, status: "in_progress" });
+  await until(() => states(events).some(e => e.activity === "Running: printf default"), "the call started in Default");
+  await handle.setPermissionMode!("auto");
+  assert.deepEqual(server.calls("session/set_config_option")[0]?.params, {
+    sessionId: SESSION, configId: "mode", value: "auto",
+  });
+  server.update(SESSION, { sessionUpdate: "tool_call_update", ...inDefault, status: "completed" });
+  server.finishPrompt();
+  await until(() => settledWith(events, /./), "the settled turn");
+  assert.equal(states(events).at(-1)!.activity, "agy auto-approved 1 call: printf auto");
 });
 
 test("agy's autoReview marker marks a call Auto-approved in any mode", async () => {
@@ -2014,16 +2859,31 @@ test("clearContext opens a new ACP session, reapplies the launch settings, close
   assert.equal(events.length, before);
 });
 
-test("a clear whose replacement refuses the launch mode leaves the old conversation bound, in its own mode", async () => {
+test("a clear whose replacement refuses Plan preserves the original conversation's mode confirmation requirement", async () => {
   let server!: FakeAcp;
   const noPlan = new Fail(-32603, "Internal error", { details: "Plan mode is unavailable here." });
   server = new FakeAcp(replies({
-    "session/set_mode": (p: Record<string, unknown>) => (p.sessionId === SECOND ? noPlan : {}),
+    "session/set_mode": ({ sessionId, modeId }: Record<string, unknown>) => {
+      if (sessionId === SECOND) return noPlan;
+      if (modeId === "auto") {
+        server.update(SESSION, { sessionUpdate: "current_mode_update", currentModeId: "plan" });
+        return {};
+      }
+      return CONFIRM_MODE;
+    },
+    "session/set_config_option": { configOptions: [{ id: "mode", currentValue: "auto" }] },
     "session/prompt": acceptAndHold(() => server),
   }));
   const { handle, events } = await launch(server, { permissionMode: "plan" });
+  await assert.rejects(handle.setPermissionMode!("auto"), /Antigravity reported Plan instead of Auto/);
   await assert.rejects(handle.clearContext!(), /Plan approvals/);
   assert.equal(kinds(events, "bound").length, 1, "the card still names the old conversation");
+  assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode: "plan" });
+  await assert.rejects(handle.setPermissionMode!("plan"), /Antigravity reported Auto instead of Plan/);
+  assert.deepEqual(server.calls("session/set_config_option").at(-1)?.params, {
+    sessionId: SESSION, configId: "mode", value: "plan",
+  });
+  await until(() => events.findLast(e => e.kind === "permission_mode")?.mode === "auto", "the original conversation's correlated reply");
   assert.equal(await handle.send({ text: "still here" }), "started");
   assert.equal((server.calls("session/prompt").at(-1)!.params as { sessionId: string }).sessionId, SESSION);
   // The refused replacement is retired: its frames move nothing.

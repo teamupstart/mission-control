@@ -342,18 +342,27 @@ test("the recorded asks: No answers agy's deny option and Yes its allow option",
   await handle.stop();
 });
 
-test("the recorded auto-mode turn: no ask, marked Auto-approved, and counted when it settles", async () => {
-  const { replay, handle, events } = await launchA("prompt-auto-review");
-  await handle.setPermissionMode!("auto");
+test("the advertised mode option confirms Auto before the recorded Auto turn starts", async () => {
+  // The 1.5.28 turn fixture used set_mode. The 1.5.30 probe measured a correlated
+  // config reply with this shape before any prompt or mode notification.
+  const replay = new Replay("A", {
+    "session/set_config_option": { configOptions: [{ id: "mode", currentValue: "auto" }] },
+    "session/close": {},
+  }).play("initialize", "session/new", "prompt-auto-review");
+  const { handle, events } = await launchOn(replay, A_OPTIONS);
+  assert.equal(await handle.setPermissionMode!("auto"), "reported");
+  assert.deepEqual(replay.calls("session/set_config_option")[0]?.params, {
+    sessionId: SESSION, configId: "mode", value: "auto",
+  });
+  assert.equal(replay.calls("session/set_mode").length, 0);
+  assert.equal(replay.calls("session/prompt").length, 0);
+  await until(() => events.findLast(e => e.kind === "permission_mode")?.mode === "auto", "Auto from the config reply");
   const done = await turn(handle, events, "prompt-auto-review");
   assert.ok(done.usage);
   assert.equal(kinds(events, "request").length, 0);
-  assert.ok(events.some((e) => e.kind === "state" && e.activity === "Auto-approved: Running: rm allow.txt"));
+  assert.ok(events.some((e) => e.kind === "state" && e.activity === "Running: rm allow.txt"));
   await until(() => settled(events) === "agy auto-approved 1 call: rm allow.txt", "the auto-approved note");
-  await handle.setPermissionMode!("default");
-  const modes = replay.matched.filter((m) => m.recorded.method === "session/set_mode");
-  assert.equal(modes.length, 2);
-  for (const m of modes) assert.deepEqual(m.driver.params, m.recorded.params);
+  assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode: "auto" });
   assert.deepEqual(replay.mismatches, []);
   await handle.stop();
 });

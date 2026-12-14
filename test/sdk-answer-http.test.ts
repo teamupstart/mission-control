@@ -26,6 +26,7 @@ await (await import("./helpers/managed-resume-fixture.ts")).managedResumeFixture
 const { TerminalLaunchError } = await import("../src/server/terminal/launch-error.ts");
 
 import type { RouteDeps } from "../src/server/routes.ts";
+import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import { tempDir } from "./temp-root.mjs";
 const { buildApp } = await import("../src/server/routes.ts");
 const { Registry } = await import("../src/server/registry.ts");
@@ -33,6 +34,9 @@ const { driverDialog } = await import("../src/server/sdk/dialog.ts");
 const { mkTask, mkSession, mkEmuHandle } = await import("./helpers/session-fixture.ts");
 const { launchedArgv, launchedCommand } = await import("./helpers/isolated-launch.ts");
 const { getSdkSession, upsertSdkSession } = await import("../src/server/sdk/store.ts");
+const { SdkSupervisor: RealSdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
+const { HARNESSES } = await import("../src/server/harness/index.ts");
+const { EventStream } = await import("../src/server/sdk/event-stream.ts");
 const { TaskManager: RealTaskManager } = await import("../src/server/tasks.ts");
 const { closeDb, openDb } = await import("../src/server/db.ts");
 const { setTelemetryConfig } = await import("../src/server/telemetry/config.ts");
@@ -737,6 +741,67 @@ test("kill and mode controls use the embedded driver", async () => {
   assert.equal(killed.status, 200);
   assert.deepEqual(supervisor.stopped, ["sdk:controls"]);
 });
+
+for (const [outcome, mode, refusal, error] of [
+  ["acknowledgement with a matching observation", "auto", null, null],
+  ["acknowledgement with a conflicting observation", "plan", null, "The session reports plan after the request for auto."],
+  ["acknowledgement with an unknown observation", null, null, "The session reports an unknown mode after the request for auto."],
+  ["refusal", "plan", "agy refused Auto approvals", "agy refused Auto approvals"],
+] as const) {
+  test(`an SDK mode ${outcome} returns the newer driver observation`, async (t) => {
+    const registry = new Registry();
+    const supervisor = new RealSdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+    t.after(() => supervisor.stopAll());
+    const events = new EventStream();
+    const driver: import("../src/server/harness/types.ts").LaunchedSdkSession = {
+      events,
+      acceptedPromptFingerprint: null,
+      async send() { return "started"; },
+      async sendIfIdle() { return "started"; },
+      async interrupt() {},
+      async answer() {},
+      async stop() { events.end(); },
+      setEffort: null,
+      setModel: null,
+      clearContext: null,
+      async setPermissionMode() {
+        await new Promise<void>(resolve => {
+          const unsubscribe = registry.subscribe(event => {
+            if (event.type === "session_upsert" && event.session.id === id && event.session.permissionMode === mode) {
+              unsubscribe();
+              resolve();
+            }
+          });
+          events.emit({ kind: "permission_mode", mode });
+        });
+        if (refusal) throw new Error(refusal);
+        return "reported";
+      },
+    };
+    t.mock.method(HARNESSES.gemini.sdk!, "launch", async () => driver);
+    const { id } = await supervisor.start({
+      agent: "gemini",
+      name: "Gemini controls",
+      cwd: home,
+      prompt: "",
+      permissionMode: "default",
+      model: null,
+      effort: null,
+      mcp: null,
+      taskId: null,
+    });
+    assert.equal(getSdkSession(id)?.permissionMode, "default");
+    const result = await mkApp(registry, supervisor).request(`/api/sessions/${id}/mode`, {
+      method: "POST",
+      headers: HEADERS,
+      body: JSON.stringify({ mode: "auto" }),
+    });
+    assert.equal(result.status, error ? 409 : 200);
+    assert.deepEqual(await result.json(), error ? { ok: false, error, mode } : { ok: true, mode });
+    assert.equal(registry.getSession(id)?.permissionMode, mode);
+    assert.equal(getSdkSession(id)?.permissionMode, error ? "default" : "auto");
+  });
+}
 
 test("a Codex SDK mode change updates the card after the driver accepts it", async () => {
   const rolloutPath = join(home, "codex-controls-rollout.jsonl");

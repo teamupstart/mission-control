@@ -278,12 +278,25 @@ The command reads `GET /dispatch/residents/profile-defaults` and writes through 
 ## mctl run
 
 ```
-mctl run <prompt> [--kind <kind>] [--after-work <workflow|none>] [--agent <provider>] [--model <model>] [--effort <effort>] [--repo <name|path>] [--dry-run] [--watch] [--json] [--no-color] [--timeout <seconds>]
+mctl run [<prompt> | -f <file> | -] [--shelve] [--depends-on <task>]... [--priority <priority>] [--label <label>]... [--kind <kind>] [--after-work <workflow|none>] [--agent <provider>] [--model <model>] [--effort <effort>] [--repo <name|path>]... [--here] [--persona <name>] [--name <call sign>] [--dry-run] [--watch] [--json] [--no-color] [--timeout <seconds>]
 ```
 
 Create and start a task.
 
-`mctl run "fix the flaky login test"` creates the task and starts it at once, with no confirmation, the way the Dispatch form's Start does. Quote the prompt so it is one argument. A missing prompt is exit 2, even on a terminal: `run` never asks for it. Long prompts, the backlog, more than one repository, a Persona and a call sign are not part of this command yet.
+`mctl run "fix the flaky login test"` creates the task and starts it at once, with no confirmation, the way the Dispatch form's Start does. Quote the prompt so it is one argument. The full Dispatch form is here too, so a long brief, the backlog, dependencies, more than one repository, a Persona and a call sign can all be set from a script.
+
+### Where the prompt comes from
+
+| Source | Meaning |
+| --- | --- |
+| `<prompt>` | The prompt as one argument. It is trimmed. |
+| `-f <file>` | The prompt is the file's contents. A relative path is read from the working directory. |
+| `-` | The prompt is piped stdin. |
+| none, on a terminal | The editor named by `VISUAL`, else `EDITOR`, opens on a template. Lines that start with `#` are removed, as in a git commit message, and so are the blank lines around the rest. An empty result aborts with exit 1 and nothing is created. |
+
+A file or stdin is sent as it is, so the description equals the input. Giving more than one source is a usage error (exit 2). With no prompt and no terminal, `mctl run` exits 2 and names `-f <file>` and `-`; it never waits for input. `-` on a terminal is also exit 2, because there is no pipe to read. The editor opens after every name has been checked, so a mistyped flag never costs a description you wrote.
+
+When the daemon refuses a description written in the editor, nothing is lost: `mctl run` saves the description it submitted (comment lines already removed) to a private temporary file and prints `mctl run: your description is kept at <path>. Retry with -f <path>` on stderr. The file is written only after a refusal, never for a task that was accepted or a description that was empty, and it stays on disk until you remove it.
 
 ### What is sent, and who decides the rest
 
@@ -296,7 +309,14 @@ Create and start a task.
 | `--agent <provider>` | The provider that runs the task, such as `claude` or `codex`. See `mctl get models`. |
 | `--model <model>` | A model of that provider. With no `--agent`, any provider's model is accepted by name and the daemon checks it against the provider the kind will run on. |
 | `--effort <effort>` | A reasoning effort the provider offers. |
-| `--repo <name\|path>` | The repository: its short name, or a path inside it. |
+| `--repo <name\|path>` | The repository: its short name, or a path inside it. Repeatable: the first is primary and the rest are attached, so each repository that changes gets its own pull request, as in the dashboard. |
+| `--here` | Make the repository holding the working directory primary. Every `--repo` is then attached. |
+| `--shelve` | Save the task to the backlog instead of starting it. The summary says it was saved and the command does not wait. |
+| `--depends-on <task>` | A task this one waits on, by call sign, title, session name or id. Repeatable. Backlog tasks resolve too. See Dependencies below. |
+| `--priority <priority>` | The task's priority: `low`, `med`, `high` or `blocker`, or the names Low, Medium, High and Blocker. |
+| `--label <label>` | A label. Repeatable. Labels are trimmed, de-duplicated without regard to case and capped, as in the dashboard. |
+| `--persona <name>` | The Library Persona whose guidance the task launches with, by slug or name. See `mctl get personas`. A kind that cannot carry a Persona is refused with the dashboard's reason. |
+| `--name <call sign>` | The task's call sign. A call sign another unfinished task already holds (compared without regard to case or spacing) is refused, using the dashboard's "can be heard as" wording. A name reserved for voice commands or practice is refused with the dashboard's reason when the task is created. The voice roster of residents is not checked. |
 | `--dry-run` | Resolve and validate, print the summary marked as a preview and create nothing. |
 | `--watch` | After the task starts, keep a timeline on screen until it ends. See [Watching the task](#watching-the-task). Ignored with `--dry-run`. |
 | `--json` | Print one JSON object instead of the summary. With `--watch`, one JSON line per event and a final outcome object. |
@@ -317,9 +337,13 @@ Names resolve through the shared resolver, so an unknown kind, workflow, provide
 
 A refusal the operator can fix by changing a flag is exit 2. A refusal that is the daemon's policy, such as trust, is exit 1. Both say `Nothing was created`.
 
+### Dependencies
+
+`--depends-on` resolves each task through the same resolver every task-taking command uses: a call sign, title or session name in any letter case, or a full id. A task that has a call sign can still be named by its title. A name or title two tasks share lists them and exits 2; an unknown one exits 2 with a did-you-mean. The summary and the did-you-mean name a task by its call sign when it has one. A task whose dependencies are not all met is created waiting. The summary names what it waits on, `mctl run` does not wait for a launch and it exits 0. A dependency that is already met does not hold the task, and it starts as usual.
+
 ### Waiting for the launch
 
-After creating, `mctl run` waits until the session is confirmed running or the dispatch refuses. On a terminal, a spinner on stderr names the launch step the daemon reports (preparing the worktree, starting the agent, waiting for the session, handing over the task). Without a terminal there is no spinner and no prompt. Each status read is bounded by the time left in the wait window. Ctrl-C during the wait detaches, cancelling a read in flight: it says the task keeps starting and exits 130.
+After creating a task that starts now, `mctl run` waits until the session is confirmed running or the dispatch refuses. On a terminal, a spinner on stderr names the launch step the daemon reports (preparing the worktree, starting the agent, waiting for the session, handing over the task). Without a terminal there is no spinner and no prompt. Each status read is bounded by the time left in the wait window, and an answer that arrives after the wait is over is not used. Ctrl-C during the wait detaches, cancelling a read in flight: it says the task keeps starting and exits 130.
 
 ### Watching the task
 
@@ -353,26 +377,29 @@ With `--json`, stdout carries only JSON lines, valid against `RunWatchLineSchema
 
 On success it prints a short summary on stdout: the task's title and call sign, then the kind, repository (with the branch once the worktree exists), After work, provider, model and effort. A setting nobody chose is marked `(default)`. Next-step hints follow and name only commands `mctl --help` lists.
 
+A saved task reads `Saved "<title>" to the backlog`, and a waiting one reads `Created "<title>", waiting on <names>`. Attached repositories, a Persona, a priority, labels and a call sign each add a line when they were set.
+
 `--dry-run` prints the same summary under a `Preview:` line and exits 0 without creating anything.
 
-`--json` prints one object on one line and nothing else on stdout. The shape is `RunResultSchema` in `src/shared/home-dispatch-run.ts`; a later release only adds fields:
+`--json` prints one object on one line and nothing else on stdout, once the daemon has answered the request: for a preview, a created task, a saved or waiting task, a launch that was refused or is still starting, or a refusal before anything was created (`refused` with `reason`, and `fix` for a trust refusal, and no `plan`). A failure before the daemon answered (an unreachable daemon, a refused token, a usage error, an unknown name) prints no JSON: stdout is empty, the reason is on stderr, and the exit code says which kind of failure it was. A script reads the exit code first and the object only on a result exit. The shape is `RunResultSchema` in `src/shared/home-dispatch-run.ts`; a later release only adds fields:
 
 | Field | Meaning |
 | --- | --- |
-| `outcome` | `running`, `finished` (it launched and has already ended), `starting`, `refused` or `preview`. A request refused before the daemon resolved anything is `refused` with `reason` (and `fix` for a trust refusal) and no `plan`. |
+| `outcome` | `running`, `finished` (it launched and has already ended), `starting`, `refused`, `preview`, `saved` (shelved) or `waiting` (created, waiting on other tasks). A request refused before the daemon resolved anything is `refused` with `reason` (and `fix` for a trust refusal) and no `plan`. |
 | `name` | The call sign, else the task's title. Absent for a preview. |
 | `task` | `{ id, title, callSign?, branch? }`. Absent for a preview. |
-| `plan` | Absent only for a refusal before resolution. The resolved `kind`, `repo`, `afterWork`, `provider`, `model` and `effort`. Each setting has `value`, `label` and `default` (true when nobody chose it). |
-| `reason` | The daemon's reason, as it gave it, when the outcome is `refused`. |
+| `plan` | Absent only for a refusal before resolution. The resolved `kind`, `repo`, `afterWork`, `provider`, `model` and `effort`. Each setting has `value`, `label` and `default` (true when nobody chose it). It also carries `attached`, `priority`, `labels`, `persona`, `callSign` and `dependsOn` when they were set. |
+| `waitingOn` | `[{ id, name }]`, the tasks a `saved` or `waiting` task waits on. |
+| `reason` | The daemon's reason, as it gave it, when the outcome is `refused`. With outcome `starting` and exit 1, why the status reads kept failing: the task was accepted, so its `task` is here for the script to check. |
 | `step` | The launch step in progress when the outcome is `starting`. |
 
 ### Exit codes
 
 | Code | When |
 | --- | --- |
-| 0 | The session is confirmed running (or the task already finished), or `--dry-run` validated the request. With `--watch`, the task finished and so did its After work. |
-| 1 | The daemon did not answer, refused the token, or has headless mode off. The dispatch was refused, before or after the task was created: the daemon's reason is printed as given, and after creation so is the task's state. With `--watch`, the task failed, was cancelled or killed, its After work failed, or the event stream could not be reopened. |
-| 2 | A usage error: no prompt, an unknown flag, an unknown name, or a request the dashboard's rules refuse. Outside a repository, a script without `--repo`. |
+| 0 | The session is confirmed running (or the task already finished), `--dry-run` validated the request, or the task was saved (`--shelve`) or created waiting (`--depends-on`). With `--watch`, the task finished and so did its After work. |
+| 1 | The daemon did not answer, refused the token, or has headless mode off. An editor session ended with an empty description or an error. The dispatch was refused, before or after the task was created: the daemon's reason is printed as given, and after creation so is the task's state. With `--watch`, the task failed, was cancelled or killed, its After work failed, or the event stream could not be reopened. |
+| 2 | A usage error: no prompt or more than one source, an unknown flag, an unknown name, or a request the dashboard's rules refuse. Outside a repository, a script without `--repo`. |
 | 3 | The task was accepted but not confirmed running within the wait window. It keeps starting. Check it with `mctl ls`; `--timeout` changes the window. |
 | 130 | The repository picker was cancelled, or Ctrl-C detached from the wait or from the watch. |
 

@@ -50,7 +50,7 @@ export function tableRow(row: SessionRow, now: number, wide: boolean, color: boo
   if (!wide) return [...base, marker];
   return [
     ...base,
-    row.runtime,
+    row.runtime ?? NONE,
     row.effort ?? NONE,
     row.costUsd !== undefined ? `$${row.costUsd.toFixed(2)}` : NONE,
     row.contextPct !== undefined ? `${row.contextPct}%` : NONE,

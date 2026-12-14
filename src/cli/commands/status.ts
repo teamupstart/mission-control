@@ -25,6 +25,7 @@ export const command: CommandSpec = {
   name: "status",
   summary: "Counts by state and slots, across Mission Control",
   usage: "mctl status [--json | --line]",
+  completion: { flags: [{ name: "json", takesValue: false }, { name: "line", takesValue: false }] },
   owner: "P10",
   implemented: true,
   run: async (args, io) => {

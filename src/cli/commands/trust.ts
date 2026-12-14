@@ -28,6 +28,7 @@ export const command: CommandSpec = {
   name: "trust",
   summary: "Show, grant or revoke workflow trust for a repository",
   usage: "mctl trust [status [--json] | grant | revoke] [path]",
+  completion: { flags: [{ name: "json", takesValue: false }], positionals: [[{ values: ACTIONS }, "file"], "file"] },
   owner: "P14",
   implemented: true,
   run: async (args, io) => {

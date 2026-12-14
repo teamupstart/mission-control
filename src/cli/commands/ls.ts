@@ -71,6 +71,7 @@ export const command: CommandSpec = {
   name: "ls",
   summary: "List the live sessions Mission Control knows",
   usage: USAGE,
+  completion: { flags: SPECS, values: { output: { values: ["wide"] } } },
   owner: "P10",
   implemented: true,
   run: async (argv, io: CliIo) => {

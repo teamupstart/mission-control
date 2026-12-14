@@ -15,6 +15,14 @@ export const command: CommandSpec = {
   name: "setup",
   summary: "Install and check headless mode",
   usage: "mctl setup [--off] [--service --yes [--replace-legacy]]",
+  completion: {
+    flags: [
+      { name: "off", takesValue: false },
+      { name: "service", takesValue: false },
+      { name: "yes", takesValue: false },
+      { name: "replace-legacy", takesValue: false },
+    ],
+  },
   owner: "P14",
   implemented: true,
   run: async (args, io) => {

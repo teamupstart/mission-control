@@ -1,0 +1,327 @@
+// `mctl completion`: the shell scripts and the candidates they ask for. Commands run through the CLI's
+// injectable IO and fetch seam against a fake daemon whose catalogs are checked by the real schemas, so
+// no list of commands, flags or values lives in the test. No model tokens, network or operator state.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve as resolvePath } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { complete, renderCandidates } from "../src/cli/completion/engine.ts";
+import { COMPLETION_SHELLS, completionScript } from "../src/cli/completion/scripts.ts";
+import { COMMANDS, type CliIo, type CommandSpec } from "../src/cli/commands/index.ts";
+import { runCli, usageText } from "../src/cli/index.ts";
+import { AFTER_WORK_DEFAULT, AFTER_WORK_NONE, CATALOG_SCHEMAS, type CatalogByName, type CatalogName } from "../src/shared/home-dispatch-catalog.ts";
+import { SESSION_ROW_STATES, SessionListSchema } from "../src/shared/home-dispatch-sessions.ts";
+import { AGENT_TYPES, TASK_KINDS } from "../src/shared/types.ts";
+import { tempDir } from "./temp-root.mjs";
+
+// ---- the fake daemon ----
+
+const CATALOGS: { [N in CatalogName]: CatalogByName[N] } = {
+  kinds: { kinds: [{ slug: "ship", name: "Ship", default: true }, { slug: "scout", name: "Scout", default: false }] },
+  workflows: {
+    workflows: [
+      { slug: "no-mistakes-review", name: "No Mistakes Review", id: "builtin-workflow:nmr", builtin: true, defaultForKinds: ["ship"] },
+      { slug: "nightly-audit", name: "Nightly Audit", id: "wf-1", builtin: false, defaultForKinds: [] },
+    ],
+  },
+  models: {
+    providers: [
+      { slug: "claude", name: "Claude Code", efforts: ["low", "high"], models: [{ slug: "opus-4-8", name: "Opus 4.8", default: true }, { slug: "sonnet-5-5", name: "Sonnet 5.5", default: false }] },
+      { slug: "codex", name: "Codex", efforts: ["minimal", "medium"], models: [{ slug: "gpt-5-codex", name: "GPT-5 Codex", default: true }, { slug: "gpt-5-mini", name: "GPT-5 Mini", default: false }] },
+    ],
+  },
+  personas: { personas: [{ slug: "architect", name: "Architect", id: "builtin:architect", builtin: true }, { slug: "reviewer", name: "Reviewer", id: "p-2", builtin: false }] },
+  repos: { repos: [{ slug: "mission-control", name: "mission-control", path: "/work/mission-control", default: true }, { slug: "other-repo", name: "other-repo", path: "/work/other-repo", default: false }] },
+  profiles: { profiles: [{ slug: "dependency-watcher", name: "Dependency Watcher", id: "prof-1", builtin: false }] },
+};
+
+const ROW = { kind: "task", needsYou: false, agent: "claude", provider: "Claude Code" } as const;
+const SESSIONS = SessionListSchema.parse({
+  sessions: [
+    { ...ROW, sessionId: "sdk:1", taskId: "t-1", name: "Granite", callSign: "Granite", sessionName: "sdk-name", state: "working", task: "Add the ls command" },
+    { ...ROW, sessionId: "sdk:2", taskId: "t-2", name: "Basalt", callSign: "Basalt", state: "ended", task: "Finished work" },
+    { ...ROW, sessionId: "proc:3", kind: "ad-hoc", name: "pi 200", state: "idle" },
+  ],
+});
+
+interface Daemon {
+  /** Every path asked, in order. */
+  calls: string[];
+  fetch: NonNullable<CliIo["fetch"]>;
+}
+
+function fakeDaemon(): Daemon {
+  const calls: string[] = [];
+  const fetch: Daemon["fetch"] = async (url) => {
+    const parsed = new URL(url);
+    calls.push(parsed.pathname + parsed.search);
+    const catalog = /^\/dispatch\/catalog\/(\w+)$/.exec(parsed.pathname)?.[1] as CatalogName | undefined;
+    if (catalog && catalog in CATALOGS) return Response.json(CATALOG_SCHEMAS[catalog].parse(CATALOGS[catalog]));
+    if (parsed.pathname === "/dispatch/sessions") return Response.json(SESSIONS);
+    return new Response("{}", { status: 404 });
+  };
+  return { calls, fetch };
+}
+
+function harness(fetch?: CliIo["fetch"], env: Record<string, string> = {}) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const io: CliIo = {
+    stdout: (t) => out.push(t), stderr: (t) => err.push(t), env: { MISSION_API_TOKEN: "t0ken", ...env },
+    cwd: "/work/mission-control", stdinIsTty: false, ...(fetch ? { fetch } : {}),
+  };
+  return { io, out, err };
+}
+
+/** What Tab offers after `mctl <typed>`: the values, with the `@files` line kept apart. */
+async function tab(typed: string, fetch?: CliIo["fetch"], env: Record<string, string> = {}) {
+  const h = harness(fetch, env);
+  // The current word is whatever follows the last space, as a shell hands it over.
+  const words = typed.split(" ");
+  const code = await runCli(["completion", "candidates", "--", ...words], h.io);
+  const lines = h.out.join("").split("\n").filter((l) => l !== "");
+  return {
+    code,
+    err: h.err.join(""),
+    files: lines.includes("@files"),
+    values: lines.filter((l) => l !== "@files").map((l) => l.split("\t")[0]!),
+    lines,
+  };
+}
+
+// ---- 1. the scripts ----
+
+test("each shell's script is printed, and asks mctl for the candidates (criterion 1)", async () => {
+  for (const shell of COMPLETION_SHELLS) {
+    const h = harness();
+    assert.equal(await runCli(["completion", shell], h.io), 0, shell);
+    assert.equal(h.out.join(""), completionScript(shell));
+    assert.match(h.out.join(""), /mctl completion candidates --/, shell);
+    assert.equal(h.err.join(""), "");
+  }
+  const upper = harness();
+  assert.equal(await runCli(["completion", "ZSH"], upper.io), 0);
+  assert.equal(upper.out.join(""), completionScript("zsh"));
+});
+
+test("completion help shows the install steps of every shell, and docs/cli.md carries them", async () => {
+  const h = harness();
+  assert.equal(await runCli(["completion", "--help"], h.io), 0);
+  const help = h.out.join("");
+  assert.match(help, /^usage: mctl completion \(zsh\|bash\|fish\)/);
+  for (const shell of COMPLETION_SHELLS) assert.match(help, new RegExp(`mctl completion ${shell}`), shell);
+  const installs = [...help.matchAll(/mctl completion (?:zsh|bash|fish) > \S+/g)].map((m) => m[0]);
+  assert.equal(installs.length, 3);
+  const docs = readFileSync(resolvePath(fileURLToPath(new URL("../docs/cli.md", import.meta.url))), "utf8");
+  for (const install of installs) assert.ok(docs.includes(install), install);
+});
+
+test("a missing or unknown shell is a usage error with the valid choices, and prints no script", async () => {
+  const none = harness();
+  assert.equal(await runCli(["completion"], none.io), 2);
+  assert.match(none.err.join(""), /missing the shell\. Choose one of zsh, bash, fish/);
+  assert.equal(none.out.join(""), "");
+
+  const typo = harness();
+  assert.equal(await runCli(["completion", "zhs"], typo.io), 2);
+  assert.match(typo.err.join(""), /unknown shell zhs\. Did you mean zsh\? Choose one of zsh, bash, fish/);
+  assert.equal(typo.out.join(""), "");
+
+  const flag = harness();
+  assert.equal(await runCli(["completion", "--frob"], flag.io), 2);
+});
+
+const hasShell = (name: string): boolean => spawnSync(name, ["--version"], { stdio: "ignore" }).status === 0;
+
+for (const [shell, args] of [["bash", ["-n"]], ["zsh", ["-n"]], ["fish", ["--no-execute"]]] as const) {
+  test(`the ${shell} script is syntactically valid`, { skip: !hasShell(shell) }, () => {
+    const dir = tempDir("mctl-completion-");
+    const file = join(dir, `mctl.${shell}`);
+    writeFileSync(file, completionScript(shell));
+    const result = spawnSync(shell, [...args, file], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+  });
+}
+
+test("the documented bash install loads the script and completes through the real binary", { skip: !hasShell("bash") }, () => {
+  const dir = tempDir("mctl-completion-bash-");
+  const main = fileURLToPath(new URL("../src/cli/main.ts", import.meta.url));
+  const loader = fileURLToPath(new URL("../node_modules/tsx/dist/loader.mjs", import.meta.url));
+  const bin = join(dir, "mctl");
+  const tsconfig = fileURLToPath(new URL("../tsconfig.json", import.meta.url));
+  writeFileSync(bin, `#!/bin/sh\nexport TSX_TSCONFIG_PATH="${tsconfig}"\nexec "${process.execPath}" --import "${loader}" "${main}" "$@"\n`);
+  chmodSync(bin, 0o755);
+  // A port nothing listens on: completion falls back to its built-in words.
+  const env = { PATH: `${dir}:${process.env.PATH}`, HOME: dir, MISSION_HOME: join(dir, "state"), MISSION_API_TOKEN: "t", MISSION_PORT: "1", MCTL_COMPLETION_TIMEOUT_MS: "300" };
+  const script = 'eval "$(mctl completion bash)"; COMP_LINE="mctl run --kind sc"; COMP_POINT=${#COMP_LINE}; _mctl_complete; printf "%s\\n" "${COMPREPLY[@]}"';
+  const result = spawnSync("bash", ["-c", script], { encoding: "utf8", env, cwd: dir });
+  assert.equal(result.stderr, "");
+  assert.equal(result.stdout, "scout\n");
+});
+
+// ---- 2. commands, subcommands and flags come from the registry ----
+
+test("completing `mctl ` offers every command help lists and no stub (criterion 2)", async () => {
+  const listed = COMMANDS.filter((c) => c.implemented).map((c) => c.name);
+  const stubs = COMMANDS.filter((c) => !c.implemented).map((c) => c.name);
+  assert.ok(stubs.length > 0, "the registry still holds a stub to check against");
+  const r = await tab("");
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.values.filter((v) => v !== "help").sort(), [...listed].sort());
+  for (const stub of stubs) assert.ok(!r.values.includes(stub), `${stub} is a stub`);
+  // Every listed command is in the help text too: one list, two readers.
+  for (const name of listed) assert.match(usageText(), new RegExp(`^  ${name}\\s`, "m"));
+  // A prefix narrows, in any letter case.
+  assert.deepEqual((await tab("CO")).values.sort(), listed.filter((n) => n.startsWith("co")).sort());
+  // The summary rides along as the description.
+  assert.ok(r.lines.find((l) => l.startsWith("ls\t"))?.includes(COMMANDS.find((c) => c.name === "ls")!.summary));
+});
+
+test("a command added to the registry completes with no change to completion, and a stub added is not offered (criterion 2)", async () => {
+  const run: CommandSpec["run"] = async () => 0;
+  const fresh: CommandSpec = {
+    name: "frobnicate", summary: "Frobnicate a thing", usage: "mctl frobnicate [--twice]", owner: "P10", implemented: true, run,
+    completion: { flags: [{ name: "twice", takesValue: false }, { name: "depth", takesValue: true }], values: { depth: { values: ["shallow", "deep"] } } },
+  };
+  const stub: CommandSpec = { ...fresh, name: "pending", implemented: false };
+  const registry = [...COMMANDS, fresh, stub];
+  const io = { env: {} } as Pick<CliIo, "env" | "fetch">;
+  const names = (await complete([""], io, registry)).candidates.map((c) => c.value);
+  assert.ok(names.includes("frobnicate"));
+  assert.ok(!names.includes("pending"));
+  assert.deepEqual((await complete(["frobnicate", "--"], io, registry)).candidates.map((c) => c.value), ["--twice", "--depth"]);
+  assert.deepEqual((await complete(["frobnicate", "--depth", ""], io, registry)).candidates.map((c) => c.value), ["shallow", "deep"]);
+  assert.deepEqual((await complete(["pending", ""], io, registry)).candidates, []);
+});
+
+test("flags are the ones the command parses, without those already given", async () => {
+  const run = await tab("run --a");
+  assert.deepEqual(run.values.sort(), ["--after-work", "--agent"]);
+  assert.deepEqual((await tab("run --agent codex --a")).values, ["--after-work"]);
+  assert.ok(!(await tab("run --json --")).values.includes("--json"));
+  // A repeatable flag stays on offer.
+  assert.ok((await tab("run --repo mission-control --re")).values.includes("--repo"));
+  assert.deepEqual((await tab("status --")).values.sort(), ["--json", "--line"]);
+});
+
+test("subcommands come from the command's own table, and a stub subcommand is not offered", async () => {
+  assert.deepEqual((await tab("resident ")).values.sort(), ["create", "ls", "start"]);
+  assert.deepEqual((await tab("resident s")).values, ["start"]);
+  assert.deepEqual((await tab("service ")).values.sort(), ["install", "restart", "status", "uninstall"]);
+  assert.deepEqual((await tab("service install --")).values.sort(), ["--replace-legacy", "--yes"]);
+  assert.deepEqual((await tab("resident ls --")).values.sort(), ["--json", "--no-color"]);
+  assert.deepEqual((await tab("completion ")).values, [...COMPLETION_SHELLS]);
+});
+
+// ---- 3. enumerated values ----
+
+test("enumerated flag values are offered with no daemon at all", async () => {
+  assert.deepEqual((await tab("ls --state ")).values, [...SESSION_ROW_STATES]);
+  assert.deepEqual((await tab("ls --provider ")).values, [...AGENT_TYPES]);
+  assert.deepEqual((await tab("run --kind ")).values, [...TASK_KINDS]);
+  assert.deepEqual((await tab("run --priority ")).values, ["low", "med", "high", "blocker"]);
+  assert.deepEqual((await tab("resident create --mode ")).values, ["loop", "on-call"]);
+  assert.deepEqual((await tab("ls -o ")).values, ["wide"]);
+  assert.deepEqual((await tab("ls --state aw")).values, ["awaiting_input", "awaiting_review"]);
+  assert.deepEqual((await tab("get ")).values, ["kinds", "workflows", "models", "personas", "repos", "profiles"]);
+  assert.equal((await tab("run -f ")).files, true);
+});
+
+// ---- 4. live values ----
+
+test("`--after-work ` offers workflow slugs from the fake daemon (criterion 3)", async () => {
+  const daemon = fakeDaemon();
+  const r = await tab("run --after-work ", daemon.fetch);
+  assert.deepEqual(r.values, [AFTER_WORK_NONE, AFTER_WORK_DEFAULT, "no-mistakes-review", "nightly-audit"]);
+  assert.ok(r.lines.includes("nightly-audit\tNightly Audit"));
+  assert.deepEqual(daemon.calls, ["/dispatch/catalog/workflows"]);
+  assert.deepEqual((await tab("run --after-work ni", daemon.fetch)).values, ["nightly-audit"]);
+  assert.deepEqual((await tab("run --after-work=n", daemon.fetch)).values, ["--after-work=none", "--after-work=no-mistakes-review", "--after-work=nightly-audit"]);
+});
+
+test("`--model ` after `--agent codex` offers only Codex models (criterion 4)", async () => {
+  const daemon = fakeDaemon();
+  assert.deepEqual((await tab("run --agent codex --model ", daemon.fetch)).values, ["gpt-5-codex", "gpt-5-mini"]);
+  assert.deepEqual((await tab("run --model ", daemon.fetch).then((r) => r.values)).sort(), ["gpt-5-codex", "gpt-5-mini", "opus-4-8", "sonnet-5-5"]);
+  assert.deepEqual((await tab("run --model gpt --agent codex --model g", daemon.fetch)).values, ["gpt-5-codex", "gpt-5-mini"]);
+  assert.deepEqual((await tab("run --agent=Claude --model ", daemon.fetch)).values, ["opus-4-8", "sonnet-5-5"]);
+  assert.deepEqual((await tab("resident create --agent codex --effort ", daemon.fetch)).values, ["minimal", "medium"]);
+  assert.deepEqual((await tab("run --agent codex --model=gpt-5-m", daemon.fetch)).values, ["--model=gpt-5-mini"]);
+  // The provider typed by display name works too.
+  assert.deepEqual((await tab("run --agent Codex --model ", daemon.fetch)).values, ["gpt-5-codex", "gpt-5-mini"]);
+});
+
+test("Personas, resident profiles, repositories, kinds, sessions and tasks come from the daemon", async () => {
+  const daemon = fakeDaemon();
+  assert.deepEqual((await tab("run --persona ", daemon.fetch)).values, ["architect", "reviewer"]);
+  assert.deepEqual((await tab("resident start ", daemon.fetch)).values, ["dependency-watcher"]);
+  const repos = await tab("run --repo ", daemon.fetch);
+  assert.deepEqual(repos.values, ["mission-control", "other-repo"]);
+  assert.equal(repos.files, true, "a repository may also be a path");
+  assert.deepEqual((await tab("run --kind ", daemon.fetch)).values, ["ship", "scout"]);
+  // Sessions: live ones only, by call sign or session name; tasks by call sign or title.
+  assert.deepEqual((await tab("kill ", daemon.fetch)).values, ["Granite", "pi 200"]);
+  assert.deepEqual((await tab("complete g", daemon.fetch)).values, ["Granite"]);
+  assert.deepEqual((await tab("open ", daemon.fetch)).values, ["Granite", "pi 200", "Basalt", "dependency-watcher"]);
+  assert.deepEqual((await tab("run --depends-on ", daemon.fetch)).values, ["Granite", "Basalt"]);
+});
+
+// ---- 5. a daemon that is down, slow or has headless mode off ----
+
+test("with the fake daemon not answering, completion returns static candidates within the timeout and writes nothing to stderr (criterion 5)", async () => {
+  // A client that never answers and ignores its abort signal: only the deadline can end the wait.
+  const silent: NonNullable<CliIo["fetch"]> = () => new Promise<Response>(() => {});
+  const started = Date.now();
+  const kinds = await tab("run --kind ", silent, { MCTL_COMPLETION_TIMEOUT_MS: "100" });
+  assert.ok(Date.now() - started < 1500, "returned within the deadline");
+  assert.equal(kinds.code, 0);
+  assert.equal(kinds.err, "");
+  assert.deepEqual(kinds.values, [...TASK_KINDS]);
+
+  const workflows = await tab("run --after-work ", silent, { MCTL_COMPLETION_TIMEOUT_MS: "100" });
+  assert.deepEqual(workflows.values, [AFTER_WORK_NONE, AFTER_WORK_DEFAULT]);
+  assert.equal(workflows.err, "");
+
+  const commands = await tab("", silent, { MCTL_COMPLETION_TIMEOUT_MS: "100" });
+  assert.deepEqual(commands.values.filter((v) => v !== "help").sort(), COMMANDS.filter((c) => c.implemented).map((c) => c.name).sort());
+  assert.equal(commands.err, "");
+});
+
+test("an unreachable daemon, a refused token, headless mode off and an unreadable answer each fall back quietly", async () => {
+  const cases: Record<string, NonNullable<CliIo["fetch"]>> = {
+    down: async () => { throw new TypeError("fetch failed"); },
+    refused: async () => Response.json({ error: "unauthorized" }, { status: 401 }),
+    "headless off": async () => Response.json({ error: "This feature is disabled.", feature: "headless-mode" }, { status: 404 }),
+    unreadable: async () => new Response("<html>", { status: 200 }),
+    "wrong shape": async () => Response.json({ providers: "nope" }),
+  };
+  for (const [name, fetch] of Object.entries(cases)) {
+    const r = await tab("run --agent codex --kind ", fetch);
+    assert.equal(r.code, 0, name);
+    assert.equal(r.err, "", name);
+    assert.deepEqual(r.values, [...TASK_KINDS], name);
+    const models = await tab("run --model ", fetch);
+    assert.deepEqual(models.values, [], name);
+    assert.equal(models.err, "", name);
+    assert.deepEqual((await tab("ls --state ", fetch)).values, [...SESSION_ROW_STATES], name);
+  }
+});
+
+test("a malformed request never prints an error or fails", async () => {
+  for (const words of [["completion", "candidates"], ["completion", "candidates", "--"], ["completion", "candidates", "--", "nope", "--zzz", ""], ["completion", "candidates", "--", "run", "--model", "--agent", ""]]) {
+    const h = harness();
+    assert.equal(await runCli(words, h.io), 0, words.join(" "));
+    assert.equal(h.err.join(""), "");
+  }
+});
+
+test("candidate text is one tab-separated line each, with no stray tab or newline from a name", async () => {
+  const text = renderCandidates({ files: true, candidates: [{ value: "a", description: "x" }, { value: "b" }] });
+  assert.equal(text, "@files\na\tx\nb\n");
+  const messy = { ...SESSIONS.sessions[0]!, name: "two\twords\nhere", callSign: undefined, sessionName: "two\twords\nhere" };
+  const fetch: NonNullable<CliIo["fetch"]> = async (url) => (url.includes("/sessions") ? Response.json({ sessions: [messy] }) : new Response("{}", { status: 404 }));
+  const r = await tab("kill ", fetch);
+  assert.deepEqual(r.values, ["two words here"]);
+});

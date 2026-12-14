@@ -11,6 +11,13 @@ export const command: CommandSpec = {
   name: "service",
   summary: "Install, check, restart or remove the background service",
   usage: "mctl service (install [--yes] [--replace-legacy] | status | restart | uninstall)",
+  completion: {
+    subcommands: SUBCOMMANDS.map((name) => ({
+      name,
+      summary: "mctl service " + name,
+      ...(name === "install" ? { flags: [{ name: "yes", takesValue: false }, { name: "replace-legacy", takesValue: false }] } : {}),
+    })),
+  },
   owner: "P13",
   implemented: true,
   run: async (args, io) => {

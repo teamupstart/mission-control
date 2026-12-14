@@ -51,6 +51,7 @@ export const command: CommandSpec = {
   name: "open",
   summary: "Open a session, task or resident profile in Mission Control",
   usage: OPEN_USAGE,
+  completion: { flags: SPECS, positionals: [["session", "task", "profile"]] },
   owner: "P10",
   implemented: true,
   run: async (argv, io: CliIo) => {

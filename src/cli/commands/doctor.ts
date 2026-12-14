@@ -7,6 +7,7 @@ export const command: CommandSpec = {
   name: "doctor",
   summary: "Check headless mode, changing nothing",
   usage: "mctl doctor [--live]",
+  completion: { flags: [{ name: "live", takesValue: false }] },
   owner: "P14",
   implemented: true,
   run: async (args, io) => {

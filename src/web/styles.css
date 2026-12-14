@@ -4288,6 +4288,7 @@ body {
 .is-desktop .copilot-menu,
 .is-desktop .copilot-tab,
 .is-desktop .copilot-highlight,
+.is-desktop .speaker-overlay,
 .is-desktop .voice-transcript,
 .is-desktop .vi-floating {
   -webkit-app-region: no-drag;

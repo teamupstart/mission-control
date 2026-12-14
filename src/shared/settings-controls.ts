@@ -870,7 +870,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     anchor: "voice/spoken-replies",
     keywords: ["voice picker", "automatic", "play sample", "speak aloud", "playback", "mute speech", "Apple", "system voice", "download", "Supertonic", "OpenRAIL-M",
       "work started", "completion acknowledgment", "direct answers", "answer aloud", "addressed spoken messages", "inbox announcements", "announce questions", "announce reports", "private announcements", "speaker voice",
-      "call sign", "say call sign", "who is speaking", "agent name", "hold during calls", "held replies", "zoom", "meeting", "play after call"],
+      "call sign", "say call sign", "who is speaking", "speaker overlay", "live captions", "agent name", "hold during calls", "held replies", "zoom", "meeting", "play after call"],
     kind: "jump",
     backup: backupDomains("voice"),
   },

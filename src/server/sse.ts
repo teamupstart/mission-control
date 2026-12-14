@@ -161,6 +161,7 @@ export async function streamRegistryEvents(
     await stream.writeSSE({
       id: history?.receiptCursor,
       data: JSON.stringify({ type: "snapshot", windowId, ...snapshot, ...snapshotRepoIndexIdentity(),
+        daemonMonotonicTime: performance.now(),
         ...(recovered.length > 0 && { voiceCards: [...recovered, ...(snapshot.voiceCards ?? [])] }),
         ...(snapshot.voice && voiceTimestamps()) } satisfies ServerEvent),
     });

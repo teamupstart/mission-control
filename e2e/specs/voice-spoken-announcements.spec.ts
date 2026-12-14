@@ -101,7 +101,7 @@ test("inbox announcements: switches, session voice and mute, private mode, and s
     await reports.uncheck();
     await expect(otherReports).not.toBeChecked();
     const saved = async () => (await api<{ config: { spokenReplies: unknown } }>(daemon, "/api/voice/config")).config.spokenReplies;
-    await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: false, privateAnnouncements: false, sayCallSign: false, speakerOverlay: true, liveCaptions: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice-and-cued", replyRetentionDays: 7, answerLength: "brief" });
+    await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: false, privateAnnouncements: false, sayCallSign: false, speakerOverlay: true, liveCaptions: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice", replyRetentionDays: 7, answerLength: "brief" });
     await otherReports.check();
     await expect(reports).toBeChecked();
     await other.close();
@@ -179,7 +179,7 @@ test("inbox announcements: switches, session voice and mute, private mode, and s
     await expect(page.getByRole("button", { name: "Spoken announcements: On" })).toBeVisible();
     await openVoiceTab(page, "Spoken replies", daemon.baseURL);
     await privately.check();
-    await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: true, sayCallSign: false, speakerOverlay: true, liveCaptions: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice-and-cued", replyRetentionDays: 7, answerLength: "brief" });
+    await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: true, sayCallSign: false, speakerOverlay: true, liveCaptions: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice", replyRetentionDays: 7, answerLength: "brief" });
     await postReport(daemon, steve, "Secret launch plan");
     await expect.poll(() => heard(speaker.lastAudio), { timeout: 20_000 })
       .toEqual({ voice: identity.voiceId, text: "I published a report in your inbox." });
@@ -1367,7 +1367,10 @@ function testDisplayOptOut(setting: "liveCaptions" | "speakerOverlay", source: "
       await expect(hidden).toHaveCount(0);
       await set(true);
       await expect(overlay.locator("strong")).toHaveText("Wren");
-      await expect(line).toHaveText("I published “Preview");
+      // On again, the reveal resumes at the playback position rather than restarting at "I". The
+      // position comes from the daemon, whose clock keeps running while this page's is paused, so on
+      // a slow host the next evenly paced word may already be due as well.
+      await expect(line).toHaveText(/^I published “Preview( status”)?$/);
     });
   });
 }
@@ -2115,13 +2118,18 @@ test("speaker overlay shortens or skips a delayed fade and caps late barge-in ca
       if (process.env.MC_E2E_EVIDENCE) {
         console.log("Speaker fade", { outcome, heldMs: ms, cssDelayMs: delay, removedAfterStopMs: Math.round(removed) });
       }
+      // The pill is anchored to the stop the frame reports, and the frame reaches the page some
+      // milliseconds after it, so the CSS delay and the removal both run early by that lag, up to
+      // FRAME_LAG_MS. Measured from the frame, the removal must still land where the scheduled fade
+      // ends: held plus the CSS delay plus the fade (`SPEAKER_FADE_MS`).
+      const FRAME_LAG_MS = 90;
       if (ms < 1000) {
         expect(delay).not.toBeNull();
-        expect(Math.abs(delay! - (800 - ms))).toBeLessThan(90);
-        expect(removed).toBeGreaterThanOrEqual(950);
+        expect(Math.abs(delay! - (800 - ms))).toBeLessThan(FRAME_LAG_MS);
+        expect(Math.abs(removed - (ms + delay! + 200))).toBeLessThan(50);
       } else {
         expect(delay).not.toBeNull();
-        expect(removed).toBeGreaterThanOrEqual(950);
+        expect(removed).toBeGreaterThanOrEqual(1000 - FRAME_LAG_MS);
         expect(removed).toBeLessThan(ms);
       }
       expect(removed).toBeLessThan(Math.max(1000, ms) + 150);

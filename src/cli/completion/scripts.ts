@@ -67,6 +67,7 @@ _mctl_quote() {
 _mctl_complete() {
   local i w un pre head out entry value cur raw lead="" flag="" tp colon=0 quote="" joined=0 probe
   local -a words=()
+  local sq="'"
   # Bash splits a word at '=' and ':', so put --flag=value back together.
   for ((i = 0; i <= COMP_CWORD; i++)); do
     w="\${COMP_WORDS[i]}"
@@ -97,7 +98,7 @@ _mctl_complete() {
       w="\${w#*=}"
     fi
     case "$w" in
-      \\'*) w="\${w#\\'}"; w="\${w%\\'}" ;;
+      \\'*) w="\${w#\\'}"; w="\${w%\\'}"; w="\${w//$sq\\\\$sq$sq/$sq}" ;;
       \\"*) w="\${w#\\"}"; w="\${w%\\"}"; w="\${w//\\\\\\"/\\"}" ;;
       *)
         # Undo every backslash escape the insert step may have written, not only an escaped space.
@@ -148,14 +149,18 @@ _mctl_complete() {
           tp="\${cur#"$flag"}"
           value="\${value#"\${tp%"\${tp##*:}"}"}"
         fi
-        if [[ -z "$quote" && "$value" == "~"?* ]]; then
-          # Leave a leading ~ or ~user bare so the shell still expands it, and escape the rest.
-          head="\${value%%/*}"
+        head="\${value%%/*}"
+        if [[ -z "$quote" && "$value" == "~"?* && ( "$head" == "~" || "$head" =~ ^~[A-Za-z0-9._-]+$ ) ]] && { [[ "$head" == "~" ]] || id -u "\${head#"~"}" >/dev/null 2>&1; }; then
+          # Leave a leading ~ or a real ~user bare so the shell still expands it, and escape the rest.
           _mctl_quote "\${value#"$head"}" ""
           value="$head$_mctl_quoted"
         else
           _mctl_quote "$value" "$quote"
           value="$_mctl_quoted"
+          # A literal leading ~ must not expand, whatever this bash's printf %q does with it.
+          if [[ -z "$quote" && "$value" == "~"* ]]; then
+            value="\\\\$value"
+          fi
         fi
         COMPREPLY+=("$value")
       done < <(compgen -f -- "\${cur#"$flag"}")

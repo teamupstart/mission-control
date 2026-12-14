@@ -199,6 +199,9 @@ test("bash gives the engine unquoted, re-joined words, and quotes what it insert
   // Every backslash escape the insert step writes is undone, not only an escaped space.
   run(["mctl", "open", "Bob\\'s\\ ta"], 2);
   assert.deepEqual(fake.read(), ["open", "Bob's ta"]);
+  // A single-quoted apostrophe ('\'' in the shell's own spelling) is one apostrophe for the engine.
+  run(["mctl", "open", "'Bob'\\''s ta"], 2);
+  assert.deepEqual(fake.read(), ["open", "Bob's ta"]);
   // Bash also splits at ':', and readline replaces only what follows the last one.
   writeFileSync(join(fake.dir, "answer"), "--repo=./reports:2024\n");
   const colon = run(["mctl", "run", "--repo", "=", "./reports", ":", "20"], 6);
@@ -235,6 +238,7 @@ test("bash keeps a leading ~ bare in file matches so the shell still expands it"
   const home = tempDir("mctl-completion-home-");
   writeFileSync(join(home, "brief.md"), "");
   writeFileSync(join(home, "my notes.md"), "");
+  writeFileSync(join(home, "~draft notes.md"), "");
   const read = (typed: string): string[] => {
     const script = `eval ${quoteForBash(completionScript("bash"))}; COMP_WORDS=(mctl run -f ${quoteForBash(typed)}); COMP_CWORD=3; _mctl_complete; for r in "\${COMPREPLY[@]}"; do printf '%s\\n' "$r"; eval "printf '=> %s\\n' $r"; done`;
     return spawnSync("bash", ["-c", script], { encoding: "utf8", cwd: home, env: { PATH: `${fake.dir}:${process.env.PATH}`, HOME: home } }).stdout.split("\n").filter(Boolean);
@@ -242,6 +246,8 @@ test("bash keeps a leading ~ bare in file matches so the shell still expands it"
   // The inserted text keeps ~/, and what the shell reads back is the real path under HOME.
   assert.deepEqual(read("~/br"), ["~/brief.md ", `=> ${join(home, "brief.md")}`]);
   assert.deepEqual(read("~/my"), ["~/my\\ notes.md ", `=> ${join(home, "my notes.md")}`]);
+  // A file whose name merely begins with ~ is not a home directory: it is escaped whole.
+  assert.deepEqual(read("~dr"), ["\\~draft\\ notes.md ", "=> ~draft notes.md"]);
 });
 
 test("bash completes the path after --flag= on its own", { skip: !hasShell("bash") }, () => {

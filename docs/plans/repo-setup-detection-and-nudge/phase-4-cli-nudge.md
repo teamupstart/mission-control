@@ -23,7 +23,7 @@ Not here: any daemon, route or shared contract change (phases 1 and 2), the bann
 - `src/modv2/hooks/trust-notice.ts` is the pattern: a pure mapping from a registration block to what is shown, with `register.ts` remembering per session what was already shown (`liveOffShown`). A `/clear` re-registers with a new session id, so the per-process row state lives in the mod, not in the session.
 - Buttons with hotkeys exist (the band's `1 Open`, the menu's digits). The start menu holds `1` to `6` and the banner holds `i`, so the row uses `s`, `l` and `n`. Toasts (`$.ui.toast`) have no actions.
 - The launcher's start dialog opens for about 1.5 s on a fresh start (`launcher.ts`, `launcher-model.ts`). The row must not draw while it is open. It disappears at the first prompt, using the same signal the launcher and banner use for "before the first prompt".
-- Daemon calls go through the v2 daemon helper (`src/modv2/hooks/daemon.ts`), which sends `x-harness-token` and `x-harness-surface: mod`. `/dispatch/` is already in `src/mod/allowed-calls.json`. The build's allowed-call scan (`scripts/build-modv2.ts`, `scripts/mod-calls.mjs`), the smoke check and `mctl doctor`'s `mod-calls` check stay green with no list change.
+- Daemon calls go through the v2 daemon helper (`src/modv2/hooks/daemon.ts`), which sends `x-harness-token` and `x-harness-surface: mod`. `/dispatch/` is already in `src/mod/allowed-calls.json`. So the allowed-call scan (`scripts/build-modv2.ts`, `scripts/mod-calls.mjs`) needs no list change.
 - Pinned tests that must stay unchanged: the banner's three rows (`test/modv2-banner.test.ts`, `src/modv2/engine-tests/banner.test.ts`), the launcher menu (`test/launcher-menu.test.ts`, `src/modv2/engine-tests/launcher.test.ts`) and the trust toasts (`test/modv2-trust-notice.test.ts`).
 - Inherited from phase 1:
   - the `repoSetup` block `{ repoName, reasons, line }`, present only under plan 4.5's conditions;
@@ -81,4 +81,4 @@ The last phase. Default-on and retirement of the `repo-setup` flag are later pul
 ## 10. Cross-phase audit record
 
 - 2026-12-12, phasing: every `src/modv2/` change stays in this phase and with its builder (D3); phases 1 and 2 add only daemon and shared code and test fakes.
-- 2026-12-13, Plan Validation repair rounds 4, 7, 9, 13, 16 to 19, 22 and 23, each recorded in `phased-plan.md` section 2: they changed step 6 (docs), the engine tests and the by-hand check in section 7. The steps above are the current text.
+- 2026-12-13, Plan Validation repair rounds 4, 7, 9, 13, 16 to 19, 22, 23 and 30, each recorded in `phased-plan.md` section 2: they changed section 4, step 6 (docs), the engine tests and the by-hand check in section 7. The steps above are the current text.

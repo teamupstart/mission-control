@@ -1,8 +1,13 @@
 // `GET /dispatch/sessions` through the real app: gated like every /dispatch route, validated like
 // the dashboard's routes, and shaped by the shared schema `mctl ls` parses.
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, realpathSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { after, test } from "node:test";
+import type { ResidentRunSummary } from "../src/shared/residents.ts";
+import type { Session } from "../src/shared/types.ts";
+import { mkSession, mkTaskSummary } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Above the imports: `openDb` refuses a state dir this file did not name.
@@ -42,7 +47,7 @@ test("with the preview on it needs the token, answers the shared schema, and val
 
   const ok = await app.request("/dispatch/sessions?all=1&state=idle&state=working&provider=claude", { headers: authed });
   assert.equal(ok.status, 200);
-  assert.deepEqual(SessionListSchema.parse(await ok.json()), { sessions: [] });
+  assert.deepEqual(SessionListSchema.parse(await ok.json()).sessions.map((r) => r.name), ["Granite"], "the query reaches the handler");
 
   const badState = await app.request("/dispatch/sessions?state=sleeping", { headers: authed });
   assert.equal(badState.status, 400);
@@ -50,4 +55,85 @@ test("with the preview on it needs the token, answers the shared schema, and val
   const here = await app.request(`/dispatch/sessions?here=${encodeURIComponent(home)}`, { headers: authed });
   assert.equal(here.status, 400, "a temp directory is not a repository");
   assert.equal(((await here.json()) as { code?: string }).code, NOT_IN_REPOSITORY_CODE);
+});
+
+// The handler over seeded sessions, through the real app: query parsing, repository resolution
+// with real git checkouts, the resident-name lookup, ordering and the needs-you marker.
+const gitInit = (dir: string) => execFileSync("git", ["init", "-q", dir], { stdio: "ignore" });
+const repoA = realpathSync(tempDir("mission-session-list-alpha-"));
+const repoB = realpathSync(tempDir("mission-session-list-beta-"));
+gitInit(repoA);
+gitInit(repoB);
+mkdirSync(join(repoA, "src", "deep"), { recursive: true });
+after(() => { rmSync(repoA, { recursive: true, force: true }); rmSync(repoB, { recursive: true, force: true }); });
+
+const seeded: Session[] = [
+  mkSession({
+    id: "s-task", name: "task-session", state: "working", agent: "claude", repoRoot: repoA, gitBranch: "feat/x", lastActivity: 5000,
+    task: mkTaskSummary({ id: "t-1", title: "Ship the thing", kind: "ship", callSign: "Granite" }),
+  }),
+  // Awaiting input with nothing else to explain it: the fold's backstop row, so it needs you.
+  mkSession({ id: "s-asking", name: "asking-session", state: "awaiting_input", agent: "codex", repoRoot: repoB, gitBranch: "main", lastActivity: 1000 }),
+  mkSession({
+    id: "s-resident", name: "resident-session", state: "idle", agent: "pi", repoRoot: null, lastActivity: 9000,
+    task: mkTaskSummary({ id: "t-res", title: "loop", kind: "resident" }),
+  }),
+  mkSession({ id: "s-ended", name: "ended-session", state: "exited", agent: "claude", repoRoot: repoA, gitBranch: "old", lastActivity: 100 }),
+  mkSession({
+    id: "s-recoverable", name: "recoverable-session", state: "exited", agent: "claude", repoRoot: repoB, lastActivity: 200,
+    managedEpisode: { state: "recoverable" } as Session["managedEpisode"],
+  }),
+];
+registry.sessionList = () => seeded;
+registry.listResidentRuns = () => [{ id: "run-1", taskId: "t-res", profileId: "profile-1", personaName: "Dependency Watcher",
+  loopState: "running", pauseReason: null,
+  settings: { identity: { name: "Watcher" }, board: { colorId: "amber", label: null, pin: false }, authority: { controlOtherSessions: false } },
+} as unknown as ResidentRunSummary];
+// An open question on the working task session: a real review the fold turns into an ask.
+registry.reviewList = () => [{
+  id: "q-open", sessionId: "s-task", kind: "input", title: "Which parser?", body: "Which parser should I use?",
+  status: "pending", response: null, createdAt: 1000, resolvedAt: null,
+} as unknown as ReturnType<typeof registry.reviewList>[number]];
+
+async function listed(query: string): Promise<{ name: string; state: string; needsYou: boolean; task?: string | undefined }[]> {
+  const res = await app.request("/dispatch/sessions" + query, { headers: authed });
+  assert.equal(res.status, 200, query);
+  return SessionListSchema.parse(await res.json()).sessions;
+}
+const namesOf = async (query: string) => (await listed(query)).map((r) => r.name);
+const q = encodeURIComponent;
+
+test("the real route lists seeded sessions in order, with names, resident profile and the needs-you marker", async () => {
+  setFlag(true);
+  const rows = await listed("");
+  // Needs you first (an open question, and a session parked on a menu), most recent activity first;
+  // then the rest. Ended and recoverable are absent.
+  assert.deepEqual(rows.map((r) => r.name), ["Granite", "asking-session", "resident-session"]);
+  assert.deepEqual(rows.map((r) => r.needsYou), [true, true, false]);
+  assert.equal(rows[2]!.task, "Dependency Watcher", "a resident's TASK is its profile name");
+});
+
+test("the real route filters by repo name, repo path, here, state and provider, combining as AND", async () => {
+  setFlag(true);
+  const alpha = repoA.split("/").pop()!;
+  assert.deepEqual(await namesOf("?repo=" + q(alpha.toUpperCase())), ["Granite"], "a name matches in any case");
+  assert.deepEqual(await namesOf("?repo=" + q(repoB)), ["asking-session"], "a path is resolved to its repository");
+  assert.deepEqual(await namesOf("?repo=" + q(join(repoA, "src"))), ["Granite"], "a path inside a repository resolves to it");
+  assert.deepEqual(await namesOf("?repo=" + q(alpha) + "&repo=" + q(repoB)), ["Granite", "asking-session"], "repeats are OR");
+  assert.deepEqual(await namesOf("?here=" + q(join(repoA, "src", "deep"))), ["Granite"], "here resolves a subdirectory to its repository");
+  assert.deepEqual(await namesOf("?state=idle"), ["resident-session"]);
+  assert.deepEqual(await namesOf("?state=idle&state=working"), ["Granite", "resident-session"]);
+  assert.deepEqual(await namesOf("?provider=codex"), ["asking-session"]);
+  assert.deepEqual(await namesOf("?here=" + q(repoA) + "&state=idle"), [], "filters intersect");
+  assert.deepEqual(await namesOf("?repo=" + q(repoB) + "&provider=codex&state=awaiting_input"), ["asking-session"]);
+});
+
+test("the real route hides ended and recoverable sessions until all=1, and labels their state", async () => {
+  setFlag(true);
+  assert.deepEqual(await namesOf(""), ["Granite", "asking-session", "resident-session"]);
+  const states = Object.fromEntries((await listed("?all=1")).map((r) => [r.name, r.state]));
+  assert.equal(states["ended-session"], "ended");
+  assert.equal(states["recoverable-session"], "recoverable");
+  assert.deepEqual(await namesOf("?all=1&state=ended"), ["ended-session"]);
+  assert.deepEqual(await namesOf("?state=ended"), [], "ended needs all, whatever the state filter says");
 });

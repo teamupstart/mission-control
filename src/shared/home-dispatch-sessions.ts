@@ -95,3 +95,12 @@ export function compareSessionRows(a: SessionRow, b: SessionRow): number {
     || (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0)
     || (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0);
 }
+
+/**
+ * Whether a `repo` filter value names a path (it has a separator, or starts with `.` or `~`)
+ * rather than a repository's short name. One rule for `mctl`, which resolves a path against its own
+ * working directory before sending it, and the daemon, which resolves the path to a repository.
+ */
+export function repoFilterIsPath(value: string): boolean {
+  return /[\\/]/.test(value) || value.startsWith(".") || value.startsWith("~");
+}

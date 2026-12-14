@@ -1,8 +1,10 @@
+import { isAbsolute, resolve } from "node:path";
 import { AGENT_IDENTITY } from "../../shared/agent.ts";
 import {
   NOT_IN_REPOSITORY_CODE,
   SESSION_ROW_STATES,
   SessionListSchema,
+  repoFilterIsPath,
   type SessionRow,
 } from "../../shared/home-dispatch-sessions.ts";
 import { AGENT_TYPES, type AgentType } from "../../shared/types.ts";
@@ -57,14 +59,14 @@ const COLUMNS: readonly TableColumn[] = [
   { header: "ACTIVE" },
 ];
 const WIDE_COLUMNS: readonly TableColumn[] = [
-  { header: "RUNTIME" },
-  { header: "EFFORT" },
-  { header: "COST" },
-  { header: "CONTEXT" },
-  { header: "STARTED" },
+  { header: "RUNTIME", flexible: true, minWidth: 7 },
+  { header: "EFFORT", flexible: true, minWidth: 6 },
+  { header: "COST", flexible: true, minWidth: 4 },
+  { header: "CONTEXT", flexible: true, minWidth: 7 },
+  { header: "STARTED", flexible: true, minWidth: 7 },
 ];
 /** The marker column: `needs you` on a row with an open attention-inbox item, blank otherwise. */
-const MARKER_COLUMN: TableColumn = { header: "ASK" };
+const MARKER_COLUMN: TableColumn = { header: "ASK", keep: true };
 const PATH_COLUMN: TableColumn = { header: "REPO PATH", flexible: true, minWidth: 12 };
 
 function tableRow(row: SessionRow, now: number, wide: boolean, color: boolean): TableRow {
@@ -90,6 +92,18 @@ function tableRow(row: SessionRow, now: number, wide: boolean, color: boolean): 
     marker,
     row.repoRoot ?? NONE,
   ];
+}
+
+/**
+ * A `--repo` value as the daemon should read it. A name goes as written. A path is made absolute
+ * against the caller's working directory (and `~` against its home), because the daemon runs
+ * somewhere else and would resolve `./packages/app` against its own directory.
+ */
+function repoFilterValue(value: string, io: Pick<CliIo, "cwd" | "env">): string {
+  if (!repoFilterIsPath(value)) return value;
+  const home = io.env.HOME ?? io.env.USERPROFILE;
+  const expanded = home && (value === "~" || value.startsWith("~/")) ? home + value.slice(1) : value;
+  return isAbsolute(expanded) ? expanded : resolve(io.cwd, expanded);
 }
 
 /** The one line for an empty list: what to do next, named for the filters that emptied it. */
@@ -135,7 +149,7 @@ export const command: CommandSpec = {
     const query = new URLSearchParams();
     if (all) query.set("all", "1");
     if (flags.has("here")) query.set("here", io.cwd);
-    for (const repo of repos) query.append("repo", repo);
+    for (const repo of repos) query.append("repo", repoFilterValue(repo, io));
     for (const state of states) query.append("state", state);
     for (const provider of providers) query.append("provider", provider);
     const suffix = query.size > 0 ? `?${query.toString()}` : "";

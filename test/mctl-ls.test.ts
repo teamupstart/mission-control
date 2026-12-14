@@ -11,11 +11,12 @@ import { command as ls } from "../src/cli/commands/ls.ts";
 import type { CliIo } from "../src/cli/commands/index.ts";
 import { matchChoice } from "../src/cli/present/choices.ts";
 import { colorFor, stripAnsi } from "../src/cli/present/style.ts";
-import { renderTable } from "../src/cli/present/table.ts";
+import { displayWidth, renderTable, sanitizeCell } from "../src/cli/present/table.ts";
 import { relativeTime } from "../src/cli/present/time.ts";
 import {
   NOT_IN_REPOSITORY_CODE,
   SessionListQuerySchema,
+  repoFilterIsPath,
   SessionListSchema,
   type SessionRow,
 } from "../src/shared/home-dispatch-sessions.ts";
@@ -83,7 +84,7 @@ function fakeDaemon(daemon: Daemon, calls: string[] = []): NonNullable<CliIo["fe
       }
     }
     const repoFilters = query.repo
-      ? { names: query.repo.filter((r) => !r.includes("/")).map((r) => r.toLowerCase()), roots: query.repo.filter((r) => r.includes("/")) }
+      ? { names: query.repo.filter((r) => !repoFilterIsPath(r)).map((r) => r.toLowerCase()), roots: query.repo.filter(repoFilterIsPath) }
       : null;
     const needsYou = new Set(daemon.needsYou ?? []);
     const residentName = (taskId: string) => daemon.residents?.[taskId] ?? null;
@@ -399,4 +400,52 @@ test("the presentation layer: tables fit and never wrap, times are relative, cho
   assert.deepEqual(parsed.ok && parsed.args.values.get("output"), ["wide"]);
   assert.ok(parsed.ok && parsed.args.flags.has("all"));
   assert.equal(parseArgs(["-o", "a", "-o", "b"], [{ name: "output", short: "o", takesValue: true }]).ok, false, "a single-value flag is given once");
+});
+
+test("a relative --repo path is resolved against the caller's directory before it is sent", async () => {
+  const calls: string[] = [];
+  const h = harness(fakeDaemon(ALL_THREE, calls), { cwd: "/work" });
+  assert.equal(await runCli(["ls", "--repo", "./other-repo", "--repo", "../work/mission-control", "--repo", "plain-name", "--repo", "~/code/x"], h.io), 0);
+  const sent = new URL(calls[0]!).searchParams.getAll("repo");
+  assert.deepEqual(sent.slice(0, 3), ["/work/other-repo", "/work/mission-control", "plain-name"], "paths are absolute, names untouched");
+  const withHome = harness(fakeDaemon(ALL_THREE, calls), { cwd: "/work", env: { MISSION_API_TOKEN: "t", HOME: "/home/me" } });
+  await runCli(["ls", "--repo", "~/code/x"], withHome.io);
+  assert.deepEqual(new URL(calls[1]!).searchParams.getAll("repo"), ["/home/me/code/x"]);
+  // End to end: the relative path now finds the repository's sessions.
+  const found = harness(fakeDaemon(ALL_THREE), { cwd: "/work" });
+  await runCli(["ls", "--json", "--repo", "./other-repo"], found.io);
+  assert.deepEqual((JSON.parse(found.text()) as { sessions: SessionRow[] }).sessions.map((r) => r.name), ["Watcher"]);
+});
+
+test("wide output at 80 columns keeps the whole needs-you marker", async () => {
+  const h = harness(fakeDaemon({ ...ALL_THREE, sessions: [TASK_SESSION], needsYou: [TASK_SESSION.id] }), { columns: 80 });
+  assert.equal(await runCli(["ls", "-o", "wide"], h.io), 0);
+  for (const line of h.text().trimEnd().split("\n")) assert.ok([...line].length <= 80, line);
+  assert.match(h.text().split("\n")[1]!, /needs you/);
+  assert.match(h.text().split("\n")[0]!, /\bASK\b/);
+});
+
+test("tables measure terminal columns, so double-width text never overflows, and clusters stay whole", () => {
+  assert.equal(displayWidth("abc"), 3);
+  assert.equal(displayWidth("日本語"), 6);
+  assert.equal(displayWidth("e\u0301"), 1, "a combining accent adds no column");
+  assert.equal(displayWidth("👩\u200d💻"), 2, "an emoji sequence is one cluster");
+  const columns = [{ header: "NAME", flexible: true }, { header: "STATE" }];
+  const lines = renderTable(columns, [["日本語のセッション名前です", "idle"], ["👩\u200d💻👩\u200d💻👩\u200d💻👩\u200d💻", "idle"]], { maxWidth: 20 });
+  for (const line of lines) assert.ok(displayWidth(line) <= 20, line + " is " + displayWidth(line));
+  assert.match(lines[1]!, /…/);
+  assert.ok(!lines[2]!.includes("\u200d" + "…"), "no half cluster before the ellipsis");
+});
+
+test("control characters in a cell never reach the terminal", async () => {
+  const ESC = String.fromCharCode(27);
+  assert.equal(sanitizeCell("a\nb\tc" + ESC + "[31mred"), "a b c [31mred");
+  const hostile = session({ id: "sdk:h", name: "evil" + ESC + "]0;pwned\u0007\nname", state: "idle", lastActivity: NOW, repoRoot: "/work/x\ty", gitBranch: "b" });
+  for (const over of [{}, { stdoutIsTty: true, env: { MISSION_API_TOKEN: "t", NO_COLOR: "1" } }]) {
+    const h = harness(fakeDaemon({ sessions: [hostile] }), over);
+    assert.equal(await runCli(["ls", "-o", "wide"], h.io), 0);
+    const lines = h.text().trimEnd().split("\n");
+    assert.equal(lines.length, 2, "one header and one row, however the name is spelled");
+    for (const char of h.text()) assert.ok(char === "\n" || char.codePointAt(0)! >= 0x20, "no control character but the line feeds");
+  }
 });

@@ -5,6 +5,7 @@ import {
   NOT_IN_REPOSITORY_CODE,
   SessionListQuerySchema,
   compareSessionRows,
+  repoFilterIsPath,
   type SessionList,
   type SessionListQuery,
   type SessionRow,
@@ -89,11 +90,6 @@ function sameRoot(a: string | null | undefined, b: string | null): boolean {
   return a != null && b !== null && (a === b || sameRepo(a, b));
 }
 
-/** A `--repo` value that names a path rather than a repository's short name. */
-function looksLikePath(value: string): boolean {
-  return /[\\/]/.test(value) || value.startsWith(".") || value.startsWith("~");
-}
-
 /**
  * Narrows rows by the query. Filters combine as AND, and a repeated value within one filter is an
  * OR. `repoFilters` and `hereRoot` are the query's `repo` and `here` values, already resolved.
@@ -156,7 +152,7 @@ export const sessionListHandler: HomeDispatchHandler = (deps: HomeDispatchDeps):
   if (filters.repo) {
     repoFilters = { names: [], roots: [] };
     for (const value of filters.repo) {
-      if (!looksLikePath(value)) {
+      if (!repoFilterIsPath(value)) {
         repoFilters.names.push(value.toLowerCase());
         continue;
       }

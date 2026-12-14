@@ -51,7 +51,7 @@ Filters combine as AND. `--repo`, `--state` and `--provider` may be repeated, an
 | Flag | Meaning |
 | --- | --- |
 | `--here` | Only sessions in the repository that contains the working directory. Outside a repository it exits 2 and says so. |
-| `--repo <name\|path>` | Only that repository: its short name (any case) or a path inside it. |
+| `--repo <name\|path>` | Only that repository: its short name (any case) or a path inside it. A relative path is resolved against your working directory, not the daemon's. |
 | `--state <state>` | Only that state: `starting`, `idle`, `working`, `awaiting_input`, `awaiting_review`, `stopping`, `ended` or `recoverable`. |
 | `--provider <provider>` | Only that harness: `claude`, `codex`, `pi` or `gemini`, or its display name such as `Claude Code`. |
 | `--all` | Also list ended and recoverable sessions the daemon still holds. Without it they are absent. |

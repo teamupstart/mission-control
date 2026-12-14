@@ -233,3 +233,17 @@ test("a request the run already accepted is a retry, not a stale offer, even tho
   const never = spentGate((d) => { d.inspectorGate!.inspection!.headSha = "older-head"; });
   assert.equal(recoveryOfferIsStale(never, requestId), true, "an unaccepted request under an old verdict is still refused");
 });
+
+test("a request left over from an earlier stop cannot act on a later stop with the same verdict tag", () => {
+  const first = spentGate();
+  const choice = recoveryChoicesFor(first)!.choices.find((c) => c.mode === "session")!;
+  assert.equal(choice.mode, "session");
+  const requestId = (choice as { request: { parameters: { requestId: string } } }).request.parameters.requestId;
+  assert.equal(recoveryOfferIsStale(first, requestId), false, "current for the stop it was made under");
+
+  // The operator retried from Runs, and the run blocked again in a later round. Both offers carry
+  // an empty verdict tag, so only the run, phase and round in the id tell them apart.
+  const later = spentGate((d) => { d.summary.round += 1; });
+  assert.ok(recoveryChoicesFor(later) !== null);
+  assert.equal(recoveryOfferIsStale(later, requestId), true);
+});

@@ -42,7 +42,8 @@ function harness(options: { enabled?: boolean; state?: ReturnType<typeof detail>
   const store = new WorkflowStore(db);
   const world = { current: options.state ?? detail("round_limit", 6) };
   const sent: Array<{ sessionId: string; text: string }> = [];
-  const questions: Array<{ id: string; body: string; waitMode: "message" | "call" }> = [];
+  const questions: Array<{ id: string; body: string; waitMode: "message" | "call"; sessionId?: string }> = [];
+  const withdrawnBy: string[] = [];
   const withdrawn: string[] = [];
   const notifier = new WorkflowRecoveryNotifier({
     registry: { getSession: (id: string) => (id === "session-1" ? { id, state: "idle", agentSessionId: "note-1" } : undefined) } as never,
@@ -61,12 +62,12 @@ function harness(options: { enabled?: boolean; state?: ReturnType<typeof detail>
       },
     }),
     reviews: () => ({
-      openAsks: () => questions.filter((q) => !withdrawn.includes(q.id)) as unknown as ReviewItem[],
-      withdrawQuestion: (_session: string, id: string) => { withdrawn.push(id); },
+      openAsks: () => questions.map((q) => ({ sessionId: "session-1", ...q })).filter((q) => !withdrawn.includes(q.id)) as unknown as ReviewItem[],
+      withdrawQuestion: (session: string, id: string) => { withdrawn.push(id); withdrawnBy.push(session); },
     }),
     enabled: () => options.enabled !== false,
   });
-  return { notifier, world, sent, questions, withdrawn, store };
+  return { notifier, world, sent, questions, withdrawn, withdrawnBy, store };
 }
 
 test("a blocked run's owning session gets one note naming the run, however often it is re-evaluated", () => {
@@ -155,4 +156,18 @@ test("a question registered for an offer the run has overtaken is caught before 
   assert.equal(staleRecoveryMarker(body, manager(detail("persona_review", 21, "running"))), key, "the dashboard acted first");
   assert.equal(staleRecoveryMarker("no marker here", manager(stopped)), null, "other questions are untouched");
   assert.equal(staleRecoveryMarker(body, null), null);
+});
+
+test("a question another session filed for the run is withdrawn from that session's inbox", () => {
+  const stopped = detail("round_limit", 15);
+  const key = recoveryChoicesFor(stopped)!.key;
+  const { notifier, world, questions, withdrawn, withdrawnBy } = harness({ state: stopped });
+  // A session with Control other sessions asked about a run it does not own.
+  questions.push({ id: "q-ctl", sessionId: "controller-1", body: `Pick one.\n\n${recoveryQuestionMarker(key)}`, waitMode: "message" });
+  notifier.consider("run-1");
+  assert.deepEqual(withdrawn, []);
+  world.current = detail("persona_review", 16, "running");
+  notifier.consider("run-1");
+  assert.deepEqual(withdrawn, ["q-ctl"]);
+  assert.deepEqual(withdrawnBy, ["controller-1"], "withdrawn as the session that filed it");
 });

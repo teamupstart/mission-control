@@ -20,7 +20,8 @@ export interface RecoveryNoteOutbox {
 
 /** The two review operations the notifier consumes; `ReviewManager` satisfies it as it is. */
 export interface RecoveryQuestions {
-  openAsks(sessionId: string): ReviewItem[];
+  /** One session's open asks, or every session's when none is named. */
+  openAsks(sessionId?: string): ReviewItem[];
   withdrawQuestion(sessionId: string, id: string, reason: string): unknown;
 }
 
@@ -57,15 +58,17 @@ export class WorkflowRecoveryNotifier {
       // detail is only worth building for a stopped run or one with a question still open.
       const run = this.deps.store.getRun(runId);
       const binding = run ? this.deps.store.getBinding(run.bindingId) : null;
+      if (!run) return;
       const sessionId = binding ? this.owningSession(binding) : null;
-      if (!run || !sessionId) return;
-      const questions = this.openQuestionsFor(sessionId, run.id);
-      if (run.status !== "blocked" && questions.length === 0) return;
+      // Every session's questions for this run, not only the owner's: a session with Control other
+      // sessions files its question in its own inbox, and it must go when the dashboard answers.
+      const questions = this.openQuestionsFor(run.id);
+      if (!(run.status === "blocked" && sessionId) && questions.length === 0) return;
       const result = this.deps.run(runId);
       if (result.kind !== "found") return;
       const choices = recoveryChoicesFor(result.detail);
-      this.withdrawStale(sessionId, run.id, questions, choices?.key ?? null);
-      if (choices) this.noteOnce(sessionId, result.detail, choices);
+      this.withdrawStale(run.id, questions, choices?.key ?? null);
+      if (choices && sessionId) this.noteOnce(sessionId, result.detail, choices);
     } catch (error) {
       workflowLog("warn", {
         event: "recovery_note_failed",
@@ -83,11 +86,11 @@ export class WorkflowRecoveryNotifier {
     return session.id;
   }
 
-  /** The session's open asks that carry a recovery marker for this run. */
-  private openQuestionsFor(sessionId: string, runId: string): ReviewItem[] {
+  /** Open asks, from any session, that carry a recovery marker for this run. */
+  private openQuestionsFor(runId: string): ReviewItem[] {
     const reviews = this.deps.reviews();
     return reviews
-      ? reviews.openAsks(sessionId).filter((review) =>
+      ? reviews.openAsks().filter((review) =>
         recoveryKeysIn(review.body).some((key) => key.startsWith(`${runId}:`)))
       : [];
   }
@@ -115,14 +118,14 @@ export class WorkflowRecoveryNotifier {
    * published, and the question that offered the old stop goes away. A question for the CURRENT
    * stop stays. A call-mode question cannot be withdrawn by contract, and is left to its call.
    */
-  private withdrawStale(sessionId: string, runId: string, questions: readonly ReviewItem[], currentKey: string | null): void {
+  private withdrawStale(runId: string, questions: readonly ReviewItem[], currentKey: string | null): void {
     const reviews = this.deps.reviews();
     if (!reviews) return;
     for (const review of questions) {
       const stale = recoveryKeysIn(review.body).some((key) => key.startsWith(`${runId}:`) && key !== currentKey);
       if (!stale || review.waitMode !== "message") continue;
       try {
-        reviews.withdrawQuestion(sessionId, review.id, "Already handled: the workflow run has moved on from the stop this question asked about.");
+        reviews.withdrawQuestion(review.sessionId, review.id, "Already handled: the workflow run has moved on from the stop this question asked about.");
       } catch (error) {
         workflowLog("warn", { event: "recovery_question_not_withdrawn", run: runId, error: error instanceof Error ? error.message : String(error) });
       }

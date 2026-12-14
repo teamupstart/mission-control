@@ -817,9 +817,11 @@ export function recoveryOfferIsStale(detail: WorkflowRunDetail, requestId: strin
   // (a grant raises the budget, which changes the tag). Grants record the id on their event and a
   // resubmission in its submission's trigger key.
   if (requestAccepted(detail, requestId)) return false;
-  const at = requestId.lastIndexOf("@");
-  const offered = at === -1 ? "" : requestId.slice(at + 1);
-  return offered !== recoveryOfferTag(detail);
+  // An unaccepted request must be exactly one of the runnable choices on offer now. The id names
+  // the run, phase, round, move and verdict it was made under, so a request left over from an
+  // earlier stop never matches a later one, even when both have an empty verdict tag.
+  const offered = recoveryChoicesFor(detail)?.choices ?? [];
+  return !offered.some((choice) => choice.mode === "session" && choice.request.parameters.requestId === requestId);
 }
 
 /** Whether a question's marker still names exactly what the run offers now. */

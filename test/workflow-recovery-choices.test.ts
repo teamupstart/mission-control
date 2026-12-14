@@ -278,3 +278,31 @@ test("a second failure in the same phase and round gets a new retry id, and a lo
   assert.equal(retryId(failed(1)), retryId(failed(1)), "the same stop resends the same id");
   assert.notEqual(retryId(failed(1)), retryId(failed(2)), "a new failure is a new intent");
 });
+
+test("a judge's repair-limit pause lists the dashboard's Skip judge move as dashboard only", () => {
+  const paused = blockedDetail({ phase: "judge_repair_limit", gateState: { nodeId: "review", persona: "Review judge", maxRounds: 7 } });
+  const choices = recoveryChoicesFor(paused);
+  assert.ok(choices, "the pause offers the session something to say");
+  const skip = choices.choices.find((c) => c.id === "skip-judge")!;
+  assert.equal(skip.label, "Skip judge and continue");
+  assert.equal(skip.mode, "dashboard-only");
+  assert.match(choices.ask.context, /Skip judge and continue/);
+  assert.match(choices.ask.context, /dashboard only/);
+});
+
+test("a re-armed session packet refused again gets a new retry id", () => {
+  const refused = (updatedAt: number) => {
+    const d = blockedDetail({ phase: "infrastructure_error", round: 2 });
+    d.submissions[0]!.status = "failed" as never;
+    d.attempts = [{ id: "a0", nodeId: "n0", state: "error", submissionId: "submission-1" }] as never;
+    d.deliveries = [{ id: "d0", state: "refused", updatedAt }] as never;
+    return withWorkflowRecovery(d);
+  };
+  const retryId = (d: WorkflowRunDetail) => {
+    const c = recoveryChoicesFor(d)!.choices.find((x) => x.id === "retry")!;
+    assert.equal(c.mode, "session");
+    return (c as { request: { parameters: { requestId: string } } }).request.parameters.requestId;
+  };
+  assert.equal(retryId(refused(100)), retryId(refused(100)), "a lost response resends the same id");
+  assert.notEqual(retryId(refused(100)), retryId(refused(200)), "the same attempt refused again is a new intent");
+});

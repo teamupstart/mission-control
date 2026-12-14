@@ -8,7 +8,7 @@
  */
 import type { WorkflowRunDetail } from "./workflow.ts";
 import { workflowRunGaveUp } from "./workflow.ts";
-import { blockedPhaseClause, workflowResubmitRerunsWithheldChecks } from "./workflow-lifecycle.ts";
+import { blockedPhaseClause, workflowJudgeRepairBlock, workflowResubmitRerunsWithheldChecks } from "./workflow-lifecycle.ts";
 import { orderedSubmissions } from "./workflow-stage-status.ts";
 
 export type RunActionId = string;
@@ -609,7 +609,7 @@ export type RecoveryChoice = {
   /** The dashboard move's id, stable across both surfaces. */
   id: RunActionId;
   role: "primary" | "alternative";
-  kind: RunNextMove["kind"];
+  kind: RunNextMove["kind"] | "skip-judge";
   label: string;
   explanation: string;
   confirmation: RecoveryConfirm | null;
@@ -699,10 +699,12 @@ function requestFor(detail: WorkflowRunDetail, move: RunNextMove, action: Recove
   // with the move that already ran. A new stop (another phase or round) is a new intent, and so
   // is the same move offered under a different Inspector verdict (the `@tag` suffix).
   const tag = recoveryOfferTag(detail);
-  // A retry is a new intent after every failure it makes: the attempt count moves each time one is
-  // queued, so a second failure in the same phase and round is not answered with the first
-  // retry's receipt. A lost response still resends the same count, so replay holds.
-  const failure = move.kind === "retry" ? `#${detail.attempts.length}` : "";
+  // A retry is a new intent after every failure it makes. A queued retry adds an attempt, so the
+  // attempt count moves; a re-armed session packet reopens the same attempt instead, so its
+  // refused delivery's update time (which moves on every refusal) tells the failures apart. A
+  // lost response resends the same values, so replay holds.
+  const refusedAt = Math.max(0, ...detail.deliveries.filter((d) => d.state === "refused").map((d) => d.updatedAt));
+  const failure = move.kind === "retry" ? `#${detail.attempts.length}${refusedAt > 0 ? `.${refusedAt}` : ""}` : "";
   const derived = `recovery-${recoveryKey(detail.run.id, detail.run.currentPhase, detail.summary.round)}-${move.id}${failure}`
     .slice(0, 150) + (tag ? `@${tag}` : "");
   const daemonKey = move.kind === "resubmit-unchanged"
@@ -732,6 +734,20 @@ function choiceFor(detail: WorkflowRunDetail, move: RunNextMove, role: RecoveryC
     : { ...base, mode: "session", request: requestFor(detail, move, action) };
 }
 
+/** The judge-limit pause's one move, as the dashboard words it. Dashboard only: no typed action runs it. */
+function judgeSkipChoice(persona: string, role: RecoveryChoice["role"]): RecoveryChoice {
+  return {
+    id: "skip-judge",
+    role,
+    kind: "skip-judge",
+    label: "Skip judge and continue",
+    explanation: `${persona} reached its repair limit. Leave this judge out for the rest of the run and continue the review.`,
+    confirmation: null,
+    mode: "dashboard-only",
+    reason: "Skipping a judge is done from the run page in the Workflows tab.",
+  };
+}
+
 /**
  * The choices a blocked or spent run offers its owning session, or `null` when it offers none.
  *
@@ -742,7 +758,11 @@ export function recoveryChoicesFor(detail: WorkflowRunDetail): RecoveryChoices |
   if (detail.run.status !== "blocked") return null;
   const primary = runNextMove(detail);
   const alternative = captureAlternativeMove(detail);
+  const judge = workflowJudgeRepairBlock(detail.run);
   const choices = [
+    // The dashboard draws this first, beside whatever move the run has. No typed action exists for
+    // it, so a session shows it with its reason instead of running it.
+    ...(judge ? [judgeSkipChoice(judge.persona, primary ? "alternative" : "primary")] : []),
     ...(primary ? [choiceFor(detail, primary, "primary")] : []),
     ...(alternative ? [choiceFor(detail, alternative, "alternative")] : []),
   ];

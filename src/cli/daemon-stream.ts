@@ -25,8 +25,8 @@ export interface StreamOptions {
   connectTimeoutMs: number;
   /** A stream with no bytes (not even a ping) for this long is treated as dropped. */
   idleTimeoutMs: number;
-  /** Called with the `data` of each non-empty event, in order. */
-  onData: (data: string) => void;
+  /** Called with the `data` of each non-empty event, in order. The next read waits for a returned promise. */
+  onData: (data: string) => void | Promise<void>;
 }
 
 /** Splits a server-sent-event byte stream into events; an event's `data` lines are joined by newline. */
@@ -90,7 +90,10 @@ export async function readDaemonStream(io: Pick<CliIo, "env" | "fetch">, path: s
         const { done, value } = await reader.read();
         if (done) break;
         watchdog();
-        for (const data of parser.push(decoder.decode(value, { stream: true }))) options.onData(data);
+        for (const data of parser.push(decoder.decode(value, { stream: true }))) {
+          await options.onData(data);
+          if (options.signal.aborted) break;
+        }
       }
     } catch {
       // An abort (Ctrl-C or the idle limit) and a socket reset both end the read the same way.

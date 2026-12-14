@@ -72,9 +72,9 @@ An empty result prints one line on stdout and exits 0. With no filters it reads 
 - **Rows.** The first frame is a snapshot of the list. After it, a session upsert adds or updates one row, and a removal event removes it. A session whose state becomes `ended` stays listed, marked `ended`, until the daemon drops it. A row that stops matching your filters leaves the table; a session outside them never joins. Without `--all`, a session that is already ended when it first appears is not added.
 - **Status line.** The first line reads `N sessions  filters: <filters or none>  <connection state>`. The connection state is `connected`, or `reconnecting (attempt N, retry in Ns)`.
 - **Dropped stream.** When the stream drops, or goes silent for three heartbeats, `mctl` retries after 1s, 2s, 4s and so on up to 30s. While it waits, a `STALE: not current` line sits above the table, with when it was last read, and the rows are dimmed on a terminal. A fresh snapshot on reconnect replaces the rows and clears the mark. A refusal (token, preview off) or a daemon that is not answering when the watch starts exits 1 instead of retrying.
-- **Time and size.** Relative times keep advancing between events. A terminal resize lays the table out again, and a table taller than the terminal is cut with a `+N more` line. `-o wide` and every filter apply.
+- **Time and size.** Relative times keep advancing between events. A terminal resize lays the table out again, the status, stale and overflow lines are cut to the width so none wraps, and a table taller than the terminal is cut with a `+N more` line. `-o wide` and every filter apply.
 - **Ctrl-C.** Shows the cursor, leaves the alternate screen the table was drawn on, and exits 0.
-- **Scripts.** Without a terminal (stdin or stdout not a terminal), `--watch` needs `--json`, and writes one JSON object per change, one per line, with no escape sequences. Each object is a `SessionWatchEventSchema` in `src/shared/home-dispatch-sessions.ts`: `{"type":"snapshot","sessions":[...]}` first, then `{"type":"upsert","session":{...}}`, `{"type":"remove","sessionId":"..."}`, `{"type":"leave","sessionId":"..."}` (a row stopped matching the filters) and `{"type":"reconnecting","attempt":1,"retryInMs":1000}` (rows written so far are stale until the next `snapshot`). Without `--json` and without a terminal, `--watch` is a usage error (exit 2).
+- **Scripts.** Without a terminal (stdin or stdout not a terminal), `--watch` needs `--json`, and writes one JSON object per change, one per line, with no escape sequences. Each object is a `SessionWatchEventSchema` in `src/shared/home-dispatch-sessions.ts`: `{"type":"snapshot","sessions":[...]}` first, then `{"type":"upsert","session":{...}}`, `{"type":"remove","sessionId":"..."}`, `{"type":"leave","sessionId":"..."}` (a row stopped matching the filters) and `{"type":"reconnecting","attempt":1,"retryInMs":1000}` (rows written so far are stale until the next `snapshot`). Without `--json` and without a terminal, `--watch` is a usage error (exit 2). A reader that falls behind pauses the stream until stdout drains, and a reader that closes the pipe (`| head -n 1`) ends the watch quietly and drops the daemon subscription.
 
 ### Exit codes
 
@@ -82,7 +82,7 @@ An empty result prints one line on stdout and exits 0. With no filters it reads 
 | --- | --- |
 | 0 | The list was printed, including an empty one; or a watch was ended with Ctrl-C. |
 | 1 | The daemon did not answer, refused the token, has headless mode off, or answered something this `mctl` cannot read. |
-| 2 | An unknown flag or value, an unknown state or provider, `--here` outside a repository, or `--watch` without a terminal and without `--json`. |
+| 2 | An unknown flag or value, an unknown state or provider, `--here` outside a repository (with or without `--watch`), or `--watch` without a terminal and without `--json`. |
 
 ## The shared presentation layer
 

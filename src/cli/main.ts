@@ -33,7 +33,34 @@ function withLazySignal(seam: WatchSeam): WatchSeam {
   return { ...seam, get signal() { return interruptSignal(); } };
 }
 
+/** Resolves when stdout has drained (at once when it is not backed up) or `signal` aborts. */
+function waitForDrain(signal: AbortSignal): Promise<void> {
+  if (!process.stdout.writableNeedDrain || signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const done = (): void => {
+      process.stdout.off("drain", done);
+      process.stdout.off("close", done);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    process.stdout.once("drain", done);
+    process.stdout.once("close", done);
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
+// A reader that closes the pipe (`mctl ls -w --json | head -n 1`) ends a watch quietly, which cancels
+// its daemon subscription. For any other command the error keeps its default behavior.
+process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+  if (error.code === "EPIPE" && handlersInstalled) {
+    interrupt.abort();
+    return;
+  }
+  throw error;
+});
+
 process.exitCode = await runCli(process.argv.slice(2), {
+  waitForDrain,
   stdout: (text) => void process.stdout.write(text),
   stderr: (text) => void process.stderr.write(text),
   env: process.env,
@@ -53,3 +80,6 @@ process.exitCode = await runCli(process.argv.slice(2), {
     },
   })),
 });
+
+// A watch stalled behind a reader that stopped reading must not keep the process alive after Ctrl-C.
+if (handlersInstalled && process.stdout.writableNeedDrain) process.exit(process.exitCode ?? 0);

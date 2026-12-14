@@ -602,3 +602,75 @@ test("a daemon that never accepts the connection is unreachable at start: exit 1
   assert.equal(await watchSessions(io, { ...PLAN, limits: { connectTimeoutMs: 30 } }), 1);
   assert.match(err.join(""), /did not answer/);
 });
+
+test("status, stale and overflow lines are cut to the terminal width so nothing wraps and the height count holds", async () => {
+  const rig = start(["--watch", "--repo", "a-very-long-repository-name-that-keeps-going", "--state", "working", "--state", "idle"], [GRANITE, BASALT, FLINT]);
+  rig.watch.columns = 40;
+  rig.watch.rows = 5;
+  await until(() => rig.daemon.live.length === 1, "the stream");
+  rig.watch.tick();
+  assert.ok(screen(rig).every((l) => l.length <= 40), "live frame fits");
+  rig.daemon.drop();
+  await until(() => rig.watch.waiting, "the backoff wait");
+  const stale = screen(rig);
+  assert.ok(stale.every((l) => l.length <= 40), `stale frame fits: ${JSON.stringify(stale)}`);
+  assert.ok(stale.length <= 5);
+  assert.match(stale[0]!, /…$/, "the status line was cut with an ellipsis");
+  assert.equal(await stop(rig), 0);
+
+  const crowded = start(["--watch"], [GRANITE, BASALT, FLINT]);
+  crowded.watch.columns = 60;
+  crowded.watch.rows = 4;
+  await until(() => crowded.out.some((c) => c.includes("NAME")), "the table");
+  crowded.watch.tick();
+  const lines = screen(crowded);
+  assert.equal(lines.length, 4);
+  assert.ok(lines.every((l) => l.length <= 60), JSON.stringify(lines));
+  assert.equal(await stop(crowded), 0);
+});
+
+test("a JSON reader that falls behind pauses the stream, and Ctrl-C ends the wait", async () => {
+  let release!: () => void;
+  let blocked = false;
+  const waitForDrain = (signal: AbortSignal) => {
+    if (!blocked) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      release = () => { blocked = false; resolve(); };
+      signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+  };
+  const rig = start(["--watch", "--json"], [GRANITE], { stdinIsTty: false, stdoutIsTty: false, columns: undefined, rows: undefined, waitForDrain });
+  await until(() => rig.out.length === 1, "the snapshot line");
+  blocked = true;
+  rig.daemon.sessions = [GRANITE, BASALT];
+  rig.daemon.publish();
+  await until(() => rig.out.length === 2, "the line written before the reader stalled");
+  rig.daemon.sessions = [GRANITE, BASALT, FLINT];
+  rig.daemon.publish();
+  rig.daemon.sessions = [GRANITE, FLINT];
+  rig.daemon.publish();
+  await settle();
+  assert.equal(rig.out.length, 2, "nothing more is read or written while stdout is backed up");
+  release();
+  await until(() => rig.out.length >= 4, "the queued lines after the reader caught up");
+
+  blocked = true;
+  rig.daemon.sessions = [GRANITE];
+  rig.daemon.publish();
+  await settle();
+  rig.daemon.sessions = [];
+  rig.daemon.publish();
+  assert.equal(await stop(rig), 0, "Ctrl-C ends the drain wait and the watch");
+});
+
+test("--here outside a repository under --watch is the same usage error (exit 2) as without it, printed after the screen is restored", async () => {
+  const refuse: NonNullable<CliIo["fetch"]> = async () => Response.json({ error: "not in a repository", code: "not-in-repository" }, { status: 400 });
+  const rig = start(["--watch", "--here"], [GRANITE], { fetch: refuse, cwd: "/tmp/not-a-repo" });
+  assert.equal(await rig.done, 2);
+  assert.match(rig.err.join(""), /--here needs a repository, and \/tmp\/not-a-repo is not inside one/);
+  assert.equal(rig.out.at(-1), `${ESC}[?25h${ESC}[?1049l`, "the screen was restored first");
+
+  const json = start(["--watch", "--json", "--here"], [GRANITE], { fetch: refuse, cwd: "/tmp/not-a-repo", stdinIsTty: false, stdoutIsTty: false });
+  assert.equal(await json.done, 2);
+  assert.deepEqual(json.out, []);
+});

@@ -38,6 +38,15 @@ const SPECS: readonly FlagSpec[] = [
 const STATE_CHOICES: readonly Choice[] = SESSION_ROW_STATES.map((slug) => ({ slug, label: slug.replace(/_/g, " ") }));
 const PROVIDER_CHOICES: readonly Choice<AgentType>[] = AGENT_TYPES.map((slug) => ({ slug, label: AGENT_IDENTITY[slug].label }));
 
+/** The daemon refused `--here` because the working directory is not inside a repository (a usage error, exit 2). */
+function isNotInRepository(status: number | null, body: unknown): boolean {
+  const code = typeof body === "object" && body !== null ? (body as { code?: unknown }).code : undefined;
+  return status === 400 && code === NOT_IN_REPOSITORY_CODE;
+}
+
+const notInRepositoryMessage = (cwd: string): string =>
+  `--here needs a repository, and ${cwd} is not inside one. Run it from a repository, or use --repo <name|path>`;
+
 /** The one line for an empty list: what to do next, named for the filters that emptied it. */
 function emptyLine(filters: readonly string[], all: boolean): string {
   if (filters.length > 0) return `No sessions match ${filters.join(" ")}. Drop a filter to see more${all ? "" : ", or add --all to include ended sessions"}.`;
@@ -100,15 +109,15 @@ export const command: CommandSpec = {
       if (!terminal && !json) {
         return usageError(io, "ls", "--watch needs a terminal. Add --json to write one JSON object per change", USAGE);
       }
-      return watchSessions(io, { path: `/dispatch/sessions/stream${suffix}`, filters: filterWords, wide, json, color });
+      return watchSessions(io, {
+        path: `/dispatch/sessions/stream${suffix}`, filters: filterWords, wide, json, color,
+        onRefused: (status, body) => (isNotInRepository(status, body) ? () => usageError(io, "ls", notInRepositoryMessage(io.cwd), USAGE) : null),
+      });
     }
 
     const reading = await readDaemon(io, `/dispatch/sessions${suffix}`, LS_TIMEOUT_MS);
     if (!reading.ok) {
-      const code = typeof reading.body === "object" && reading.body !== null ? (reading.body as { code?: unknown }).code : undefined;
-      if (reading.status === 400 && code === NOT_IN_REPOSITORY_CODE) {
-        return usageError(io, "ls", `--here needs a repository, and ${io.cwd} is not inside one. Run it from a repository, or use --repo <name|path>`, USAGE);
-      }
+      if (isNotInRepository(reading.status, reading.body)) return usageError(io, "ls", notInRepositoryMessage(io.cwd), USAGE);
       io.stderr(`mctl ls: ${reading.problem}\n`);
       return 1;
     }

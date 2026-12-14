@@ -33,6 +33,11 @@ export interface CliIo {
   stdoutIsTty?: boolean;
   /** The terminal's width in columns. Absent means no limit, as when stdout is a pipe. */
   columns?: number;
+  /**
+   * Resolves when stdout can take more output (at once when it is not backed up), or when `signal`
+   * aborts. A command that streams JSON waits on it so a slow reader cannot make output pile up.
+   */
+  waitForDrain?: (signal: AbortSignal) => Promise<void>;
   /** The terminal's height in rows. Absent means no limit. */
   rows?: number;
   /** What a watching command needs from the process: Ctrl-C, resizes and timers. Tests inject their own. */

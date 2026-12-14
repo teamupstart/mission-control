@@ -10,6 +10,7 @@ import { UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
 import { emitJson } from "../present/output.ts";
 import { dim, green, stripAnsi, yellow } from "../present/style.ts";
 import { clockTime, relativeTime } from "../present/time.ts";
+import { truncate } from "../present/table.ts";
 import { createWatchSeam } from "../watch-seam.ts";
 import { sessionTableLines } from "./ls-table.ts";
 import type { CliIo, WatchSeam } from "./types.ts";
@@ -44,6 +45,12 @@ export interface WatchPlan {
   color: boolean;
   /** Overrides the connect and idle limits; tests shorten them, `mctl` never sets them. */
   limits?: { connectTimeoutMs?: number; idleTimeoutMs?: number };
+  /**
+   * Maps a refusal the command reports itself (a usage error) to a function that prints it and
+   * returns the exit code; null leaves the refusal to the generic report. Called after the screen is
+   * restored, so the message is not lost with the alternate screen.
+   */
+  onRefused?: (status: number, body: unknown) => (() => number) | null;
 }
 
 const ESC = String.fromCharCode(27);
@@ -76,6 +83,7 @@ export async function watchSessions(io: CliIo, plan: WatchPlan): Promise<number>
   let connection: Connection = { state: "connecting" };
   let lastRead: number | null = null;
   let failure: string | null = null;
+  let refusal: (() => number) | null = null;
 
   const status = (): string => {
     const count = `${rows.size} ${rows.size === 1 ? "session" : "sessions"}`;
@@ -97,21 +105,23 @@ export async function watchSessions(io: CliIo, plan: WatchPlan): Promise<number>
   const frame = (): string[] => {
     const stale = connection.state === "reconnecting";
     const size = seam.size();
-    const lines = [status()];
+    // Every line but the table is cut to the width, so none wraps and the height count stays true.
+    const fit = (line: string): string => (size.columns !== undefined && stripAnsi(line).length > size.columns ? truncate(stripAnsi(line), size.columns) : line);
+    const lines = [fit(status())];
     const sorted = [...rows.values()].sort(compareSessionRows);
     if (stale) {
       const since = lastRead === null ? "" : `, last read ${relativeTime(lastRead, now())} (${clockTime(lastRead).slice(11)})`;
-      lines.push(`STALE: not current${since}`);
+      lines.push(fit(`STALE: not current${since}`));
     }
     if (sorted.length === 0) {
-      lines.push(connection.state === "live" ? "No live sessions. Waiting for one to start." : "No sessions to show.");
+      lines.push(fit(connection.state === "live" ? "No live sessions. Waiting for one to start." : "No sessions to show."));
     } else {
       const table = sessionTableLines(sorted, { wide: plan.wide, color: plan.color && !stale, now: now(), maxWidth: size.columns });
       lines.push(...(stale && plan.color ? table.map((line) => dim(stripAnsi(line))) : table));
     }
     if (size.rows !== undefined && lines.length > size.rows) {
       const hidden = lines.length - (size.rows - 1);
-      return [...lines.slice(0, Math.max(1, size.rows - 1)), `+${hidden} more, enlarge the terminal to see them`].slice(0, size.rows);
+      return [...lines.slice(0, Math.max(1, size.rows - 1)), fit(`+${hidden} more, enlarge the terminal to see them`)].slice(0, size.rows);
     }
     return lines;
   };
@@ -134,7 +144,7 @@ export async function watchSessions(io: CliIo, plan: WatchPlan): Promise<number>
         signal: run.signal,
         connectTimeoutMs: plan.limits?.connectTimeoutMs ?? WATCH_CONNECT_TIMEOUT_MS,
         idleTimeoutMs: plan.limits?.idleTimeoutMs ?? WATCH_IDLE_TIMEOUT_MS,
-        onData: (data) => {
+        onData: async (data) => {
           let parsed: ReturnType<typeof SessionStreamEventSchema.safeParse>;
           try {
             parsed = SessionStreamEventSchema.safeParse(JSON.parse(data));
@@ -165,9 +175,15 @@ export async function watchSessions(io: CliIo, plan: WatchPlan): Promise<number>
           lastRead = now();
           emit(event);
           draw();
+          // A reader that falls behind pauses the stream here instead of piling output up.
+          if (plan.json) await io.waitForDrain?.(run.signal);
         },
       });
       if (end.kind === "aborted") break;
+      if (end.kind === "refused") {
+        refusal = plan.onRefused?.(end.status, end.body) ?? null;
+        if (refusal !== null) break;
+      }
       if (end.kind === "refused" || (end.kind === "unreachable" && lastRead === null)) {
         failure = end.problem;
         break;
@@ -185,6 +201,7 @@ export async function watchSessions(io: CliIo, plan: WatchPlan): Promise<number>
     seam.signal.removeEventListener("abort", stop);
     if (!plan.json) io.stdout(LEAVE_SCREEN);
   }
+  if (refusal !== null) return refusal();
   if (failure !== null) {
     io.stderr(`mctl ls: ${failure}\n`);
     return 1;

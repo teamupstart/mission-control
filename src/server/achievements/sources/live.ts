@@ -57,15 +57,20 @@ function live(session: Session): boolean {
 
 /**
  * What the registry's sessions earn at this moment. Every working session counts, however it
- * was dispatched; a tour's own sessions never do. Command deck asks for ten working sessions, a
- * live session holding an approved control grant over others, and a running resident, together.
+ * was dispatched; a tour's own sessions never do, and nor does Copilot's, which Mission Control
+ * runs for everyone (`systemResident`). Command deck asks for ten working sessions, a live session
+ * holding an approved control grant over others, and a running resident, together.
  */
-export function concurrencyUnlocks(sessions: Iterable<Session>, tourDemo: (session: Session) => boolean): string[] {
+export function concurrencyUnlocks(
+  sessions: Iterable<Session>,
+  tourDemo: (session: Session) => boolean,
+  systemResident: (session: Session) => boolean = () => false,
+): string[] {
   let working = 0;
   let grant = false;
   let resident = false;
   for (const session of sessions) {
-    if (!live(session) || tourDemo(session)) continue;
+    if (!live(session) || tourDemo(session) || systemResident(session)) continue;
     if (session.state === "working") working += 1;
     if (session.sessionControlEnabled === true) grant = true;
     if (session.task?.kind === "resident") resident = true;
@@ -93,8 +98,11 @@ function followConcurrency(context: AchievementSourceContext): void {
     }
     return known;
   };
+  // Copilot's task carries the mark the dashboard's fleet surfaces leave it out by.
+  const systemResident = (session: Session): boolean =>
+    !!session.task?.id && context.task(session.task.id)?.systemResident === true;
   const unlock = unlockOnce(context);
-  const evaluate = () => unlock(concurrencyUnlocks(sessions.values(), tourDemo));
+  const evaluate = () => unlock(concurrencyUnlocks(sessions.values(), tourDemo, systemResident));
   for (const session of context.sessions()) sessions.set(session.id, session);
   evaluate();
   context.subscribe((event: ServerEvent) => {

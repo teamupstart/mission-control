@@ -8,9 +8,14 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { startGuidanceHttp } from "./fixtures/fake-guidance-mcp.mjs";
 import { deferred } from "./helpers/deferred.ts";
+import { managedClaudeDropsStdioServer } from "./helpers/managed-agent-policy.ts";
 import { tempDir } from "./temp-root.mjs";
 
-test("Copilot's installed Claude Code hook stops a native MCP call before execution on a daily wake", { timeout: 45_000 }, async t => {
+test("Copilot's installed Claude Code hook stops a native MCP call before execution on a daily wake", {
+  timeout: 45_000,
+  // Machine policy, not product behaviour: CI runs this on Linux, where no managed policy applies.
+  skip: managedClaudeDropsStdioServer("mission-control") ?? false,
+}, async t => {
   const root = realpathSync(tempDir("copilot-claude-"));
   const cwd = join(root, "resident");
   const config = join(root, ".claude");

@@ -148,6 +148,25 @@ export async function residentHarnessUnavailable(
 }
 
 /**
+ * Why no harness can start a run of these settings right now, or null when one can: the primary,
+ * and while `fallbackEnabled` its `harness-unavailable` fallback too. The same checks a launch
+ * makes (`residentHarnessUnavailable`), asked before anything is reserved, so a resident that
+ * cannot run is not launched only to fail. Never throws.
+ */
+export async function residentHarnessesUnavailable(
+  settings: Pick<ResidentProfileRevision, "execution">,
+  availability: ResidentHarnessAvailability,
+  fallbackEnabled: boolean,
+): Promise<string | null> {
+  const primary = await residentHarnessUnavailable(settings.execution.agent, availability);
+  if (!primary) return null;
+  const fallback = fallbackEnabled ? residentFallbackFor(settings.execution, "harness-unavailable") : null;
+  if (!fallback) return primary;
+  const other = await residentHarnessUnavailable(fallback.agent, availability);
+  return other ? `${primary}, and its fallback ${other}` : null;
+}
+
+/**
  * Which execution a launch of these settings takes. The primary, unless the preview is on, the
  * profile's fallback answers `harness-unavailable`, and the primary harness is missing or
  * signed out.

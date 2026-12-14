@@ -416,7 +416,7 @@ export function CopilotConsole({ session, run, onOpenSettings, sidekick = null }
           tip={local.pendingTip !== null}
           dock={effective.dock}
           fallback={run?.fallback ? copilotModelChip(run, null)!.text : null}
-          paused={session === null && status?.stoppedReason ? status.stoppedReason : null}
+          paused={session === null ? status?.stoppedReason ?? status?.unavailableReason ?? null : null}
         />
         <div id={announceId} className="sr-only" aria-live="polite">{announcement}</div>
       </>
@@ -866,6 +866,24 @@ function SupervisorState({ status, onTryAgain }: { status: CopilotStatus | null;
   }
   if (status && !status.enabled) {
     return <div className="copilot-state" role="status"><p className="copilot-state-title">Copilot is turned off</p></div>;
+  }
+  if (status?.unavailableReason) {
+    return (
+      <div className="copilot-state" role="status">
+        <p className="copilot-state-title">Copilot is paused</p>
+        <p className="copilot-state-detail">It cannot start: {status.unavailableReason}.</p>
+        <p className="copilot-state-detail">
+          Copilot needs Claude Code installed and signed in. Set it up in{" "}
+          <Tooltip label="Open Settings > Setup to check Claude Code and Codex">
+            <a href="#/settings/setup">Settings &gt; Setup</a>
+          </Tooltip>
+          . Copilot checks again on its own every 15 minutes and whenever Setup checks this machine.
+        </p>
+        <Tooltip label="Check again and start Copilot">
+          <button type="button" className="btn" onClick={onTryAgain}>Try again</button>
+        </Tooltip>
+      </div>
+    );
   }
   const restarting = status !== null && (status.waitingForIdle === "restart" || status.failures > 0 || status.runId !== null);
   return (

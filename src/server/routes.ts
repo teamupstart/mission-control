@@ -10594,7 +10594,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // side. Each response still gets its own snapshot token, and a read after the round settles
   // probes again.
   app.get("/api/setup/checks", async (c) => {
-    setupRound ??= setupChecksView(setupDeps ?? defaultSetupDeps()).finally(() => { setupRound = null; });
+    setupRound ??= setupChecksView(setupDeps ?? defaultSetupDeps()).finally(() => {
+      setupRound = null;
+      // A Copilot paused because no harness could run it checks again once Setup has looked.
+      deps.copilot?.harnessesChecked();
+    });
     return c.json(setupSnapshots.issue(await setupRound));
   });
 

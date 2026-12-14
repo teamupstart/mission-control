@@ -77,6 +77,7 @@ export async function readDaemonStream(io: Pick<CliIo, "env" | "fetch">, path: s
         response.json().catch(() => null),
         new Promise<null>((resolve) => { setTimeout(() => resolve(null), options.connectTimeoutMs).unref?.(); }),
       ]);
+      if (options.signal.aborted) return { kind: "aborted" };
       return { kind: "refused", problem: refusalProblem(response.status, body), status: response.status, body };
     }
     if (!response.body) return { kind: "closed" };

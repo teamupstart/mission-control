@@ -10,7 +10,7 @@ import { UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
 import { emitJson } from "../present/output.ts";
 import { dim, green, stripAnsi, yellow } from "../present/style.ts";
 import { clockTime, relativeTime } from "../present/time.ts";
-import { truncate } from "../present/table.ts";
+import { displayWidth, truncate } from "../present/table.ts";
 import { createWatchSeam } from "../watch-seam.ts";
 import { sessionTable } from "./ls-table.ts";
 import type { CliIo, WatchSeam } from "./types.ts";
@@ -108,7 +108,7 @@ export async function watchSessions(io: CliIo, plan: WatchPlan): Promise<number>
     const stale = connection.state === "reconnecting";
     const size = seam.size();
     // Every line but the table is cut to the width, so none wraps and the height count stays true.
-    const fit = (line: string): string => (size.columns !== undefined && stripAnsi(line).length > size.columns ? truncate(stripAnsi(line), size.columns) : line);
+    const fit = (line: string): string => (size.columns !== undefined && displayWidth(stripAnsi(line)) > size.columns ? truncate(stripAnsi(line), size.columns) : line);
     const lines = [fit(status())];
     const sorted = [...rows.values()].sort(compareSessionRows);
     if (stale) {
@@ -184,6 +184,11 @@ export async function watchSessions(io: CliIo, plan: WatchPlan): Promise<number>
         },
       });
       if (end.kind === "aborted") break;
+      if (end.kind === "closed" && lastRead === null) {
+        // The daemon accepted the connection and ended it before any sessions: a startup failure, not a drop.
+        failure = "the daemon closed the event stream before it sent any sessions (run `mctl doctor`)";
+        break;
+      }
       if (end.kind === "refused") {
         refusal = plan.onRefused?.(end.status, end.body) ?? null;
         if (refusal !== null) break;

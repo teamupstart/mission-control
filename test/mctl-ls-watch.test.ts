@@ -1,7 +1,10 @@
 // `mctl ls --watch`: the table kept on screen from the daemon's session stream. The CLI runs through
 // its injectable IO, fetch and watch seams against a fake daemon whose stream frames come from the
 // real row builder and the real per-connection diff (`diffSessionStream`), so what a frame means is
-// the daemon's, not the test's. No timers, signals or sockets are real.
+// the daemon's, not the test's. Timers, signals and sockets are fakes, except in the tests at the end
+// of the file ("goes silent", "reset the idle watchdog", "never accepts", "never finishes", "slow to
+// drain"): they run `readDaemonStream`'s real idle and connect timers with shortened limits, and leave
+// wide margins so a loaded runner cannot make them flaky.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runCli } from "../src/cli/index.ts";
@@ -587,13 +590,13 @@ test("bytes arriving, even only pings, reset the idle watchdog", async () => {
   const daemon = new FakeDaemon([GRANITE]);
   const watch = new FakeWatch();
   const { io, out } = terminalIo(daemon, watch, { now: NOW });
-  const done = watchSessions(io, { ...PLAN, limits: { idleTimeoutMs: 120 } });
+  const done = watchSessions(io, { ...PLAN, limits: { idleTimeoutMs: 300 } });
   await until(() => daemon.live.length === 1 && out.some((c) => c.includes("Granite")), "the table");
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 8; i++) {
     await sleepFor(50);
     daemon.send(daemon.live[0]!, "event: ping\ndata: \n\n");
   }
-  assert.equal(watch.waiting, false, "250ms of pings never reached the 120ms limit");
+  assert.equal(watch.waiting, false, "400ms of pings never reached the 300ms limit");
   assert.match(screen({ out })[0]!, /connected$/);
   watch.interrupt.abort();
   assert.equal(await done, 0);
@@ -725,9 +728,9 @@ test("a consumer that is slow to drain does not trip the idle watchdog or force 
   const clock = { now: NOW };
   const { io, out } = terminalIo(daemon, watch, clock, { stdinIsTty: false, stdoutIsTty: false, waitForDrain });
   blocked = true;
-  const done = watchSessions(io, { ...PLAN, json: true, limits: { idleTimeoutMs: 40 } });
+  const done = watchSessions(io, { ...PLAN, json: true, limits: { idleTimeoutMs: 200 } });
   await until(() => out.length === 1, "the snapshot line, then a stalled reader");
-  await sleepFor(150);
+  await sleepFor(600);
   assert.equal(watch.waiting, false, "the stalled reader did not look like a dropped stream");
   assert.equal(daemon.connections.length, 1, "no second connection");
   release();
@@ -738,4 +741,42 @@ test("a consumer that is slow to drain does not trip the idle watchdog or force 
   assert.deepEqual(out.map((l) => SessionWatchEventSchema.parse(JSON.parse(l)).type), ["snapshot", "upsert"]);
   watch.interrupt.abort();
   assert.equal(await done, 0);
+});
+
+test("a stream that closes before its first snapshot is a startup failure: exit 1 with the terminal restored", async () => {
+  const daemon = new FakeDaemon([GRANITE]);
+  const watch = new FakeWatch();
+  const empty: NonNullable<CliIo["fetch"]> = async () => new Response(new ReadableStream<Uint8Array>({ start: (c) => c.close() }), { status: 200 });
+  const { io, out, err } = terminalIo(daemon, watch, { now: NOW }, { fetch: empty });
+  assert.equal(await watchSessions(io, { ...PLAN }), 1);
+  assert.match(err.join(""), /closed the event stream before it sent any sessions/);
+  assert.equal(out.at(-1), `${ESC}[?25h${ESC}[?1049l`);
+  assert.deepEqual(watch.sleeps, [], "it did not enter a reconnect loop");
+});
+
+test("Ctrl-C while a refusal body is still pending exits 0, not 1", async () => {
+  const daemon = new FakeDaemon([GRANITE]);
+  const watch = new FakeWatch();
+  const stalled: NonNullable<CliIo["fetch"]> = async (_url, init) => {
+    const body = new ReadableStream<Uint8Array>({ start: (c) => { init?.signal?.addEventListener("abort", () => c.error(new DOMException("aborted", "AbortError")), { once: true }); } });
+    return new Response(body, { status: 404 });
+  };
+  const { io } = terminalIo(daemon, watch, { now: NOW }, { fetch: stalled });
+  const done = watchSessions(io, { ...PLAN });
+  await settle();
+  watch.interrupt.abort();
+  assert.equal(await done, 0);
+});
+
+test("a status line of wide characters is cut by terminal cells, not code units", async () => {
+  const wide = "界".repeat(30);
+  const rig = start(["--watch", "--repo", wide], [GRANITE]);
+  rig.watch.columns = 80;
+  await until(() => rig.daemon.live.length === 1, "the stream");
+  rig.watch.tick();
+  const status = screen(rig)[0]!;
+  const cells = [...status].reduce((sum, ch) => sum + (/[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\uff00-\uff60]/.test(ch) ? 2 : 1), 0);
+  assert.ok(cells <= 80, "the status line is " + cells + " cells wide");
+  assert.match(status, /…$/);
+  assert.equal(await stop(rig), 0);
 });

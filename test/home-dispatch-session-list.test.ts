@@ -244,3 +244,63 @@ test("a failing needs-you fold leaves the list readable, with no row marked", as
     registry.sessionsNeedingYou = real;
   }
 });
+
+test("a registered home session reads only its own repository, in the list and in the stream, including later changes", async () => {
+  setFlag(true);
+  const { openDb } = await import("../src/server/db.ts");
+  const { SessionStreamEventSchema } = await import("../src/shared/home-dispatch-sessions.ts");
+  openDb().prepare(
+    "INSERT OR REPLACE INTO home_dispatch_sessions (session_id, harness, cwd, repo_root, started_at) VALUES (?, ?, ?, ?, ?)",
+  ).run("home-a", "claude", repoA, repoA, Date.now());
+  const mod = { host: "127.0.0.1:7317", "x-harness-token": ensureToken() };
+
+  const list = await app.request("/dispatch/sessions?session=home-a&all=1", { headers: mod });
+  assert.equal(list.status, 200);
+  const rows = ((await list.json()) as { sessions: { name: string; repoRoot?: string }[] }).sessions;
+  assert.ok(rows.length > 0 && rows.every((r) => r.repoRoot === repoA), "only repository A rows: " + JSON.stringify(rows.map((r) => r.name)));
+  assert.ok(!rows.some((r) => r.name === "asking-session"), "repository B's session is absent");
+
+  const res = await app.request("/dispatch/sessions/stream?session=home-a", { headers: mod });
+  assert.equal(res.status, 200);
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const next = async () => {
+    for (;;) {
+      const end = buffer.indexOf("\n\n");
+      if (end !== -1) {
+        const block = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        const data = block.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("");
+        if (data) return SessionStreamEventSchema.parse(JSON.parse(data));
+        continue;
+      }
+      const { value, done } = await reader.read();
+      assert.equal(done, false);
+      buffer += decoder.decode(value, { stream: true });
+    }
+  };
+  const extra = [
+    mkSession({ id: "s-b-new", name: "b-new", state: "working", agent: "claude", repoRoot: repoB, lastActivity: 8000 }),
+    mkSession({ id: "s-a-new", name: "a-new", state: "working", agent: "claude", repoRoot: repoA, lastActivity: 8001 }),
+  ];
+  try {
+    const first = await next();
+    assert.ok(first.type === "snapshot" && first.sessions.every((r) => r.repoRoot === repoA));
+    seeded.push(...extra);
+    registry.registerSdkSession({ id: "sdk:scope-nudge", agent: "claude", name: "n", cwd: "/repo/n", agentSessionId: "conv:n" });
+    const seen: string[] = [];
+    for (;;) {
+      const event = await next();
+      if (event.type === "upsert") {
+        seen.push(event.session.name);
+        assert.equal(event.session.repoRoot, repoA, "a later update is still repository A only");
+        if (event.session.name === "a-new") break;
+      }
+    }
+    assert.ok(!seen.includes("b-new"), "repository B's new session never arrives");
+  } finally {
+    seeded.splice(seeded.length - extra.length, extra.length);
+    await reader.cancel();
+  }
+});

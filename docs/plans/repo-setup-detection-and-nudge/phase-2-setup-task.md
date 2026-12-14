@@ -24,7 +24,7 @@ Not here: any dashboard component (phase 3), any `src/modv2/` file (phase 4), th
 - **Running `gh`.** The lookup follows `src/server/pr.ts`'s runner and timeout style, but lists every open pull request once (plan 4.3 step 4).
 - **Branch names and tracked pull requests.** `slugify` (`src/server/dispatcher.ts`) gives the setup branch prefix, and `primaryRepoPrForTask` (`src/server/db.ts`) is why the candidates come from phase 1's `unmergedPrUrlsForTask` (plan 4.2 and 4.3 step 4).
 - **Pull Request stage.** The `pull_request` session action (`src/server/workflows/manager.ts`) reads `readUnchangedRepository`, the seam for R8's check (plan 4.3).
-- **Workflow default.** `taskDefaultWorkflowId` (`src/shared/task.ts`), the `pull_request` stage kind (`src/shared/workflow.ts`) and `NO_MISTAKES_REVIEW_WORKFLOW_ID` (`src/shared/builtin-workflow.ts`), as plan 4.3 step 6 uses them.
+- **Workflow default.** The `pull_request` stage kind is in `src/shared/workflow.ts`; plan 4.3 step 6 names the default and built-in workflow ids.
 - **Empty diff.** Foreman's empty-diff rule (`src/server/foreman/worker.ts`) is why every setup pull request changes a file the skill writes (plan 4.3 step 4).
 - **Launch refusals.** A throw in `dispatch` (`src/server/dispatcher.ts`), beside the pinned base and planning-skill resolution, lands the task in `failed` with the reason on its card; `TaskManager.dispatch`'s door (`src/server/tasks.ts`) leaves it in the backlog (plan 4.3's refusal table).
 - **Inherited from phase 1.** Every name and shape in `src/shared/repo-setup.ts` (including `REPO_SETUP_TASK_LABEL` and `REPO_SETUP_PR_MARKER`), the `outcome` vocabulary, `repoSetupReceipt`, `repo_setup_changed`, `isRepoSetupTask`, `openPreviousSetupRun`, and the `repo_setup_tasks` table, which this phase is the only writer of.
@@ -55,7 +55,7 @@ Not here: any dashboard component (phase 3), any `src/modv2/` file (phase 4), th
 
 - No migration: phase 1 created `repo_setup_tasks`. This phase writes one row per filed setup task and emits the existing event.
 - No new route. `start` changes from 503 to the shapes phase 1 declared.
-- The stage check and the launch recheck apply only to tasks recorded as setup tasks; every other `pull_request` action and every other launch and every other requeue behaves as today.
+- The stage check and the launch recheck apply only to tasks recorded as setup tasks; every other `pull_request` action, launch and requeue behaves as today.
 - Tasks are ordinary `ship` tasks with a label, so an older build shows them as normal tasks.
 
 ## 7. Tests and verification
@@ -116,5 +116,5 @@ All exit criteria in plan section 6.2. Phases 3 and 4 rebase onto this merge bef
 
 ## 10. Cross-phase audit record
 
-- 2026-12-13, Plan Validation repair rounds 1 to 26, each recorded in `phased-plan.md` section 2: they changed sections 1 and 4, steps 1 to 8 (lookup, filer and its lock, stage checks, launch recheck, status events, docs), the tests in section 7 and the handoff in section 9. The steps above are the current text.
+- 2026-12-13, Plan Validation repair rounds 1 to 27, each recorded in `phased-plan.md` section 2: they changed sections 1, 4 and 6, steps 1 to 8 (lookup, filer and its lock, stage checks, launch recheck, status events, docs), the tests in section 7 and the handoff in section 9. The steps above are the current text.
 - 2026-12-14, decision D8 (review `6598bdda-1000-4849-bf92-de06fdae6d7a`): v1 is GitHub only; the refusal in steps 2 and 5 is that decision.

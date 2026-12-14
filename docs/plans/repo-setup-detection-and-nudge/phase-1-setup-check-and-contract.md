@@ -54,7 +54,7 @@ Not here: filing the setup task and the `start` choice (phase 2), any dashboard 
 ## 6. Data, API and compatibility
 
 - Additive only. An older v2 mod ignores the new optional block; an older daemon omits it. The route table grows by one entry.
-- The migration creates an empty table; downgrade leaves it unread.
+- The migration creates two empty tables; downgrade leaves them unread.
 - `facts-stale` is in the tuple but never produced (D6).
 - The gatherer's shaping behavior and the standards reader do not change; moving the tree helpers is a refactor.
 
@@ -92,4 +92,4 @@ All exit criteria in plan section 6.1, plus: the contract commit is separate and
 
 ## 10. Cross-phase audit record
 
-- 2026-12-13, Plan Validation repair rounds 1 to 10, 14 to 16 and 24 to 26, each recorded in `phased-plan.md` section 2: they changed section 4 and steps 2 (contract), 3 (check), 4 (migration), 5 (state and readers), 6 (routes), 9 (home route) and 12 (docs), and the tests in section 7. The steps above are the current text.
+- 2026-12-13, Plan Validation repair rounds 1 to 10, 14 to 16 and 24 to 27, each recorded in `phased-plan.md` section 2: they changed sections 4 and 6 and steps 2 (contract), 3 (check), 4 (migration), 5 (state and readers), 6 (routes), 9 (home route) and 12 (docs), and the tests in section 7. The steps above are the current text.

@@ -142,6 +142,22 @@ export function parseLabelInput(raw: string): string[] {
   return normalizeLabels(raw.split(/[,\n]/));
 }
 
+/** New labels need a spoken label request and a corresponding whole phrase.
+ * Keep earlier labels unless the speaker asked to remove or replace them. */
+export function voiceLabelInput(current: string, proposed: string, speech: string): string | undefined {
+  const request = /\b(?:labels?|tags?)\b([\s\S]*)/iu.exec(speech);
+  if (!request) return;
+  const words = (text: string) => " " + text.toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, " ").trim() + " ";
+  const spoken = words(request[1]!);
+  const next = parseLabelInput(proposed);
+  const existing = parseLabelInput(current);
+  if (next.some(label => !existing.includes(label) &&
+    (!words(label).trim() || !spoken.includes(words(label))))) return;
+  if (/\b(?:clear|remove|delete|replace|change|instead|only)\b/i.test(speech)) return next.join(", ");
+  if (!next.length) return;
+  return parseLabelInput([...existing, ...next].join(", ")).join(", ");
+}
+
 /** The Grill me first pin a task holds, as the form reads it: none on a kind that lacks it. */
 function grillFirstPin(task: Task): boolean | undefined {
   return isGrillFirstTaskKind(task.kind) ? task.grillFirst ?? false : undefined;

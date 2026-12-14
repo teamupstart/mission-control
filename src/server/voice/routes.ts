@@ -1,4 +1,4 @@
-import { OpenCardsSchema, VOICE_CALIBRATING_HEADER, VOICE_CONFIRM_FOCUS_HEADER, VOICE_CARDS_EARLIEST_HEADER, VOICE_CARDS_OBSERVED_HEADER, VOICE_FOCUS_TIME_HEADER, VOICE_MONOTONIC_TIME_HEADER, VOICE_OBSERVATION_ID_HEADER, VOICE_REPORT_REVISION_HEADER } from "@shared/voice-answers.ts";
+import { OpenCardsSchema, VOICE_DASHBOARD_CONFIRM_MS, VOICE_CALIBRATING_HEADER, VOICE_CONFIRM_FOCUS_HEADER, VOICE_CARDS_EARLIEST_HEADER, VOICE_CARDS_OBSERVED_HEADER, VOICE_FOCUS_TIME_HEADER, VOICE_MONOTONIC_TIME_HEADER, VOICE_OBSERVATION_ID_HEADER, VOICE_REPORT_REVISION_HEADER } from "@shared/voice-answers.ts";
 import type { VoiceQuestions } from "./questions.ts";
 import { desktopVoiceVerifier } from "./desktop-verifier.ts";
 import { verifySupervisorReport, VOICE_SUPERVISOR_PROOF_HEADER } from "./supervisor-auth.ts";
@@ -10,6 +10,9 @@ import { focusBackgroundLine, focusConfirmationLine } from "@shared/voice-focus-
 import { z } from "zod";
 import { isUnaddressedInboxCommand, TYPED_CAPTURE_PREFIX, VoiceListenerUtteranceSchema, VoiceUtteranceSchema, type VoiceCard, type VoiceUtterance } from "@shared/voice-routing.ts";
 import { VoiceRouter, type VoiceDeliverer } from "./router.ts";
+import { VoiceFormExchange } from "@shared/voice-form-targets.ts";
+import { VoiceFormOwner } from "./form-owner.ts";
+import { voiceFormConversations } from "./form-conversation.ts";
 import { VoiceHeardLog } from "./heard-log.ts";
 import { heardLogQueryRequested, HeardLogQuerySchema } from "@shared/voice-heard-log.ts";
 import { defaultVoiceDecider, type VoiceDecider } from "./decide.ts";
@@ -29,7 +32,7 @@ import { trustedLoopbackJsonRequest } from "../loopback.ts";
 import { createMiddleware } from "hono/factory";
 import {
   heardCaptureMode,
-  VOICE_FLAG,
+  VOICE_FLAG, VOICE_FORM_FILL_FLAG,
   VOICE_BACKENDS,
   VOICE_CAPTURE_LOCK_HEADER, VOICE_CAPTURE_PID_HEADER,
   VOICE_CAPTURE_END_HEADER,
@@ -722,6 +725,53 @@ export function registerVoiceUtteranceRoutes(
         voiceStateStore.speech.open("confirmation", line, null);
       },
     }, open => voiceStateStore.setCancelWindowOpen(open), deadlineUs => voiceStateStore.beginOnsetWindow(deadlineUs));
+  // The subscriber runs synchronously inside finishFormCapture. The fresh
+  // dictation probe wins even if the DOM focus report has not arrived yet.
+  let finalHasEditor = false;
+  if (questions?.requestForm) {
+    const enabled = () => featureEnabled(VOICE_FLAG) && featureEnabled(VOICE_FORM_FILL_FLAG);
+    const owner = router.formOwner = new VoiceFormOwner({
+      enabled: () => enabled() && !["off", "unavailable", "muted"].includes(voiceStateStore.state().mode),
+      current: () => router.openCards.current,
+      protected: text => router.formSpeechProtected(text),
+      editorClaimed: () => finalHasEditor || router.formEditorClaimed(),
+      async confirm(windowId) {
+        const [field, focused] = await Promise.all([
+          router.resolveDictation(),
+          router.openCards.confirmFocus(windowId, questions.confirmFocus, AbortSignal.timeout(VOICE_DASHBOARD_CONFIRM_MS)),
+        ]);
+        return field === undefined && focused;
+      },
+      request: questions.requestForm,
+      open: scope => voiceFormConversations.open(scope),
+    });
+    let unsubscribe: (() => void) | undefined;
+    let updating = false;
+    const sync = () => {
+      if (updating) return;
+      updating = true;
+      try {
+        owner.reconcile();
+        if (enabled()) {
+          // The bounded capture ledger retires its subscription on overflow.
+          if (!voiceStateStore.formCaptureActive) unsubscribe = voiceStateStore.subscribeFormCapture(update => owner.receive(update));
+        } else {
+          unsubscribe?.();
+          unsubscribe = undefined;
+        }
+      } finally { updating = false; }
+    };
+    const stop = voiceStateStore.onChange(sync);
+    router.stopFormCapture = () => { stop(); owner.dispose(); unsubscribe?.(); };
+    sync();
+    app.post("/api/voice/forms", gate, requireFeature(VOICE_FORM_FILL_FLAG), limitBody, async c => {
+      if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
+      const parsed = await parseBody(c, VoiceFormExchange);
+      if (!parsed.ok) return parsed.res;
+      const result = owner.exchange(parsed.data);
+      return result ? c.json(result) : c.json({ error: "Expired form request." }, 409);
+    });
+  }
   // The text of what voice heard, kept on this machine while Settings > Voice keeps the log on.
   const heardLog = new VoiceHeardLog({
     enabled: () => getVoiceConfig().heardLog,
@@ -838,7 +888,8 @@ export function registerVoiceUtteranceRoutes(
       if (!kind) return c.json({ accepted: false });
       // Reserve a possible spoken cancel at receipt, before the focus round trip. A held capture
       // reports its transcript only after key-up, so its reservation lasts the whole hold.
-      router.speechStarted(key, speechStartUs, { held: kind !== "current", direct: kind === "direct" });
+      router.speechStarted(key, speechStartUs, { held: kind !== "current", direct: kind === "direct",
+        formKey: router.formOwner && voiceStateStore.formCaptureId(owner, revision, speechStartUs) });
       // Sherpa reports quiet and audio in order through its transcript endpoint.
       if (voiceStateStore.routingState().backend !== "sherpa-onnx") {
         voiceStateStore.reportTranscript(owner, revision, { phase: "audio", onset: parsed.data.speechStartUs });
@@ -1003,8 +1054,17 @@ export function registerVoiceUtteranceRoutes(
       const state = voiceStateStore.routingState();
       const utterance = corrected(state);
       const formOnset = c.req.header(VOICE_FORM_ONSET_HEADER);
-      if (state.backend === utterance.backend &&
-          voiceStateStore.finishFormCapture(owner, submitted, onsetUs, utterance.id, utterance.text, release, formOnset)) {
+      finalHasEditor = !!dictation;
+      try {
+        if (state.backend === utterance.backend &&
+            voiceStateStore.finishFormCapture(owner, submitted, onsetUs, utterance.id, utterance.text, release, formOnset)) {
+          return c.json({ accepted: true });
+        }
+      } finally { finalHasEditor = false; }
+      // A retired form stream can no longer publish finals. Its claims still
+      // exclude ordinary routing, including after opting out mid-capture.
+      if (router.formOwner && (router.formOwner.claimed(voiceStateStore.formCaptureId(owner, submitted, onsetUs ?? utterance.id)) ||
+          (formOnset && router.formOwner.claimed(voiceStateStore.formCaptureId(owner, submitted, Number(formOnset)))))) {
         return c.json({ accepted: true });
       }
       if (!heldBeforeRelease && onsetUs !== undefined) {

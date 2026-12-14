@@ -1,6 +1,6 @@
 import { ENTERPRISE_PACKAGES_FLAG } from "./enterprise-packages.ts";
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
-import { VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
+import { VOICE_FORM_FILL_FLAG, VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
 import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPEAKER_OVERLAY_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
@@ -433,6 +433,17 @@ export const FEATURE_FLAGS = [
     sessionSetting: "read-write",
     keywords: ["voice", "call sign", "filler", "noise", "um", "prefix", "dropped", "unrouted", "opening name",
       "first five words", "phantom", "push-to-talk", "who is this for"],
+  },
+  {
+    id: VOICE_FORM_FILL_FLAG,
+    label: "Voice form fill",
+    description:
+      "Requires Voice addressing. Say “Dispatch” outside an editor to fill a single task. On pauses, model providers can receive " +
+      "your speech, task description, labels, kind and repository choices. Opening and send commands stay local. Submit manually.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can consent to sharing draft fields and speech with model providers.",
+    keywords: ["voice", "dispatch", "form", "fill", "dictation", "draft"],
   },
   {
     id: VOICE_CARD_FILL_FLAG,

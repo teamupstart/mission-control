@@ -46,6 +46,9 @@ export const VOICE_PREFIX_RECOVERY_FLAG = "voice-prefix-recovery" as const;
  */
 export const VOICE_CARD_FILL_FLAG = "voice-card-fill" as const;
 
+/** Explicit permission to fill registered forms while Voice is on. */
+export const VOICE_FORM_FILL_FLAG = "voice-form-fill" as const;
+
 /**
  * Voiced audio an Always-on phrase must hold before its first live preview, while
  * `VOICE_FIRST_PREVIEW_HOLD_FLAG` is on. 300 ms is the knee the phantom-filler scout measured:

@@ -7,6 +7,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Resident names on cards](residents.md#finding-a-resident) (`resident-card-names`),
 [Resident model fallback](residents.md#model-fallback-preview) (`resident-model-fallback`),
 [Voice addressing](voice.md) (`voice`),
+[Voice form fill](voice.md#voice-form-fill-preview) (`voice-form-fill`),
 [Voice first-preview hold](voice.md#first-preview-hold-preview) (`voice-first-preview-hold`),
 [Voice prefix recovery](voice.md#prefix-recovery-preview) (`voice-prefix-recovery`) and
 [Voice card fill without a name](voice.md#card-fill-without-a-name-preview) (`voice-card-fill`) and
@@ -47,6 +48,11 @@ See [Pull Request workflow phases](workflows.md#pull-request-actions).
 
 **Enterprise package recommendations** (`enterprise-packages`) lists packages under each coding
 agent in Setup. Organizations can deploy their own [JSON catalog](enterprise-packages.md).
+
+**Voice form fill** needs Voice addressing and an explicit choice on its own switch.
+Enable all and Alpha updates leave it off. Only the operator can opt in to sending speech,
+the four eligible Dispatch fields and available choices to model providers. Turning off either
+flag stops active filling in every window and leaves the draft available for manual editing.
 
 ## What's new cards
 

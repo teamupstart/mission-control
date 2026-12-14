@@ -265,3 +265,21 @@ test("the maximum config fits the reconnect/event budget", () => {
   assert.deepEqual(resolveFeatureFlags(next, definitions), { "preview-one": true, "shipped-one": true });
   assert.deepEqual(next.overrides, { unknown: false });
 });
+
+test("Voice form fill requires its own on choice even with Enable all or cleared off overrides", () => {
+  const id = "voice-form-fill";
+  const flag = registry.FEATURE_FLAGS.find(flag => flag.id === id);
+  assert.equal(flag?.optIn, true);
+  assert.equal(flag?.stage, "preview");
+  assert.match(flag!.sessionSetting, /Only the operator/);
+  for (const enableAll of [false, true]) {
+    for (const value of [undefined, false, true]) {
+      const config: FeatureFlagsConfig = { enableAll, overrides: value === undefined ? {} : { [id]: value } };
+      assert.equal(resolveFeatureFlag(id, config), value === true);
+    }
+  }
+  const cleared = applyFeatureFlagIntent({ enableAll: true, overrides: { [id]: false } },
+    { kind: "master", enabled: true, enableDisabled: true });
+  assert.ok(cleared.ok);
+  assert.equal(resolveFeatureFlag(id, cleared.config), false);
+});

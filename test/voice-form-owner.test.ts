@@ -399,6 +399,22 @@ test("Dispatch accepts capture 64 and retires on capture 65 without another prov
   assert.equal(capture(66, "follow up"), false);
 });
 
+test("a pending terminal instruction respects protected speech and reserves other captures through final", async t => {
+  const r = rig(t, true);
+  assert.ok(r.send("Dispatch help"));
+  await setImmediate();
+  r.acknowledge(r.take());
+  r.acknowledge(r.take());
+  await setImmediate();
+  assert.equal(r.send("Steve hello", "words", 1, "addressed"), false);
+  assert.equal(r.owner.claimed("addressed"), false);
+  assert.ok(r.send("follow up", "words", 1, "pending"));
+  assert.ok(r.owner.claimed("pending"));
+  assert.equal(r.take().kind, "manual");
+  assert.ok(r.send("follow up", "final", 2, "pending"));
+  assert.equal(r.send("fresh phrase", "final", 1, "fresh"), false);
+});
+
 test("provider exhaustion offers manual completion then disposes", async t => {
   const r = rig(t, true);
   r.send("Dispatch help");

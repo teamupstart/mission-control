@@ -222,6 +222,58 @@ test("retracting a Kind preview restores After work and agent overrides", async 
   await expect(effort).toHaveValue("high");
 });
 
+test("a manual model choice during a Kind preview keeps its agent on rewind", async ({ dashboard: page, daemon }) => {
+  const saved = await page.request.put(daemon.baseURL + "/api/harnesses/config", {
+    data: { kindDefaults: { scout: { agent: "codex", model: null, effort: null } } },
+  });
+  expect(saved.ok()).toBe(true);
+  const ready = offered(page);
+  const listener = await activityListener(daemon);
+  await ready;
+  await listener.activity("words", "Dispatch");
+  const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+  await expectContentClearsBorder(dialog);
+  const agent = dialog.getByRole("combobox", { name: "Agent", exact: true });
+  const model = dialog.getByRole("combobox", { name: "Model", exact: true });
+  await expect(agent).toHaveValue("claude");
+  const preview = waitForFormSnapshot(page, "kind", "scout");
+  await listener.activity("words", "Dispatch kind scout");
+  await listener.activity("pause");
+  await preview;
+  await expect(agent).toHaveValue("codex");
+  const [chosen] = await model.selectOption({ index: 1 });
+  expect(chosen).toBeTruthy();
+  await listener.final("Dispatch");
+  await expect(dialog.getByLabel("Kind")).toHaveValue("ship");
+  await expect(agent).toHaveValue("codex");
+  await expect(model).toHaveValue(chosen!);
+});
+
+test("voice opening exits an active Guided picker on a mounted Dispatch draft", async ({ dashboard: page, daemon }) => {
+  const ready = offered(page);
+  const listener = await beListener(daemon);
+  try {
+    await ready;
+    await page.getByRole("button", { name: "Dispatch" }).click();
+    const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+    await expectContentClearsBorder(dialog);
+    await dialog.getByRole("switch", { name: "Guided" }).click();
+    const repo = dialog.getByPlaceholder("search repos or type a path…");
+    await expect(repo).toBeFocused();
+    await repo.fill(daemon.repo);
+    const released = page.waitForResponse(r => r.ok() && r.url().endsWith("/api/voice/open-cards") &&
+      r.request().postDataJSON().formTargets?.includes("dispatch") && !r.request().postDataJSON().dictationTarget);
+    await page.keyboard.press("Enter");
+    const picker = dialog.getByRole("listbox", { name: "What kind of run is this?" });
+    await expect(picker).toBeVisible();
+    await released;
+    await sayAccepted(daemon, "Dispatch fix login");
+    await expect(dialog.getByPlaceholder("What should this agent do?")).toHaveValue("fix login");
+    await expect(picker).toBeHidden();
+    await expect(repo).toHaveValue(daemon.repo);
+  } finally { listener.stop(); }
+});
+
 test("an opening corrected to just Dispatch keeps listening for the next phrase", async ({ dashboard: page, daemon }) => {
   const ready = offered(page);
   const listener = await activityListener(daemon);
@@ -621,7 +673,7 @@ test("a failed form exchange preserves the active draft for manual completion", 
   } finally { listener.stop(); }
 });
 
-for (const stop of ["mute", "close", "disable Voice", "switching windows", "Clear", "manual submission"]) {
+for (const stop of ["mute", "close", "disable Voice", "disable Voice form fill", "switching windows", "Clear", "manual submission"]) {
   const outcome = stop === "Clear" ? "resets the draft" : "keeps the editable draft";
   test(`${stop} retires the pending voice patch and ${outcome}`, async ({ dashboard: page, daemon }) => {
     const ready = offered(page);
@@ -713,9 +765,12 @@ for (const stop of ["mute", "close", "disable Voice", "switching windows", "Clea
         });
         await closed;
       } else {
+        const id = stop === "disable Voice" ? "voice" : "voice-form-fill";
+        expect(await page.evaluate(() => document.hasFocus())).toBe(true);
         expect((await page.request.put(daemon.baseURL + "/api/feature-flags", {
-          data: { kind: "flag", id: "voice", enabled: false },
+          data: { kind: "flag", id, enabled: false },
         })).ok()).toBe(true);
+        expect(await page.evaluate(() => document.hasFocus())).toBe(true);
       }
       await expect(status).toBeHidden();
       const delivered = page.waitForResponse(r => r.url().endsWith("/api/voice/forms") && r.request().postDataJSON().kind === "take");

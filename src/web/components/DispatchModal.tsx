@@ -1938,6 +1938,14 @@ function DispatchModal({
     const saved = kindUndo.current;
     if ("kind" in patch) kindUndo.current = null;
     else if (saved) {
+      // Overrides belong to a harness. If the operator picked one for the
+      // preview's agent, keep that agent on rewind, including through the
+      // effect that normally follows the restored Kind's default.
+      if (!("agent" in patch) && ("model" in patch || "effort" in patch || "advisorModel" in patch) &&
+          saved.fields.agent && saved.fields.agent !== draft.agent) {
+        const { agent, model, effort, advisorModel } = draft;
+        Object.assign(saved.fields, { agent, model, effort, advisorModel, agentPinned: true });
+      }
       for (const key of Object.keys(patch) as (keyof DispatchDraft)[]) delete saved.fields[key];
     }
     writeDraft(patch);
@@ -3102,10 +3110,12 @@ function DispatchModal({
         if (accepted !== undefined) patch.labels = accepted;
         else refused.push("labels");
       }
-      const kind = offeredKinds.find(k => k === changes.kind);
+      // A rewind can restore a repository and a Kind unavailable at the
+      // current root together. Validate against the proposed root below.
+      const kind = TASK_KINDS.find(k => k === changes.kind);
       const root = patch.repoRoot ?? draft.repoRoot;
       if (changes.kind !== undefined) {
-        if (!kind || planStorage === null || !kindAvailable(kind, root) ||
+        if (!kind || !availableTaskKinds.includes(kind) || planStorage === null || !kindAvailable(kind, root) ||
             (!taskKindAllowsBacklog(kind) && draft.dependencies.length > 0) ||
             (TASK_KIND_BEHAVIOR[kind].launch === "pipeline" && draft.extraRepoRoots.length > 0)) {
           refused.push("kind");

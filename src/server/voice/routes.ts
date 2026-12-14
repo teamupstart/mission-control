@@ -866,6 +866,9 @@ export function registerVoiceUtteranceRoutes(
     const revision = c.req.query("revision");
     const key = speechCaptureKey(owner, revision, parsed.data.speechStartUs);
     const { phase, speechStartUs } = parsed.data;
+    const formOnset = c.req.header(VOICE_FORM_ONSET_HEADER);
+    const activityKey = formOnset && router.formOwner && /^\d+$/.test(formOnset) && Number.isSafeInteger(Number(formOnset))
+      ? voiceStateStore.formCaptureId(owner, revision, Number(formOnset)) : undefined;
     const capture = () => voiceStateStore.ownsCapture(owner) && featureEnabled(VOICE_FLAG)
       ? voiceStateStore.speechCapture(revision, speechStartUs, phase === "start" || phase === "capture-limit") : undefined;
     const authorized = () => capture() !== undefined;
@@ -878,7 +881,8 @@ export function registerVoiceUtteranceRoutes(
     }
     if (phase === "preview" || phase === "focus") {
       // Words typed into a focused field while the phrase continues are written with custom words.
-      const claimed = await router.probeDictationCapture(key, authorized, parsed.data.phase === "preview" ? correctHeardText(parsed.data.text, voiceStateStore) : undefined);
+      const preview = parsed.data.phase === "preview" ? correctHeardText(parsed.data.text, voiceStateStore) : undefined;
+      const claimed = await router.probeDictationCapture(key, authorized, preview, activityKey);
       if (claimed) c.header("x-voice-dictation", "1");
       return c.json({ accepted: claimed });
     }
@@ -896,7 +900,7 @@ export function registerVoiceUtteranceRoutes(
       if (voiceStateStore.routingState().backend !== "sherpa-onnx") {
         voiceStateStore.reportTranscript(owner, revision, { phase: "audio", onset: parsed.data.speechStartUs });
       }
-      const claimed = await router.probeDictationCapture(key, authorized);
+      const claimed = await router.probeDictationCapture(key, authorized, undefined, activityKey);
       if (!authorized()) return c.json({ accepted: false });
       if (claimed) c.header("x-voice-dictation", "1");
     }

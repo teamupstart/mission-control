@@ -446,6 +446,7 @@ export class VoiceRouter {
     field?: { windowId: string; target: string };
     boundSequence: number;
     formKey?: string;
+    activityKey?: string;
     timeout: ReturnType<typeof setTimeout>;
   }>();
   private probeSequence = 0;
@@ -661,14 +662,19 @@ export class VoiceRouter {
       .reverse().sort((a, b) => offsetUs(b, time) - offsetUs(a, time));
   }
 
-  async probeDictationCapture(key: string, authorized: () => boolean, preview?: string): Promise<boolean> {
+  async probeDictationCapture(key: string, authorized: () => boolean, preview?: string, activityKey?: string): Promise<boolean> {
     const capture = this.dictationCaptures.get(key);
     if (!capture) return false;
-    if (this.formOwner?.blocksPreview(capture.formKey ?? key)) return false;
+    // Remember the activity onset even if the listener loses its form stream
+    // before a later preview. Either identity can already belong to a form.
+    capture.activityKey ??= activityKey;
+    const blocked = () => this.formOwner?.blocksPreview(capture.formKey ?? key) ||
+      (capture.activityKey !== undefined && this.formOwner?.claimed(capture.activityKey));
+    if (blocked()) return false;
     const sequence = ++this.probeSequence;
     capture.timeout.refresh();
     const field = await this.resolveDictation();
-    if (!field || !authorized() || this.formOwner?.blocksPreview(capture.formKey ?? key) || this.dictationCaptures.get(key) !== capture || sequence < capture.boundSequence) return false;
+    if (!field || !authorized() || blocked() || this.dictationCaptures.get(key) !== capture || sequence < capture.boundSequence) return false;
     if (!capture.field) this.releaseSpeechReservation(key);
     capture.field = field;
     capture.boundSequence = sequence;

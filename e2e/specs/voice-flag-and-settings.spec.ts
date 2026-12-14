@@ -542,12 +542,15 @@ test("Voice form fill needs explicit opt-in and stops an in-flight turn on a liv
     await expect.poll(() => formTurns(daemon).length).toBe(1);
     await capture(peer, "voice-form-peer-filling");
     const disabled = peer.waitForResponse(r => r.ok() && r.url().endsWith("/api/voice/open-cards") && !r.request().postDataJSON().formTargets);
-    await toggle.click();
+    // Keep the receiving dashboard focused. A foreground Settings click can
+    // retire the binding through window blur before the flag event arrives.
+    expect(await peer.evaluate(() => document.hasFocus())).toBe(true);
+    await toggle.evaluate(button => button.click());
     await disabled;
+    expect(await peer.evaluate(() => document.hasFocus())).toBe(true);
     await expect(toggle).toHaveAttribute("aria-pressed", "false");
     await expect(status).toBeHidden();
     releaseTurn(daemon);
-    await peer.bringToFront();
     const field = dialog.getByPlaceholder("What should this agent do?");
     await field.focus();
     await say(daemon, "Dispatch ordinary typing");

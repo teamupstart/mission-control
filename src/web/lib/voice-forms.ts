@@ -184,7 +184,8 @@ export class VoiceFormClient {
         return;
       }
       this.versions = new FormVersions();
-      if (!this.adapter) flushSync(open);
+      // An already mounted target may still need to leave a guided picker.
+      flushSync(open);
       const adapter = this.adapter;
       if (!adapter || adapter.id !== id) {
         await exchange({ kind: "close", windowId: this.windowId, instance });

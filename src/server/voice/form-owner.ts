@@ -112,10 +112,12 @@ export class VoiceFormOwner {
       return this.claimed(id);
     }
     const previous = s.captures.get(id);
+    if (!previous && (!text || this.ports.protected(text))) return false;
+    // A terminal request can outlive a new preview. Keep its final out of
+    // ordinary routing even after the dashboard takes the terminal request.
+    this.reserve(id);
     if (s.pending && ["restore", "manual", "close"].includes(s.pending.instruction.kind)) return true;
     if (previous && (sequence <= previous.sequence || previous.ended)) return true;
-    if (!previous && (!text || this.ports.protected(text))) return false;
-    this.reserve(id);
     if (phase === "invalidated" || (id === s.opening && match?.target.id !== s.formId)) {
       this.finish(s, "restore", previous?.index);
       return true;

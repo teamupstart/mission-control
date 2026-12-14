@@ -112,8 +112,10 @@ export class ListenerClient {
       ? { ...directive.data, held: true } : directive.data;
   }
 
-  async speech(revision: string, speechStartUs: number, event: { phase: "start" | "focus" | "finish" } | { phase: "preview"; text: string }, signal: AbortSignal) {
-    const response = await this.request("/voice/listener/speech?revision=" + encodeURIComponent(revision), { ...event, speechStartUs }, signal);
+  async speech(revision: string, speechStartUs: number, event: { phase: "start" | "focus" | "finish" } | { phase: "preview"; text: string },
+    signal: AbortSignal, formOnset?: number) {
+    const headers = formOnset === undefined ? undefined : { [VOICE_FORM_ONSET_HEADER]: String(formOnset) };
+    const response = await this.request("/voice/listener/speech?revision=" + encodeURIComponent(revision), { ...event, speechStartUs }, signal, undefined, headers);
     await response.body?.cancel();
     if (!response.ok) throw new Error("Listener speech HTTP " + response.status);
     return response.headers.get("x-voice-dictation") === "1";

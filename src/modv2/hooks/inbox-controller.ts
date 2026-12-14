@@ -26,7 +26,7 @@ import {
 import type { LaunchCardState } from "./inbox-launch.ts";
 import { isLaunchTurn } from "./inbox-transcript.ts";
 import type { AnswerTarget, ChatSnapshot, FollowTarget, Health, InboxSnapshot, PlanTarget, ResidentTarget } from "./inbox-view.ts";
-import { isModApiRefusal } from "./version.ts";
+import { isModApiRefusal, type ClientWords } from "./version.ts";
 
 type PaneDecision = Extract<HomeDispatchAnswerRequest, { action: "answer" | "approve_plan" | "request_changes" }>;
 
@@ -60,6 +60,13 @@ export interface InboxControllerDeps {
   /** Asks the engine to draw the pane again. */
   redraw: () => void;
   log: (line: string) => void;
+  /**
+   * Whether a chord runs while a text field has the keyboard. Claude Code runs none there, so the
+   * sheet tells the person to leave the field first; Pi reads chords before any field sees a key.
+   */
+  chordsInFields?: boolean;
+  /** How the client names itself and its fix when the daemon needs a newer one; absent is Claude Code's mod. */
+  client?: ClientWords;
 }
 
 export const POLL = {
@@ -386,7 +393,8 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       changing,
       changeDrafts: new Map(changeDrafts),
       acting,
-      shortcuts: shortcuts ? { chords, sheet } : null,
+      shortcuts: shortcuts ? { chords, sheet, ...(deps.chordsInFields === true ? { chordsInFields: true } : {}) } : null,
+      ...(deps.client ? { client: deps.client } : {}),
     }),
     selectTab: (next) => {
       if (tab === next) return;

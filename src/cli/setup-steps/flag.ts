@@ -37,7 +37,14 @@ export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
 const call = (deps: SetupDeps, method: "GET" | "PUT", body?: unknown) =>
   daemonCall({ env: { ...deps.env, MISSION_HOME: deps.stateDir }, fetch: deps.fetch, path: "/api/feature-flags", method, body, timeoutMs: 5000 });
 
-async function setFlag(deps: SetupDeps, flagId: string, enabled: boolean): Promise<void> {
+/** The daemon's flag configuration, which a step that owns another preview flag (Pi's) reads. */
+export async function readFlags(deps: SetupDeps): Promise<FeatureFlagsConfig> {
+  const response = await call(deps, "GET");
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return parseConfig(await response.json());
+}
+
+export async function setFlag(deps: SetupDeps, flagId: string, enabled: boolean): Promise<void> {
   const response = await call(deps, "PUT", { kind: "flag", id: flagId, enabled });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   if (resolveFeatureFlag(flagId, parseConfig(await response.json())) !== enabled) throw new Error(`daemon did not apply the ${flagId} change`);

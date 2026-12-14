@@ -1,7 +1,7 @@
 import type { BoxProps, ButtonProps, ClientProps, Color, ElementConstructor, LinkProps, RenderElement, TextProps } from "claude-code";
 import { TASK_KIND_INFO } from "@shared/task.ts";
 import { type CountedKind, type DaemonHealth, type DegradedBy, type ForemanState, type KindCounts, type MissionStatus } from "./status.ts";
-import { BUILD_COMMAND } from "./version.ts";
+import { CLAUDE_CLIENT_WORDS, type ClientWords } from "./version.ts";
 
 /**
  * The banner above the prompt, three rows in a bordered card, a blank row under the title:
@@ -250,14 +250,22 @@ function workRow(status: MissionStatus, room: number): WorkRow {
   return { show: "kinds", kinds: stats, compact, wrap: lines > 1, lines };
 }
 
-/** What follows the daemon's address while it is degraded, full and compact. A refused mod names its fix. */
-export const DEGRADED_WORDS: Record<DegradedBy, { full: string; compact: string }> = {
-  token: { full: "refused the token", compact: "token refused" },
-  error: { full: "is answering with errors", compact: "errors" },
-  modApi: { full: `needs a newer mod · run ${BUILD_COMMAND}`, compact: BUILD_COMMAND },
-};
+/**
+ * What follows the daemon's address while it is degraded, full and compact. A refused client names its
+ * own fix, in its own words (`ClientWords`), so the Pi extension is never told to rebuild the mod.
+ */
+export function degradedWords(by: DegradedBy, client: ClientWords): { full: string; compact: string } {
+  switch (by) {
+    case "token":
+      return { full: "refused the token", compact: "token refused" };
+    case "error":
+      return { full: "is answering with errors", compact: "errors" };
+    case "modApi":
+      return { full: "needs a newer " + client.self + " · run " + client.fix, compact: client.fix };
+  }
+}
 
-function daemonLine(status: MissionStatus, compact: boolean): DaemonLine {
+function daemonLine(status: MissionStatus, compact: boolean, client: ClientWords): DaemonLine {
   const url = status.daemonUrl;
   if (url === "") return { before: "Reaching Mission Control", url: "", isLink: false, after: "" };
   const line = (before: string, isLink: boolean, after: string) =>
@@ -267,7 +275,7 @@ function daemonLine(status: MissionStatus, compact: boolean): DaemonLine {
       // The address is the "Open app" link beside it, so it is not written out while all is well.
       return { before: "Daemon", url: "", isLink: false, after: "" };
     case "degraded":
-      return line("Daemon ", true, DEGRADED_WORDS[status.degradedBy][compact ? "compact" : "full"]);
+      return line("Daemon ", true, degradedWords(status.degradedBy, client)[compact ? "compact" : "full"]);
     case "unreachable":
       // Nothing answers there, so the address is not offered as a link.
       return compact ? { before: "", url, isLink: false, after: " · retrying" } : { before: "No daemon at ", url, isLink: false, after: " · retrying" };
@@ -278,7 +286,7 @@ function daemonLine(status: MissionStatus, compact: boolean): DaemonLine {
 }
 
 /** What the banner draws for `status` in a `columns` by `maxRows` box, or null when it should draw nothing. */
-export function bannerModel(status: MissionStatus, columns: number, maxRows: number): BannerModel | null {
+export function bannerModel(status: MissionStatus, columns: number, maxRows: number, client: ClientWords = CLAUDE_CLIENT_WORDS): BannerModel | null {
   if (status.health === "off") return null;
   const health = status.health;
   let frame: Frame = maxRows >= ROWS_CARD ? "card" : "bare";
@@ -297,7 +305,7 @@ export function bannerModel(status: MissionStatus, columns: number, maxRows: num
     work,
     health,
     healthColor: HEALTH_COLOR[health],
-    daemon: daemonLine(status, columns < COMPACT_DAEMON_BELOW),
+    daemon: daemonLine(status, columns < COMPACT_DAEMON_BELOW, client),
     foreman: status.health === "healthy" && status.foreman ? FOREMAN[status.foreman] : null,
     open: status.health === "healthy" && status.daemonUrl !== "" ? { url: status.daemonUrl } : null,
     frame,

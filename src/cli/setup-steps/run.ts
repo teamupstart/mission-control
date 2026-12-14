@@ -1,8 +1,8 @@
 import { SETUP_STEPS } from "./index.ts";
 import type { DoctorCheck, SetupStep, SetupStepId, SetupStepOptions } from "./types.ts";
 
-/** The steps `--off` runs: the daemon check, the flags turned off, and the keyboard shortcuts unbound. */
-const OFF_STEPS: ReadonlySet<SetupStepId> = new Set(["daemon", "flag", "keys"]);
+/** The steps `--off` runs: the daemon check, the flags turned off, the keyboard shortcuts unbound, and Pi headless mode off. */
+const OFF_STEPS: ReadonlySet<SetupStepId> = new Set(["daemon", "flag", "keys", "pi"]);
 
 /** What a step prints when its owning phase has not replaced the stub in this build. */
 export const STEP_UNAVAILABLE_TEXT = "step not available in this build";

@@ -20,7 +20,7 @@ import {
 import { activityLine, activityTurns, followedActivity, type ChatLive } from "./inbox-activity.ts";
 import { launchCard, type LaunchActions, type LaunchCard, type LaunchCardState } from "./inbox-launch.ts";
 import { transcriptBlocks, type TranscriptBlock } from "./inbox-transcript.ts";
-import { BUILD_COMMAND, LOAD_COMMAND } from "./version.ts";
+import { CLAUDE_CLIENT_WORDS, type ClientWords } from "./version.ts";
 
 /** What binds the shortcut chords. Setup does not install v2 in this release, so this stays a name only the sheet shows. */
 const SETUP_COMMAND = "mctl setup";
@@ -90,6 +90,8 @@ export interface InboxSnapshot {
   acting: string | null;
   /** The keyboard shortcuts, or null while the Headless mode flag is off: no keycaps and no sheet. */
   shortcuts: ShortcutsSnapshot | null;
+  /** How the client names itself and its fix when it is `outdated`; absent is Claude Code's mod. */
+  client?: ClientWords;
 }
 
 export interface ShortcutsSnapshot {
@@ -97,6 +99,8 @@ export interface ShortcutsSnapshot {
   chords: ReadonlyMap<string, string>;
   /** Whether the shortcut sheet shows in place of the list. */
   sheet: boolean;
+  /** Whether a chord runs from a text field too (Pi); absent or false where it does not (Claude Code). */
+  chordsInFields?: boolean;
 }
 
 /** A conversation the pane follows: a task's session or a resident's. */
@@ -152,16 +156,20 @@ export function inboxNodes(snapshot: InboxSnapshot, columns: number, actions: In
   return snapshot.chat ? followNodes(snapshot, snapshot.chat, columns, actions) : listNodes(snapshot, columns, actions);
 }
 
-const HEALTH_NOTICE: Readonly<Record<Exclude<Health, "live">, string>> = {
+const HEALTH_NOTICE: Readonly<Record<Exclude<Health, "live" | "outdated">, string>> = {
   connecting: "Connecting to Mission Control…",
   down: "Mission Control isn't running. Retrying…",
   unauthorized: "Mission Control refused this session's token.",
   off: "Headless mode is off in Mission Control, so there is nothing to show here.",
-  outdated: `Mission Control needs a newer mod. Run \`${BUILD_COMMAND}\` in the matching checkout, then restart Claude Code with \`${LOAD_COMMAND}\`.`,
 };
 
+/** What the list says in place of its items while it cannot read them. An outdated client names its own fix. */
+function healthNotice(health: Exclude<Health, "live">, client: ClientWords): string {
+  return health === "outdated" ? "Mission Control needs a newer " + client.self + ". " + client.rebuild : HEALTH_NOTICE[health];
+}
+
 function healthNodes(snapshot: InboxSnapshot): InboxNode[] {
-  return snapshot.health === "live" ? [] : [text([span(HEALTH_NOTICE[snapshot.health], snapshot.health === "connecting" ? "meta" : "waiting")])];
+  return snapshot.health === "live" ? [] : [text([span(healthNotice(snapshot.health, snapshot.client ?? CLAUDE_CLIENT_WORDS), snapshot.health === "connecting" ? "meta" : "waiting")])];
 }
 
 function noticeNodes(snapshot: InboxSnapshot): InboxNode[] {
@@ -502,6 +510,6 @@ export function sheetNodes(shortcuts: ShortcutsSnapshot, columns: number, action
   if (rows.some(({ chord }) => chord === null)) out.push(text([span(`Run \`${SETUP_COMMAND}\` to bind the missing ones.`, "waiting")]));
   out.push(text([span("Esc returns to your prompt. A session you open keeps its chat here.", "meta")]));
   // Claude Code runs no chord while a text field holds the keyboard, and a jump lands in one.
-  out.push(text([span("While you type a message, press Esc or Shift+Tab before a shortcut.", "meta")]));
+  if (shortcuts.chordsInFields !== true) out.push(text([span("While you type a message, press Esc or Shift+Tab before a shortcut.", "meta")]));
   return out;
 }

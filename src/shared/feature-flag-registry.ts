@@ -32,6 +32,13 @@ export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as 
  * `auth` marker is called only while it is on and signed in. See `docs/task-shaping.md`.
  */
 export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
+/**
+ * The one owner of Pi headless mode's id: every Mission Control surface a hand-run Pi session draws
+ * (banner, launcher, `start_dispatch`, inbox), in the Mission Control Pi extension. It needs Headless
+ * mode. The daemon refuses a Pi session's registration while it is off, so the extension draws
+ * nothing. See `docs/headless-mode.md#pi-sessions`.
+ */
+export const PI_HEADLESS_FLAG_ID = "pi-headless" as const;
 
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
@@ -380,6 +387,15 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Enables terminal dispatch authority.",
     keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod"],
+  },
+  {
+    id: PI_HEADLESS_FLAG_ID,
+    label: "Pi headless mode",
+    description:
+      "Shows the Mission Control banner, task launcher and inbox in Pi sessions you start yourself, and lets Pi start a task you ask for after you confirm it. Needs Headless mode and the Pi integration.",
+    stage: "preview",
+    sessionSetting: "Changes how terminal sessions dispatch work.",
+    keywords: ["pi", "launcher", "inbox", "terminal", "dispatch", "extension"],
   },
   {
     id: TASK_PROPOSAL_CARD_FLAG,

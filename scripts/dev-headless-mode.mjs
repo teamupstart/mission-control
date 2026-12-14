@@ -7,9 +7,10 @@
 // The decisions live in the exported functions, which `test/dev-headless-mode.test.ts` covers; `main`
 // only starts processes and waits on them.
 import { spawn, spawnSync } from "node:child_process";
-import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { knownClaudePlaces } from "../src/cli/claude-places.mjs";
 
@@ -30,7 +31,7 @@ const STALE_GUARD_MS = 30_000;
  * which refuses a name not listed here, and the symlink guard covers exactly this list. So a new
  * build step or child has to be added here to start at all, and is guarded the moment it is.
  */
-export const LOG_NAMES = ["build-native", "build-modv2", "server", "modv2", "foreman"];
+export const LOG_NAMES = ["build-native", "build-mcp", "build-modv2", "build-pi-extension", "server", "modv2", "foreman"];
 /** Every file under the state home that this run writes through, so none may be a symlink. */
 /** The daemon database and the SQLite sidecars it opens beside it for writing. */
 export const DB_FILES = ["harness.db", "harness.db-wal", "harness.db-shm", "harness.db-journal"];
@@ -50,7 +51,8 @@ export function logPath(logsDir, name) {
  */
 export const LAUNCHERS = {
   // Claude Code sets CLAUDECODE in its integrated terminal and rejects a nested launch.
-  claude: { label: "Claude", command: claudeCommand, refusesEnv: "CLAUDECODE" },
+  claude: { label: "Claude", command: claudeCommand, refusesEnv: "CLAUDECODE", binEnv: "MISSION_CLAUDE_BIN" },
+  pi: { label: "Pi", command: piCommand, binEnv: "MISSION_PI_BIN" },
 };
 /** The agent opened when no agent flag is given, so `npm run dev:headless-mode` alone still works. */
 export const DEFAULT_AGENT = "claude";
@@ -119,6 +121,8 @@ export function devPaths(repoRoot) {
     pluginDir: join(repoRoot, "dist", "modv2", "mission-controller"),
     // One run per checkout: held from before the scratch state is touched until this process exits.
     lockDir: join(repoRoot, LOCK_DIR_NAME),
+    // The Mission Control Pi extension built from this checkout, which `--pi` loads with `-e`.
+    piExtension: join(repoRoot, "dist", "pi-integration", "extension.js"),
   };
 }
 
@@ -133,10 +137,10 @@ function withoutTokenOverrides(base) {
 
 /**
  * The daemon's and Foreman's environment: the dev port and state home, nothing written into the
- * operator's own Claude settings, and the folder Claude loads the v2 mod from. The daemon builds its
- * own setup panel and `mod` step from this, so without that folder its panel would report the mod as
- * not installed and its `mod` step could install over the operator's user-scope mod. The agents they
- * launch inherit it, so they report here too.
+ * operator's own Claude settings, the folder Claude loads the v2 mod from and the Pi extension Pi
+ * loads. The daemon builds its own setup panel and `mod` and `pi` steps from this, so without them its
+ * panel would report the mod and the Pi integration as not installed, and its steps could install over
+ * the operator's own. The agents they launch inherit it, so they report here too.
  */
 export function stackEnv(base, port, paths) {
   return {
@@ -145,17 +149,24 @@ export function stackEnv(base, port, paths) {
     MISSION_HOME: paths.stateHome,
     CLAUDE_SETTINGS_PATH: paths.claudeSettings,
     MISSION_MOD_PLUGIN_DIR: paths.pluginDir,
+    MISSION_PI_DEV_EXTENSION: paths.piExtension,
   };
 }
 
 /**
- * The Claude session's environment. The mod, and the installed app's hooks and MCP server that
- * every Claude session runs, find the daemon and its token through the port and home. The plugin
- * folder is named too, because the session can run `mctl setup` itself: without it that setup would
- * take the install path against this home and could replace the operator's user-scope mod.
+ * The agent session's environment, Claude's or Pi's. The mod or the Pi extension, and the installed
+ * app's hooks and MCP server, find the daemon and its token through the port and home. The plugin
+ * folder and the Pi extension are named too, because the session can run `mctl setup` itself: without
+ * them that setup would take the install path against this home and could replace the operator's own.
  */
 export function claudeEnv(base, port, paths) {
-  return { ...withoutTokenOverrides(base), MISSION_PORT: String(port), MISSION_HOME: paths.stateHome, MISSION_MOD_PLUGIN_DIR: paths.pluginDir };
+  return {
+    ...withoutTokenOverrides(base),
+    MISSION_PORT: String(port),
+    MISSION_HOME: paths.stateHome,
+    MISSION_MOD_PLUGIN_DIR: paths.pluginDir,
+    MISSION_PI_DEV_EXTENSION: paths.piExtension,
+  };
 }
 
 /**
@@ -190,6 +201,86 @@ export function claudeCommand(env, paths, claudeArgs, executable = isExecutable)
   const onPath = (env.PATH ?? "").split(delimiter).filter(Boolean).map((dir) => join(dir, "claude"));
   const found = explicit || [...onPath, ...knownClaudePlaces(env.HOME)].find((path) => executable(path));
   return { command: found || "claude", args: ["--plugin-dir", paths.pluginDir, ...claudeArgs] };
+}
+
+/** Pi's built-in extensions, which `--no-extensions` turns off and `-e builtin:<name>` loads again. */
+export const PI_BUILTIN_EXTENSIONS = ["mcp", "llama.cpp", "codemode", "tool-search"];
+
+/** The files a published Mission Control Pi integration holds beside its `extension.js`. */
+const MISSION_INTEGRATION_FILES = ["manifest.json", "mcp-server.mjs"];
+
+/**
+ * The real filesystem `piExtensionArgs` reads: Pi's agent directory and its settings. A test
+ * passes a fake.
+ */
+export const realPiFs = {
+  list: (dir) => { try { return readdirSync(dir); } catch { return []; } },
+  readJson: (file) => { try { return JSON.parse(readFileSync(file, "utf8")); } catch { return null; } },
+  realpath: (path) => { try { return realpathSync(path); } catch { return null; } },
+  exists: (path) => existsSync(path),
+};
+
+/** Whether `path` resolves to a Mission Control Pi integration build, wherever it was published. */
+function isMissionIntegration(path, fs) {
+  const real = fs.realpath(path);
+  return real !== null && MISSION_INTEGRATION_FILES.every((name) => fs.exists(join(dirname(real), name)));
+}
+
+/** An installed npm package's folder (`npm:name@version`), which `-e` loads without reinstalling it. */
+function packagePath(source, agentDir, fs) {
+  if (!source.startsWith("npm:")) return null;
+  const spec = source.slice(4);
+  const name = spec.startsWith("@") ? spec.split("@").slice(0, 2).join("@") : spec.split("@")[0];
+  const dir = join(agentDir, "npm", "node_modules", name);
+  return fs.exists(dir) ? dir : null;
+}
+
+/**
+ * The `-e` list that opens Pi with this checkout's Mission Control extension instead of the
+ * installed one, and every other extension the operator has. `--no-extensions` drops what Pi
+ * discovers and configures; each user-level extension, package and enabled built-in is then loaded
+ * again by `-e`, except an entry that resolves to a Mission Control integration build, which would
+ * register the same tools and commands twice. `~/.pi` is only read. Project-local extensions are
+ * left out: loading them by `-e` would skip Pi's project trust.
+ */
+export function piExtensionArgs(env, paths, fs = realPiFs) {
+  const agentDir = env.PI_CODING_AGENT_DIR || join(env.HOME || homedir(), ".pi", "agent");
+  const settings = fs.readJson(join(agentDir, "settings.json")) ?? {};
+  const loads = [];
+  const skipped = [];
+  const add = (entry) => { if (!loads.includes(entry)) loads.push(entry); };
+
+  const extensionsDir = join(agentDir, "extensions");
+  for (const name of fs.list(extensionsDir).sort()) {
+    const path = join(extensionsDir, name);
+    if (isMissionIntegration(path, fs)) skipped.push(path);
+    else add(path);
+  }
+  const configured = Array.isArray(settings.extensions) ? settings.extensions.filter((e) => typeof e === "string") : [];
+  const disabledBuiltins = new Set(configured.filter((e) => e.startsWith("-builtin:")).map((e) => e.slice("-builtin:".length)));
+  for (const entry of configured) {
+    // Exclusions and built-ins are settled below; a glob is Pi's to expand, not ours.
+    if (/^[-!]/.test(entry) || entry.replace(/^\+/, "").startsWith("builtin:") || /[*?[]/.test(entry)) continue;
+    const raw = entry.replace(/^\+/, "").replace(/^~(?=\/)/, env.HOME || homedir());
+    const path = isAbsolute(raw) ? raw : resolve(agentDir, raw);
+    if (isMissionIntegration(path, fs)) skipped.push(path);
+    else add(path);
+  }
+  const packages = Array.isArray(settings.packages) ? settings.packages : [];
+  for (const pkg of packages) {
+    const source = typeof pkg === "string" ? pkg : pkg?.source;
+    if (typeof source !== "string") continue;
+    add(packagePath(source, agentDir, fs) ?? source);
+  }
+  for (const name of PI_BUILTIN_EXTENSIONS) if (!disabledBuiltins.has(name)) add(`builtin:${name}`);
+  return { args: ["--no-extensions", "-e", paths.piExtension, ...loads.flatMap((entry) => ["-e", entry])], skipped };
+}
+
+/** The Pi binary (`MISSION_PI_BIN`, as `mctl setup` honours, or `pi`) with this checkout's extension loaded. */
+export function piCommand(env, paths, piArgs, fs = realPiFs) {
+  const { args, skipped } = piExtensionArgs(env, paths, fs);
+  for (const path of skipped) say(`left out the installed Mission Control extension ${path}; Pi loads this checkout's build`);
+  return { command: env.MISSION_PI_BIN || "pi", args: [...args, ...piArgs] };
 }
 
 /** `--fresh` deletes only the checkout's own scratch home, never a path that merely ends up there. */
@@ -235,7 +326,7 @@ export function launcherUnavailableError(env, paths, launcher, check = spawnSync
   const { command } = launcher.command(env, paths, []);
   const result = check(command, ["--version"], { stdio: "ignore", timeout: 15_000 });
   if (!result.error) return null;
-  return `${launcher.label} could not be started as ${command}: ${result.error.message}. Put it on PATH, or set MISSION_CLAUDE_BIN to its path.`;
+  return `${launcher.label} could not be started as ${command}: ${result.error.message}. Put it on PATH, or set ${launcher.binEnv} to its path.`;
 }
 
 /** The process group of `pid` as `ps` reports it, or null. */
@@ -496,10 +587,16 @@ async function main() {
 
   const env = stackEnv(process.env, port, paths);
   const tsx = join(repoRoot, "node_modules", ".bin", "tsx");
-  say("building the native addon and the v2 mod");
+  say("building the native addon, the MCP bundle, the v2 mod and the Pi extension");
   runStep("build-native", "npm", ["run", "build:native"], { cwd: repoRoot, env, logsDir: paths.logsDir });
+  // The daemon runs from source, but hands every agent it launches the built MCP bundle. Without a
+  // current one a started task fails to launch (`dispatch_failed`: the required Mission MCP tools).
+  runStep("build-mcp", "npm", ["run", "build:mcp"], { cwd: repoRoot, env, logsDir: paths.logsDir });
   // Built once before Claude opens, so `--plugin-dir` names a folder that exists; the watcher keeps it current.
   runStep("build-modv2", process.execPath, ["--import", "tsx", "scripts/build-modv2.ts"], { cwd: repoRoot, env, logsDir: paths.logsDir });
+  // Built once before Pi opens, so `-e` names a file that exists. Pi reads it at start; after a
+  // change run `npm run build:pi-extension` and `/reload` in Pi.
+  runStep("build-pi-extension", process.execPath, ["--import", "tsx", "scripts/build-pi-extension.ts"], { cwd: repoRoot, env, logsDir: paths.logsDir });
 
   const children = [];
   let stopping = null;

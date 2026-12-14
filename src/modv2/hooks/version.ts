@@ -71,17 +71,35 @@ const REBUILD = `Run \`${BUILD_COMMAND}\` in the matching Mission Control checko
 /** Mission Control with its version, when the daemon said it. */
 const named = (daemon: string): string => (daemon === "" ? "Mission Control" : `Mission Control ${daemon}`);
 
+/**
+ * How a client names itself and what restarting it means, so every client tells a version
+ * disagreement in the same sentences. The Claude Code mod is the default; the Pi extension passes
+ * its own words.
+ */
+export interface ClientWords {
+  /** What the client calls itself in "needs a newer {self}" and "This {self} ({version})". */
+  self: string;
+  /** The program restarted to load a new build. */
+  restart: string;
+  /** The sentence that tells how to get a build that matches the daemon. */
+  rebuild: string;
+  /** The command alone, for the banner when it has no room for the sentence. */
+  fix: string;
+}
+
+export const CLAUDE_CLIENT_WORDS: ClientWords = { self: "mod", restart: "Claude Code", rebuild: REBUILD, fix: BUILD_COMMAND };
+
 /** The one line a version disagreement is told in, as a toast. `match` has none. */
-export function versionNoticeText(verdict: VersionVerdict): string | null {
+export function versionNoticeText(verdict: VersionVerdict, words: ClientWords = CLAUDE_CLIENT_WORDS): string | null {
   switch (verdict.kind) {
     case "match":
       return null;
     case "refused":
-      return `${named(verdict.daemon)} needs a newer mod than ${verdict.mod}. ${REBUILD}`;
+      return `${named(verdict.daemon)} needs a newer ${words.self} than ${verdict.mod}. ${words.rebuild}`;
     case "daemonNewer":
-      return `Mission Control ${verdict.daemon} is newer than this mod (${verdict.mod}). ${REBUILD}`;
+      return `Mission Control ${verdict.daemon} is newer than this ${words.self} (${verdict.mod}). ${words.rebuild}`;
     case "modNewer":
-      return `This mod (${verdict.mod}) is newer than Mission Control ${verdict.daemon}. Update Mission Control, then restart Claude Code.`;
+      return `This ${words.self} (${verdict.mod}) is newer than Mission Control ${verdict.daemon}. Update Mission Control, then restart ${words.restart}.`;
   }
 }
 
@@ -104,7 +122,12 @@ type Register = () => Promise<DaemonResult<HomeSessionRegistrationAnswer>>;
  * daemon, so the banner, the inbox and the launcher all stop calling routes this mod cannot use.
  * Starting the wiring again (a new session, `/clear`) makes a new guard, which asks once more.
  */
-export function guardRegistration(register: Register, notify: (text: string) => void, mod: ModIdentity = THIS_MOD): Register {
+export function guardRegistration(
+  register: Register,
+  notify: (text: string) => void,
+  mod: ModIdentity = THIS_MOD,
+  words: ClientWords = CLAUDE_CLIENT_WORDS,
+): Register {
   let refusal: DaemonResult<HomeSessionRegistrationAnswer> | null = null;
   const told = new Set<VersionVerdict["kind"]>();
   return async () => {
@@ -112,7 +135,7 @@ export function guardRegistration(register: Register, notify: (text: string) => 
     const answer = await register();
     if (answer.kind !== "ok") return answer;
     const verdict = versionVerdict(answer.value, mod);
-    const text = versionNoticeText(verdict);
+    const text = versionNoticeText(verdict, words);
     if (text === null) return answer;
     if (!told.has(verdict.kind)) {
       told.add(verdict.kind);

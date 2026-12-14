@@ -1,6 +1,6 @@
 import { build } from "esbuild";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -39,6 +39,10 @@ async function publishBuild(stage: string, dir: string, retainPrevious: () => vo
   throw new Error("Another Pi integration build is publishing. Retry the build.");
 }
 
+function packageVersion(): string {
+  return (JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8")) as { version: string }).version;
+}
+
 /** Build the deployable directory without embedding source paths. No installed generation
  * points here: the publisher verifies and copies it before exposing it to Pi. */
 export async function buildPiExtension(target?: string): Promise<void> {
@@ -51,9 +55,12 @@ export async function buildPiExtension(target?: string): Promise<void> {
   try {
     const options = { absWorkingDir: process.cwd(), bundle: true, platform: "node" as const,
       format: "esm" as const, target: "node22", alias: { "@shared": "./src/shared" },
-      mainFields: ["module", "main"], write: false as const };
+      mainFields: ["module", "main"], write: false as const,
+      // The headless surfaces import modv2 modules, whose folder tsconfig extends a Claude-only base.
+      tsconfig: "tsconfig.json" };
     const extension = await build({ ...options, entryPoints: ["src/pi/extension.ts"],
-      define: { __MISSION_PI_PACKAGED__: "true" }, outfile: join(stage, "extension.js") });
+      // The headless surfaces share the mod's version (`MOD_VERSION`), which the daemon compares.
+      define: { __MISSION_PI_PACKAGED__: "true", __MOD_VERSION__: JSON.stringify(packageVersion()) }, outfile: join(stage, "extension.js") });
     const bridge = await build({ ...options, entryPoints: ["src/mcp/server.ts"], outfile: join(stage, "mcp-server.mjs") });
     const extensionBytes = extension.outputFiles[0]!.contents;
     const bridgeBytes = bridge.outputFiles[0]!.contents;

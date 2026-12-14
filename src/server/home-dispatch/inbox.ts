@@ -15,7 +15,7 @@ import { answeringCallSign } from "@shared/voice-practice.ts";
 import { canMessage } from "@shared/pane.ts";
 import { sessionModelLabel } from "@shared/model.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
-import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { homeClientPolicyFor } from "../harness/home-client.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import type { ResidentProfile, ResidentRunSummary } from "@shared/residents.ts";
 import { TASK_KINDS, type ReviewItem, type Session, type Task, type TaskKind } from "@shared/types.ts";
@@ -28,7 +28,7 @@ import { activeAgentCount } from "../foreman/backlog-machine.ts";
 import { pendingFor, reviewBelongsTo, taskOwningSession } from "./approval.ts";
 import { resolveCaller, taskOrigins, type ResolvedCaller } from "./caller.ts";
 import { reviewerRowsFor, runChecksFor } from "./reviewers.ts";
-import { canMessageTask, type HomeDispatchCaller, type TaskOrigin } from "./sessions.ts";
+import { canMessageTask, getHomeSession, type HomeDispatchCaller, type TaskOrigin } from "./sessions.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 import { shapingFor, type InboxShaping } from "./shaping.ts";
 import { subagentCountsFor } from "./subagent-state.ts";
@@ -511,6 +511,7 @@ export const inboxHandler: HomeDispatchHandler = (deps): Handler => async (c) =>
     global: globalOf(inbox),
     prefs: { idleBandHidden: getUiConfig().idleBandHidden },
     foreman: foremanPresence(),
-    keyboardShortcuts: featureEnabled(HEADLESS_MODE_FLAG_ID),
+    // Each client's own shortcuts flag: Pi's are behind `pi-headless`, Claude's behind `headless-mode`.
+    keyboardShortcuts: featureEnabled(homeClientPolicyFor(query.data.session ? getHomeSession(query.data.session)?.harness : null).shortcuts),
   });
 };

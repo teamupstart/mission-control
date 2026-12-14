@@ -10,17 +10,20 @@ export interface DevPaths {
   claudeSettings: string;
   pluginDir: string;
   lockDir: string;
+  piExtension: string;
 }
 
 export interface Launcher {
   label: string;
   /** The variable the agent's own terminal sets and the agent refuses to start under. */
   refusesEnv?: string;
+  /** The variable that names the agent's binary when it is not on PATH. */
+  binEnv: string;
   command(env: NodeJS.ProcessEnv, paths: DevPaths, args: string[]): { command: string; args: string[] };
 }
 
 /** The agents `LAUNCHERS` opens. Adding a launcher adds its name here. */
-export type AgentName = "claude";
+export type AgentName = "claude" | "pi";
 export const LAUNCHERS: Readonly<Record<AgentName, Launcher>>;
 export const DEFAULT_AGENT: AgentName;
 
@@ -48,3 +51,15 @@ export const DB_FILES: readonly string[];
 export const SCRATCH_WRITE_PATHS: readonly string[];
 export function logPath(logsDir: string, name: string): string;
 export function runStep(name: string, command: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; logsDir: string }): void;
+
+/** What `piExtensionArgs` reads from Pi's agent directory; tests pass a fake. */
+export interface PiFs {
+  list(dir: string): string[];
+  readJson(file: string): unknown;
+  realpath(path: string): string | null;
+  exists(path: string): boolean;
+}
+export const PI_BUILTIN_EXTENSIONS: readonly string[];
+export const realPiFs: PiFs;
+export function piExtensionArgs(env: NodeJS.ProcessEnv, paths: DevPaths, fs?: PiFs): { args: string[]; skipped: string[] };
+export function piCommand(env: NodeJS.ProcessEnv, paths: DevPaths, piArgs: string[], fs?: PiFs): { command: string; args: string[] };

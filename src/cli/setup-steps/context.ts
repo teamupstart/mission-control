@@ -28,6 +28,14 @@ export interface SetupDeps {
    */
   devPluginDir?: string;
   /**
+   * Set when Pi loads this checkout's Mission Control extension with `-e` instead of the installed
+   * one (`MISSION_PI_DEV_EXTENSION`, which `npm run dev:headless-mode` sets). The `pi` step and
+   * doctor then check the file and install nothing.
+   */
+  devPiExtension?: string;
+  /** Finds the `pi` binary; a test pins it. Absent means `MISSION_PI_BIN`, then `PATH`. */
+  findPi?: () => string | null;
+  /**
    * When present, what one `mctl setup` run has already established is kept here and shared by its
    * steps, so the closing doctor step does not ask the daemon or `claude` the same question again:
    * the first `/api/health` reading, the `mod-calls` verdict on the bytes that were published, and
@@ -62,6 +70,7 @@ export function resolveDeps(partial: Partial<SetupDeps> = {}): SetupDeps {
   const env = partial.env ?? process.env;
   const home = partial.home ?? env.HOME ?? homedir();
   const devPluginDir = partial.devPluginDir ?? (env.MISSION_MOD_PLUGIN_DIR?.trim() || undefined);
+  const devPiExtension = partial.devPiExtension ?? (env.MISSION_PI_DEV_EXTENSION?.trim() || undefined);
   return {
     env,
     exec: partial.exec ?? realExec,
@@ -70,6 +79,8 @@ export function resolveDeps(partial: Partial<SetupDeps> = {}): SetupDeps {
     stateDir: partial.stateDir ?? resolveStateDir(env, home),
     modSource: partial.modSource ?? defaultModSource(env),
     ...(devPluginDir ? { devPluginDir } : {}),
+    ...(devPiExtension ? { devPiExtension } : {}),
+    ...(partial.findPi ? { findPi: partial.findPi } : {}),
     ...(partial.runCache ? { runCache: partial.runCache } : {}),
     ...(partial.modsProbe ? { modsProbe: partial.modsProbe } : {}),
     ...(partial.serviceLaunchd ? { serviceLaunchd: partial.serviceLaunchd } : {}),

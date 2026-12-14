@@ -17,9 +17,10 @@ import { dispatchBannerPlain } from "@shared/home-dispatch-banner.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
 import { registrationCounts, registrationGlobal } from "./inbox.ts";
 import { launcherPromptSetting, shouldOfferLauncher } from "./launcher.ts";
-import { featureEnabled } from "../feature-flags/index.ts";
+import { disabledFeatureResponse, featureEnabled } from "../feature-flags/index.ts";
 import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { TASK_PROPOSAL_CARD_FLAG } from "@shared/task-proposal-card.ts";
+import { homeClientPolicy } from "../harness/home-client.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
 // Owner: P3. `POST /dispatch/sessions` registers a home session (spec 7.2), and this file holds
@@ -286,7 +287,7 @@ function upsertHomeSession(
       alreadyOffered: existing?.launcherOfferedAt != null,
       promptSetting: launcherPromptSetting(),
       registeredHomeSession: true,
-      menuEnabled: featureEnabled(HEADLESS_MODE_FLAG_ID),
+      menuEnabled: featureEnabled(homeClientPolicy(body.harness).launcher),
     });
     if (!existing) {
       db.prepare(
@@ -316,6 +317,10 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
   const parsed = await parseBody(c, HomeSessionRegistrationSchema);
   if (!parsed.ok) return parsed.res;
   const body = parsed.data;
+  // A client behind its own preview flag is refused with the flag-off answer, so it draws nothing.
+  const policy = homeClientPolicy(body.harness);
+  const gated = policy.gate ? disabledFeatureResponse(c, policy.gate) : undefined;
+  if (gated) return gated;
   const worker = workerRefusal(deps, body.sessionId, body.cwd);
   if (worker) return c.json({ error: worker.reason }, worker.status);
   const repoRoot = await resolveRepoRoot(body.cwd);
@@ -330,8 +335,8 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
     repoRoot,
     created,
     offerLauncher: offered,
-    launcherMenu: featureEnabled(HEADLESS_MODE_FLAG_ID),
-    keyboardShortcuts: featureEnabled(HEADLESS_MODE_FLAG_ID),
+    launcherMenu: featureEnabled(policy.launcher),
+    keyboardShortcuts: featureEnabled(policy.shortcuts),
     dispatchCard: featureEnabled(HEADLESS_MODE_FLAG_ID) && featureEnabled(TASK_PROPOSAL_CARD_FLAG),
     counts,
     global,

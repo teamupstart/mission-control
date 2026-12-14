@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { tempDir } from "./temp-root.mjs";
 import {
@@ -24,6 +24,8 @@ import {
   claudeEnv,
   devPaths,
   parseArgs,
+  piCommand,
+  piExtensionArgs,
   setupCommand,
   setupEnv,
   stackEnv,
@@ -61,7 +63,7 @@ test("every agent the stack opens has a launcher, and the default is one of them
 });
 
 test("naming two different agents is refused before anything starts", () => {
-  const launchers = { ...LAUNCHERS, other: { label: "Other", command: () => ({ command: "other", args: [] }) } };
+  const launchers = { ...LAUNCHERS, other: { label: "Other", binEnv: "MISSION_OTHER_BIN", command: () => ({ command: "other", args: [] }) } };
   assert.equal(parseArgs(["--other"], launchers).agent, "other");
   assert.throws(() => parseArgs(["--claude", "--other"], launchers), /choose one agent; got --claude and --other/);
 });
@@ -88,6 +90,7 @@ test("the scratch state, its logs and the v2 mod live in the checkout", () => {
     claudeSettings: join(REPO, ".dev-state", "claude-settings.json"),
     pluginDir: join(REPO, "dist", "modv2", "mission-controller"),
     lockDir: join(REPO, ".dev-state.lock"),
+    piExtension: join(REPO, "dist", "pi-integration", "extension.js"),
   });
 });
 
@@ -105,6 +108,12 @@ test("the daemon is told where the mod is loaded from, so its own setup never in
   assert.equal(claudeEnv({ PATH: "/bin" }, DEV_PORT, paths).MISSION_MOD_PLUGIN_DIR, paths.pluginDir, "an mctl setup run from inside the agent checks the build too");
 });
 
+test("the daemon is told which Pi extension Pi loads, so its own setup panel checks that build and installs nothing", () => {
+  assert.equal(stackEnv({ PATH: "/bin" }, DEV_PORT, paths).MISSION_PI_DEV_EXTENSION, paths.piExtension);
+  assert.equal(setupEnv({ PATH: "/bin" }, DEV_PORT, paths).MISSION_PI_DEV_EXTENSION, paths.piExtension);
+  assert.equal(claudeEnv({ PATH: "/bin" }, DEV_PORT, paths).MISSION_PI_DEV_EXTENSION, paths.piExtension, "an mctl setup run from inside Pi checks the build too");
+});
+
 test("setup waits for the watch build's first publish, because every build deletes the plugin folder first", async () => {
   const dir = tempDir("dev-modbuild-");
   const log = join(dir, "modv2.log");
@@ -116,9 +125,9 @@ test("setup waits for the watch build's first publish, because every build delet
   assert.equal(await waiting, true);
 });
 
-test("Claude reaches the dev daemon by its port and home, and keeps its own settings path", () => {
+test("the agent reaches the dev daemon by its port and home, and keeps its own settings path", () => {
   const env = claudeEnv({ PATH: "/bin" }, DEV_PORT, paths);
-  assert.deepEqual(env, { PATH: "/bin", MISSION_PORT: "7417", MISSION_HOME: paths.stateHome, MISSION_MOD_PLUGIN_DIR: paths.pluginDir });
+  assert.deepEqual(env, { PATH: "/bin", MISSION_PORT: "7417", MISSION_HOME: paths.stateHome, MISSION_MOD_PLUGIN_DIR: paths.pluginDir, MISSION_PI_DEV_EXTENSION: paths.piExtension });
 });
 
 test("Claude opens with the v2 mod and the arguments passed through", () => {
@@ -215,7 +224,7 @@ test("a symlink at a path the run writes through is refused, even inside a real 
 });
 
 test("every path the run writes through is guarded, because the guard and the log openers read one registry", () => {
-  assert.deepEqual([...LOG_NAMES], ["build-native", "build-modv2", "server", "modv2", "foreman"]);
+  assert.deepEqual([...LOG_NAMES], ["build-native", "build-mcp", "build-modv2", "build-pi-extension", "server", "modv2", "foreman"]);
   for (const name of LOG_NAMES) assert.ok(SCRATCH_WRITE_PATHS.includes(join("logs", `${name}.log`)), `${name} is guarded`);
   assert.ok(DB_FILES.includes("harness.db"), "the daemon database is guarded");
   for (const name of DB_FILES) assert.ok(SCRATCH_WRITE_PATHS.includes(name), `${name} is guarded`);
@@ -269,6 +278,10 @@ test("an agent that cannot start is reported before anything builds, with how to
   assert.match(message, /Claude could not be started as claude: spawn claude ENOENT.*MISSION_CLAUDE_BIN/);
   assert.match(launcherUnavailableError({ MISSION_CLAUDE_BIN: "/opt/c" }, paths, LAUNCHERS.claude, failing) ?? "", /as \/opt\/c:/);
   assert.equal(launcherUnavailableError({}, paths, LAUNCHERS.claude, () => ({})), null);
+  // Each agent names its own variable, so a missing Pi is not told to set Claude's.
+  const pi = launcherUnavailableError({}, paths, LAUNCHERS.pi, () => ({ error: new Error("spawn pi ENOENT") })) ?? "";
+  assert.match(pi, /Pi could not be started as pi: .*MISSION_PI_BIN/);
+  assert.doesNotMatch(pi, /MISSION_CLAUDE_BIN/);
 });
 
 test("a background child that cannot start is reported, and stopping the stack does not wait on it", async () => {
@@ -351,5 +364,58 @@ test("the stack runs the real mctl setup, with the mod checked in place rather t
   assert.equal(env.MISSION_PORT, "7417");
   assert.equal(env.MISSION_HOME, paths.stateHome);
   assert.equal(env.MISSION_MOD_PLUGIN_DIR, paths.pluginDir);
+  assert.equal(env.MISSION_PI_DEV_EXTENSION, paths.piExtension, "the Pi step checks this checkout's build and installs nothing");
   assert.equal(env.CLAUDE_SETTINGS_PATH, paths.claudeSettings);
+});
+
+/** Pi's agent directory as a fake filesystem: `links` maps a path to what it resolves to. */
+function piFs(files: Record<string, unknown>, links: Record<string, string> = {}) {
+  return {
+    list: (dir: string) => Object.keys(files).filter((path) => dirname(path) === dir).map((path) => basename(path)),
+    readJson: (file: string) => (file in files ? files[file] : null),
+    realpath: (path: string) => links[path] ?? (path in files ? path : null),
+    exists: (path: string) => path in files,
+  };
+}
+
+const AGENT = "/home/me/.pi/agent";
+
+test("--pi opens Pi with this checkout's extension and every other extension, but not the installed Mission Control one", () => {
+  const integration = "/home/me/.mission-control/integrations/pi/abc";
+  const fs = piFs({
+    [`${AGENT}/extensions/mission-control.js`]: "",
+    [`${AGENT}/extensions/zz-mine.ts`]: "",
+    [`${AGENT}/settings.json`]: { extensions: ["-builtin:mcp", "./local/tool.ts", "!legacy/*"], packages: ["npm:pi-web-access", "npm:@scope/pkg@1.2.0", "git:github.com/me/thing"] },
+    [`${AGENT}/npm/node_modules/pi-web-access`]: "",
+    [`${AGENT}/npm/node_modules/@scope/pkg`]: "",
+    [`${integration}/extension.js`]: "",
+    [`${integration}/manifest.json`]: "",
+    [`${integration}/mcp-server.mjs`]: "",
+  }, { [`${AGENT}/extensions/mission-control.js`]: `${integration}/extension.js` });
+  const { args, skipped } = piExtensionArgs({ HOME: "/home/me" }, paths, fs);
+  assert.deepEqual(skipped, [`${AGENT}/extensions/mission-control.js`]);
+  assert.deepEqual(args, [
+    "--no-extensions", "-e", paths.piExtension,
+    "-e", `${AGENT}/extensions/zz-mine.ts`,
+    "-e", `${AGENT}/local/tool.ts`,
+    "-e", `${AGENT}/npm/node_modules/pi-web-access`,
+    "-e", `${AGENT}/npm/node_modules/@scope/pkg`,
+    "-e", "git:github.com/me/thing",
+    // mcp is disabled in the operator's settings, so it stays off.
+    "-e", "builtin:llama.cpp", "-e", "builtin:codemode", "-e", "builtin:tool-search",
+  ]);
+});
+
+test("Pi with no settings loads only this checkout's extension and the built-ins, honours PI_CODING_AGENT_DIR and MISSION_PI_BIN", () => {
+  const command = piCommand({ PI_CODING_AGENT_DIR: "/elsewhere", MISSION_PI_BIN: "/opt/pi" }, paths, ["-c"], piFs({}));
+  assert.deepEqual(command, {
+    command: "/opt/pi",
+    args: ["--no-extensions", "-e", paths.piExtension, "-e", "builtin:mcp", "-e", "builtin:llama.cpp", "-e", "builtin:codemode", "-e", "builtin:tool-search", "-c"],
+  });
+});
+
+test("--pi selects Pi", () => {
+  assert.equal(parseArgs(["--pi", "-c"]).agent, "pi");
+  assert.deepEqual(parseArgs(["--pi", "-c"]).harnessArgs, ["-c"]);
+  assert.equal(LAUNCHERS.pi.label, "Pi");
 });

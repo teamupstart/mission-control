@@ -2,7 +2,7 @@
 
 The flag core stores one set of operator choices for this machine. The registry includes
 [Bug Fix Inspector](residents.md#built-in-residents),
-**Headless mode** (`headless-mode`), [Task shaping](task-shaping.md),
+**Headless mode** (`headless-mode`), [Pi headless mode](headless-mode.md#pi-sessions) (`pi-headless`), [Task shaping](task-shaping.md),
 [Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
 [Resident names on cards](residents.md#finding-a-resident) (`resident-card-names`),
 [Resident model fallback](residents.md#model-fallback-preview) (`resident-model-fallback`),
@@ -126,6 +126,12 @@ retired: its id is in `RETIRED_FEATURE_FLAG_IDS`, a stored choice for it is igno
 next flag write, and Settings no longer lists it. `test/home-dispatch-routes.test.ts` fails if a
 dispatch route answers with the flag off, and `e2e/specs/headless-mode-extras.spec.ts` covers the
 live toggle.
+
+**Pi headless mode** (`pi-headless`) brings the same surfaces to a Pi session you start yourself,
+through the Mission Control Pi extension. It needs Headless mode. The daemon reads it at
+registration: a Pi session's registration is refused with the flag-off answer while it is off, and
+it is also the flag that offers Pi its launcher menu and its keyboard shortcuts. See
+[Pi sessions](headless-mode.md#pi-sessions).
 
 **Enable all feature flags** opts in to current and future preview features, except opt-in flags, while preserving
 individual choices. If you previously switched anything off, enabling it asks: **Keep them
@@ -344,6 +350,7 @@ authority require an operator. Each new feature flag declares its session policy
 | `bug-fix-inspector` | preview | Built-in Bug Fix Inspector profile discovery and new launches | [Residents](residents.md#built-in-residents) |
 | `inspector-review-recovery` | opt-in preview | One operator grant per exhausted GitHub pull request | [Inspector review allowance](inspector-and-shipping.md#recover-an-exhausted-review-allowance-preview) |
 | `headless-mode` | preview | Dispatch from a Claude Code terminal session | [Feature flags](#feature-flags) (above) |
+| `pi-headless` | preview | Whether `POST /dispatch/sessions` accepts a `harness: "pi"` registration, the launcher offer and `launcherMenu` for one, and with them every Pi headless surface | [Pi sessions](headless-mode.md#pi-sessions) |
 | `task-shaping` | preview | `/api/shaping` and `/api/shaping/test`, the shaping engine, the Settings > Task shaping category, and the `shaping_config` event and snapshot field | [Task shaping](task-shaping.md) |
 | `shaper-sign-in` | preview | Whether a remote shaper whose server carries the `auth` marker may be called, the sign-in routes (`/api/shaping/sign-in`, its callback and `/api/shaping/sign-out`), `signIns` in `GET /api/shaping`, and the `shaping_sign_ins` event and snapshot field. While it is off such a shaper is `unavailable` and is not called; while it is on it is still `unavailable` until calls use the sign-in in a later release. The schema accepts the marker either way, so a marked shaper is always a known shaper | [A shaper that signs in](task-shaping.md#a-shaper-that-signs-in) |
 | `resident-card-names` | preview | The Resident name with call sign checkboxes in Settings > Display and the profile name they add to a resident's Board card beside its call sign. Off, the card shows the call sign alone and the stored styles are kept | [Residents](residents.md#finding-a-resident) |

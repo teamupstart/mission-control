@@ -220,3 +220,16 @@ test("every runnable choice reaches the route its dashboard move names", () => {
     }
   }
 });
+
+test("a request the run already accepted is a retry, not a stale offer, even though the grant changed the offer", () => {
+  const clean = spentGate();
+  const requestId = (recoveryChoicesFor(clean)!.choices[0] as { request: { parameters: { requestId: string } } }).request.parameters.requestId;
+  // The grant landed: its event carries the id, and the verdict no longer reads clean.
+  const granted = spentGate((d) => {
+    d.inspectorGate!.inspection!.headSha = "older-head";
+    d.events = [...d.events, { id: "e1", kind: "repair_rounds_granted", payload: { requestId, rounds: 2 } } as never];
+  });
+  assert.equal(recoveryOfferIsStale(granted, requestId), false, "the retry reaches the recorded result");
+  const never = spentGate((d) => { d.inspectorGate!.inspection!.headSha = "older-head"; });
+  assert.equal(recoveryOfferIsStale(never, requestId), true, "an unaccepted request under an old verdict is still refused");
+});

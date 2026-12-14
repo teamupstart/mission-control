@@ -812,6 +812,11 @@ export function recoveryNoteText(choices: RecoveryChoices, workflowName: string)
  */
 export function recoveryOfferIsStale(detail: WorkflowRunDetail, requestId: string): boolean {
   if (!requestId.startsWith("recovery-") || recoveryChoicesFor(detail) === null) return false;
+  // A request the run has already accepted is a retry after a lost response, not a new action:
+  // the route answers it with the result it recorded, even though the move changed the offer
+  // (a grant raises the budget, which changes the tag). Grants record the id on their event and a
+  // resubmission in its submission's trigger key.
+  if (requestAccepted(detail, requestId)) return false;
   const at = requestId.lastIndexOf("@");
   const offered = at === -1 ? "" : requestId.slice(at + 1);
   return offered !== recoveryOfferTag(detail);
@@ -820,4 +825,9 @@ export function recoveryOfferIsStale(detail: WorkflowRunDetail, requestId: strin
 /** Whether a question's marker still names exactly what the run offers now. */
 export function recoveryMarkerIsCurrent(detail: WorkflowRunDetail, markerKey: string): boolean {
   return recoveryChoicesFor(detail)?.key === markerKey;
+}
+
+function requestAccepted(detail: WorkflowRunDetail, requestId: string): boolean {
+  return detail.events.some((event) => JSON.stringify(event).includes(requestId))
+    || detail.submissions.some((submission) => submission.triggerKey.includes(requestId));
 }

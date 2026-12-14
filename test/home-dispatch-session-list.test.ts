@@ -140,3 +140,167 @@ test("the real route hides ended and recoverable sessions until all=1, and label
   assert.deepEqual(await namesOf("?all=1&state=ended"), ["ended-session"]);
   assert.deepEqual(await namesOf("?state=ended"), [], "ended needs all, whatever the state filter says");
 });
+
+test("the stream route is gated, needs the token, validates its query, and opens with a snapshot then sends upserts and removals", async () => {
+  const { SessionStreamEventSchema } = await import("../src/shared/home-dispatch-sessions.ts");
+  setFlag(false);
+  const off = await app.request("/dispatch/sessions/stream", { headers: authed });
+  assert.equal(off.status, 404);
+  assert.deepEqual(await off.json(), { error: "This feature is disabled.", feature: "headless-mode" });
+
+  setFlag(true);
+  assert.equal((await app.request("/dispatch/sessions/stream", { headers: { host: "127.0.0.1:7317" } })).status, 401);
+  assert.equal((await app.request("/dispatch/sessions/stream?state=sleeping", { headers: authed })).status, 400);
+
+  const res = await app.request("/dispatch/sessions/stream?provider=claude", { headers: authed });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type") ?? "", /text\/event-stream/);
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const next = async (): Promise<ReturnType<typeof SessionStreamEventSchema.parse>> => {
+    for (;;) {
+      const end = buffer.indexOf("\n\n");
+      if (end !== -1) {
+        const block = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        const data = block.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("");
+        if (data) return SessionStreamEventSchema.parse(JSON.parse(data));
+        continue;
+      }
+      const { value, done } = await reader.read();
+      assert.equal(done, false, "the stream stays open");
+      buffer += decoder.decode(value, { stream: true });
+    }
+  };
+  try {
+    const first = await next();
+    assert.ok(first.type === "snapshot" && first.sessions.every((row) => row.agent === "claude" && row.name !== "streamed"), "a snapshot of the seeded claude sessions");
+
+    // The registry's list is stubbed above, so the test changes `seeded` and nudges the registry with a
+    // session event, as a real change would.
+    const nudge = (id: string) => registry.registerSdkSession({ id, agent: "claude", name: id, cwd: "/repo/" + id, agentSessionId: "conv:" + id });
+    const streamed = mkSession({ id: "s-streamed", name: "streamed", state: "working", agent: "claude", lastActivity: 7000 });
+    seeded.push(streamed);
+    nudge("sdk:nudge-1");
+    let added = await next();
+    while (!(added.type === "upsert" && added.session.name === "streamed")) added = await next();
+    assert.ok(added.type === "upsert" && added.session.state === "working");
+
+    seeded[seeded.indexOf(streamed)] = mkSession({ id: "s-streamed", name: "streamed", state: "exited", agent: "claude", lastActivity: 7000 });
+    nudge("sdk:nudge-2");
+    let ended = await next();
+    while (!(ended.type === "upsert" && ended.session.name === "streamed")) ended = await next();
+    assert.ok(ended.type === "upsert" && ended.session.state === "ended", "an exit is an update, not a removal");
+
+    seeded.splice(seeded.findIndex((row) => row.id === "s-streamed"), 1);
+    nudge("sdk:nudge-3");
+    let removed = await next();
+    while (removed.type !== "remove") removed = await next();
+    assert.deepEqual(removed, { type: "remove", sessionId: "s-streamed" });
+
+    // Dismissing the last ask changes needsYou without a session event, and with the inbox flag off
+    // report-counts invalidation stays quiet, so the dismissal event itself must wake the stream.
+    const real = registry.sessionsNeedingYou.bind(registry);
+    registry.sessionsNeedingYou = () => new Set();
+    try {
+      registry.emitAttentionDismissalsChanged();
+      let cleared = await next();
+      while (!(cleared.type === "upsert" && cleared.session.name === "Granite")) cleared = await next();
+      assert.ok(cleared.type === "upsert" && cleared.session.needsYou === false, "the marker cleared live");
+    } finally {
+      registry.sessionsNeedingYou = real;
+    }
+  } finally {
+    await reader.cancel();
+  }
+});
+
+test("a caller that is not mctl needs a registered home session, so the list and the stream never show every repository", async () => {
+  setFlag(true);
+  const mod = { host: "127.0.0.1:7317", "x-harness-token": ensureToken() };
+  for (const path of ["/dispatch/sessions", "/dispatch/sessions/stream"]) {
+    const none = await app.request(path, { headers: mod });
+    assert.equal(none.status, 400, path + " without a session");
+    const stranger = await app.request(path + "?session=not-registered", { headers: mod });
+    assert.ok(stranger.status === 403 || stranger.status === 404 || stranger.status === 400, path + " with an unknown session: " + stranger.status);
+    assert.equal(((await stranger.json()) as { sessions?: unknown }).sessions, undefined, "no rows leak");
+  }
+});
+
+test("a failing needs-you fold leaves the list readable, with no row marked", async () => {
+  setFlag(true);
+  const real = registry.sessionsNeedingYou.bind(registry);
+  const logged = console.error;
+  console.error = () => {};
+  try {
+    // The real method, with its fold failing underneath it.
+    const broken = Object.create(registry) as typeof registry;
+    broken.sessionsNeedingYou = Registry.prototype.sessionsNeedingYou;
+    Object.defineProperty(broken, "inboxFiguresInputs", { value: () => { throw new Error("fold failed"); } });
+    assert.deepEqual([...broken.sessionsNeedingYou()], []);
+  } finally {
+    console.error = logged;
+    registry.sessionsNeedingYou = real;
+  }
+});
+
+test("a registered home session reads only its own repository, in the list and in the stream, including later changes", async () => {
+  setFlag(true);
+  const { openDb } = await import("../src/server/db.ts");
+  const { SessionStreamEventSchema } = await import("../src/shared/home-dispatch-sessions.ts");
+  openDb().prepare(
+    "INSERT OR REPLACE INTO home_dispatch_sessions (session_id, harness, cwd, repo_root, started_at) VALUES (?, ?, ?, ?, ?)",
+  ).run("home-a", "claude", repoA, repoA, Date.now());
+  const mod = { host: "127.0.0.1:7317", "x-harness-token": ensureToken() };
+
+  const list = await app.request("/dispatch/sessions?session=home-a&all=1", { headers: mod });
+  assert.equal(list.status, 200);
+  const rows = ((await list.json()) as { sessions: { name: string; repoRoot?: string }[] }).sessions;
+  assert.ok(rows.length > 0 && rows.every((r) => r.repoRoot === repoA), "only repository A rows: " + JSON.stringify(rows.map((r) => r.name)));
+  assert.ok(!rows.some((r) => r.name === "asking-session"), "repository B's session is absent");
+
+  const res = await app.request("/dispatch/sessions/stream?session=home-a", { headers: mod });
+  assert.equal(res.status, 200);
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const next = async () => {
+    for (;;) {
+      const end = buffer.indexOf("\n\n");
+      if (end !== -1) {
+        const block = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        const data = block.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("");
+        if (data) return SessionStreamEventSchema.parse(JSON.parse(data));
+        continue;
+      }
+      const { value, done } = await reader.read();
+      assert.equal(done, false);
+      buffer += decoder.decode(value, { stream: true });
+    }
+  };
+  const extra = [
+    mkSession({ id: "s-b-new", name: "b-new", state: "working", agent: "claude", repoRoot: repoB, lastActivity: 8000 }),
+    mkSession({ id: "s-a-new", name: "a-new", state: "working", agent: "claude", repoRoot: repoA, lastActivity: 8001 }),
+  ];
+  try {
+    const first = await next();
+    assert.ok(first.type === "snapshot" && first.sessions.every((r) => r.repoRoot === repoA));
+    seeded.push(...extra);
+    registry.registerSdkSession({ id: "sdk:scope-nudge", agent: "claude", name: "n", cwd: "/repo/n", agentSessionId: "conv:n" });
+    const seen: string[] = [];
+    for (;;) {
+      const event = await next();
+      if (event.type === "upsert") {
+        seen.push(event.session.name);
+        assert.equal(event.session.repoRoot, repoA, "a later update is still repository A only");
+        if (event.session.name === "a-new") break;
+      }
+    }
+    assert.ok(!seen.includes("b-new"), "repository B's new session never arrives");
+  } finally {
+    seeded.splice(seeded.length - extra.length, extra.length);
+    await reader.cancel();
+  }
+});

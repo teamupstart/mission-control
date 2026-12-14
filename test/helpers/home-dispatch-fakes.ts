@@ -269,6 +269,7 @@ const CANNED_INTENT_CHANGE = {
 export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "POST /dispatch/sessions": json(CANNED_REGISTRATION),
   "GET /dispatch/sessions": json({ sessions: [] }),
+  "GET /dispatch/sessions/stream": () => ({ raw: `data: ${JSON.stringify({ type: "snapshot", sessions: [] })}\n\n`, contentType: "text/event-stream" }),
   "GET /dispatch/inbox": json(CANNED_INBOX),
   "POST /dispatch/answers": json(CANNED_RECEIPT),
   "GET /dispatch/config": json(CANNED_CONFIG),
@@ -306,6 +307,7 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
 export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "POST /dispatch/sessions": HomeSessionRegistrationAnswerSchema,
   "GET /dispatch/sessions": SessionListSchema,
+  "GET /dispatch/sessions/stream": null,
   "GET /dispatch/inbox": HomeDispatchInboxSchema,
   "POST /dispatch/answers": HomeDispatchReceiptSchema,
   "GET /dispatch/config": HomeDispatchConfigSchema,

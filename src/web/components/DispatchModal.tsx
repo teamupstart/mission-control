@@ -4459,7 +4459,11 @@ function VoiceDispatchSubmission({ value, stopRef, stop }: {
   return (
     <div className="dispatch-voice dispatch-voice-submission">
       <strong role="status" aria-label="Dispatch voice submission">{text}</strong>
-      {stoppable && <button ref={stopRef} type="button" className="btn btn-ghost" onClick={stop}>Stop voice submission</button>}
+      {stoppable && (
+        <Tooltip label="Stop this send and keep editing the draft">
+          <button ref={stopRef} type="button" className="btn btn-ghost" onClick={stop}>Stop voice submission</button>
+        </Tooltip>
+      )}
     </div>
   );
 }

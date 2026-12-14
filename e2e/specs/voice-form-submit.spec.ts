@@ -576,6 +576,7 @@ test("spoken stop and the keyboard stop control keep the draft, then idle cancel
   await speak(listener, "submission fixture Fix login and send it");
   await expect(submission).toHaveText("Dispatch now in 2 seconds.");
   await expect(stop).toBeInViewport();
+  await expect(stop).toHaveAccessibleDescription("Stop this send and keep editing the draft");
   expect(await stop.evaluate(element => element.getBoundingClientRect().right <= window.innerWidth)).toBe(true);
   await stop.focus();
   await expect(stop).toBeFocused();

@@ -3115,6 +3115,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       control_conversation_id TEXT,
       control_cwd             TEXT,
       control_episode_id      TEXT,
+      control_surface         TEXT,
       mcp_snapshot_at         INTEGER,
       mcp_return_count        INTEGER,
       handoff                 TEXT,
@@ -4760,6 +4761,9 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "resident_runs", "control_conversation_id", "TEXT");
   addColumn(d, "resident_runs", "control_cwd", "TEXT");
   addColumn(d, "resident_runs", "control_episode_id", "TEXT");
+  // Which surface granted the run's control: 'desktop' (a Launch click) or 'cli'. NULL reads as
+  // 'desktop' on a run that has a grant, because that was the only surface before this column.
+  addColumn(d, "resident_runs", "control_surface", "TEXT");
   // When the run's MCP snapshot was taken. NULL on a run launched before snapshots existed,
   // which keeps the native MCP behaviour it launched with; set (even for an empty set) on
   // every run since, which starts exactly its snapshot.

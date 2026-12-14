@@ -1,17 +1,27 @@
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { AGENT_IDENTITY } from "../../shared/agent.ts";
 import {
+  CliResidentLaunchAnswerSchema,
   ResidentProfileCreatedSchema,
   ResidentProfileDefaultsAnswerSchema,
+  ResidentRosterAnswerSchema,
+  SESSION_CONTROL_NOT_ALLOWED,
+  type CliResidentLaunchAnswer,
   type ResidentProfileDefaultsAnswer,
+  type ResidentRosterEntry,
+  type ResidentRosterStatus,
 } from "../../shared/home-dispatch-resident-profiles.ts";
 import { residentCadenceLabel, residentLoops, type ResidentProfile } from "../../shared/residents.ts";
 import { parseArgs, type FlagSpec } from "../args.ts";
 import { postDaemon, readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
 import { matchChoice, type Choice } from "../present/choices.ts";
 import { emitJson, usageError } from "../present/output.ts";
-import { bold, colorFor, needsYouAccent } from "../present/style.ts";
+import { startSpinner } from "../present/spinner.ts";
+import { bold, colorFor, cyan, dim, green, needsYouAccent, yellow, type Style } from "../present/style.ts";
+import { layoutTable, type TableColumn } from "../present/table.ts";
+import { untilTime } from "../present/time.ts";
 import { nearest } from "../present/suggest.ts";
 import {
   failNamed,
@@ -36,7 +46,7 @@ export const RESIDENT_TIMEOUT_MS = 8000;
 const CANCELLED = 130;
 
 const CREATE_USAGE =
-  "mctl resident create [name] [--description <text>] [--persona <name>] [--instructions-file <path|->] [--mode loop|on-call] [--agent <provider>] [--model <model>] [--effort <level>] [--repo <name|path>]... [--cadence <90s|5m|2h>] [--max-iterations <n>] [--max-spend <usd>] [--control-sessions] [--json] [--no-color]";
+  "mctl resident create [name] [--description <text>] [--persona <name>] [--instructions-file <path|->] [--mode loop|on-call] [--agent <provider>] [--model <model>] [--effort <level>] [--repo <name|path>]... [--cadence <90s|5m|2h>] [--max-iterations <n>] [--max-spend <usd>] [--control-sessions] [--start] [--json] [--no-color]";
 
 const CREATE_SPECS: readonly FlagSpec[] = [
   { name: "description", takesValue: true },
@@ -51,6 +61,26 @@ const CREATE_SPECS: readonly FlagSpec[] = [
   { name: "max-iterations", takesValue: true },
   { name: "max-spend", takesValue: true },
   { name: "control-sessions", takesValue: false },
+  { name: "start", takesValue: false },
+  { name: "json", takesValue: false },
+  { name: "no-color", takesValue: false },
+];
+
+const START_USAGE =
+  "mctl resident start [<profile>] [--repo <name|path> | --no-repo] [--instructions-file <path|->] [--control-sessions] [--json] [--no-color]";
+
+const START_SPECS: readonly FlagSpec[] = [
+  { name: "repo", takesValue: true },
+  { name: "no-repo", takesValue: false },
+  { name: "instructions-file", takesValue: true },
+  { name: "control-sessions", takesValue: false },
+  { name: "json", takesValue: false },
+  { name: "no-color", takesValue: false },
+];
+
+const LS_USAGE = "mctl resident ls [--json] [--no-color]";
+
+const LS_SPECS: readonly FlagSpec[] = [
   { name: "json", takesValue: false },
   { name: "no-color", takesValue: false },
 ];
@@ -80,12 +110,16 @@ const SUBCOMMANDS: readonly ResidentSubcommand[] = [
   {
     name: "start",
     summary: "Launch a resident from its profile",
-    usage: "mctl resident start <name> [--control-sessions]",
-    implemented: false,
-    run: async (_args, io) => {
-      io.stderr("mctl resident start: not implemented\n");
-      return 1;
-    },
+    usage: START_USAGE,
+    implemented: true,
+    run: (args, io) => start(args, io),
+  },
+  {
+    name: "ls",
+    summary: "List resident profiles and what each is doing",
+    usage: LS_USAGE,
+    implemented: true,
+    run: (args, io) => ls(args, io),
   },
 ];
 
@@ -117,6 +151,25 @@ async function isListed(path: readonly [string] | readonly ["resident", string])
   return findCommand(path[0])?.implemented === true;
 }
 
+/** Which commands a hint may name: those `mctl` lists right now. */
+interface Listed {
+  start: boolean;
+  open: boolean;
+  /** Both `mctl complete` and `mctl kill`, which end a resident. */
+  end: boolean;
+}
+
+async function listedNow(): Promise<Listed> {
+  return {
+    start: await isListed(["resident", "start"]),
+    open: await isListed(["open"]),
+    end: (await isListed(["complete"])) && (await isListed(["kill"])),
+  };
+}
+
+/** The stable slug of a profile name: lower case words joined by hyphens. */
+const nameSlug = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+
 /** A name as a shell would need it written, so a hint can be pasted. */
 function shellWord(name: string): string {
   return /^[A-Za-z0-9._@%+=:,/-]+$/.test(name) ? name : `"${name.replace(/(["\\$`])/g, "\\$1")}"`;
@@ -140,10 +193,14 @@ type Reading<T> = { ok: true; value: T } | { ok: false; code: number };
 const dollars = (usd: number): string => `$${usd.toFixed(2)}`;
 
 /** What the person gave as the role, besides a Persona: where the instructions came from. */
-async function readInstructions(io: CliIo, input: string): Promise<Reading<string>> {
+async function readInstructions(
+  io: CliIo,
+  input: string,
+  at: { command: string; usage: string } = { command: "resident create", usage: CREATE_USAGE },
+): Promise<Reading<string>> {
   if (input === "-") {
     if (io.stdinIsTty || io.readStdin === undefined) {
-      usageError(io, "resident create", "--instructions-file - reads stdin, and stdin is a terminal. Pipe the instructions in, or name a file", CREATE_USAGE);
+      usageError(io, at.command, "--instructions-file - reads stdin, and stdin is a terminal. Pipe the instructions in, or name a file", at.usage);
       return { ok: false, code: 2 };
     }
     return { ok: true, value: await io.readStdin() };
@@ -151,7 +208,7 @@ async function readInstructions(io: CliIo, input: string): Promise<Reading<strin
   try {
     return { ok: true, value: await readFile(resolve(io.cwd, input), "utf8") };
   } catch {
-    usageError(io, "resident create", `cannot read the instructions file ${input}`, CREATE_USAGE);
+    usageError(io, at.command, `cannot read the instructions file ${input}`, at.usage);
     return { ok: false, code: 2 };
   }
 }
@@ -327,18 +384,41 @@ async function create(argv: readonly string[], io: CliIo): Promise<number> {
   }
   const profile = created.data.profile;
 
-  if (flags.has("json")) {
+  const startAfter = flags.has("start");
+  if (flags.has("json") && !startAfter) {
     emitJson(io, profile);
     return 0;
   }
-  if (!residentLoops(profile.settings.loop) && (cadence !== undefined || iterations !== undefined || spend !== undefined)) {
+  if (!flags.has("json") && !residentLoops(profile.settings.loop) && (cadence !== undefined || iterations !== undefined || spend !== undefined)) {
     io.stderr("mctl resident create: the loop settings are saved, and apply only when the profile runs on a loop (--mode loop)\n");
   }
-  io.stdout(summary(profile, defaults, {
-    ...(await profileNames(io, profile)),
-    color: colorFor(io, flags.has("no-color")),
-    listed: { start: await isListed(["resident", "start"]), open: await isListed(["open"]) },
-  }));
+  const color = colorFor(io, flags.has("no-color"));
+  const listed = await listedNow();
+  const names = await profileNames(io, profile);
+  if (!flags.has("json")) {
+    io.stdout(summary(profile, defaults, { ...names, color, listed: startAfter ? { ...listed, start: false } : listed, startAfter }));
+  }
+  if (!startAfter) return 0;
+
+  // The profile exists now, whatever the launch does. A launch that fails leaves it in place and says so.
+  const allowsSessionControl = profile.settings.authority.controlOtherSessions === true;
+  const launched = await launchProfile(
+    io,
+    { id: profile.id, name: profile.name, allowsSessionControl },
+    { controlSessions: flags.has("control-sessions") },
+    flags.has("json"),
+  );
+  if (!launched.ok) {
+    io.stderr("mctl resident create: the profile " + profile.name + " was created and kept, but it did not start: " + launched.message + "\n");
+    if (listed.start) io.stderr("Start it later with: mctl resident start " + shellWord(profile.name) + "\n");
+    if (flags.has("json")) emitJson(io, { created: profile, started: null, error: launched.message });
+    return launched.code;
+  }
+  if (flags.has("json")) {
+    emitJson(io, { created: profile, started: launched.answer });
+    return 0;
+  }
+  io.stdout("\n" + startSummary(launched.answer, { color, listed, profileName: profile.name, allowsSessionControl, repoName: undefined }));
   return 0;
 }
 
@@ -415,6 +495,8 @@ interface SummaryContext {
   repoNames: ReadonlyMap<string, string>;
   color: boolean;
   listed: { start: boolean; open: boolean };
+  /** The profile is started next, so the summary leaves the launch to that step. */
+  startAfter?: boolean;
 }
 
 function roleSource(profile: ResidentProfile, context: SummaryContext): string {
@@ -445,13 +527,17 @@ function capsLine(profile: ResidentProfile): string {
 }
 
 /** The privileged fields the profile holds, each in plain words. They are drawn in the accent colour. */
-function privileged(profile: ResidentProfile, defaults: ResidentProfileDefaultsAnswer["defaults"], listed: SummaryContext["listed"]): string[] {
+function privileged(profile: ResidentProfile, defaults: ResidentProfileDefaultsAnswer["defaults"], listed: SummaryContext["listed"], startAfter: boolean): string[] {
   const lines: string[] = [];
   if (profile.settings.authority.controlOtherSessions) {
     const launch = listed.start
       ? "A launch grants it only with `mctl resident start --control-sessions`."
       : "A launch grants it only when you approve session control for that launch.";
-    lines.push(`This profile allows control of other sessions. That saves the permission only and grants nothing to a running resident. ${launch}`);
+    lines.push(
+      startAfter
+        ? "This profile allows control of other sessions."
+        : `This profile allows control of other sessions. That saves the permission only and grants nothing to a running resident. ${launch}`,
+    );
   }
   const { spendCapUsd, iterationCap } = profile.settings.loop;
   if (spendCapUsd !== null && defaults.loop.spendCapUsd !== null && spendCapUsd > defaults.loop.spendCapUsd) {
@@ -481,7 +567,7 @@ function summary(profile: ResidentProfile, defaults: ResidentProfileDefaultsAnsw
   const heading = `Created resident profile ${profile.name}`;
   const lines = [context.color ? bold(heading) : heading, ...rows.map(([label, value]) => `  ${label.padEnd(width)}  ${value}`)];
 
-  const calls = privileged(profile, defaults, context.listed);
+  const calls = privileged(profile, defaults, context.listed, context.startAfter === true);
   if (calls.length > 0) lines.push("", ...calls.map((line) => (context.color ? needsYouAccent(line) : line)));
 
   const word = shellWord(profile.name);
@@ -490,8 +576,283 @@ function summary(profile: ResidentProfile, defaults: ResidentProfileDefaultsAnsw
   if (context.listed.open) {
     hints.push(`  mctl open ${word}    edit board presence, active hours, MCP servers, compaction and voice in the dashboard`);
   }
-  if (hints.length > 0) lines.push("", "Next:", ...hints);
+  if (hints.length > 0 && context.startAfter !== true) lines.push("", "Next:", ...hints);
   return `${lines.join("\n")}\n`;
+}
+
+// ---- start ----
+
+/** How long one launch request waits for the daemon; the daemon itself answers a slow start as pending. */
+const LAUNCH_REQUEST_TIMEOUT_MS = 30_000;
+/** How long `start` keeps replaying a launch that is still starting before it stops waiting. */
+const LAUNCH_WAIT_MS = 120_000;
+const LAUNCH_POLL_MS = 1500;
+
+/** The profile a launch names, as the roster or a just-created profile gives it. */
+interface LaunchTarget {
+  id: string;
+  name: string;
+  allowsSessionControl: boolean;
+}
+
+/** `code` is 1 for a refusal and 3, as for `mctl run`, when the resident is still starting after the wait. */
+type Launched = { ok: true; answer: CliResidentLaunchAnswer } | { ok: false; message: string; code: 1 | 3 };
+
+/**
+ * Launches a profile the way the dashboard does and waits until the resident is running or refused.
+ * The daemon pins the profile's current revision and fills the repository from the profile unless a
+ * flag named one. `controlSessions` is sent only when the person passed `--control-sessions`: it is
+ * never implied by a default, a config value or an environment variable. A profile that does not
+ * allow it is refused here, and by the daemon, before any launch request is sent.
+ */
+async function launchProfile(
+  io: CliIo,
+  target: LaunchTarget,
+  request: { repoRoot?: string | null; instructions?: string; controlSessions: boolean },
+  json: boolean,
+): Promise<Launched> {
+  if (request.controlSessions && !target.allowsSessionControl) return { ok: false, message: SESSION_CONTROL_NOT_ALLOWED, code: 1 };
+  const requestId = "mctl-resident-" + randomUUID();
+  const path = "/dispatch/residents/profiles/" + encodeURIComponent(target.id) + "/launch";
+  const body = {
+    requestId,
+    ...(request.repoRoot !== undefined ? { repoRoot: request.repoRoot } : {}),
+    ...(request.instructions !== undefined ? { instructions: request.instructions } : {}),
+    controlSessions: request.controlSessions,
+  };
+  const now = io.now ?? Date.now;
+  const sleep = io.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+  const began = now();
+  const spinner = startSpinner(io, "Starting " + target.name, json);
+  try {
+    for (;;) {
+      // Replaying the same request id reads the same launch, so a slow start is waited on, never repeated.
+      const reading = await postDaemon(io, path, body, LAUNCH_REQUEST_TIMEOUT_MS);
+      if (!reading.ok) {
+        const reason = typeof reading.body === "object" && reading.body !== null ? (reading.body as { error?: unknown }).error : undefined;
+        return { ok: false, message: typeof reason === "string" ? refusalReason(reason) : reading.problem, code: 1 };
+      }
+      const answer = CliResidentLaunchAnswerSchema.safeParse(reading.body);
+      if (!answer.success) return { ok: false, message: UNREADABLE_ANSWER_PROBLEM, code: 1 };
+      if (answer.data.state === "launched") return { ok: true, answer: answer.data };
+      if (answer.data.state === "failed") return { ok: false, message: answer.data.error ?? "the launch failed", code: 1 };
+      if (now() - began >= LAUNCH_WAIT_MS) {
+        return { ok: false, message: target.name + " is still starting after " + Math.round(LAUNCH_WAIT_MS / 1000) + " seconds. It keeps starting; check it with mctl resident ls", code: 3 };
+      }
+      await sleep(LAUNCH_POLL_MS);
+    }
+  } finally {
+    spinner.stop();
+  }
+}
+
+interface StartSummaryContext {
+  color: boolean;
+  listed: Listed;
+  profileName: string;
+  allowsSessionControl: boolean;
+  /** The repository's display name when the person named one. */
+  repoName: string | undefined;
+}
+
+function startSummary(answer: CliResidentLaunchAnswer, context: StartSummaryContext): string {
+  const who = answer.callSign ? answer.profileName + " (" + answer.callSign + ")" : answer.profileName;
+  const repository =
+    answer.repository === null ? "none (a private working directory)" : context.repoName ? context.repoName + " (" + answer.repository + ")" : answer.repository;
+  const rows: Array<[string, string]> = [
+    ["Profile", answer.profileName + ", revision " + answer.revision],
+    ["Mode", answer.mode === "loop" ? "loop (keeps working on a cadence)" : "on call (wakes only when you talk to it)"],
+    ["Repository", repository],
+    ["Session control", answer.controlSessions ? "on, granted by --control-sessions on this launch" : "off"],
+  ];
+  const width = Math.max(...rows.map(([label]) => label.length));
+  const heading = "Started resident " + who;
+  const lines = [context.color ? bold(heading) : heading, ...rows.map(([label, value]) => "  " + label.padEnd(width) + "  " + value)];
+  if (answer.controlSessions) {
+    const warning =
+      "Session control is granted: this resident can read and steer your other live sessions for as long as this run lasts. Choose Off in its session control menu to take it back.";
+    lines.push("", context.color ? needsYouAccent(warning) : warning);
+  } else if (context.allowsSessionControl) {
+    lines.push(
+      "",
+      "The profile allows session control, but this launch did not grant it. Add --control-sessions to grant it: mctl resident start " +
+        shellWord(context.profileName) +
+        " --control-sessions",
+    );
+  }
+  if (context.listed.end) lines.push("", "End it with `mctl complete` or `mctl kill`.");
+  return lines.join("\n") + "\n";
+}
+
+async function start(argv: readonly string[], io: CliIo): Promise<number> {
+  const parsed = parseArgs(argv, START_SPECS);
+  if (!parsed.ok) return usageError(io, "resident start", parsed.message, START_USAGE);
+  const { flags, values, positionals } = parsed.args;
+  if (positionals.length > 1) return usageError(io, "resident start", "unexpected argument " + positionals[1], START_USAGE);
+  if (flags.has("no-repo") && values.has("repo")) {
+    return usageError(io, "resident start", "--repo and --no-repo cannot be combined. Name a repository, or ask for a private working directory", START_USAGE);
+  }
+  const json = flags.has("json");
+
+  // The roster is the first daemon read, so a daemon with headless mode off says so before anything else.
+  const reading = await readDaemon(io, "/dispatch/residents/profiles", RESIDENT_TIMEOUT_MS);
+  if (!reading.ok) {
+    io.stderr("mctl resident start: " + reading.problem + "\n");
+    return 1;
+  }
+  const roster = ResidentRosterAnswerSchema.safeParse(reading.body);
+  if (!roster.success) {
+    io.stderr("mctl resident start: " + UNREADABLE_ANSWER_PROBLEM + "\n");
+    return 1;
+  }
+  const profiles = roster.data.profiles;
+
+  const input = positionals[0];
+  if (input === undefined) {
+    if (!canPrompt(io) || profiles.length === 0) {
+      return usageError(io, "resident start", "missing the profile name. Give it as mctl resident start <name>", START_USAGE);
+    }
+    const index = await io.pick!(
+      "Start which resident?",
+      profiles.map((p) => ({ label: p.name, detail: (p.builtIn ? "built-in, " : "custom, ") + rosterStatusLabel(p.status) })),
+    );
+    if (index === null) return CANCELLED;
+    return startProfile(io, profiles[index]!, flags, values, json);
+  }
+  // A full id is accepted as input; otherwise a name matches by slug or exact display name, in any case.
+  const byId = profiles.find((p) => p.id === input);
+  if (byId) return startProfile(io, byId, flags, values, json);
+  const match = matchChoice("resident profile", input, profiles.map((p) => ({ slug: nameSlug(p.name), label: p.name })), { listCommand: "mctl resident ls" });
+  if (!match.ok) return usageError(io, "resident start", match.message, START_USAGE);
+  return startProfile(io, profiles.find((p) => nameSlug(p.name) === match.slug && p.name === match.choice.label)!, flags, values, json);
+}
+
+async function startProfile(
+  io: CliIo,
+  entry: ResidentRosterEntry,
+  flags: ReadonlySet<string>,
+  values: ReadonlyMap<string, readonly string[]>,
+  json: boolean,
+): Promise<number> {
+  const at = { command: "resident start", usage: START_USAGE };
+  let repoRoot: string | null | undefined;
+  let repoName: string | undefined;
+  if (flags.has("no-repo")) repoRoot = null;
+  if (values.has("repo")) {
+    const found = await resolveRepo(io, values.get("repo")![0]!);
+    if (!found.ok) return failNamed(io, at.command, at.usage, found);
+    repoRoot = found.value.path;
+    repoName = found.value.label;
+  }
+  let instructions: string | undefined;
+  if (values.has("instructions-file")) {
+    const read = await readInstructions(io, values.get("instructions-file")![0]!, at);
+    if (!read.ok) return read.code;
+    instructions = read.value;
+  }
+  const launched = await launchProfile(
+    io,
+    { id: entry.id, name: entry.name, allowsSessionControl: entry.allowsSessionControl },
+    {
+      ...(repoRoot !== undefined ? { repoRoot } : {}),
+      ...(instructions !== undefined ? { instructions } : {}),
+      controlSessions: flags.has("control-sessions"),
+    },
+    json,
+  );
+  if (!launched.ok) {
+    io.stderr("mctl resident start: " + launched.message + "\n");
+    return launched.code;
+  }
+  if (json) {
+    emitJson(io, launched.answer);
+    return 0;
+  }
+  io.stdout(
+    startSummary(launched.answer, {
+      color: colorFor(io, flags.has("no-color")),
+      listed: await listedNow(),
+      profileName: entry.name,
+      allowsSessionControl: entry.allowsSessionControl,
+      repoName,
+    }),
+  );
+  return 0;
+}
+
+// ---- ls ----
+
+const ROSTER_STATUS_LABELS: Record<ResidentRosterStatus, string> = {
+  running: "running",
+  "standing-by": "standing by",
+  paused: "paused",
+  "not-running": "not running",
+};
+const rosterStatusLabel = (status: ResidentRosterStatus): string => ROSTER_STATUS_LABELS[status];
+
+const ROSTER_STATUS_STYLES: Record<ResidentRosterStatus, Style> = {
+  running: green,
+  "standing-by": cyan,
+  paused: yellow,
+  "not-running": dim,
+};
+
+const ROSTER_COLUMNS: readonly TableColumn[] = [
+  { header: "NAME", flexible: true, minWidth: 8 },
+  { header: "MODE" },
+  { header: "PROVIDER" },
+  { header: "MODEL", flexible: true, minWidth: 6 },
+  { header: "REPOSITORY", flexible: true, minWidth: 8 },
+  { header: "KIND" },
+  { header: "STATUS" },
+  { header: "NEXT WAKE", keep: true },
+];
+
+/** A repository path as its last segment, so a row reads as the name a person knows. */
+const repoLabel = (path: string | null): string => (path === null ? "-" : (path.split(/[\\/]/).filter(Boolean).pop() ?? path));
+
+async function ls(argv: readonly string[], io: CliIo): Promise<number> {
+  const parsed = parseArgs(argv, LS_SPECS);
+  if (!parsed.ok) return usageError(io, "resident ls", parsed.message, LS_USAGE);
+  const { flags, positionals } = parsed.args;
+  if (positionals.length > 0) return usageError(io, "resident ls", "unexpected argument " + positionals[0], LS_USAGE);
+  const reading = await readDaemon(io, "/dispatch/residents/profiles", RESIDENT_TIMEOUT_MS);
+  if (!reading.ok) {
+    io.stderr("mctl resident ls: " + reading.problem + "\n");
+    return 1;
+  }
+  const roster = ResidentRosterAnswerSchema.safeParse(reading.body);
+  if (!roster.success) {
+    io.stderr("mctl resident ls: " + UNREADABLE_ANSWER_PROBLEM + "\n");
+    return 1;
+  }
+  if (flags.has("json")) {
+    emitJson(io, roster.data);
+    return 0;
+  }
+  const rows = roster.data.profiles;
+  if (rows.length === 0) {
+    io.stdout("No resident profiles. Create one with `mctl resident create`.\n");
+    return 0;
+  }
+  const color = colorFor(io, flags.has("no-color"));
+  const now = (io.now ?? Date.now)();
+  const { lines } = layoutTable(
+    ROSTER_COLUMNS,
+    rows.map((p) => [
+      p.name,
+      p.mode === "loop" ? "loop" : "on call",
+      AGENT_IDENTITY[p.agent as keyof typeof AGENT_IDENTITY]?.label ?? p.agent,
+      p.model ?? "-",
+      repoLabel(p.repository),
+      p.builtIn ? "built-in" : "custom",
+      { text: rosterStatusLabel(p.status), ...(color ? { style: ROSTER_STATUS_STYLES[p.status] } : {}) },
+      p.nextWakeAt !== null ? untilTime(p.nextWakeAt, now) : "-",
+    ]),
+    { maxWidth: io.columns, headerStyle: color ? bold : undefined },
+  );
+  io.stdout(lines.join("\n") + "\n");
+  return 0;
 }
 
 export const command: CommandSpec = {

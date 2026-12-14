@@ -349,13 +349,13 @@ test("the summary lists the profile, and hints name only commands help lists", a
   assert.equal(r.code, 0, r.err);
   for (const label of ["Name", "Mode", "Role", "Provider", "Model", "Repository", "Loop", "Caps"]) assert.match(r.out, new RegExp(`^  ${label}\\s`, "m"), label);
   assert.match(r.out, /^Created resident profile Doc Gardener$/m);
-  // `resident start` is a later task, so no hint names it yet; any `mctl x` a hint does name
-  // (`mctl open` since it landed) must be a command the help lists.
+  // `resident start` and `open` are both listed now; any `mctl x` a hint does name must be a
+  // command the help lists, and `resident start` is listed now.
   const listed = new Set(usageText().split("\n").map((l) => /^ {2}(\S+)/.exec(l)?.[1]).filter(Boolean));
   for (const [, name] of r.out.matchAll(/mctl (\w+)/g)) assert.ok(listed.has(name), `hint names ${name}`);
-  assert.doesNotMatch(r.out, /mctl resident start/);
+  assert.match(r.out, /mctl resident start "Doc Gardener"/);
   const control = await run(daemon(), ["Doc Gardener", "--persona", "architect", "--control-sessions"]);
-  assert.match(control.out, /A launch grants it only when you approve session control for that launch/);
+  assert.match(control.out, /A launch grants it only with `mctl resident start --control-sessions`/);
 });
 
 test("with headless mode off it prints the message mctl status prints and exits 1, before any prompt", async () => {
@@ -389,10 +389,11 @@ test("the command is listed once implemented, its help names create, and an unkn
   const io: CliIo = { stdout: (t) => void (help.out += t), stderr: (t) => void (help.err += t), env: {}, cwd: "/", stdinIsTty: false };
   assert.equal(await runCli(["resident", "--help"], io), 0);
   assert.match(help.out, /^ {7}mctl resident create \[name\]/m);
-  assert.doesNotMatch(help.out, /\bstart\b/);
+  assert.match(help.out, /^ {7}mctl resident start \[<profile>\]/m);
+  assert.match(help.out, /^ {7}mctl resident ls/m);
   assert.equal(await runCli(["resident", "creat"], io), 2);
   assert.match(help.err, /Did you mean mctl resident create\?/);
-  assert.equal(await runCli(["resident", "start", "x"], io), 2);
+  assert.equal(await runCli(["resident", "stop", "x"], io), 2);
   assert.equal(await runCli(["resident"], io), 2);
   help.out = "";
   assert.equal(await runCli(["resident", "create", "--help"], io), 0);
@@ -504,6 +505,8 @@ test("the summary names the role and repositories from the created profile and t
 test("help and the command's usage line come from the one subcommand table", async () => {
   const { command } = await import("../src/cli/commands/resident.ts");
   assert.match(command.usage, /mctl resident create \[name\]/);
-  assert.doesNotMatch(command.usage, /resident start/);
-  assert.doesNotMatch(usageText(), /resident start/);
+  // Every implemented subcommand is in both; `stop` is not one (a resident ends with `mctl complete` or `kill`).
+  assert.match(command.usage, /mctl resident start \[<profile>\]/);
+  assert.match(command.usage, /mctl resident ls/);
+  assert.doesNotMatch(command.usage, /resident stop/);
 });

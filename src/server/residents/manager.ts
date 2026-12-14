@@ -266,6 +266,13 @@ export interface ResidentLaunchOptions {
    */
   mayConsumeControlClick?: boolean;
   /**
+   * The operator passed `--control-sessions` to `mctl resident start`: the explicit second key
+   * for this one launch. The pinned revision must still allow control, and the grant is recorded
+   * with the `cli` surface. It consumes no desktop click and is never implied: only the
+   * `/dispatch` launch route sets it, from that flag.
+   */
+  cliControlGrant?: boolean;
+  /**
    * The launch is the system-resident supervisor's (`src/server/copilot/supervisor.ts`). A system
    * resident launches only this way: Dispatch, the dock and Restart on new profile are refused.
    */
@@ -825,7 +832,7 @@ export class ResidentManager {
     const accepted = new Promise<void>((resolve) => {
       accept = resolve;
     });
-    const settlement = this.authorizeAndSettle(stored.run, request, options.mayConsumeControlClick === true, accept);
+    const settlement = this.authorizeAndSettle(stored.run, request, options.mayConsumeControlClick === true, accept, options.cliControlGrant === true);
     const acceptance = Promise.race([accepted, settlement]);
     this.settling.set(runId, settlement);
     this.accepting.set(runId, acceptance);
@@ -927,10 +934,13 @@ export class ResidentManager {
     request: ResidentLaunchInput,
     mayConsumeControlClick: boolean,
     accepted: () => void,
+    cliControlGrant = false,
   ): Promise<void> {
     // Authority comes from the run's pinned revision, never the profile as it reads now.
     const initialFallback = !isSystemResident(run) && run.executionSlot === "fallback" && !residentMove(run.id);
-    if (!initialFallback && mayConsumeControlClick && residentGrantScope(run.settings.authority)) {
+    if (!initialFallback && cliControlGrant && residentGrantScope(run.settings.authority) === "control") {
+      this.recordCliLaunchGrant(run);
+    } else if (!initialFallback && mayConsumeControlClick && residentGrantScope(run.settings.authority)) {
       await this.consumeLaunchClick(run);
     }
     await this.createAndSettle(run, request, accepted, initialFallback && mayConsumeControlClick);
@@ -938,6 +948,19 @@ export class ResidentManager {
     // click, so Dispatch and the dock can say which. Bounded like the launch itself: a session
     // that never gets an identity leaves the click recorded and the outcome pending.
     await this.awaitBriefly(this.grantDecided(run.id));
+  }
+
+  /** The explicit `--control-sessions` grant: recorded like a consumed click, with the `cli` surface. */
+  private recordCliLaunchGrant(run: ResidentRun): void {
+    const scope = residentGrantScope(run.settings.authority);
+    if (!scope) return;
+    try {
+      if (recordResidentRunControlAuthorized(run.id, this.now(), "cli")) {
+        this.grantWatches.set(run.id, { taskId: run.taskId, kind: "launch", scope });
+      }
+    } catch (error) {
+      console.error(`[residents] could not record the CLI control grant for resident run ${run.id}; it starts without control:`, error);
+    }
   }
 
   /** Resolves once this run has no grant waiting: decided, dropped, or never armed. */

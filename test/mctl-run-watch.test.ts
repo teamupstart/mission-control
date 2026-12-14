@@ -696,3 +696,39 @@ test("Ctrl-C during the reconnect backoff ends the watch at once and leaves no t
   assert.ok(Date.now() - started < 900, "the 1s backoff was not waited out");
   assert.ok(timers() <= before, "the backoff timer was cleared");
 });
+
+test("projection: a failure in one repository's After work is not hidden by a later success in another", () => {
+  const done = { ...task, status: "done", updatedAt: at(9), completedAt: at(9) } as RunWatchFacts["task"];
+  const ending = (runs: RunWatchFacts["runs"]) => projectRunWatch(facts({ task: done, runs })).at(-1)!;
+  const failedA = runOf("failed", { id: "run-a", repoRoot: "/work/a", updatedAt: at(3) });
+  const doneB = runOf("completed", { id: "run-b", repoRoot: "/work/b", updatedAt: at(6) });
+  assert.deepEqual([ending([failedA, doneB]).kind, (ending([failedA, doneB]) as { outcome?: string }).outcome], ["end", "failed"]);
+  // A later attempt in the same repository supersedes its earlier failure.
+  const retried = runOf("completed", { id: "run-a2", repoRoot: "/work/a", updatedAt: at(7) });
+  assert.equal((ending([failedA, retried, doneB]) as { outcome?: string }).outcome, "done");
+  // A repository still running holds the ending open whatever the others did.
+  assert.equal(ending([failedA, runOf("running", { id: "run-c", repoRoot: "/work/c", updatedAt: at(8) })]).kind !== "end", true);
+});
+
+test("projection: a done task whose armed After work has no run yet waits out a grace period, then ends as done", () => {
+  const done = { ...task, status: "done", updatedAt: at(5), completedAt: at(5) } as RunWatchFacts["task"];
+  const at5 = at(5);
+  const soon = projectRunWatch(facts({ task: done, now: at5 + 1000 }));
+  assert.equal(soon.some((e) => e.kind === "end"), false, "the After work has not had its run yet");
+  const later = projectRunWatch(facts({ task: done, now: at5 + 31_000 }));
+  assert.equal((later.at(-1) as { outcome?: string }).outcome, "done");
+  // A task that armed nothing is not held.
+  const none = projectRunWatch(facts({ task: { ...done, workflowId: null } as RunWatchFacts["task"], now: at5 + 1000 }));
+  assert.equal(none.at(-1)!.kind, "end");
+});
+
+test("--watch --json waits for stdout to drain after each event, so a stalled reader stops the stream", async () => {
+  let drains = 0;
+  const { io, lines } = harness(daemon(() => body(FULL_TIMELINE)), {
+    waitForDrain: async () => { drains += 1; },
+  });
+  assert.equal(await run.run(["fix it", "--watch", "--json"], io), 0);
+  const events = lines().filter((l) => (JSON.parse(l) as { line: string }).line === "event").length;
+  assert.equal(drains, events, "one wait per event written");
+  assert.ok(drains >= 5);
+});

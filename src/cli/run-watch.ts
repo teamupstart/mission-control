@@ -172,7 +172,7 @@ export async function watchRun(io: CliIo, watched: WatchedRun): Promise<number> 
         signal: connectionEnd.signal,
         connectTimeoutMs: watched.limits?.connectTimeoutMs ?? WATCH_CONNECT_TIMEOUT_MS,
         idleTimeoutMs: watched.limits?.idleTimeoutMs ?? WATCH_IDLE_TIMEOUT_MS,
-        onData: (data) => {
+        onData: async (data) => {
           let parsed: unknown;
           try { parsed = JSON.parse(data); } catch { return; }
           const event = RunWatchEventSchema.safeParse(parsed);
@@ -185,6 +185,8 @@ export async function watchRun(io: CliIo, watched: WatchedRun): Promise<number> 
           seen.add(event.data.key);
           if (!gate.admit(event.data)) return;
           show(event.data);
+          // A consumer that stops reading pauses the stream here, as `mctl ls --watch` does.
+          if (json) await io.waitForDrain?.(detach.signal);
           if (ending) connectionEnd.abort();
         },
       });

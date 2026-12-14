@@ -21,7 +21,12 @@ export interface RunWatchFacts {
   /** The session's state, or null when the task has none (yet). */
   session: { state: string; prUrl: string | null; prNumber: number | null } | null;
   reports: ReadonlyArray<{ id: string; title: string; body: string; createdAt: number }>;
-  runs: ReadonlyArray<Pick<WorkflowRunSummary, "id" | "workflowId" | "workflowName" | "status" | "phase" | "round" | "maxRepairRounds" | "updatedAt" | "actionWait" | "resumptionPolicy" | "deliveryMode">>;
+  runs: ReadonlyArray<Pick<WorkflowRunSummary, "id" | "workflowId" | "workflowName" | "status" | "phase" | "round" | "maxRepairRounds" | "updatedAt" | "actionWait" | "resumptionPolicy" | "deliveryMode" | "repoRoot">>;
+  /**
+   * The time the facts were read. A done task whose armed After work has no run yet is held open for
+   * `AFTER_WORK_GRACE_MS` after it completed; a caller that leaves this out has no such wait.
+   */
+  now?: number;
   /** Questions and reviews the task's session has open, which only the operator can answer. */
   pending: ReadonlyArray<{ id: string; title: string; createdAt: number }>;
 }
@@ -90,18 +95,33 @@ function afterWorkRuns({ task, runs }: RunWatchFacts): RunWatchFacts["runs"] {
   return task.workflowId ? runs.filter((run) => run.workflowId === task.workflowId) : [];
 }
 
-/** The ending a finished After work run gives the task, when it did not complete: its latest run decides. */
+/** How long a done task waits for its armed After work to create a run before the watch ends as done. */
+export const AFTER_WORK_GRACE_MS = 30_000;
+
+/**
+ * The ending a finished After work gives the task, when it did not complete. One run reviews one
+ * repository, so the latest run of each repository is read and a failure in any of them counts: a
+ * later success in one repository does not hide a failure in another.
+ */
 function afterWorkEnding(
   runs: RunWatchFacts["runs"],
   end: (outcome: "failed" | "cancelled", reason: string) => RunWatchEvent,
 ): RunWatchEvent | null {
-  const last = [...runs].sort((a, b) => b.updatedAt - a.updatedAt)[0];
-  if (last?.status === "failed") return end("failed", `${last.workflowName} failed${last.phase ? ` (${last.phase})` : ""}`);
-  if (last?.status === "cancelled") return end("cancelled", `${last.workflowName} was cancelled`);
+  const latest = new Map<string, RunWatchFacts["runs"][number]>();
+  for (const run of runs) {
+    const key = run.repoRoot ?? "";
+    const held = latest.get(key);
+    if (!held || run.updatedAt > held.updatedAt) latest.set(key, run);
+  }
+  const lasts = [...latest.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+  const failed = lasts.find((run) => run.status === "failed");
+  if (failed) return end("failed", `${failed.workflowName} failed${failed.phase ? ` (${failed.phase})` : ""}`);
+  const cancelled = lasts.find((run) => run.status === "cancelled");
+  if (cancelled) return end("cancelled", `${cancelled.workflowName} was cancelled`);
   return null;
 }
 
-function endingOf({ task, session }: RunWatchFacts, runs: RunWatchFacts["runs"]): RunWatchEvent | null {
+function endingOf({ task, session, now }: RunWatchFacts, runs: RunWatchFacts["runs"]): RunWatchEvent | null {
   const at = task.completedAt ?? task.updatedAt;
   const end = (outcome: "done" | "failed" | "killed" | "cancelled", reason?: string): RunWatchEvent => ({
     key: `end:${outcome}`,
@@ -117,6 +137,9 @@ function endingOf({ task, session }: RunWatchFacts, runs: RunWatchFacts["runs"])
       return end("cancelled", task.error ?? "the task was cancelled");
     case "done": {
       if (runs.some((run) => workflowRunIsOpen(run.status))) return null;
+      // An armed After work that has not created its run yet (the task was completed by hand, or the run
+      // is a moment away) is waited for, so exit 0 still means the After work finished.
+      if (task.workflowId && runs.length === 0 && now !== undefined && now - at < AFTER_WORK_GRACE_MS) return null;
       return afterWorkEnding(runs, end) ?? end("done");
     }
     case "running":
@@ -134,17 +157,25 @@ function endingOf({ task, session }: RunWatchFacts, runs: RunWatchFacts["runs"])
 }
 
 /** The facts as the daemon holds them right now, or null when there is no such task. */
-export function liveRunWatchFacts(deps: HomeDispatchDeps, taskId: string): RunWatchFacts | null {
+export function liveRunWatchFacts(deps: HomeDispatchDeps, taskId: string, knownRuns: Set<string> = new Set()): RunWatchFacts | null {
   const task = deps.registry.getTask(taskId);
   if (!task) return null;
   const sessionId = task.sessionId;
   const session = sessionId ? deps.registry.getSession(sessionId) : undefined;
   const started = task.dispatchedAt ?? task.createdAt;
+  // A run outlives its session: `orphanBinding` clears the run's sessionId and blocks it. A run this watch
+  // has already matched to the task stays matched by id, so an orphaned After work still holds the ending.
+  const runs = (deps.workflows?.runs() ?? []).filter((run) => {
+    const mine = knownRuns.has(run.id) || (Boolean(sessionId) && run.sessionId === sessionId && (run.startedAt === undefined || run.startedAt >= started));
+    if (mine) knownRuns.add(run.id);
+    return mine;
+  });
   return {
     task,
     session: session ? { state: session.state, prUrl: session.prUrl, prNumber: session.prNumber } : null,
     reports: sessionId && deps.reports ? deps.reports.listForSession(sessionId).filter((report) => report.createdAt >= started) : [],
-    runs: sessionId ? (deps.workflows?.runs() ?? []).filter((run) => run.sessionId === sessionId && (run.startedAt === undefined || run.startedAt >= started)) : [],
+    runs,
+    now: Date.now(),
     pending: sessionId ? deps.registry.actionablePendingReviews(sessionId).filter((review) => reviewBelongsTo(task, review.createdAt)) : [],
   };
 }
@@ -163,11 +194,12 @@ export const runWatchHandler: HomeDispatchHandler = (deps): Handler => (c) => {
       wake?.();
     });
     const sent = new Set<string>();
+    const knownRuns = new Set<string>();
     const gate = new TimelineGate();
     let lastWrite = performance.now();
     try {
       while (!stream.aborted) {
-        const facts = liveRunWatchFacts(deps, taskId);
+        const facts = liveRunWatchFacts(deps, taskId, knownRuns);
         // A task deleted while watched ends the stream; the client reports that it is gone.
         if (!facts) return;
         let ended = false;

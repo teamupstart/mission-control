@@ -210,17 +210,18 @@ test("an open stream sends a later change without resending earlier events, and 
     while (!until(text)) {
       const chunk = await reader.read();
       if (chunk.done) return false;
-      text += decoder.decode(chunk.value);
+      text += decoder.decode(chunk.value, { stream: true });
     }
     return true;
   };
-  const parsed = () => text.split("\n").filter((l) => l.startsWith("data:")).map((l) => watch.RunWatchEventSchema.parse(JSON.parse(l.slice(5))));
+  // Only complete frames are parsed: a read can end anywhere, and what follows the last blank line is unfinished.
+  const parsed = () => text.split("\n\n").slice(0, -1).flatMap((frame) => frame.split("\n").filter((l) => l.startsWith("data:"))).map((l) => watch.RunWatchEventSchema.parse(JSON.parse(l.slice(5))));
   const kinds = () => parsed().map((e) => e.kind);
-  assert.equal(await read((seen) => seen.includes("data:")), true);
+  assert.equal(await read((seen) => /data:[^\n]*\n\n/.test(seen)), true);
   assert.deepEqual(kinds(), ["state"]);
   // A later change wakes the loop; the state event already sent is not sent again.
   registry.upsertTask({ ...registry.getTask(task.id)!, status: "failed", error: "worktree is dirty", updatedAt: Date.now() + 1, completedAt: Date.now() + 1 });
-  assert.equal(await read((seen) => seen.includes('"kind":"end"')), true);
+  assert.equal(await read((seen) => /"kind":"end"[^\n]*\n\n/.test(seen)), true);
   const keys = parsed().map((e) => e.key);
   assert.equal(new Set(keys).size, keys.length, "no event is sent twice");
   assert.equal(kinds().at(-1), "end");
@@ -232,4 +233,25 @@ test("an open stream sends a later change without resending earlier events, and 
   assert.equal((await second.read()).done, false);
   registry.removeTask(doomed.id);
   for (;;) if ((await second.read()).done) break;
+});
+
+test("an After work run whose session went away still belongs to the watch once it has been matched", async () => {
+  const { liveRunWatchFacts } = await import("../src/server/home-dispatch/run-watch.ts");
+  const dispatchedAt = Date.now() - 10_000;
+  const task = tasks.create({ repoRoot: repo, intent: "a task with orphaned After work", kind: "scout", backlog: true, enabled: false, workflowId: null });
+  registry.upsertTask({ ...registry.getTask(task.id)!, status: "done", sessionId: "sess-mine", dispatchedAt, updatedAt: Date.now() });
+  const live = { id: "mine", sessionId: "sess-mine", startedAt: dispatchedAt + 1, workflowId: "wf", workflowName: "Flow", status: "running", updatedAt: dispatchedAt + 2 };
+  const unrelated = { id: "other", sessionId: null, startedAt: dispatchedAt + 1, workflowId: "wf", workflowName: "Flow", status: "blocked", updatedAt: dispatchedAt + 2 };
+  let runs: unknown[] = [live, unrelated];
+  const deps = {
+    registry: { getTask: (id: string) => registry.getTask(id), getSession: () => undefined, actionablePendingReviews: () => [], subscribe: () => () => {} },
+    reports: { listForSession: () => [] },
+    workflows: { runs: () => runs },
+  } as unknown as Parameters<typeof liveRunWatchFacts>[0];
+  const known = new Set<string>();
+  assert.deepEqual(liveRunWatchFacts(deps, task.id, known)!.runs.map((r) => r.id), ["mine"]);
+  // The session goes: orphanBinding clears the run's sessionId and blocks it. It is still this task's run.
+  runs = [{ ...live, sessionId: null, status: "blocked" }, unrelated];
+  assert.deepEqual(liveRunWatchFacts(deps, task.id, known)!.runs.map((r) => [r.id, r.status]), [["mine", "blocked"]]);
+  assert.deepEqual(liveRunWatchFacts(deps, task.id)!.runs, [], "a watch that never matched the run cannot claim it");
 });

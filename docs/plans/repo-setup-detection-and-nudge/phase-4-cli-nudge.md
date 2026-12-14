@@ -43,15 +43,15 @@ Not here: any daemon, route or shared contract change (phases 1 and 2), the bann
 
 1. **Model.** `src/modv2/hooks/repo-setup-row.ts` holds pure functions.
    - `repoSetupRowModel(answer, state)` returns the row or null.
-   - The row is null when there is no `repoSetup` block, or when this process has already drawn the row, the start dialog is open, a prompt has been sent, or a choice was made.
+   - One per-process row state: `waiting` (a block arrived), `shown`, then `gone` (the first prompt or a choice), never left in the process. The row is returned on every render while `shown`, so a render after a dashboard Start still draws it; it is null with no block, while the start dialog is open, and once `gone`, so a `/clear` never redraws it.
    - Labels are `repoSetupCopy`'s `start`, `later` and `never` for the block's `repoName` and `reasons`, unchanged after the hotkey letter; the line is the block's `line`, fitted to `bodyColumns`.
 2. **Draw.** A `Box` with the line and three `Button`s with hotkeys `s`, `l` and `n`, in theme roles only (warning for the line, plain for buttons), readable with `NO_COLOR`.
 3. **Compose.** In the `AbovePrompt` handler in `register.ts`, append the row under the banner and launcher. When only the row exists, return it alone. When none exists, call `next(e)`.
 4. **Choices.**
    - Each button posts `{ sessionId, choice }` to `/dispatch/repo-setup` through the daemon helper and toasts the answer's `receipt` (or the refusal's).
-   - It marks the choice made, so the row leaves at once.
+   - It sets `gone`, so the row leaves at once.
    - A failed or unreachable daemon toasts one line naming the failure and leaves the row, so the person can try again.
-5. **Memory.** Keep "drawn this process" and "choice made" in the mod's process state, alongside `liveOffShown`. A resume, fork or compact start never draws the row, because the daemon omits the block for those.
+5. **Memory.** Keep the row state in the mod's process state, alongside `liveOffShown`. A resume, fork or compact start never draws the row, because the daemon omits the block for those.
 6. **Docs.** Add the row to `docs/headless-mode.md`, in the start-up section (phase 1 adds only the link to `docs/repo-setup.md` there): what it says, its keys, and that Not now quiets the repository for 7 days across the dashboard and the CLI.
 
 ## 6. Data, API and compatibility
@@ -63,7 +63,7 @@ Mod only. An older daemon never sends `repoSetup`, so the row never draws. Nothi
 - `test/modv2-repo-setup-row.test.ts`, pure:
   - no block gives no row;
   - a block gives the row, each label equal to `repoSetupCopy`'s after its hotkey letter;
-  - the row is null after drawn-once, while the start dialog is open, after the first prompt, and after a choice;
+  - the row is null while the start dialog is open, then returned on every render while `shown`, and null once `gone` (after the first prompt or a choice), with no way back in the process;
   - a narrow `bodyColumns` fits the line.
 - `src/modv2/engine-tests/repo-setup.test.ts`, with the phase 1 fakes:
   - the row draws from a registration answer;
@@ -71,6 +71,7 @@ Mod only. An older daemon never sends `repoSetup`, so the row never draws. Nothi
   - a 409 `open-pr` toasts its receipt;
   - a 503 toasts the unavailable receipt;
   - `/clear` does not redraw;
+  - dashboard first: with the row shown, a Start filed through `POST /api/repos/setup` between renders leaves the row on the next render, and `s` then toasts the `existing` receipt naming that task;
   - a row drawn before a dashboard choice is not withdrawn and still leaves at the first prompt; a key pressed on it posts its choice (a Start gets plan 4.3's answer then, refusal included), the daemon records it under plan 4.2's rule (a Not now after a dashboard Never keeps `never_at`), and the toast shows the receipt;
   - the banner and launcher trees are unchanged with and without the row.
 - Commands: `npm run test:modv2` and `node --test --import ./test/setup-state.mjs --import tsx test/modv2-repo-setup-row.test.ts`, then `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm run build` and `npm run smoke`. The mod has no Playwright harness (`docs/plans/modv2-launcher/plan.md`); the engine tests stand in. CI runs the full suites.
@@ -88,4 +89,4 @@ The last phase. Default-on and retirement of the `repo-setup` flag are later pul
 
 - 2026-12-12, phasing: this phase starts on phase 1 and merges after phase 2 (D5 needs the early start). The 503 "unavailable" receipt covers the interval.
 - 2026-12-12, phasing: every `src/modv2/` change stays in this phase and with its builder (D3); phases 1 and 2 add only daemon and shared code and test fakes.
-- 2026-12-13, Plan Validation repair rounds 4, 7, 9, 13, 16 and 17, each recorded in `phased-plan.md` section 2: they changed step 6 (docs), the engine tests and the by-hand check in section 7. The steps above are the current text.
+- 2026-12-13, Plan Validation repair rounds 4, 7, 9, 13 and 16 to 18, each recorded in `phased-plan.md` section 2: they changed step 6 (docs), the engine tests and the by-hand check in section 7. The steps above are the current text.

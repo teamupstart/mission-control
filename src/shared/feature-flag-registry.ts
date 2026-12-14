@@ -12,7 +12,7 @@ export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
 /**
  * The one owner of the Herdr app preview's id: the Herdr app as a terminal to dispatch into, and
  * the Mission Control panels (Inbox, Sessions, New task, status) that run Mission Control headless
- * inside it. It needs Headless mode. See `docs/headless-mode.md#mission-control-in-the-herdr-app-preview`.
+ * inside it. It needs Headless mode. See `docs/herdr-app.md`.
  */
 export const HERDR_WORKERS_FLAG_ID = "herdr-workers" as const;
 

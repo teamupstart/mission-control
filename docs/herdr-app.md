@@ -1,0 +1,94 @@
+# Mission Control in the Herdr app
+
+Experimental. This runs Mission Control headless from inside the Herdr app (`herdr-app`, whose
+terminals run in herdr-core, `hc`): requests are answered from an Inbox panel, tasks are followed
+from a Sessions panel, tasks are filed from a dialog, and the daemon and Foreman status is always
+in view. Mission Control stays the one place decisions are made and the Herdr app is the surface.
+
+It needs two preview flags, both off by default (see [Feature flags](feature-flags.md)):
+**Headless mode** (`headless-mode`) and **Mission Control in the Herdr app** (`herdr-workers`). With
+`herdr-workers` off, every route below answers 404, the Herdr app is not offered as a terminal, and
+Setup draws no panels row.
+
+## Who does what
+
+| Job | Owner |
+|---|---|
+| Decisions: questions, approvals by revision hash, receipts | The Inbox panel, the Claude Code pane and the dashboard, all through the same `POST /dispatch/answers` settlement |
+| Overview and navigation: what exists, what needs me, go there | The Sessions panel |
+| Fidelity | A real terminal in the Herdr app |
+
+The Inbox panel's order is the one `GET /dispatch/inbox` returns, from the same function, so the
+panel, the dashboard badge and the Claude banner never disagree about what needs you.
+
+## The Herdr app as a terminal target
+
+The Herdr app is a different program from the plain `herdr` multiplexer, so it has its own adapter
+(`src/server/terminal/herdr-app.ts`). A space is a session, a tab a window and a core terminal a
+pane. Mission Control chooses the space and tab ids it launches into, because that is the one way
+to know the address of what it made at the moment it made it. A session ends by ending every
+terminal labelled with its space, which works with the app's window closed. Pick it per harness in
+**Settings > Terminals**, or leave the default. Setup lists `herdr-app` and `herdr-core` in the
+Terminals family only while `herdr-workers` is on.
+
+## The panels
+
+Setup's **Herdr app** service (`herdr-app-layout`, button **Add the Mission Control panels**)
+writes the panels into the Herdr app's home, `HERDR_APP_HOME` or `~/.config/herdr-app`:
+
+| File | What it is |
+|---|---|
+| `layouts/mission-control.json` | A copy of the shipped `main` layout with the Inbox and Sessions panels added |
+| `mods/mission-control-tabs` | A copy of the shipped `sheet-tabs` bar with Inbox, Sessions and New task buttons |
+| `mods/mission-control-inbox`, `-sessions`, `-new-task`, `-status` | The panels and the status bar |
+| `mods/mission-control-panels/daemons.json` | The daemons the panels can read, one entry per install |
+| `keys.json`, section `layout:mission-control` | Chords `cmd-alt-i` (Inbox), `cmd-alt-s` (Sessions) and `cmd-alt-n` (New task) |
+
+Switch to the layout in the app (`layout.switch`, `ctrl-shift-l`). Nothing here replaces a shipped
+file: the layout and the tab bar are copies, and the escape hatch `ctrl-alt-shift-escape` is never
+rebound. A chord the app already uses, or one the person bound in that section, is left alone and
+reported as a warning. The patchers read the shipped files and refuse, with a warning, when those
+have drifted from the shape they know, so a Herdr update never leaves a half-patched layout. The
+install writes each file whole and only when it changed, so running it again is a no-op.
+
+The panels never hold the daemon token. They run `mctl herdr ...` through the app's `exec`, which
+reads the token itself, and share state through the app's `shared()` and `setShared()` under the
+keys `mission-control.daemon`, `.tree`, `.health`, `.needs` and `.focus-request`. An approval the
+`mctl` caller is refused (a plan or review) is answered as the board caller `herdr-board`, with a
+key in `herdr-board.key` (mode 0600, compared in constant time) that the installer puts in
+`daemons.json`.
+
+Setup reports the row as installed only when all five mods, the patched tab bar, the patched
+layout and this daemon's entry in `daemons.json` are present.
+
+### Labelled installs
+
+`MISSION_HERDR_APP_LABEL` gives an install its own names, layout and `daemons.json` entry, so two
+daemons can share one Herdr app. An unlabelled install is `prod`. The dev stack uses `dev`:
+`npm run dev:headless-mode -- --herdr-app` turns on the preview, sends Claude workers to the Herdr
+app and adds "Mission Control (dev)" beside `prod`; pick it in the status bar.
+
+## Routes and `mctl herdr`
+
+All behind `headless-mode` and `herdr-workers`, under the daemon token:
+
+| Route | `mctl herdr` | Purpose |
+|---|---|---|
+| `GET /dispatch/herdr/tree` | `tree` | The tree: Needs you and sessions by group. `?since=<seq>` long-polls up to 50 seconds, and `seq` changes only when the content does |
+| `POST /dispatch/herdr/answers` | `answer` | Settle a request as the board caller |
+| `GET /dispatch/herdr/requests/:reviewId` | `request` | The full text of one request |
+| `POST /dispatch/herdr/sessions/:id/open` | `open` | Show a session's terminal in the app |
+| `POST /dispatch/herdr/options` | `options` | The New task pages: repositories, workflows, agents and models |
+| `POST /dispatch/herdr/tasks` | `file` | File a task without a home session |
+
+Filing goes through the same checks as a home-dispatched draft, so a refusal reads the same (for
+example, a `ship` task refused for Live delivery trust). Terminal access sits behind the
+`herdr-panels/terminals.ts` seam, so the dispatch code never imports the terminal backends.
+
+## Claude sessions inside the app
+
+A Claude Code session started in a Herdr app terminal (the terminal sets `HC_TERMINAL_ID`) hears
+`herdrAppBoard` in its registration answer when the panels are installed and the preview is on.
+It then draws no inbox pane of its own, and `/mission-control-inbox` says the board is in the Herdr
+app. If the panels go away the pane comes back as the person left it. See
+[the v2 mod](headless-mode.md#the-v2-mods-notices).

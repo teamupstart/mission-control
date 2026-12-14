@@ -160,7 +160,7 @@ function installKeys(home: string, installed: string[], warnings: string[]): voi
   const text = readText(path);
   // Herdr gives an untouched keys file its defaults on upgrade; a file made here would hold only ours.
   if (text === null) {
-    warnings.push("keys.json does not exist yet, so the chords were not added. Open the Herdr app once, then run mctl setup again.");
+    warnings.push("keys.json does not exist yet, so the chords were not added. Open the Herdr app once, then add the panels again from Setup.");
     return;
   }
   const patched = patchKeys(text, DEFAULT_CHORDS);

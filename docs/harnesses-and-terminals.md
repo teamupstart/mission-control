@@ -313,6 +313,10 @@ It is stored in the `terminals` blob (`externalSessions`) and recorded in settin
 the `terminals` domain. Which sessions are shown while it is off is defined in
 [sessions started outside Mission Control](sessions.md#sessions-started-outside-mission-control).
 
+## Herdr app
+
+The Herdr app (`herdr-app`, with herdr-core `herdr-core`) is a separate terminal target from the `herdr` multiplexer below. It is offered only while the `herdr-workers` preview is on, and its Mission Control panels, routes and `mctl herdr` are described in [Mission Control in the Herdr app](herdr-app.md).
+
 ## Herdr
 
 Mission Control supports stable Herdr 0.8.2 or newer on protocol 20 or newer. A newer protocol

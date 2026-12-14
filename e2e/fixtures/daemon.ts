@@ -43,6 +43,12 @@ import { tempDir } from "../../test/temp-root.mjs";
 import { removeDaemonHome } from "./remove-home.ts";
 
 /**
+ * The Herdr app's shipped files the panels install clones and patches, as the unit tests carry
+ * them: the `main` layout, the `sheet-tabs` mod and a `keys.json`.
+ */
+const herdrAppFixture = (name: string): string => join(REPO_ROOT, "test", "fixtures", "herdr-app", name);
+
+/**
  * A real Mission Control daemon, isolated from the operator's machine, for a browser to drive.
  *
  * Everything the daemon would otherwise reach for is redirected at a throwaway temp tree:
@@ -313,6 +319,19 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   }
   writeProductAuthorizationBin(home);
   const herdrEnabled = extraEnv.MC_E2E_HERDR === "1";
+  const herdrAppEnabled = extraEnv.MC_E2E_HERDR_APP === "1";
+  // The Herdr app's own config folder, where Setup adds the Mission Control panels. Always inside
+  // the disposable home, so no spec can write to the operator's; seeded with what the app ships
+  // (its `main` layout, the `sheet-tabs` mod and a `keys.json`) only when a spec opts in.
+  const herdrAppHome = join(home, "herdr-app-config");
+  if (herdrAppEnabled) {
+    mkdirSync(join(herdrAppHome, "layouts"), { recursive: true });
+    mkdirSync(join(herdrAppHome, "mods", "sheet-tabs"), { recursive: true });
+    copyFileSync(herdrAppFixture("main.layout.json"), join(herdrAppHome, "layouts", "main.json"));
+    copyFileSync(herdrAppFixture("sheet-tabs.main.js"), join(herdrAppHome, "mods", "sheet-tabs", "main.js"));
+    writeFileSync(join(herdrAppHome, "mods", "sheet-tabs", "mod.json"), JSON.stringify({ place: "none", title: "Sheet tabs" }));
+    copyFileSync(herdrAppFixture("keys.json"), join(herdrAppHome, "keys.json"));
+  }
   const piOnLoginShellOnly = extraEnv.MC_E2E_PI_LOGIN_SHELL_ONLY === "1";
   const piOnVersionManagerShimOnly =
     extraEnv.MC_E2E_PI_VERSION_MANAGER_SHIM_ONLY === "1";
@@ -568,6 +587,14 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     // Herdr is opt-in because its fake owns a real disposable Unix socket and process tree.
     // Every other spec sees a known missing path, never the operator's installed Herdr.
     HERDR_BIN: herdrEnabled ? bins.herdr : join(home, "missing-herdr"),
+    // The Herdr app installs both of its CLIs on PATH, so both are pinned the same way: the fake
+    // when a spec opts in, a known missing path for every other spec.
+    MISSION_HERDR_APP_BIN: herdrAppEnabled ? bins.herdrApp : join(home, "missing-herdr-app"),
+    MISSION_HERDR_CORE_BIN: herdrAppEnabled ? bins.herdrCore : join(home, "missing-hc"),
+    HERDR_APP_HOME: herdrAppHome,
+    // The mctl the Mission Control panels run, pinned so the profile written is the same on every
+    // machine. Nothing runs it here: no Herdr app loads the panels.
+    MISSION_MCTL_BIN: join(home, "bin", "mctl"),
     // Setup reports these registered emulators too. Pin both to absent paths inside the
     // disposable home so a developer's installed apps cannot make the browser result differ
     // from CI. Specs that need one can still override it through `daemonEnv` below.

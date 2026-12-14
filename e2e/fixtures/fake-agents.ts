@@ -39,6 +39,9 @@ export interface FakeAgents {
     agy: string;
     cmux: string;
     herdr: string;
+    /** The Herdr app's two CLIs, one fake: see `fake-herdr-app.mjs`. */
+    herdrApp: string;
+    herdrCore: string;
     wezterm: string;
     keepAwake: string;
     gh: string;
@@ -1145,6 +1148,14 @@ export function writeFakeAgents(home: string): FakeAgents {
 
   const cmux = writeNativeTerminalProbe(binDir, "cmux", FAKE_CMUX);
   const herdr = writeNativeTerminalProbe(binDir, "herdr", FAKE_HERDR);
+  const herdrAppScript = join(binDir, "fake-herdr-app.mjs");
+  copyFileSync(fileURLToPath(new URL("./fake-herdr-app.mjs", import.meta.url)), herdrAppScript);
+  const herdrApp = join(binDir, "fake-herdr-app");
+  writeFileSync(herdrApp, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(herdrAppScript)} app "$@"\n`);
+  chmodSync(herdrApp, 0o755);
+  const herdrCore = join(binDir, "fake-hc");
+  writeFileSync(herdrCore, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(herdrAppScript)} core "$@"\n`);
+  chmodSync(herdrCore, 0o755);
 
   const wezterm = join(binDir, "fake-wezterm");
   writeFileSync(wezterm, FAKE_WEZTERM);
@@ -1166,5 +1177,5 @@ export function writeFakeAgents(home: string): FakeAgents {
   writeFileSync(acli, FAKE_ACLI);
   chmodSync(acli, 0o755);
 
-  return { recordDir, bins: { claude, codex, pi, agy, cmux, herdr, wezterm, keepAwake, gh, jira, acli } };
+  return { recordDir, bins: { claude, codex, pi, agy, cmux, herdr, herdrApp, herdrCore, wezterm, keepAwake, gh, jira, acli } };
 }

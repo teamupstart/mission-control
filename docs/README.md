@@ -60,6 +60,7 @@ Mission Control's product reference is organized by feature below.
 - [Event stream](event-stream.md)
 - [Feature flags](feature-flags.md): flag core, live gates and the three-release lifecycle.
 - [Background service](background-service.md): run the daemon and Foreman as per-user launchd jobs so headless mode works with the app closed.
+- [Mission Control in the Herdr app](herdr-app.md): the panels, the board routes and `mctl herdr`, behind the `herdr-workers` preview.
 - [Claude-session control](headless-mode.md): setup, diagnostics and recovery for the headless preview, and the v2 mod that setup installs in place of v1.
 - [mctl command line](cli.md): the reference for `mctl ls`, `mctl get`, `mctl resident create`, `mctl resident start` and `mctl resident ls`, `mctl open` (the hand-off to the dashboard), `mctl complete` and `mctl kill`, `mctl completion` (tab completion for zsh, bash and fish), how every command names options and targets, and the rules every `mctl` command follows.
 - [Desktop shell and packaging](desktop-and-packaging.md)

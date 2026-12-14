@@ -1,6 +1,6 @@
 # Herdr app headless mode, rebuilt on main
 
-Status: spec and requirements, not started. Branch `feat/herdr-app-headless`, cut from `origin/main`.
+Status: implemented on this branch; see docs/herdr-app.md for the shipped behavior. Branch `feat/herdr-app-headless`, cut from `origin/main`.
 This replaces two unmerged branches, `feat/herdr-headless` (80 commits, 282 behind main, does not merge
 cleanly) and `feat/herdr-panels` (stacked on it). Neither was pushed. Use them as a reference only:
 read their code with `git show <branch>:<path>`, port what still fits, and do not merge either.

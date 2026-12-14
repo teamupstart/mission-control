@@ -189,7 +189,7 @@ test("a daemon that cannot give the choices says why in the dialog", async () =>
   const p = loadPanel(newTask, { daemons: daemonsJson(profile("prod")), exec: () => failed("preview-off", "off") });
   await settle();
   p.render();
-  assert.ok(p.texts().includes("Workers in herdr is off. Turn it on in Mission Control's feature flags."));
+  assert.ok(p.texts().includes("Mission Control in the Herdr app is off. Turn it on in Mission Control's feature flags."));
 });
 
 test("the dialog follows the selected daemon", async () => {

@@ -5,6 +5,8 @@
  * short flag. Nothing here reads the environment or the terminal.
  */
 
+import { nearest } from "./present/suggest.ts";
+
 export interface FlagSpec {
   /** The long name without dashes, such as `repo`. */
   name: string;
@@ -40,7 +42,11 @@ export function parseArgs(argv: readonly string[], specs: readonly FlagSpec[]): 
     const equals = arg.startsWith("--") ? arg.indexOf("=") : -1;
     const given = equals === -1 ? arg : arg.slice(0, equals);
     const spec = specs.find((s) => given === "--" + s.name || (s.short !== undefined && given === "-" + s.short));
-    if (!spec) return { ok: false, message: "unknown flag " + given };
+    if (!spec) {
+      // Only the long names are suggested, and only to be read: a suggestion is never taken.
+      const close = given.startsWith("--") ? nearest(given.slice(2), specs, (s) => [s.name]) : null;
+      return { ok: false, message: "unknown flag " + given + (close ? ". Did you mean --" + close.name + "?" : "") };
+    }
     if (!spec.takesValue) {
       if (equals !== -1) return { ok: false, message: given + " takes no value" };
       flags.add(spec.name);

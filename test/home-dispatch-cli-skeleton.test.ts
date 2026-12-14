@@ -24,7 +24,7 @@ function capture() {
 
 // The stub owners of P2's handoff (section 9). A command added without an owner fails here.
 const OWNERS: Record<string, string> = {
-  get: "P10", ls: "P10", describe: "P10", logs: "P10", status: "P10", config: "P10",
+  get: "P10", ls: "P10", resident: "P10", describe: "P10", logs: "P10", status: "P10", config: "P10",
   run: "P13", claude: "P13", daemon: "P13", service: "P13",
   setup: "P14", trust: "P14", doctor: "P14",
 };
@@ -36,7 +36,7 @@ test("the registry lists every spec 7.13 command once, each with its owner", () 
 });
 
 // P14 replaced `setup` and `doctor`; their behavior is pinned in home-dispatch-setup-doctor.test.ts.
-const REPLACED = new Set(["setup", "doctor", "status", "trust", "service", "ls"]);
+const REPLACED = new Set(["setup", "doctor", "status", "trust", "service", "ls", "get", "resident"]);
 for (const command of COMMANDS.filter((c) => !REPLACED.has(c.name))) {
   test(`mctl ${command.name} is a stub that says not implemented and exits 1`, async () => {
     const { io, out, err } = capture();
@@ -147,9 +147,9 @@ test("the built mctl bundle that bin.mctl names runs: help exits 0, a stub exits
       if (command.implemented) assert.match(help.stdout, row, command.name);
       else assert.doesNotMatch(help.stdout, row, `stub ${command.name} must not be listed`);
     }
-    const stub = run("get");
+    const stub = run("describe");
     assert.equal(stub.status, 1);
-    assert.equal(stub.stderr, "mctl get: not implemented\n");
+    assert.equal(stub.stderr, "mctl describe: not implemented\n");
     const unknown = run("frobnicate");
     assert.equal(unknown.status, 2);
     assert.match(unknown.stderr, /unknown command frobnicate/);

@@ -100,6 +100,7 @@ import {
   ListWorkflowRunsSchema,
   ReadWorkflowCommandOutputMcpSchema,
   WorkflowMcpActionSchema,
+  workflowRunTooLargeResult,
 } from "@shared/workflow-mcp.ts";
 
 // This runs as a stdio MCP server in one of two provenance modes. An SDK launch carries
@@ -416,7 +417,7 @@ server.registerTool("list_workflow_runs", {
 const WORKFLOW_RUN_MCP_RESULT_MAX_BYTES = STDIO_DEFAULT_MAX_BUFFER_SIZE - 64 * 1024;
 
 server.registerTool("get_workflow_run", {
-  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
+  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: each move's label, explanation, confirmation and the exact trigger_workflow_action request, plus an `ask` to pass to request_input; run only a move the operator chose. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
   inputSchema: GetWorkflowRunSchema,
 }, async ({ runId }) => {
   try {
@@ -426,10 +427,7 @@ server.registerTool("get_workflow_run", {
     // Embedding the HTTP JSON as MCP text escapes it again. Measure the serialized result.
     if (text.length <= WORKFLOW_RUN_MCP_RESULT_MAX_BYTES
       && Buffer.byteLength(JSON.stringify(result)) <= WORKFLOW_RUN_MCP_RESULT_MAX_BYTES) return result;
-    return textResult(JSON.stringify({
-      code: "workflow_run_detail_too_large",
-      error: "Workflow run detail is too large for MCP. Open this run in the Mission Control dashboard to inspect its details and recovery actions.",
-    }), true);
+    return textResult(workflowRunTooLargeResult(text), true);
   } catch (error) {
     return textResult(String(error), true);
   }

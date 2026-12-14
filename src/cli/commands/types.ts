@@ -21,6 +21,19 @@ export interface WatchSeam {
   sleep: (ms: number, signal: AbortSignal) => Promise<void>;
 }
 
+/** One line of a picker: what is chosen, and the detail that tells similar items apart. */
+export interface PickItem {
+  label: string;
+  detail?: string;
+}
+
+/**
+ * Asks the person to choose one item and answers its index, or `null` when they cancelled (Esc or
+ * Ctrl-C). It draws on stderr and reads the terminal, so a command calls it only when stdin and
+ * stdout are both terminals. Tests inject one that answers from a script.
+ */
+export type Picker = (prompt: string, items: readonly PickItem[]) => Promise<number | null>;
+
 /** Where a command writes and what it was started with, so tests drive it without a process. */
 export interface CliIo {
   stdout: (text: string) => void;
@@ -44,6 +57,14 @@ export interface CliIo {
   watch?: WatchSeam;
   /** The clock, in epoch ms; `Date.now` when absent. Tests inject one so relative times are fixed. */
   now?: () => number;
+  /** The picker a command with no target opens on a terminal. Absent means this process has none. */
+  pick?: Picker;
+  /** Asks one line on a terminal and answers it, or `null` when cancelled. Absent means this process cannot ask. */
+  ask?: (question: string) => Promise<string | null>;
+  /** Opens `$VISUAL` or `$EDITOR` on `initial` and answers what was saved, or `null` when it failed. Absent means this process has no editor. */
+  edit?: (initial: string) => Promise<string | null>;
+  /** Reads all of stdin as written. Absent means this process cannot read it. */
+  readStdin?: () => Promise<string>;
   /** The HTTP client a daemon-calling command uses; the global `fetch` when absent. Tests inject their own. */
   fetch?: (url: string, init?: RequestInit) => Promise<Response>;
 }

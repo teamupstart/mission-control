@@ -10,6 +10,8 @@ import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
 import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import type { WhatsNewAcknowledgment } from "@shared/whats-new.ts";
 import type {
+  TrustGrantChanges,
+  TrustGrantChangesResult,
   TrustedFolderWriteResult,
   TrustedFoldersView,
   TrustedRepositoryOffer,
@@ -148,6 +150,7 @@ import {
   HarnessModelCatalogsSchema,
   ReportGuidanceViewSchema,
   InspectorFindingsResponseSchema,
+  RESOLVE_REPO_NOT_A_REPOSITORY,
   StandingInstructionsConflictSchema,
   StandingInstructionsViewSchema,
 } from "@shared/protocol.ts";
@@ -1173,7 +1176,10 @@ export const deleteEnsemble = (id: string, confirmId: string) =>
  */
 export async function resolveRepo(
   path: string,
-): Promise<{ ok: true; repoRoot: string; path: string } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; repoRoot: string; path: string }
+  | { ok: false; error: string; reason?: typeof RESOLVE_REPO_NOT_A_REPOSITORY }
+> {
   try {
     const res = await actionFetch("/api/repos/resolve", {
       method: "POST",
@@ -1184,9 +1190,14 @@ export async function resolveRepo(
       repoRoot?: string;
       path?: string;
       error?: string;
+      reason?: string;
     };
     if (!res.ok || !data.repoRoot) {
-      return { ok: false, error: data.error ?? `HTTP ${res.status}` };
+      const error = data.error ?? `HTTP ${res.status}`;
+      // Only the one stable code is passed on; an unknown reason is just the error.
+      return data.reason === RESOLVE_REPO_NOT_A_REPOSITORY
+        ? { ok: false, error, reason: RESOLVE_REPO_NOT_A_REPOSITORY }
+        : { ok: false, error };
     }
     // `path` is the CANONICAL form of what was asked about, which a caller needs when the
     // subdirectory matters. An older daemon does not send it; falling back to the root
@@ -1200,16 +1211,26 @@ export async function resolveRepo(
 /** A trusted-folder route's answer: the view, or the daemon's refusal sentence and status. */
 export type TrustedFoldersResult<T> = { ok: true; view: T } | { ok: false; error: string; status?: number };
 
+/**
+ * How long a trusted-folder request may take, answer and body together. Longer than the daemon's
+ * own repository-scan deadline (60 s), which a folder write or read can wait behind, so only a
+ * request that is genuinely stuck runs out - and then the folder-write queue moves on rather than
+ * holding every later folder change until the connection drops.
+ */
+export const TRUSTED_FOLDERS_REQUEST_TIMEOUT_MS = 90_000;
+
 async function trustedFoldersRequest<T>(
   method: "GET" | "POST" | "DELETE",
   body?: unknown,
   url = "/api/trust/folders",
 ): Promise<TrustedFoldersResult<T>> {
   try {
-    const res = await actionFetch(url, body === undefined ? { method } : {
+    const signal = AbortSignal.timeout(TRUSTED_FOLDERS_REQUEST_TIMEOUT_MS);
+    const res = await actionFetch(url, body === undefined ? { method, signal } : {
       method,
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
+      signal,
     });
     const read = await res.json().then((data: T & { error?: string }) => ({ data }), () => null);
     if (!res.ok) return { ok: false, error: read?.data?.error ?? `HTTP ${res.status}`, status: res.status };
@@ -1218,6 +1239,36 @@ async function trustedFoldersRequest<T>(
       return { ok: false, error: "The daemon's answer could not be read.", status: res.status };
     }
     return { ok: true, view: read.data };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** What `POST /api/trust/grants` answered: the three lists after the write, or the refusal. */
+export type TrustGrantChangeResult =
+  | { ok: true; lists: TrustGrantChangesResult["lists"] }
+  | { ok: false; error: string; status?: number };
+
+/**
+ * Change the Foreman, Workflows and GitHub Inspector allowlists by additions and removals the
+ * daemon applies to the lists as it holds them, in one transaction (`trusted-folders` preview).
+ * Trust's repository writes use this rather than replacing whole lists with the page's copies,
+ * which could drop an entry another client saved since - a folder's, with its grant for every
+ * repository inside it. All changes land or none do.
+ */
+export async function changeTrustGrants(changes: TrustGrantChanges["changes"]): Promise<TrustGrantChangeResult> {
+  try {
+    const res = await actionFetch("/api/trust/grants", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ changes }),
+      // Answer and body together, so a stalled change ends as a refusal and an add can finish.
+      signal: AbortSignal.timeout(TRUSTED_FOLDERS_REQUEST_TIMEOUT_MS),
+    });
+    const data = await res.json().then((body: { lists?: TrustGrantChangesResult["lists"]; error?: string }) => body, () => null);
+    if (!res.ok) return { ok: false, error: data?.error ?? `HTTP ${res.status}`, status: res.status };
+    if (!data?.lists) return { ok: false, error: "The daemon's answer could not be read.", status: res.status };
+    return { ok: true, lists: data.lists };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }

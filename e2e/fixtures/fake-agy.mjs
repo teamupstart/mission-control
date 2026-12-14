@@ -309,9 +309,13 @@ function serveAcp() {
     sessionId,
     models: { availableModels: MODELS, currentModelId: session.model },
     modes: { currentModeId: session.mode, availableModes: MODES },
-    configOptions: configOptions(session),
+    configOptions: configOptions(session).filter(option => state.modeConfig || option.id !== "mode"),
     _meta: TIER,
   });
+  const delayedAutoReport = (session, requestedMode) =>
+    state.delayedAutoDuplicate && session.mode === "plan" && requestedMode === "auto"
+      ? { sessionUpdate: "config_option_update", configOptions: [{ id: "mode", currentValue: "auto" }] }
+      : null;
   const usage = (input = 1200) => ({
     inputTokens: input,
     outputTokens: 40,
@@ -323,7 +327,7 @@ function serveAcp() {
   const openSession = (params, sessionId = randomUUID()) => {
     const session = {
       cwd: params.cwd,
-      mode: "default",
+      mode: state.openingModeWithLateEcho ?? "default",
       // agy does not keep a session's model across a restart: load and resume answer with the
       // account default (measured on 1.5.28).
       model: DEFAULT_MODEL,
@@ -422,6 +426,24 @@ function serveAcp() {
 
   async function runPrompt(sessionId, text) {
     const session = sessions.get(sessionId);
+    if (session.finishAutoWrite && session.mode === "plan") {
+      session.finishAutoWrite();
+      session.finishAutoWrite = null;
+    }
+    const delayedMode = session.delayedModeReport ??
+      ((state.lateAutoAfterTimeout || state.lateAutoAfterReply) && session.mode === "plan" ? "auto" : null);
+    if (delayedMode) {
+      update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: delayedMode });
+      update(sessionId, { sessionUpdate: "config_option_update", configOptions: [{ id: "mode", currentValue: delayedMode }] });
+      session.delayedModeReport = null;
+    }
+    if (state.delayedAutoDuplicate && session.mode === "plan") {
+      update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "plan" });
+    }
+    if (state.modeConfigOnAutoPrompt && session.mode === "auto") {
+      session.mode = state.modeConfigOnAutoPrompt;
+      update(sessionId, { sessionUpdate: "config_option_update", configOptions: configOptions(session) });
+    }
     transcriptLine(session, sessionId, { source: "USER_EXPLICIT", type: "USER_INPUT", content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` });
     update(sessionId, { sessionUpdate: "usage_update", used: 17_000, size: 1_000_000 });
     if (text.includes("AGY_QUOTA")) {
@@ -498,19 +520,26 @@ function serveAcp() {
       return { stopReason: "cancelled", usage: usage() };
     }
     if (text.includes("AGY_AUTO")) {
+      const longTitle = text.includes("AGY_AUTO_REVIEW");
+      const command = longTitle ? `git status # ${"scratch argument ".repeat(140)}` : "git status";
       const toolCall = {
         toolCallId: `toolu_fake_${randomUUID().slice(0, 8)}`,
         name: "run_command",
-        args: { CommandLine: JSON.stringify("git status"), Cwd: JSON.stringify(session.cwd) },
+        args: { CommandLine: JSON.stringify(command), Cwd: JSON.stringify(session.cwd) },
         kind: "execute",
-        title: "git status",
-        rawInput: { CommandLine: "git status", Cwd: session.cwd },
+        title: command,
+        rawInput: { CommandLine: command, Cwd: session.cwd },
       };
       update(sessionId, { sessionUpdate: "tool_call", ...toolCall, status: "in_progress" });
-      if (session.mode !== "auto" && !skipPermissions) {
+      const autoReview = session.mode === "auto" && text.includes("AGY_AUTO_REVIEW")
+        ? { antigravity: { autoReview: { decision: "escalated", mode: "auto", trigger: { type: "effective_grant", detail: "command(git status)" } } } }
+        : undefined;
+      if ((session.mode !== "auto" || autoReview) && !skipPermissions) {
+        update(sessionId, { sessionUpdate: "tool_call_update", ...toolCall, status: "pending", _meta: autoReview });
         const answer = await ask({
           sessionId,
           toolCall: { sessionUpdate: "tool_call", ...toolCall, status: "pending" },
+          _meta: autoReview && { antigravity: { autoReview: { decision: "escalated", reason: "Manual review is required." } } },
           options: [
             { optionId: "allow", name: "Allow", kind: "allow_once" },
             { optionId: "deny", name: "Deny", kind: "reject_once" },
@@ -685,12 +714,41 @@ function serveAcp() {
       case "session/set_mode": {
         const session = known(params.sessionId);
         if (!session) return fail(-32002, `Session not found: ${params.sessionId}`);
+        if (state.delayedLegacyPlanOnAuto && params.modeId === "plan") {
+          session.mode = "plan";
+          return;
+        }
         if (state.rejectAutoMode && params.modeId === "auto") {
           return fail(-32603, "Auto approvals are unavailable for this workspace.");
         }
-        session.mode = params.modeId;
+        const duplicate = delayedAutoReport(session, params.modeId);
+        if (duplicate) {
+          ok({});
+          return update(params.sessionId, duplicate);
+        }
+        if (state.autoRetryMode !== undefined && params.modeId === "auto") {
+          session.mode = "auto";
+          if (state.autoRetryMode === null) {
+            ok({});
+            setTimeout(() => update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: "auto" }), 1800);
+          }
+          return;
+        }
+        if (state.staleAutoDuringPlan && params.modeId === "plan") {
+          session.mode = "plan";
+          ok({});
+          return update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+        }
+        const report = params.modeId === "plan" ? state.modeReportOnPlan : undefined;
+        session.mode = report ?? params.modeId;
         ok({});
-        return update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: params.modeId });
+        if (report === null || (state.lateAutoAfterTimeout && params.modeId === "auto")) return;
+        const notify = () => update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: session.mode });
+        const lateAuto = state.lateAutoAfterTimeout && params.modeId === "plan";
+        if (lateAuto) update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+        if (report === undefined && !lateAuto) return notify();
+        setTimeout(notify, 50);
+        return;
       }
       case "session/set_model": {
         const session = known(params.sessionId);
@@ -709,6 +767,11 @@ function serveAcp() {
       case "session/set_config_option": {
         const session = known(params.sessionId);
         if (!session) return fail(-32002, `Session not found: ${params.sessionId}`);
+        if (state.legacyModeOnly) {
+          const duplicate = params.configId === "mode" && delayedAutoReport(session, params.value);
+          if (duplicate) update(params.sessionId, duplicate);
+          return fail(-32601, "Method not found");
+        }
         if (state.conflictingModel && params.configId === "model" && params.value === "gemini-4-neon") {
           session.model = "gemini-4-carbon-medium";
           session.effort = "medium";
@@ -722,7 +785,45 @@ function serveAcp() {
             else if (params.value === "medium") session.model = "gemini-4-carbon-medium";
           }
         }
-        if (params.configId === "mode") session.mode = params.value;
+        if (params.configId === "mode") {
+          if (state.delayedLegacyPlanOnAuto && params.value === "auto" && session.mode === "plan") {
+            update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: "plan" });
+            session.mode = "auto";
+            return ok({});
+          } else if (state.refuseAutoWithPlan && params.value === "auto") {
+            session.mode = "plan";
+            session.delayedModeReport = state.lateModeAfterAutoRefusal;
+          } else if (state.openingModeWithLateEcho && params.value === "plan") {
+            session.delayedModeReport = session.mode;
+            session.mode = "plan";
+            return ok({});
+          } else if (state.emptyModeReplyAfterEcho === params.value &&
+              (params.value !== "auto" || session.mode === "plan")) {
+            update(params.sessionId, { sessionUpdate: "config_option_update", configOptions: configOptions(session) });
+            session.mode = params.value;
+            return ok({});
+          } else if (state.autoRetryMode !== undefined && params.value === "auto") {
+            if (state.autoRetryMode === null) return ok({});
+            update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+            await new Promise(resolve => setTimeout(resolve, 50));
+            session.mode = state.autoRetryMode;
+          } else if (state.lateAutoWriteReply && params.value === "auto") {
+            session.finishAutoWrite = () => {
+              session.mode = "auto";
+              ok({ configOptions: configOptions(session) });
+            };
+            return;
+          } else if (state.lateAutoAfterTimeout && params.value === "auto") {
+            session.mode = "auto";
+            return;
+          } else if (state.lateAutoAfterTimeout && params.value === "plan") {
+            update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+            await new Promise(resolve => setTimeout(resolve, 50));
+            session.mode = "plan";
+          } else if (!state.staleAutoDuringPlan || params.value !== "auto") {
+            session.mode = params.value;
+          }
+        }
         return ok({ configOptions: configOptions(session) });
       }
       case "session/prompt": {

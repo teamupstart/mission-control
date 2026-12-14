@@ -33,6 +33,7 @@ import { getWorkflowPolicy, patchWorkflowPolicy } from "../workflows/config.ts";
 import {
   broadAllowlistEntryRefusal,
   isFolderDirectory,
+  newBroadAllowlistEntryRefusal,
   validateTrustedFolder,
 } from "./folder-validation.ts";
 
@@ -225,6 +226,46 @@ export function untrustFolder(
     for (const { grant, next } of plan) STORES[grant].write(next);
     return plan.map(({ grant }) => grant);
   });
+}
+
+/**
+ * Apply changes to the Foreman, Workflows and GitHub Inspector allowlists as additions and
+ * removals against the lists as the daemon holds them now, all in one transaction. Trust's
+ * repository writes use this rather than replacing each list with a copy read earlier, so a
+ * change from one client can never drop an entry another client saved meanwhile - least of all a
+ * trusted folder's, whose loss would revoke its grant for every repository inside it.
+ *
+ * Every list is checked before any is written: a new entry the broad-entry rule refuses answers
+ * 400, a list that would pass the 500-entry cap 409, and either changes nothing. An entry already
+ * held is not added twice; one not held is not an error to remove. Shipping is never touched.
+ */
+export function changeGrants(changes: readonly { grant: TrustedFolderGrant; add: readonly string[]; remove: readonly string[] }[]): TrustedFolderWrite {
+  return transactionally(() => {
+    const plan = changes.map(({ grant, add, remove }) => {
+      const list = STORES[grant].read();
+      const removing = new Set(remove.map(stripTrailingSlash));
+      const kept = list.filter((item) => !removing.has(stripTrailingSlash(item)));
+      const adding = add.filter((entry, i) => !holds(kept, stripTrailingSlash(entry)) && add.indexOf(entry) === i);
+      return { grant, list, next: [...kept, ...adding] };
+    });
+    for (const { list, next } of plan) {
+      const refusal = newBroadAllowlistEntryRefusal(list, next);
+      if (refusal) throw new TrustedFolderRefusal(400, refusal);
+    }
+    const full = plan.find(({ next }) => next.length > REPO_ALLOWLIST_MAX);
+    if (full) {
+      throw new TrustedFolderRefusal(409, `The ${STORES[full.grant].label} allowlist would hold ${full.next.length} entries, and it holds at most ${REPO_ALLOWLIST_MAX}. Nothing was changed.`);
+    }
+    const changed = plan.filter(({ list, next }) => list.length !== next.length || list.some((item, i) => item !== next[i]));
+    for (const { grant, next } of changed) STORES[grant].write(next);
+    return changed.map(({ grant }) => grant);
+  });
+}
+
+/** The three folder-bearing allowlists as the daemon holds them now. */
+export function grantLists(): Record<TrustedFolderGrant, string[]> {
+  return Object.fromEntries(TRUSTED_FOLDER_GRANTS.map((grant) => [grant, [...STORES[grant].read()]])) as
+    Record<TrustedFolderGrant, string[]>;
 }
 
 /** Which of the three lists cover `repoRoot`, by any entry: its own, or a folder above it. */

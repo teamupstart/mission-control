@@ -384,8 +384,10 @@ test("the presentation layer: tables fit and never wrap, times are relative, cho
   assert.equal(relativeTime(NOW + MINUTE, NOW), "just now");
 
   const choices = [{ slug: "claude", label: "Claude Code" }, { slug: "codex", label: "Codex" }];
-  assert.deepEqual(matchChoice("provider", "CLAUDE CODE", choices), { ok: true, slug: "claude" });
-  assert.deepEqual(matchChoice("provider", "Codex", choices), { ok: true, slug: "codex" });
+  const claude = matchChoice("provider", "CLAUDE CODE", choices);
+  assert.equal(claude.ok && claude.slug, "claude");
+  const codex = matchChoice("provider", "Codex", choices);
+  assert.equal(codex.ok && codex.slug, "codex");
   const miss = matchChoice("provider", "codx", choices);
   assert.equal(miss.ok, false);
   assert.match(miss.ok ? "" : miss.message, /Did you mean codex\?.*Valid providers: claude, codex/);

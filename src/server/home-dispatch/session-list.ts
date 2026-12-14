@@ -73,6 +73,7 @@ export function sessionRow(session: Session, inputs: SessionRowInputs): SessionR
     kind,
     name: callSign ?? session.name,
     ...(callSign ? { callSign } : {}),
+    ...(session.name ? { sessionName: session.name } : {}),
     state: sessionRowState(session),
     agent: session.agent,
     provider: AGENT_IDENTITY[session.agent].label,

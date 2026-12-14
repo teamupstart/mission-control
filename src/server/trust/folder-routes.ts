@@ -6,6 +6,8 @@ import {
   TrustedFolderAddSchema,
   TrustedFolderRemoveSchema,
   TrustedRepositoryAddSchema,
+  TrustGrantChangesSchema,
+  type TrustGrantChangesResult,
   type TrustedFolderWriteResult,
   type TrustedRepositoryWriteResult,
 } from "@shared/trusted-folders.ts";
@@ -16,6 +18,8 @@ import { trustedLoopbackJsonRequest } from "../loopback.ts";
 import { expandHome } from "../repo-index-config.ts";
 import { isScanUnavailable, listRepos, resolveTaskRepoRoot } from "../repos.ts";
 import {
+  changeGrants,
+  grantLists,
   listTrustedFolders,
   repositoryTrustOffer,
   trustFolder,
@@ -37,8 +41,9 @@ export interface TrustedFolderRouteDeps {
 }
 
 /**
- * `GET`, `POST` and `DELETE /api/trust/folders`, and `GET` and `POST /api/trust/repositories`
- * for the Dispatch trust card, behind the `trusted-folders` preview: 404
+ * `GET`, `POST` and `DELETE /api/trust/folders`, `GET` and `POST /api/trust/repositories` for
+ * the Dispatch trust card, and `POST /api/trust/grants` for the Trust pane, behind the
+ * `trusted-folders` preview: 404
  * `{ error: "This feature is disabled.", feature: "trusted-folders" }` while it is off. Writes are
  * the dashboard's, like every other config write; sessions cannot reach them, and
  * `mission_settings` refuses `trust.folders`. A refusal answers 400 with its sentence, a list that
@@ -104,6 +109,20 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
     if (!write.ok) return c.json({ error: write.error }, write.status);
     committed(write, before);
     return c.json({ repoRoot: resolved, changed: write.changed } satisfies TrustedRepositoryWriteResult);
+  });
+
+  // Trust's repository grant writes, as additions and removals applied to the lists as the daemon
+  // holds them, in one transaction - never a whole list from the page, which could drop an entry
+  // another client saved since the page read it (`changeGrants`).
+  app.post("/api/trust/grants", gate, async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
+    const parsed = await parseBody(c, TrustGrantChangesSchema, { strict: true });
+    if (!parsed.ok) return parsed.res;
+    const before = getForemanConfig();
+    const write = changeGrants(parsed.data.changes);
+    if (!write.ok) return c.json({ error: write.error }, write.status);
+    committed(write, before);
+    return c.json({ lists: grantLists() } satisfies TrustGrantChangesResult);
   });
 
   /** The post-save effects and invalidations of a committed write. */

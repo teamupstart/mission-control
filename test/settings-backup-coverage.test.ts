@@ -110,6 +110,10 @@ test("the initial app_config key and value-class partition is pinned", () => {
       "cost",
       "costOtelLastSeen",
       "costTelemetryEnabledAt",
+      // The slugs `GET /dispatch/catalog/:name` has handed out (`mctl get`), by item identity.
+      // `operational` with NO backup domain: it names this install's ids and paths, so a restore
+      // never rebinds them.
+      "dispatch.catalog.slugs",
       // Headless mode's launcher prompt. `operational` with NO backup domain, so a restore never
       // changes it and the settings backup contract stays as it was.
       "dispatch.launcher.prompt",
@@ -354,6 +358,15 @@ test("the Trust matrix declares every persisted grant source", () => {
     "inspector",
     "shipping",
   ));
+});
+
+test("Trusted folders declares the allowlists a folder is written to and the index it joins", () => {
+  // A trusted folder is one entry in the Foreman, Workflows and GitHub Inspector allowlists
+  // (never Shipping's), and a typed folder outside the index is indexed in the same write.
+  const folders = ALL_SETTINGS_CONTROLS.find((control) => control.id === "trusted-folders");
+  assert.deepEqual(folders?.backup, backupDomains("foreman", "workflow-policy", "inspector", "repo-index"));
+  assert.equal(folders?.featureFlag, "trusted-folders");
+  assert.equal(folders?.anchor, "trust/folders");
 });
 
 function compileTimeCoverageContracts(): void {

@@ -36,6 +36,8 @@ export const SessionRowSchema = z.object({
   /** The call sign when the session has one, else the session's own name. */
   name: z.string().min(1),
   callSign: z.string().min(1).optional(),
+  /** The session's own name, which a target may be given by even when a call sign names the row. */
+  sessionName: z.string().min(1).optional(),
   state: z.enum(SESSION_ROW_STATES),
   /** The harness id (`claude`, `codex`, ...); `provider` is what a person reads. */
   agent: z.enum(AGENT_TYPES),

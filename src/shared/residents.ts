@@ -712,23 +712,47 @@ export const NewResidentProfileSettingsSchema = ResidentProfileRevisionRequestSc
     loop: { ...settings.loop, enabled: settings.loop.enabled ?? false },
   }));
 
-/** A profile as the catalog and the browser see it: the identity plus its current revision. */
-export interface ResidentProfile {
-  id: string;
-  name: string;
+/**
+ * What a new profile holds in every section a request does not set: the settings of a profile
+ * given only a name and a role, minus the sections that name or describe that role. The one
+ * place a client (`mctl resident create`) learns a default, so none keeps a copy of its own.
+ */
+export const ResidentProfileDefaultsSchema = ResidentProfileRevisionSchema.omit({
+  identity: true,
+  persona: true,
+  instructions: true,
+});
+export type ResidentProfileDefaults = z.infer<typeof ResidentProfileDefaultsSchema>;
+
+export function residentNewProfileDefaults(): ResidentProfileDefaults {
+  const { identity: _identity, persona: _persona, instructions: _instructions, ...defaults } = NewResidentProfileSettingsSchema.parse({
+    identity: { name: "defaults" },
+    instructions: { markdown: "defaults" },
+  });
+  return ResidentProfileDefaultsSchema.parse(defaults);
+}
+
+/**
+ * A profile as the catalog, the browser and `mctl` see it: the identity plus its current revision.
+ * The type is derived from this schema, so a field added here reaches every reader and `--json`.
+ */
+export const ResidentProfileSchema = z.object({
+  id: z.string().min(1),
+  name: z.string(),
   /** The current revision number; every save writes revision + 1. */
-  revision: number;
-  archivedAt: number | null;
-  createdAt: number;
-  updatedAt: number;
+  revision: z.number().int().positive(),
+  archivedAt: z.number().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
   /** The current revision's body. New launches pin this revision. */
-  settings: ResidentProfileRevision;
+  settings: ResidentProfileRevisionSchema,
   /**
    * Ships with Mission Control (`residents/*.md`): read-only, never archived, and replaced by a
    * new revision when an upgrade changes it. Absent on an operator's profile.
    */
-  builtin?: true;
-}
+  builtin: z.literal(true).optional(),
+});
+export type ResidentProfile = z.infer<typeof ResidentProfileSchema>;
 
 /**
  * The id prefix of a built-in resident profile, `builtin:<document slug>`. Durable: a run and

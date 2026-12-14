@@ -64,8 +64,10 @@ test("an unanswered second rev-parse returns a retryable repository check error"
 test("rejects a path that isn't a git repository", async () => {
   const res = await resolve("/definitely/not/a/repo/xyzzy");
   assert.equal(res.status, 400);
-  const body = (await res.json()) as { error: string };
+  const body = (await res.json()) as { error: string; reason?: string };
   assert.match(body.error, /not a git repository/);
+  // The stable code callers branch on, so a reworded sentence cannot change what they do.
+  assert.equal(body.reason, "not-a-repository");
 });
 
 test("rejects a missing/blank path at the schema", async () => {

@@ -1,4 +1,5 @@
 import { COMMANDS, findCommand, type CliIo } from "./commands/index.ts";
+import { nearest } from "./present/suggest.ts";
 
 /**
  * The help text: one line per implemented command. A stub is registered but not listed, so a
@@ -29,7 +30,9 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   }
   const command = findCommand(name);
   if (!command) {
-    io.stderr(`mctl: unknown command ${name}\n${usageText()}`);
+    // Only a command that help lists is suggested, and the suggestion is words: it is never run.
+    const close = nearest(name, COMMANDS.filter((c) => c.implemented), (c) => [c.name]);
+    io.stderr(`mctl: unknown command ${name}${close ? `. Did you mean mctl ${close.name}?` : ""}\n${usageText()}`);
     return 2;
   }
   // `mctl <command> --help` answers for every implemented command here, so none has to parse it.

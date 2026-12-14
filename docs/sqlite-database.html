@@ -645,7 +645,7 @@ LIMIT 20;
             </details>
 
             <details class="family" open>
-              <summary><strong>Workflow definitions and execution</strong><span>48 tables</span></summary>
+              <summary><strong>Workflow definitions and execution</strong><span>49 tables</span></summary>
               <div class="table-list">
                 <div class="table-row"><code>workflow_commands</code><p>The Global Command catalog: one row per built-in workflow slot holding its optional repository-neutral default argv, run budget, timeout, skip-or-block policies, revision, and timestamps. Seeded on first open, so all five rows exist before anything is configured.</p></div>
                 <div class="table-row"><code>workflow_command_overrides</code><p>One repository or subdirectory exception to a slot's default command, keyed uniquely by slot and repository root. The longest matching root wins at resolution time, which is how a monorepo package overrides its repository.</p></div>
@@ -693,6 +693,7 @@ LIMIT 20;
                 <div class="table-row"><code>workflow_run_intent_adoptions</code><p>Append-only: each later intent the operator applied to a run in progress, with the frozen snapshot, its criteria once compacted, the change-log row that caused it, who applied it and from where, and the newest round when it was written. The run reviews its newest adoption; the intent it was created with stays in <code>workflow_runs</code>.</p></div>
                 <div class="table-row"><code>workflow_expired_review_owners</code><p>The newest expired review owner for each pull request, including one Inspector adopts after history cleanup.</p></div>
                 <div class="table-row"><code>workflow_expired_submission_receipts</code><p>Accepted manual request keys and external result keys with their pinned commits, kept on the binding after run history expires.</p></div>
+                <div class="table-row"><code>workflow_recovery_notes</code><p>One row per stop of a workflow run whose owning session was sent the hidden recovery note, keyed by run, phase and round so the note is sent once across restarts.</p></div>
                 <div class="table-row"><code>workflow_binding_claims</code><p>Idempotent external-orchestrator ownership of a workflow binding.</p></div>
                 <div class="table-row"><code>workflow_check_leases</code><p>The durable owner and cleanup state of a worktree held by a workflow Check node.</p></div>
               </div>

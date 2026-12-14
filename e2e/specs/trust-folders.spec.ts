@@ -540,6 +540,49 @@ test.describe("the trusted folder rows", () => {
     await expect.poll(async () => allowlist(daemon.baseURL, "shipping")).toEqual([daemon.repo]);
   });
 
+  test("a late folder-write answer never leaves another client's folder editable as a repository", async ({ dashboard, daemon }) => {
+    const { folder: mine } = repositoryFolder(["api"]);
+    const { folder: theirs } = repositoryFolder(["web"]);
+    await indexDirectory(daemon, mine);
+    await indexDirectory(daemon, theirs);
+
+    // This page's folder write commits at the daemon, but its answer is held back.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let committed = false;
+    await dashboard.route("**/api/trust/folders", async (route) => {
+      if (route.request().method() !== "POST") {
+        await route.continue();
+        return;
+      }
+      const response = await route.fetch();
+      committed = true;
+      await held;
+      await route.fulfill({ response });
+    });
+
+    await dashboard.setViewportSize({ width: 1440, height: 900 });
+    await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
+    const { addPane, table } = panes(dashboard);
+    await addPane.getByRole("switch", { name: `Trust every repository in ${mine}` }).click();
+    await expect.poll(() => committed).toBe(true);
+
+    // Meanwhile another client trusts a second folder; the page's lists and folder view catch up.
+    await daemonApi(daemon, "/api/trust/folders", { path: theirs }, "POST");
+    await expect(table.getByRole("button", { name: `${theirs}, 1 repository` })).toBeVisible({ timeout: 15_000 });
+
+    // The late answer, which knows only this page's folder, arrives last. It must not be taken
+    // as current: the second folder stays a folder row, never a repository row with live cells.
+    release();
+    await expect(table.getByRole("button", { name: `${mine}, 1 repository` })).toBeVisible();
+    await expect(table.getByRole("button", { name: `${theirs}, 1 repository` })).toBeVisible();
+    await dashboard.waitForTimeout(500);
+    await expect(table.getByRole("button", { name: `Revoke: Foreman sends live for ${theirs}` })).toHaveCount(0);
+    await expect(table.getByRole("button", { name: `Remove every grant for ${theirs}` })).toHaveCount(0);
+    await expectAllowlists(daemon.baseURL, [mine, theirs], []);
+    await dashboard.unrouteAll({ behavior: "wait" });
+  });
+
   test("a folder another client trusts while this page's add is in flight survives the add", async ({ dashboard, daemon }) => {
     const { folder } = repositoryFolder(["api"]);
     await indexDirectory(daemon, folder);

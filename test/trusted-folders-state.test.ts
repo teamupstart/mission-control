@@ -102,7 +102,7 @@ test("a failed first read leaves the view unknown, not empty", async () => {
   h.controller.read();
   h.reads[0]!({ ok: false, error: "HTTP 500" });
   await settle();
-  assert.deepEqual(h.last(), { view: null, error: "HTTP 500", coverageUnknown: false, basis: "" });
+  assert.deepEqual(h.last(), { view: null, error: "HTTP 500", coverageUnknown: false, basis: null });
 });
 
 test("a write answer clears an earlier read's error", async () => {
@@ -111,7 +111,7 @@ test("a write answer clears an earlier read's error", async () => {
   h.reads[0]!({ ok: false, error: "HTTP 500" });
   await settle();
   h.controller.adopt(view("/code"));
-  assert.deepEqual(h.last(), { view: view("/code"), error: null, coverageUnknown: false, basis: "" });
+  assert.deepEqual(h.last(), { view: view("/code"), error: null, coverageUnknown: false, basis: null });
 });
 
 test("a write answer whose scan could not run is drawn, then read again for its coverage", async () => {
@@ -149,11 +149,12 @@ test("coverage stays unknown after a scan error until a read answers, through a 
   assert.deepEqual(h.last(), { view: view("/code"), error: null, coverageUnknown: false, basis: "" });
 });
 
-test("a write answer whose scan ran sends no read of its own", () => {
+test("every write answer is followed by exactly one read, whether or not its scan ran", () => {
   const h = harness();
   h.controller.adopt({ ...view("/code"), repositoryScanError: null });
+  assert.equal(h.reads.length, 1);
   h.controller.adopt(view("/code"));
-  assert.equal(h.reads.length, 0);
+  assert.equal(h.reads.length, 2);
 });
 
 /** A write whose answer the test releases by hand, recording when it was sent. */
@@ -232,11 +233,25 @@ test("a view records the allowlist contents it was read against, and a failed re
   assert.equal(h.last()?.basis, "/code\n/elsewhere");
 });
 
-test("a write answer records the lists as the page holds them when it is adopted", () => {
-  const lists = { current: "/api" };
+test("a write answer is never certified against the page's lists; a read sent at once is", async () => {
+  // A folder write answered at the daemon, but its answer is late: meanwhile another client
+  // trusted a second folder, and the page's lists and a read already show both.
+  const lists = { current: "/code\n/other" };
   const h = harness(lists);
+  h.controller.read();
+  h.reads[0]!({ ok: true, view: view("/code", "/other") });
+  await settle();
+  assert.equal(h.last()?.basis, "/code\n/other");
+  // The late answer is drawn, but carries no basis, so the pane cannot take it as current...
   h.controller.adopt(view("/code"));
-  assert.equal(h.last()?.basis, "/api");
+  assert.deepEqual(h.paths(), ["/code"]);
+  assert.equal(h.last()?.basis, null);
+  // ...and a read goes out at once, against the lists as they stand, which restores the truth.
+  assert.equal(h.reads.length, 2);
+  h.reads[1]!({ ok: true, view: view("/code", "/other") });
+  await settle();
+  assert.deepEqual(h.paths(), ["/code", "/other"]);
+  assert.equal(h.last()?.basis, "/code\n/other");
 });
 
 test("an allowlist step and a folder write share one queue, neither starting inside the other", async () => {

@@ -18,17 +18,23 @@ export interface TrustedFoldersSnapshot {
    * entries from repository entries only for those contents: when the page's allowlists hold
    * something else, an entry the view never saw could be a folder, so the view is stale until a
    * read started against the current contents answers. A failed read keeps the old basis.
+   * Null when no read has vouched for the view against any contents: before the first read, and
+   * after a write answer is adopted - the daemon answered it before whatever the page has seen
+   * since, so it can be older than the lists the page now holds (another client may have trusted
+   * a folder in between) and is never certified against them.
    */
-  basis: string;
+  basis: string | null;
 }
 
 export interface TrustedFoldersController {
   /** Read `GET /api/trust/folders` now. A read started later supersedes this one. */
   read(): void;
   /**
-   * Take a write's answer as the current view; any read still out is now stale. When the
-   * answer says its repository scan could not run (`repositoryScanError`), its coverage is
-   * unknown rather than empty, so it is drawn at once and read again straight away.
+   * Take a write's answer as the view, drawn at once, and read again straight away: the answer
+   * carries no basis (`TrustedFoldersSnapshot.basis` is null), so the pane treats it as stale
+   * until that read, sent against the lists as the page holds them, answers. Any read already
+   * out is superseded. When the answer says its repository scan could not run
+   * (`repositoryScanError`), its coverage is also unknown rather than empty.
    */
   adopt(view: TrustedFoldersView & { repositoryScanError?: string | null }): void;
   /**
@@ -73,7 +79,7 @@ export function createTrustedFoldersController(deps: {
   const basisNow = deps.basis ?? ((): string => "");
   let disposed = false;
   let generation = 0;
-  let snapshot: TrustedFoldersSnapshot = { view: null, error: null, coverageUnknown: false, basis: "" };
+  let snapshot: TrustedFoldersSnapshot = { view: null, error: null, coverageUnknown: false, basis: null };
   /** The last step queued; the next one starts only once it has finished. */
   let queue: Promise<unknown> = Promise.resolve();
 
@@ -106,11 +112,11 @@ export function createTrustedFoldersController(deps: {
         view: { folders: view.folders, indexManagedBy: view.indexManagedBy },
         error: null,
         coverageUnknown: Boolean(view.repositoryScanError),
-        // The lists as the page holds them now. The write's own change reaches them a moment
-        // later, which moves them on from this basis and so triggers a read against them.
-        basis: basisNow(),
+        // Never vouched for: a delayed answer can describe the daemon before another client's
+        // write that the page's lists already show. The read below is what certifies a view.
+        basis: null,
       });
-      if (view.repositoryScanError) controller.read();
+      controller.read();
     },
     exclusive(step) {
       const run = queue.then(step);

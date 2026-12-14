@@ -26,7 +26,7 @@ export interface TrustedFoldersState extends TrustedFoldersSnapshot {
   write: (send: () => Promise<TrustedFoldersResult<TrustedFolderWriteResult>>) => Promise<TrustedFoldersResult<TrustedFolderWriteResult>>;
 }
 
-const EMPTY: TrustedFoldersSnapshot = { view: null, error: null, coverageUnknown: false, basis: "" };
+const EMPTY: TrustedFoldersSnapshot = { view: null, error: null, coverageUnknown: false, basis: null };
 
 /** How often a stale view whose read failed is read again, until one answers. */
 const STALE_RETRY_MS = 5000;

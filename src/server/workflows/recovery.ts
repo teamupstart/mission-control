@@ -52,6 +52,7 @@ export const WORKFLOW_PHASE_RECOVERY = {
   reattached_resubmit_required: "resume",
   resumption_failed: "resume",
   round_limit: "dismiss",
+  judge_repair_limit: "decision",
   session_action: "resume",
   session_action_blocked: "resume",
   session_action_capture: "resume",
@@ -182,7 +183,7 @@ export function projectWorkflowRecovery(c: WorkflowRecoveryContext): WorkflowRun
     return recovery;
   }
   recovery.operations.push("cancel");
-  if (!phaseKnown || !c.completionPolicy) return recovery;
+  if (!phaseKnown || !c.completionPolicy || c.phase === "judge_repair_limit") return recovery;
   const policy = WORKFLOW_PHASE_RECOVERY[c.phase as WorkflowRunPhase];
   const decisionRefresh = c.phase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE || c.externalDecisionRefresh;
   const inspectorOnly = !decisionRefresh && Boolean(c.gate && c.latest?.mode === "inspector_only");

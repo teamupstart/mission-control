@@ -1,7 +1,7 @@
 import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
 import { isRepositoryReviewProvider, PERSONA_WORKLOAD_PROMPT_CHARS } from "@shared/repository-access.ts";
 import { usageFallbackRunner, isUsageExhaustion, ProviderFailure, type ProviderFailureKind } from "../llm/provider-failure.ts";
-import { LOCAL_INSPECTOR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { LOCAL_INSPECTOR_FLAG_ID, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { LocalInspectorReviewSchema, type LocalInspectorReview } from "@shared/inspector-review.ts";
 import { getInspectorConfig, liveInspectorExecution } from "../inspector/config.ts";
 import { resolveReviewComparison } from "./review-comparison.ts";
@@ -34,6 +34,7 @@ import type {
   WorkflowEdge,
   WorkflowEdgeReceipt,
   WorkflowJson,
+  WorkflowJudgeRepairPolicy,
   WorkflowNodeAttempt,
   WorkflowRun,
   WorkflowSubmission,
@@ -508,6 +509,11 @@ function disabledVerdict(node: WorkflowVerdictNode): PersonaVerdict | null {
   });
 }
 
+function judgeRepairSkipVerdict(name: string, limit: number): PersonaVerdict {
+  const summary = `${name} reached its limit of ${limit} repair ${limit === 1 ? "round" : "rounds"} and was skipped for the rest of this run.`;
+  return { verdict: "pass", summary, approvalDetails: { reason: summary, evidence: [] }, confidence: 1 };
+}
+
 /** The operator-disabled set, tolerant of rows written before the column existed. */
 function disabledNodes(run: WorkflowRun): readonly string[] {
   return run.disabledNodeIds ?? [];
@@ -675,6 +681,13 @@ export class WorkflowEngine {
     this.wake();
   }
 
+  /** Continue a running submission from its existing receipts after an operator releases it. */
+  continueSubmission(run: WorkflowRun, version: WorkflowVersion): void {
+    const submission = this.store.latestSubmission(run.id);
+    if (submission?.status === "running") this.advanceStructure(submission, version);
+    this.wake();
+  }
+
   private advanceStructure(submission: WorkflowSubmission, version: WorkflowVersion): void {
     const graph = version.graph;
     const sessionNode = graph.nodes.find((node) => node.kind === "session");
@@ -739,7 +752,23 @@ export class WorkflowEngine {
           if (this.holdForOperatorDecisions(run, latestSubmission)) return;
           checkedPersonaDecisions = true;
         }
-        const verdict: PersonaVerdict = parsed.data;
+        let verdict = parsed.data;
+        const output = completed.output;
+        const pausedJudgeLimit = output && typeof output === "object" && !Array.isArray(output)
+          ? output.judgeRepairPause : null;
+        if (isPersona(verdictNode) && typeof pausedJudgeLimit === "number") {
+          if (!disabledNodes(run).includes(verdictNode.id)) {
+            this.store.blockForJudgeRepairLimit(run, verdictNode.id, verdictNode.persona.name,
+              pausedJudgeLimit, this.now());
+            this.onRunChanged(run.id);
+            return;
+          }
+          verdict = judgeRepairSkipVerdict(verdictNode.persona.name, pausedJudgeLimit);
+          this.store.releasePausedJudgeAttempt(completed.id, verdict, jsonValue({
+            ...requestedChangePacket(parsed.data, verdictNode.persona.name),
+            outcome: "pass", judgeRepairSkip: pausedJudgeLimit, originalVerdict: parsed.data,
+          }), this.now());
+        }
         const packet = jsonValue({
           outcome: verdict.verdict,
           persona: verdictAuthor(verdictNode),
@@ -1206,7 +1235,16 @@ export class WorkflowEngine {
     let { run } = resolved;
     if (run.status !== "running" || submission.status !== "running") return;
     if (this.settleOperatorDecisionHold(submission)) return;
-    if (isPersona(node) && this.holdForOperatorDecisions(run, submission)) return;
+    if (isPersona(node)) {
+      if (this.holdForOperatorDecisions(run, submission)) return;
+      // Releasing a judge-repair pause also disables the node. Keep the recorded skip reason.
+      const skippedLimit = this.store.skippedJudgeRepairLimit(run.id, node.id);
+      if (skippedLimit !== null) {
+        this.runSkippedAttempt(initial, submission, run, version, node,
+          judgeRepairSkipVerdict(node.persona.name, skippedLimit), undefined, skippedLimit);
+        return;
+      }
+    }
     // The operator disabled this node for this run: auto-pass instead of running it.
     // Checked HERE, at claim time, rather than at attempt creation, so ONE synthesis site
     // covers both halves of the promise - a node disabled before a round starts and a node
@@ -1694,15 +1732,24 @@ export class WorkflowEngine {
       this.onRunChanged(run.id);
       return;
     }
+    const repairLimit = verdict.verdict === "fail" && featureEnabled(WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID)
+      ? this.exhaustedJudgePolicy(latestRun, submission, node.id)
+      : null;
+    const routedVerdict = repairLimit?.exhaustion === "skip"
+      ? judgeRepairSkipVerdict(node.persona.name, repairLimit.maxRounds)
+      : verdict;
+    const paused = repairLimit?.exhaustion === "pause";
     const receiptPayload = jsonValue({
-        outcome: verdict.verdict,
-        persona: node.persona.name,
-        verdict,
-      });
+      outcome: routedVerdict.verdict, persona: node.persona.name, verdict: routedVerdict,
+    });
     this.store.finishAttemptWithReceipts(claimed.id, {
-      verdict: jsonValue(verdict),
-      output: jsonValue(packet),
-      receipts: edgesFrom(version.graph, node.id, verdict.verdict).map((edge) => ({
+      verdict: jsonValue(routedVerdict),
+      output: jsonValue(repairLimit
+        ? paused
+          ? { ...packet, judgeRepairPause: repairLimit.maxRounds }
+          : { ...packet, outcome: "pass", judgeRepairSkip: repairLimit.maxRounds, originalVerdict: verdict }
+        : packet),
+      receipts: paused ? [] : edgesFrom(version.graph, node.id, routedVerdict.verdict).map((edge) => ({
         edgeId: edge.id,
         payload: receiptPayload,
       })),
@@ -1759,6 +1806,16 @@ export class WorkflowEngine {
     this.onRunChanged(run.id);
   }
 
+  private exhaustedJudgePolicy(
+    run: WorkflowRun, submission: WorkflowSubmission, nodeId: string,
+  ): WorkflowJudgeRepairPolicy | null {
+    const policy = this.store.getBinding(run.bindingId)?.judgeRepairPolicy;
+    // The first failure requests the initial repair. Only later failed repair rounds spend
+    // this judge's allowance; repeated attempts and evidence segments in one round count once.
+    return policy && this.store.failedJudgeRoundsBefore(run.id, nodeId, submission.round) >= policy.maxRounds
+      ? policy : null;
+  }
+
   private holdForOperatorDecisions(run: WorkflowRun, submission: WorkflowSubmission): boolean {
     const error = this.operatorDecisionHold(run, submission);
     if (error === null) return false;
@@ -1795,6 +1852,7 @@ export class WorkflowEngine {
     node: WorkflowVerdictNode,
     verdict: PersonaVerdict,
     priorPass?: WorkflowNodeAttempt,
+    judgeRepairSkip?: number,
   ): void {
     // Null runner and model, as a Check records: no provider was ever asked.
     const claimed = this.store.claimAttempt(initial.id, null, null, this.now());
@@ -1820,17 +1878,21 @@ export class WorkflowEngine {
       verdict: jsonValue(verdict),
       output: jsonValue(priorPass
         ? { outcome: verdict.verdict, reusedPassAttemptId: priorPass.id }
-        : { outcome: verdict.verdict, disabled: true }),
+        : judgeRepairSkip !== undefined
+          ? { outcome: verdict.verdict, judgeRepairSkip }
+          : { outcome: verdict.verdict, disabled: true }),
       receipts: edgesFrom(version.graph, node.id, verdict.verdict).map((edge) => ({
         edgeId: edge.id,
         payload: receiptPayload,
       })),
     }, this.now());
-    this.store.appendEvent(run.id, priorPass ? "judge_pass_reused" : "disabled_node_auto_passed", {
-      nodeId: node.id,
-      persona: author,
-      submissionId: submission.id,
-    }, this.now());
+    if (judgeRepairSkip === undefined) {
+      this.store.appendEvent(run.id, priorPass ? "judge_pass_reused" : "disabled_node_auto_passed", {
+        nodeId: node.id,
+        persona: author,
+        submissionId: submission.id,
+      }, this.now());
+    }
     this.advanceStructure(submission, version);
     this.onRunChanged(run.id);
   }

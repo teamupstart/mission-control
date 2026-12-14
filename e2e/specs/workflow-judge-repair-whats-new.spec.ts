@@ -1,0 +1,46 @@
+import { mkdirSync, rmSync } from "node:fs";
+import { resolve } from "node:path";
+import { artifactsDir } from "../fixtures/artifacts.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { bundleWhatsNewReleaseDaemon } from "../fixtures/feature-flags-build.ts";
+import { expect, test } from "../fixtures/test.ts";
+
+const bundle = resolve("dist/server", `e2e-whats-new-judge-limits-${process.pid}-${Date.now()}.mjs`);
+test.beforeAll(() => bundleWhatsNewReleaseDaemon(bundle, "2.6.0"));
+test.afterAll(() => rmSync(bundle, { force: true }));
+test.use({ daemonEnv: { MC_E2E_FEATURE_FLAGS_BUNDLE: bundle } });
+
+test("the shipped judge repair limits card follows the preview flag for an upgraded operator", async ({
+  context, daemon, dashboard,
+}) => {
+  await daemon.shutdown();
+  withDaemonDb(daemon, db => db.exec(`UPDATE app_config
+    SET value = json_remove(value, '$.whatsNewSeen') WHERE key = 'ui'`));
+  await daemon.restart();
+
+  await dashboard.goto(daemon.baseURL + "/#/fleet");
+  await expect(dashboard.getByText("No agent sessions detected")).toBeVisible();
+  const card = dashboard.getByRole("article", { name: "Repair limits for individual judges" });
+  await expect(card).toHaveCount(0);
+
+  const settings = await context.newPage();
+  await settings.goto(daemon.baseURL + "/#/settings/feature-flags");
+  const flag = settings.getByRole("button", { name: /^Workflow judge repair limits:/ });
+  await flag.click();
+  await expect(card).toBeVisible();
+  await expect(card).toContainText("15 repair rounds overall and skip each judge after 7 unsuccessful repair rounds");
+  if (process.env.MC_E2E_EVIDENCE) {
+    const evidence = artifactsDir("whats-new");
+    mkdirSync(evidence, { recursive: true });
+    await card.screenshot({ path: evidence + "workflow-judge-repair-limits.png", animations: "disabled" });
+  }
+
+  await flag.click();
+  await expect(card).toHaveCount(0);
+  await flag.click();
+  await expect(card).toBeVisible();
+  await card.getByRole("button", { name: "Dismiss" }).click();
+  await dashboard.reload();
+  await expect(dashboard.getByText("No agent sessions detected")).toBeVisible();
+  await expect(card).toHaveCount(0);
+});

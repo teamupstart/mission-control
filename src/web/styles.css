@@ -22348,9 +22348,56 @@ td.wf-command-rule-action {
 .workflow-properties textarea { min-height: 68px; resize: vertical; }
 /* A built-in's round limit: the one live field among disabled ones, with its own Save. */
 .workflow-round-limit { display: flex; flex-direction: column; gap: 6px; }
+.workflow-round-limit.with-judge-limit { gap: 9px; }
 .workflow-round-limit .settings-hint { margin: 0; }
+.workflow-policy-fields > .workflow-round-limit-error { margin: 0; }
 .workflow-round-limit-error { color: var(--danger); }
 .workflow-round-limit-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.workflow-judge-exhaustion {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.workflow-judge-exhaustion legend {
+  padding: 0;
+  margin-bottom: 4px;
+  color: var(--dim);
+  font-size: 10.5px;
+}
+.workflow-judge-exhaustion label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--fg);
+  background: var(--panel);
+  cursor: pointer;
+}
+.workflow-judge-exhaustion label:has(:checked) {
+  border-color: color-mix(in oklab, var(--working) 35%, var(--border));
+  background: color-mix(in oklab, var(--working) 8%, var(--panel));
+}
+.workflow-judge-exhaustion:disabled label { opacity: 0.6; cursor: default; }
+.workflow-judge-exhaustion input[type="radio"] {
+  accent-color: var(--working);
+  width: 13px;
+  height: 13px;
+  margin: 1px 0 0;
+  padding: 0;
+}
+.workflow-judge-exhaustion small {
+  display: block;
+  margin-top: 2px;
+  color: var(--dim);
+  font-size: inherit;
+  line-height: 1.4;
+}
 .workflow-validation { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border-soft); }
 .workflow-validation ul { display: flex; flex-direction: column; gap: 7px; margin: 8px 0 0; padding: 0; list-style: none; }
 .workflow-validation li { display: grid; gap: 2px; font-size: 10.5px; line-height: 1.4; color: var(--muted); }

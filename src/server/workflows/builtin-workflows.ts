@@ -255,7 +255,7 @@ interface BuiltinWorkflowSource {
      */
     resumptionPolicy: WorkflowResumptionPolicy;
     evidenceReadinessPolicy: WorkflowEvidenceReadinessPolicy;
-    bindingDefaults: WorkflowBindingDefaults;
+    bindingDefaults: Pick<WorkflowBindingDefaults, "triggerMode" | "deliveryMode">;
     sourceDraftRevision: number;
   }[];
 }
@@ -393,7 +393,7 @@ function builtinWorkflow(source: BuiltinWorkflowSource): BuiltinWorkflow {
     completionPolicy: source.versions[index]!.completionPolicy,
     resumptionPolicy: source.versions[index]!.resumptionPolicy,
     evidenceReadinessPolicy: source.versions[index]!.evidenceReadinessPolicy,
-    bindingDefaults: source.versions[index]!.bindingDefaults,
+    bindingDefaults: { ...DEFAULT_WORKFLOW_BINDING_DEFAULTS, ...source.versions[index]!.bindingDefaults },
     // Not published on this machine and carrying no edit history, so there is no instant to
     // report. Surfaces print "Built-in" where they print a row's dates.
     publishedAt: 0,
@@ -1132,25 +1132,23 @@ verify the behavior it describes.
 /**
  * The binding posture shipped before Foreman Complete became the application default.
  *
- * Built-in versions are immutable app data: deriving versions 1-5 from today's default would
- * silently change existing bindings when that default changes. Keep their historical values
- * explicit, and use the shared default only for the newly appended current version.
+ * Keep the version-specific trigger and delivery explicit. Repair settings are installation
+ * defaults for new bindings of any version; existing bindings already copied their settings.
  */
-const LEGACY_WORKFLOW_BINDING_DEFAULTS: WorkflowBindingDefaults = {
+const LEGACY_WORKFLOW_BINDING_DEFAULTS = {
   triggerMode: "manual",
   deliveryMode: "preview",
-  maxRepairRounds: 5,
-};
+} as const;
 
-const NO_MISTAKES_REVIEW_LEGACY_LIVE_DEFAULTS: WorkflowBindingDefaults = {
+const NO_MISTAKES_REVIEW_LEGACY_LIVE_DEFAULTS = {
   ...LEGACY_WORKFLOW_BINDING_DEFAULTS,
   deliveryMode: "live",
-};
+} as const;
 
-const NO_MISTAKES_REVIEW_LIVE_DEFAULTS: WorkflowBindingDefaults = {
-  ...DEFAULT_WORKFLOW_BINDING_DEFAULTS,
+const NO_MISTAKES_REVIEW_LIVE_DEFAULTS = {
+  triggerMode: "foreman_complete",
   deliveryMode: "live",
-};
+} as const;
 
 /**
  * The resumption posture every version shipped before the engine could resume itself.
@@ -1519,7 +1517,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       completionPolicy: { kind: "none" },
       resumptionPolicy: "auto",
       evidenceReadinessPolicy: "criterion_mapped_v1",
-      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 5 },
+      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live" },
       sourceDraftRevision: 1,
     }, {
       // Version 2 adds lint to the first gate; version 1 stays frozen.
@@ -1568,7 +1566,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       completionPolicy: { kind: "none" },
       resumptionPolicy: "auto",
       evidenceReadinessPolicy: "criterion_mapped_v1",
-      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 5 },
+      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live" },
       sourceDraftRevision: 2,
     }])),
   }),
@@ -1618,7 +1616,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       completionPolicy: { kind: "none" },
       resumptionPolicy: "auto",
       evidenceReadinessPolicy: "criterion_mapped_v1",
-      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 5 },
+      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live" },
       sourceDraftRevision: 1,
     }, {
       // Version 2 adds lint to the first gate; version 1 stays frozen.
@@ -1667,7 +1665,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       completionPolicy: { kind: "none" },
       resumptionPolicy: "auto",
       evidenceReadinessPolicy: "criterion_mapped_v1",
-      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 5 },
+      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live" },
       sourceDraftRevision: 2,
     }])),
   }),
@@ -1703,7 +1701,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       completionPolicy: { kind: "none" },
       resumptionPolicy: "auto",
       evidenceReadinessPolicy: "off",
-      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 5 },
+      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live" },
       sourceDraftRevision: 1,
     }, {
       pipeline: {
@@ -1734,7 +1732,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       completionPolicy: { kind: "none" },
       resumptionPolicy: "auto",
       evidenceReadinessPolicy: "off",
-      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 5 },
+      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live" },
       sourceDraftRevision: 2,
     }])),
   }),
@@ -1753,7 +1751,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       ] },
       personaExecution: { default: { runner: "codex", model: "gpt-6-sol" } },
       completionPolicy: { kind: "none" }, resumptionPolicy: "auto", evidenceReadinessPolicy: "off",
-      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 5 },
+      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live" },
       sourceDraftRevision: 1,
     }]),
   }),
@@ -1781,7 +1779,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       completionPolicy: { kind: "none" },
       resumptionPolicy: "auto",
       evidenceReadinessPolicy: "off",
-      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 5 },
+      bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live" },
       sourceDraftRevision: 1,
     }])),
   }),

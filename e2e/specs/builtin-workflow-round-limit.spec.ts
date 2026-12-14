@@ -328,3 +328,120 @@ test("a saved round limit whose version refresh fails is reported as saved, with
   await expect(failure).toBeVisible();
   await expect(failure.getByRole("button", { name: "Retry" })).toHaveCount(0);
 });
+
+test("built-in judge repair settings use shipped defaults, validate input, and save from both rails", async ({
+  dashboard,
+  daemon,
+}) => {
+  await dashboard.setViewportSize({ width: 1440, height: 900 });
+  const flag = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "workflow-judge-repair-limits", enabled: true },
+  });
+  expect(flag.ok()).toBe(true);
+
+  const catalog = await (await dashboard.request.get(`${daemon.baseURL}/api/workflows`)).json() as
+    Array<{ id: string; builtin: boolean }>;
+  expect(catalog.filter(({ builtin }) => builtin).length).toBeGreaterThan(1);
+  for (const { id, builtin } of catalog) {
+    if (!builtin) continue;
+    const { workflow, versions } = await (await dashboard.request.get(
+      `${daemon.baseURL}/api/workflows/${encodeURIComponent(id)}`,
+    )).json() as Detail;
+    for (const { bindingDefaults } of [workflow, ...versions]) {
+      expect(bindingDefaults).toMatchObject({
+        maxRepairRounds: 15, judgeRepairPolicy: { maxRounds: 7, exhaustion: "skip" },
+      });
+    }
+  }
+
+  await dashboard.goto(`${daemon.baseURL}/#/workflows`);
+  await dashboard.getByRole("button", { name: /^General Review\s*built-in\b/i }).click();
+  const rail = dashboard.getByRole("complementary", { name: "Workflow settings and validation" });
+  await expect(rail.getByRole("spinbutton", { name: "Maximum repair rounds", exact: true })).toHaveValue("15");
+  const perJudge = rail.getByRole("spinbutton", { name: "Maximum repair rounds per judge" });
+  const choices = rail.getByRole("group", { name: "When a judge reaches its limit" });
+  const skip = choices.getByRole("radio", { name: "Skip this judge and continue" });
+  const pause = choices.getByRole("radio", { name: "Pause and let me decide" });
+  const expectInlineChoices = async () => {
+    await expect(skip).toBeVisible();
+    await expect(pause).toBeVisible();
+    await expect(choices.getByText("Leave this judge out for the rest of the run.", { exact: true })).toBeVisible();
+    await expect(choices.getByText("Wait for your decision before continuing.", { exact: true })).toBeVisible();
+  };
+  await expect(perJudge).toHaveValue("7");
+  await expect(skip).toBeChecked();
+  await expectInlineChoices();
+  await shoot(rail, "judge-repair-defaults");
+
+  const save = rail.getByRole("button", { name: "Save repair settings" });
+  await pause.check();
+  await expect(pause).toBeChecked();
+  await expectInlineChoices();
+  await shoot(rail, "judge-repair-inline-pause");
+  await expect(save).toBeEnabled();
+  await perJudge.fill("41");
+  await expect(perJudge).toHaveAttribute("aria-invalid", "true");
+  await expect(rail.getByRole("alert")).toHaveText("Enter a whole number from 1 through 40.");
+  await expect(save).toBeDisabled();
+  await shoot(rail, "judge-repair-invalid-limit");
+  await perJudge.fill("3");
+  await expect(rail.getByRole("alert")).toHaveCount(0);
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(rail.getByRole("button", { name: "Reset repair settings" })).toBeVisible();
+  await dashboard.reload();
+  await dashboard.getByRole("button", { name: /^General Review\s*built-in\b/i }).click();
+  await dashboard.getByRole("button", { name: "Graph", exact: true }).click();
+  const graphRail = dashboard.getByRole("complementary", { name: "Workflow properties and validation" });
+  await expect(graphRail.getByRole("spinbutton", { name: "Maximum repair rounds per judge" })).toHaveValue("3");
+  await expect(graphRail.getByRole("radio", { name: "Pause and let me decide" })).toBeChecked();
+  await shoot(graphRail.getByText("Workflow settings", { exact: true }).locator(".."), "judge-repair-pause");
+
+  const total = graphRail.getByRole("spinbutton", { name: "Maximum repair rounds", exact: true });
+  await total.fill("22");
+  await graphRail.getByRole("button", { name: "Reset repair settings" }).click();
+  await expect(total).toHaveValue("15");
+  await expect(graphRail.getByRole("spinbutton", { name: "Maximum repair rounds per judge" })).toHaveValue("7");
+  await expect(graphRail.getByRole("radio", { name: "Skip this judge and continue" })).toBeChecked();
+});
+
+test("an authored workflow saves judge settings and restores the saved limit on invalid blur", async ({
+  dashboard, daemon,
+}) => {
+  await dashboard.setViewportSize({ width: 1440, height: 900 });
+  const flag = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "workflow-judge-repair-limits", enabled: true },
+  });
+  expect(flag.ok()).toBe(true);
+  const created = await dashboard.request.post(`${daemon.baseURL}/api/workflows`, {
+    data: { name: "Authored judge repair settings" },
+  });
+  expect(created.ok()).toBe(true);
+  const { workflow } = await created.json() as Detail;
+  await dashboard.goto(`${daemon.baseURL}/#/library/workflows/${workflow.id}`);
+  const rail = dashboard.getByRole("complementary", { name: /^Workflow (settings|properties) and validation$/ });
+  const rounds = rail.getByRole("spinbutton", { name: "Maximum repair rounds per judge" });
+  const pause = rail.getByRole("radio", { name: "Pause and let me decide" });
+  const readDefaults = async () => {
+    const response = await dashboard.request.get(`${daemon.baseURL}/api/workflows/${workflow.id}`);
+    expect(response.ok()).toBe(true);
+    return ((await response.json()) as Detail).workflow.bindingDefaults;
+  };
+  await expect(rounds).toHaveValue("7");
+  await rounds.fill("4");
+  await pause.check();
+  await expect.poll(readDefaults).toMatchObject({ judgeRepairPolicy: { maxRounds: 4, exhaustion: "pause" } });
+  const saved = await readDefaults();
+  await dashboard.reload();
+  await expect(rounds).toHaveValue("4");
+  await expect(pause).toBeChecked();
+
+  await rounds.fill("0");
+  await expect(rounds).toHaveValue("0");
+  await expect(rail.getByRole("alert")).toHaveText("Enter a whole number from 1 through 40.");
+  await rounds.press("Tab");
+  await expect(rounds).toHaveValue("4");
+  await expect(rail.getByRole("alert")).toHaveCount(0);
+  await expect(pause).toBeChecked();
+  expect(await readDefaults()).toEqual(saved);
+});

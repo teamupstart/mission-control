@@ -479,26 +479,39 @@ Preview defaults for existing pinned bindings.
 
 Like the built-in Personas it is **app data, not your data**, and the workflow list marks it
 `Built-in`. Opening it shows it read-only: it draws in the Pipeline view with every editing
-affordance off, Archive and Publish are disabled, the settings rail does not take an edit, and
-there is a line saying why. **Duplicate** is the way to a version you own - the copy is an
+affordance off and Archive and Publish disabled. The settings rail allows repair settings to
+be edited in place. **Duplicate** is the way to a version you own - the copy is an
 ordinary workflow with its own name, editable, publishable, archivable, and never touched by
 an upgrade. Duplicating changes nothing about the built-in, which stays listed and stays
 bindable. To have new tasks use your copy, publish it and choose it in each task kind's
 **After work** row under **Settings → Tasks** (see
 [Dispatch an agent](dispatch-and-backlog.md), under **After work**).
 
-The one exception is **Maximum repair rounds**. On any built-in, that field stays live in the
-settings rail of both the Pipeline and Graph views, with its own **Save rounds** button. Saving
-it changes the round budget for that built-in on this installation and leaves its graph,
-policies, trigger and delivery as they were. The new value is shown on the workflow and on
-every one of its versions. Every new binding starts from it, including the bindings Foreman
-creates for dispatched tasks. A binding or run that already exists keeps the budget it copied
-when it was created; use the binding dialog or **Grant rounds** on a blocked run to change
-those. **Reset to** returns to the value this build ships, and a later build's new default is
-then followed again. The value is stored in the daemon's database through
-`PUT /api/workflows/:id/round-limit`, which accepts only `{ "maxRepairRounds": 1-40 | null }`
-and refuses a workflow you own (edit and publish its draft instead). Settings backups do not
-carry it yet.
+Repair settings are editable on every built-in in both Pipeline and Graph. All built-ins
+ship with **15 maximum repair rounds** for new bindings. Saving repair settings applies to
+new bindings of any published version, including bindings Foreman creates. Existing bindings
+keep the settings they copied. Reset follows the defaults shipped by the installed build.
+For workflows you own, edit these fields in the draft and publish the version.
+
+#### Per-judge repair limits preview
+
+Turn on **Workflow judge repair limits** in **Settings → Feature flags** to set
+**Maximum repair rounds per judge** and choose what happens when a judge reaches its limit.
+All built-ins ship with **7** per judge and **Skip this judge and continue** selected.
+Each Persona node gets its own allowance after its first review. Repeated attempts and
+evidence captures within one round count once. Commands and GitHub Inspector use their
+own budgets. The workflow pauses at its overall repair limit.
+
+- **Skip this judge and continue** keeps the last verdict in the run record and skips that
+  judge for the rest of the run. Other judges and workflow gates can keep working.
+- **Pause and let me decide** pauses the run at the judge. In **Runs**, choose
+  **Skip judge and continue** or **Cancel run**.
+
+New bindings created while the preview is enabled capture the judge settings. Turning off
+the preview prevents new judge-limit decisions. A run that has already skipped a judge or
+paused for a decision keeps that state. Built-in repair overrides are installation settings
+in the daemon database. They are saved through `PUT /api/workflows/:id/round-limit` and are
+outside the settings backup.
 
 Because it always exists, its name is reserved: creating or renaming a workflow to
 `No-Mistakes Review (High Rigor)` is refused the way any duplicate name is. The one exception is

@@ -4919,6 +4919,8 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_bindings", "session_cwd", "TEXT");
   addColumn(d, "workflow_bindings", "session_repo_root", "TEXT");
   addColumn(d, "workflow_bindings", "has_run", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "workflow_bindings", "judge_repair_policy_json", "TEXT");
+  addColumn(d, "workflow_builtin_round_limits", "judge_repair_policy_json", "TEXT");
   addColumn(d, "workflow_binding_claims", "pre_reservation_refusal", "TEXT NOT NULL DEFAULT ''");
   // Older receipts also cover cancelled captures. A key alone cannot prove acceptance.
   addColumn(d, "workflow_expired_submission_receipts", "accepted_run_id", "TEXT");

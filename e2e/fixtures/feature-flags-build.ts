@@ -1,4 +1,4 @@
-import { build as bundle } from "esbuild";
+import { build as bundle, type Plugin } from "esbuild";
 import { build as buildWeb } from "vite";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
@@ -9,14 +9,27 @@ const root = fileURLToPath(new URL("../..", import.meta.url));
 
 export async function bundleRegistryDaemon(daemonBundle: string, registry: "feature-flag-registry" | "whats-new-registry") {
   const fixture = join(root, "e2e/fixtures", registry + ".ts");
+  await bundleDaemon(daemonBundle, { name: registry, setup(plugin) {
+    plugin.onResolve({ filter: new RegExp("/" + registry + "[.]ts$") }, () => ({ path: fixture }));
+  } });
+}
+
+/** Use the shipped card registry and simulate the next installed release. */
+export async function bundleWhatsNewReleaseDaemon(daemonBundle: string, version: string) {
+  await bundleDaemon(daemonBundle, { name: "whats-new-release-version", setup(plugin) {
+    plugin.onLoad({ filter: /[/]src[/]server[/]version[.]ts$/ }, () => ({
+      contents: `export const SERVICE_VERSION = ${JSON.stringify(version)};`,
+    }));
+  } });
+}
+
+async function bundleDaemon(daemonBundle: string, plugin: Plugin) {
   await bundle({
     absWorkingDir: root, entryPoints: ["src/server/index.ts"], outfile: daemonBundle,
     bundle: true, platform: "node", format: "esm", target: "node22",
     mainFields: ["module", "main"], alias: { "@shared": "./src/shared" },
     banner: { js: "import{createRequire as __mcCreateRequire}from'node:module';const require=__mcCreateRequire(import.meta.url);" },
-    plugins: [{ name: registry, setup(plugin) {
-      plugin.onResolve({ filter: new RegExp("/" + registry + "[.]ts$") }, () => ({ path: fixture }));
-    } }],
+    plugins: [plugin],
   });
 }
 

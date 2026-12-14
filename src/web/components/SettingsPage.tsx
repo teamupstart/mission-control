@@ -53,6 +53,7 @@ import { BoardCardPanel } from "./BoardCardPanel.tsx";
 import { TopbarPanel } from "./TopbarPanel.tsx";
 import { AppearancePanel } from "./AppearancePanel.tsx";
 import { UpdateSettingsPanel } from "./UpdateSettingsPanel.tsx";
+import { BackgroundServicePanel } from "./BackgroundServicePanel.tsx";
 import { DispatchSettingsPanel } from "./DispatchSettingsPanel.tsx";
 import { SETUP_TOURS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { SetupTabs } from "./SetupTabs.tsx";
@@ -682,6 +683,7 @@ export function SettingsPage({
         return (
           <SetupTabs enabled={setupTours} tours={tours} onStartTour={onStartTour} onBrowseTours={onBrowseTours} jump={unhandledJump}>
             {checks}
+            <BackgroundServicePanel />
           </SetupTabs>
         );
       }

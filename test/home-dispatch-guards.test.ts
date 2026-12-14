@@ -204,11 +204,13 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `trusted-folders` off.
   // The Dispatch trust card adds GET and POST /api/trust/repositories, which answer 404 with
   // `trusted-folders` off.
+  // The background service adds GET /api/service, whose body is host-dependent (fields only), and the
+  // POST /api/service/{install,restart,uninstall} routes, which refuse a non-loopback request with 403.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 602);
+  assert.equal(others.length, 606);
   // The automation spend validator now lists voice:form-fill among its accepted roles.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "39568a00eaf6b9f0683d7a4ee3dea695d2bd05e4309ec84f4392ddda2ba6818d");
+    "2a38f9fd51a840890f21980427d01adac7644809ddd8681fe2ae5372fbd399ba");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -64,6 +64,7 @@ export const OVERLAY_IDS = {
   tour: "tour",
   tourPicker: "tour-picker",
   operatorName: "operator-name",
+  backgroundService: "background-service",
   productIssue: "product-issue",
   standingInstructions: "standing-instructions",
   shapingContext: "shaping-context",

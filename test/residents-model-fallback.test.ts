@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { ResidentWorkspaceError } from "../src/server/harness/resident-workspace.ts";
 import { unexpectedActiveSdkDelivery } from "./helpers/pending-turn-sender.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
-import { mkSession, mkTaskSummary } from "./helpers/session-fixture.ts";
+import { mkSession, mkTask, mkTaskSummary } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 import type { Persona } from "../src/shared/workflow.ts";
 import type { ServerEvent, Session } from "../src/shared/types.ts";
@@ -42,6 +42,7 @@ const {
   ResidentProfileRevisionSchema,
   residentFallbackRequestId,
   residentFallbackSettings,
+  residentLaunchInput,
   residentRunSummary,
 } = await import("../src/shared/residents.ts");
 const { RESIDENT_MODEL_FALLBACK_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
@@ -177,6 +178,7 @@ beforeEach(() => {
 
 interface Probe {
   opening?: string;
+  noticeFailure?: Error;
   beforeDispatchFailure?: (taskId: string) => void;
   refreshResidentWorkspace?: (id: string) => Promise<void> | undefined;
   verifyResidentWorkspace?: Availability["verifyResidentWorkspace"];
@@ -220,6 +222,7 @@ function harness(probe: Probe = { present: true, signedOut: false, blockedUntil:
   const clicks = new Set<string>();
   const applied = new Set<string>();
   const refuseDispatch = new Set<string>();
+  const notices: Array<{ title: string; body: string }> = [];
   (tasks as unknown as { dispatcher: { dispatch(id: string): Promise<void> } }).dispatcher = {
     async dispatch(id) {
       await Promise.resolve();
@@ -252,6 +255,10 @@ function harness(probe: Probe = { present: true, signedOut: false, blockedUntil:
   };
   const residents = new ResidentManager({
     registry,
+    postNotice: notice => {
+      if (probe.noticeFailure) throw probe.noticeFailure;
+      notices.push(notice);
+    },
     createTask: (input, internal) => tasks.create(input, internal, RESIDENT_LAUNCH_TASK_CREATE),
     persona: (id) => personas.find(persona => persona.id === id) ?? null,
     resolveRepoRoot: async () => ({ ok: true as const, repoRoot: REPO }),
@@ -264,7 +271,7 @@ function harness(probe: Probe = { present: true, signedOut: false, blockedUntil:
   });
   residents.start();
   managers.push(residents);
-  return { registry, residents, tasks, clicks, stopped, probe, refuseDispatch, applied };
+  return { registry, residents, tasks, clicks, stopped, probe, refuseDispatch, applied, notices };
 }
 
 type Harness = ReturnType<typeof harness>;
@@ -375,7 +382,7 @@ async function until<T>(read: () => T | null | undefined, what: string, ms = 5_0
   }
 }
 
-test("launch-time fallback checks the pinned primary at both roots and transfers only a clicked read grant", async t => {
+for (const nativeSources of ["pinned", "all"] as const) test(`launch-time fallback checks both roots and transfers only a clicked read grant with ${nativeSources} MCP`, async t => {
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
   const roots: string[] = [];
   const h = harness({ present: true, signedOut: true, blockedUntil: null, calls: 0,
@@ -390,10 +397,11 @@ test("launch-time fallback checks the pinned primary at both roots and transfers
   const { parseClaudeServer } = await import("../src/server/residents/mcp-catalog.ts");
   const { runMcpSnapshot } = await import("../src/server/residents/mcp-store.ts");
   h.residents.mcpCatalog.read = async agent => {
+    assert.equal(nativeSources, "pinned", "the native launch must leave each harness's catalog to that harness");
     assert.equal(agent, "claude");
     return { agent, problem: null, readAt: Date.now(), servers: [parseClaudeServer("portable", { command: "original" }, {})] };
   };
-  const p = profile(h, { authority: { inspectOtherSessions: true }, mcp: { inheritDefaults: true } });
+  const p = profile(h, { authority: { inspectOtherSessions: true }, mcp: { nativeSources, inheritDefaults: true } });
   h.clicks.add("trusted");
   const launch = () => h.residents.launch(p.id, { requestId: "trusted", repoRoot: REPO }, { mayConsumeControlClick: true });
   const [first, replay] = await Promise.all([launch(), launch()]);
@@ -402,21 +410,76 @@ test("launch-time fallback checks the pinned primary at both roots and transfers
   assert.ok(replay.ok && replay.result.run.id === run.id);
   assert.equal(run.executionSlot, "fallback");
   const pinned = runMcpSnapshot(run.id);
-  assert.deepEqual(pinned?.map(server => server.name), ["portable"]);
+  assert.equal(h.residents.mcpLaunchForTask(h.registry.getTask(run.taskId)!)?.nativeSources, nativeSources);
+  assert.deepEqual(pinned?.map(server => server.name), nativeSources === "pinned" ? ["portable"] : []);
+  assert.deepEqual(h.notices.map(notice => notice.title), nativeSources === "all" ? ["Groomer switched to Codex"] : []);
   assert.deepEqual(roots, [REPO, `/worktrees/${run.taskId}`]);
   const from = h.registry.getTask(run.taskId)!.sessionId!;
   assert.ok(h.registry.sessionControlEnabled(from, "read"));
   assert.ok(!h.registry.sessionControlEnabled(from, "control"));
-  const untrusted = await launched(h, p.id, "untrusted");
-  assert.ok(!h.registry.sessionControlEnabled(h.registry.getTask(untrusted.taskId)!.sessionId!, "read"));
   h.residents.mcpCatalog.read = async () => assert.fail("return must use the pinned snapshot");
   h.probe.signedOut = false;
   const back = await fallback.relaunchOnPrimary(run.id);
   assert.ok("result" in back && back.result.state === "launched", JSON.stringify(back));
   assert.deepEqual(runMcpSnapshot(back.result.run.id), pinned);
+  assert.equal(h.residents.mcpLaunchForTask(h.registry.getTask(back.result.run.taskId)!)?.nativeSources, nativeSources);
   const to = h.registry.getTask(back.result.run.taskId)!.sessionId!;
   assert.ok(h.registry.sessionControlEnabled(to, "read"));
   assert.ok(!h.registry.sessionControlEnabled(to, "control"));
+  assert.deepEqual(h.notices.map(notice => notice.title), nativeSources === "all"
+    ? ["Groomer switched to Codex", "Groomer switched to Claude Code"] : []);
+});
+
+test("a direct all-native fallback posts one switch notice without granting session control absent a click", async t => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness({
+    present: true, signedOut: true, blockedUntil: null, calls: 0,
+    verifyResidentWorkspace: async () => true,
+  });
+  const p = profile(h, { authority: { inspectOtherSessions: true }, mcp: { nativeSources: "all" } });
+  const run = await launched(h, p.id, "untrusted");
+  assert.equal(run.executionSlot, "fallback");
+  assert.ok(!h.registry.sessionControlEnabled(h.registry.getTask(run.taskId)!.sessionId!, "read"));
+  assert.deepEqual(h.notices.map(notice => notice.title), ["Groomer switched to Codex"]);
+});
+
+for (const status of ["running", "done"] as const) test(`startup reconciliation of an all-native direct fallback posts one notice only for a live task (${status})`, async () => {
+  const h = harness();
+  const p = profile(h, { name: "Native", mcp: { nativeSources: "all" } });
+  const runId = "interrupted-native-fallback";
+  const taskId = "direct-fallback-task";
+  const sessionId = "sdk:direct-fallback-task";
+  // Simulate a crash after the Codex driver accepted launch, before the run was marked launched.
+  assert.deepEqual(store.reserveResidentRun({
+    id: runId, profileId: p.id, profileRevision: p.revision, taskId,
+    launchRequestId: "direct-fallback", launchInput: residentLaunchInput(REPO, undefined),
+    repoSpelling: REPO, persona: null, runInstructions: "", at: 1,
+    executionSlot: "fallback", fallbackReason: "Claude Code not signed in",
+  }), { reserved: true });
+  const { writeRunMcpSnapshot } = await import("../src/server/residents/mcp-store.ts");
+  writeRunMcpSnapshot(runId, [], 1);
+  upsertSdkSession({
+    id: sessionId, agent: "codex", agentSessionId: "native-fallback-conversation", cwd: REPO, taskId,
+    model: FALLBACK.model, effort: FALLBACK.effort, permissionMode: "approveForMe",
+    status: status === "running" ? "running" : "exited", turnInProgress: false,
+  });
+  h.registry.upsertTask(mkTask({ id: taskId, kind: "resident", agent: "codex", repoRoot: REPO, sessionId, status }));
+  assert.equal(store.getResidentRun(runId)?.run.launchState, "pending");
+  assert.deepEqual(h.notices, []);
+  await h.residents.stop();
+  await h.tasks.stop();
+
+  const restarted = harness();
+  const run = store.getResidentRun(runId)?.run;
+  assert.ok(run && run.launchState === "launched");
+  assert.equal(run.endedAt === null, status === "running");
+  const expected = status === "running" ? [{
+    title: "Native switched to Codex",
+    body: "The resident is using all native MCP sources on Codex. Connectors, tools, logins and access may differ from Claude Code.",
+  }] : [];
+  assert.deepEqual(restarted.notices, expected);
+  restarted.residents.reconcilePendingRuns();
+  assert.deepEqual(restarted.notices, expected);
 });
 
 for (const failAt of ["repository", "worktree"]) test(`launch-time fallback fails closed at the ${failAt} policy check`, async t => {
@@ -424,12 +487,13 @@ for (const failAt of ["repository", "worktree"]) test(`launch-time fallback fail
   const h = harness({ present: true, signedOut: true, blockedUntil: null, calls: 0,
     verifyResidentWorkspace: async (_, input) => failAt === "worktree" && input.cwd === REPO,
   });
-  const p = profile(h, { authority: { controlOtherSessions: true } });
+  const p = profile(h, { authority: { controlOtherSessions: true }, mcp: { nativeSources: "all" } });
   h.clicks.add("trusted");
   const result = await h.residents.launch(p.id, { requestId: "trusted", repoRoot: REPO }, { mayConsumeControlClick: true });
   assert.ok("result" in result && result.result.state === "failed");
   assert.match(JSON.stringify(result), /Cannot verify the primary sandbox/);
   assert.equal(h.applied.size, 0);
+  assert.deepEqual(h.notices, []);
   if (failAt === "repository") {
     assert.ok(h.clicks.has("trusted"));
     assert.equal(h.registry.listTasks().length, 0);
@@ -2100,13 +2164,67 @@ test("launch-time fallback cannot use a desktop click or a previous session as p
   }
   assert.ok(h.clicks.has("trusted"));
   assert.equal(h.registry.listTasks().length, 1);
-  h.probe.present = true;
-  const native = await launched(h, profile(h, { name: "Native", mcp: { nativeSources: "all" } }).id, "native");
-  const { fallback } = fallbackFor(h, sessionsView(h));
-  h.applied.add(h.registry.getTask(native.taskId)!.sessionId!);
-  const refused = await fallback.relaunchOnFallback(native.id, "limit");
-  assert.ok(!refused.ok && "result" in refused);
-  assert.match(refused.result.error, /Select pinned servers/);
+});
+
+test("all-native exhaustion preserves the request and read-only grant through a failed dispatch, retry and return", async t => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const h = harness();
+  h.residents.mcpCatalog.read = async () => assert.fail("the native harness loads its own servers");
+  const p = profile(h, { name: "Native", mcp: { nativeSources: "all" }, authority: { inspectOtherSessions: true } });
+  h.clicks.add("native");
+  const start = await h.residents.launch(p.id, { requestId: "native", repoRoot: REPO }, { mayConsumeControlClick: true });
+  assert.ok(start.ok && start.result.state === "launched", JSON.stringify(start));
+  const source = start.result.run;
+  const from = h.registry.getTask(source.taskId)!.sessionId!;
+  assert.equal(await residentWorkspaceForTask("claude", source.taskId, "auto"), "observe", "restore observes without imposing policy");
+  assert.ok(h.applied.has(from), "the primary's driver was asked to observe");
+  assert.equal(h.registry.sessionControlGrant(from)?.scope, "read");
+  assert.deepEqual(h.notices, []);
+  const view = sessionsView(h);
+  const { fallback, submitted } = fallbackFor(h, view);
+  h.refuseDispatch.add("codex");
+  h.probe.blockedUntil = Date.now() + 60_000;
+  view.deliverHuman(from, "still unanswered");
+  view.endTurn(from, { kind: "exhausted", message: "usage limit" });
+  await until(() => store.getResidentRun(source.id)?.run.fallbackProblem, "the startup refusal");
+  assert.equal(store.returnedResidentMessage(source.id)?.message, "still unanswered");
+  assert.equal(h.registry.sessionControlGrant(from)?.scope, "read");
+  assert.equal(h.registry.getTask(source.taskId)?.status, "running");
+  assert.deepEqual(submitted, []);
+  assert.deepEqual(h.notices, []);
+
+  h.refuseDispatch.delete("codex");
+  view.endTurn(from, { kind: "exhausted", message: "usage limit again" });
+  const moved = await fallback.relaunchOnFallback(source.id, "usage limit again");
+  assert.ok(moved.ok && moved.result.state === "launched", JSON.stringify(moved));
+  const next = moved.result.run;
+  const to = h.registry.getTask(next.taskId)!.sessionId!;
+  assert.equal(h.registry.getTask(source.taskId)?.status, "done");
+  assert.equal(h.registry.sessionControlGrant(from), null);
+  assert.equal(h.registry.sessionControlGrant(to)?.scope, "read");
+  assert.deepEqual(submitted, [{ sessionId: to, text: "still unanswered" }]);
+  assert.deepEqual(h.notices, [{
+    title: "Native switched to Codex",
+    body: "The resident is using all native MCP sources on Codex. Connectors, tools, logins and access may differ from Claude Code.",
+  }]);
+
+  // A failed return leaves the wake and grant on Codex. Failure to post the
+  // advisory report on the next successful return does not stop takeover.
+  h.probe.blockedUntil = null;
+  h.refuseDispatch.add("claude");
+  assert.equal(await fallback.returnAtWake(next), false);
+  assert.equal(h.registry.sessionControlGrant(to)?.scope, "read");
+  assert.equal(h.notices.length, 1);
+  h.refuseDispatch.delete("claude");
+  h.probe.noticeFailure = new Error("fixture notice failure");
+  const log = t.mock.method(console, "error", () => {});
+  assert.equal(await fallback.returnAtWake(next), true);
+  const returned = h.registry.listTasks().find(task => task.agent === "claude" && task.status === "running")!;
+  assert.equal(h.registry.sessionControlGrant(returned.sessionId!)?.scope, "read");
+  assert.equal(h.registry.sessionControlGrant(to), null);
+  assert.equal(h.registry.getTask(next.taskId)?.status, "done");
+  assert.deepEqual(submitted, [{ sessionId: to, text: "still unanswered" }]);
+  assert.ok(log.mock.calls.some(call => call.arguments.join(" ").includes("fixture notice failure")));
 });
 
 test("a driver exhaustion retries a failed closure transaction without transferring authority early", async (t) => {
@@ -2147,13 +2265,13 @@ test("a driver exhaustion retries a failed closure transaction without transferr
   assert.equal(completed.length, 1);
 });
 
-test("a different destination conversation cannot take the source grant or its message", async (t) => {
+test("an all-native replacement with a different conversation receives no grant, message or switch notice", async (t) => {
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
   const h = harness();
   const view = sessionsView(h);
   const { fallback, completed, submitted } = fallbackFor(h, view);
   h.clicks.add("bound");
-  const p = profile(h, { authority: { controlOtherSessions: true } });
+  const p = profile(h, { authority: { controlOtherSessions: true }, mcp: { nativeSources: "all" } });
   const launch = await h.residents.launch(p.id, { requestId: "bound", repoRoot: REPO }, { mayConsumeControlClick: true });
   assert.ok(launch.ok && launch.result.state === "launched");
   const source = launch.result.run;
@@ -2194,6 +2312,7 @@ test("a different destination conversation cannot take the source grant or its m
   assert.equal(state.unanswered.get(from), "new request");
   assert.ok(h.registry.sessionControlEnabled(from));
   assert.deepEqual({ completed, submitted }, { completed: [], submitted: [] });
+  assert.deepEqual(h.notices, []);
 });
 
 test("a target with edit-only approvals cannot stand in for automatic workspace review", async () => {

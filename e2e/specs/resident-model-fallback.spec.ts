@@ -5,6 +5,8 @@ import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import { argvValue, recordsIn } from "../fixtures/records.ts";
 import { APP_CONFIG_ENTRIES } from "../../src/shared/app-config-entries.ts";
 import { RESIDENT_CARD_NAMES_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID } from "../../src/shared/feature-flag-registry.ts";
 import { FEATURE_FLAGS_DEFAULTS, type FeatureFlagId, type FeatureFlagsConfig } from "../../src/shared/feature-flags.ts";
@@ -206,6 +208,56 @@ test("a Claude resident with a weekly limit reported only in the assistant error
   const primaryRun = runs(daemon).find((run) => run.execution_slot === "primary")!;
   await expect.poll(() => withDaemonDb(daemon, (db) => (db.prepare("SELECT status FROM tasks WHERE id = ?").get(primaryRun.task_id) as { status: string }).status), { timeout: 30_000 })
     .toBe("done");
+});
+
+test.describe("all native MCP sources", () => {
+  test.use({ daemonEnv: { MC_E2E_RESIDENT_WORKSPACE: "1", MC_E2E_CODEX_OAUTH_MCP: "1" } });
+
+  test("an exhausted Claude resident continues on Codex and posts an informational Inbox report", async ({ daemon, dashboard: page }) => {
+    const name = "Native Sources Resident";
+    await setFlag(daemon, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+    seedCodexContextWindow(daemon, "gpt-5.6-terra");
+    const configPath = join(daemon.home, ".codex/config.toml");
+    writeFileSync(configPath, '[mcp_servers.glean]\nurl = "https://glean.example.test/mcp"\n');
+    const { id } = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+      identity: { name },
+      persona: { personaId: "builtin:code-risk-reviewer" },
+      execution: { agent: "claude", fallback: { agent: "codex", model: "gpt-5.6-terra" } },
+      mcp: { nativeSources: "all" },
+    } });
+    await api(daemon, `/api/residents/profiles/${id}/launch`, { repoRoot: daemon.repo, requestId: "native-fallback-e2e" });
+    await page.goto(`${daemon.baseURL}/#/fleet`);
+    await openResident(page, name);
+    const detail = page.locator(".console-detail");
+    const reply = detail.getByPlaceholder(/^Reply to this session/);
+    await reply.fill(USAGE_LIMIT_TURN);
+    await reply.press("Enter");
+
+    await expect.poll(() => runs(daemon).map(run => [run.execution_slot, run.ended_at !== null]), { timeout: 30_000 })
+      .toEqual([["primary", true], ["fallback", false]]);
+    await page.goto(`${daemon.baseURL}/#/fleet`);
+    await openResident(page, name);
+    await expect(detail.locator(".turn").getByText(`Mock reply to: ${USAGE_LIMIT_TURN}`)).toBeVisible();
+    const claude = recordsIn<{ argv: string[] }>(join(daemon.recordDir, "claude"))
+      .find(record => argvValue(record.argv, "--mcp-config")?.includes("mission-control"));
+    expect(claude).toBeDefined();
+    expect(claude?.argv).not.toContain("--strict-mcp-config");
+    expect(recordsIn(join(daemon.recordDir, "codex"))).toContainEqual({
+      file: configPath, names: ["glean", "mission-control"],
+    });
+
+    // The request already received its answer before the operator opens the notice.
+    await page.locator("button.pulse-seg", { hasText: "to read" }).click();
+    const inbox = page.getByRole("dialog", { name: "Attention inbox" });
+    await expectContentClearsBorder(inbox);
+    const notice = inbox.getByRole("article", { name: `Report: ${name} switched to Codex` });
+    await expect(notice).toContainText("Connectors, tools, logins and access may differ from Claude Code.");
+    await expect(notice.getByRole("button", { name: "Mark read" })).toBeVisible();
+    await expect(notice.getByRole("button", { name: /approve|reply/i })).toHaveCount(0);
+    await capture(inbox, "native-mcp-inbox-notice");
+    await notice.getByRole("button", { name: "Mark read" }).click();
+    await expect(notice).toHaveCount(0);
+  });
 });
 
 test("the shipped Sidekick answers on GPT-6.1 Terra after Claude runs out of usage", async ({ daemon, dashboard: page }) => {

@@ -20,7 +20,8 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Trusted folders](configuration.md#trusted-folders-preview) (`trusted-folders`) and
 [Leftover checkouts](worktrees-and-checks.md#leftover-checkouts-preview) (`leftover-checkouts`) and
 [Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state-preview) (`lease-owned-slot-state`) and
-[Did not start in the inbox](attention-and-alerts.md#did-not-start-preview) (`inbox-launch-failures`) as previews.
+[Did not start in the inbox](attention-and-alerts.md#did-not-start-preview) (`inbox-launch-failures`) and
+[Background service](background-service.md#the-preview-flag) (`background-service`) as previews.
 [Session-scoped skills](skills-and-settings.md#session-scoped-skills) (`session-scoped-skills`) and
 [Workflow history retention](workflows.md#retention-history-exports-and-workflow-health) are on by default.
 Settings > Feature flags controls these choices. The ai-conductor integration switch is unchanged.

@@ -72,8 +72,9 @@ test("the tree lists the inbox's pull requests, and an older daemon's single one
   assert.deepEqual(taskPullRequests(item()), []);
 });
 
-test("rounds count as the dashboard's meter does: round 1 is the first submission, of the repair rounds plus one", () => {
-  assert.deepEqual(taskRounds(item({ run: RUN })), { current: 2, total: 3 });
+test("rounds count as the dashboard's round line does: the denominator is the repair budget itself, so r1 of r15", () => {
+  assert.deepEqual(taskRounds(item({ run: RUN })), { current: 2, total: 2 });
+  assert.deepEqual(taskRounds(item({ run: { ...RUN, step: 1, of: 15 } })), { current: 1, total: 15 });
   assert.deepEqual(taskRounds(item({ run: { ...RUN, step: null, of: null } })), { current: 0, total: 1 });
   assert.equal(taskRounds(item()), null);
 });
@@ -97,6 +98,6 @@ test("a tree task built from an inbox item parses with its workflow, rounds and 
   );
   const task = HerdrTreeTaskSchema.parse(tree.groups[0]!.tasks[0]);
   assert.equal(task.workflow, "no-mistakes");
-  assert.deepEqual(task.rounds, { current: 2, total: 3 });
+  assert.deepEqual(task.rounds, { current: 2, total: 2 });
   assert.deepEqual(task.prs.map((pr) => [pr.repo, pr.number, pr.state]), [["mission-control", 12, "merged"]]);
 });

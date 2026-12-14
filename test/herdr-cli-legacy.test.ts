@@ -6,6 +6,7 @@ import test from "node:test";
 import { runCli } from "../src/cli/index.ts";
 import type { CliIo } from "../src/cli/commands/index.ts";
 import { LEGACY_NEEDS_NEWER_DAEMON } from "../src/cli/herdr-legacy.ts";
+import { ladderDetail } from "./helpers/workflow-ladder.ts";
 import { HerdrCliFailureSchema, HerdrTreeSchema } from "../src/shared/herdr-tree.ts";
 
 const WAITING_ITEM = {
@@ -162,4 +163,49 @@ test("a daemon with the resident roster shows each resident's live status and ne
   const tree = HerdrTreeSchema.parse(JSON.parse(run.out.join("")));
   assert.deepEqual(tree.residents.map((r) => [r.name, r.status, r.nextWakeAt]), [["Tech Lead", "standing-by", 1_900_000_000_000], ["PR watcher", "not-running", null]]);
   assert.equal(tree.canStartResidents, true, "mctl resident start works on a daemon that serves the roster");
+});
+
+const FINISHED_RUN = {
+  workflowId: "wf-1", slug: "no-mistakes-review-high-rigor", version: 24, status: "completed", phase: "complete",
+  step: 1, of: 15, checks: [], blockedReason: null, reviewers: [],
+};
+const RUNNING_ITEM = { ...WAITING_ITEM, pending: undefined, state: "running", run: FINISHED_RUN };
+const INBOX_WITH_RUN = { ...INBOX, items: [RUNNING_ITEM], needsYou: [], counts: { ...INBOX.counts, waiting: 0, running: 1 } };
+
+/** The older daemon, plus the three routes the dashboard reads a run's stages from. */
+function daemonWithRun(sessions: unknown) {
+  const run = olderDaemon(INBOX_WITH_RUN);
+  const base = run.io.fetch!;
+  run.io.fetch = async (url, init) => {
+    const { pathname, search } = new URL(url);
+    if (pathname === "/dispatch/sessions") return new Response(JSON.stringify({ sessions }), { status: 200 });
+    if (pathname === "/api/workflow-runs") return new Response(JSON.stringify({ items: [{ id: "run-1" }], nextCursor: null }), { status: 200 });
+    if (pathname === "/api/workflow-runs/run-1") return new Response(JSON.stringify(ladderDetail("gate")), { status: 200 });
+    run.urls.push(search);
+    return base(url, init);
+  };
+  return run;
+}
+
+test("a finished run's pipeline is read the way the dashboard reads it, and its round reads r1 of r15", async () => {
+  const run = daemonWithRun([{ sessionId: "s-1", taskId: "task-1" }]);
+  assert.equal(await runCli(["herdr", "tree"], run.io), 0);
+  const task = HerdrTreeSchema.parse(JSON.parse(run.out.join(""))).groups[0]!.tasks[0]!;
+  assert.deepEqual(task.stages.map((stage) => stage.tone), ["passed", "passed", "passed"], "the inbox sent none, the run's detail has three");
+  assert.deepEqual(task.rounds, { current: 1, total: 15 });
+  assert.equal(task.afterWork, "no-mistakes-review-high-rigor · r1 of r15");
+});
+
+test("a task with no session, or whose run cannot be read, has no pipeline and no error", async () => {
+  const none = daemonWithRun([]);
+  assert.equal(await runCli(["herdr", "tree"], none.io), 0);
+  const task = HerdrTreeSchema.parse(JSON.parse(none.out.join(""))).groups[0]!.tasks[0]!;
+  assert.deepEqual(task.stages, []);
+  assert.deepEqual(task.rounds, { current: 1, total: 15 }, "the round still reads from the inbox");
+
+  const broken = daemonWithRun([{ sessionId: "s-1", taskId: "task-1" }]);
+  const inner = broken.io.fetch!;
+  broken.io.fetch = async (url, init) => (new URL(url).pathname === "/api/workflow-runs/run-1" ? new Response("{}", { status: 200 }) : inner(url, init));
+  assert.equal(await runCli(["herdr", "tree"], broken.io), 0);
+  assert.deepEqual(HerdrTreeSchema.parse(JSON.parse(broken.out.join(""))).groups[0]!.tasks[0]!.stages, []);
 });

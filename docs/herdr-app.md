@@ -161,7 +161,10 @@ falls back to what every headless daemon serves: the tree and a request's text c
 `/dispatch/inbox`, and Foreman in `mctl status --json` comes from `/api/foreman/status`. Requests
 show as answered in the dashboard (no inline buttons), sessions are not listed, and answering
 inline, opening a session, the New task form and its options, and report that Mission Control needs
-updating. Residents come from the roster route behind `mctl resident ls` (`/dispatch/residents/profiles`)
+updating. A run's pipeline is read as the dashboard reads it
+(the task's session from `/dispatch/sessions`, its newest run from `/api/workflow-runs?session=`,
+and the run's detail), because the older inbox sends stages only for an open run and a finished run
+would show none. Rounds read `r1 of r15`, the repair budget itself. Residents come from the roster route behind `mctl resident ls` (`/dispatch/residents/profiles`)
 when the daemon has it, with live status, next run and a working Run. A daemon older than that lists
 the profiles from `/api/residents/profiles`, all as available, and launching one reports that
 Mission Control needs updating. A daemon that has the routes never takes this path.

@@ -171,10 +171,10 @@ const isWebLink = (url) => /^https?:[/][/]/.test(url || "");
 // A run needs a look when a stage failed or the task waits on the person: its pipeline unfolds.
 const runNeedsLook = (task) => needsYouMark(task) || task.stages.some((stage) => stage.tone === "failed");
 
-// "Round 2 of 3", or nothing before the first submission.
+// "r2 of r15" as the dashboard's round line reads, or nothing before the first submission.
 function roundsLabel(rounds) {
   if (!rounds || rounds.current < 1) return "";
-  return "Round " + rounds.current + " of " + rounds.total;
+  return "r" + rounds.current + " of r" + rounds.total;
 }
 
 // Where the run is: the stage it is on and its place, else how many stages passed.

@@ -1,6 +1,8 @@
 import { daemonBaseUrl } from "../mod/daemon-link.ts";
 import { ResidentRosterAnswerSchema } from "../shared/home-dispatch-resident-profiles.ts";
-import { HomeDispatchForemanSchema, HomeDispatchInboxSchema, type HomeDispatchForeman, type HomeDispatchInbox } from "../shared/home-dispatch.ts";
+import { HomeDispatchForemanSchema, HomeDispatchInboxSchema, type HomeDispatchForeman, type HomeDispatchInbox, type HomeDispatchInboxItem } from "../shared/home-dispatch.ts";
+import { workflowStageProgress } from "../shared/workflow-stage-status.ts";
+import type { WorkflowRunDetail } from "../shared/workflow.ts";
 import { buildHerdrTree, treeResidents, type ResidentRosterLike } from "../shared/herdr-tree-build.ts";
 import { HERDR_TREE_WAIT_MS, type HerdrRequestText, type HerdrTree } from "../shared/herdr-tree.ts";
 import { readDaemon } from "./daemon-read.ts";
@@ -69,6 +71,53 @@ export async function readResidents(io: Pick<CliIo, "env" | "fetch">): Promise<L
   return { residents: treeResidents(profiles.sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : 1))), canStart: false };
 }
 
+type RunStages = Pick<NonNullable<HomeDispatchInboxItem["run"]>, "stages" | "stageIndex">;
+
+/** Tasks whose run is looked up for its stages: a handful of rows, so a tree read stays a few calls. */
+const MAX_RUN_LOOKUPS = 10;
+const RUN_STATES = new Set(["running", "waiting", "blocked", "failed"]);
+
+/**
+ * The stages of each task's after-work run, for a daemon whose inbox leaves them out. The inbox sends
+ * `stages` only for a run that is still open, so a finished run's ladder is read the way the dashboard
+ * reads it: the task's session, that session's newest run, and the run's detail, folded by the same
+ * `workflowStageProgress` the daemon's own inbox uses. A task that cannot be followed through those
+ * three reads has no stages and no error.
+ */
+export async function readRunStages(io: Pick<CliIo, "env" | "fetch">, inbox: HomeDispatchInbox): Promise<Map<string, RunStages>> {
+  const found = new Map<string, RunStages>();
+  const wanted = inbox.items.filter((item) => item.run && !item.run.stages && RUN_STATES.has(item.state)).slice(0, MAX_RUN_LOOKUPS);
+  if (wanted.length === 0) return found;
+  const listed = await readDaemon(io, "/dispatch/sessions?all=1", READ_TIMEOUT_MS);
+  const rows = listed.ok ? (listed.body as { sessions?: Array<{ sessionId?: unknown; taskId?: unknown }> } | null)?.sessions : undefined;
+  if (!Array.isArray(rows)) return found;
+  const sessionOf = new Map<string, string>();
+  for (const row of rows) if (typeof row.taskId === "string" && typeof row.sessionId === "string") sessionOf.set(row.taskId, row.sessionId);
+
+  for (const item of wanted) {
+    const sessionId = sessionOf.get(item.taskId);
+    if (!sessionId) continue;
+    const page = await readDaemon(io, `/api/workflow-runs?session=${encodeURIComponent(sessionId)}&limit=1`, READ_TIMEOUT_MS);
+    const runId = page.ok ? (page.body as { items?: Array<{ id?: unknown }> } | null)?.items?.[0]?.id : undefined;
+    if (typeof runId !== "string") continue;
+    const detail = await readDaemon(io, `/api/workflow-runs/${encodeURIComponent(runId)}`, READ_TIMEOUT_MS);
+    if (!detail.ok || !detail.body) continue;
+    try {
+      const progress = workflowStageProgress(detail.body as WorkflowRunDetail);
+      if (progress) found.set(item.taskId, { stages: progress.stages, stageIndex: progress.current });
+    } catch {
+      // A run this mctl cannot fold is shown without a pipeline.
+    }
+  }
+  return found;
+}
+
+/** The inbox with each found run's stages put on its item, as an up-to-date daemon would send them. */
+export function withRunStages(inbox: HomeDispatchInbox, stages: ReadonlyMap<string, RunStages>): HomeDispatchInbox {
+  if (stages.size === 0) return inbox;
+  return { ...inbox, items: inbox.items.map((item) => (item.run && stages.has(item.taskId) ? { ...item, run: { ...item.run, ...stages.get(item.taskId) } } : item)) };
+}
+
 /** A small stable counter from the tree's content, so two separate `mctl` runs agree on "unchanged". */
 function seqOf(tree: Omit<HerdrTree, "seq">): number {
   const text = JSON.stringify(tree);
@@ -93,10 +142,13 @@ export function legacyTree(inbox: HomeDispatchInbox, dashboardUrl: string, { res
 export async function readLegacyTree(io: Pick<CliIo, "env" | "fetch">, since: number | null): Promise<Reading<HerdrTree>> {
   const dashboardUrl = `${daemonBaseUrl(io.env)}/`;
   const deadline = Date.now() + HERDR_TREE_WAIT_MS;
+  // Stages change slowly and cost three reads a task, so they are read once per call, not per poll.
+  let stages: Map<string, RunStages> | null = null;
   for (;;) {
     const inbox = await readInbox(io);
     if (!inbox.ok) return inbox;
-    const tree = legacyTree(inbox.value, dashboardUrl, await readResidents(io));
+    stages ??= await readRunStages(io, inbox.value);
+    const tree = legacyTree(withRunStages(inbox.value, stages), dashboardUrl, await readResidents(io));
     if (since === null || tree.seq !== since || Date.now() + POLL_MS >= deadline) return { ok: true, value: tree };
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
   }

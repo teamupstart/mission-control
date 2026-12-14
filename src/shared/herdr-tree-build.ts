@@ -113,15 +113,15 @@ export function taskLine(item: HomeDispatchInboxItem): string {
 }
 
 /**
- * The third line of a Sessions row: the after-work Workflow, and its round once the run has sent
- * work back. Round 1 is the first pass and says nothing of rounds; from round 2 the line reads
- * "round 2 of 3" out of the repair budget, as the dashboard's run triage does.
+ * The third line of a Sessions row: the after-work Workflow and its round, "r1 of r15", out of the
+ * repair budget as the dashboard's round line counts it. Round 1 is shown too: it is the number
+ * that says how much of the budget a run has left.
  */
 export function afterWorkLine(item: HomeDispatchInboxItem): string {
   const run = item.run;
   const name = run?.slug ? run.slug : "No after-work";
-  if (!run?.step || run.step <= 1) return name;
-  return [name, run.of ? `round ${run.step} of ${run.of}` : `round ${run.step}`].join(" · ");
+  if (!run?.step) return name;
+  return [name, run.of ? `r${run.step} of r${run.of}` : `r${run.step}`].join(" · ");
 }
 
 /** The after-work run's stages for the row's pipeline; none until a run with a stage list starts. */
@@ -137,13 +137,15 @@ export function taskStages(item: HomeDispatchInboxItem): HerdrTreeStage[] {
 }
 
 /**
- * The after-work run's place in its repair budget, as the dashboard's round meter counts it: round
- * 1 is the first submission and the run allows its repair rounds plus that one.
+ * The after-work run's place in its repair budget, counted as the dashboard's round line is: the
+ * denominator is the budget itself ("r1 of r15"), since a run is blocked once its round passes it,
+ * so the last round it can spend is that number.
  */
 export function taskRounds(item: HomeDispatchInboxItem): HerdrTreeRounds | null {
   const run = item.run;
   if (!run) return null;
-  return { current: run.step ?? 0, total: (run.of ?? 0) + 1 };
+  const current = run.step ?? 0;
+  return { current, total: Math.max(run.of ?? 0, current, 1) };
 }
 
 /**

@@ -461,6 +461,8 @@ async function runCommand(argv: readonly string[], io: CliIo, session: Submissio
     if (!sent.ok) {
       const refusal = RunRefusalSchema.safeParse(sent.body);
       if (!refusal.success) {
+        // With no answer the task may exist, and the request has no idempotency key: a retry hint could create a second one.
+        if (sent.status === null) session.accepted = true;
         io.stderr(`mctl run: ${sent.problem}${sent.status === null ? ". The task may have been created; run `mctl ls` to check" : ""}\n`);
         return 1;
       }
@@ -602,7 +604,9 @@ async function waitForRunning(io: CliIo, wait: Waiting): Promise<number> {
   // Ctrl-C wins over a read problem: the operator detached, and the documented answer is exit 130 below.
   if (readProblem !== null && !interrupted && (status === null || status.outcome === "starting")) {
     // The task was accepted: a script still needs its id, so the JSON result carries it with the read failure.
-    if (json) emitJson(io, { outcome: "starting", ...(name ? { name } : {}), task, plan, reason: readProblem } satisfies RunResult);
+    // Under `--watch --json` every stdout line is a watch line, so the failure ends with an outcome line.
+    if (wait.watch && json) emitJson(io, { line: "outcome", outcome: "starting", ...(name ? { name } : {}), taskId: task.id, reason: readProblem } satisfies RunWatchLine);
+    else if (json) emitJson(io, { outcome: "starting", ...(name ? { name } : {}), task, plan, reason: readProblem } satisfies RunResult);
     io.stderr(`mctl run: ${readProblem}. ${name ?? "The task"} was created and may still be starting. Check it with \`mctl ls\`\n`);
     return 1;
   }

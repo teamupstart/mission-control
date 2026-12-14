@@ -4,6 +4,7 @@
 // and `POST /dispatch/run` with the real planner (`planRun`), so the refusals under test are the
 // daemon's own words, not a copy.
 import assert from "node:assert/strict";
+import { RunWatchLineSchema } from "../src/shared/home-dispatch-run-watch.ts";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { command as run, stripComments } from "../src/cli/commands/run.ts";
@@ -517,6 +518,17 @@ test("a description written in the editor is kept, with its path, when the daemo
   assert.equal(drafts.length, 1, "a body that cannot be read may still be a created task, so no retry hint is given");
   assert.doesNotMatch(unreadable.stderr(), /kept at/);
 
+  const lost = harness(daemon(), {
+    ...TERMINAL, env: { EDITOR: "e" }, saveDraft, edit: async () => "a brief whose answer was lost",
+    fetch: async (url, init) => {
+      if (new URL(url).pathname === "/dispatch/run" && init?.method === "POST") throw new Error("connection reset");
+      return baseFetch(url, init);
+    },
+  });
+  assert.equal(await run.run(["--shelve"], lost.io), 1);
+  assert.equal(drafts.length, 1, "with no answer the task may exist, so no retry hint is given");
+  assert.doesNotMatch(lost.stderr(), /kept at/);
+
   const preview = harness(daemon(), { ...TERMINAL, env: { EDITOR: "e" }, saveDraft, edit: async () => "a brief to preview" });
   assert.equal(await run.run(["--dry-run"], preview.io), 0);
   assert.equal(drafts.length, 1, "a dry run the daemon answered keeps no draft");
@@ -559,6 +571,16 @@ test("with --json a failing status read still prints the accepted task, and exit
   assert.equal(result.outcome, "starting");
   assert.equal(result.task.id, "task-new");
   assert.match(result.reason, /connect refused|daemon/i);
+});
+
+test("with --watch --json a failing status read ends with a schema-valid watch outcome line", async () => {
+  const state = daemon();
+  let now = 0;
+  const { io, stdout } = harness(state, { fetch: statusDown(state, "unreachable"), now: () => now, sleep: async (ms) => { now += ms; } });
+  assert.equal(await run.run(["x task", "--watch", "--json", "--timeout", "2"], io), 1);
+  const lines = stdout().trim().split("\n").map((line) => RunWatchLineSchema.parse(JSON.parse(line)));
+  assert.equal(lines.length, 1);
+  assert.deepEqual([lines[0]!.line, "outcome" in lines[0]! ? lines[0]!.outcome : null, "taskId" in lines[0]! ? lines[0]!.taskId : null], ["outcome", "starting", "task-new"]);
 });
 
 test("Ctrl-C during the retry wait after a failed status read is a detach (130), not a daemon error", async () => {

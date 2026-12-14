@@ -16,6 +16,8 @@ export interface PollerDeps {
   register: () => Promise<DaemonResult<HomeSessionRegistrationAnswer>>;
   /** `GET /dispatch/inbox` for the registered session. */
   inbox: () => Promise<DaemonResult<HomeDispatchInbox>>;
+  /** Whether notices (`notify`, `newAsks`) are shown now; absent means they are. Read on every poll. */
+  noticesOn?: () => boolean;
   /** Called only when the status would draw differently from the last one published. */
   publish: (status: MissionStatus) => void | Promise<void>;
   /** Called on every poll that finds tasks newly waiting, started or in the backlog, never on the first. */
@@ -98,11 +100,13 @@ export function createPoller(deps: PollerDeps): Poller {
     failures = 0;
     const notices = noticesBetween(seen, inbox);
     seen = snapshotOf(inbox);
-    if (notices.length > 0) deps.notify(notices);
+    // Compared and remembered either way, so notices turned on later announce only what changes then.
+    const announce = deps.noticesOn?.() ?? true;
+    if (announce && notices.length > 0) deps.notify(notices);
     const asks = askKeys(inbox);
     const fresh = freshAsks(asked, asks);
     asked = asks;
-    if (fresh.length > 0) deps.newAsks?.(fresh);
+    if (announce && fresh.length > 0) deps.newAsks?.(fresh);
     return {
       health: "healthy",
       counts: countsFromInbox(inbox.counts),

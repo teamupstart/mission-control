@@ -5,7 +5,8 @@
  * Shown = the person's override (kept in `$.store`, so it holds across sessions) when there is one,
  * else the `userConfig` setting, else the component's `shownByDefault`. `/mission-control reset`
  * drops the overrides. The inbox is a pane, so it starts hidden: a pane nobody asked for takes
- * columns from the chat.
+ * columns from the chat. Notices (the toasts, and the pane opening itself for a new ask) start off
+ * too, so a session shows just the banner until the person asks for more.
  */
 export const COMPONENTS = {
   banner: {
@@ -16,6 +17,11 @@ export const COMPONENTS = {
   inbox: {
     command: "mission-control-inbox",
     description: "Show or hide the Mission Control inbox pane beside the chat",
+    shownByDefault: false,
+  },
+  notices: {
+    command: "mission-control-notices",
+    description: "Show or hide Mission Control's toasts, and the inbox opening itself when something needs you",
     shownByDefault: false,
   },
 } as const;

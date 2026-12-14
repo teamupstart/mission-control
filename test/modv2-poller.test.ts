@@ -50,9 +50,11 @@ const inbox = (counts: Counts = COUNTS): DaemonResult<HomeDispatchInbox> => ({
 function harness(
   script: { register: Array<DaemonResult<HomeSessionRegistrationAnswer>>; inbox: Array<DaemonResult<HomeDispatchInbox>> },
   delayFor?: PollerDeps["delayFor"],
+  extra: Partial<PollerDeps> = {},
 ) {
   const published: MissionStatus[] = [];
   const notices: Notice[] = [];
+  const asks: Array<readonly string[]> = [];
   const timers: Array<{ ms: number; fn: () => void; cancelled: boolean }> = [];
   const calls = { register: 0, inbox: 0 };
   const deps: PollerDeps = {
@@ -71,6 +73,9 @@ function harness(
     notify: (batch) => {
       notices.push(...batch);
     },
+    newAsks: (keys) => {
+      asks.push(keys);
+    },
     after: (ms, fn) => {
       const timer = { ms, fn, cancelled: false };
       timers.push(timer);
@@ -79,6 +84,7 @@ function harness(
     now: async () => 1000,
     log: () => undefined,
     delayFor: delayFor ?? (({ health, consecutiveFailures }) => (health === "unreachable" ? 1000 * consecutiveFailures : 5000)),
+    ...extra,
   };
   const pending = () => timers.filter((t) => !t.cancelled);
   /** Fires the one live timer, as the clock would. */
@@ -88,7 +94,7 @@ function harness(
     live[0]!.cancelled = true;
     live[0]!.fn();
   };
-  return { poller: createPoller(deps), published, notices, calls, pending, fire };
+  return { poller: createPoller(deps), published, notices, asks, calls, pending, fire };
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -262,4 +268,63 @@ test("a prompt after a quiet poll shortens the pending timer, and an outage keep
   down.poller.noteActivity(1000);
   await settle();
   assert.equal(down.pending()[0]!.ms, backoff, "activity does not cut an outage's backoff short");
+});
+
+test("with notices off the poll still publishes, and nothing is toasted or opened", async () => {
+  const h = harness(
+    {
+      register: [registration()],
+      inbox: [withItems(["a", "Old work", "running"]), withItems(["a", "Old work", "waiting"], ["b", "Fresh idea", "queued"])],
+    },
+    undefined,
+    { noticesOn: () => false },
+  );
+  h.poller.setEnabled(true);
+  await settle();
+  h.fire();
+  await settle();
+  assert.deepEqual(h.notices, []);
+  assert.deepEqual(h.asks, []);
+  assert.equal(h.published.at(-1)?.health, "healthy", "the banner is still fed");
+});
+
+test("notices turned on later announce only what changes then, never what came while they were off", async () => {
+  let on = false;
+  const h = harness(
+    {
+      register: [registration()],
+      inbox: [
+        withItems(["a", "Old work", "running"]),
+        withItems(["a", "Old work", "waiting"]),
+        withItems(["a", "Old work", "waiting"]),
+        withItems(["a", "Old work", "waiting"], ["b", "Fresh idea", "queued"]),
+      ],
+    },
+    undefined,
+    { noticesOn: () => on },
+  );
+  h.poller.setEnabled(true);
+  await settle();
+  h.fire();
+  await settle();
+  assert.deepEqual(h.notices, [], "the ask that came while notices were off is remembered, not announced");
+  on = true;
+  h.fire();
+  await settle();
+  assert.deepEqual(h.notices, [], "an unchanged board announces nothing once notices are on");
+  h.fire();
+  await settle();
+  assert.deepEqual(h.notices, [{ kind: "backlog", titles: ["Fresh idea"] }]);
+});
+
+test("notices are on when the poller is not told otherwise", async () => {
+  const h = harness({
+    register: [registration()],
+    inbox: [withItems(["a", "Old work", "running"]), withItems(["a", "Old work", "waiting"])],
+  });
+  h.poller.setEnabled(true);
+  await settle();
+  h.fire();
+  await settle();
+  assert.deepEqual(h.notices, [{ kind: "needsYou", titles: ["Old work"] }]);
 });

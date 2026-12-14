@@ -22,7 +22,7 @@ import {
   syncInbox,
   type InboxSession,
 } from "./inbox-pane.ts";
-import { dispatchIntentFor } from "@shared/home-dispatch.ts";
+import { boardReplacesInbox, dispatchIntentFor } from "@shared/home-dispatch.ts";
 import { intentNudge } from "../../mod/flows/tool.ts";
 import { HEADLESS_SHORTCUTS, type ShortcutTarget } from "@shared/headless-shortcuts.ts";
 import { CONTROL_DISPATCH_COMMAND, LAUNCHER_COMMAND, parseLauncherCommand, registrationFailedLine } from "./launcher-command.ts";
@@ -86,12 +86,19 @@ import {
 // Bump a `shape` tag when that value's shape changes, so a hot reload never reads an old shape.
 const statusAtom = atom({ plugin: "mission-controller", key: "status" } as const, INITIAL_STATUS, { shape: "status-7" });
 /** `null` until `session.start` has read the person's overrides, so nothing is drawn before then. */
-const visibilityAtom = atom({ plugin: "mission-controller", key: "visibility" } as const, null, { shape: "visibility-5" });
+const visibilityAtom = atom({ plugin: "mission-controller", key: "visibility" } as const, null, { shape: "visibility-6" });
 
 /** A task waiting on the person stays up longer than the engine's default four seconds. */
 const NEEDS_YOU_TOAST_MS = 8000;
 /** A version line names a command to run, so it stays up as long. */
 const VERSION_TOAST_MS = 8000;
+
+/** Said where the inbox pane would open in a terminal whose sessions the Herdr app's panels already list. */
+const INBOX_ON_BOARD = "This session's inbox is the Mission Control board in the Herdr app.";
+const INBOX_NEEDS_INTERACTIVE = "The Mission Control inbox needs an interactive session.";
+
+/** Why the inbox pane cannot open now, or null when it can. */
+const inboxRefusal = (): string | null => (inboxOnBoard ? INBOX_ON_BOARD : inboxAvailable() ? null : INBOX_NEEDS_INTERACTIVE);
 
 /** The session's own wiring. Module variables start over on a hot reload, and `session.start` runs again. */
 let defaults: Visibility = defaultsFromOptions({});
@@ -105,6 +112,10 @@ interface ProcessInfo {
   isInteractive: boolean;
 }
 let launch: ProcessInfo | null = null;
+/** Whether the person has notices (toasts, the pane opening for an ask) on; the poller reads it each poll. */
+let noticesShown = false;
+/** True while the Herdr app's Mission Control panels stand in for the inbox pane (`boardReplacesInbox`). */
+let inboxOnBoard = false;
 /** Registers this session with the daemon, shared by the poller, the inbox and the launcher; a shortcut reads the flag through it. */
 let registerNow: InboxSession["register"] | null = null;
 
@@ -143,9 +154,11 @@ async function applyOverrides($: EngineInterface, overrides: VisibilityOverrides
   }
   const visibility = resolveVisibility(defaults, overrides);
   await update($, visibilityAtom, () => visibility);
-  // The poller feeds the banner alone; the inbox pane polls for itself while it is shown.
-  poller?.setEnabled(visibility.banner);
-  await syncInbox($, visibility.inbox);
+  noticesShown = visibility.notices;
+  // Notices need the poll as much as the banner does: both read what the inbox changed.
+  poller?.setEnabled(visibility.banner || visibility.notices);
+  // The inbox pane polls for itself while it is shown; the Herdr app's panels replace it in their terminals.
+  await syncInbox($, visibility.inbox && !inboxOnBoard);
   return visibility;
 }
 
@@ -169,12 +182,14 @@ async function currentVisibility($: EngineInterface): Promise<Visibility> {
  */
 async function startPolling($: EngineInterface, cwd: string, interactive: boolean): Promise<void> {
   const fetcher = await createDaemonFetcher($);
-  const [sessionId, turns, entrypoint, now] = await Promise.all([
+  const [sessionId, turns, entrypoint, now, terminalId] = await Promise.all([
     $.session.id(),
     // A start with earlier turns is a resume or a reload; an unreadable count fails safe the same way.
     $.session.turns().catch(() => Number.POSITIVE_INFINITY),
     $.env.get("CLAUDE_CODE_ENTRYPOINT"),
     $.clock.now(),
+    // HERDR_APP_TERMINAL_ENV, spelled out: the engine lists the variables a module reads from literals.
+    $.env.get("HC_TERMINAL_ID"),
   ]);
   const registerWithDaemon = () => registerSession(fetcher, {
     sessionId,
@@ -199,6 +214,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
       if (answer.kind === "ok") setInboxShortcuts(answer.value.keyboardShortcuts === true);
       if (answer.kind === "ok") await launcherRegistered($, answer.value);
       if (answer.kind === "ok") await workflowFixRegistered($, answer.value);
+      if (answer.kind === "ok") await followBoard($, boardReplacesInbox(answer.value, terminalId));
       return answer;
     }).finally(() => {
       inFlight = null;
@@ -217,6 +233,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
     publish: async (status) => {
       await update($, statusAtom, () => status);
     },
+    noticesOn: () => noticesShown,
     notify: (notices) => toastNotices($, notices),
     newAsks: () => void openInboxForAsk($).catch((error: unknown) => $.ui.log(`mission-controller inbox: opening for a new ask failed: ${error instanceof Error ? error.message : String(error)}`, { to: "debug" })),
     after: (ms, fn) => $.clock.after(ms, fn),
@@ -228,6 +245,16 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
   // repository trust answer and the version check hang on. Only the recurring inbox poll follows the
   // banner's visibility (`applyOverrides`), so a hidden banner still registers.
   void register();
+}
+
+/**
+ * The daemon says whether the Herdr app's panels list this session's sessions: then the inbox pane
+ * is not drawn, and is drawn again if the panels go away. Redrawn only when the answer changes.
+ */
+async function followBoard($: EngineInterface, onBoard: boolean): Promise<void> {
+  if (onBoard === inboxOnBoard) return;
+  inboxOnBoard = onBoard;
+  await syncInbox($, (await currentVisibility($)).inbox && !onBoard);
 }
 
 /** Shows the inbox pane, remembering it shown, and puts the keyboard on it. */
@@ -245,20 +272,21 @@ async function openInboxFocused($: EngineInterface): Promise<void> {
  * calls this once per ask (`freshAsks`), so a pane the person closed stays closed for that ask.
  */
 async function openInboxForAsk($: EngineInterface): Promise<void> {
-  if (!inboxAvailable() || (await currentVisibility($)).inbox) return;
+  if (inboxOnBoard || !inboxAvailable() || (await currentVisibility($)).inbox) return;
   await update($, visibilityAtom, (visibility) => (visibility ? { ...visibility, inbox: true } : visibility));
   await syncInbox($, true);
 }
 
 /** The banner's toggle: opens or closes the pane, as `/mission-control-inbox` does. */
 function inboxToggle($: EngineInterface, open: boolean): PaneToggle | undefined {
-  if (!inboxAvailable()) return undefined;
+  if (inboxOnBoard || !inboxAvailable()) return undefined;
   return { open, onToggle: () => void toggleComponent($, "inbox") };
 }
 
 /** Shows or hides one component for this and every later session, as its own command does. */
 async function toggleComponent($: EngineInterface, name: Component): Promise<{ text: string; exitCode?: number }> {
-  if (name === "inbox" && !inboxAvailable()) return { text: "The Mission Control inbox needs an interactive session.", exitCode: 1 };
+  const refusal = name === "inbox" ? inboxRefusal() : null;
+  if (refusal !== null) return { text: refusal, exitCode: 1 };
   const shown = (await currentVisibility($))[name];
   const overrides: VisibilityOverrides = { ...(await readOverrides($)), [name]: !shown };
   return saved(applyOverrides($, overrides, true), `Mission Control ${name} ${shown ? "hidden" : "shown"}.`);
@@ -266,7 +294,8 @@ async function toggleComponent($: EngineInterface, name: Component): Promise<{ t
 
 /** Puts the keyboard on the inbox pane, opening it first when it is hidden. */
 async function focusInboxCommand($: EngineInterface): Promise<{ text: string; exitCode?: number }> {
-  if (!inboxAvailable()) return { text: "The Mission Control inbox needs an interactive session.", exitCode: 1 };
+  const refusal = inboxRefusal();
+  if (refusal !== null) return { text: refusal, exitCode: 1 };
   return saved(openInboxFocused($), "Mission Control inbox focused. Esc returns to the prompt.");
 }
 

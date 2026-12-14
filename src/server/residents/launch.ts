@@ -267,7 +267,7 @@ export async function residentWorkspaceForTask(agent: AgentType, taskId: string 
     // Fallback eligibility must never change a primary's own command policy.
     // Inspect its native settings on launch and restore, fail only the move.
     const fallback = run.settings.execution.fallback;
-    if (!fallback || !featureEnabled(RESIDENT_MODEL_FALLBACK_FLAG_ID) || run.settings.mcp.nativeSources === "all"
+    if (!fallback || !featureEnabled(RESIDENT_MODEL_FALLBACK_FLAG_ID)
       || !required || mode !== required || !capabilitiesFor(fallback.agent).permissionModes?.residentWorkspaceMode) return undefined;
     return "observe";
   }

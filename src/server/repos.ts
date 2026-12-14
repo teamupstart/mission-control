@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { STATE_DIR, envVar } from "./config.ts";
@@ -363,6 +363,45 @@ export class ReposScanStuckError extends Error {
 }
 
 /**
+ * What the index walk makes of one directory, from its listing: a repository (and the path it
+ * records for it), not one, or unknown because its Git metadata could not be read. The one
+ * definition of "is this a repository" the walk uses; folder validation for trusted folders asks
+ * the same function (`repositoryAtPath`), so the two can never disagree.
+ *
+ * Bare metadata is a HEAD beside objects/ and refs/, so a directory missing any of the three
+ * cannot be one and costs no further syscall. A directory holding a `.git` entry (a directory for
+ * a normal clone, a file for a linked worktree or submodule, even a link that no longer resolves)
+ * is a repository; a bare `.git` is recorded as itself.
+ */
+export function repositoryAt(
+  dir: string,
+  names: ReadonlySet<string>,
+): { kind: "repository"; path: string } | { kind: "none" } | { kind: "unknown" } {
+  if (names.has("HEAD") && names.has("objects") && names.has("refs")) {
+    const bare = bareRepositoryStatus(dir);
+    if (bare === null) return { kind: "unknown" };
+    if (bare) return { kind: "repository", path: dir };
+  }
+  if (names.has(".git")) {
+    const metadata = join(dir, ".git");
+    const metadataBare = bareRepositoryStatus(metadata);
+    return metadataBare === null ? { kind: "unknown" } : { kind: "repository", path: metadataBare ? metadata : dir };
+  }
+  return { kind: "none" };
+}
+
+/** `repositoryAt` for a path, listing it synchronously. A directory that cannot be listed is unknown. */
+export function repositoryAtPath(dir: string): ReturnType<typeof repositoryAt> {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return { kind: "unknown" };
+  }
+  return repositoryAt(dir, new Set(names));
+}
+
+/**
  * Walk `dir` collecting git checkouts into `out`. A directory holding a `.git`
  * entry (dir for a normal clone, file for a linked worktree/submodule) is itself
  * a repo: record it and stop - we never descend into a repo, so nested worktrees
@@ -380,25 +419,12 @@ async function scan(root: string, out: Set<string>, maxDepth: number): Promise<v
     } catch {
       continue;
     }
-    // Decide from the listing already in hand. Bare metadata is a HEAD beside objects/ and
-    // refs/, so a directory missing any of the three cannot be one and costs no further
-    // syscall. The walk used to stat `HEAD` synchronously in EVERY directory it visited, on
-    // the daemon's event loop.
-    const names = new Set(entries.map((e) => e.name));
-    if (names.has("HEAD") && names.has("objects") && names.has("refs")) {
-      const bare = bareRepositoryStatus(dir);
-      if (bare === null) continue;
-      if (bare) {
-        out.add(dir);
-        continue;
-      }
-    }
-    if (names.has(".git")) {
-      const metadata = join(dir, ".git");
-      const metadataBare = bareRepositoryStatus(metadata);
-      if (metadataBare !== null) out.add(metadataBare ? metadata : dir);
-      continue;
-    }
+    // Decide from the listing already in hand (`repositoryAt`). The walk used to stat `HEAD`
+    // synchronously in EVERY directory it visited, on the daemon's event loop. Unknown metadata
+    // is neither recorded nor descended into.
+    const found = repositoryAt(dir, new Set(entries.map((e) => e.name)));
+    if (found.kind === "repository") out.add(found.path);
+    if (found.kind !== "none") continue;
     if (depth >= maxDepth) continue;
     for (const entry of entries) {
       if (!entry.isDirectory() || SKIP.has(entry.name)) continue;

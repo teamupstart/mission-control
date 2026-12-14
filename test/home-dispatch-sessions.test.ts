@@ -108,7 +108,7 @@ test("the launcher is offered only when every condition of 7.4 holds", () => {
   for (const [why, f] of refused) assert.equal(shouldOfferLauncher(f), false, why);
 });
 
-test("a client that draws the modv2 menu is offered it only with the modv2-launcher flag on", () => {
+test("a client that draws the modv2 menu is offered it only with Headless mode on", () => {
   assert.equal(shouldOfferLauncher(facts({}, { launcherMenu: true })), false, "flag off");
   assert.equal(shouldOfferLauncher(facts({ menuEnabled: true }, { launcherMenu: true })), true, "flag on");
   assert.equal(shouldOfferLauncher(facts({ menuEnabled: true }, { launcherMenu: true, source: "resume" })), false, "every other condition still holds");
@@ -514,16 +514,16 @@ test("a session outside a repository trusts nothing and its answer carries no tr
   assert.deepEqual(getWorkflowPolicy().repoAllowlist, []);
 });
 
-test("registration tells the mod whether the modv2-keys flag numbers its cards", async () => {
-  const set = (enabled: boolean) => assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "modv2-keys", enabled }).ok, true);
-  try {
-    set(false);
-    const off = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "keys-off" }))).json());
-    assert.equal(off.keyboardShortcuts, false);
-    set(true);
-    const on = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "keys-on" }))).json());
-    assert.equal(on.keyboardShortcuts, true);
-  } finally {
-    set(false);
-  }
+test("registration tells the mod the launcher menu and shortcuts follow headless-mode alone", async () => {
+  const answer = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "one-flag" }))).json());
+  assert.equal(answer.launcherMenu, true);
+  assert.equal(answer.keyboardShortcuts, true);
+});
+
+test("a fresh interactive v2 session is offered the startup menu with only headless-mode on", async () => {
+  const answer = shared.HomeSessionRegistrationAnswerSchema.parse(
+    await (await register(registration({ sessionId: "v2-startup", launcherMenu: true }))).json(),
+  );
+  assert.equal(answer.offerLauncher, true);
+  assert.equal(answer.launcherMenu, true);
 });

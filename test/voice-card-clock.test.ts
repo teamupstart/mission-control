@@ -28,6 +28,18 @@ test("a stream spanning a backward daemon clock step moves its bounds while a ne
 // The daemon's monotonic clock reads 8000 ms ahead of this page's in every sample below.
 const fastSample = (at: number) => ({ sent: at, received: at + 2, stamp: at + 1 + 8000 });
 
+test("a delayed snapshot's offset is refined before translating late caption progress", async () => {
+  const clock = new VoiceCardClock();
+  const initial = clock.observe(1000, 1700, 9000, 9000);
+  assert.equal(initial.uncertain, true);
+  const offsets: number[] = [];
+  await refineVoiceCardClock(clock, async () => fastSample(1800), estimate => offsets.push(estimate.offset),
+    new AbortController().signal, [0, 100]);
+  // Sampled at local time 2400, received at 3100. The conservative bound
+  // includes the fast probe's return trip and a millisecond of rounding.
+  assert.deepEqual(offsets.map(offset => 10_400 + offset), [2402]);
+});
+
 test("a slow first clock sample is narrowed so a later focus observation is tight", async () => {
   const clock = new VoiceCardClock();
   // Taken in the dashboard's startup burst: the request waited 86 ms to reach the daemon.

@@ -148,6 +148,30 @@ and every override, independent of key order. It is not a `LINE_INPUT_EVENTS` me
 stage consumes flags. Writes and settings restores publish after persistence, without polling.
 See [Feature flags](feature-flags.md).
 
+### Card acknowledgments
+
+The snapshot and each `feature_flags` frame replace the optional `whatsNew` list.
+An absent list clears the Fleet stack. The daemon sends only released, enabled and
+unseen cards, bounded by the shipped registry's 64 KiB budget.
+
+`POST /api/whats-new/:id/ack` accepts any registered card id released in or before
+the installed version, even if its feature flag has since turned off. Unknown and
+unreleased ids return HTTP 404. The daemon records the id once in
+`app_config.ui.whatsNewSeen` alongside other one-time UI acknowledgments. Repeated
+requests succeed without duplicating the id. Settings restores preserve this history.
+
+On success the daemon returns `{ ok: true, availableCategory }`. The value of
+`availableCategory` is the registered Settings category id if the card has a shortcut
+and the current flags allow both the card and its destination. Otherwise it is `null`.
+Fleet opens a requested shortcut only if the category matches and the latest confirmed
+flags still allow it. While waiting for a fresh snapshot after a disconnect, Fleet
+disables shortcuts and skips navigation for replies already in flight.
+
+The initiating window removes the card on HTTP success even while reconnecting.
+The daemon also emits `whats_new_seen` with the card id so other windows remove it.
+Each window filters confirmed ids out of incoming snapshots and flag updates, even
+if an older frame arrives late. Neither event affects the Line.
+
 ## Achievements
 
 `achievements` carries `{ view, batch }`: the whole achievements view and the batch that unlocked

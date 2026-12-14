@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { tempDir } from "./temp-root.mjs";
 
 // Above the imports: `openDb` refuses a state dir this file did not name.
@@ -11,6 +12,9 @@ process.env.MISSION_HOME = realpathSync(tempDir("mission-trust-"));
 const { autoTrustRepository, changeRepositoryTrust, WorkflowTrustChangeSchema } = await import("../src/server/home-dispatch/trust.ts");
 const { DEFAULT_WORKFLOW_POLICY } = await import("../src/shared/workflow.ts");
 const { REPO_ALLOWLIST_MAX } = await import("../src/shared/protocol.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { TRUSTED_FOLDERS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const trustedFolders = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: TRUSTED_FOLDERS_FLAG_ID, enabled });
 
 type Policy = typeof DEFAULT_WORKFLOW_POLICY;
 type WorkflowPolicyPatch = Parameters<NonNullable<Parameters<typeof autoTrustRepository>[1]>["patch"]>[0];
@@ -50,7 +54,35 @@ test("a policy that refuses the write leaves the repository untrusted instead of
   assert.deepEqual(autoTrustRepository("/r/a", s), { repoTrusted: false, autoTrusted: false, liveEnabled: true });
 });
 
+test("with trusted folders on, a repository at the home directory or around Mission Control's state is never auto-trusted", (t) => {
+  trustedFolders(true);
+  t.after(() => trustedFolders(false));
+  const s = store({ repoAllowlist: [] });
+  for (const repo of [homedir(), "/", process.env.MISSION_HOME!]) {
+    assert.deepEqual(autoTrustRepository(repo, s), { repoTrusted: false, autoTrusted: false, liveEnabled: true }, repo);
+  }
+  assert.equal(s.calls.length, 0);
+});
+
+test("with trusted folders off, auto-trust and a grant write a broad entry as before", () => {
+  trustedFolders(false);
+  const s = store({ repoAllowlist: [] });
+  assert.deepEqual(autoTrustRepository(homedir(), s), { repoTrusted: true, autoTrusted: true, liveEnabled: true });
+  assert.equal(changeRepositoryTrust({ op: "grant", repo: "/", enableLive: false }, s).repoChanged, true);
+  assert.deepEqual(s.read().repoAllowlist, [homedir(), "/"]);
+});
+
 // `changeRepositoryTrust` is the daemon's one boundary for the operator's grant and revoke, shared with auto-trust.
+
+test("with trusted folders on, a grant of a broad entry throws with its sentence and writes nothing", (t) => {
+  trustedFolders(true);
+  t.after(() => trustedFolders(false));
+  const s = store({ repoAllowlist: [] });
+  assert.throws(() => changeRepositoryTrust({ op: "grant", repo: homedir(), enableLive: true }, s), /at or above your home directory/);
+  assert.throws(() => changeRepositoryTrust({ op: "grant", repo: "/", enableLive: false }, s), /is the filesystem root/);
+  assert.throws(() => changeRepositoryTrust({ op: "grant", repo: process.env.MISSION_HOME!, enableLive: false }, s), /is Mission Control's state directory/);
+  assert.equal(s.calls.length, 0);
+});
 
 test("a grant applies to the policy as it is now, so an entry added meanwhile survives", () => {
   const s = store({ repoAllowlist: ["/seed"], liveEnabled: false });

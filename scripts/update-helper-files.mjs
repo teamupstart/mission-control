@@ -20,6 +20,7 @@ export const UPDATE_HELPER_FILES = [
   "scripts/darwin-process-identity.mjs",
   "scripts/app-bundle-swap.mjs",
   "scripts/update-lock.mjs",
+  "scripts/launchd-service.mjs",
   "scripts/install-migration.mjs",
   "scripts/migration-runtime.mjs",
   "scripts/install-destination.mjs",

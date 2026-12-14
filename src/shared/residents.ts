@@ -448,8 +448,8 @@ export function residentFallbackWithholdsMcp(settings: ResidentProfileRevision):
 
 /**
  * The pinned revision as a run on its fallback reads it: the fallback's harness, model and
- * effort. Keep the primary selections as provenance. The daemon pins their resolved
- * definitions and checks portability before dispatch, never importing target defaults.
+ * effort. Keep the primary selections as provenance. The daemon checks pinned
+ * definitions for portability. All-native profiles load the destination's own configuration.
  */
 export function residentFallbackSettings(settings: ResidentProfileRevision): ResidentProfileRevision {
   const fallback = settings.execution.fallback;
@@ -859,6 +859,8 @@ export interface ResidentRun extends ResidentLoopStatus {
   executionSlot: ResidentExecutionSlot;
   /** Why a fallback run is on its fallback, in a few words for its chip; null on its primary. */
   fallbackReason: string | null;
+  /** A failed automatic handoff on the primary, until an answer or replacement. */
+  fallbackProblem?: string;
   /**
    * When the primary reported its usage limit, for a run that moved to its fallback because of it;
    * null otherwise. Its return waits while no usage reading newer than this says the window reset.
@@ -913,6 +915,7 @@ export interface ResidentRunSummary extends ResidentLoopStatus {
    * is the fallback's chosen one, null for its harness's default.
    */
   fallback: { agent: ResidentAgent; model: string | null; reason: string | null } | null;
+  fallbackProblem?: string;
   createdAt: number;
 }
 
@@ -989,6 +992,7 @@ export function residentRunSummary(run: ResidentRun): ResidentRunSummary | null 
     pauseReason: run.pauseReason, wakeReason: run.wakeReason, runRequestedAt: run.runRequestedAt,
     settings: residentRunSummarySettings(run.settings),
     executionSlot: run.executionSlot,
+    ...(run.fallbackProblem && { fallbackProblem: run.fallbackProblem }),
     fallback: run.executionSlot === "fallback"
       ? { agent: run.settings.execution.agent, model: run.settings.execution.model, reason: run.fallbackReason }
       : null,

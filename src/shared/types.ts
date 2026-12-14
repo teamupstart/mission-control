@@ -1,3 +1,4 @@
+import type { WhatsNewCard } from "./whats-new.ts";
 import type { FeatureFlagsConfig } from "./feature-flags.ts";
 import type { ShapingConfigView, ShapingSignInView } from "./shaping.ts";
 import type { ManagedPlanPolicy, TaskPlanInput, PlanIdentity } from "./managed-plans.ts";
@@ -888,6 +889,8 @@ export interface Session {
    * reports a known built-in mode.
    */
   permissionMode: PermissionMode | null;
+  /** Why the driver kept a stricter mode when it opened the conversation. */
+  permissionModeNotice?: string;
   /**
    * Every terminal pane this session is reachable through, in naming-priority order and at
    * most one per backend. Empty for an unintegrated terminal or an SDK runtime.
@@ -4301,6 +4304,8 @@ export type ServerEvent =
       lineSummary: LineSummary;
       /** Bounded to 512 overrides with ids of at most 64 characters. */
       featureFlags: FeatureFlagsConfig;
+      /** At most the shipped registry (64 KiB budget), filtered to eligible unseen cards. */
+      whatsNew?: WhatsNewCard[];
       /**
        * Task shaping's config view at connect time. Present only while the `task-shaping` flag
        * is on, so a window never holds the shaping config while the feature is off. Bounded by
@@ -4331,6 +4336,8 @@ export type ServerEvent =
       voiceCards?: import("./voice-routing.ts").VoiceCard[];
       /** When this SSE connection reached the daemon, paired with the browser request start. */
       voiceStreamStartedAt?: number;
+      /** Daemon monotonic time when the snapshot was sent, on the speech playback clock. */
+      daemonMonotonicTime?: number;
       /** Daemon wall time at transmission, used to translate cancel windows into local time. */
       voiceServerTime?: number;
       /**
@@ -4504,7 +4511,8 @@ export type ServerEvent =
    */
   | { type: "settings_status"; status: SettingsStatus }
   /** Content travels with the event so all windows resolve gates without a second fetch. */
-  | { type: "feature_flags"; config: FeatureFlagsConfig }
+  | { type: "feature_flags"; config: FeatureFlagsConfig; whatsNew?: WhatsNewCard[] }
+  | { type: "whats_new_seen"; id: string }
   /**
    * Task shaping's config view (`shapingConfigView`), sent only while the `task-shaping` flag is
    * on: after every committed write or settings restore, and when the flag turns on. Turning the

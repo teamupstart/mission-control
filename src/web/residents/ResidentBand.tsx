@@ -65,6 +65,11 @@ export function ResidentBand({
           </button>
         </Tooltip>
       )}
+      {mark.fallbackProblem && (
+        <span role="alert" className="resident-fallback-problem">
+          <strong>Fallback blocked after a usage limit</strong> · {mark.fallbackProblem} The original conversation is still open.
+        </span>
+      )}
     </div>
   );
 }

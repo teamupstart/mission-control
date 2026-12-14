@@ -45,7 +45,7 @@ const hello = (body: Record<string, unknown> = {}, auth: string | null = token) 
 }, auth === null ? {} : { "x-harness-token": auth, "x-voice-listener-id": listenerId });
 const report = (body: Record<string, unknown>, auth: string | null = token) =>
   json("/voice/shell-report", "POST", body, auth === null ? {} : { "x-harness-token": auth });
-const setFlag = (id: "voice" | "voice-prefix-recovery", enabled: boolean) =>
+const setFlag = (id: import("../src/shared/feature-flags.ts").FeatureFlagId, enabled: boolean) =>
   assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id, enabled }).ok, true);
 
 beforeEach(() => {
@@ -110,6 +110,22 @@ test("GET returns every contract A field with its default", async () => {
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { config: VOICE_CONFIG_DEFAULTS });
 });
+
+for (const disabled of ["voice-speaker-overlay", "voice-spoken-replies"] as const) {
+  test(`speaker overlay settings reject false and true writes with only ${disabled} disabled`, async t => {
+    for (const id of ["voice-speaker-overlay", "voice-spoken-replies"] as const) {
+      setFlag(id, id !== disabled);
+      t.after(() => setFlag(id, false));
+    }
+    for (const spokenReplies of [{ speakerOverlay: false }, { liveCaptions: true }]) {
+      const response = await json("/api/voice/config", "PUT", { spokenReplies });
+      assert.equal(response.status, 404);
+      assert.deepEqual(await response.json(), { error: "This feature is disabled.", feature: disabled });
+      assert.equal(getAppConfig(APP_CONFIG_ENTRIES.voice), undefined, "no settings row was written");
+      assert.deepEqual(await (await json("/api/voice/config")).json(), { config: VOICE_CONFIG_DEFAULTS });
+    }
+  });
+}
 
 test("capture duration defaults to five minutes and accepts only bounded presets", async () => {
   const duration = async () => (await (await json("/api/voice/config")).json()).config.captureSeconds;
@@ -736,6 +752,29 @@ test("a stored voice config this build cannot read reads as the defaults and is 
   assert.ok(warned.some((args) => String(args[0]).includes("[voice] stored config does not parse")), "the fallback is logged");
   const stored = openDb().prepare("SELECT value FROM app_config WHERE key = ?").get(APP_CONFIG_ENTRIES.voice.key) as { value: string };
   assert.equal(stored.value, unreadable, "a read never rewrites the stored value");
+});
+
+test("PUT /api/ui/config refuses prompt acknowledgements but saving a name settles onboarding", async t => {
+  const entry = APP_CONFIG_ENTRIES.ui;
+  const previous = getAppConfig(entry);
+  t.after(() => {
+    if (previous === undefined) deleteAppConfig(entry);
+    else setAppConfig(entry, previous);
+  });
+  setAppConfig(entry, { namePromptSeen: false, richText: true });
+  const read = async () => (await (await json("/api/ui/config")).json()).config;
+  const pending = await read();
+  assert.equal(pending.namePromptSeen, false);
+  for (const body of [{ namePromptSeen: true }, { richText: false, namePromptSeen: true }, { ...pending, namePromptSeen: true }]) {
+    assert.equal((await json("/api/ui/config", "PUT", body)).status, 400);
+    assert.deepEqual(await read(), pending);
+  }
+  const saved = await json("/api/ui/config", "PUT", { operatorName: "Sam" });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(await read(), { ...pending, operatorName: "Sam", namePromptSeen: true });
+  assert.equal((await json("/api/ui/config", "PUT", { namePromptSeen: false })).status, 400);
+  assert.equal((await json("/api/ui/name-prompt", "PUT", { operatorName: "Stale" })).status, 200);
+  assert.equal((await read()).operatorName, "Sam");
 });
 
 test("PUT /api/ui/config saves ui.voice and reads it back; an unknown placement is refused and changes nothing", async () => {

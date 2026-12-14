@@ -100,6 +100,79 @@ async function dispatchGemini(page: Page, daemon: DaemonHandle, intent: string, 
   return { task, session: session! };
 }
 
+test("Gemini starts in Auto and auto-approves a routine command on the first dispatched turn", async ({
+  dashboard: page,
+  daemon,
+}) => {
+  const { task } = await enableAndDispatch(page, daemon, "AGY_AUTO check the tree on turn one");
+  await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
+  const detail = page.locator(".console-detail");
+  await expect(detail.getByRole("button", { name: "auto", exact: true })).toBeVisible();
+  await expect(detail.getByText("agy ran git status in auto mode.", { exact: true })).toBeVisible();
+  expect(acp<{ modeId: string }>(daemon, "session/set_mode").map((p) => p.modeId)).toEqual(["auto"]);
+  expect(acp(daemon, "session/prompt")).toHaveLength(1);
+  await shoot(page, "auto-on-first-turn");
+});
+
+test("Gemini shows the Auto refusal in Default and clears it after switching to Plan", async ({
+  dashboard: page,
+  daemon,
+}) => {
+  writeFileSync(join(daemon.recordDir, "fake-agy-state.json"), JSON.stringify({ rejectAutoMode: true }));
+  const { task } = await enableAndDispatch(page, daemon, "AGY_AUTO check the tree after a mode refusal");
+  await page.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: task.title }).click();
+  const detail = page.locator(".console-detail");
+  const notice = detail.getByRole("status").filter({
+    hasText: "agy kept Default approvals instead of Auto: Auto approvals are unavailable for this workspace.",
+  });
+  expect(acp<{ modeId: string }>(daemon, "session/set_mode").map((p) => p.modeId)).toEqual(["auto"]);
+
+  const inbox = await openInbox(page);
+  await inbox.getByRole("option", { name: /Gemini wants to run a command/ }).click();
+  await expect(notice).toHaveCount(0);
+  await inbox.getByRole("button", { name: "1 Yes" }).click();
+  await page.keyboard.press("Escape");
+
+  await expect(detail.getByText("agy ran git status in default mode.", { exact: true })).toBeVisible();
+  await expect(notice).toBeVisible();
+  await expect(detail.getByRole("button", { name: "manual", exact: true })).toBeVisible();
+  expect(acp(daemon, "session/prompt")).toHaveLength(1);
+  await shoot(page, "auto-refusal-on-first-turn");
+
+  await detail.getByRole("button", { name: "manual", exact: true }).click();
+  await page.getByRole("menu", { name: "Permission mode" }).getByRole("menuitemradio", { name: /^plan\b/i }).click();
+  await expect(detail.getByRole("button", { name: "plan", exact: true })).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  expect(acp<{ modeId: string }>(daemon, "session/set_mode").map((p) => p.modeId)).toEqual(["auto", "plan"]);
+  await shoot(page, "auto-refusal-notice-cleared");
+});
+
+test("Gemini keeps the harness's starting approvals when Auto mode on dispatch is off", async ({
+  dashboard: page,
+  daemon,
+}) => {
+  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  await flagToggle(page).click();
+  await expect(flagToggle(page)).toHaveAccessibleName("Gemini via Antigravity CLI: on");
+
+  await page.goto(`${daemon.baseURL}/#/settings/harnesses`);
+  const setting = page.getByRole("checkbox", { name: /Start every dispatched .* with its harness's declared auto-mode posture/ });
+  const saved = page.waitForResponse((r) => r.url().endsWith("/api/harnesses/config") && r.request().method() === "PUT");
+  await setting.uncheck();
+  expect(await (await saved).json()).toMatchObject({ autoModeOnDispatch: false });
+  await expect(setting).not.toBeChecked();
+
+  const { task } = await dispatchGemini(page, daemon, "AGY_AUTO check the tree with default approvals");
+  const inbox = await openInbox(page);
+  await inbox.getByRole("option", { name: /Gemini wants to run a command/ }).click();
+  await expect(inbox.getByRole("region", { name: "Selected item" })).toContainText("git status");
+  await inbox.getByRole("button", { name: "2 No" }).click();
+  await page.keyboard.press("Escape");
+  await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
+  await expect(page.locator(".console-detail").getByText("agy did not run git status.", { exact: true })).toBeVisible();
+  expect(acp(daemon, "session/set_mode")).toHaveLength(0);
+});
+
 test("a Gemini session on agy acp streams, asks in the inbox, stops, switches mode and model, records tokens and queues work", async ({
   dashboard: page,
   daemon,
@@ -111,8 +184,8 @@ test("a Gemini session on agy acp streams, asks in the inbox, stops, switches mo
   const { task, session } = await enableAndDispatch(page, daemon, "AGY_ASK add a notes file", "gemini-4-carbon-medium");
 
   // Embedded on `agy acp`: no pane, the ACP session id bound as the conversation, the model
-  // picked at dispatch selected with `session/set_model`, and the dispatch's auto-mode posture
-  // (accept edits) applied through `session/set_mode` rather than an argv flag.
+  // picked at dispatch selected with `session/set_model`, and Auto applied through
+  // `session/set_mode`.
   expect(session.runtime).toBe("sdk");
   expect(session.agent).toBe("gemini");
   const invocations = recordsIn<{ argv: string[] }>(join(daemon.recordDir, "agy"), () => true);
@@ -120,7 +193,7 @@ test("a Gemini session on agy acp streams, asks in the inbox, stops, switches mo
   expect(acpLaunch?.argv).toContain("--disable-telemetry");
   expect(acp(daemon, "session/new")).toHaveLength(1);
   expect(acp<{ modelId: string }>(daemon, "session/set_model").map((p) => p.modelId)).toContain("gemini-4-carbon-medium");
-  expect(acp<{ modeId: string }>(daemon, "session/set_mode").map((p) => p.modeId)).toEqual(["accept-edits"]);
+  expect(acp<{ modeId: string }>(daemon, "session/set_mode").map((p) => p.modeId)).toEqual(["auto"]);
   const prompt = acp<{ prompt: Array<{ text: string }> }>(daemon, "session/prompt")[0]!;
   expect(prompt.prompt.at(-1)!.text).toContain(task.intent);
 
@@ -184,10 +257,10 @@ test("a Gemini session on agy acp streams, asks in the inbox, stops, switches mo
     await menu.getByRole("menuitemradio").filter({ hasText: new RegExp(`^${to}`, "i") }).first().click();
     await expect(head.getByRole("button", { name: to, exact: true })).toBeVisible();
   };
-  await pickMode("accept edits", "plan");
-  await expect.poll(() => acp<{ modeId: string }>(daemon, "session/set_mode").map((p) => p.modeId)).toEqual(["accept-edits", "plan"]);
+  await pickMode("auto", "plan");
+  await expect.poll(() => acp<{ modeId: string }>(daemon, "session/set_mode").map((p) => p.modeId)).toEqual(["auto", "plan"]);
   await pickMode("plan", "auto");
-  await expect.poll(() => acp<{ modeId: string }>(daemon, "session/set_mode").map((p) => p.modeId)).toEqual(["accept-edits", "plan", "auto"]);
+  await expect.poll(() => acp<{ modeId: string }>(daemon, "session/set_mode").map((p) => p.modeId)).toEqual(["auto", "plan", "auto"]);
 
   // In auto mode agy runs a safe command without asking, and the card says it auto-approved it.
   await composer.fill("AGY_AUTO check the tree");

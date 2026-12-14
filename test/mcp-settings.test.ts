@@ -541,6 +541,30 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     }
   });
 
+  await t.test("speaker overlay settings follow both previews and only the operator can expose spoken words", async () => {
+    const flags = ["voice-spoken-replies", "voice-speaker-overlay"] as const;
+    const saved = getVoiceConfig().spokenReplies;
+    try {
+      for (const id of flags) applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+      for (const setting of ["speakerOverlay", "liveCaptions"] as const) {
+        const key = "voice.spokenReplies." + setting;
+        for (const id of flags) {
+          applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+          await call(claude, { ...get, key }, "unknown_key");
+          applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+        }
+        setVoiceConfig({ spokenReplies: { [setting]: true } });
+        await call(claude, { ...get, key });
+        await call(claude, { ...set, key, value: false });
+        await call(claude, { ...set, key, value: true }, "protected", "Manage this setting in Settings > Voice.");
+        assert.equal(getVoiceConfig().spokenReplies[setting], false);
+      }
+    } finally {
+      setVoiceConfig({ spokenReplies: saved });
+      for (const id of flags) applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+    }
+  });
+
   await t.test("a session can turn the heard log off, and only the operator can turn it back on", async () => {
     const before = getVoiceConfig();
     assert.equal(before.heardLog, true);
@@ -751,7 +775,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     t.after(registry.onInspectorConfigChanged(() => signals.push(getInspectorConfig().enabled)));
     const operatorSave = async (mode: "dry-run" | "live") => {
       const response = await app.request("/api/inspector/config", {
-        method: "PUT", headers, body: JSON.stringify({ mode, enabled: false, repoAllowlist: [home] }),
+        method: "PUT", headers, body: JSON.stringify({ mode, enabled: false, repoAllowlist: [join(home, "inspected-repo")] }),
       });
       assert.equal(response.status, 200);
       return getInspectorConfig();

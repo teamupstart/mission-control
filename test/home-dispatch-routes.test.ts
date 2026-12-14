@@ -139,7 +139,7 @@ test("nothing headless is reachable with the flag off, and headless-mode is the 
   const registered = app.routes.filter((route) => route.path.startsWith("/dispatch") && route.method !== "ALL");
   assert.ok(registered.length >= HOME_DISPATCH_ROUTES.length);
   const registryModule = await import("../src/shared/feature-flag-registry.ts");
-  const headlessIds = registryModule.FEATURE_FLAGS.map((f) => f.id).filter((id) => /headless|dispatch/.test(id));
+  const headlessIds = registryModule.FEATURE_FLAGS.map((f) => f.id).filter((id) => /headless|dispatch|modv2/.test(id));
   assert.deepEqual(headlessIds, ["headless-mode"]);
   for (const route of registered) {
     for (const headers of [authed, loopback]) {
@@ -173,21 +173,16 @@ test("the inbox says whether Foreman is switched on and whether a worker leads i
   assert.deepEqual(await foreman(), { enabled: false, running: false });
 });
 
-test("the inbox reports whether the keyboard shortcuts flag is on, and follows a toggle on the next read", async () => {
+test("the inbox reports the keyboard shortcuts as on with headless-mode alone, and 404s with it off", async () => {
   setFlag(true);
-  const cli = { ...authed, "x-harness-surface": "cli" };
-  const shortcuts = async () => {
+  try {
+    const cli = { ...authed, "x-harness-surface": "cli" };
     const res = await app.request("/dispatch/inbox?repo=*", { headers: cli });
     assert.equal(res.status, 200);
-    return HomeDispatchInboxSchema.parse(await res.json()).keyboardShortcuts;
-  };
-  const set = (enabled: boolean) => assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "modv2-keys", enabled }).ok, true);
-  try {
-    set(false);
-    assert.equal(await shortcuts(), false);
-    set(true);
-    assert.equal(await shortcuts(), true);
+    assert.equal(HomeDispatchInboxSchema.parse(await res.json()).keyboardShortcuts, true);
+    setFlag(false);
+    assert.equal((await app.request("/dispatch/inbox?repo=*", { headers: cli })).status, 404);
   } finally {
-    set(false);
+    setFlag(false);
   }
 });

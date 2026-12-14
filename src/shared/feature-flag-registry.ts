@@ -1,24 +1,12 @@
 import { ENTERPRISE_PACKAGES_FLAG } from "./enterprise-packages.ts";
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
 import { VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
-import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
+import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPEAKER_OVERLAY_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
-/**
- * The one owner of the modv2 launcher's id: the first menu a fresh Claude Code session shows,
- * and the `start_dispatch` tool, in the modv2 plugin. The daemon offers the menu, and tells the
- * plugin it may register the tool, only while it is on. See `docs/headless-mode.md`.
- */
-export const MODV2_LAUNCHER_FLAG_ID = "modv2-launcher" as const;
-/**
- * The one owner of the modv2 keyboard shortcuts' id: the `ctrl+x` chords that open the pane, the
- * launcher, and a numbered session or resident, in the modv2 plugin. The daemon reports it in the
- * registration answer (`keyboardShortcuts`). See `docs/headless-mode.md`.
- */
-export const MODV2_KEYS_FLAG_ID = "modv2-keys" as const;
 
 /** The one owner of the session-awaiting flag id: the daemon gates and the dashboard import it. */
 
@@ -83,6 +71,13 @@ export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
 export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
 
 /**
+ * The one owner of the Background service preview's id: Settings > Setup may register the daemon and Foreman
+ * as login-started LaunchAgents. Opt-in. It gates only new installs from Settings; status, restart and
+ * removal never depend on it. See `docs/background-service.md`.
+ */
+export const BACKGROUND_SERVICE_FLAG_ID = "background-service" as const;
+
+/**
  * The one owner of the title-bar Inbox preview's id. An ordinary preview: Enable all, and so
  * Alpha updates, turns it on unless the operator stored an off for it; with Enable all off it
  * stays off until switched on. See `docs/attention-and-alerts.md#inbox-categories-preview`.
@@ -136,6 +131,14 @@ export const SESSION_SCOPED_SKILLS_FLAG_ID = "session-scoped-skills" as const;
  * Copilot itself can never switch it off. See `docs/copilot.md`.
  */
 export const COPILOT_FLAG_ID = "copilot" as const;
+
+/**
+ * The one owner of the Trusted folders preview's id. While it is on, `/api/trust/folders` can
+ * trust and stop trusting a whole folder: one validated entry in the Foreman, Workflows and
+ * GitHub Inspector allowlists. Off, the routes answer 404; a folder entry already stored is still
+ * honoured by the unchanged matcher. See `docs/configuration.md#trusted-folders-preview`.
+ */
+export const TRUSTED_FOLDERS_FLAG_ID = "trusted-folders" as const;
 
 export const FEATURE_FLAGS = [
   {
@@ -262,6 +265,15 @@ export const FEATURE_FLAGS = [
     keywords: ["worktrees", "pool", "slot", "dependencies", "layer", "ignored", "cleanup"],
   },
   {
+    id: BACKGROUND_SERVICE_FLAG_ID,
+    label: "Background service",
+    description: "Offer to run the daemon and Foreman as login-started background services, so headless mode works with the app closed.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can enable installing the background service from Settings.",
+    keywords: ["service", "launchd", "launchagent", "background", "login", "daemon", "foreman", "headless"],
+  },
+  {
     id: LEFTOVER_CHECKOUTS_FLAG_ID,
     label: "Leftover checkouts",
     description: "Review and remove worktree folders, orphaned checkouts and dead Git registrations nothing cleans up.",
@@ -343,24 +355,6 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Enables terminal dispatch authority.",
     keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod"],
-  },
-  {
-    id: MODV2_LAUNCHER_FLAG_ID,
-    label: "Claude Code launcher",
-    description:
-      "Shows a menu of Mission Control tasks when a Claude Code session starts, and lets Claude start one you ask for after you confirm it. Needs Headless mode and the mission-controller plugin.",
-    stage: "preview",
-    sessionSetting: "Changes how terminal sessions dispatch work.",
-    keywords: ["launcher", "menu", "terminal", "claude code", "dispatch", "plugin"],
-  },
-  {
-    id: MODV2_KEYS_FLAG_ID,
-    label: "Claude Code keyboard shortcuts",
-    description:
-      "Adds ctrl+x shortcuts to Claude Code that open the inbox pane, the launcher, and a running session or resident by its number. Needs Headless mode and the mission-controller plugin.",
-    stage: "preview",
-    sessionSetting: "Changes how terminal sessions open Mission Control work.",
-    keywords: ["keyboard", "shortcuts", "keybindings", "terminal", "claude code", "plugin", "sessions", "residents"],
   },
   {
     id: "task-shaping",
@@ -465,6 +459,14 @@ export const FEATURE_FLAGS = [
     keywords: ["voice", "replies", "inbox", "retention", "spoken", "reply", "written reply", "mark read", "play", "follow-up"],
   },
   {
+    id: VOICE_SPEAKER_OVERLAY_FLAG,
+    label: "Speaker overlay",
+    description: "Show who is speaking in the top right of the dashboard. Turn on live captions in Voice settings to see the spoken words. Requires Spoken inbox announcements.",
+    stage: "preview",
+    sessionSetting: "Enabling the overlay can display spoken replies on screen when captions are selected.",
+    keywords: ["voice", "spoken replies", "call sign", "live captions"],
+  },
+  {
     id: VOICE_ANSWER_LENGTH_FLAG,
     label: "Spoken answer length",
     description:
@@ -515,6 +517,14 @@ export const FEATURE_FLAGS = [
     sessionSetting: "read-write",
     keywords: ["setup", "tours", "walkthroughs", "gallery", "help"],
   },
+  {
+    id: TRUSTED_FOLDERS_FLAG_ID,
+    label: "Trusted folders",
+    description: "Trust a whole folder such as ~/code: every repository inside it, at any depth, gets Foreman, Workflows and GitHub Inspector. Never YOLO merges.",
+    stage: "preview",
+    sessionSetting: "Only the operator can turn on trusted folders, which grant repository trust.",
+    keywords: ["trust", "folder", "code", "workspace", "allowlist"],
+  },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 
 /** Append-only. Never reuse an id: an old stored choice could gate an unrelated feature. */
@@ -546,4 +556,6 @@ export const RETIRED_FEATURE_FLAG_IDS = [
   "orphaned-worktree-reclaim",
   "native-lease-auto-return",
   "terminal-task-quarantine-cleanup",
+  "modv2-launcher",
+  "modv2-keys",
 ] as const;

@@ -8,13 +8,21 @@ import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
 import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import type { WhatsNewAcknowledgment } from "@shared/whats-new.ts";
+import type {
+  TrustedFolderWriteResult,
+  TrustedFoldersView,
+  TrustedRepositoryOffer,
+  TrustedRepositoryWriteResult,
+} from "@shared/trusted-folders.ts";
+import { BACKGROUND_SERVICE_ROUTES, type BackgroundServiceRead } from "@shared/background-service.ts";
 import { HEADLESS_SETUP_ROUTES, type HeadlessSetupRead, type HeadlessSetupLine, type SetupStepId } from "@shared/headless-setup.ts";
 import type { HeardEntry, VoiceCard } from "@shared/voice-routing.ts";
 import type { HeardLogPage, HeardLogStatus } from "@shared/voice-heard-log.ts";
 import type { CallHoldList } from "@shared/voice-call-holds.ts";
 import { VOICE_PRACTICE_TOUR_ID, type VoicePracticeAgent, type VoicePracticeLeftover } from "@shared/voice-practice.ts";
 import { VOICE_DASHBOARD_CONFIRM_MS } from "@shared/voice-answers.ts";
-import type { VoiceConfig, VoiceConfigPatch, VoiceIndicatorId, VoiceInputDevice, VoiceModelState, VoiceProviderIntent, VoiceRevision, VoiceState } from "@shared/voice.ts";
+import type { VoiceConfig, VoiceConfigPatch, VoiceIndicatorId, VoiceInputDevice, VoiceModelState, VoicePlaybackWaitResponse, VoiceProviderIntent, VoiceRevision, VoiceState } from "@shared/voice.ts";
 import type { VoiceDecisionKeyReport, VoiceKeyProvider } from "@shared/voice-decide.ts";
 import {
   SHAPING_WRITE_ORDER_HEADER,
@@ -109,6 +117,7 @@ import type {
   ShippingConfigPatch,
   SetNote,
   UiConfig,
+  NamePromptAnswer,
   UiConfigPatch,
   UiConfigView,
   PipelinesConfigPatch,
@@ -470,6 +479,12 @@ export const startSetupService = (body: SetupServiceStartBody) =>
 /** The daemon's readiness rows, or null when the read failed or the flag is off. */
 /** `fresh` asks the daemon to forget its short-lived answers first, for a read that follows the person's own action. */
 export const fetchHeadlessSetup = (fresh = false) => fetchJson<HeadlessSetupRead>(HEADLESS_SETUP_ROUTES.readiness + (fresh ? "?fresh=1" : ""));
+/** The background service: not behind the headless-mode flag, so it can always be removed. */
+export const fetchBackgroundService = () => fetchJson<BackgroundServiceRead>(BACKGROUND_SERVICE_ROUTES.read);
+export const installBackgroundService = (replaceLegacy: boolean) =>
+  post<ActionResult & { message?: string }>(BACKGROUND_SERVICE_ROUTES.install, { consent: true, ...(replaceLegacy ? { replaceLegacy: true } : {}) });
+export const restartBackgroundService = () => post(BACKGROUND_SERVICE_ROUTES.restart, {});
+export const uninstallBackgroundService = () => post(BACKGROUND_SERVICE_ROUTES.uninstall, {});
 /** Write the `mctl` command shim. */
 export const installHeadlessShim = () => post(HEADLESS_SETUP_ROUTES.installShim, {});
 /** Run one `mctl setup` step. A failed step answers `ok: false` with its line's message. */
@@ -574,6 +589,10 @@ function keyWriteRequest({ revision, expiresAt, signal }: VoiceKeyWriteOptions) 
 /** Voice settings, or null while the `voice` flag is off (the route answers 404) or on a failed read. */
 export const fetchVoiceConfig = (signal?: AbortSignal) => fetchJson<VoiceDashboardSnapshot & { config: VoiceConfig }>("/api/voice/config",
   { signal, headers: { "x-voice-provider-revision": "read" } });
+/** The mute endpoint's read-only snapshot includes current listener progress. */
+export const fetchVoiceState = (signal: AbortSignal, whileSpeaking?: number) =>
+  fetchJsonWithSignal<{ state: VoiceState; waitReason?: VoicePlaybackWaitResponse["waitReason"] }>(
+    whileSpeaking === undefined ? "/api/voice/mute" : `/api/voice/mute?whileSpeaking=${whileSpeaking}`, signal);
 /** A card with an uncertain countdown only needs the daemon clock. Voice settings stay lazy. */
 export async function fetchVoiceCardTime(signal: AbortSignal, header = "X-Voice-Server-Time-Ms"): Promise<number | null> {
   try {
@@ -1178,6 +1197,56 @@ export async function resolveRepo(
   }
 }
 
+/** A trusted-folder route's answer: the view, or the daemon's refusal sentence and status. */
+export type TrustedFoldersResult<T> = { ok: true; view: T } | { ok: false; error: string; status?: number };
+
+async function trustedFoldersRequest<T>(
+  method: "GET" | "POST" | "DELETE",
+  body?: unknown,
+  url = "/api/trust/folders",
+): Promise<TrustedFoldersResult<T>> {
+  try {
+    const res = await actionFetch(url, body === undefined ? { method } : {
+      method,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const read = await res.json().then((data: T & { error?: string }) => ({ data }), () => null);
+    if (!res.ok) return { ok: false, error: read?.data?.error ?? `HTTP ${res.status}`, status: res.status };
+    // A success whose body cannot be read is not a view: never hand back `{}` as one.
+    if (!read || read.data === null || typeof read.data !== "object") {
+      return { ok: false, error: "The daemon's answer could not be read.", status: res.status };
+    }
+    return { ok: true, view: read.data };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** Every trusted folder and the repositories it covers (`trusted-folders` preview). */
+export const fetchTrustedFolders = () => trustedFoldersRequest<TrustedFoldersView>("GET");
+
+/**
+ * Trust a folder for Foreman, Workflows and GitHub Inspector, and index it when nothing indexed
+ * covers it. A folder that cannot be indexed is refused, with nothing written.
+ */
+export const trustFolder = (path: string) => trustedFoldersRequest<TrustedFolderWriteResult>("POST", { path });
+
+/** Stop trusting a folder; `keepRepositories` first gives each covered repository its own grants. */
+export const untrustFolder = (path: string, options: { keepRepositories?: boolean } = {}) =>
+  trustedFoldersRequest<TrustedFolderWriteResult>("DELETE", { path, ...options });
+
+/**
+ * What the Dispatch trust card may offer for one repository: which of Foreman, Workflows and
+ * GitHub Inspector already cover it, and the trusted folder the daemon would accept for it.
+ */
+export const fetchRepositoryTrustOffer = (path: string) =>
+  trustedFoldersRequest<TrustedRepositoryOffer>("GET", undefined, `/api/trust/repositories?path=${encodeURIComponent(path)}`);
+
+/** Trust one repository for Foreman, Workflows and GitHub Inspector, the Add repositories set. */
+export const trustRepository = (path: string) =>
+  trustedFoldersRequest<TrustedRepositoryWriteResult>("POST", { path }, "/api/trust/repositories");
+
 /** What accepting a goal's objective answered: the full record, or the refusal. */
 export type AcceptGoalResult =
   | { ok: true; goal: SessionGoal }
@@ -1567,6 +1636,8 @@ export const VOICE_PRACTICE_REQUEST_MS = 60_000;
  * button disabled.
  */
 export const PRACTICE_CALL_SIGN_REQUEST_MS = 30_000;
+
+const WHATS_NEW_ACK_TIMEOUT_MS = 5_000;
 
 function voiceSpeechRequestOptions(cancel?: AbortSignal): { signal: AbortSignal } {
   const deadline = AbortSignal.timeout(5000);
@@ -3084,8 +3155,14 @@ export const api = {
   // --- Dashboard UI preferences (layout, keybindings, alerts, rich text) ---
   setSessionSettingsAccess: (input: import("@shared/session-control-authorization.ts").SessionSettingsAuthorization, signal: AbortSignal) =>
     put("/api/session-settings-access", input, { signal }),
-  setUiConfig: (cfg: UiConfigPatch, signal?: AbortSignal) => put(`/api/ui/config`, cfg, { signal }),
+  setUiConfig: (cfg: UiConfigPatch, signal?: AbortSignal) => put<ActionResult & Partial<UiConfigView>>(`/api/ui/config`, cfg, { signal }),
+  answerNamePrompt: (answer: NamePromptAnswer, signal: AbortSignal) =>
+    put<ActionResult & Partial<UiConfigView>>("/api/ui/name-prompt", answer, { signal }),
   setCostConfig: (cfg: CostConfigPatch) => put(`/api/cost/config`, cfg),
+
+  acknowledgeWhatsNew: (id: string) =>
+    post<ActionResult & Partial<WhatsNewAcknowledgment>>(`/api/whats-new/${encodeURIComponent(id)}/ack`,
+      undefined, { signal: AbortSignal.timeout(WHATS_NEW_ACK_TIMEOUT_MS) }),
 
   // --- First-run setup reminder ---
   dismissSetupBanner: (snapshotToken: string, acknowledged: SetupRowId[]) =>

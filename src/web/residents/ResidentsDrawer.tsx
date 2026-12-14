@@ -484,7 +484,7 @@ function ResidentDrawerCard({ entry, selected, collapsed, onSelect, onOpen, onOp
           {session && <RepoGroupCaret />}
         </button>
       </Tooltip>
-      <ResidentFallbackChip fallback={run.fallback} />
+      <ResidentFallbackChip fallback={run.fallback} problem={run.fallbackProblem} />
       {session ? (
         <ResidentDrawerCardBody
           session={session}

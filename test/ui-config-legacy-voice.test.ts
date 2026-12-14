@@ -36,15 +36,26 @@ Object.defineProperty(globalThis, "fetch", {
   },
 });
 
-const { hydrateUiConfig, uiConfig, uiConfigHydrated } = await import("../src/web/lib/uiConfig.ts");
+const { hydrateUiConfig, uiConfig, uiConfigHydrated, updateUiConfig } = await import("../src/web/lib/uiConfig.ts");
 
-test("legacy settings are adopted with a patch that does not name voice", async () => {
+test("legacy settings adoption leaves voice and name onboarding to the daemon", async () => {
   await hydrateUiConfig();
   assert.equal(writes.length, 1);
   assert.equal("voice" in writes[0]!, false, "the adoption patch leaves voice out");
+  assert.equal("operatorName" in writes[0]!, false);
+  assert.equal("namePromptSeen" in writes[0]!, false);
   assert.equal(writes[0]!.layout, "board");
   assert.equal(writes[0]!.richText, false);
   assert.equal(uiConfigHydrated(), true, "the adoption succeeded");
   assert.equal(timers.length, 0, "and no retry was scheduled");
   assert.deepEqual(uiConfig().voice, { confirmation: "pill", indicators: ["status-line"] }, "this window keeps its own voice value");
+});
+
+test("a copied config cannot optimistically change the prompt acknowledgement", async () => {
+  const before = uiConfig();
+  const count = writes.length;
+  const snapshot = { ...before, namePromptSeen: !before.namePromptSeen };
+  assert.equal(await updateUiConfig(snapshot), false);
+  assert.equal(uiConfig(), before);
+  assert.equal(writes.length, count);
 });

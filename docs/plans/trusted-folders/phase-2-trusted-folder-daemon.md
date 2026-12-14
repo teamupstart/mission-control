@@ -78,12 +78,17 @@ tracking (phase 5), seeding defaults (phase 6), any change to `src/shared/allowl
      list and write nothing, so the folder is never left trusted for some subsystems and not
      others. Only then append to each list that lacks it, in one synchronous pass with no await.
      Idempotent. If no indexed root covers the folder and the index is config-managed, add it to the
-     indexed directories; if the index is full or environment-managed, trust anyway and return
-     `indexWarning`.
+     indexed directories. Superseded by the decision recorded in plan.md under "Later decisions":
+     a folder that cannot be indexed (the index is full, or the environment sets it without
+     covering the folder) is refused and nothing is written; `indexWarning` stays in the write
+     result and is always null.
    - `untrustFolder(path, { keepRepositories })`: with `keepRepositories`, first compute every
      covered repository's own entry that each list would gain, and check every list against the
-     cap with the folder entry still counted; if one would pass it, refuse before any write. Then,
-     in one synchronous pass, append those entries and remove the folder entry from all three.
+     cap as it will be stored, with the folder entry removed and those entries added; if one would
+     pass it, refuse before any write. Then, in one synchronous pass, append those entries and
+     remove the folder entry from all three. (Changed in review from counting the folder entry as
+     well: each list is replaced whole, so only its final size matters, and counting the folder
+     refused a full list that swaps its folder for one repository and stays at 500.)
 5. **Routes** `src/server/trust/folder-routes.ts`, `registerTrustedFolderRoutes(app, deps)`, every
    route behind `requireFeature(TRUSTED_FOLDERS_FLAG_ID)`, using the dashboard's action token like
    the other config writes: `GET /api/trust/folders`, `POST` (add), `DELETE` (remove, body schema
@@ -116,7 +121,8 @@ are still honored by the unchanged matcher, as today. Add the routes to
   root, a repository root, a bare repository, a missing path, a relative path); a plain folder
   inside a parent work tree is accepted; the 500 cap with one list full refuses and leaves all three
   lists unchanged; `keepRepositories` that would overflow a list refuses and leaves all three lists
-  and the folder entry unchanged; environment-managed index gives `indexWarning`; remove with and
+  and the folder entry unchanged; an environment-managed index that does not cover the folder, and
+  a full index, refuse it (superseded from `indexWarning`; see plan.md "Later decisions"); remove with and
   without `keepRepositories`; the view's `drift`, `unsafe` and `coveredRepos`;
   `settings_config_changed` is emitted.
 - Extend the existing config-route tests with the broad-entry refusal.

@@ -1,7 +1,7 @@
 import { dirname, join } from "node:path";
 import { stateDir } from "../../shared/harness-runtime.mjs";
 import { askAloudPossible, focusLinePossible, resolveSpeechVoice, type VoiceSpeechCatalog } from "@shared/voice-speech.ts";
-import { boundedSpokenLine, speakerCallSign, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { boundedSpokenLine, speakerCallSign, SPEAKER_OVERLAY_FLAGS, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VoiceSpeechManager, type AnnouncementJob, type VoiceSynthesizer } from "./speech.ts";
 import { CallHoldQueue, databaseCallHoldStore, memoryCallHoldStore, type CallHoldStore, type HeldLinePlayer } from "./call-holds.ts";
 import { speakerStore } from "./speakers.ts";
@@ -169,6 +169,8 @@ export class VoiceStateStore {
   private pushToTalkSession?: string;
   private lastMode: VoiceState["mode"] = "off";
   private modeRevision = 0;
+  private lastOverlayCaptions?: boolean;
+  private overlaySettingsRevision = 0;
   private hello: { at: number; ownerId: string | null; speechInstance?: string; captureProof?: { pid: number; offset: number }; hello: VoiceListenerHello; formActivity: boolean } | null = null;
   /** The latest hello refused for its protocol version, which the `listener` capability names. */
   private refused: { at: number; reason: string } | null = null;
@@ -362,6 +364,10 @@ export class VoiceStateStore {
     });
   }
 
+  private speakerName(announcement: AnnouncementJob): string {
+    return speakerCallSign(announcement.speaker, this.rosterSource?.() ?? []) ?? announcement.speakerName ?? "An agent";
+  }
+
   /**
    * Keep an announcement the call silenced, in the words it would have spoken. Only a line that
    * would have played now is kept: one its producer no longer wants (stale, muted, switched off)
@@ -377,7 +383,7 @@ export class VoiceStateStore {
     if (!announcement.valid(alreadyDelivered)) return false;
     const text = boundedSpokenLine(announcement.render());
     if (text === null) return false;
-    const name = speakerCallSign(announcement.speaker, this.rosterSource?.() ?? []) ?? announcement.speakerName ?? "An agent";
+    const name = this.speakerName(announcement);
     this.callHolds.hold({ speaker: announcement.speaker, name, voiceId: announcement.voice.id,
       kind: announcement.kind, text });
     return true;
@@ -724,8 +730,10 @@ export class VoiceStateStore {
   directiveFor(instance?: string, state = this.state()): VoiceListenerDirective {
     const speak = this.manager?.speak(instance);
     const base = this.directive(state);
-    return speak && ("stop" in speak || !this.capturePausePending)
-      ? { ...base, speak, revision: this.lastDirective!.holderRevision } : base;
+    if (!speak || (!("stop" in speak) && this.capturePausePending)) return base;
+    // Wake the holder on a mid-part opt-in without changing the capture grant.
+    const timing = state.speech.overlay?.current?.caption?.jobId === speak.id;
+    return { ...base, speak, revision: this.lastDirective!.holderRevision + (timing ? ":timings" : "") };
   }
 
   /** Older listeners submit the poll revision. Timing edits share one capture grant until capture is revoked. */
@@ -1050,6 +1058,13 @@ export class VoiceStateStore {
     const resolved = blocked ? { voice: null, reason: blocked.reason } : resolveSpeechVoice(config, catalog);
     capabilities["speech-output"] = blocked ?? (resolved.voice ? { available: true, reason: null }
       : { available: false, code: "speech_voice_unavailable", reason: resolved.reason });
+    const overlay = config.spokenReplies.speakerOverlay && SPEAKER_OVERLAY_FLAGS.every(id => this.deps.enabled(id))
+      ? manager.speakerOverlay(config.spokenReplies.liveCaptions, line => this.speakerName(line)) : undefined;
+    // The effective setting has three values: hidden, call sign only, or captioned.
+    if (overlay?.captions !== this.lastOverlayCaptions) {
+      this.lastOverlayCaptions = overlay?.captions;
+      this.overlaySettingsRevision++;
+    }
     const live = manager.live;
     const job = live ? { id: live.id, purpose: live.purpose, state: live.state, cardId: live.cardId } : null;
     const dedicated = config.listeningMode === "push-to-talk";
@@ -1101,7 +1116,8 @@ export class VoiceStateStore {
       ...(this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG) && { callHold: this.callHolds.summary() }),
       muted: config.muted,
       mode,
-      speech: { ...resolved, job, lastAudition: manager.lastAudition, catalog, model },
+      speech: { ...resolved, job, overlaySettingsRevision: this.overlaySettingsRevision, ...(overlay && { overlay }),
+        lastAudition: manager.lastAudition, catalog, model },
       modeVersion: { source: this.source, revision: this.modeRevision },
       reasons,
       capabilities,

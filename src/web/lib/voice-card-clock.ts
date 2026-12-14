@@ -9,7 +9,8 @@ export type VoiceCardRetention = "reading" | "in-use" | "hidden-feedback";
 
 type Estimate = { offset: number; uncertain: boolean; receivedAt: number };
 
-/** Bounds on the browser's monotonic time minus daemon wall time. Request travel time
+/** Bounds on the browser's monotonic time minus daemon time. Use one instance per
+ * daemon clock (wall or monotonic). Request travel time
  * and response travel time are both unknown. Intersect samples from independent requests. */
 export class VoiceCardClock {
   private lower = -Infinity;
@@ -72,7 +73,7 @@ export type VoiceClockSample = { sent: number; received: number; stamp: number }
 /** Narrow a usable but wide calibration in the background. `sampled` runs after each sample,
  * so the caller can re-report a focus observation whose bounds this clock just narrowed. */
 export async function refineVoiceCardClock(clock: VoiceCardClock, sample: () => Promise<VoiceClockSample | null>,
-  sampled: () => void, signal: AbortSignal, delays = VOICE_CARD_CLOCK_REFINE_DELAYS_MS): Promise<void> {
+  sampled: (estimate: Estimate) => void, signal: AbortSignal, delays = VOICE_CARD_CLOCK_REFINE_DELAYS_MS): Promise<void> {
   for (const delay of delays) {
     if (signal.aborted || clock.width <= VOICE_CARD_CLOCK_TIGHT_MS) return;
     if (delay > 0) await new Promise<void>(resolve => {
@@ -86,8 +87,7 @@ export async function refineVoiceCardClock(clock: VoiceCardClock, sample: () => 
     });
     const result = signal.aborted ? null : await sample();
     if (!result || signal.aborted) continue;
-    clock.observe(result.sent, result.received, result.stamp, result.stamp);
-    sampled();
+    sampled(clock.observe(result.sent, result.received, result.stamp, result.stamp));
   }
 }
 

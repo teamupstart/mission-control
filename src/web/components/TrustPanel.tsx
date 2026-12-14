@@ -1,10 +1,11 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import type { ForemanState } from "../useForeman.ts";
 import type { InspectorState } from "../useInspector.ts";
 import type { ShippingState } from "../useShipping.ts";
 import type { WorkflowSettingsState } from "../useWorkflowSettings.ts";
 import { useUiConfig, updateUiConfig } from "../lib/uiConfig.ts";
-import { fetchRepos, resolveRepo } from "../lib/api.ts";
+import { resolveRepo } from "../lib/api.ts";
+import { useIndexedRepos } from "../useIndexedRepos.ts";
 import {
   addRepositoriesPatch,
   candidateRepos,
@@ -174,8 +175,12 @@ export function TrustPanel({
   const matrixTourRef = useTourTargetRef<HTMLDivElement>("setup:trust-matrix");
   const addTourRef = useTourTargetRef<HTMLDivElement>("setup:trust-add");
   const ui = useUiConfig();
-  /** The workspace's repositories, or null until the first read lands. */
-  const [repos, setRepos] = useState<string[] | null>(null);
+  /**
+   * The workspace's repositories, or null until the first read lands. Kept current while the
+   * page is open: a repository cloned with Settings on screen appears when the window regains
+   * focus, without leaving the page.
+   */
+  const { repos } = useIndexedRepos();
   /** The add pane's search over repositories not yet in the matrix. */
   const [pickQuery, setPickQuery] = useState("");
   /** Picked repositories, kept across searches so a batch can be built from several. */
@@ -188,11 +193,6 @@ export function TrustPanel({
   const [recent, setRecent] = useState<ReadonlySet<string>>(() => new Set());
   const [adding, setAdding] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
-
-  // The workspace's git repos, for the add picker - same source the four panels used.
-  useEffect(() => {
-    void fetchRepos().then(setRepos);
-  }, []);
 
   const foremanList = foreman.config?.repoAllowlist ?? [];
   const workflowsList = workflows.config?.repoAllowlist ?? [];

@@ -12,6 +12,8 @@ import {
   followSpokenConversationKey, prepareSpokenTranscript, reserveSpokenHandoff,
   SPOKEN_TRANSCRIPT_CHANGED, SpokenTranscriptChanged, SpokenTranscriptUnavailable, type PreparedSpokenTranscript,
 } from "./delivery-ledgers.ts";
+import { getUiConfig } from "./ui-config.ts";
+import { ConversationMode, type ConversationTransition } from "./voice/conversation-guidance.ts";
 import { markOperatorRequest, operatorAnswerLevel, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_TURN_PREFIX, openQuestionsNote, spokenMessageText } from "@shared/voice-delivery.ts";
@@ -187,6 +189,7 @@ interface SteerReceiptScan {
 interface PickupCandidate {
   sessionId: string;
   turn: PendingTurn;
+  transition: ConversationTransition | undefined;
   boundaryAt: number;
   generation: number;
   spokenReservationId: string | null;
@@ -315,6 +318,7 @@ function confirmReviewSend(noteKey: string, id: string, options: Parameters<type
 
 export class PendingTurnManager {
   private readonly deps: PendingTurnDeps;
+  private readonly conversation = new ConversationMode(() => getUiConfig(false).operatorName);
   private readonly draining = new Set<string>();
   /** After-work turns a delivery guard held back because their launch could not be checked. */
   private readonly unverifiedAfterWork = new Set<string>();
@@ -821,7 +825,9 @@ export class PendingTurnManager {
       }
       return;
     }
+    if (event.type === "voice_state" && event.state.mode === "off") this.conversation.clear();
     if (event.type === "session_remove") {
+      this.conversation.clear(event.id);
       const key = this.knownKeys.get(event.id);
       this.knownKeys.delete(event.id);
       if (key) {
@@ -850,6 +856,7 @@ export class PendingTurnManager {
       }
     }
     if (event.type === "feature_flags") {
+      if (!featureEnabled("voice") || !featureEnabled(VOICE_SPOKEN_REPLIES_FLAG)) this.conversation.clear();
       for (const session of this.registry.liveSessions()) {
         if (!session.pendingTurns.some(row => row.spokenWords !== undefined)) continue;
         // Disabling Voice cleared the receipts. A held turn can outlive its call sign.
@@ -879,6 +886,7 @@ export class PendingTurnManager {
       }
     }
     if (previousKey && previousKey !== key) {
+      if (previousKey !== session.id) this.conversation.clear(session.id);
       this.registry.moveSteeredTurns(previousKey, key);
       // Review deliveries follow a session id becoming its native key, never a `/clear`.
       followNativeConversationKey(session.id, previousKey, key);
@@ -1289,10 +1297,18 @@ export class PendingTurnManager {
       // first line. An owed restatement rides on the operator's next message instead.
       const preface = daemonAuthorOf(turn) || isReviewMessageTurn(turn) ? null : this.deps.prefaceTurn(session, turn.id);
       if (preface !== null) turn = { ...turn, operatorWords: turn.operatorWords ?? turn.spokenWords ?? turn.text, text: `${preface}\n\n${turn.text}` };
+      let transition: ConversationTransition | undefined;
       this.registry.refreshPendingTurns(key);
       try {
         if (next.action === "interrupt") await this.interruptAndWait(session, turn);
         if (operatorRequest) {
+          // Spoken turns queue until idle. Resolve guidance at delivery time, then
+          // fingerprint the final text used by both SDK and terminal delivery.
+          if (turn.spokenWords !== undefined) {
+            const conversation = this.conversation.prepare(session.id, turn.spokenWords, turn.text);
+            turn = { ...turn, text: conversation.text };
+            transition = conversation.transition;
+          }
           const transcript = this.deps.messagesFor(session);
           const snapshot = transcript?.read.snapshot?.(transcript.path);
           anchorOperatorRequest(turn.id, turn.revision, snapshot?.fileId ?? null, snapshot?.size ?? 0, injectionFingerprint(turn.text));
@@ -1317,8 +1333,8 @@ export class PendingTurnManager {
           }
         }
       }
-      if (session.runtime === "sdk") await this.deliverSdk(session, turn, next.action === "steer", prepared);
-      else await this.deliverTerminal(session, turn, prepared);
+      if (session.runtime === "sdk") await this.deliverSdk(session, turn, next.action === "steer", transition, prepared);
+      else await this.deliverTerminal(session, turn, transition, prepared);
     } finally {
       this.draining.delete(key);
       // Steering may leave state unchanged, and a fast terminal turn may finish before
@@ -1484,7 +1500,8 @@ export class PendingTurnManager {
     return this.registry.operatorReplyIdentity(session.id);
   }
 
-  private async deliverSdk(session: Session, turn: ClaimedPendingTurn, steer: boolean, prepared?: PreparedSpokenTranscript): Promise<void> {
+  private async deliverSdk(session: Session, turn: ClaimedPendingTurn, steer: boolean,
+    transition: ConversationTransition | undefined, prepared?: PreparedSpokenTranscript): Promise<void> {
     // Whose words these are, said BEFORE the send, because the prompt hook can report them back
     // while the send is still in flight (see `reserveInjection`). First of all, so one refused
     // for its attribution leaves nothing else to undo. The operator's own words are always the
@@ -1612,7 +1629,7 @@ export class PendingTurnManager {
           });
         }
         const reservationId = outboxSend.kind === "spoken" ? outboxSend.reservationId : null;
-        const publish = () => this.journalDelivered(session.id, turn, generation);
+        const publish = this.deliveryConfirmation(session.id, turn, generation, transition);
         const retirement = this.retireDelivered(session.id, turn, reservationId, callerIdentity, turn.spokenWords !== undefined ? publish : undefined);
         if (retirement === "stale" && reservationId !== null) return;
         // Accepted into the running turn is not read: the agent takes it at its next step
@@ -1675,7 +1692,8 @@ export class PendingTurnManager {
     }
   }
 
-  private async deliverTerminal(session: Session, turn: ClaimedPendingTurn, prepared?: PreparedSpokenTranscript): Promise<void> {
+  private async deliverTerminal(session: Session, turn: ClaimedPendingTurn,
+    transition: ConversationTransition | undefined, prepared?: PreparedSpokenTranscript): Promise<void> {
     // Whose words these are, said first and withdrawn as `deliverSdk` does.
     const author = daemonAuthorOf(turn);
     const announced = this.announceTurn(session, turn, author);
@@ -1717,6 +1735,7 @@ export class PendingTurnManager {
         this.pickup.set(turn.noteKey, {
           sessionId: session.id,
           turn,
+          transition,
           boundaryAt: this.deps.now(),
           generation,
           callerIdentity: this.operatorCallerIdentity(current, turn),
@@ -2047,7 +2066,7 @@ export class PendingTurnManager {
       activityObservedAt: candidate.pickupObservedAt,
     });
     this.pickup.delete(turn.noteKey);
-    const publish = () => this.journalDelivered(sessionId, turn, candidate.generation);
+    const publish = this.deliveryConfirmation(sessionId, turn, candidate.generation, candidate.transition);
     this.retireDelivered(sessionId, turn, candidate.spokenReservationId, candidate.callerIdentity, turn.spokenWords !== undefined ? publish : undefined);
     if (turn.spokenWords === undefined) publish();
     this.registry.refreshPendingTurns(turn.noteKey);
@@ -2112,6 +2131,14 @@ export class PendingTurnManager {
     if (failures > 0 || retiredKey !== turn.noteKey) this.registry.refreshPendingTurns(retiredKey);
     onCommit?.();
     return "committed";
+  }
+
+  private deliveryConfirmation(sessionId: string, turn: PendingTurn & { operatorWords?: string }, generation: number,
+    transition: ConversationTransition | undefined): () => void {
+    return () => {
+      if (transition && this.registry.getSession(sessionId)) this.conversation.delivered(transition);
+      this.journalDelivered(sessionId, turn, generation);
+    };
   }
 
   /**

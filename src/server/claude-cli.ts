@@ -1,3 +1,4 @@
+import { FORM_RUN_REPLY_LIMIT, PRIVATE_CLAUDE_SETTINGS, privateClaudeFailure, privateFormFailure, type FormSubscriptionAccount } from "./llm/form-subscription.ts";
 import { claudeInitVersion } from "./harness/claude/envelope.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -192,8 +193,9 @@ async function runClaudeRaw(
   prompt: string,
   opts: ClaudeRunOptions,
   outputFormat: ClaudeOutputFormat,
+  form?: FormSubscriptionAccount,
 ): Promise<{ stdout: string; envelope: Record<string, unknown> | null; cliVersion?: string }> {
-  const executable = await locateExecutable("claude");
+  const executable = form ? { path: form.executable } : await locateExecutable("claude");
   if (!executable) throw new Error('agent binary "claude" not found in the executable environment');
   return await new Promise((resolve, reject) => {
     let images: ReturnType<typeof validateLlmImages>;
@@ -251,6 +253,8 @@ async function runClaudeRaw(
     // `cwd` writes outside what that sweep walks, which is a gap in the pruner rather
     // than an argument for this flag.)
     const args = ["-p", "--output-format", outputFormat];
+    if (form) args.push("--no-session-persistence", "--setting-sources", "", "--strict-mcp-config",
+      "--disable-slash-commands", "--no-chrome", "--max-turns", "3", "--settings", PRIVATE_CLAUDE_SETTINGS);
     if (opts.reviewResumeId) args.push("--resume", opts.reviewResumeId);
     // Claude Code requires verbose mode when stream-json is used with `-p`. The stream provides tool events or
     // the CLI version for review corrections. Ordinary text callers retain the
@@ -267,7 +271,7 @@ async function runClaudeRaw(
     if (opts.effort) args.push(...(capabilitiesFor("claude").effort?.launchArgs(opts.effort) ?? []));
     if (opts.settings) args.push("--settings", opts.settings);
     if (opts.systemPrompt !== undefined) args.push("--system-prompt", opts.systemPrompt);
-    const env = headlessEnv();
+    const env = form ? { ...form.env } : headlessEnv();
     if (!namesClaudeAiConnectorTool(opts.tools)) env[CLAUDE_AI_CONNECTORS_ENV] = "false";
     // The CLI reads this before any settings layer, and zero turns extended thinking off.
     if (opts.thinking === "off") env.MAX_THINKING_TOKENS = "0";
@@ -318,8 +322,21 @@ async function runClaudeRaw(
     // stream's own StringDecoder, which holds the partial bytes until the rest lands.
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (d: string) => (out += d));
-    child.stderr.on("data", (d: string) => (err += d));
+    const cap = () => {
+      if (!form || Buffer.byteLength(out) + Buffer.byteLength(err) <= FORM_RUN_REPLY_LIMIT) return;
+      processLifetime.killTree(child);
+      if (done()) reject(new Error("Form subscription reply exceeds the limit"));
+    };
+    child.stdout.on("data", (d: string) => {
+      if (settled) return;
+      out += d;
+      cap();
+    });
+    child.stderr.on("data", (d: string) => {
+      if (settled) return;
+      err += d;
+      cap();
+    });
     child.on("error", (e) => {
       if (done()) reject(e);
     });
@@ -331,6 +348,10 @@ async function runClaudeRaw(
       for (const frame of frames) {
         const parsed = parseReplyObject(frame);
         if (!parsed) continue;
+        if (form && parsed.is_error === true) {
+          reject(privateClaudeFailure(parsed));
+          return;
+        }
         const failure = claudeProviderFailure(parsed);
         if (failure) {
           reject(failure);
@@ -340,7 +361,7 @@ async function runClaudeRaw(
         cliVersion ??= claudeInitVersion(parsed);
       }
       if (code === 0) resolve({ stdout: out, envelope, cliVersion });
-      else reject(new Error(`claude exited ${code}: ${err.slice(0, 300)}`));
+      else reject(form ? privateFormFailure(err) : new Error(`claude exited ${code}: ${err.slice(0, 300)}`));
     });
     // `child.on("error")` above is the ChildProcess's (spawn failures); stdin is a
     // separate Writable, and an unhandled `error` on it THROWS - taking the caller's
@@ -371,9 +392,9 @@ async function runClaudeRaw(
   });
 }
 
-export function runClaudePrint(prompt: string, opts: ClaudeRunOptions = {}) {
+export function runClaudePrint(prompt: string, opts: ClaudeRunOptions = {}, form?: FormSubscriptionAccount) {
   // The init frame identifies how this executable accounts for resumed usage.
-  return runClaudeRaw(prompt, opts, opts.reviewResumeId ? "stream-json" : "json");
+  return runClaudeRaw(prompt, opts, opts.reviewResumeId ? "stream-json" : "json", form);
 }
 
 export async function runClaudeText(prompt: string, opts: ClaudeRunOptions = {}): Promise<string> {

@@ -12,6 +12,7 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const {
   "POST /voice/listener/form-activity": formActivity,
   "POST /voice/listener/form-coverage": formCoverage,
+  "POST /api/voice/forms": formExchange,
   ...oracle
 } = JSON.parse(readFileSync(join(root, "test/fixtures/route-surface.json"), "utf8")) as Record<string, string>;
 
@@ -40,10 +41,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `POST /dispatch/residents/profiles` for `mctl resident create`.
   assert.equal(dispatch.length, 24);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
-  // Pin the two private capture additions explicitly so the historical digest still checks all other routes.
+  // Pin the private capture and form routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
   assert.equal(formActivity, voiceDisabled, "POST /voice/listener/form-activity");
   assert.equal(formCoverage, voiceDisabled, "POST /voice/listener/form-coverage");
+  assert.equal(formExchange, voiceDisabled, "POST /api/voice/forms");
   // The entries outside /dispatch include the 418 `main` records, plus the four flag-gated routes
   // of task shaping (the three /api/shaping routes, refreshed when one last changed, and
   // `GET /api/tasks/:id/shaping`), the three flag-gated session control request routes

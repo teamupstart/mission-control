@@ -1296,8 +1296,12 @@ export const untrustFolder = (path: string, options: { keepRepositories?: boolea
  * What the Dispatch trust card may offer for one repository: which of Foreman, Workflows and
  * GitHub Inspector already cover it, and the trusted folder the daemon would accept for it.
  */
-export const fetchRepositoryTrustOffer = (path: string) =>
-  trustedFoldersRequest<TrustedRepositoryOffer>("GET", undefined, `/api/trust/repositories?path=${encodeURIComponent(path)}`);
+export const fetchRepositoryTrustOffer = (path: string, options: { fresh?: boolean } = {}) =>
+  trustedFoldersRequest<TrustedRepositoryOffer>(
+    "GET",
+    undefined,
+    `/api/trust/repositories?path=${encodeURIComponent(path)}${options.fresh ? "&fresh=1" : ""}`,
+  );
 
 /** Trust one repository for Foreman, Workflows and GitHub Inspector, the Add repositories set. */
 export const trustRepository = (path: string) =>

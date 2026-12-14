@@ -24,7 +24,7 @@ const SIDEKICK_ID = "builtin:sidekick";
 const CHIP = "On fallback: GPT-5.6 Terra, Claude Code usage limit";
 const USAGE_LIMIT_TURN = "E2E_CLAUDE_USAGE_LIMIT";
 const SIDEKICK_PREVIEW_SETTINGS = {
-  mcp: { nativeSources: "pinned" },
+  mcp: { nativeSources: "all" },
   execution: { fallback: { agent: "codex", model: "gpt-6.1-terra", effort: "xhigh" } },
 };
 
@@ -75,7 +75,7 @@ async function openResident(page: Page, name = NAME): Promise<void> {
 // Model a native Claude workspace sandbox compatible with the Codex fallback.
 test.use({ daemonEnv: { MC_E2E_RESIDENT_WORKSPACE: "1" } });
 
-test("startup publishes the pinned Terra Sidekick when the fallback preview was already enabled", async ({ daemon }) => {
+test("startup keeps native sources for Terra Sidekick when the fallback preview was already enabled", async ({ daemon }) => {
   const before = (await residentProfiles(daemon)).find(({ id }) => id === SIDEKICK_ID)!;
   expect(before.settings.mcp.nativeSources).toBe("all");
 
@@ -91,46 +91,63 @@ test("startup publishes the pinned Terra Sidekick when the fallback preview was 
   // This first read is from the new Registry and precedes any live flag changes.
   const firstPublished = await residentProfiles(daemon);
   expect(firstPublished.find(({ id }) => id === SIDEKICK_ID)).toMatchObject({
-    revision: before.revision + 1,
+    revision: before.revision,
     settings: SIDEKICK_PREVIEW_SETTINGS,
   });
 });
 
-test("a failed Sidekick preview reconciliation keeps the catalog and retries on the next flag change", async ({ daemon, dashboard: page }) => {
-  const before = await residentProfiles(daemon);
-  const sidekick = before.find(({ id }) => id === SIDEKICK_ID)!;
+test("a failed startup reconciliation retries on a flag change and publishes native defaults without restarting", async ({ daemon, dashboard: page }) => {
+  const before = (await residentProfiles(daemon)).find(({ id }) => id === SIDEKICK_ID)!;
+  // Discard the dashboard's snapshot before seeding the older release's revision.
+  await page.goto("about:blank");
+  await daemon.shutdown();
+  withDaemonDb(daemon, db => db.exec(`
+    UPDATE resident_profile_revisions SET settings_json = json_set(settings_json, '$.mcp.nativeSources', 'pinned')
+      WHERE profile_id IN ('builtin:sidekick', 'builtin:agent-shepherd', 'builtin:copilot');
+    CREATE TRIGGER refuse_native_upgrade BEFORE INSERT ON resident_profile_revisions
+      WHEN NEW.profile_id = 'builtin:sidekick'
+      BEGIN SELECT RAISE(ABORT, 'fixture rejected the native upgrade'); END;
+  `));
+  await daemon.restart();
+  await expect.poll(() => daemon.readLog()).toContain("fixture rejected the native upgrade");
+  expect((await residentProfiles(daemon)).find(({ id }) => id === SIDEKICK_ID)).toMatchObject({
+    revision: before.revision, settings: { mcp: { nativeSources: "pinned" } },
+  });
   await page.goto(`${daemon.baseURL}/#/residents/${encodeURIComponent(SIDEKICK_ID)}`);
   const profile = page.getByRole("region", { name: "Resident profile Sidekick" });
   const sources = profile.getByRole("region", { name: "MCP servers" });
-  const allNative = sources.getByRole("radio", { name: "All native sources (not pinned)" });
-  await expect(allNative).toBeChecked();
-
-  withDaemonDb(daemon, (db) => db.exec(`
-    CREATE TRIGGER refuse_sidekick_preview_revision
-    BEFORE INSERT ON resident_profile_revisions
-    WHEN NEW.profile_id = 'builtin:sidekick'
-    BEGIN SELECT RAISE(ABORT, 'fixture rejected the Sidekick preview revision'); END
-  `));
-  try {
-    const { config } = await setFlag(daemon, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
-    expect(config.overrides[RESIDENT_MODEL_FALLBACK_FLAG_ID]).toBe(true);
-    await expect.poll(() => daemon.readLog()).toContain("fixture rejected the Sidekick preview revision");
-    expect(await residentProfiles(daemon)).toEqual(before);
-    await expect(allNative).toBeChecked();
-  } finally {
-    withDaemonDb(daemon, (db) => db.exec("DROP TRIGGER refuse_sidekick_preview_revision"));
-  }
-
-  // A different flag delivers another notification with the original preview value still on.
-  const { config } = await setFlag(daemon, RESIDENT_CARD_NAMES_FLAG_ID, true);
-  expect(config.overrides[RESIDENT_MODEL_FALLBACK_FLAG_ID]).toBe(true);
+  await expect(sources.getByRole("radio", { name: "Pinned at launch" })).toBeChecked();
+  withDaemonDb(daemon, db => db.exec("DROP TRIGGER refuse_native_upgrade"));
+  await setFlag(daemon, RESIDENT_CARD_NAMES_FLAG_ID, true);
   const recovered = await residentProfiles(daemon);
   expect(recovered.find(({ id }) => id === SIDEKICK_ID)).toMatchObject({
-    revision: sidekick.revision + 1,
-    settings: SIDEKICK_PREVIEW_SETTINGS,
+    revision: before.revision + 1, settings: SIDEKICK_PREVIEW_SETTINGS,
   });
-  expect(recovered.filter(({ id }) => id !== SIDEKICK_ID)).toEqual(before.filter(({ id }) => id !== SIDEKICK_ID));
-  await expect(sources.getByRole("radio", { name: "Pinned at launch" })).toBeChecked();
+  const modes = withDaemonDb(daemon, db => db.prepare(`
+    SELECT json_extract(r.settings_json, '$.mcp.nativeSources') AS mode
+    FROM resident_profiles p JOIN resident_profile_revisions r ON r.profile_id = p.id AND r.revision = p.revision
+    WHERE p.id IN ('builtin:sidekick', 'builtin:agent-shepherd', 'builtin:copilot')
+  `).all());
+  expect(modes.map(row => row.mode)).toEqual(["all", "all", "all"]);
+  await expect(sources.getByRole("radio", { name: "All native sources (not pinned)" })).toBeChecked();
+  await sources.scrollIntoViewIfNeeded();
+  await capture(page, "native-recovery");
+});
+
+test("the fallback preview keeps Agent Shepherd native without revising built-ins", async ({ daemon, dashboard: page }) => {
+  const before = await residentProfiles(daemon);
+  await page.goto(`${daemon.baseURL}/#/residents/builtin%3Aagent-shepherd`);
+  const profile = page.getByRole("region", { name: "Resident profile Agent Shepherd" });
+  const sources = profile.getByRole("region", { name: "MCP servers" });
+  const allNative = sources.getByRole("radio", { name: "All native sources (not pinned)" });
+  await expect(allNative).toBeChecked();
+  for (const enabled of [true, false]) {
+    await setFlag(daemon, RESIDENT_MODEL_FALLBACK_FLAG_ID, enabled);
+    await expect(profile.getByText("Advanced: model fallback", { exact: true })).toHaveCount(enabled ? 1 : 0);
+    await expect(allNative).toBeChecked();
+    expect(await residentProfiles(daemon)).toEqual(before);
+    if (enabled) await capture(sources, "shepherd-native-sources-preview-on");
+  }
 });
 
 test("a Claude resident with a weekly limit reported only in the assistant error continues on Codex and answers the message", async ({ daemon, dashboard: page }) => {
@@ -271,8 +288,8 @@ test("the shipped Sidekick answers on GPT-6.1 Terra after Claude runs out of usa
   await capture(sources, "sidekick-native-sources-preview-off");
 
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "resident-model-fallback", enabled: true }, "PUT");
-  await expect(sources.getByRole("radio", { name: "Pinned at launch" })).toBeChecked();
-  await capture(sources, "sidekick-pinned-sources-preview-on");
+  await expect(allNative).toBeChecked();
+  await capture(sources, "sidekick-native-sources-preview-on");
   const execution = profile.getByRole("region", { name: "Harness, model and effort", exact: true });
   const advanced = execution.locator("summary").filter({ hasText: "Advanced: model fallback" });
   await expect(advanced).toContainText("· Codex · GPT-6.1 Terra");

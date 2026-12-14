@@ -271,12 +271,17 @@ export async function resolveMoveMcp(
   // entries. Only the original primary harness can use this pinned set.
   const restricted = residentFallbackWithholdsMcp(primary);
   const importsAll = primary.mcp.nativeSources === "all";
-  if (restricted && importsAll) return fail("this system resident's connector-free fallback requires pinned MCP sources.");
-  if ((target.mcp.nativeSources === "all") !== importsAll) return fail("the destination's MCP source mode differs from the pinned profile.");
+  const withholding = restricted && agent !== primary.execution.agent;
+  if (withholding && (target.mcp.nativeSources !== "pinned" || target.mcp.inheritDefaults || target.mcp.selected.length)) {
+    return fail("this system resident's fallback requires a Mission-only MCP set.");
+  }
+  if (!withholding && target.mcp.nativeSources !== primary.mcp.nativeSources) return fail("the destination's MCP source mode differs from the pinned profile.");
   const nativeProblem = residentNativeMcpProblem(target);
   if (nativeProblem) return fail(nativeProblem);
   if (!control) return fail("this harness cannot isolate a pinned resident MCP set.");
-  const resolved = sourceId ? null : await resolveResidentMcpSet(importsAll ? target : primary, deps);
+  // Even on a direct fallback, resolve the primary's custom additions for return.
+  // Never read the fallback's native catalog or put those additions in its active set.
+  const resolved = sourceId ? null : await resolveResidentMcpSet(importsAll && !restricted ? target : primary, deps);
   if (resolved && !resolved.ok) return resolved;
   const returning = restricted && agent === primary.execution.agent;
   const destination = restricted ? primary.execution.agent : agent;
@@ -285,14 +290,14 @@ export async function resolveMoveMcp(
       ...server, secrets: runMcpSecretValues(sourceId, server.source, server.name),
     }));
   // Older connector-free fallbacks have only the active, empty snapshot.
-  if (!snapshot && sourceId && returning && !primary.mcp.inheritDefaults && !primary.mcp.selected.length
+  if (!snapshot && !importsAll && sourceId && returning && !primary.mcp.inheritDefaults && !primary.mcp.selected.length
     && runMcpSnapshot(sourceId)?.length === 0) return { ok: true, servers: [] };
   if (!snapshot) return fail(`missing ${importsAll ? "custom" : "pinned"} MCP snapshot. Review the connector settings and relaunch the resident.`);
   if (importsAll && snapshot.some(server => server.source !== "custom")) {
     return fail("the all-native MCP snapshot contains a global server. Relaunch the resident to rebuild its custom MCP snapshot.");
   }
   const servers: ResidentMcpResolvedServer[] = [];
-  const custom = deps.custom();
+  const custom = snapshot.some(server => server.source === "custom") ? deps.custom() : [];
   for (const server of snapshot) {
     const { name, transport, options, secrets } = server;
     if (name.toLowerCase() === RESIDENT_MCP_RESERVED_NAME) return fail("Rename the server that conflicts with Mission Control.");
@@ -315,14 +320,14 @@ export async function resolveMoveMcp(
   }
   // A native Claude launch checks custom names against the current global catalog.
   // Native Codex checks against its active configuration layers in the driver.
-  if (importsAll && sourceId && servers.length > 0 && control.allNativeSources?.mechanism !== "codex-native-home") {
+  if (importsAll && !withholding && sourceId && servers.length > 0 && control.allNativeSources?.mechanism !== "codex-native-home") {
     const globals = await deps.globals(agent);
     if (globals.problem) return fail(`could not read ${label}'s global MCP servers: ${globals.problem}`);
     const names = new Set(globals.servers.map(server => server.summary.name.toLowerCase()));
     const collision = servers.find(server => names.has(server.name.toLowerCase()));
     if (collision) return fail(`the custom MCP server ${collision.name} has the same name as ${label}'s global server. Rename one of them and relaunch.`);
   }
-  return restricted && !returning ? { ok: true, servers: [], returnServers: servers } : { ok: true, servers };
+  return withholding ? { ok: true, servers: [], returnServers: servers } : { ok: true, servers };
 }
 
 // ---- 2 and 3. per-start entries and their tickets ----

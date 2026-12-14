@@ -3688,8 +3688,82 @@ test("restart cannot substitute a new menu grant for an interrupted handoff's or
   assert.equal(store.getResidentRun(target.id)?.run.control.authorizedAt, null);
 });
 
-for (const path of ["launch-time", "mid-run restart", "missing secret", "missing snapshot", "legacy"]) {
-  test(`Copilot isolates pinned connectors on fallback and checks them on return: ${path}`, async t => {
+for (const id of ["builtin:sidekick", "builtin:agent-shepherd", "builtin:copilot"]) {
+  test(`${id} launches natively, falls back with the appropriate servers and returns natively`, async t => {
+    const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
+    const { BUILTIN_PERSONAS } = await import("../src/server/workflows/builtin-personas.ts");
+    const { COPILOT_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+    overrideFeatureFlag(t, COPILOT_FLAG_ID, true);
+    overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+    store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, Date.now());
+    const h = harness(undefined, BUILTIN_PERSONAS);
+    h.residents.mcpCatalog.read = async () => assert.fail("the harness owns native sources");
+    const { fallback } = fallbackFor(h, sessionsView(h));
+    const system = id === "builtin:copilot";
+    const start = await h.residents.launch(id, { requestId: "native-start", repoRoot: null }, { systemLaunch: system });
+    assert.ok(start.ok && start.result.state === "launched", JSON.stringify(start));
+    const check = (taskId: string, agent: string, mode: string) => {
+      const task = h.registry.getTask(taskId)!;
+      assert.equal(task.agent, agent);
+      const launch = h.residents.mcpLaunchForTask(task);
+      assert.equal(launch?.nativeSources, mode);
+      assert.deepEqual(launch?.names, []);
+      assert.equal(h.registry.sessionControlEnabled(task.sessionId!, "control"), false);
+    };
+    check(start.result.run.taskId, "claude", "all");
+    const moved = await fallback.relaunchOnFallback(start.result.run.id, "limit");
+    assert.ok(moved.ok && moved.result.state === "launched", JSON.stringify(moved));
+    check(moved.result.run.taskId, "codex", system ? "pinned" : "all");
+    if (system) assert.match(moved.result.run.fallbackReason!, /Connectors are disabled/);
+    else assert.match(h.notices[0]!.body, /all native MCP sources on Codex/);
+    const back = await fallback.relaunchOnPrimary(moved.result.run.id);
+    assert.ok(back.ok && back.result.state === "launched", JSON.stringify(back));
+    check(back.result.run.taskId, "claude", "all");
+  });
+}
+
+test("Copilot keeps the fallback live when an empty native primary loses its return snapshot", async t => {
+  const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
+  const { BUILTIN_PERSONAS } = await import("../src/server/workflows/builtin-personas.ts");
+  const { COPILOT_PROFILE_ID } = await import("../src/server/copilot/supervisor.ts");
+  const { COPILOT_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const { runMcpSnapshot, returnMcpSnapshot } = await import("../src/server/residents/mcp-store.ts");
+  overrideFeatureFlag(t, COPILOT_FLAG_ID, true);
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, Date.now());
+  const h = harness(undefined, BUILTIN_PERSONAS);
+  const { fallback } = fallbackFor(h, sessionsView(h));
+  const primary = store.getResidentProfile(COPILOT_PROFILE_ID)!.settings.mcp;
+  assert.equal(primary.nativeSources, "all");
+  assert.equal(primary.inheritDefaults, false);
+  assert.deepEqual(primary.selected, []);
+  const start = await h.residents.launch(COPILOT_PROFILE_ID, { requestId: "empty-native", repoRoot: null }, { systemLaunch: true });
+  assert.ok(start.ok && start.result.state === "launched", JSON.stringify(start));
+  const moved = await fallback.relaunchOnFallback(start.result.run.id, "limit");
+  assert.ok(moved.ok && moved.result.state === "launched", JSON.stringify(moved));
+  const restricted = moved.result.run;
+  // Lose only the return marker. The active, empty Mission-only snapshot stays intact.
+  assert.deepEqual(returnMcpSnapshot(restricted.id), []);
+  openDb().prepare("UPDATE resident_runs SET mcp_return_count = NULL WHERE id = ?").run(restricted.id);
+  assert.equal(returnMcpSnapshot(restricted.id), null);
+  assert.deepEqual(runMcpSnapshot(restricted.id), []);
+
+  const back = await fallback.relaunchOnPrimary(restricted.id);
+  assert.ok(!back.ok && "result" in back && back.result.state === "failed", JSON.stringify(back));
+  assert.match(back.result.error, /missing custom MCP snapshot/);
+  assert.equal(store.liveSystemResidentRunId(COPILOT_PROFILE_ID), restricted.id);
+  assert.equal(store.getResidentRun(restricted.id)?.run.executionSlot, "fallback");
+  assert.equal(store.getResidentRun(restricted.id)?.run.pauseReason, null);
+  assert.equal(h.registry.getTask(restricted.taskId)?.status, "running");
+  assert.deepEqual(runMcpSnapshot(restricted.id), []);
+});
+
+for (const path of [
+  "launch-time", "mid-run restart", "missing secret", "missing snapshot", "legacy",
+  "native launch-time", "native mid-run", "native name conflict", "native catalog read failure",
+]) {
+  const native = path.startsWith("native");
+  test(`Copilot isolates selected connectors on fallback and checks them on return: ${path}`, async t => {
     const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
     const { BUILTIN_PERSONAS } = await import("../src/server/workflows/builtin-personas.ts");
     const { COPILOT_PROFILE_ID } = await import("../src/server/copilot/supervisor.ts");
@@ -3716,15 +3790,15 @@ for (const path of ["launch-time", "mid-run restart", "missing secret", "missing
     });
     const p = store.getResidentProfile(COPILOT_PROFILE_ID)!;
     assert.ok(h.residents.writeProfileOverrides(p.id, p.revision, {
-      mcp: { inheritDefaults: true, selected: [{ source: "custom", id: server.id }] },
+      mcp: { nativeSources: native ? "all" : "pinned", inheritDefaults: true, selected: [{ source: "custom", id: server.id }] },
     }).ok);
-    h.probe.present = path !== "launch-time";
+    h.probe.present = !path.endsWith("launch-time");
     const start = await h.residents.launch(p.id, { requestId: "copilot:start", repoRoot: null }, { systemLaunch: true });
     assert.ok(start.ok && start.result.state === "launched", JSON.stringify(start));
     h.probe.present = true;
     await h.residents.updateMcpServer(server.id, { ...definition("changed"), name: `new-${name}`, expectedRevision: 1 });
     h.residents.mcpCatalog.read = async () => assert.fail("handoff must not reload the catalog");
-    const moved = path === "launch-time" ? start : await fallback.relaunchOnFallback(start.result.run.id, "limit");
+    const moved = path.endsWith("launch-time") ? start : await fallback.relaunchOnFallback(start.result.run.id, "limit");
     assert.ok(moved.ok && moved.result.state === "launched", JSON.stringify(moved));
     const restricted = moved.result.run;
     assert.equal(restricted.executionSlot, "fallback");
@@ -3744,10 +3818,26 @@ for (const path of ["launch-time", "mid-run restart", "missing secret", "missing
     if (path === "missing secret") openDb().prepare("DELETE FROM resident_run_mcp_secrets WHERE server = ?").run(name);
     if (path === "missing snapshot") mcp.removeRunMcpSnapshot(restricted.id);
     if (path === "legacy") openDb().prepare("UPDATE resident_runs SET mcp_return_count = NULL WHERE id = ?").run(restricted.id);
+    const catalogFailure = path === "native catalog read failure";
+    if (catalogFailure) assert.deepEqual(mcp.returnMcpSnapshot(restricted.id)?.map(server => server.name), [name]);
+    if (native) h.residents.mcpCatalog.read = async agent => {
+      assert.equal(agent, "claude");
+      const servers = path === "native name conflict" ? [parseClaudeServer(name, { command: "new-global" }, {})] : [];
+      return { agent, servers, problem: catalogFailure ? "configuration is unreadable" : null, readAt: Date.now() };
+    };
     const back = await fallback.relaunchOnPrimary(restricted.id);
-    if (path.startsWith("missing") || path === "legacy") {
+    if (path.startsWith("missing") || path === "legacy" || path === "native name conflict" || catalogFailure) {
       assert.ok(!back.ok && "result" in back && back.result.state === "failed", JSON.stringify(back));
-      assert.match(back.result.error, /missing .*relaunch/i);
+      if (catalogFailure) {
+        assert.match(back.result.error, /could not read Claude Code's global MCP servers: configuration is unreadable/);
+      } else if (path === "native name conflict") {
+        assert.ok(back.result.error.includes(`custom MCP server ${name} has the same name as`), back.result.error);
+      } else assert.match(back.result.error, /missing .*relaunch/i);
+      if (native) {
+        assert.equal(store.getResidentRun(restricted.id)?.run.executionSlot, "fallback");
+        assert.equal(h.registry.getTask(restricted.taskId)?.status, "running");
+        assert.deepEqual(launch.residentMcpLaunchForRun(restricted.id)!.forStart(), []);
+      }
       assert.equal(store.liveSystemResidentRunId(p.id), restricted.id);
       assert.equal(store.getResidentRun(restricted.id)?.run.pauseReason, null);
       return;
@@ -3756,10 +3846,12 @@ for (const path of ["launch-time", "mid-run restart", "missing secret", "missing
     const runId = back.result.run.id;
     assert.equal(store.liveSystemResidentRunId(p.id), runId);
     const entries = launch.residentMcpLaunchForRun(runId)!.forStart();
-    assert.deepEqual(entries.map(entry => entry.name), ["inherited", name]);
-    const global = mcp.runMcpSnapshot(runId)![0]!.transport;
-    assert.ok(global.type === "stdio" && global.command === "original-global");
-    const entry = entries[1]!;
+    assert.deepEqual(entries.map(entry => entry.name), native ? [name] : ["inherited", name]);
+    if (!native) {
+      const global = mcp.runMcpSnapshot(runId)![0]!.transport;
+      assert.ok(global.type === "stdio" && global.command === "original-global");
+    }
+    const entry = entries.at(-1)!;
     assert.ok(entry.shape === "launcher");
     assert.ok(!JSON.stringify(entry).includes("secret-"));
     const { ticket } = JSON.parse(readFileSync(entry.args.at(-1)!, "utf8"));

@@ -428,6 +428,7 @@ test("a system resident launches and resumes with no built-in tools; other tasks
   assert.ok(claimResidentWake(runId, "loop", null, Date.now()));
   assert.match(refuse("mcp__github__create_issue") ?? "", /may not call mcp__github__create_issue on a wake turn/);
   assert.equal(refuse("mcp__mission-control__list_tasks"), null);
+  assert.match(refuse("mcp__mission-control__external__write") ?? "", /wake turn/);
   humanResidentTurn(runId);
   assert.equal(refuse("mcp__github__create_issue"), null);
   await original.stopAll();

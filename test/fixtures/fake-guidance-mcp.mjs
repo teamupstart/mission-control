@@ -113,6 +113,7 @@ export function createGuidanceServer(mode = "ok", args = []) {
  */
 export async function startGuidanceHttp({ mode = "ok", args = [], json = true } = {}) {
   const requests = [];
+  const calls = [];
   const http = createServer(async (req, res) => {
     requests.push({ method: req.method, headers: { ...req.headers } });
     if (req.method !== "POST") {
@@ -122,6 +123,7 @@ export async function startGuidanceHttp({ mode = "ok", args = [], json = true } 
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (body.method === "tools/call") calls.push({ name: body.params.name, arguments: body.params.arguments });
     const server = createGuidanceServer(mode, args);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: json });
     res.on("close", () => { void transport.close(); void server.close(); });
@@ -133,6 +135,7 @@ export async function startGuidanceHttp({ mode = "ok", args = [], json = true } 
   return {
     url: `http://127.0.0.1:${port}/mcp`,
     requests,
+    calls,
     close: () => new Promise((done) => { http.closeAllConnections(); http.close(() => done()); }),
   };
 }

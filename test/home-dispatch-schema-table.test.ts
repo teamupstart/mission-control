@@ -64,6 +64,8 @@ const TABLE: Array<[string, unknown, unknown]> = [
   ["HomeDispatchSubagentCountsSchema", { running: 0, finished: 0 }, { running: 1 }],
   ["HomeDispatchStageSchema", { name: "Review", tone: "running" }, { name: "Review", tone: "blocked" }],
   ["HomeDispatchStageMemberSchema", { name: "Risk", kind: "reviewer", tone: "skipped" }, { name: "Risk", kind: "other", tone: "skipped" }],
+  ["HomeDispatchStageStepSchema", { name: "Lint", tone: "running", label: "Running", reason: null }, { name: "Lint", tone: "running", label: "Running" }],
+  ["HomeDispatchPullRequestSchema", { number: 4, url: "https://example.test/pr/4", repoName: "mission-control", state: null, checks: "passing" }, { number: 4, url: "https://example.test/pr/4", repoName: "mission-control", state: null, checks: "maybe" }],
   ["HomeDispatchInboxItemSchema", item, { ...item, state: "asleep" }],
   ["HomeDispatchForemanSchema", { enabled: true, running: false }, { enabled: true }],
   ["HomeDispatchInboxSchema", { items: [item], needsYou: [], counts, slots: { used: 0, ceiling: 2 }, dashboardOnly: 0 }, { items: [] }],

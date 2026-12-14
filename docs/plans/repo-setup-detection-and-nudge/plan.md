@@ -8,7 +8,7 @@
 | Base | `main` at `97de065a5` (v2 mod PR 9 of 9, [#2154](https://github.com/teamupstart/mission-control/pull/2154)), database schema 131 (`CURRENT_DATABASE_SCHEMA_VERSION` in `src/server/db.ts`). No setup check, setup task, nudge or `.agents/repo-facts.json` reader exists. |
 | Reused, not redesigned | Task creation (`TaskManager.create` and the shared repository and policy preparation), the `ship` kind and its contract, the after-work workflow and its Pull Request action, the home-session rules and `/dispatch` route table, the registration answer's additive blocks, `insideWorkTree`, `mainRepoRoot`, `sourceRef`, the `repository-files` gatherer and its facts definition, the dispatch form's per-repository note pattern, and the required-skill dispatch gate. |
 | Not done here | No code. Phase 1 (the skill), FR-06 steps 3 to 5, the headless API wrappers and any CODEOWNERS edit are out of scope (section 9). |
-| Revision | 13. Answers repair round 8 of the Plan Validation workflow. What each revision changed is recorded in `phased-plan.md` sections 1 and 2 and in each phase file's audit record. |
+| Revision | 14. Answers repair round 9 of the Plan Validation workflow. What each revision changed is recorded in `phased-plan.md` sections 1 and 2 and in each phase file's audit record. |
 
 ## 1. The answer in brief
 
@@ -31,7 +31,7 @@ Read on `main` at `97de065a5`, not assumed.
 | Memory index | `hasRepoMemory()` tests for `.agents/memory/MEMORY.md` as a regular file inside the tree; a symlink out of the repository is ignored everywhere. | `src/server/memory.ts`, `src/shared/memory.ts`, `docs/repository-memory.md` |
 | Standards version | Nothing. No code or doc stores a standards version for a repository. FR-02's `version` is the content release tag a selector may pin; FR-03 section 3 keeps the facts file flat with "no metadata keys". | Search of `src`; FR-02 3.6; FR-03 section 3 |
 | Git checkout test | `insideWorkTree()` answers `worktree`, `not-worktree` or `unknown`. `resolveRepoRoot` folds "not a repository", "Git did not answer" and "missing" into null and counts a bare repository. `mainRepoRoot` maps a linked worktree to its main checkout. | `src/server/repos.ts`, `src/server/util/git.ts` |
-| Default branch, locally | `sourceRef()` reads `refs/remotes/origin/HEAD`, then `origin/main`, `origin/master`, `main`, `master`, with no network. Dispatch itself asks the remote (`remoteDefaultRef`). | `src/server/diff.ts`, `src/server/git/remote-default.ts` |
+| Default branch, locally | `sourceRef()` reads `refs/remotes/origin/HEAD`, then `origin/main`, `origin/master`, `main`, `master`, with no network. Dispatch itself asks the remote and fails closed (`git ls-remote --symref origin HEAD`, read by `parseSymrefHeadBranch`). | `src/server/diff.ts`, `src/server/git/remote-default.ts` |
 | Repository list | No registry table and no "repository added" event. The list is a directory scan (`scanRepos`, cached in `repo-index-cache.json`); saving the index emits only `repo_index_changed`. | `src/server/repos.ts`, `src/server/routes.ts` |
 | Per-repository state | Lists inside `app_config` blobs (allowlists, `ui.trustStaged`). The nearest precedent for "hidden until" is the `attention_snoozes` table (daemon clock, one row per item). | `src/server/db.ts`, `src/server/attention-snoozes.ts` |
 | Task kinds | `TASK_KINDS` is append-only. `ship` defaults to No-Mistakes Review, whose last stage is the verified Pull Request action. The ship contract withholds commit, push, pull request and CI from the first turn. A repository's `.claude/skills/ship/SKILL.md` is appended to turn one only with the `headless-mode` flag on. | `src/shared/types.ts`, `src/shared/task.ts`, `src/server/task-contract.ts`, `src/server/instructions/repo-task-skill.ts`, `src/server/dispatcher.ts` |
@@ -115,7 +115,7 @@ Two new tables, created beside their upgrade path at the next schema number when
 
 Mission Control local state, as Q9 decided: the daemon's SQLite, on this machine only, never in the repository and not backed up as a setting. An expired `quiet_until` is ignored when read, so no sweep or timer is needed.
 
-**Repeated choices and Ask again.** `later` sets `quiet_until` to now + 7 days only when no quiet period is running; a repeated Not now while one runs keeps the first `quiet_until`. `never` sets `never_at` only when it is null; a repeated Never keeps the first. `reset` (Ask again) clears both `never_at` and `quiet_until`, so the nudge returns at once unless the check or an open setup task hides it. Start changes neither. Both routes apply this rule, so a repeated choice from either surface changes nothing.
+**Repeated choices and Ask again.** `later` sets `quiet_until` to now + 7 days only when no quiet period is running; a repeated Not now while one runs keeps the first `quiet_until`. `never` sets `never_at` only when it is null; a repeated Never keeps the first. `reset` (Ask again) clears both `never_at` and `quiet_until`, so the nudge returns at once unless the check or an open setup task hides it. Start changes neither. A different choice adds its own field and leaves the other: a Not now after Never sets `quiet_until` and keeps `never_at`, so the nudge stays hidden until Ask again. Both routes apply this rule, so a repeated choice from either surface changes nothing.
 
 **`repo_setup_tasks`**, append-only: one row per setup task Mission Control files (phase 2), never updated or deleted.
 
@@ -152,7 +152,7 @@ Routes (phase 3a, gated by the new flag):
 | Route | Answer |
 |---|---|
 | `GET /api/repos/setup?repo=<root>` | `RepoSetupView`. 400 for a missing or relative `repo`. |
-| `POST /api/repos/setup` with `{ repoRoot, choice }` | `choice` is `later`, `never` or `reset` in 3a; phase 2 adds `start`. Answers `{ view, outcome, receipt, task? }` with the new `RepoSetupView` and the same outcome vocabulary and refusals as `/dispatch/repo-setup` (section 5), and emits the content-free event `repo_setup_changed { repoRoot }`, so another open form re-reads (the `attention_dismissals_changed` pattern). |
+| `POST /api/repos/setup` with `{ repoRoot, choice }` | `choice` is `later`, `never` or `reset` in 3a; phase 2 adds `start`. `later`, `never` and `reset` answer `outcome: "recorded"` with their own receipt (Ask again: the note will show again for the repository). Answers `{ view, outcome, receipt, task? }` with the new `RepoSetupView` and the same outcome vocabulary and refusals as `/dispatch/repo-setup` (section 5), and emits the content-free event `repo_setup_changed { repoRoot }`, so another open form re-reads (the `attention_dismissals_changed` pattern). |
 | `GET /api/repos/setup/never` | `{ repos: [{ repoRoot, repoName, neverAt }] }`, every repository marked "never", newest first, for the Settings list (4.4). |
 
 ### 4.3 The setup task (phase 2)
@@ -165,7 +165,7 @@ Routes (phase 3a, gated by the new flag):
 
 This answers FR-03 Q6 for Ife's side: `ship`, with no special casing of repository task skills. What would change it: a setup-specific after-work default, or a repository ship skill that turns out to contradict the setup skill in practice.
 
-**One filer, two callers.** `src/server/repo-setup/task.ts` exports `fileRepoSetupTask({ repoRoot, origin, start })`, called by `POST /api/repos/setup` (`choice: "start"`) and `POST /dispatch/repo-setup` (section 5). It reuses `prepareTaskRepositories`, `tasks.prepareCreationPolicy`, the workflow dispatch block, `TaskManager.create` and, for a home session, `stampTaskOrigin("home-session", ...)`. **One filing at a time per repository.** The filer holds an in-process lock keyed by `mainRepoRoot` from step 1 through step 6, so two Starts for one repository, from either route, run one after the other: the second waits, then step 3 finds the first task's `repo_setup_tasks` row and answers `existing` with that task. The daemon is the only writer, so this covers every filing on one machine; two machines are the risk in section 11. In order:
+**One filer, two callers.** `src/server/repo-setup/task.ts` exports `fileRepoSetupTask({ repoRoot, origin, start })`, called by `POST /api/repos/setup` (`choice: "start"`) and `POST /dispatch/repo-setup` (section 5). It reuses `prepareTaskRepositories`, `tasks.prepareCreationPolicy`, the workflow dispatch block, `TaskManager.create` and, for a home session, `stampTaskOrigin("home-session", ...)`. **One filing at a time per repository.** The filer holds an in-process lock keyed by `mainRepoRoot` from step 1 through step 6, the launch included, so two Starts for one repository, from either route, run one after the other and the second sees the first attempt's final state. While the first task is open (launched, or held in the backlog), the second answers `existing` with it. If the first task's launch was refused and it is `failed`, nothing is open, so the second runs every step afresh: it gets the same refusal while the cause lasts (an open pull request, or GitHub still not answering) and files a new task once the cause is gone. The guarantee is one open setup task per repository. The daemon is the only writer, so this covers every filing on one machine; two machines are the risk in section 11. In order:
 
 1. **Flag, checkout and a first commit.** The flag is on, and the check is not `not-applicable` or `error`. A repository with no commit yet answers 409 `{ kind: "no-commits" }`, nothing filed: a task worktree is branched from a commit (`git worktree add <path> -b <branch> <base>` in `src/server/dispatcher.ts`), so there is nothing to start from until the first one.
 2. **Already set up?** The check says `set-up`: 409 `{ kind: "set-up" }`, nothing filed.
@@ -208,7 +208,7 @@ Every Start answer, 200, 409 or 503, carries `receipt` from `repoSetupReceipt`, 
 
 - **Construction.** The task works on its own `harness/` branch or a detached lease, and the ship contract forbids any push in the work turn.
 - **Instruction.** The only push Mission Control ever asks for, in the Pull Request action, is the task branch, and the intent forbids any other.
-- **A check before the push, in phase 2.** Before the Pull Request action asks a setup task to push, phase 2 compares the branch the action would name with the repository's default branch (the branch `sourceRef` resolves). When they match, the stage fails with the reason below and no push is asked for, so the only branch a setup task is ever asked to push is its own.
+- **A check before the push, in phase 2.** Before the Pull Request action asks a setup task to push, phase 2 compares the branch the action would name with the repository's default branch: origin's advertised HEAD branch, asked of the remote with `git ls-remote --symref origin HEAD` and `parseSymrefHeadBranch` (`src/server/git/remote-default.ts`, the fail-closed probe dispatch uses), and also the branch the local `sourceRef` names when it differs, since a stale local cache can still name an old default. When either matches, the stage fails with the reason below and no push is asked for. When the remote cannot answer, the stage fails with "Agent setup could not confirm the repository's default branch, so no push was asked for". So the only branch a setup task is ever asked to push is its own.
 - **The skill's own rule.** FR-03 section 2 step 6.
 - **A deterministic check in phase 2, in the Pull Request stage.** The stage's publication proof (`readUnchangedRepository` in `src/server/workflows/unchanged-repository.ts`) treats a checkout whose head is already contained in the default branch as unchanged, which would let a push straight to the default branch pass quietly. For a setup task, that case fails the stage instead when all three hold: the unchanged proof holds, the head differs from the base the task was provisioned from, and Mission Control recorded no pull request for the task. It fails with the reason "Agent setup work reached the default branch without a pull request", so the run parks where the operator sees it (Runs, Needs you). A session blocker would not do: blockers are cleared when a task ends.
 
@@ -234,7 +234,7 @@ Every Start answer, 200, 409 or 503, carries `receipt` from `repoSetupReceipt`, 
   - The band already draws a button, and the `trust` block shows the pattern: the daemon decides, the mod draws.
 - **When.** The registration answer carries `repoSetup` only when the view says `show`, the session `created` its row, the source is `startup`, the session is interactive, and no prompt has been sent yet. Every Claude Code session started in the repository is a visit (D2). The mod draws the row once per process (a `/clear` registers a new session id and must not redraw it), never while the start dialog is open, and drops it at the first prompt or a choice.
 - **Choices.** Each button posts `POST /dispatch/repo-setup` with `{ sessionId, choice }`. The daemon takes the repository from the stored session (`requireHomeSession`), runs the same filer or state change as the dashboard, and answers with a `receipt` line, which the mod toasts.
-- **A choice made elsewhere.** The row reads the view once, at registration. A choice made on the dashboard afterwards does not withdraw a row already drawn; the row still leaves at the first prompt. A key pressed on it is answered from the current state: Start files the task or returns the existing one, and Not now or Never changes nothing, because a repeated choice keeps the first `quiet_until` or `never_at` (4.2). The next session in the repository reflects the choice, and Not now in the CLI updates an open dashboard form at once through `repo_setup_changed`.
+- **A choice made elsewhere.** The row reads the view once, at registration. A choice made on the dashboard afterwards does not withdraw a row already drawn; the row still leaves at the first prompt. A key pressed on it is answered from the current state: Start files the task or returns the existing one, and Not now or Never is recorded like any choice under 4.2's rule: a repeat keeps the first value, and a different choice adds its own field (a Not now after a dashboard Never sets `quiet_until` and keeps `never_at`), so a nudge that was hidden stays hidden until Ask again. The next session in the repository reflects the choice, and Not now in the CLI updates an open dashboard form at once through `repo_setup_changed`.
 - **Attention inbox rule.** `AGENTS.md` routes session-initiated requests for input to the attention inbox. This row is not one: no agent session asks anything. It is Mission Control's own proposal, drawn where the user starts work, like the start dialog. If the phase 4 reviewer reads the rule differently, the fallback is a toast plus the same three choices behind `/mission-dispatch setup`.
 
 ### 4.6 The flow
@@ -339,14 +339,7 @@ Phase 2 builds against the skill name assumed in section 8 and can merge before 
 
 Goal: one deterministic answer per repository, the per-repository choices, and the final contract, so phases 2, 3b and 4 build in parallel.
 
-- Register `repo-setup` in `src/shared/feature-flag-registry.ts` as a preview flag.
-- Add `src/shared/repo-setup.ts` with every shape in section 5, in its own `contract:` commit.
-- Add `checkRepositorySetup` to the gatherer module (4.1), move the tree helpers to `src/server/util/git-tree.ts`, and add `src/server/repo-setup/state.ts` (the table and the view, 4.2) and the `/api` routes through `parseBody`.
-- Add the migration at the next schema number and its upgrade test.
-- Add the `repoSetup` block to `registerSessionHandler`, and `POST /dispatch/repo-setup` for `later` and `never` (`start` answers 503 until phase 2), with the route table, `routes.ts`, the route-surface fixture and the schema-table rows.
-- Add `GET /api/repos/setup/never` for the Settings list.
-- Add `repo_setup_changed` to `ServerEvent` with its exhaustive `useEventStream` case, and decide its `LINE_INPUT_EVENTS` membership.
-- Write `docs/repo-setup.md` with its check, state, routes and contract sections (phases 2 and 3 each add one section of their own), add the setup check to "The built-in gatherer" in `docs/task-shaping.md`, and link `docs/repo-setup.md` from `docs/README.md`, `docs/repository-memory.md`, `docs/headless-mode.md` and `docs/feature-flags.md`.
+Work: the section 6 table row above, step by step in [phase-1-setup-check-and-contract.md](phase-1-setup-check-and-contract.md) section 5.
 
 Exit:
 
@@ -357,6 +350,7 @@ Exit:
 - A file present only on a feature branch or uncommitted does not count.
 - `later` hides the nudge until 7 days pass on a faked clock; `never` hides it until `reset`.
 - A repeated `later` keeps the first `quiet_until`, a repeated `never` keeps the first `never_at`, and `reset` with both set clears both, so `show` is true again at once.
+- A `later` after `never` sets `quiet_until`, keeps `never_at`, and `show` stays false until `reset`; `later`, `never` and `reset` each answer `outcome: "recorded"` with their receipt.
 - An open setup task hides the nudge. A cancelled setup task with a recorded pull request does not, because the record cannot say whether that pull request is still open.
 - A linked worktree shares its main checkout's answer.
 - An older setup task keeps `isRepoSetupTask` after a newer one is filed, and `openPreviousSetupRun` with `launching` leaves out that task's open status but keeps its recorded pull request among the candidates.
@@ -369,49 +363,23 @@ Exit:
 
 Goal: one click files exactly one separate setup task per repository, which runs the skill and ends in a draft pull request on its own branch.
 
-- Add `fileRepoSetupTask` (4.3) with steps 1 to 6 and the launch recheck, and wire `choice: "start"` into both routes.
-- Add `repoSetupTaskIntent` to `src/shared/repo-setup.ts` (additive). It and the pull request lookup use phase 3a's `REPO_SETUP_PR_MARKER`, which this phase does not redefine.
-- Add the skill gate for the setup skill, and the Pull Request stage check (4.3).
-- Add the "The setup task" section to `docs/repo-setup.md`, and the one pointer from `docs/dispatch-and-backlog.md`.
+Work: the section 6 table row above, step by step in [phase-2-setup-task.md](phase-2-setup-task.md) section 5.
 
-Exit:
-
-- Start files one `ship` task with the title, label, intent and an explicit workflow: the operator's `ship` default when it has a Pull Request action, otherwise the built-in No-Mistakes Review, so a default without one still ends in a draft pull request.
-- A second Start returns the same task, and both routes answer it as 200 `{ outcome: "existing", task, receipt }`.
-- Two Starts for one repository at the same time, one from each route, file one task; the later answer is `existing` with the first task's id.
-- A fake `gh` listing a marked open pull request refuses with its URL and files nothing.
-- An unmarked open pull request on the setup branch prefix refuses the same way, and so does one on any other branch, with no marker and no record, that changes any setup file; an open pull request that changes none of them does not.
-- A repository with no commit refuses Start with `no-commits`.
-- A setup task launched from the backlog while a previous run's pull request is open lands in `failed` with that pull request's URL, before any worktree.
-- An older setup task retried after a newer one was filed is rechecked at launch, and a retry whose own recorded pull request is the only match is refused.
-- The Pull Request action for a setup task names only its own branch, and a push run as asked leaves the default branch where it was; an action that would name the default branch fails before any push is asked for.
-- A retry whose only match is a current open pull request, on a task that also has an earlier merged binding, is refused.
-- With the launch hold on, Start leaves the filed task in the backlog and says so. A pull request that opens between filing and launch leaves the task `failed`, and Start answers 409 `open-pr` with the task.
-- A cancelled setup task whose recorded pull request is in GitHub's open list refuses with that URL, with no marker, setup branch or facts change needed; one whose recorded pull request was closed unmerged does not refuse.
-- A list of 1000 open pull requests answers 503.
-- A failing `gh` for a GitHub repository files nothing and says why; a repository with no GitHub remote skips that step.
-- A set-up repository refuses.
-- The skill gate refuses when the skill is off.
-- A fake worker that changes nothing completes through the empty-diff rule with no pull request.
-- A setup task whose head is contained in the default branch and differs from its provisioned base, with no recorded pull request, fails the Pull Request stage with its reason instead of passing as unchanged. A head equal to its provisioned base stays unchanged and completes through the empty-diff rule. The check before the push has its own exit above.
-- A home-session Start stamps `origin_surface = home-session`.
+Exit: every test in [phase-2-setup-task.md](phase-2-setup-task.md) section 7 passes. Together they prove the guarantees of 4.3: one open setup task per repository (a second or simultaneous Start answers `existing`, and a task whose launch failed is filed afresh only once the cause is gone); no new task, and no launch, while a previous run's pull request is open, found by any of the four signals at filing and before every launch; an explicit workflow that ends in a draft pull request; no push to a default branch (the check before the push, protecting origin's advertised HEAD branch and failing closed, and the stage check with its no-change exception); and one task state and receipt for each refusal.
 
 ### 6.3 Phase 3b: dashboard nudge
 
 Goal: the nudge in the new-task form, with its three choices and its receipt.
 
-- Add `RepoSetupNote` beside `StandingInstructionsNote`, the receipt, and the Settings > Dispatch list with Ask again.
-- Add `e2e/specs/repo-setup-nudge.spec.ts`: a fixture repository with no AGENTS.md shows the note. Not now hides it and survives a reload. Never hides it and Ask again brings it back. Start files a second task while the user's own task submits unchanged, and the row shows the shared receipt; with the launch hold on, the receipt names the hold. A receipt with no link hides on click; one with an Open or pull request link does not, and its link opens its target. A set-up fixture, a plain directory and flag off show nothing. Fake agents only, no model tokens.
+Work: the section 6 table row above, step by step in [phase-3-dashboard-nudge.md](phase-3-dashboard-nudge.md) section 5.
 
-Exit: the spec above passes, with a screenshot of the note in light and dark attached to the pull request.
+Exit: `e2e/specs/repo-setup-nudge.spec.ts` passes with the cases in phase 3 section 7: the three choices, each receipt and its dismissal rule (4.4), the held launch naming its hold, and the Settings list with Ask again. A screenshot of the note in light and dark is attached to the pull request.
 
 ### 6.4 Phase 4: CLI nudge
 
 Goal: the same nudge above the Claude Code prompt.
 
-- Draw the row from `answer.repoSetup` in `src/modv2/hooks/`, under the band, following 4.5.
-- Post the choice to `/dispatch/repo-setup` and toast the `receipt`.
-- Engine tests in `src/modv2/engine-tests/`, a unit test of the row model, and the banner, launcher and trust tests unchanged.
+Work: the section 6 table row above, step by step in [phase-4-cli-nudge.md](phase-4-cli-nudge.md) section 5.
 
 Exit: the engine tests in section 5 pass; the bundle's allowed-call scan and `mctl doctor`'s `mod-calls` check stay green.
 

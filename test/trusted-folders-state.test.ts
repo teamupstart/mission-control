@@ -254,7 +254,7 @@ test("a write answer is never certified against the page's lists; a read sent at
   assert.equal(h.last()?.basis, "/code\n/other");
 });
 
-test("an allowlist step and a folder write share one queue, neither starting inside the other", async () => {
+test("a folder write waits for the step queued before it, never starting inside it", async () => {
   const h = harness();
   const order: string[] = [];
   let finishStep!: () => void;
@@ -277,6 +277,27 @@ test("an allowlist step and a folder write share one queue, neither starting ins
   folderWrite.ok(view("/code"));
   assert.equal((await second).ok, true);
   assert.deepEqual(h.paths(), ["/code"]);
+});
+
+test("a retry never supersedes a read still out, so a read slower than the retry period still lands", async () => {
+  const h = harness();
+  h.controller.read();
+  h.reads[0]!({ ok: false, error: "workspace scan unavailable: timed out", status: 503 });
+  await settle();
+  // The first retry goes out and is slow...
+  h.controller.retry();
+  assert.equal(h.reads.length, 2);
+  // ...so the next ticks wait for it rather than starting reads that would drop its answer.
+  h.controller.retry();
+  h.controller.retry();
+  assert.equal(h.reads.length, 2);
+  h.reads[1]!({ ok: true, view: view("/code") });
+  await settle();
+  assert.deepEqual(h.paths(), ["/code"]);
+  assert.equal(h.last()?.error, null);
+  // Settled, a retry reads again.
+  h.controller.retry();
+  assert.equal(h.reads.length, 3);
 });
 
 test("nothing is published after dispose", async () => {

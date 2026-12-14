@@ -240,6 +240,14 @@ export function FolderRevokeConfirm({
   // keep exactly the reach that makes it unsafe, so that entry is only ever removed. With its
   // coverage unknown there is nothing to convert to, and the daemon refuses it until a scan answers.
   const canKeep = !coverageUnknown && lose.length + partial.length > 0 && !folder.unsafe;
+  // Sessions only stop getting live Foreman answers or Live repairs where Foreman or Workflows is
+  // actually lost - not where only GitHub Inspector goes, or every repository keeps its grants.
+  const liveGrants = (["foreman", "workflows"] as const).filter((g) => folder.grants[g]);
+  const losesLive = liveGrants.length > 0 && (
+    coverageUnknown || lose.length > 0 || partial.some(({ grants }) => grants.some((g) => g === "foreman" || g === "workflows"))
+  );
+  // Keep each converts the folder into an entry per repository in each list that holds the folder.
+  const keptGrants = TRUSTED_FOLDER_GRANTS.filter((g) => folder.grants[g]).map((g) => FOLDER_GRANT_NAMES[g]);
   return (
     <div className="settings-warn trust-revoke" role="group" aria-label={`Stop trusting ${shown}?`}>
       <p className="trust-revoke-title">
@@ -277,7 +285,9 @@ export function FolderRevokeConfirm({
       ) : (
         lose.length + partial.length + keep.length === 0 && <p>No indexed repository is inside it.</p>
       )}
-      <p>Sessions running there stop getting live Foreman answers and Live repairs from their next prompt.</p>
+      {losesLive && (
+        <p>Sessions running there stop getting live Foreman answers and Live repairs from their next prompt.</p>
+      )}
       <div className="trust-revoke-actions">
         <Tooltip label={`Remove ${shown} from the Foreman, Workflows and GitHub Inspector allowlists`}>
           <button type="button" className="btn btn-danger" disabled={busy} onClick={onStop}>
@@ -285,7 +295,7 @@ export function FolderRevokeConfirm({
           </button>
         </Tooltip>
         {canKeep && (
-          <Tooltip label="Give each repository in the folder its own Foreman, Workflows and GitHub Inspector grants, then stop trusting the folder">
+          <Tooltip label={`Give each repository in the folder its own ${keptGrants.join(", ")} ${keptGrants.length === 1 ? "grant" : "grants"}, then stop trusting the folder`}>
             <button type="button" className="btn" disabled={busy} onClick={onKeep}>
               Keep each as its own grant instead
             </button>
@@ -496,6 +506,9 @@ export function TrustPanel({
     : "";
   const trusted = useTrustedFolders(foldersOn, revision, listsKey);
   const folders = trusted.view?.folders ?? [];
+  /** The folders as they stand now, for an add that resolves its paths before it plans. */
+  const foldersRef = useRef(folders);
+  foldersRef.current = folders;
   /**
    * The preview is on but no folder view can classify the allowlists as the page holds them: none
    * has answered yet, or the lists have changed since the one held was read (an entry saved by
@@ -800,7 +813,7 @@ export function TrustPanel({
     const repoResolved = typedIsFolder ? resolved.slice(0, -1) : resolved;
     // Duplicate-checked against the whole matrix - the allowlists AND the staged list - so a
     // repo already in it is never added twice, nor one a trusted folder already covers.
-    const { roots, refused, errors } = planBatchAdd(repoAsked, repoResolved, new Set(currentRepos()), folders);
+    const { roots, refused, errors } = planBatchAdd(repoAsked, repoResolved, new Set(currentRepos()), foldersRef.current);
     let stagingFailed = false;
 
     if (roots.length > 0) {
@@ -1109,7 +1122,7 @@ export function TrustPanel({
               className="trust-folder-switch"
               aria-checked={on}
               aria-label={label}
-              disabled={folderBusy || foldersUnknown || group.coveredBy !== null}
+              disabled={folderBusy || adding || foldersUnknown || group.coveredBy !== null}
               onClick={() => {
                 setFolderError(null);
                 if (selfFull) setRevoking({ path: group.folder!.path, origin: "group" });

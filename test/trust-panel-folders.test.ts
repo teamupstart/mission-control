@@ -153,6 +153,17 @@ test("a repository sits under the deepest trusted folder, and takes grants from 
   assert.deepEqual(row.source, { foreman: "folder", workflows: "folder", inspector: "folder", merge: "off" });
 });
 
+test("an own entry stored with a trailing slash and its indexed path are one row, not two", () => {
+  const api = `${CODE}/api`;
+  const matrix = trustMatrix(trustedCode({ shipping: [`${api}/`] }), [folder(CODE, [api])]);
+  const rows = matrix.folders[0]!.rows;
+  assert.equal(rows.length, 1);
+  // The row keeps the stored spelling, which is what revoking the own entry filters out.
+  assert.equal(rows[0]!.repo, `${api}/`);
+  assert.deepEqual(rows[0]!.source, { foreman: "folder", workflows: "folder", inspector: "folder", merge: "own" });
+  assert.deepEqual(matrix.rows, []);
+});
+
 test("a repository outside every folder stays a top-level row", () => {
   const other = "/Users/dev/elsewhere/app";
   const matrix = trustMatrix(trustedCode({ foreman: [other] }), [folder(CODE, [])]);
@@ -451,8 +462,26 @@ test("with coverage unknown, the confirmation says so instead of naming no repos
   assert.doesNotMatch(html, /No indexed repository is inside it/);
   // Nothing to convert into per-repository grants, and the daemon would refuse it.
   assert.doesNotMatch(html, /Keep each as its own grant instead/);
-  // Stopping trust stays possible: revoking is the safe direction.
-  assert.match(html, />Stop trusting ~\/code</);
+  // Stopping trust stays possible - drawn and enabled: revoking is the safe direction.
+  assert.match(html, /<button type="button" class="btn btn-danger" aria-describedby="[^"]*">Stop trusting ~\/code<\/button>/);
+});
+
+test("the live-sessions sentence appears only when Foreman or Workflows is actually lost", () => {
+  // The folder grants all three and `api` loses them: live answers and repairs stop.
+  assert.match(confirmHtml(), /stop getting live Foreman answers and Live repairs/);
+  // A folder in GitHub Inspector's list only: nothing live is lost, so nothing is said about it.
+  const inspectorOnly = confirmHtml({ grants: { foreman: false, workflows: false, inspector: true } });
+  assert.match(inspectorOnly, /Loses some grants|lose all trust/);
+  assert.doesNotMatch(inspectorOnly, /stop getting live Foreman answers/);
+  // Who is inside is unknown: the sentence stays, since it may well apply.
+  assert.match(confirmHtml({ coveredRepos: [] }, true), /stop getting live Foreman answers and Live repairs/);
+});
+
+test("Keep each names only the grants the folder gives, which are the entries it creates", () => {
+  assert.match(confirmHtml(), /Give each repository in the folder its own Foreman, Workflows, GitHub Inspector grants, then stop/);
+  const workflowsOnly = confirmHtml({ grants: { foreman: false, workflows: true, inspector: false } });
+  assert.match(workflowsOnly, /Give each repository in the folder its own Workflows grant, then stop/);
+  assert.doesNotMatch(workflowsOnly, /its own Foreman/);
 });
 
 test("the revoke confirmation names the repositories and offers keeping each", () => {

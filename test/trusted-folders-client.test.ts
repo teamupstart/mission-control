@@ -83,3 +83,25 @@ test("a refusal without a sentence names the status, and a failed fetch names it
   assert.deepEqual(await trustFolder("~/code"), { ok: false, error: "network down" });
   assert.deepEqual(await untrustFolder("~/code", { keepRepositories: true }), { ok: false, error: "network down" });
 });
+
+test("every folder request carries a deadline, so a stalled one ends as a refusal and frees the write queue", async (t) => {
+  const signals: (AbortSignal | undefined)[] = [];
+  // A daemon that never answers: the request settles only when its signal aborts.
+  t.mock.method(globalThis, "fetch", (_path: string, init: RequestInit = {}) => {
+    signals.push(init.signal ?? undefined);
+    return new Promise<Response>((_resolve, reject) => {
+      init.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+    });
+  });
+  t.mock.method(AbortSignal, "timeout", () => {
+    const controller = new AbortController();
+    queueMicrotask(() => controller.abort(new DOMException("The operation timed out.", "TimeoutError")));
+    return controller.signal;
+  });
+  for (const call of [() => fetchTrustedFolders(), () => trustFolder("~/code"), () => untrustFolder("/Users/me/code")]) {
+    const result = await call();
+    assert.equal(result.ok, false);
+  }
+  assert.equal(signals.length, 3);
+  assert.ok(signals.every((signal) => signal instanceof AbortSignal));
+});

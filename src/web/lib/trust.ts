@@ -268,10 +268,14 @@ export interface TrustMatrix {
 export function trustMatrix(lists: TrustLists, folders: readonly TrustedFolderView[]): TrustMatrix {
   const folderEntries = new Set(folders.map((f) => stripTrailingSlash(f.path)));
   const own = trustRows(lists).filter((r) => !folderEntries.has(stripTrailingSlash(r.repo)));
-  const ownByRepo = new Map(own.map((r) => [r.repo, r]));
+  // Keyed without a trailing slash, so an own entry stored as `/code/api/` and the indexed
+  // `/code/api` are one repository, one row. The row keeps the own entry's spelling, which is
+  // what a whole-list write must filter out to revoke it.
+  const ownByRepo = new Map(own.map((r) => [stripTrailingSlash(r.repo), r]));
 
-  const toRow = (repo: string): TrustMatrixRow => {
-    const held = ownByRepo.get(repo) ?? { repo, foreman: false, workflows: false, inspector: false, merge: false };
+  const toRow = (key: string): TrustMatrixRow => {
+    const held = ownByRepo.get(key) ?? { repo: key, foreman: false, workflows: false, inspector: false, merge: false };
+    const repo = held.repo;
     const byFolder = folderGrantsFor(repo, folders);
     const sourceOf = (col: GrantColumn): CellSource =>
       held[col] ? "own" : col !== "merge" && byFolder[col] ? "folder" : "off";
@@ -295,10 +299,10 @@ export function trustMatrix(lists: TrustLists, folders: readonly TrustedFolderVi
   };
 
   const repos = new Set<string>([
-    ...own.map((r) => r.repo),
-    ...folders.flatMap((f) => f.coveredRepos.map((c) => c.path)),
+    ...own.map((r) => stripTrailingSlash(r.repo)),
+    ...folders.flatMap((f) => f.coveredRepos.map((c) => stripTrailingSlash(c.path))),
   ]);
-  const all = [...repos].filter((r) => !folderEntries.has(stripTrailingSlash(r))).sort().map(toRow);
+  const all = [...repos].filter((r) => !folderEntries.has(r)).sort().map(toRow);
   return {
     folders: [...folders]
       .sort((a, b) => a.path.localeCompare(b.path))

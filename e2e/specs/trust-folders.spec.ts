@@ -173,9 +173,13 @@ test.describe("with the trusted-folders preview on", () => {
   test("a nested repository's YOLO cell is its own, and Keep each as its own grant leaves per-repository rows", async ({ dashboard, daemon }) => {
     const { folder, repos: [api, web] } = repositoryFolder(["api", "web"]);
     await indexDirectory(daemon, folder);
+    // YOLO is armed, and demo-repo may merge with nothing reviewing it: the positive control.
+    await daemonApi(daemon, "/api/shipping/config", { autoMerge: true, repoAllowlist: [daemon.repo] }, "PUT");
     await dashboard.setViewportSize({ width: 1440, height: 900 });
     await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
     const { addPane, table } = panes(dashboard);
+    const blindSpot = dashboard.locator(".trust-trap-note");
+    await expect(blindSpot).toContainText("demo-repo");
     const toggle = addPane.getByRole("switch", { name: `Trust every repository in ${folder}` });
     await toggle.click();
     const folderRow = table.getByRole("button", { name: `${folder}, 2 repositories` });
@@ -183,10 +187,12 @@ test.describe("with the trusted-folders preview on", () => {
 
     // YOLO merges is never the folder's: the click writes this repository's own entry.
     await table.getByRole("button", { name: `Grant: YOLO merges for ${api}` }).click();
-    await expectAllowlists(daemon.baseURL, [folder], [api!]);
+    await expectAllowlists(daemon.baseURL, [folder], [daemon.repo, api!]);
     await expect(table.getByRole("button", { name: `Revoke: YOLO merges for ${api}` })).toBeVisible();
-    // GitHub Inspector reviews it through the folder, so YOLO there is not a blind spot.
-    await expect(dashboard.getByText(/YOLO may merge in/)).toHaveCount(0);
+    // GitHub Inspector reviews `api` through the folder, so YOLO there is not a blind spot -
+    // while demo-repo, which nothing reviews, still is.
+    await expect(blindSpot).toContainText("demo-repo");
+    await expect(blindSpot).not.toContainText("api");
 
     // Switching the group off asks the same question, beside the switch.
     await toggle.click();
@@ -198,7 +204,7 @@ test.describe("with the trusted-folders preview on", () => {
 
     // The folder entry is gone and each repository holds the three grants as its own.
     await expect(table.getByRole("button", { name: new RegExp(`^${folder}, `) })).toHaveCount(0);
-    await expectAllowlists(daemon.baseURL, [api!, web!], [api!]);
+    await expectAllowlists(daemon.baseURL, [api!, web!], [daemon.repo, api!]);
     for (const repo of [api!, web!]) {
       await expect(table.getByRole("button", { name: `Revoke: Foreman sends live for ${repo}` })).toBeVisible();
     }
@@ -300,7 +306,7 @@ test.describe("the trusted folder rows", () => {
     await shoot(dashboard, "16-nested-own-grants-removed");
   });
 
-  test("a group switch flipped while a typed folder is still being trusted waits for it, and both end up trusted", async ({ dashboard, daemon }) => {
+  test("a group switch cannot be flipped while a typed folder is still being trusted, and both end up trusted", async ({ dashboard, daemon }) => {
     const { folder: typedFolder } = repositoryFolder(["side"]);
     const { folder: groupFolder } = repositoryFolder(["api", "web"]);
     await indexDirectory(daemon, groupFolder);
@@ -324,13 +330,18 @@ test.describe("the trusted folder rows", () => {
     await addPane.getByRole("button", { name: "Add path" }).click();
     await expect.poll(() => posts.length).toBe(1);
 
-    // The switch is flipped while the typed folder's write is still out: it queues behind it
-    // rather than racing it, so the older answer can never land last.
-    await addPane.getByRole("switch", { name: `Trust every repository in ${groupFolder}` }).click();
-    await dashboard.waitForTimeout(500);
+    // While the typed folder's write is still out, the group switch waits: no second folder
+    // write can race it, and none is sent.
+    const groupSwitch = addPane.getByRole("switch", { name: `Trust every repository in ${groupFolder}` });
+    await expect(groupSwitch).toBeDisabled();
+    await dashboard.waitForTimeout(300);
     expect(posts).toEqual([typedFolder]);
 
+    // Once it answers, the switch is live again and trusts the second folder.
     release();
+    await expect(table.getByRole("button", { name: `${typedFolder}, 1 repository` })).toBeVisible();
+    await expect(groupSwitch).toBeEnabled();
+    await groupSwitch.click();
     await expect.poll(() => posts).toEqual([typedFolder, groupFolder]);
     // The pane ends on what the daemon holds: both folders, each with its repositories.
     await expect(table.getByRole("button", { name: `${typedFolder}, 1 repository` })).toBeVisible();
@@ -580,6 +591,32 @@ test.describe("the trusted folder rows", () => {
     await expect(table.getByRole("button", { name: `Revoke: Foreman sends live for ${theirs}` })).toHaveCount(0);
     await expect(table.getByRole("button", { name: `Remove every grant for ${theirs}` })).toHaveCount(0);
     await expectAllowlists(daemon.baseURL, [mine, theirs], []);
+    await dashboard.unrouteAll({ behavior: "wait" });
+  });
+
+  test("the folder switches wait while an add is out, so a folder cannot overtake the add's plan", async ({ dashboard, daemon }) => {
+    const { folder } = repositoryFolder(["api"]);
+    await indexDirectory(daemon, folder);
+    // Hold the add's path resolution: the add has picked, and not yet planned against the folders.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await dashboard.route("**/api/repos/resolve", async (route) => {
+      await held;
+      await route.continue();
+    });
+    await dashboard.setViewportSize({ width: 1440, height: 900 });
+    await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
+    const { addPane, list, table } = panes(dashboard);
+    const toggle = addPane.getByRole("switch", { name: `Trust every repository in ${folder}` });
+    await expect(toggle).toBeEnabled();
+    await list.getByRole("checkbox", { name: `Select ${daemon.repo}` }).check();
+    await addPane.getByRole("button", { name: "Add 1 repository" }).click();
+    await expect(addPane.getByRole("button", { name: "Adding…" })).toBeVisible();
+    await expect(toggle).toBeDisabled();
+
+    release();
+    await expect(table.getByRole("button", { name: `Revoke: Foreman sends live for ${daemon.repo}` })).toBeVisible();
+    await expect(toggle).toBeEnabled();
     await dashboard.unrouteAll({ behavior: "wait" });
   });
 

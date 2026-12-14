@@ -28,7 +28,7 @@ export interface TrustedFoldersState extends TrustedFoldersSnapshot {
 
 const EMPTY: TrustedFoldersSnapshot = { view: null, error: null, coverageUnknown: false, basis: null };
 
-/** How often a stale view whose read failed is read again, until one answers. */
+/** How often a failed read is tried again, until one answers. */
 const STALE_RETRY_MS = 5000;
 
 /**
@@ -38,7 +38,7 @@ const STALE_RETRY_MS = 5000;
  * Workflows or GitHub Inspector config is invalidated, and whenever `listsKey` - the contents of
  * those three lists as the page holds them - changes, which an entry saved by anything outside
  * this page reaches through their polls. A view read against other contents is `stale`, and is
- * read again every few seconds while its read keeps failing, as is a first read that failed.
+ * read again every few seconds while its read keeps failing, as is any other failed read.
  *
  * The ordering and failure rules (newest wins, one write at a time, a failed read keeps the last
  * good view) live in `createTrustedFoldersController`; this hook only connects it to React.
@@ -74,12 +74,13 @@ export function useTrustedFolders(enabled: boolean, indexRevision: number, lists
   }, [enabled, indexRevision, foreman, workflows, inspector, listsKey]);
 
   const stale = enabled && snapshot.view !== null && snapshot.basis !== listsKey;
-  // Retried while a failed read leaves the pane unable to classify the lists: a first read that
-  // never answered (no view at all) as well as a refresh of a view the lists have moved on from.
-  const retrying = enabled && snapshot.error !== null && (snapshot.view === null || stale);
+  // Every failed read is retried: a first read that never answered, a refresh of a view the
+  // lists have moved on from, and a refresh of one they have not, whose coverage can still be out
+  // of date. A tick never supersedes a read still out (`retry`).
+  const retrying = enabled && snapshot.error !== null;
   useEffect(() => {
     if (!retrying) return;
-    const id = setInterval(() => controller.current?.read(), STALE_RETRY_MS);
+    const id = setInterval(() => controller.current?.retry(), STALE_RETRY_MS);
     return () => clearInterval(id);
   }, [retrying]);
 

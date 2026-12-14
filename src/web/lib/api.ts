@@ -1207,16 +1207,26 @@ export async function resolveRepo(
 /** A trusted-folder route's answer: the view, or the daemon's refusal sentence and status. */
 export type TrustedFoldersResult<T> = { ok: true; view: T } | { ok: false; error: string; status?: number };
 
+/**
+ * How long a trusted-folder request may take, answer and body together. Longer than the daemon's
+ * own repository-scan deadline (60 s), which a folder write or read can wait behind, so only a
+ * request that is genuinely stuck runs out - and then the folder-write queue moves on rather than
+ * holding every later folder change until the connection drops.
+ */
+export const TRUSTED_FOLDERS_REQUEST_TIMEOUT_MS = 90_000;
+
 async function trustedFoldersRequest<T>(
   method: "GET" | "POST" | "DELETE",
   body?: unknown,
   url = "/api/trust/folders",
 ): Promise<TrustedFoldersResult<T>> {
   try {
-    const res = await actionFetch(url, body === undefined ? { method } : {
+    const signal = AbortSignal.timeout(TRUSTED_FOLDERS_REQUEST_TIMEOUT_MS);
+    const res = await actionFetch(url, body === undefined ? { method, signal } : {
       method,
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
+      signal,
     });
     const read = await res.json().then((data: T & { error?: string }) => ({ data }), () => null);
     if (!res.ok) return { ok: false, error: read?.data?.error ?? `HTTP ${res.status}`, status: res.status };

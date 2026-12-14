@@ -38,12 +38,17 @@ export interface TrustedFoldersController {
    */
   adopt(view: TrustedFoldersView & { repositoryScanError?: string | null }): void;
   /**
+   * Read again unless a read is already out: the retry for a failed read. A read that has not
+   * answered yet is left to answer - starting another would supersede it, so a read slower than
+   * the retry period could never land.
+   */
+  retry(): void;
+  /**
    * Run `step` once every step queued before it has finished, and hold the queue until it
-   * finishes. Every read-modify-write of the Foreman, Workflows and GitHub Inspector lists the
-   * pane makes - a folder write, an add, a cell click, removing a row - runs as one step, so a
-   * whole-list write can never land between another step's read and its write and drop what
-   * that step wrote. Never call `write` or `exclusive` from inside a step: it would wait for the
-   * step it is in.
+   * finishes. Only folder writes (`write`) use it, so their answers - each a whole view - are
+   * adopted in the order the daemon applied them. Changes to the allowlists themselves are made
+   * safe by the daemon (`POST /api/trust/grants` applies them in one transaction), not by this
+   * queue. Never call `write` or `exclusive` from inside a step: it would wait for the step it is in.
    */
   exclusive<T>(step: () => Promise<T>): Promise<T>;
   /**
@@ -65,8 +70,8 @@ export interface TrustedFoldersController {
  *   a newer one cannot replace it.
  * - **A failure keeps the last good view** and says why, so a missed read never draws the
  *   folders as gone. The next read that answers, or a write answer, clears the error.
- * - **One allowlist write at a time.** Folder writes and the pane's other allowlist writes share
- *   one queue (`exclusive`), so no write is made from a list another write has since changed.
+ * - **One folder write at a time** (`exclusive`), so their answers are adopted in order.
+ * - **One retry at a time.** `retry` reads only once the previous read has settled.
  * - **Every view knows what it was read against** (`basis`), so the pane can tell when the
  *   allowlists have moved on from it.
  */
@@ -82,6 +87,8 @@ export function createTrustedFoldersController(deps: {
   let snapshot: TrustedFoldersSnapshot = { view: null, error: null, coverageUnknown: false, basis: null };
   /** The last step queued; the next one starts only once it has finished. */
   let queue: Promise<unknown> = Promise.resolve();
+  /** The generation of the newest read still out, or null once it has settled. */
+  let readOut: number | null = null;
 
   const publish = (next: TrustedFoldersSnapshot): void => {
     snapshot = next;
@@ -92,8 +99,10 @@ export function createTrustedFoldersController(deps: {
     read() {
       if (disposed) return;
       const at = (generation += 1);
+      readOut = at;
       const basis = basisNow();
       void deps.read().then((result) => {
+        if (readOut === at) readOut = null;
         if (disposed || generation !== at) return;
         publish(result.ok
           ? {
@@ -117,6 +126,9 @@ export function createTrustedFoldersController(deps: {
         basis: null,
       });
       controller.read();
+    },
+    retry() {
+      if (readOut === null) controller.read();
     },
     exclusive(step) {
       const run = queue.then(step);

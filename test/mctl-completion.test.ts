@@ -204,6 +204,9 @@ test("bash gives the engine unquoted, re-joined words, and quotes what it insert
   const colon = run(["mctl", "run", "--repo", "=", "./reports", ":", "20"], 6);
   assert.deepEqual(fake.read(), ["run", "--repo=./reports:20"]);
   assert.equal(colon.stdout, "2024 \n", "only the text after the last colon is inserted");
+  // Where ':' is not a word break, readline replaces the whole path, so nothing is cut off.
+  const noBreak = spawnSync("bash", ["-c", `eval ${quoteForBash(completionScript("bash"))}; COMP_WORDBREAKS=" ="; COMP_WORDS=(mctl run --repo = ./reports:20); COMP_CWORD=4; _mctl_complete; printf '%s\n' "\${COMPREPLY[@]}"`], { encoding: "utf8", env: { PATH: `${fake.dir}:${process.env.PATH}`, HOME: fake.dir } });
+  assert.equal(noBreak.stdout, "./reports:2024 \n");
   writeFileSync(join(fake.dir, "answer"), "pi 200\tclaude\n");
   // Bash splits at '=': the pieces are put back together for the engine.
   run(["mctl", "run", "--repo", "=", "mis"], 4);

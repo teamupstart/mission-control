@@ -65,7 +65,7 @@ _mctl_quote() {
   _mctl_quoted="$v"
 }
 _mctl_complete() {
-  local i w un pre head out entry value cur raw lead="" flag="" tp quote="" joined=0 probe
+  local i w un pre head out entry value cur raw lead="" flag="" tp colon=0 quote="" joined=0 probe
   local -a words=()
   # Bash splits a word at '=' and ':', so put --flag=value back together.
   for ((i = 0; i <= COMP_CWORD; i++)); do
@@ -123,7 +123,10 @@ _mctl_complete() {
     lead="$flag"
   fi
   # Readline also starts the replaced text after the last ':', which is a word break too.
-  if [[ "$cur" == *:* ]]; then
+  # It only does so when ':' is in COMP_WORDBREAKS and the colon is not inside a quote.
+  colon=0
+  if [[ "$cur" == *:* && "$COMP_WORDBREAKS" == *:* && -z "$quote" ]]; then
+    colon=1
     lead="\${cur%"\${cur##*:}"}"
   fi
   out="$(command mctl completion candidates -- "\${words[@]:1}" 2>/dev/null)"
@@ -141,8 +144,10 @@ _mctl_complete() {
           value+="/"
         fi
         # A path with a ':' in it: readline keeps the text up to the last ':' as typed.
-        tp="\${cur#"$flag"}"
-        value="\${value#"\${tp%"\${tp##*:}"}"}"
+        if (( colon )); then
+          tp="\${cur#"$flag"}"
+          value="\${value#"\${tp%"\${tp##*:}"}"}"
+        fi
         if [[ -z "$quote" && "$value" == "~"?* ]]; then
           # Leave a leading ~ or ~user bare so the shell still expands it, and escape the rest.
           head="\${value%%/*}"
@@ -184,7 +189,7 @@ function __mctl_candidates
         set -l q (string sub -l 1 -- "$rest")
         set rest (string sub -s 2 -- "$rest")
         if test (string length -- "$rest") -gt 0; and test (string sub -s -1 -- "$rest") = "$q"
-            set rest (string sub -e -2 -- "$rest")
+            set rest (string sub -l (math (string length -- "$rest") - 1) -- "$rest")
         end
         set current "$flag$rest"
     else

@@ -663,8 +663,8 @@ A profile's **Mode** card chooses how the resident works:
 
 A new profile starts on call: the editor's **New** and a profile created through the API that
 does not set `loop.enabled` are on call. A settings restore keeps what each profile had. To
-change the mode of a profile, choose the other option in its **Mode** card. Like every profile
-setting it is pinned at launch, so a running resident keeps the mode it launched with. Saving a
+change the mode of a profile, choose the other option in its **Mode** card. The mode is pinned
+at launch, so a running resident keeps its current mode until it restarts. Saving a
 mode change asks first: with no live run the dialog says it applies at the next launch; with live
 runs it offers **Save only** or **Save and restart N runs**, which restarts each live run on the
 new revision as [Restart on new profile](#the-persistent-loop) does.
@@ -831,7 +831,8 @@ survive updates to the shipped defaults. Copilot keeps its existing human-turn r
 shipped cadence bounds.
 
 Use `get`, then pass its `version` as `expectedVersion` to `set` with the complete schedule
-object. A dashboard save also advances the revision, so a stale tool write must reread it.
+object. A dashboard edit can make that version stale. If `set` reports a version conflict, call
+`get` again.
 The value contains `enabled` (whether to sleep outside the window), `days` (Sunday is 0 and
 Saturday is 6), `start` and `end` (HH:MM), `timeZone` (an IANA name, or `null` for the daemon's
 zone), and `delaySeconds` (60 to 604800). Use an end later than the start for same-day windows,
@@ -840,13 +841,17 @@ dashboard to edit one.
 To schedule all seven days at four-hour intervals, use `days: [0,1,2,3,4,5,6]` and
 `delaySeconds: 14400` with the intended hours. Use `enabled: false` for unrestricted hours.
 
-Both the dashboard and the tool save a new profile revision. Active hours and default cadence
-apply to running residents when saved. The default wake is recalculated from the same turn
-completion. Explicit pacing and compaction retry deadlines keep their timing, subject to the
-current active hours. The loop's on-call switch, guardrails, launch instructions and permissions
-keep their launch behavior. Disabling the preview stops new live edits and keeps schedules
-already applied to a running resident. To apply a schedule saved while the preview was off,
-re-enable the preview and set the saved schedule through `mission_settings`.
+Saving a custom profile through the dashboard or the tool creates a new profile revision.
+Built-in profiles get a new revision when their effective settings change. Active hours and
+default cadence apply to running residents when saved. The scheduler recalculates the default
+wake from the same turn completion. Explicit pacing and compaction retry deadlines keep their
+timing, subject to the current active hours. The loop's on-call switch, guardrails, launch
+instructions and permissions keep their launch behavior. Disabling the preview stops new live
+edits and keeps schedules already applied to a running resident.
+
+To apply a schedule saved while the preview was off, re-enable the preview and set the saved
+schedule through `mission_settings`. On a built-in profile, reapplying unchanged settings can
+catch up a running resident at the existing profile revision.
 
 ### Compaction and guardrails
 

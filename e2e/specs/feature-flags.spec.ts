@@ -48,6 +48,10 @@ test("the operator can find and switch on the Task proposal card preview, and it
   await expect(off).toHaveAttribute("aria-pressed", "false");
   await off.click();
   await expect(dashboard.getByRole("button", { name: "Task proposal card: on" })).toHaveAttribute("aria-pressed", "true");
+  if (process.env.MC_E2E_EVIDENCE) {
+    mkdirSync(artifactsDir("task-proposal-card"), { recursive: true });
+    await dashboard.screenshot({ path: `${artifactsDir("task-proposal-card")}row-enabled.png` });
+  }
   // A second window follows with no reload, and the choice survives one.
   await expect(peer.getByRole("button", { name: /^Task proposal card:/ })).toHaveAttribute("aria-pressed", "true");
   await dashboard.reload();

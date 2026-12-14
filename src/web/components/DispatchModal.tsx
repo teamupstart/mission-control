@@ -89,7 +89,13 @@ import {
   type DispatchDraft,
 } from "../lib/task-draft.ts";
 import { backlogTrustNoticeText, stackEdgeLabel, type BacklogTrustView } from "../lib/backlog-copy.ts";
-import { dispatchAutopilotTrustHold } from "../lib/dispatch-trust.ts";
+import {
+  autopilotWouldJudge,
+  dispatchAutopilotTrustHold,
+  draftReposListed,
+  resolveTrustDraft,
+} from "../lib/dispatch-trust.ts";
+import { useRepositoryTrustOffers } from "../useRepositoryTrustOffers.ts";
 import { formatScheduledFor } from "../lib/schedules.ts";
 import { repoLeaf } from "../lib/format.ts";
 import {
@@ -176,6 +182,9 @@ import { StandingInstructionsNote } from "./StandingInstructionsNote.tsx";
 import type { EnsembleStrategyId } from "@shared/ensemble.ts";
 import { supportsManagedPipelineHost, type PipelineLaunchRuntime } from "@shared/pipeline.ts";
 import { CONDUCTOR_INTEGRATION_ENABLED } from "@shared/conductor-integration.ts";
+
+/** How long the repository fields must stay unchanged before an unlisted path is judged. */
+const TRUST_HOLD_SETTLE_MS = 500;
 
 /** The runtime-specific provider contract shown where a pipeline launch is chosen. */
 export function pipelineDispatchConstraint(runtime: PipelineLaunchRuntime | null): string {
@@ -1639,8 +1648,32 @@ function DispatchModal({
   // The repositories that would keep this draft from being taken by backlog autopilot, asked
   // before submit so the card can offer the grant while the operator is still here. Never a
   // reason to disable a control: "Add to backlog" still files the task, held, as it always did.
-  const autopilotTrustMissing = trustedFoldersOn && backlogCompatible && !tourDemo && !ensembleMode
-    ? dispatchAutopilotTrustHold(draft, backlogTrust, repos, editing?.scheduleId ?? null)
+  //
+  // A repository the picker lists is read at once. Any other path is read only after the
+  // repository fields have stopped changing for `TRUST_HOLD_SETTLE_MS`: the field commits on
+  // every keystroke, and reading each partial path would start a git-backed daemon read per key.
+  //
+  // The hold is then judged on the main checkouts the daemon resolved the paths to, the roots a
+  // trust grant names and a filed task carries, so the grant the card writes always clears it:
+  // a linked worktree outside its main checkout is never covered by the grant on that checkout.
+  // A path the daemon refuses is not a repository and raises no card.
+  const draftReposKnown = draftReposListed(draft, repos);
+  const draftRepoKey = [draft.repoRoot.trim(), ...attachedRepoRoots(draft)].join("\n");
+  const [settledRepoKey, setSettledRepoKey] = useState(draftRepoKey);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettledRepoKey(draftRepoKey), TRUST_HOLD_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [draftRepoKey]);
+  const draftReposJudged = draftReposKnown || settledRepoKey === draftRepoKey;
+  const autopilotJudges = trustedFoldersOn && backlogCompatible && !tourDemo && !ensembleMode
+    && autopilotWouldJudge(draft, backlogTrust, editing?.scheduleId ?? null);
+  const trustOffers = useRepositoryTrustOffers(
+    autopilotJudges && draftReposJudged ? draftRepoKey.split("\n") : [],
+    backlogTrust?.repoAllowlist.join("\n") ?? "",
+  );
+  const resolvedTrustDraft = autopilotJudges && draftReposJudged ? resolveTrustDraft(draft, trustOffers) : null;
+  const autopilotTrustMissing = resolvedTrustDraft
+    ? dispatchAutopilotTrustHold(resolvedTrustDraft.draft, backlogTrust, editing?.scheduleId ?? null)
     : null;
   // A Live-delivery refusal for this repository is answered by the trust card, not the door.
   // A refusal that names no submitted repository keeps the door, so it is never left unanswered.
@@ -4017,6 +4050,7 @@ function DispatchModal({
         {autopilotTrustMissing && !(error && repoTrustCardShown) && (
           <DispatchTrustCard
             repoRoot={autopilotTrustMissing[0]!}
+            offer={resolvedTrustDraft?.offers.get(autopilotTrustMissing[0]!)}
             reason={backlogTrustNoticeText(autopilotTrustMissing)}
             missingCount={autopilotTrustMissing.length}
             returnFocusTo={shelveButtonRef}

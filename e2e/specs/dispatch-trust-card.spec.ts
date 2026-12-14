@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
@@ -24,6 +25,12 @@ const code = join(realpathSync(tempDir("mc-e2e-trust-card-")), "code");
 const alpha = seedRepo(code, "alpha");
 const beta = seedRepo(code, "beta");
 const FOLDER_BUTTON = `Trust ${code} (2 repositories)`;
+// A real repository outside every indexed directory, so the repository picker never lists it.
+const gamma = seedRepo(join(dirname(code), "unindexed"), "gamma");
+// A linked worktree of beta outside beta's own checkout and outside the index. Trusting it trusts
+// beta, the main checkout, and no allowlist entry for beta is a prefix of this path.
+const betaWorktree = join(dirname(code), "worktrees", "beta-feature");
+execFileSync("git", ["-C", beta, "worktree", "add", "-q", "-b", "beta-feature", betaWorktree], { stdio: "pipe" });
 
 test.use({ daemonEnv: { MISSION_WORKSPACE_DIRS: code } });
 
@@ -365,20 +372,15 @@ test("an autopilot hold over two repositories moves to the second after the firs
 });
 
 /**
- * alpha's offer read is held at the network until beta's has landed. The late answer names a
- * folder no real offer would, so it is recognisable if it is drawn.
+ * Every draft repository's offer is read again after a trust write. alpha's re-read is held at the
+ * network until the card has moved to beta and drawn beta's; its late answer names a folder no
+ * real offer would, so it is recognisable if it is drawn.
  */
 test("a folder offer that answers after the card moved to the next repository is ignored", async ({
   dashboard,
   daemon,
 }) => {
-  await api(daemon, "/api/foreman/config", {
-    enabled: true,
-    mode: "live",
-    autoBacklog: true,
-    repoAllowlist: [],
-  }, "PUT");
-  await api(daemon, "/api/foreman/heartbeat", { workerId: "e2e-dispatch-trust-card" });
+  await armAutopilot(daemon);
   await turnOnTrustedFolders(dashboard, daemon);
 
   const STALE_BUTTON = "Trust /stale-folder (9 repositories)";
@@ -396,13 +398,14 @@ test("a folder offer that answers after the card moved to the next repository is
         return route.fallback();
       }
       alphaReads += 1;
+      if (alphaReads === 1) return route.fallback();
       await alphaHeld;
       await route.fulfill({
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
           repoRoot: alpha,
-          grants: { foreman: false, workflows: false, inspector: false },
+          grants: { foreman: true, workflows: true, inspector: true },
           folder: { path: "/stale-folder", displayPath: "/stale-folder", repoCount: 9 },
         }),
       });
@@ -417,23 +420,22 @@ test("a folder offer that answers after the card moved to the next repository is
 
   const card = dialog.getByRole("group", { name: "Fix repository trust" });
   await expect(card).toContainText(`${basename(alpha)} and ${basename(beta)} are not trusted for Foreman`);
-  // Wait until alpha's read is actually held before moving the card on.
-  await expect.poll(() => alphaReads).toBe(1);
-  await expect(card).toHaveAttribute("aria-busy", "true");
 
-  const betaOffer = dashboard.waitForResponse((response) =>
+  const betaReread = dashboard.waitForResponse((response) =>
     offerFor(response.url()) === beta && response.request().method() === "GET");
   await card.getByRole("button", { name: `Trust only ${basename(alpha)}` }).click();
 
+  // The card moved to beta and beta's re-read landed while alpha's is still held.
   await expect(card).toContainText(`${basename(beta)} is not trusted for Foreman`);
-  expect((await betaOffer).status()).toBe(200);
+  expect((await betaReread).status()).toBe(200);
+  await expect.poll(() => alphaReads).toBe(2);
   await expect(card).toHaveAttribute("aria-busy", "false");
   await expect(card.getByRole("button", { name: FOLDER_BUTTON })).toBeVisible();
 
-  const alphaOffer = dashboard.waitForResponse((response) =>
+  const alphaLate = dashboard.waitForResponse((response) =>
     offerFor(response.url()) === alpha && response.request().method() === "GET");
   releaseAlpha();
-  expect((await alphaOffer).status()).toBe(200);
+  expect((await alphaLate).status()).toBe(200);
   // Let the page parse and settle the late answer before asserting it changed nothing.
   await dashboard.evaluate(() => new Promise<void>((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 150)));
@@ -441,7 +443,6 @@ test("a folder offer that answers after the card moved to the next repository is
   await expect(card.getByRole("button", { name: STALE_BUTTON })).toHaveCount(0);
   await expect(card.getByRole("button", { name: FOLDER_BUTTON })).toBeVisible();
   await expect(card).toContainText(`${basename(beta)} is not trusted for Foreman`);
-  await expect(card.getByRole("button", { name: "Trust only this repository" })).toBeVisible();
   await shoot(dashboard, card, "late-offer-ignored");
 });
 
@@ -483,7 +484,7 @@ test("with trusted folders off, an autopilot hold draws no card and Add to backl
   expect(await allowlists(daemon)).toEqual({ foreman: [], workflows: [], inspector: [] });
 });
 
-test("a repository path typed key by key raises no card or offer read until it names a listed repository", async ({
+test("a path typed key by key is read once when it settles, and raises no card unless it is a repository", async ({
   dashboard,
   daemon,
 }) => {
@@ -507,18 +508,24 @@ test("a repository path typed key by key raises no card or offer read until it n
   const dialog = dashboard.getByRole("dialog", { name: "Dispatch an agent" });
   await dialog.getByPlaceholder("What should this agent do?").fill("Add a changelog entry for the new flag.");
   const repoField = dialog.getByPlaceholder("search repos or type a path…");
-  // The field commits every keystroke; stop one character short of beta's path.
-  await repoField.pressSequentially(beta.slice(0, -1));
-  await expect(repoField).toHaveValue(beta.slice(0, -1));
+  const partial = beta.slice(0, -1);
+  // The last keys are typed well inside the settle window, so only the value they leave is read.
+  await repoField.fill(partial.slice(0, -3));
+  const settledRead = dashboard.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/api/trust/repositories"
+    && new URL(response.url()).searchParams.get("path") === partial);
+  await repoField.pressSequentially(partial.slice(-3), { delay: 50 });
+  expect((await settledRead).status()).toBe(400);
+  expect(offerReads).toEqual([partial]);
   const card = dialog.getByRole("group", { name: "Fix repository trust" });
   await expect(card).toHaveCount(0);
-  expect(offerReads).toEqual([]);
 
+  // The listed repository is judged at once, with no settle wait.
   await repoField.pressSequentially(beta.slice(-1));
   await dashboard.keyboard.press("Escape");
   await expect(card).toContainText(`${basename(beta)} is not trusted for Foreman`);
   await expect(card).toHaveAttribute("aria-busy", "false");
-  expect(offerReads).toEqual([beta]);
+  expect(offerReads).toEqual([partial, beta]);
 });
 
 test("a trust write that answers after a newer refusal leaves that refusal in place", async ({
@@ -566,4 +573,362 @@ test("a trust write that answers after a newer refusal leaves that refusal in pl
   }));
   await expect(card).toContainText(refusal);
   await expect(dialog).toBeVisible();
+});
+
+async function armAutopilot(daemon: DaemonHandle): Promise<void> {
+  await api(daemon, "/api/foreman/config", {
+    enabled: true,
+    mode: "live",
+    autoBacklog: true,
+    repoAllowlist: [],
+  }, "PUT");
+  await api(daemon, "/api/foreman/heartbeat", { workerId: "e2e-dispatch-trust-card" });
+}
+
+test("a typed repository outside the index is offered trust once the daemon confirms it", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await turnOnTrustedFolders(dashboard, daemon);
+
+  const dialog = await fillDispatch(dashboard, gamma, "Add a changelog entry for the new flag.");
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  await expect(card).toContainText(
+    `Autopilot cannot schedule this task: ${basename(gamma)} is not trusted for Foreman. Manual launch still works.`,
+  );
+  await expect(card).toHaveAttribute("aria-busy", "false");
+  // No indexed directory covers it, so there is no folder to offer.
+  await expect(card.getByRole("button", { name: /^Trust .*\(\d+ repositor(y|ies)\)$/ })).toHaveCount(0);
+  await shoot(dashboard, card, "unindexed-repository-hold");
+
+  await card.getByRole("button", { name: "Trust only this repository" }).click();
+
+  await expect.poll(() => allowlists(daemon)).toEqual({ foreman: [gamma], workflows: [gamma], inspector: [gamma] });
+  await expect(card).toBeHidden();
+});
+
+test("Add to backlog files the task while the hold card is shown, without trusting anything", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await turnOnTrustedFolders(dashboard, daemon);
+  const title = "Shelved while untrusted";
+
+  const dialog = await fillDispatch(dashboard, beta, "Add a changelog entry for the new flag.");
+  await dialog.getByRole("button", { name: /^Backlog details/ }).click();
+  await dialog.getByPlaceholder("summarized from the task if left blank").fill(title);
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  await expect(card).toContainText(`${basename(beta)} is not trusted for Foreman`);
+
+  const created = dashboard.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/api/tasks" && response.request().method() === "POST");
+  await dialog.getByRole("button", { name: "Add to backlog" }).click();
+  expect((await created).ok()).toBe(true);
+  await expect(dialog).toBeHidden();
+
+  const tasks = await api<{ title: string; status: string; repoRoot: string; enabled: boolean }[]>(daemon, "/api/tasks");
+  expect(tasks.filter((task) => task.title === title)).toEqual([
+    expect.objectContaining({ status: "backlog", repoRoot: beta, enabled: true }),
+  ]);
+  expect(await allowlists(daemon)).toEqual({ foreman: [], workflows: [], inspector: [] });
+});
+
+test("a linked worktree outside its main checkout is held as that checkout, and trusting it clears the card", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await turnOnTrustedFolders(dashboard, daemon);
+
+  const dialog = await fillDispatch(dashboard, betaWorktree, "Add a changelog entry for the new flag.");
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  // Named as the main checkout the task will carry, not as the worktree typed.
+  await expect(card).toContainText(
+    `Autopilot cannot schedule this task: ${basename(beta)} is not trusted for Foreman. Manual launch still works.`,
+  );
+  await expect(card).toHaveAttribute("aria-busy", "false");
+  await expect(card.getByRole("button", { name: FOLDER_BUTTON })).toBeVisible();
+
+  await card.getByRole("button", { name: "Trust only this repository" }).click();
+
+  await expect.poll(() => allowlists(daemon)).toEqual({ foreman: [beta], workflows: [beta], inspector: [beta] });
+  await expect(card).toBeHidden();
+  await expect(dialog.getByRole("button", { name: "Add to backlog" })).toBeFocused();
+});
+
+test("an offer read the daemon could not answer is retried, and the card appears without any edit", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await turnOnTrustedFolders(dashboard, daemon);
+  let betaReads = 0;
+  await dashboard.route(
+    (url) => url.pathname === "/api/trust/repositories",
+    async (route) => {
+      const path = new URL(route.request().url()).searchParams.get("path");
+      if (route.request().method() !== "GET" || path !== beta) return route.fallback();
+      betaReads += 1;
+      if (betaReads > 1) return route.fallback();
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "could not tell whether it is a git repository" }),
+      });
+    },
+  );
+
+  const dialog = await fillDispatch(dashboard, beta, "Add a changelog entry for the new flag.");
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  await expect.poll(() => betaReads).toBe(1);
+  await expect(card).toHaveCount(0);
+
+  // No edit and no allowlist change: the retry alone brings the card.
+  await expect(card).toContainText(`${basename(beta)} is not trusted for Foreman`, { timeout: 10_000 });
+  expect(betaReads).toBe(2);
+  await expect(card.getByRole("button", { name: "Trust only this repository" })).toBeVisible();
+});
+
+test("a repository whose offer stays unavailable does not hide the card for the other one", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await turnOnTrustedFolders(dashboard, daemon);
+  await dashboard.route(
+    (url) => url.pathname === "/api/trust/repositories",
+    async (route) => {
+      const path = new URL(route.request().url()).searchParams.get("path");
+      if (route.request().method() !== "GET" || path !== alpha) return route.fallback();
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "could not tell whether it is a git repository" }),
+      });
+    },
+  );
+
+  const dialog = await fillDispatch(dashboard, alpha, "Share the lint preset across both repositories.");
+  await dialog.getByRole("button", { name: "Add another repo" }).click();
+  await dialog.getByPlaceholder("repo to attach…").fill(beta);
+  await dashboard.keyboard.press("Escape");
+  await dialog.getByRole("button", { name: "Attach repo" }).click();
+
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  await expect(card).toContainText(
+    `Autopilot cannot schedule this task: ${basename(beta)} is not trusted for Foreman. Manual launch still works.`,
+  );
+  await card.getByRole("button", { name: "Trust only this repository" }).click();
+  await expect.poll(async () => (await allowlists(daemon)).foreman).toEqual([beta]);
+});
+
+test("an offer read still failing after the whole backoff recovers once the daemon does, with no edit", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  // The page's own timers, so the backoff and the steady retry can be stepped through without
+  // waiting half a minute of real time.
+  await dashboard.clock.install();
+  await turnOnTrustedFolders(dashboard, daemon);
+  let failing = true;
+  let betaReads = 0;
+  await dashboard.route(
+    (url) => url.pathname === "/api/trust/repositories",
+    async (route) => {
+      const path = new URL(route.request().url()).searchParams.get("path");
+      if (route.request().method() !== "GET" || path !== beta) return route.fallback();
+      betaReads += 1;
+      if (!failing) return route.fallback();
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "could not tell whether it is a git repository" }),
+      });
+    },
+  );
+
+  const dialog = await fillDispatch(dashboard, beta, "Add a changelog entry for the new flag.");
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  // The first read, then one retry after each backoff step (1, 2, 4, 8 and 16 s), all failing.
+  for (const [index, wait] of [1_000, 2_000, 4_000, 8_000, 16_000].entries()) {
+    await expect.poll(() => betaReads).toBe(index + 1);
+    await dashboard.clock.runFor(wait);
+  }
+  await expect.poll(() => betaReads).toBe(6);
+  await expect(card).toHaveCount(0);
+
+  // The daemon recovers after the backoff is spent. One steady interval later the card is back.
+  failing = false;
+  await dashboard.clock.runFor(30_000);
+  await expect.poll(() => betaReads).toBe(7);
+  await expect(card).toContainText(`${basename(beta)} is not trusted for Foreman`);
+  await expect(card.getByRole("button", { name: "Trust only this repository" })).toBeVisible();
+});
+
+test("the Live-delivery card's folder button returns once a failed offer read is retried", async ({
+  dashboard,
+  daemon,
+}) => {
+  await dashboard.clock.install();
+  await turnOnTrustedFolders(dashboard, daemon);
+  let alphaReads = 0;
+  await dashboard.route(
+    (url) => url.pathname === "/api/trust/repositories",
+    async (route) => {
+      const path = new URL(route.request().url()).searchParams.get("path");
+      if (route.request().method() !== "GET" || path !== alpha) return route.fallback();
+      alphaReads += 1;
+      if (alphaReads > 1) return route.fallback();
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "could not tell whether it is a git repository" }),
+      });
+    },
+  );
+
+  const dialog = await fillDispatch(dashboard, alpha, "Bump the lint config.");
+  await dialog.getByRole("button", { name: "Dispatch now" }).click();
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  await expect(card).toContainText("This workflow uses Live delivery, which is not granted for this repository.");
+  await expect.poll(() => alphaReads).toBe(1);
+  await expect(card).toHaveAttribute("aria-busy", "false");
+  await expect(card.getByRole("button", { name: FOLDER_BUTTON })).toHaveCount(0);
+
+  await dashboard.clock.runFor(1_000);
+  await expect.poll(() => alphaReads).toBe(2);
+  await expect(card.getByRole("button", { name: FOLDER_BUTTON })).toBeVisible();
+});
+
+test("a read that fails after the form closed schedules no retry", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await dashboard.clock.install();
+  await turnOnTrustedFolders(dashboard, daemon);
+  let releaseRead!: () => void;
+  const readHeld = new Promise<void>((resolve) => { releaseRead = resolve; });
+  let betaReads = 0;
+  await dashboard.route(
+    (url) => url.pathname === "/api/trust/repositories",
+    async (route) => {
+      const path = new URL(route.request().url()).searchParams.get("path");
+      if (route.request().method() !== "GET" || path !== beta) return route.fallback();
+      betaReads += 1;
+      await readHeld;
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "could not tell whether it is a git repository" }),
+      });
+    },
+  );
+
+  const dialog = await fillDispatch(dashboard, beta, "Add a changelog entry for the new flag.");
+  await expect.poll(() => betaReads).toBe(1);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+
+  const failed = dashboard.waitForResponse((response) =>
+    new URL(response.url()).searchParams.get("path") === beta && response.request().method() === "GET");
+  releaseRead();
+  expect((await failed).status()).toBe(503);
+  // Well past the whole backoff and two steady intervals: a closed form asks nothing more.
+  for (const wait of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]) await dashboard.clock.runFor(wait);
+  await dashboard.evaluate(() => new Promise<void>((resolve) => { queueMicrotask(resolve); }));
+  expect(betaReads).toBe(1);
+});
+
+test("a path refused before its repository existed is read afresh when it is entered again", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await turnOnTrustedFolders(dashboard, daemon);
+  const later = join(dirname(code), "later", "delta");
+  const reads: { path: string; status: number }[] = [];
+  dashboard.on("response", (response) => {
+    const url = new URL(response.url());
+    if (url.pathname === "/api/trust/repositories" && response.request().method() === "GET") {
+      reads.push({ path: url.searchParams.get("path") ?? "", status: response.status() });
+    }
+  });
+
+  const dialog = await fillDispatch(dashboard, later, "Add a changelog entry for the new flag.");
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  await expect.poll(() => reads.filter((read) => read.path === later)).toEqual([{ path: later, status: 400 }]);
+  await expect(card).toHaveCount(0);
+
+  // The repository appears while the form is open, and the operator re-enters the same path.
+  seedRepo(dirname(later), "delta");
+  const repoField = dialog.getByPlaceholder("search repos or type a path…");
+  await repoField.fill("");
+  await repoField.fill(later);
+  await dashboard.keyboard.press("Escape");
+
+  await expect(card).toContainText(`${basename(later)} is not trusted for Foreman`);
+  expect(reads.filter((read) => read.path === later)).toEqual([
+    { path: later, status: 400 },
+    { path: later, status: 200 },
+  ]);
+});
+
+test("an offer read from before a path was removed and entered again is never drawn", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await turnOnTrustedFolders(dashboard, daemon);
+  const STALE_BUTTON = "Trust /stale-folder (9 repositories)";
+  const releases: (() => void)[] = [];
+  let betaReads = 0;
+  await dashboard.route(
+    (url) => url.pathname === "/api/trust/repositories",
+    async (route) => {
+      const path = new URL(route.request().url()).searchParams.get("path");
+      if (route.request().method() !== "GET" || path !== beta) return route.fallback();
+      const read = ++betaReads;
+      await new Promise<void>((resolve) => { releases.push(resolve); });
+      if (read > 1) return route.fallback();
+      // The first entry's answer, recognisable if it is ever drawn.
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          repoRoot: beta,
+          grants: { foreman: false, workflows: false, inspector: false },
+          folder: { path: "/stale-folder", displayPath: "/stale-folder", repoCount: 9 },
+        }),
+      });
+    },
+  );
+
+  const dialog = await fillDispatch(dashboard, beta, "Add a changelog entry for the new flag.");
+  await expect.poll(() => betaReads).toBe(1);
+  // Removed and entered again while the first read is still held.
+  const repoField = dialog.getByPlaceholder("search repos or type a path…");
+  await repoField.fill("");
+  await repoField.fill(beta);
+  await dashboard.keyboard.press("Escape");
+  await expect.poll(() => betaReads).toBe(2);
+
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  const firstAnswered = dashboard.waitForResponse((response) =>
+    new URL(response.url()).searchParams.get("path") === beta && response.request().method() === "GET");
+  releases[0]!();
+  expect((await firstAnswered).status()).toBe(200);
+  // Let the page parse and settle the old answer before asserting it changed nothing.
+  await dashboard.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 150)));
+  }));
+  await expect(card).toHaveCount(0);
+
+  releases[1]!();
+  await expect(card).toContainText(`${basename(beta)} is not trusted for Foreman`);
+  await expect(card.getByRole("button", { name: FOLDER_BUTTON })).toBeVisible();
+  await expect(card.getByRole("button", { name: STALE_BUTTON })).toHaveCount(0);
 });

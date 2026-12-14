@@ -11,6 +11,7 @@ import type { TrustedRepositoryOffer } from "@shared/trusted-folders.ts";
 import * as api from "../lib/api.ts";
 import { trustFolderButtonLabel, trustRepositoryButtonLabel } from "../lib/dispatch-trust.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { useRepositoryTrustOffers } from "../useRepositoryTrustOffers.ts";
 
 export interface DispatchTrustCardProps {
   /** The repository to trust, as the draft names it; the daemon resolves its main checkout. */
@@ -27,6 +28,12 @@ export interface DispatchTrustCardProps {
    * the dialog rather than fall to the page behind it.
    */
   returnFocusTo: RefObject<HTMLElement | null>;
+  /**
+   * The daemon's offer for `repoRoot`, when the owner has already read it (the autopilot hold
+   * resolves every draft repository through the same read before it judges). The card then
+   * draws from it and reads nothing itself; omitted, the card reads its own.
+   */
+  offer?: TrustedRepositoryOffer;
 }
 
 export function DispatchTrustCard({
@@ -35,6 +42,7 @@ export function DispatchTrustCard({
   missingCount = 1,
   onTrusted,
   returnFocusTo,
+  offer,
 }: DispatchTrustCardProps): React.JSX.Element {
   // Whether focus is inside the card, kept from focus events rather than read at unmount, when
   // the removed button may already have taken focus with it.
@@ -53,23 +61,22 @@ export function DispatchTrustCard({
   // learned is recorded with the repository it is about and read only while that is still the
   // one shown: the render that switches repositories never draws the previous one's folder or
   // refusal, even for the frame before the next read starts.
-  const [offerRead, setOfferRead] = useState<{ repoRoot: string; offer: TrustedRepositoryOffer | null } | null>(null);
+  //
+  // Without an `offer` from the owner (the Live-delivery refusal path), the card reads its own
+  // through the same hook the autopilot hold uses, so a read the daemon could not answer is
+  // retried while the card is shown and the folder button returns once it recovers.
+  const readsOwnOffer = offer === undefined;
+  const ownRead = useRepositoryTrustOffers(readsOwnOffer ? [repoRoot] : [], "").get(repoRoot);
+  const offerRead: { repoRoot: string; offer: TrustedRepositoryOffer | null } | null = !readsOwnOffer
+    ? { repoRoot, offer }
+    : ownRead === undefined || ownRead.status === "pending"
+      ? null
+      : { repoRoot, offer: ownRead.status === "ok" ? ownRead.offer : null };
   const [refusal, setRefusal] = useState<{ repoRoot: string; message: string } | null>(null);
   const [pending, setPending] = useState<null | "folder" | "repository">(null);
   // Whether this repository's folder offer is still being read. Announced as `aria-busy` on the
   // group, so assistive technology (and a test) can tell "no folder to offer" from "not asked yet".
   const offerPending = offerRead?.repoRoot !== repoRoot;
-
-  // Ask the daemon which folder it would accept. A failed read only hides the folder button:
-  // trusting the repository alone never depended on it. A read that answers after the card has
-  // moved to another repository is dropped.
-  useEffect(() => {
-    let live = true;
-    void api.fetchRepositoryTrustOffer(repoRoot).then((result) => {
-      if (live) setOfferRead({ repoRoot, offer: result.ok ? result.view : null });
-    });
-    return () => { live = false; };
-  }, [repoRoot]);
 
   // Moving to the next repository can remove the button that held focus (the previous
   // repository's folder button). Focus then goes to this repository's own button, still on the
@@ -117,6 +124,7 @@ export function DispatchTrustCard({
   // `aria-disabled` rather than `disabled` while a write is in flight: a disabled button drops
   // focus to the page, and the operator's place in the dialog is what the write must keep.
   const folder = offerPending ? null : offerRead?.offer?.folder ?? null;
+
   const refusalShown = refusal?.repoRoot === repoRoot ? refusal.message : null;
   const repositoryLabel = trustRepositoryButtonLabel(repoRoot, missingCount);
   return (

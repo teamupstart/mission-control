@@ -275,3 +275,31 @@ test("repository resolution that git cannot answer is a 503 on both routes, and 
     else process.env.MISSION_GIT_BIN = original;
   }
 });
+
+test("a linked worktree trusts the main checkout that owns it", async () => {
+  const main = join(home, "wt-main");
+  const linked = join(root, "wt-linked");
+  git("init", "-q", main);
+  git("-C", main, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init");
+  git("-C", main, "worktree", "add", "-q", linked);
+  const res = await trust(linked);
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.equal((await res.json() as TrustedRepositoryWriteResult).repoRoot, realpathSync(main));
+  assert.deepEqual(lists(), { foreman: [realpathSync(main)], workflows: [realpathSync(main)], inspector: [realpathSync(main)] });
+  const read = await offer(linked);
+  assert.equal((await read.json() as TrustedRepositoryOffer).repoRoot, realpathSync(main));
+});
+
+test("a checkout whose main checkout cannot be proven is refused, and nothing is written", async () => {
+  // Git metadata relocated outside `<root>/.git` names no main checkout the daemon can prove,
+  // so a task filed against it could never be scheduled; trust must not be granted to it either.
+  const relocated = join(home, "wt-relocated");
+  const metadata = join(root, "wt-relocated-metadata");
+  git("init", "-q", `--separate-git-dir=${metadata}`, relocated);
+  for (const res of [await trust(relocated), await offer(relocated)]) {
+    assert.equal(res.status, 400, await res.clone().text());
+    assert.match((await res.json() as { error: string }).error, /not a repo's main checkout/);
+  }
+  assert.deepEqual(lists(), { foreman: [], workflows: [], inspector: [] });
+  assert.deepEqual(configChanges(), []);
+});

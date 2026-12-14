@@ -140,7 +140,8 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
 /**
  * The main checkout of the repository `path` belongs to, after expanding `~`: a subdirectory or a
  * linked worktree resolves to the main checkout that owns it. Otherwise the refusal: 400 for an
- * empty path, a path outside any repository, or a worktree whose main checkout cannot be found;
+ * empty path, a path outside any repository, or a checkout whose main checkout cannot be proven
+ * (Git metadata relocated outside `<root>/.git`);
  * 503 when git could not answer, which says nothing about the path.
  */
 async function repositoryRoot(c: Context, path: string): Promise<string | Response> {

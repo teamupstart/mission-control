@@ -30,7 +30,7 @@ Not here: any server or shared contract change (phases 1 and 2 own them), the re
 
 - `StandingInstructionsNote` (`src/web/components/StandingInstructionsNote.tsx`) is the pattern. It follows every attached repository, debounces 250 ms, aborts stale reads and renders a `dispatch-wait-note`. It is rendered in `DispatchModal.tsx` just below the machine-level environment notes (`dispatch-env-note`, "Fix in Setup").
 - The modal shell supplies the content inset (`.modal { --modal-inset }`, `AGENTS.md`), so a note inside the body needs no inset of its own. This phase adds no modal.
-- The status-notice rule (`AGENTS.md`, reference `src/web/components/VoiceCardView.tsx`): the note draws controls, so it does not hide on click. The receipt draws none, so it does.
+- The status-notice rule (`AGENTS.md`, reference `src/web/components/VoiceCardView.tsx`) decides by what a surface draws; plan 4.4 applies it to the note and to each receipt (step 3).
 - Settings > Dispatch is `src/web/components/DispatchSettingsPanel.tsx` (category `dispatch` in `src/shared/settings-registry.ts`). The never list is operational state read from `GET /api/repos/setup/never`, not a `mission_settings` setting, so the setting-onboarding contract does not apply. Confirm the settings inventory tests agree.
 - Copy is phase 1's `repoSetupCopy` and `repoSetupReceipt`. The words in plan 4.7 must not be used.
 - `useFeatureFlag(REPO_SETUP_FLAG_ID)` gates every piece. With the flag off, nothing renders and nothing is fetched.
@@ -49,6 +49,7 @@ Not here: any server or shared contract change (phases 1 and 2 own them), the re
    - Start posts `start` and replaces the row with the answer's shared `receipt`, plus an Open link whenever the answer carries `task`. That covers a started task, a task filed but held in the backlog (the receipt names the hold), an existing setup task, and a task refused after filing.
    - Not now and Never post their choice, and the row leaves.
    - A refusal (409, 503) shows its receipt in the row, with the pull request link for `open-pr`.
+   - A receipt with no link hides on click or through its Dismiss button. A receipt with an Open or pull request link does not hide on click; its link opens its target, and it stays until the form closes or its repository leaves the form.
    - Buttons are disabled while a request is in flight.
    - Nothing touches the form's own fields or its Submit.
 4. **Place it** in `DispatchModal.tsx` directly under `StandingInstructionsNote`, with the same `repoRoots`.
@@ -68,6 +69,7 @@ Browser only. It consumes phase 1's routes and event and phase 2's `start`, and 
   - Never hides it, it appears in Settings > Dispatch, and Ask again brings the note back;
   - Start files a second task (visible on the board) while the person's own task submits unchanged, and the row shows the shared receipt;
   - with the operator's launch hold on, Start shows the receipt naming the hold, with an Open link to the task left in the backlog;
+  - a receipt with no link (a set-up repository's refusal) hides on click; a receipt with an Open link stays on click, and the link opens the task;
   - a set-up fixture, a plain directory and flag off show nothing.
 - `test/repo-setup-note.test.ts`, with `renderToStaticMarkup`: the row's markup for one, two and three reasons, and the receipt.
 - Commands: `npm run build`, then `npx playwright test e2e/specs/repo-setup-nudge.spec.ts`; `node --test --import ./test/setup-state.mjs --import tsx test/repo-setup-note.test.ts`; `npm run typecheck`, `npm run lint` and `npm run konsistent`. CI runs the full suites.
@@ -86,3 +88,4 @@ Phase 4 renders the same copy and receipts from the same shared functions. Nothi
 - 2026-12-12, phasing: this phase starts on phase 1 and merges after phase 2, so D5's date holds while phase 2 is in review. The 503 "unavailable" receipt covers the interval.
 - 2026-12-12, phasing: the never list reads phase 1's `GET /api/repos/setup/never`, so this phase adds no route.
 - 2026-12-13, repair round 5 (Plan Consistency): after Start, the row shows the answer's shared receipt for every outcome, filed, held, existing or refused; the spec checks a held launch's hold reason.
+- 2026-12-13, repair round 6 (Plan Consistency): receipts follow the status-notice rule by what each draws. One without a link hides on click; one with an Open or pull request link does not, and stays until the form closes or its repository leaves it.

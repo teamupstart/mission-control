@@ -11,7 +11,7 @@ The implementation index for [the repository setup plan](plan.md). Each phase is
 
 ## 1. Source and decisions
 
-- Source: `docs/plans/repo-setup-detection-and-nudge/plan.md`, managed plan `a6d193a9-cfda-4c6e-a929-de6a63e46143`. Revision 2 was approved as filed. Revision 3 recorded the decisions below, added the phase files, and was approved in review `68cf487e-b816-4cfb-8b50-cfa9c9542506`. Revisions 4 to 9 answer the Plan Validation workflow's repair rounds; section 2's rows that start "Repair round" record each change, and revision 7 rendered every page in full.
+- Source: `docs/plans/repo-setup-detection-and-nudge/plan.md`, managed plan `a6d193a9-cfda-4c6e-a929-de6a63e46143`. Revision 2 was approved as filed. Revision 3 recorded the decisions below, added the phase files, and was approved in review `68cf487e-b816-4cfb-8b50-cfa9c9542506`. Revisions 4 to 10 answer the Plan Validation workflow's repair rounds; section 2's rows that start "Repair round" record each change, and revision 7 rendered every page in full.
 - Decisions D1 to D7, submitted on 2026-12-12 in review `c88741fd-72c6-4685-9d94-ad31dfd91a3b`, are in `plan.md` section 10, and the requirements in `plan.md` section 3. This index applies them unchanged: Ife builds phase 4 (D3), the cut order is 3a, 2, 3b, 4 (D4), and all four phases target about 2026-12-23 (D5).
 
 ## 2. What the repository showed during phasing
@@ -36,6 +36,7 @@ Read on `main` at `97de065a5`. Each finding is the reason for a choice in a phas
 | Repair round 2: a checkout missing setup files must be nudged, even with no commit | Phase 1 reads `HEAD` and answers `needed`; phase 2 refuses Start with `no-commits` (plan 4.1, 4.3) |
 | Repair round 4: setup-task identity, the launching task's own pull request, refusal states, the marker owner, dismissal checks | `repo_setup_tasks` and `launching` (phase 1), the refusal table (plan 4.3), phase 1's marker, section 6 |
 | Repair round 5: one name for two lookups, a merged-first pull request reader, no 503 shape, no push-step test | `findPreviousSetupRun` over `openPreviousSetupRun`, `unmergedPrUrlsForTask`, one refusal shape and the dashboard receipts, the push-target check (plan 4.2 to 4.4) |
+| Repair round 6: the lookup's timing, receipt dismissal and the default-branch exit disagreed between files | The view stays local, and the full lookup runs at filing and before every launch (plan 4.2); receipts follow the status-notice rule by what they draw (plan 4.4, phase 3); plan 4.3 and 6.2 carry the stage check's full condition and its no-change exception |
 
 ## 3. Size and phase count
 

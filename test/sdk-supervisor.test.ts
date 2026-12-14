@@ -6,7 +6,8 @@ import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 
@@ -1687,6 +1688,28 @@ test("a prompt queued before mission completion cannot reach the concluded SDK d
   await supervisor.stop(session.id);
 });
 
+test("SDK startup releases drain ownership even when refused launch cleanup throws", async (t) => {
+  const { LiveRunDraining } = await import("../src/server/live-run.ts");
+  const refusal = new LiveRunDraining();
+  let stateHome: string | undefined;
+  const fake = withFakeDriver(async (options) => { stateHome = options.stateHome; throw refusal; });
+  t.after(fake.restore);
+  const originalRm = fs.rmSync;
+  const rm = t.mock.method(fs, "rmSync", (...args: Parameters<typeof originalRm>) => {
+    if (args[0] === stateHome) throw new Error("state home cleanup unavailable");
+    originalRm(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    rm.mock.restore();
+    syncBuiltinESMExports();
+    if (stateHome) originalRm(stateHome, { recursive: true, force: true });
+  });
+  const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  await assert.rejects(supervisor.start(START), error => error === refusal);
+  assert.equal(supervisor.hasInFlightWork(), false);
+});
+
 test("idle-only delivery rolls back its durable reservation when the driver became busy", async () => {
   const handle = fakeHandle();
   const fake = withFakeDriver(async () => handle);
@@ -1713,6 +1736,30 @@ test("idle-only delivery rolls back its durable reservation when the driver beca
   } finally {
     fake.restore();
   }
+});
+
+test("a busy idle-only send preserves driver work observed while it checks acceptance", async (t) => {
+  const handle = fakeHandle();
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  const session = await supervisor.start(START);
+  t.after(() => supervisor.stop(session.id));
+  handle.push({ kind: "turn_done", usage: null });
+  await waitFor(() => getSdkSession(session.id)?.turnInProgress === false);
+  handle.sendIfIdle = async () => {
+    handle.push({ kind: "state", state: "working", activity: "turn already started" });
+    await waitFor(() => registry.getSession(session.id)?.activity === "turn already started");
+    return null;
+  };
+
+  assert.equal(await supervisor.sendWhenIdle(session.id, { text: "do not steer" }), null);
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+  assert.equal(supervisor.hasInFlightWork(), true);
+  handle.push({ kind: "turn_done", usage: null });
+  await waitFor(() => getSdkSession(session.id)?.turnInProgress === false);
+  assert.equal(supervisor.hasInFlightWork(), false);
 });
 
 // The other half of the contract the Claude driver broke. A driver that folds a follow-up

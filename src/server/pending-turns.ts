@@ -991,12 +991,6 @@ export class PendingTurnManager {
       }
       return;
     }
-    // A retained direct submission blocks the next dequeue, not the observation that
-    // settles a paste already awaiting pickup.
-    if (this.terminalDrainBoundaries.has(key)) {
-      this.cancelIdleTimer(key);
-      return;
-    }
     this.scheduleDrain(key);
   }
 
@@ -1071,10 +1065,9 @@ export class PendingTurnManager {
    * driver events are the only thing that ever pokes its card, would never ask again.
    */
   private canDrain(session: Session): boolean {
-    const drainBoundaries = this.terminalDrainBoundaries.get(noteKeyFor(session));
     return (
       !this.stopped &&
-      !Array.from(drainBoundaries ?? []).some(boundary => boundary.sessionId === session.id) &&
+      !this.terminalDrainBoundaries.has(noteKeyFor(session)) &&
       session.stateConfirmed &&
       session.state === "idle" &&
       // `activePaneDialog`, not the raw field, because that helper is where this codebase
@@ -1116,8 +1109,9 @@ export class PendingTurnManager {
 
   /** Shared safety gates; only steering is allowed to relax the idle requirement. */
   private canDeliver(session: Session): boolean {
-    return !this.stopped && !this.interruptHolds.has(session.id) && session.stateConfirmed &&
-      !session.pause && !this.sdk.holdsDelivery?.(session.id) &&
+    // A retained submission blocks every dequeue on its key, not pickup observations.
+    return !this.stopped && !this.terminalDrainBoundaries.has(noteKeyFor(session)) &&
+      !this.interruptHolds.has(session.id) && session.stateConfirmed && !session.pause && !this.sdk.holdsDelivery?.(session.id) &&
       (session.state === "idle" || session.state === "working") &&
       activePaneDialog(session) === null &&
       !this.registry.sessionResetInProgress(session.id) && canMessage(session) &&

@@ -347,6 +347,26 @@ test("pickup evidence still settles an outbox row with a retained terminal submi
   assert.equal(f.manager.hasInFlightTerminalWork(), false);
 });
 
+test("a retained submission blocks dequeue onto a surviving terminal on the same key", async (t) => {
+  await enableTerminalDrainHolds(t);
+  const owner = "direct-inject-exited-owner";
+  const sibling = "direct-inject-surviving-sibling";
+  const f = terminalFixture(owner, async () => ({ ok: true, pasted: true, submitVerified: true }));
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  const release = f.manager.retainTerminalSubmission(f.id, Date.now());
+  assert.ok(release);
+  f.registry.applyDiscovery([{ ...discovered(sibling), agentSessionId: f.key }]);
+  stopHook(f.registry, sibling, f.key);
+  const siblingId = `terminal:${sibling}`;
+  assert.equal(f.registry.getSession(f.id)?.state, "exited");
+  assert.equal(f.registry.sessionForNoteKey(f.key)?.id, siblingId);
+  assert.ok(f.manager.submit(siblingId, "wait for the retained submission").pendingTurn);
+  await tick();
+  assert.deepEqual(f.injected, []);
+  release();
+  await until(() => f.injected.length === 1, "delivery after the shared hold is released");
+});
+
 test("reset clears only the resetting terminal's hold on a shared conversation", async (t) => {
   const owner = "direct-inject-reset-owner";
   const other = "direct-inject-reset-other";

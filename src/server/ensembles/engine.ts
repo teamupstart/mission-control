@@ -2453,6 +2453,8 @@ export class EnsembleEngine {
         break;
       }
       const role = state.run.plan.roles.find((r) => r.key === member.roleKey);
+      // The retry reservation is durable before Task creation, even on a succeeded stage.
+      if (attempt.taskId && this.tasks.status(attempt.taskId) === null) this.ensureMemberTask(state, member);
       this.store.setAttemptStatus(attempt.id, ["pending"], "launching", {}, this.now());
       // Fire-and-forget so the launch loop is not blocked, but with a rejection handler: if the
       // dispatch itself is refused or throws, the member would otherwise sit `launching` with a Task

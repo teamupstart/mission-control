@@ -259,6 +259,7 @@ class SessionFrozenError extends Error {}
 const SESSION_HELD = "this session is paused - its automated turns wait until it resumes";
 
 interface TurnAcceptance {
+  observedWorking?: boolean;
   capacityFailure?: { reason: string; continuing: boolean; retryScheduled: boolean };
 }
 
@@ -734,8 +735,13 @@ export class SdkSupervisor {
         workUnitId: input.workUnitId ?? null,
       });
     } catch (error) {
-      cleanupDisposableAgentStateHome(stateHome);
-      releaseStartOwnership();
+      try {
+        cleanupDisposableAgentStateHome(stateHome);
+      } catch (cleanupError) {
+        console.warn(`[sdk] ${id}: could not clean up refused launch state:`, cleanupError);
+      } finally {
+        releaseStartOwnership();
+      }
       throw error;
     }
     if (this.shuttingDown) {
@@ -2362,15 +2368,17 @@ export class SdkSupervisor {
         // driver PID invalidates the saved lifetime before that driver's event is published.
         if (pid !== observedPid || (evt.kind === "bound" && pid)) captureProcess(pid);
         let deferIdle = false;
+        const acceptance = this.acceptingTurns.get(id);
         if (evt.kind === "bound") {
           recordSdkSessionBinding(id, evt.agentSessionId, evt.modelId);
           if (evt.cleared) {
+            if (acceptance) acceptance.observedWorking = false;
             this.unfinishedTurns.set(id, 0);
             this.recordTurnInProgress(id, false);
           }
         }
-        const acceptance = this.acceptingTurns.get(id);
         if (evt.kind === "state" && evt.state === "working") {
+          if (acceptance) acceptance.observedWorking = true;
           if (acceptance?.capacityFailure) acceptance.capacityFailure.continuing = true;
           if ((this.unfinishedTurns.get(id) ?? 0) === 0 && (!acceptance || acceptance.capacityFailure)) {
             this.unfinishedTurns.set(id, 1);
@@ -2396,6 +2404,7 @@ export class SdkSupervisor {
             this.capacityAttempts.delete(id);
           }
           if (acceptance) {
+            acceptance.observedWorking = false;
             acceptance.capacityFailure = evt.failure?.kind === "capacity" && remaining <= 1 && (holdWorkCycle || retryPending !== null)
               ? { reason: evt.failure.message, continuing: false, retryScheduled: retryPending !== null } : undefined;
           }
@@ -2408,7 +2417,10 @@ export class SdkSupervisor {
         // Written when we LEARN it, not only when the stream closes: a driver reports its
         // exit and then ends, and a daemon that died between the two must not come back to a
         // row claiming this session is still running and resumable.
-        if (evt.kind === "exited") setSdkSessionStatus(id, this.endStatus(id));
+        if (evt.kind === "exited") {
+          if (acceptance) acceptance.observedWorking = false;
+          setSdkSessionStatus(id, this.endStatus(id));
+        }
         if (evt.kind === "bound") this.noteReportedConversation(id, evt.agentSessionId);
         if (!this.shuttingDown && !heldIdle) {
           const projected = evt.kind === "permission_mode" && handle.getEffectivePermissionMode
@@ -2530,7 +2542,9 @@ export class SdkSupervisor {
     acceptance: TurnAcceptance,
     preserveDeferredRecovery = false,
   ): void {
-    const remaining = Math.max(0, (this.unfinishedTurns.get(id) ?? 1) - 1);
+    // A working event observed during a refused send belongs to a turn already in
+    // flight. The pump cannot add a slot while the provisional reservation is present.
+    const remaining = Math.max(acceptance.observedWorking ? 1 : 0, (this.unfinishedTurns.get(id) ?? 1) - 1);
     this.unfinishedTurns.set(id, remaining);
     if (remaining > 0 || preserveDeferredRecovery || !this.restoreCapacityRetry(id, handle, acceptance)) {
       this.recordTurnInProgress(id, remaining > 0 || preserveDeferredRecovery);

@@ -233,11 +233,18 @@ test("an operator retry refused during drain resumes after its original member s
   for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
   const retry = store.listAttempts(run.id).find((attempt) => attempt.memberId === memberId && attempt.attempt === 2);
   assert.equal(retry?.status, "pending");
+  assert.ok(retry?.taskId);
+  // The same pending state survives a crash after reserveAttempt but before Task creation.
+  gateway.vanish(retry.taskId);
+  const beforeRecovery = gateway.log.length;
 
   t.mock.restoreAll();
   await harness({ gateway }).engine.recover(run.id);
   assert.equal(gateway.dispatched.length, 3);
-  assert.equal(gateway.dispatched[2]!.taskId, retry?.taskId);
+  assert.equal(gateway.dispatched[2]!.taskId, retry.taskId);
+  assert.deepEqual(gateway.log.slice(beforeRecovery, beforeRecovery + 2), [
+    `create:${retry.taskId}`, `dispatch:${retry.taskId}`,
+  ]);
 });
 
 test("a launch refused for the hold is still kept, and launched, when the hold lifted before the refusal was handled", async () => {

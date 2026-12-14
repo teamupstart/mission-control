@@ -1669,7 +1669,9 @@ function DispatchModal({
     && autopilotWouldJudge(draft, backlogTrust, editing?.scheduleId ?? null);
   const trustOffers = useRepositoryTrustOffers(
     autopilotJudges && draftReposJudged ? draftRepoKey.split("\n") : [],
-    backlogTrust?.repoAllowlist.join("\n") ?? "",
+    // The folder offer's count and validity depend on the indexed repositories as well as the
+    // allowlist, so a rescan that changes the list reads the offers again too.
+    [backlogTrust?.repoAllowlist.join("\n") ?? "", repos.join("\n")].join("\u0000"),
   );
   const resolvedTrustDraft = autopilotJudges && draftReposJudged ? resolveTrustDraft(draft, trustOffers) : null;
   const autopilotTrustMissing = resolvedTrustDraft
@@ -4054,6 +4056,7 @@ function DispatchModal({
             reason={backlogTrustNoticeText(autopilotTrustMissing)}
             missingCount={autopilotTrustMissing.length}
             returnFocusTo={shelveButtonRef}
+            fallbackFocusTo={intentRef}
             onTrusted={() => {}}
           />
         )}
@@ -4062,6 +4065,7 @@ function DispatchModal({
             repoRoot={error.repoRoot}
             reason={`${error.message}.`}
             returnFocusTo={primaryButtonRef}
+            fallbackFocusTo={intentRef}
             onTrusted={() => {
               // Only while the refusal this write answered is still the one shown. Dispatch stays
               // available while the write is in flight, so a newer submit may already have

@@ -575,6 +575,29 @@ test("a trust write that answers after a newer refusal leaves that refusal in pl
   await expect(dialog).toBeVisible();
 });
 
+/**
+ * Advance the page clock by `step` until `done`. The page schedules a retry only after it has
+ * processed the failed answer, which can land just after a single advance; stepping again then
+ * fires it, and no step fires a second retry because the next one waits on a network answer.
+ */
+async function advanceUntil(page: Page, step: number, done: () => boolean): Promise<void> {
+  await expect.poll(async () => {
+    if (!done()) await page.clock.runFor(step);
+    return done();
+  }).toBe(true);
+}
+
+/** Yield a few page macrotasks the fake clock does not control, so queued answers are processed. */
+async function settlePage(page: Page): Promise<void> {
+  for (let turn = 0; turn < 5; turn += 1) {
+    await page.evaluate(() => new Promise<void>((resolve) => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => resolve();
+      channel.port2.postMessage(0);
+    }));
+  }
+}
+
 async function armAutopilot(daemon: DaemonHandle): Promise<void> {
   await api(daemon, "/api/foreman/config", {
     enabled: true,
@@ -598,8 +621,10 @@ test("a typed repository outside the index is offered trust once the daemon conf
     `Autopilot cannot schedule this task: ${basename(gamma)} is not trusted for Foreman. Manual launch still works.`,
   );
   await expect(card).toHaveAttribute("aria-busy", "false");
-  // No indexed directory covers it, so there is no folder to offer.
-  await expect(card.getByRole("button", { name: /^Trust .*\(\d+ repositor(y|ies)\)$/ })).toHaveCount(0);
+  // No indexed directory covers it, so there is no folder to offer: the repository button is
+  // the card's only control, whatever a folder button would have been called.
+  await expect(card.getByRole("button")).toHaveCount(1);
+  await expect(card.getByRole("button")).toHaveAccessibleName("Trust only this repository");
   await shoot(dashboard, card, "unindexed-repository-hold");
 
   await card.getByRole("button", { name: "Trust only this repository" }).click();
@@ -755,15 +780,14 @@ test("an offer read still failing after the whole backoff recovers once the daem
   // The first read, then one retry after each backoff step (1, 2, 4, 8 and 16 s), all failing.
   for (const [index, wait] of [1_000, 2_000, 4_000, 8_000, 16_000].entries()) {
     await expect.poll(() => betaReads).toBe(index + 1);
-    await dashboard.clock.runFor(wait);
+    await advanceUntil(dashboard, wait, () => betaReads === index + 2);
   }
   await expect.poll(() => betaReads).toBe(6);
   await expect(card).toHaveCount(0);
 
   // The daemon recovers after the backoff is spent. One steady interval later the card is back.
   failing = false;
-  await dashboard.clock.runFor(30_000);
-  await expect.poll(() => betaReads).toBe(7);
+  await advanceUntil(dashboard, 30_000, () => betaReads === 7);
   await expect(card).toContainText(`${basename(beta)} is not trusted for Foreman`);
   await expect(card.getByRole("button", { name: "Trust only this repository" })).toBeVisible();
 });
@@ -931,4 +955,73 @@ test("an offer read from before a path was removed and entered again is never dr
   await expect(card).toContainText(`${basename(beta)} is not trusted for Foreman`);
   await expect(card.getByRole("button", { name: FOLDER_BUTTON })).toBeVisible();
   await expect(card.getByRole("button", { name: STALE_BUTTON })).toHaveCount(0);
+});
+
+test("when the card leaves while Add to backlog is disabled, focus goes to the Task field", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await turnOnTrustedFolders(dashboard, daemon);
+
+  await dashboard.getByRole("button", { name: "Dispatch" }).click();
+  const dialog = dashboard.getByRole("dialog", { name: "Dispatch an agent" });
+  await dialog.getByPlaceholder("search repos or type a path…").fill(beta);
+  await dashboard.keyboard.press("Escape");
+  // No task written yet, so Add to backlog is disabled while the hold is already shown.
+  await expect(dialog.getByRole("button", { name: "Add to backlog" })).toBeDisabled();
+  const card = dialog.getByRole("group", { name: "Fix repository trust" });
+  await expect(card).toContainText(`${basename(beta)} is not trusted for Foreman`);
+
+  await card.getByRole("button", { name: "Trust only this repository" }).click();
+
+  await expect(card).toBeHidden();
+  await expect(dialog.getByPlaceholder("What should this agent do?")).toBeFocused();
+});
+
+test("an allowlist that changes and changes back leaves one retry chain, not two", async ({
+  dashboard,
+  daemon,
+}) => {
+  await armAutopilot(daemon);
+  await dashboard.clock.install();
+  await turnOnTrustedFolders(dashboard, daemon);
+  let betaReads = 0;
+  await dashboard.route(
+    (url) => url.pathname === "/api/trust/repositories",
+    async (route) => {
+      const path = new URL(route.request().url()).searchParams.get("path");
+      if (route.request().method() !== "GET" || path !== beta) return route.fallback();
+      betaReads += 1;
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "could not tell whether it is a git repository" }),
+      });
+    },
+  );
+  // Through the trust routes, which announce the change, so the open form re-reads Foreman's
+  // allowlist at once rather than on its next poll (which the paused clock never reaches).
+  const grantAlpha = () => api(daemon, "/api/trust/repositories", { path: alpha });
+  const revokeAlpha = () => api(daemon, "/api/trust/folders", { path: alpha }, "DELETE");
+
+  // Time stands still from here; only the steps below move it.
+  await dashboard.clock.pauseAt(Date.now() + 1_000);
+  await fillDispatch(dashboard, beta, "Add a changelog entry for the new flag.");
+  await expect.poll(() => betaReads).toBe(1);
+  await settlePage(dashboard);
+
+  // The allowlist goes A -> B -> A while every read fails, each change starting a fresh read.
+  await grantAlpha();
+  await expect.poll(() => betaReads).toBe(2);
+  await settlePage(dashboard);
+  await revokeAlpha();
+  await expect.poll(() => betaReads).toBe(3);
+  await settlePage(dashboard);
+
+  // Three retry timers are now armed one second out. Only the current chain's may read again.
+  await dashboard.clock.runFor(1_000);
+  await expect.poll(() => betaReads).toBe(4);
+  await settlePage(dashboard);
+  expect(betaReads).toBe(4);
 });

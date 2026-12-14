@@ -29,6 +29,11 @@ export interface DispatchTrustCardProps {
    */
   returnFocusTo: RefObject<HTMLElement | null>;
   /**
+   * Where focus goes instead when `returnFocusTo` is disabled (Add to backlog with no task
+   * written yet): focusing a disabled control does nothing, and focus would fall to the page.
+   */
+  fallbackFocusTo?: RefObject<HTMLElement | null>;
+  /**
    * The daemon's offer for `repoRoot`, when the owner has already read it (the autopilot hold
    * resolves every draft repository through the same read before it judges). The card then
    * draws from it and reads nothing itself; omitted, the card reads its own.
@@ -42,6 +47,7 @@ export function DispatchTrustCard({
   missingCount = 1,
   onTrusted,
   returnFocusTo,
+  fallbackFocusTo,
   offer,
 }: DispatchTrustCardProps): React.JSX.Element {
   // Whether focus is inside the card, kept from focus events rather than read at unmount, when
@@ -99,13 +105,14 @@ export function DispatchTrustCard({
   useEffect(() => () => {
     if (!holdsFocus.current) return;
     queueMicrotask(() => {
-      const target = returnFocusTo.current;
       const active = document.activeElement;
-      if (target?.isConnected && (active === null || active === document.body || !active.isConnected)) {
-        target.focus({ preventScroll: true });
-      }
+      if (active !== null && active !== document.body && active.isConnected) return;
+      const usable = (element: HTMLElement | null | undefined): element is HTMLElement =>
+        !!element?.isConnected && !element.matches(":disabled");
+      const target = [returnFocusTo.current, fallbackFocusTo?.current].find(usable);
+      target?.focus({ preventScroll: true });
     });
-  }, [returnFocusTo]);
+  }, [returnFocusTo, fallbackFocusTo]);
 
   const write = async (which: "folder" | "repository", path: string): Promise<void> => {
     if (pending) return;

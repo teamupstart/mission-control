@@ -40,7 +40,12 @@ export function useRepositoryTrustOffers(
   // Reads are per path and never cancelled when another path changes: attaching a second
   // repository must not throw away the first one's read. Each read is numbered, and a path keeps
   // the answer of its newest read, so one that answers late cannot replace a newer one.
-  const started = useRef(new Map<string, string>());
+  // The read chain each path has running: the refresh it was started for, and a token that its
+  // retries carry. Only the current chain may answer or retry. A chain from an earlier refresh
+  // stops even if the key later comes back to the same value (A, B, then A again), or every such
+  // cycle while the daemon is down would leave one more chain asking every 30 s.
+  const started = useRef(new Map<string, { refreshKey: string; chain: number }>());
+  const chains = useRef(0);
   const wanted = useRef<{ paths: ReadonlySet<string>; refreshKey: string }>({ paths: new Set(), refreshKey });
   const sequence = useRef(0);
   const timers = useRef(new Set<number>());
@@ -82,11 +87,13 @@ export function useRepositoryTrustOffers(
       const kept = new Map([...current].filter(([path]) => requested.has(path)));
       return kept.size === current.size ? current : kept;
     });
-    const read = (path: string, attempt: number): void => {
-      started.current.set(path, refreshKey);
+    const read = (path: string, attempt: number, chain: number): void => {
+      started.current.set(path, { refreshKey, chain });
       const order = ++sequence.current;
       const generation = generations.current.get(path) ?? 0;
-      const current = () => mounted.current && (generations.current.get(path) ?? 0) === generation;
+      const current = () => mounted.current
+        && (generations.current.get(path) ?? 0) === generation
+        && started.current.get(path)?.chain === chain;
       void api.fetchRepositoryTrustOffer(path).then((result) => {
         if (!current()) return;
         const next: RepositoryTrustOfferRead = result.ok
@@ -99,20 +106,20 @@ export function useRepositoryTrustOffers(
           return new Map(current).set(path, { refreshKey, order, read: next });
         });
         if (next.status !== "unavailable") return;
-        const forget = () => { if (started.current.get(path) === refreshKey) started.current.delete(path); };
+        const forget = () => { if (started.current.get(path)?.chain === chain) started.current.delete(path); };
         const delay = OFFER_RETRY_DELAYS_MS[attempt] ?? OFFER_RETRY_STEADY_MS;
         const timer = window.setTimeout(() => {
           timers.current.delete(timer);
           if (!current()) return;
           const now = wanted.current;
           if (now.refreshKey !== refreshKey || !now.paths.has(path)) return forget();
-          if (started.current.get(path) === refreshKey) read(path, attempt + 1);
+          read(path, attempt + 1, chain);
         }, delay);
         timers.current.add(timer);
       });
     };
     for (const path of requested) {
-      if (started.current.get(path) !== refreshKey) read(path, 0);
+      if (started.current.get(path)?.refreshKey !== refreshKey) read(path, 0, ++chains.current);
     }
   }, [pathsKey, refreshKey]);
 

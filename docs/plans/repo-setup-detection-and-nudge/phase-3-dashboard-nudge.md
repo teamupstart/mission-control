@@ -87,6 +87,4 @@ Phase 4 renders the same copy and receipts from the same shared functions. Nothi
 
 - 2026-12-12, phasing: this phase starts on phase 1 and merges after phase 2, so D5's date holds while phase 2 is in review. The 503 "unavailable" receipt covers the interval.
 - 2026-12-12, phasing: the never list reads phase 1's `GET /api/repos/setup/never`, so this phase adds no route.
-- 2026-12-13, repair round 5 (Plan Consistency): after Start, the row shows the answer's shared receipt for every outcome, filed, held, existing or refused; the spec checks a held launch's hold reason.
-- 2026-12-13, repair round 6 (Plan Consistency): receipts follow the status-notice rule by what each draws. One without a link hides on click; one with an Open or pull request link does not, and stays until the form closes or its repository leaves it.
-- 2026-12-13, repair round 7 (Plan Consistency): this phase owns only the "In the dashboard" section of `docs/repo-setup.md`; phase 2 adds the pointer from `docs/dispatch-and-backlog.md`.
+- 2026-12-13, Plan Validation repair rounds 5 to 7, each recorded in `phased-plan.md` section 2: they changed section 4, steps 3 (receipts and their dismissal) and 7 (docs), and the spec cases in section 7. The steps above are the current text.

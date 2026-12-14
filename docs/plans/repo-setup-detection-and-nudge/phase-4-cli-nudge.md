@@ -88,5 +88,4 @@ The last phase. Default-on and retirement of the `repo-setup` flag are later pul
 
 - 2026-12-12, phasing: this phase starts on phase 1 and merges after phase 2 (D5 needs the early start). The 503 "unavailable" receipt covers the interval.
 - 2026-12-12, phasing: every `src/modv2/` change stays in this phase and with its builder (D3); phases 1 and 2 add only daemon and shared code and test fakes.
-- 2026-12-13, repair round 4 (Plan Consistency): the by-hand check tests Start and Not now on separate scratch repositories, so the nudge is showing when each is chosen; an open setup task also hides the row, which would otherwise pass as a dismissal.
-- 2026-12-13, repair round 7 (Plan Consistency): the row reads the view once, at registration. A row already drawn is not withdrawn by a choice made elsewhere, and a key pressed on it is answered from the current state (plan 4.5). The by-hand check and an engine test say so. This phase owns only the start-up paragraph in `docs/headless-mode.md`.
+- 2026-12-13, Plan Validation repair rounds 4 and 7, each recorded in `phased-plan.md` section 2: they changed step 6 (docs), the engine tests and the by-hand check in section 7. The steps above are the current text.

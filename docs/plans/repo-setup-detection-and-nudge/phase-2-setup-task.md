@@ -46,7 +46,7 @@ Not here: any dashboard component (phase 3), any `src/modv2/` file (phase 4), th
    - Mission Control's own record first, through phase 1's `openPreviousSetupRun(repoRoot, { launching })`: an `openTask` is `existing`. The `candidates`, every setup task's recorded, unmerged pull request URLs with the launching task's own included, are never refused on the record alone. The filer passes no `launching`; the launch recheck (step 6) passes the task being launched.
    - Then, when `origin` is a GitHub remote, list open pull requests once (`--limit 1000 --json url,headRefName,body,files`) with a bounded deadline and an injectable runner. A pull request matches when its URL is a candidate, its body holds `REPO_SETUP_PR_MARKER`, its head branch starts with `REPO_SETUP_TASK_BRANCH_PREFIX`, or any of its files satisfies `isRepoSetupPath`. The last signal finds every setup pull request on its own; the others give a more precise `signal`.
    - Answer `{ kind: "none" }`, `{ kind: "existing", task }`, `{ kind: "open", url, signal }` or `{ kind: "unknown", reason }`. A failure, a timeout or a list of 1000 for a GitHub repository is `unknown`.
-3. **Filer.** Add `src/server/repo-setup/task.ts` with `fileRepoSetupTask({ repoRoot, origin, start })`, following plan 4.3 steps 1 to 6:
+3. **Filer.** Add `src/server/repo-setup/task.ts` with `fileRepoSetupTask({ repoRoot, origin, start })`, following plan 4.3 steps 1 to 6. It holds an in-process lock keyed by `mainRepoRoot` from step 1 through step 6, so two Starts for one repository run one after the other and the second answers `existing` with the first task. Both routes map its results as plan 4.3's "How both routes answer" says:
    - A repository with no commit (the check's `needed` with a null `baseOid`) answers 409 `no-commits`.
    - `set-up` answers 409.
    - An `existing` lookup answers 200 `existing`.
@@ -74,7 +74,8 @@ Not here: any dashboard component (phase 3), any `src/modv2/` file (phase 4), th
 
 - `test/repo-setup-task.test.ts`, with temporary repositories, an injected `gh` runner and fake agents:
   - Start files one task with the title, label and intent.
-  - A second Start returns `existing`.
+  - A second Start returns `existing`, and both routes answer 200 `{ outcome: "existing", task, receipt }` with the first task's id.
+  - Two Starts for one repository at the same time, one through `POST /api/repos/setup` and one through `POST /dispatch/repo-setup`, with a slow fake `gh`, file exactly one task; the later answer is `existing` with that task's id.
   - With a `ship` default whose workflow has no Pull Request action, or no default, the filed task's `workflowId` is the built-in No-Mistakes Review; with a default that has one, the default is used.
   - A marked open pull request answers 409 with its URL and files nothing.
   - An unmarked open pull request on the setup branch prefix answers 409.
@@ -117,11 +118,4 @@ All exit criteria in plan section 6.2. Phases 3 and 4 rebase onto this merge bef
 - 2026-12-12, phasing: the plan's completion after-check (a durable blocker) is replaced by the Pull Request stage check. Session blockers are cleared when a task ends, and the unchanged proof would otherwise accept a push to the default branch (plan 4.3 updated).
 - 2026-12-12, phasing: `repoSetupTaskIntent` takes the rendered invocation instead of the agent, because shared code cannot import the server's skill rendering.
 - 2026-12-12, phasing: receipts come from phase 1's `repoSetupReceipt`; this phase adds no wording beyond the task title.
-- 2026-12-13, Plan Validation repair rounds 1, 2, 4 and 5 and the revision 5 correction, each recorded in `phased-plan.md` section 2 and carried by the steps above:
-  - `findPreviousSetupRun` is the full lookup, with four signals, and the setup-file signal alone finds every setup pull request (step 2);
-  - a recorded pull request, from `unmergedPrUrlsForTask`, is a candidate that GitHub's open list confirms (step 2);
-  - the launch recheck passes `launching`, so the task's own recorded pull request is a candidate (step 6);
-  - every check identifies setup tasks by phase 1's `repo_setup_tasks` row (steps 2, 5 and 6);
-  - each refusal has one task state and receipt (step 3, plan 4.3), with `no-commits` for a repository with no commit;
-  - the marker is phase 1's constant (step 1), and the Pull Request stage checks the push target before any push is asked for (step 5).
-- 2026-12-13, repair round 7 (Plan Consistency): the filer names the setup task's workflow explicitly, so a `ship` default without a Pull Request action still ends in a draft pull request (step 3). This phase owns the "The setup task" section of `docs/repo-setup.md` and the only pointer from `docs/dispatch-and-backlog.md` (step 7).
+- 2026-12-13, Plan Validation repair rounds 1 to 8, each recorded in `phased-plan.md` section 2: they changed sections 1 and 4, steps 1 to 7 (lookup, filer and its lock, stage check, launch recheck, docs), the tests in section 7 and the handoff in section 9. The steps above are the current text.

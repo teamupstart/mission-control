@@ -668,10 +668,22 @@ writes the same Foreman, Workflows and GitHub Inspector grants **Add repositorie
 YOLO merges. A list that already covers the repository through a folder is left alone. If the
 daemon cannot yet say which folder to offer, the card offers only the repository and keeps asking,
 on the same backoff, while it is shown; the folder button appears once the daemon answers. A
-closed form stops asking. Pressing the folder button checks the folder with the daemon first: if
-it now covers a different number of repositories, or the check cannot be made, nothing is trusted
-and the card shows the current offer to press again, so a folder is never trusted for more than
-the card said. The card
+closed form stops asking. Pressing the folder button first asks the daemon for a fresh scan of
+the folder and compares it with what the card shows:
+
+- If the scan names the same folder with the same repository count, the folder is trusted.
+- If it names a different folder or count, nothing is trusted, and the card shows the new offer
+  to press again.
+- If the folder is no longer offered, nothing is trusted and the card says so.
+- If the check cannot be made (the request fails, or the scan cannot count the folder), nothing
+  is trusted, the card keeps the offer it showed and says the scope could not be confirmed, and
+  you can press again.
+
+The comparison is made when you press, and trusting the folder is a separate request after it. A
+repository that lands in the folder in between, or at any time afterwards, is trusted too: a
+trusted folder covers whatever it holds, which is what trusting a folder means.
+
+The card
 never disables or blocks a dispatch: you can still send or shelve the task untrusted. A refusal
 from the daemon is shown inside the card. The routes are `GET /api/trust/repositories?path=`, which
 answers which grants already cover the repository and the folder it may offer, and

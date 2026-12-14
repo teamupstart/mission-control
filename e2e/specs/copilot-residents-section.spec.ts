@@ -71,6 +71,24 @@ async function setPlacement(page: Page, daemon: DaemonHandle, residentPlacement:
 
 const copilotEditor = (page: Page): Locator => page.getByRole("region", { name: "Resident profile Copilot" });
 
+test("Copilot's daily wake starts without active hours and a chosen schedule persists", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(120_000);
+  await startCopilot(daemon);
+  await page.goto(`${daemon.baseURL}/#/residents/${encodeURIComponent(PROFILE_ID)}`);
+  const editor = copilotEditor(page);
+  const hours = editor.getByRole("region", { name: "Active hours", exact: true });
+  const toggle = hours.getByRole("checkbox", { name: "Sleep outside active hours" });
+  await expect(toggle).not.toBeChecked();
+  await expect(hours.getByRole("status")).toHaveText(/^Always awake/);
+  await toggle.check();
+  await editor.getByRole("button", { name: "Save" }).click();
+  await expect.poll(async () => (await api<{ overrides: { schedule?: { enabled?: boolean } } }>(
+    daemon, `/api/residents/profiles/${encodeURIComponent(PROFILE_ID)}/overrides`,
+  )).overrides.schedule?.enabled).toBe(true);
+  await page.reload();
+  await expect(toggle).toBeChecked();
+});
+
 test("the flag on starts Copilot, shown only in its own section of the Residents page", async ({ dashboard: page, daemon }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1500, height: 1100 });

@@ -235,7 +235,7 @@ const SelfEditTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "a time
 export const COPILOT_SETTINGS_PATCH_FIELDS = {
   dailyWake: z.strictObject({
     enabled: z.boolean().optional().describe("Whether the daily wake runs at all"),
-    time: SelfEditTimeSchema.nullable().optional().describe("HH:MM for the wake, or null for any time in active hours"),
+    time: SelfEditTimeSchema.nullable().optional().describe("HH:MM for the wake, or null for no chosen time"),
   }).optional(),
   tips: CopilotSettingsOverrideSchema.shape.tips,
   teachingLevel: CopilotSettingsOverrideSchema.shape.teachingLevel,

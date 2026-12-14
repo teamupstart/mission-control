@@ -143,7 +143,10 @@ function installLayout(home: string, installed: string[]): string | null {
   if (existing !== null) {
     const ours = patchLayout(existing);
     const alreadyOurs = ours.ok && JSON.stringify(JSON.parse(ours.json)) === JSON.stringify(JSON.parse(existing));
-    if (!alreadyOurs) return `layouts/${PANELS_LAYOUT}.json exists and is not the Mission Control layout, so it was left alone`;
+    // An earlier build's layout differs only in the bar's height: that one edit is written, and
+    // whatever else the person moved stays as they left it.
+    if (ours.ok && ours.resized) writeIfChanged(path, ours.json);
+    else if (!alreadyOurs) return `layouts/${PANELS_LAYOUT}.json exists and is not the Mission Control layout, so it was left alone`;
     installed.push(`layouts/${PANELS_LAYOUT}.json`);
     return null;
   }

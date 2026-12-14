@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { daemonEntry, parseDaemons, upsertDaemon } from "../src/server/herdr-panels/daemons.ts";
 import { KEYS_SECTION, patchKeys } from "../src/server/herdr-panels/keys-patch.ts";
-import { layoutIsPatched, patchLayout } from "../src/server/herdr-panels/layout-patch.ts";
+import { EARLIER_STATUS_BAR_PX, STATUS_BAR_PX, layoutIsPatched, patchLayout } from "../src/server/herdr-panels/layout-patch.ts";
 import { DEFAULT_CHORDS } from "../src/server/herdr-panels/names.ts";
 import { TABS_PATCH_MARK, patchTabs, tabsArePatched } from "../src/server/herdr-panels/tabs-patch.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -40,7 +40,7 @@ test("the layout gains Inbox and Sessions after Files and Changes, the cloned ta
   const bottom = nodeById(root, "work-bottom");
   assert.deepEqual({ type: bottom?.type, size: bottom?.size, content: bottom?.content, children: bottom?.children }, {
     type: "block",
-    size: { px: 28 },
+    size: { px: STATUS_BAR_PX },
     content: { mod: "mission-control-status" },
     children: undefined,
   });
@@ -63,6 +63,31 @@ test("patching a patched layout changes nothing, and the doctor can tell the two
   assert.equal(again.json, json);
   assert.equal(layoutIsPatched(json), true);
   assert.equal(layoutIsPatched(MAIN_LAYOUT), false);
+  assert.equal(again.ok && again.resized, false);
+});
+
+test("a layout patched at an earlier build's bar height is ours, and only the bar's height changes", () => {
+  const { root } = patchedLayout();
+  assert.equal(STATUS_BAR_PX, 36);
+  const earlier = structuredClone(root);
+  const bar = nodeById(earlier, "work-bottom") as Node & { size: unknown };
+  bar.size = { px: EARLIER_STATUS_BAR_PX[0] };
+  const json = `${JSON.stringify(earlier, null, 2)}\n`;
+  assert.equal(layoutIsPatched(json), false, "the doctor sees it needs Setup again");
+
+  const upgraded = patchLayout(json);
+  assert.ok(upgraded.ok && upgraded.resized);
+  assert.deepEqual(JSON.parse(upgraded.json), root, "nothing but the height moves");
+  assert.equal(layoutIsPatched(upgraded.json), true);
+});
+
+test("a status bar the person sized themselves is left alone", () => {
+  const { root } = patchedLayout();
+  const bar = nodeById(root, "work-bottom") as Node & { size: unknown };
+  bar.size = { px: 48 };
+  const patched = patchLayout(JSON.stringify(root));
+  assert.equal(patched.ok, false);
+  assert.match(patched.ok ? "" : patched.reason, /another size/);
 });
 
 /** Edit the shipped layout as data and patch the result. */

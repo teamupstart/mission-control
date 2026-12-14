@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { daemonEntry, parseDaemons, readDaemonsText } from "./daemons.ts";
-import { layoutIsPatched } from "./layout-patch.ts";
+import { layoutIsPatched, patchLayout } from "./layout-patch.ts";
 import { PANELS_LAYOUT, PANEL_MODS } from "./names.ts";
 import { tabsArePatched } from "./tabs-patch.ts";
 
@@ -56,7 +56,10 @@ export function herdrPanelsStatus(deps: HerdrPanelsHomeDeps): HerdrPanelsStatus 
 
   const layout = readText(join(home, "layouts", `${PANELS_LAYOUT}.json`));
   if (layout === null) problems.push(`the ${PANELS_LAYOUT} layout is missing`);
-  else if (!layoutIsPatched(layout)) problems.push(`the ${PANELS_LAYOUT} layout has no Inbox and Sessions panels`);
+  else if (!layoutIsPatched(layout)) {
+    const patched = patchLayout(layout);
+    problems.push(patched.ok && patched.resized ? `the ${PANELS_LAYOUT} layout's status bar is an earlier build's height` : `the ${PANELS_LAYOUT} layout has no Inbox and Sessions panels`);
+  }
 
   // Which daemon this is comes from the environment; its mctl and key are not compared, as they move.
   const id = daemonEntry(deps.env, [], "").id;

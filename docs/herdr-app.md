@@ -53,6 +53,20 @@ reported as a warning. The patchers read the shipped files and refuse, with a wa
 have drifted from the shape they know, so a Herdr update never leaves a half-patched layout. The
 install writes each file whole and only when it changed, so running it again is a no-op.
 
+The status bar along the bottom is drawn in the Claude band's language (`src/modv2/hooks/banner.ts`):
+the dashboard's mark, **Mission Control** and the port, then `N running · N needs you`, then a
+Daemon and a Foreman dot that breathe green while all is well. A dot in trouble is still and says
+why ("Daemon down", "Foreman stopped"), and the bar's top edge turns amber while the daemon answers
+but its tree cannot be read and red while the daemon does not answer. "running" opens Sessions and
+"needs you" opens the Inbox; needs you counts tasks, so a task with two questions is one. With two
+daemons registered, the prod and dev toggle on the right is the only word for the environment, and
+the selected one is filled (amber for dev). A click on a dot shows its detail on one line.
+
+The bar is `STATUS_BAR_PX` tall (36 px). A `mission-control` layout an earlier build made holds it at
+an earlier height (`EARLIER_STATUS_BAR_PX`); Setup changes only that height and keeps the rest of
+the person's arrangement, and the doctor reports the old height until it does. A height the person
+chose themselves is left alone.
+
 The panels never hold the daemon token. They run `mctl herdr ...` through the app's `exec`, which
 reads the token itself, and share state through the app's `shared()` and `setShared()` under the
 keys `mission-control.daemon`, `.tree`, `.health`, `.needs` and `.focus-request`. An approval the

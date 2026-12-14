@@ -130,6 +130,24 @@ test("a layout that is ours already is left as the person arranged it", () => {
   assert.equal(JSON.parse(readFileSync(path, "utf8")).titlebar, "native");
 });
 
+test("an earlier build's layout gets the taller status bar and keeps the person's arrangement", () => {
+  const home = shippedHome();
+  installHerdrPanels(depsFor(home));
+  const path = join(home, "layouts", "mission-control.json");
+  const layout = JSON.parse(readFileSync(path, "utf8"));
+  layout.titlebar = "native";
+  const bar = JSON.stringify(layout).replace('"size":{"px":36},"content":{"mod":"mission-control-status"}', '"size":{"px":28},"content":{"mod":"mission-control-status"}');
+  assert.notEqual(bar, JSON.stringify(layout), "the fixture holds the bar where the test expects it");
+  writeFileSync(path, `${JSON.stringify(JSON.parse(bar), null, 2)}\n`);
+  assert.ok(herdrPanelsStatus(depsFor(home)).problems.some((p) => /earlier build's height/.test(p)), "the doctor says why Setup is due");
+
+  const result = installHerdrPanels(depsFor(home));
+  assert.deepEqual(result.warnings.filter((w) => /not the Mission Control layout|layout was not/.test(w)), [], "the layout is ours, so it is upgraded, not refused");
+  const after = JSON.parse(readFileSync(path, "utf8"));
+  assert.equal(after.titlebar, "native");
+  assert.match(JSON.stringify(after), /"size":\{"px":36\},"content":\{"mod":"mission-control-status"\}/);
+});
+
 test("a layout of that name that is not ours is never overwritten", () => {
   const home = shippedHome();
   writeFileSync(join(home, "layouts", "mission-control.json"), `{ "id": "root", "note": "theirs" }\n`);

@@ -9,10 +9,19 @@ import { PANEL_MODS } from "./names.ts";
  * anchor is checked and a missing one refuses, naming it, so Setup leaves the person's layouts
  * untouched rather than writing a broken window.
  */
-export type LayoutPatch = { ok: true; json: string } | { ok: false; reason: string };
+export type LayoutPatch =
+  /** `resized`: the layout was ours already and only the status bar's height changed. */
+  | { ok: true; json: string; resized: boolean }
+  | { ok: false; reason: string };
 
-/** The status bar's height in px: one line of text. */
-export const STATUS_BAR_PX = 28;
+/** The status bar's height in px: one roomy row, the logo, counts, health and the daemon toggle. */
+export const STATUS_BAR_PX = 36;
+
+/**
+ * Heights earlier builds gave the status bar. A layout that holds the bar at one of them is ours,
+ * and is brought to `STATUS_BAR_PX`; any other height is the person's own choice and refuses.
+ */
+export const EARLIER_STATUS_BAR_PX: readonly number[] = [28];
 
 type Node = Record<string, unknown> & { id?: unknown; children?: unknown };
 
@@ -77,14 +86,18 @@ export function patchLayout(mainJson: string): LayoutPatch {
   if (!tabsDone && tabsMod !== "sheet-tabs") return { ok: false, reason: `the "tabs" block runs ${JSON.stringify(tabsMod)}, not sheet-tabs` };
 
   const bottomDone = workBottom.type === "block" && modOf(workBottom) === PANEL_MODS.status;
+  const earlierBar = EARLIER_STATUS_BAR_PX.find((px) => sameJson(workBottom.size, { px }));
   if (bottomDone) {
-    if (!sameJson(workBottom.size, { px: STATUS_BAR_PX })) return { ok: false, reason: `"work-bottom" already holds the status bar at another size` };
+    if (!sameJson(workBottom.size, { px: STATUS_BAR_PX }) && earlierBar === undefined) return { ok: false, reason: `"work-bottom" already holds the status bar at another size` };
   } else if (workBottom.type !== "row" || !sameJson(workBottom.children, []) || !isNode(workBottom.size) || workBottom.size.px === undefined) {
     return { ok: false, reason: `"work-bottom" is not the thin empty row it shipped as` };
   }
 
   // Every anchor holds. Either the layout is ours already (a no-op) or all three edits apply.
   if (added !== tabsDone || added !== bottomDone) return { ok: false, reason: "the layout is already patched, differently" };
+  // Ours already, at an earlier build's height: the one edit is the bar's new height.
+  const resized = added && earlierBar !== undefined;
+  if (resized) workBottom.size = { px: STATUS_BAR_PX };
   if (!added) {
     // After Files and Changes, whichever order they are in.
     children.splice(Math.max(ids.indexOf("files"), ids.indexOf("changes")) + 1, 0, inboxBlock(), sessionsBlock());
@@ -92,7 +105,7 @@ export function patchLayout(mainJson: string): LayoutPatch {
     for (const key of Object.keys(workBottom)) delete workBottom[key];
     Object.assign(workBottom, { id: "work-bottom", type: "block", size: { px: STATUS_BAR_PX }, content: { mod: PANEL_MODS.status } });
   }
-  return { ok: true, json: `${JSON.stringify(root, null, 2)}${mainJson.endsWith("\n") ? "\n" : ""}` };
+  return { ok: true, json: `${JSON.stringify(root, null, 2)}${mainJson.endsWith("\n") ? "\n" : ""}`, resized };
 }
 
 /** Whether a layout's text is already the patched layout (the doctor's reading). */

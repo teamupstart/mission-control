@@ -3,7 +3,7 @@ import { HERDR_IMPORT, SHARED_JS } from "./source-shared.ts";
 import { INBOX_IMPORTS, INBOX_JS } from "./source-inbox.ts";
 import { NEW_TASK_IMPORTS, NEW_TASK_JS } from "./source-new-task.ts";
 import { SESSIONS_FILES, SESSIONS_IMPORTS, SESSIONS_JS } from "./source-sessions.ts";
-import { STATUS_IMPORTS, STATUS_JS } from "./source-status.ts";
+import { STATUS_FILES, STATUS_IMPORTS, STATUS_JS } from "./source-status.ts";
 
 /**
  * Mission Control's four Herdr panel mods as the files Setup writes into the Herdr app's home
@@ -47,6 +47,7 @@ export function panelMods(): PanelMod[] {
       name: PANEL_MODS.status,
       modJson: modJson("Mission Control Status"),
       main: compose("Mission Control's status bar and poller: the daemon, its health, the badge and the toasts.", STATUS_IMPORTS, STATUS_JS),
+      files: STATUS_FILES,
     },
     {
       name: PANEL_MODS.newTask,

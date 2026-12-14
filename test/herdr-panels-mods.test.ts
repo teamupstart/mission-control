@@ -55,8 +55,10 @@ test("the mods carry the names the installer and the tab bar use", () => {
     assert.ok(mod.main.includes("mods/mission-control-panels/daemons.json"), mod.name);
     assert.ok(mod.main.includes('"mission-control-new-task"'), mod.name);
   }
-  // The Status mod runs the commands the tab bar's Inbox button runs.
-  assert.ok(status.main.includes('run("layout.select", { stack: "panel-body", child: "inbox" })'));
+  // The Status mod runs the commands the tab bar's Inbox and Sessions buttons run.
+  assert.ok(status.main.includes('run("layout.select", { stack: "panel-body", child: child })'));
+  assert.ok(status.main.includes('this.openPanel("inbox")'));
+  assert.ok(status.main.includes('"sessions")'));
   assert.ok(status.main.includes('run("layout.show", { id: "panel" })'));
 });
 

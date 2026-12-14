@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { STATUS_BAR_PX } from "../src/server/herdr-panels/layout-patch.ts";
 import { panelMods } from "../src/server/herdr-panels/mods.ts";
 import { PANEL_MODS, SHARED } from "../src/server/herdr-panels/names.ts";
+import { STATUS_FILES, STATUS_LOGO, STATUS_LOGO_PATH } from "../src/server/herdr-panels/source-status.ts";
+import { BRAND } from "../src/modv2/hooks/banner.ts";
 import { asKind, daemonsJson, failed, json, loadPanel, need, profile, settle, treeOf, type Reply } from "./helpers/herdr-panels-harness.ts";
 
 const status = panelMods().find((m) => m.name === PANEL_MODS.status)!;
@@ -28,15 +34,16 @@ test("port, label and tone come from the daemon profile", () => {
   assert.equal(helpers.barModel(null).label, "");
 });
 
-test("health words map to green, red and gray", () => {
+test("health words map to green, amber, red and gray", () => {
   const { helpers } = loadPanel(status);
-  const tones = (health: unknown) => helpers.healthDots(health).map((d: { tone: string }) => d.tone);
+  const tones = (health: unknown, treeOk = true) => helpers.healthDots(health, treeOk).map((d: { tone: string }) => d.tone);
   assert.deepEqual(tones({ daemonState: "up", foreman: "running" }), ["ok", "ok"]);
   assert.deepEqual(tones({ daemonState: "down", foreman: "stopped" }), ["bad", "bad"]);
   assert.deepEqual(tones({ daemonState: "up", foreman: "off" }), ["ok", "off"]);
   assert.deepEqual(tones({ daemonState: "up", foreman: "unknown" }), ["ok", "off"]);
-  assert.deepEqual(tones(null), ["off", "off"]);
-  assert.deepEqual(helpers.healthDots({ daemonState: "up", foreman: "stopped" }).map((d: { word: string }) => d.word), ["up", "stopped"]);
+  assert.deepEqual(tones({ daemonState: "up", foreman: "running" }, false), ["warn", "ok"], "a daemon whose tree cannot be read is degraded");
+  assert.deepEqual(tones(null, false), ["off", "off"]);
+  assert.deepEqual(helpers.healthDots({ daemonState: "up", foreman: "stopped" }, true).map((d: { word: string }) => d.word), ["up", "stopped"]);
   const t = { done: "G", blocked: "R", unknown: "Y" };
   assert.deepEqual(["ok", "bad", "off"].map((tone) => helpers.toneColor(t, tone)), ["G", "R", "Y"]);
 });
@@ -225,4 +232,105 @@ test("a check run starts nothing", async () => {
   await settle();
   assert.equal(p.execs.length, 0);
   assert.doesNotThrow(() => p.render());
+});
+
+test("the bar's health reads as the Claude band's: healthy, degraded, unreachable or connecting", () => {
+  const { helpers } = loadPanel(status);
+  assert.equal(helpers.barHealth({ daemonState: "up" }, true), "healthy");
+  assert.equal(helpers.barHealth({ daemonState: "unknown" }, true), "healthy", "a tree that reads is a daemon that answers");
+  assert.equal(helpers.barHealth({ daemonState: "up" }, false), "degraded");
+  assert.equal(helpers.barHealth({ daemonState: "down" }, true), "unreachable");
+  assert.equal(helpers.barHealth(null, false), "connecting");
+  const t = { border: "#border" };
+  assert.deepEqual(["healthy", "connecting", "degraded", "unreachable"].map((state) => helpers.edgeColor(t, state)), ["#border", "#border", BRAND.amber, BRAND.red]);
+});
+
+test("the bar draws in the Claude band's palette", () => {
+  const { helpers } = loadPanel(status);
+  for (const name of ["blue", "green", "amber", "gray", "red"] as const) assert.equal(helpers.BRAND[name], BRAND[name], name);
+  assert.deepEqual(helpers.BRAND_TONE, { ok: BRAND.green, warn: BRAND.amber, bad: BRAND.red, off: BRAND.gray });
+});
+
+test("the headline is the daemon's own counts, as the Claude band reads them: running, and waiting plus blocked", () => {
+  const { helpers } = loadPanel(status);
+  assert.deepEqual(helpers.statusCounts({ ...GLOBAL, running: 4, waiting: 1, blocked: 2 }), { running: 4, needsYou: 3 });
+  assert.deepEqual(helpers.statusCounts({ global: { running: 2, waiting: 0, blocked: 1 } }), { running: 2, needsYou: 1 });
+  assert.equal(helpers.statusCounts({ foreman: { enabled: true, running: true } }), null, "no counts, nothing to draw");
+  assert.equal(helpers.statusCounts(null), null);
+});
+
+test("the logo is the dashboard's mark, written beside the mod and drawn at the path the app reads", () => {
+  const favicon = readFileSync(join(import.meta.dirname, "..", "src", "web", "public", "favicon.svg"), "utf8");
+  assert.equal(STATUS_FILES[STATUS_LOGO], favicon, "one mark: keep STATUS_FILES in step with the favicon");
+  assert.deepEqual(status.files, STATUS_FILES);
+  assert.equal(STATUS_LOGO_PATH, "mods/" + PANEL_MODS.status + "/logo.svg");
+  assert.ok(status.main.includes(JSON.stringify(STATUS_LOGO_PATH)), "the mod draws the mark where it is written");
+  const p = loadPanel(status, { daemons: daemonsJson(profile("prod")) });
+  p.render();
+  assert.ok(p.trace.some(([name, arg]) => name === "image" && arg === STATUS_LOGO_PATH));
+});
+
+test("the bar is as tall as the layout's block for it", () => {
+  const p = loadPanel(status, { daemons: daemonsJson(profile("prod")) });
+  p.render();
+  const root = p.trace.findIndex(([name, arg]) => name === "id" && arg === "root");
+  const height = p.trace.slice(root).find(([name]) => name === "h");
+  assert.deepEqual(height, ["h", STATUS_BAR_PX]);
+});
+
+test("the counts show while all is well, and each opens its panel", async () => {
+  const reads = { tree: [json(treeOf([need()], [], 3))], status: [json({ ...GLOBAL, running: 4, waiting: 1, blocked: 1, foreman: { enabled: true, running: true } })] };
+  const p = loadPanel(status, { daemons: daemonsJson(profile("prod")), exec: router(reads) });
+  await settle();
+  p.render();
+  const texts = p.texts();
+  assert.ok(texts.includes("running") && texts.includes("needs you"));
+  assert.ok(texts.includes("4"));
+  assert.ok(texts.includes("2"), "waiting and blocked tasks both need you");
+
+  p.handlers.get("count-running")!({}, p.cx);
+  p.handlers.get("count-needs")!({}, p.cx);
+  assert.deepEqual(p.ran, [
+    ["layout.show", { id: "panel" }],
+    ["layout.select", { stack: "panel-body", child: "sessions" }],
+    ["layout.show", { id: "panel" }],
+    ["layout.select", { stack: "panel-body", child: "inbox" }],
+  ]);
+});
+
+test("no counts are drawn while the tree cannot be read or before the daemon has counted", async () => {
+  const degraded = loadPanel(status, { daemons: daemonsJson(profile("prod")), exec: router({ tree: [failed("unreachable", "no answer")], status: [json(GLOBAL)] }) });
+  await settle();
+  degraded.render();
+  assert.equal(degraded.drawn.includes("counts"), false, "a degraded daemon's counts are not trusted");
+
+  const unread = loadPanel(status, { daemons: daemonsJson(profile("prod")), visible: false, exec: router({ tree: [json(treeOf([], [], 1))] }) });
+  await settle();
+  unread.render();
+  assert.equal(unread.drawn.includes("counts"), false, "no health reading yet, so no counts");
+});
+
+test("a well dot breathes and says only its name; a dot in trouble is still and says why", async () => {
+  const reads = { tree: [json(treeOf([], [], 1))], status: [json({ ...GLOBAL, foreman: { enabled: true, running: false } })] };
+  const p = loadPanel(status, { daemons: daemonsJson(profile("prod")), exec: router(reads) });
+  await settle();
+  p.render();
+  const loops = p.trace.filter(([name]) => name === "loop");
+  assert.equal(loops.length, 1, "only the daemon's dot breathes");
+  const texts = p.texts();
+  assert.ok(texts.includes("Daemon") && !texts.includes("up"), "a well daemon is named, not described");
+  assert.ok(texts.includes("Foreman") && texts.includes("stopped"));
+});
+
+test("with two daemons the toggle is the only word for the environment, and the selected one is filled", async () => {
+  const two = loadPanel(status, { daemons: daemonsJson(profile("prod"), profile("dev")), shared: new Map([[SHARED.daemon, "dev"]]) });
+  await settle();
+  two.render();
+  assert.equal(two.drawn.includes("daemon-label"), false);
+  assert.ok(two.trace.some(([name, arg]) => name === "bg" && arg === BRAND.amber), "dev is filled amber");
+
+  const one = loadPanel(status, { daemons: daemonsJson(profile("prod")) });
+  await settle();
+  one.render();
+  assert.ok(one.drawn.includes("daemon-label"), "with no toggle the label says which daemon this is");
 });

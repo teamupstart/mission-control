@@ -46,11 +46,12 @@ const EXTRAS_PATHS = [
   "/dispatch/tasks/:taskId/transcript",
   "/dispatch/tasks/:taskId/transcript/stream",
   "/dispatch/tasks/:taskId/launch-context",
+  "/dispatch/workers/:workerSessionId/launch-context",
   "/dispatch/tasks/:taskId/send",
 ];
 const EXTRAS_ROUTES = new Set(EXTRAS_PATHS);
 const concrete = (path: string) =>
-  path.replace(":id", "draft-1").replace(":runId", "run-1").replace(":action", "pause").replace(":taskId", "task-1").replace(":name", "kinds").replace(":nonce", "0123456789abcdef0123");
+  path.replace(":id", "draft-1").replace(":runId", "run-1").replace(":action", "pause").replace(":taskId", "task-1").replace(":workerSessionId", "worker-1").replace(":name", "kinds").replace(":nonce", "0123456789abcdef0123");
 const call = (route: { method: string; path: string }, headers: Record<string, string>) =>
   app.request(concrete(route.path), { method: route.method, headers });
 
@@ -59,7 +60,7 @@ test("the registered /dispatch routes are exactly the declared table", () => {
     .filter((route) => route.path.startsWith("/dispatch/") && route.method !== "ALL")
     .map((route) => `${route.method} ${route.path}`).sort();
   assert.deepEqual(registered, HOME_DISPATCH_ROUTES.map((route) => `${route.method} ${route.path}`).sort());
-  assert.equal(HOME_DISPATCH_ROUTES.length, 33);
+  assert.equal(HOME_DISPATCH_ROUTES.length, 34);
 });
 
 test("flag off: every route answers the disabled 404, even with a token, and the capability is absent", async () => {

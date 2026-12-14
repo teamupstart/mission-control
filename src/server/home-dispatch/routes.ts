@@ -11,7 +11,7 @@ import { inboxHandler } from "./inbox.ts";
 import { openAckStatusHandler } from "./open-acks.ts";
 import { openTargetsHandler } from "./open-targets.ts";
 import { intentAdoptHandler, intentEditHandler, intentReadHandler, intentStopAskingHandler } from "./intent.ts";
-import { launchContextHandler } from "./launch-context.ts";
+import { launchContextHandler, workerLaunchContextHandler } from "./launch-context.ts";
 import { dispatchOptionsHandler } from "./options.ts";
 import { readinessHandler } from "./readiness.ts";
 import { createProfileHandler, launchProfileHandler, listResidentsHandler, profileDefaultsHandler, residentActionHandler, rosterHandler } from "./residents.ts";
@@ -72,6 +72,7 @@ export function registerHomeDispatchRoutes(
   app.get("/dispatch/tasks/:taskId/transcript", transcriptHandler(deps, app));
   app.get("/dispatch/tasks/:taskId/transcript/stream", transcriptStreamHandler(deps, app));
   app.get("/dispatch/tasks/:taskId/launch-context", launchContextHandler(deps, app));
+  app.get("/dispatch/workers/:workerSessionId/launch-context", workerLaunchContextHandler(deps, app));
   app.post("/dispatch/tasks/:taskId/send", sendHandler(deps, app));
   app.get("/dispatch/tasks/:taskId/intent", intentReadHandler(deps));
   app.post("/dispatch/tasks/:taskId/intent", intentEditHandler(deps));

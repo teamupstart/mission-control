@@ -300,7 +300,7 @@ test("a Gemini session on agy acp streams, asks in the inbox, stops, switches mo
   await expect(detail.locator("span.badge").first()).toHaveText("idle");
   expect(acp(daemon, "permission_answer")).toHaveLength(1);
 
-  // An oversized command title leaves room for the escalation and its matching rule.
+  // The matching rule from the tool update survives a generic request reason and an oversized command title.
   await composer.fill("AGY_AUTO_REVIEW check the tree");
   await composer.press("Enter");
   const reviewInbox = await openInbox(page);
@@ -625,6 +625,31 @@ for (const [current, target, screenshot] of [
     await shoot(page, screenshot);
   });
 }
+
+test("the Gemini picker stays unknown when an unconfirmed Auto write receives a delayed legacy Plan report", async ({ dashboard: page, daemon }) => {
+  writeFileSync(join(daemon.recordDir, "fake-agy-state.json"), JSON.stringify({ delayedLegacyPlanOnAuto: true }));
+  const { task, session } = await dispatchGeminiInAcceptEdits(page, daemon);
+  await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
+  const head = page.locator("header.detail-head");
+  await head.getByRole("button", { name: "accept edits", exact: true }).click();
+  const menu = page.getByRole("menu", { name: "Permission mode" });
+  const select = async (mode: RegExp) => {
+    const response = page.waitForResponse(r => r.url().endsWith("/mode") && r.request().method() === "POST");
+    await menu.getByRole("menuitemradio").filter({ hasText: mode }).click();
+    return response;
+  };
+  const plan = await select(/^plan/i);
+  expect(plan.status()).toBe(409);
+  expect(await plan.json()).toEqual({ ok: false, mode: null, error: "Antigravity did not acknowledge the mode change." });
+  const auto = await select(/^auto/i);
+  expect(auto.status()).toBe(409);
+  expect(await auto.json()).toEqual({ ok: false, mode: null, error: "Antigravity did not confirm the active mode in its response." });
+  await expect(head.getByRole("button", { name: "permissions", exact: true })).toBeVisible();
+  await expect(menu.getByRole("menuitemradio").filter({ hasText: /^plan/i })).toHaveAttribute("aria-checked", "false");
+  expect(withDaemonDb(daemon, db =>
+    db.prepare("SELECT permission_mode FROM sdk_sessions WHERE id = ?").get(session.id)?.permission_mode)).toBe("acceptEdits");
+  await shoot(page, "unknown-mode-after-unresolved-plan-report");
+});
 
 test("the Gemini picker refuses delayed Auto confirmation after a successful legacy Plan switch", async ({ dashboard: page, daemon }) => {
   writeFileSync(join(daemon.recordDir, "fake-agy-state.json"), JSON.stringify({ legacyModeOnly: true, delayedAutoDuplicate: true }));

@@ -539,6 +539,7 @@ function serveAcp() {
         const answer = await ask({
           sessionId,
           toolCall: { sessionUpdate: "tool_call", ...toolCall, status: "pending" },
+          _meta: autoReview && { antigravity: { autoReview: { decision: "escalated", reason: "Manual review is required." } } },
           options: [
             { optionId: "allow", name: "Allow", kind: "allow_once" },
             { optionId: "deny", name: "Deny", kind: "reject_once" },
@@ -713,6 +714,10 @@ function serveAcp() {
       case "session/set_mode": {
         const session = known(params.sessionId);
         if (!session) return fail(-32002, `Session not found: ${params.sessionId}`);
+        if (state.delayedLegacyPlanOnAuto && params.modeId === "plan") {
+          session.mode = "plan";
+          return;
+        }
         if (state.rejectAutoMode && params.modeId === "auto") {
           return fail(-32603, "Auto approvals are unavailable for this workspace.");
         }
@@ -781,7 +786,11 @@ function serveAcp() {
           }
         }
         if (params.configId === "mode") {
-          if (state.refuseAutoWithPlan && params.value === "auto") {
+          if (state.delayedLegacyPlanOnAuto && params.value === "auto" && session.mode === "plan") {
+            update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: "plan" });
+            session.mode = "auto";
+            return ok({});
+          } else if (state.refuseAutoWithPlan && params.value === "auto") {
             session.mode = "plan";
             session.delayedModeReport = state.lateModeAfterAutoRefusal;
           } else if (state.openingModeWithLateEcho && params.value === "plan") {

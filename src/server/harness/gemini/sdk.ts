@@ -328,6 +328,7 @@ export function permissionPrompt(call: AcpToolCall, reviewNotice?: string): stri
 }
 
 interface AutoReviewEscalation {
+  rule: string | null;
   explanation: string | null;
 }
 
@@ -335,11 +336,9 @@ function readAutoReviewEscalation(review: AcpAutoReview | boolean | null | undef
   if (!review || typeof review !== "object" || review.decision !== "escalated") return undefined;
   const trigger = review.trigger;
   const detail = typeof trigger?.detail === "string" ? clip(trigger.detail, 160) : null;
-  if (trigger?.type === "effective_grant" && detail) {
-    return { explanation: `The Antigravity permission rule ${detail} requires approval.` };
-  }
   const reason = typeof review.reason === "string" ? clip(review.reason, 240) : null;
-  return { explanation: reason ?? detail };
+  const rule = trigger?.type === "effective_grant" ? detail : null;
+  return { rule, explanation: reason ?? (rule ? null : detail) };
 }
 
 function autoReviewNotice(
@@ -351,6 +350,8 @@ function autoReviewNotice(
   const fromToolCall = readAutoReviewEscalation(request.toolCall._meta?.antigravity?.autoReview);
   if (fromRequest || fromToolCall || earlier) {
     const heading = "Antigravity Auto escalated this request for manual review.";
+    const rule = fromRequest?.rule ?? fromToolCall?.rule ?? earlier?.rule;
+    if (rule) return `${heading} The Antigravity permission rule ${rule} requires approval.`;
     const explanation = fromRequest?.explanation ?? fromToolCall?.explanation ?? earlier?.explanation;
     return explanation ? `${heading} ${explanation}` : heading;
   }
@@ -865,7 +866,9 @@ class GeminiSdkSession implements SdkSessionHandle {
     try {
       if (requiresModeResponse) {
         // The mode config option reports the effective selection in this request's reply.
-        // Notifications may echo an earlier write to the same mode.
+        // While the new write is pending, reports from any unresolved write can be echoes.
+        for (const pending of writes.unconfirmedTargets) writes.targets.add(pending);
+        writes.unconfirmedTargets.clear();
         let confirmed: string | null = null;
         await this.client.request<AcpConfigResponse>(ACP_METHODS.sessionSetConfigOption, {
           sessionId, configId: "mode", value: target,
@@ -877,9 +880,6 @@ class GeminiSdkSession implements SdkSessionHandle {
             if (typeof modeId !== "string" || !modeId) {
               throw new UnconfirmedModeError("Antigravity did not confirm the active mode in its response.");
             }
-            // This reply supersedes unconfirmed writes. Notifications can still arrive from them.
-            for (const pending of writes.unconfirmedTargets) writes.targets.add(pending);
-            writes.unconfirmedTargets.clear();
             writes.targets.add(target);
             // agy can also notify the effective mode returned by a conflicting reply.
             if (Object.hasOwn(MODE_LABELS, modeId)) writes.targets.add(modeId);
@@ -1820,11 +1820,15 @@ class GeminiSdkSession implements SdkSessionHandle {
     const reviewed = autoReviewApproved(call) || known?.autoApproved === true;
     const startedInAuto = known?.startedInAuto ?? this.currentModeId === "auto";
     const escalation = readAutoReviewEscalation(call._meta?.antigravity?.autoReview);
+    const previousEscalation = known?.escalation;
     const asked = turn.asked.has(call.toolCallId);
     if (!known && this.tools.size >= TOOL_CALL_CAP) this.tools.delete(this.tools.keys().next().value!);
     this.tools.set(call.toolCallId, {
       title, kind, autoApproved: reviewed, startedInAuto,
-      escalation: escalation?.explanation ? escalation : known?.escalation ?? escalation,
+      escalation: escalation ? {
+        rule: escalation.rule ?? previousEscalation?.rule ?? null,
+        explanation: escalation.explanation ?? previousEscalation?.explanation ?? null,
+      } : previousEscalation,
     });
     if (call.status === "completed" || call.status === "failed") {
       if (call.status === "completed") {

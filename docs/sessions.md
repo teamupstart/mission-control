@@ -730,7 +730,8 @@ stay on disk. Mission Control omits their historical messages and model metadata
   If a timed-out write later replies with a different mode or without confirming the mode,
   the picker shows an unknown mode until it can confirm the effective mode again.
   After an unconfirmed switch, any subsequent selection in that conversation requires
-  Antigravity to report the active mode in its reply. Returning to a mode selected through
+  Antigravity to report the active mode in its reply. Notifications from unresolved writes
+  cannot establish the active mode during that selection. Returning to a mode selected through
   `session/set_mode` also requires that reply, since a delayed duplicate can still report
   the earlier selection. If an older Antigravity version cannot confirm the change,
   start a new Gemini session and choose the required mode at launch.
@@ -739,7 +740,8 @@ stay on disk. Mission Control omits their historical messages and model metadata
   and cannot be switched to or from on a running session.
 - **Auto can still ask.** Antigravity runs eligible commands automatically and can escalate a
   command for manual review. The Inbox shows an escalation and the reason when Antigravity
-  supplies them. Choose **Yes** or **No** for that request, even if you switch modes while it
+  supplies them, including a matching rule sent in a separate tool update. Choose **Yes** or
+  **No** for that request, even if you switch modes while it
   is pending. If a harmless command regularly triggers review, check the matching Ask rule
   in Antigravity's `/permissions`. [Antigravity CLI permissions](https://antigravity.google/docs/permissions/?tab=cli)
 - **Auto-approved activity.** The card counts completed calls that ran in Auto without a

@@ -63,6 +63,8 @@ export interface CliIo {
   stdinIsTty: boolean;
   /** True when stdout is a terminal. Absent reads as false: plain output, no colour. */
   stdoutIsTty?: boolean;
+  /** True when stderr is a terminal. Absent reads as false: no spinner is drawn on a redirected stderr. */
+  stderrIsTty?: boolean;
   /** The terminal's width in columns. Absent means no limit, as when stdout is a pipe. */
   columns?: number;
   /**

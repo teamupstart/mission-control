@@ -794,6 +794,9 @@ export const HOME_DISPATCH_ROUTES = [
   // (`src/shared/home-dispatch-resident-profiles.ts`).
   { method: "GET", path: "/dispatch/residents/profile-defaults", owner: "P10" },
   { method: "POST", path: "/dispatch/residents/profiles", owner: "P10" },
+  // `mctl resident ls` and `mctl resident start`: the roster with live status, and the dashboard's launch.
+  { method: "GET", path: "/dispatch/residents/profiles", owner: "P10" },
+  { method: "POST", path: "/dispatch/residents/profiles/:id/launch", owner: "P10" },
   { method: "GET", path: "/dispatch/tasks/:taskId/transcript", owner: "P9" },
   { method: "GET", path: "/dispatch/tasks/:taskId/transcript/stream", owner: "P9" },
   { method: "GET", path: "/dispatch/tasks/:taskId/launch-context", owner: "P9" },

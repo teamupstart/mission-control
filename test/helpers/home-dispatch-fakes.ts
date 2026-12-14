@@ -18,7 +18,7 @@ import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { z, type ZodType } from "zod";
 import { CATALOG_SCHEMAS } from "../../src/shared/home-dispatch-catalog.ts";
-import { ResidentProfileCreatedSchema, ResidentProfileDefaultsAnswerSchema } from "../../src/shared/home-dispatch-resident-profiles.ts";
+import { CliResidentLaunchAnswerSchema, ResidentProfileCreatedSchema, ResidentProfileDefaultsAnswerSchema, ResidentRosterAnswerSchema } from "../../src/shared/home-dispatch-resident-profiles.ts";
 import { OpenAckStatusSchema, OpenTargetListSchema } from "../../src/shared/home-dispatch-open.ts";
 import { RunAnswerSchema, RunStatusSchema } from "../../src/shared/home-dispatch-run.ts";
 import {
@@ -323,6 +323,11 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "POST /dispatch/residents/:runId/:action": json({}),
   "GET /dispatch/residents/profile-defaults": json({ defaults: residentNewProfileDefaults() }),
   "POST /dispatch/residents/profiles": json(CANNED_PROFILE_CREATED),
+  "GET /dispatch/residents/profiles": json({ profiles: [] }),
+  "POST /dispatch/residents/profiles/:id/launch": json({
+    state: "launched", profileId: "profile-1", profileName: "Doc Gardener", revision: 1, runId: "run-1", taskId: "task-1",
+    callSign: "Nova", mode: "on-call", repository: null, controlSessions: false, controlSurface: null, error: null,
+  }),
   "GET /dispatch/tasks/:taskId/transcript": json(CANNED_TRANSCRIPT),
   // The stream carries the existing `transcriptStreamHandler`'s frames. P2 serves only its idle
   // ping; the phase that reads the stream (P9, P10) overrides it with real frames.
@@ -372,6 +377,8 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "POST /dispatch/residents/:runId/:action": HomeDispatchResidentActionResultSchema,
   "GET /dispatch/residents/profile-defaults": ResidentProfileDefaultsAnswerSchema,
   "POST /dispatch/residents/profiles": ResidentProfileCreatedSchema,
+  "GET /dispatch/residents/profiles": ResidentRosterAnswerSchema,
+  "POST /dispatch/residents/profiles/:id/launch": CliResidentLaunchAnswerSchema,
   "GET /dispatch/tasks/:taskId/transcript": HomeDispatchTranscriptSchema,
   "GET /dispatch/tasks/:taskId/transcript/stream": null,
   "GET /dispatch/tasks/:taskId/launch-context": HomeDispatchLaunchContextSchema,

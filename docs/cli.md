@@ -221,10 +221,10 @@ List the named values commands accept.
 ## mctl resident create
 
 ```
-mctl resident create [name] [--description <text>] [--persona <name>] [--instructions-file <path|->] [--mode loop|on-call] [--agent <provider>] [--model <model>] [--effort <level>] [--repo <name|path>]... [--cadence <90s|5m|2h>] [--max-iterations <n>] [--max-spend <usd>] [--control-sessions] [--json] [--no-color]
+mctl resident create [name] [--description <text>] [--persona <name>] [--instructions-file <path|->] [--mode loop|on-call] [--agent <provider>] [--model <model>] [--effort <level>] [--repo <name|path>]... [--cadence <90s|5m|2h>] [--max-iterations <n>] [--max-spend <usd>] [--control-sessions] [--start] [--json] [--no-color]
 ```
 
-Write a new [resident profile](residents.md#resident-profiles) without leaving the terminal. `mctl resident` lists its subcommands; `create` is the one so far, and editing or archiving a profile stays in the dashboard.
+Write a new [resident profile](residents.md#resident-profiles) without leaving the terminal. `mctl resident` lists its subcommands: `create`, [`start`](#mctl-resident-start) and [`ls`](#mctl-resident-ls). Editing or archiving a profile stays in the dashboard.
 
 | Flag | What it sets |
 | --- | --- |
@@ -237,7 +237,8 @@ Write a new [resident profile](residents.md#resident-profiles) without leaving t
 | `--repo` | A workspace repository, by name or by a path in explicit path syntax. Repeat it to attach more; the first is the default repository. |
 | `--cadence` | How often a loop wakes the resident: a number and a unit, `90s`, `5m` or `2h`. |
 | `--max-iterations`, `--max-spend` | The rolling 24 hour iteration and dollar caps. `--max-spend` accepts `50` or `$50`. |
-| `--control-sessions` | Allows the profile to control other sessions. See below. |
+| `--control-sessions` | Allows the profile to control other sessions. See below. With `--start`, it also grants it at launch. |
+| `--start` | Starts the resident right after the profile is created. See below. |
 
 A profile needs a role: a Persona, instructions, or both.
 
@@ -256,22 +257,31 @@ Esc or Ctrl-C at a prompt exits 130 with nothing written. Without a terminal it 
 
 A profile may hold fields that give a resident more reach or more spend than the default. The summary calls out each one in plain words, in the needs-you accent color on a terminal:
 
-- `--control-sessions`: *This profile allows control of other sessions.* This saves the permission only. It grants nothing to a running resident: a launch grants it, and only a launch that asks for it.
+- `--control-sessions`: *This profile allows control of other sessions.* This saves the permission only. It grants nothing to a running resident: a launch grants it, and only a launch that asks for it with `mctl resident start --control-sessions`. (With `--start` the sentence is shortened to the first line, and the launch is reported in the started summary.)
 - A `--max-spend` or `--max-iterations` above the default: *Its spend cap is raised above the default: $50.00 per rolling 24 hours, where the default is $20.00.* Both values are shown. The default is read from the daemon.
 
 ### Output
 
-The summary lists the profile's name, mode, role source, provider, model, repository, loop and caps. It then hints at the next step. A hint names only a command that `mctl --help` lists when it prints, so `mctl resident start <name>` and `mctl open <name>` (to edit board presence, active hours, MCP servers, compaction and voice in the dashboard) appear once those commands exist. `--json` prints the created profile and nothing else, shaped by `ResidentProfileSchema` in `src/shared/residents.ts`; a later release only adds fields.
+The summary lists the profile's name, mode, role source, provider, model, repository, loop and caps. It then hints at the next step (omitted with `--start`, which takes it). A hint names only a command that `mctl --help` lists when it prints, so `mctl resident start <name>` and `mctl open <name>` (to edit board presence, active hours, MCP servers, compaction and voice in the dashboard) appear once those commands exist. `--json` prints the created profile and nothing else, shaped by `ResidentProfileSchema` in `src/shared/residents.ts`; a later release only adds fields.
 
 The command reads `GET /dispatch/residents/profile-defaults` and writes through `POST /dispatch/residents/profiles`, both behind the headless-mode preview flag and the CLI token. Their shapes are in `src/shared/home-dispatch-resident-profiles.ts`.
+
+### Create and start in one step
+
+`--start` creates the profile and then starts it, like `mctl resident start` with no other flag, and reports both steps: the created summary, then the started summary. With `--start` the created summary leaves the launch to the started summary: it drops the *saves the permission only and grants nothing* sentence (with `--control-sessions` it says only *This profile allows control of other sessions.*) and the `Next:` hints, because the next step is already taken. The profile's default repository is used. Passing `--control-sessions` with `--start` sets the profile permission and grants it at launch. With `--json`, stdout carries one object, `{ "created": <profile>, "started": <launch answer> }`.
+
+If the resident is still starting when the wait ends, the command exits 3 and says the profile was kept and the first run is still starting; it does not suggest starting again, because that would launch a second one. Check it with `mctl resident ls`. If the daemon stops answering mid-wait, the launch may have begun, so the command exits 3 with "its launch could not be confirmed" and the same advice, never a "did not start".
+
+If the start fails, the profile still exists. The command exits 1 and says so: *the profile Night Owl was created and kept, but it did not start: <reason>*, with a hint to start it later. With `--json` the object is `{ "created": <profile>, "started": null, "error": "<reason>" }`.
 
 ### Exit codes
 
 | Code | When |
 | --- | --- |
-| 0 | The profile was created. |
-| 1 | The daemon did not answer, refused the token or has headless mode off; the daemon refused the profile, such as a name that is already taken; or the editor saved no instructions. |
+| 0 | The profile was created (and started, with `--start`). |
+| 1 | The daemon did not answer, refused the token or has headless mode off; the daemon refused the profile, such as a name that is already taken; or the editor saved no instructions; or, with `--start`, the profile was created but did not start. |
 | 2 | An unknown flag or name, a value that is not a number or duration, a value the daemon rejects as out of range, a model from another provider, or a name or role missing without a terminal. |
+| 3 | With `--start`, the profile was created and its first run is still starting after two minutes, or the daemon stopped answering and the launch could not be confirmed. Check it with `mctl resident ls`. |
 | 130 | A prompt or picker was cancelled. |
 
 ## mctl run
@@ -464,6 +474,60 @@ Both commands sit behind the `headless-mode` preview flag. They read `GET /dispa
 | 2 | An unknown flag, an unknown or ambiguous target, no target without a terminal, or no `--yes` without a terminal. |
 | 130 | The picker or a prompt was cancelled. |
 
+
+## mctl resident start
+
+```
+mctl resident start [<profile>] [--repo <name|path> | --no-repo] [--instructions-file <path|->] [--control-sessions] [--json] [--no-color]
+```
+
+Launch a [resident](residents.md) from its profile, the way **Launch resident** does in the dashboard. The launch pins the profile's current revision, so editing the profile afterwards changes the next launch and not this run. The command waits until the resident is running or refused.
+
+| Flag | What it does |
+| --- | --- |
+| `<profile>` | The profile, by name (exact, any letter case), by its name's slug such as `agent-shepherd`, or by full id. A miss exits 2 with a did-you-mean and the valid names. An archived profile is not on the roster, so its name does not resolve. With no name on a terminal a picker opens; without one it exits 2. |
+| `--repo` | Run in this workspace repository, by name or a path in explicit path syntax, in place of the profile's default repository. |
+| `--no-repo` | Run in a private working directory, with no repository. It cannot be combined with `--repo`. |
+| `--instructions-file` | Instructions for this run only, from a file or from stdin with `-`. They are not saved on the profile. |
+| `--control-sessions` | Give this launch session control. See below. |
+
+With neither `--repo` nor `--no-repo` the daemon uses the profile's own default repository and attachments. The CLI keeps no copy of that default.
+
+### Session control takes two keys
+
+A running resident controls other sessions only when both keys are present: the profile allows it (**Control other sessions**, under **Authority**), and this launch passes `--control-sessions`. It is the command-line equivalent of the desktop **Launch** click, and the daemon records that the CLI granted it, distinct from a desktop click. The flag is never implied by a default, a config value or an environment variable.
+
+- **Without the flag**, the resident starts without session control even when its profile allows it. The summary says so and names the flag.
+- **With the flag on a profile that does not allow it**, the launch is refused before anything starts, exit 1, with the reason and how to allow it on the profile. No launch request is sent.
+- **With both**, the summary says *Session control is granted* in plain words, in the needs-you accent color on a terminal, and `--json` reports `controlSessions: true` and `controlSurface: "cli"`. `controlSessions` turns true only once the daemon has applied the grant; until then `controlPending` is true and the summary says the grant is not active yet.
+- **A resident that would start on its fallback model** cannot be granted control, so `--control-sessions` is refused before it launches, with the reason.
+
+### Output
+
+While it waits on a terminal, a spinner draws on stderr. Without a terminal on stdin, stdout and stderr, or with `--json`, nothing animates and no escape sequence is written. The summary names the resident by its profile name and call sign, and lists the profile revision it pinned, its mode, its repository and whether it has session control. It points at `mctl complete` or `mctl kill` to end the resident once those commands exist; there is no `resident stop`. `--json` prints the launch answer and nothing else, shaped by `CliResidentLaunchAnswerSchema` in `src/shared/home-dispatch-resident-profiles.ts`; a later release only adds fields.
+
+The command reads `GET /dispatch/residents/profiles` and launches through `POST /dispatch/residents/profiles/:id/launch`, the dashboard's own launch called in process with the same validation and eligibility. A launch that is still starting is replayed with the same request id until it settles or two minutes pass (then exit 3). The wait is bounded by that deadline: no request is sent after it, and the last sleep is cut to the time left.
+
+### Exit codes
+
+| Code | When |
+| --- | --- |
+| 0 | The resident is running. |
+| 1 | The daemon did not answer, refused the token or has headless mode off; the daemon refused the launch (a harness that cannot run, or a failed start); or `--control-sessions` was passed for a profile that does not allow it. |
+| 2 | An unknown flag, an unknown profile or repository, `--repo` with `--no-repo`, an unreadable instructions file, or no profile name without a terminal. |
+| 3 | The resident was accepted but not running after two minutes, as for `mctl run`, or the daemon stopped answering and the launch could not be confirmed. It may keep starting. Check it with `mctl resident ls`. |
+| 130 | The picker was cancelled. |
+
+## mctl resident ls
+
+```
+mctl resident ls [--json] [--no-color]
+```
+
+List resident profiles, built-in and custom, with what each is doing now. Columns: `NAME`, `MODE` (`loop` or `on call`), `PROVIDER`, `MODEL`, `REPOSITORY`, `KIND` (`built-in` or `custom`), `STATUS` and `NEXT WAKE`. Status is `running`, `standing by` (idle until its next wake), `paused` or `not running`, drawn in state colors on a terminal. A looping resident that is standing by shows when it next wakes, such as `in 5m`. Flexible columns are truncated with an ellipsis to fit the terminal and a row never wraps. Custom profiles come first, then built-ins, each by name.
+
+`--json` prints `{ "profiles": [...] }` shaped by `ResidentRosterAnswerSchema`: for each profile its id, name, `builtIn`, pinned `revision`, `mode`, `agent`, `model`, `repository` path, `allowsSessionControl`, `status`, `nextWakeAt`, and the live `runId` and `taskId`. An archived profile is not listed. With no profiles it prints one line and exits 0. Exit 1 means the daemon did not answer, refused the token or has headless mode off, and 2 an unknown flag or argument.
+
 ## The shared presentation layer
 
-Commands draw through `src/cli/present/`, so none keeps its own copy: `table.ts` (width-fitting tables), `style.ts` (colors, the needs-you accent and the plain-output rule), `time.ts` (relative times), `output.ts` (JSON emission and usage errors), `choices.ts` (exact-name matching with a did-you-mean), `suggest.ts` (the one nearest-word rule) and `picker.ts` (the terminal picker) and `prompt.ts` (the `[y/N]` question). `src/cli/args.ts` reads flags, and `src/cli/daemon-read.ts` makes the daemon read and words each failure. A new command adds to these files and does not add a second implementation.
+Commands draw through `src/cli/present/`, so none keeps its own copy: `table.ts` (width-fitting tables), `style.ts` (colors, the needs-you accent and the plain-output rule), `spinner.ts` (the stderr spinner), `time.ts` (relative times), `output.ts` (JSON emission and usage errors), `choices.ts` (exact-name matching with a did-you-mean), `suggest.ts` (the one nearest-word rule) and `picker.ts` (the terminal picker) and `prompt.ts` (the `[y/N]` question). `src/cli/args.ts` reads flags, and `src/cli/daemon-read.ts` makes the daemon read and words each failure. A new command adds to these files and does not add a second implementation.

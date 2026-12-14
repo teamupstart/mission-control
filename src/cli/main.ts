@@ -110,6 +110,7 @@ process.exitCode = await runCli(process.argv.slice(2), {
   // Only a piped stdin is read to its end: a terminal has no end, and reading it would hang.
   ...(process.stdin.isTTY === true ? {} : { readStdin: readAllStdin }),
   stdoutIsTty: process.stdout.isTTY === true,
+  stderrIsTty: process.stderr.isTTY === true,
   ...(process.stdout.isTTY === true && process.stdout.columns > 0 ? { columns: process.stdout.columns } : {}),
   ...(process.stdout.isTTY === true && process.stdout.rows > 0 ? { rows: process.stdout.rows } : {}),
   watch: withLazySignal(createWatchSeam({

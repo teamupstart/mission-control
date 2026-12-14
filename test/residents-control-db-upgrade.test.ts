@@ -61,7 +61,7 @@ test("a Phase 2 database gains nullable grant columns and its runs stay ungrante
     notnull: number;
     dflt_value: unknown;
   }>;
-  for (const column of ["control_authorized_at", "control_conversation_id", "control_cwd", "control_episode_id"]) {
+  for (const column of ["control_authorized_at", "control_conversation_id", "control_cwd", "control_episode_id", "control_surface"]) {
     const found = columns.find((c) => c.name === column);
     assert.ok(found, `${column} was added`);
     assert.equal(found.notnull, 0, `${column} is nullable`);
@@ -79,11 +79,11 @@ test("a Phase 2 database gains nullable grant columns and its runs stay ungrante
 test("opening the upgraded database again runs the migration again and changes nothing", () => {
   const controlColumns = () => (openDb().prepare(`PRAGMA table_info(resident_runs)`).all() as Array<{ name: string }>)
     .map((c) => c.name).filter((name) => name.startsWith("control_"));
-  assert.deepEqual(controlColumns(), ["control_authorized_at", "control_conversation_id", "control_cwd", "control_episode_id"]);
+  assert.deepEqual(controlColumns(), ["control_authorized_at", "control_conversation_id", "control_cwd", "control_episode_id", "control_surface"]);
   // A real second open of the same file: the connection is closed, so `openDb` creates the
   // schema and runs `migrate()` over the already-upgraded table.
   closeDb();
-  assert.deepEqual(controlColumns(), ["control_authorized_at", "control_conversation_id", "control_cwd", "control_episode_id"],
+  assert.deepEqual(controlColumns(), ["control_authorized_at", "control_conversation_id", "control_cwd", "control_episode_id", "control_surface"],
     "each column is added once, not again");
   assert.deepEqual(store.getResidentRun("r1")!.run.control, { authorizedAt: null, conversationId: null, cwd: null, episodeId: null });
 });

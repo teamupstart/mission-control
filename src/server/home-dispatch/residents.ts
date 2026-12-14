@@ -6,9 +6,19 @@ import {
   type HomeDispatchResidents,
 } from "@shared/home-dispatch.ts";
 import { sessionModelLabel } from "@shared/model.ts";
-import { residentNewProfileDefaults } from "@shared/residents.ts";
-import { ResidentProfileCreatedSchema, type ResidentProfileDefaultsAnswer } from "@shared/home-dispatch-resident-profiles.ts";
+import { residentRunControlRecorded, residentGrantScope, residentLoops, residentNewProfileDefaults, withoutSystemResidents, type ResidentRun, type ResidentRunSummary } from "@shared/residents.ts";
+import {
+  CliResidentLaunchRequestSchema,
+  SESSION_CONTROL_NOT_ALLOWED,
+  ResidentProfileCreatedSchema,
+  type CliResidentLaunchAnswer,
+  type ResidentProfileDefaultsAnswer,
+  type ResidentRosterAnswer,
+  type ResidentRosterEntry,
+  type ResidentRosterStatus,
+} from "@shared/home-dispatch-resident-profiles.ts";
 import { parseBody } from "../http-body.ts";
+import { getResidentProfile as getStoredResidentProfile, residentRunIdentityByRequest } from "../residents/store.ts";
 import { resolveCaller } from "./caller.ts";
 import { buildInbox, visibleResidents } from "./inbox.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
@@ -108,4 +118,121 @@ export const createProfileHandler: AppHandler = (_deps, app) => async (c) => {
   const created = ResidentProfileCreatedSchema.safeParse({ profile: body });
   if (!created.success) return c.json({ error: "the resident service answered a profile this build cannot read" }, 500);
   return c.json(created.data, 201);
+};
+
+/** A live run's status as the roster names it. */
+function rosterStatus(run: ResidentRunSummary | undefined): ResidentRosterStatus {
+  if (!run) return "not-running";
+  if (run.loopState === "paused") return "paused";
+  if (run.loopState === "waiting") return "standing-by";
+  return "running";
+}
+
+/**
+ * `GET /dispatch/residents/profiles`: every live profile, built-ins included, with the status of
+ * its newest live run. One row per profile, never per run, so a name is one line in the roster.
+ * An archived profile is not in the registry's catalog, so it is not listed and cannot be started.
+ */
+export const rosterHandler: AppHandler = (deps) => async (c) => {
+  const newest = new Map<string, ResidentRunSummary>();
+  for (const run of deps.registry.listResidentRuns()) {
+    const seen = newest.get(run.profileId);
+    if (!seen || run.createdAt > seen.createdAt) newest.set(run.profileId, run);
+  }
+  const profiles: ResidentRosterEntry[] = withoutSystemResidents(deps.registry.listResidentProfiles()).map((profile) => {
+    const run = newest.get(profile.id);
+    const { settings } = profile;
+    return {
+      id: profile.id,
+      name: profile.name,
+      builtIn: profile.builtin === true,
+      revision: profile.revision,
+      mode: residentLoops(settings.loop) ? "loop" : "on-call",
+      agent: settings.execution.agent,
+      model: settings.execution.model ?? null,
+      repository: settings.workspace.defaultRepoRoot,
+      allowsSessionControl: settings.authority.controlOtherSessions === true,
+      status: rosterStatus(run),
+      nextWakeAt: run && run.loopState === "waiting" ? run.nextWakeAt : null,
+      runId: run?.id ?? null,
+      taskId: run?.taskId ?? null,
+    };
+  });
+  profiles.sort((a, b) => Number(a.builtIn) - Number(b.builtIn) || a.name.localeCompare(b.name));
+  const body: ResidentRosterAnswer = { profiles };
+  return c.json(body);
+};
+
+/**
+ * `POST /dispatch/residents/profiles/:id/launch`: the dashboard's own launch, called in process
+ * with the same validation, pinning and eligibility. The profile's current revision is pinned, and
+ * its default repository fills in when the request names none. `controlSessions` is the CLI's
+ * explicit grant: it is refused before anything starts unless the profile allows control, and
+ * the run records the `cli` surface. It is a second key, so an absent flag never grants.
+ */
+export const launchProfileHandler: AppHandler = (deps) => async (c) => {
+  const residents = deps.residents;
+  if (!residents) return c.json({ error: "Resident service unavailable" }, 503);
+  const parsed = await parseBody(c, CliResidentLaunchRequestSchema);
+  if (!parsed.ok) return parsed.res;
+  const profileId = c.req.param("id") ?? "";
+  // A request id the daemon already holds is a replay of a launch that exists: it is answered from
+  // that reservation, never re-judged against the profile as it reads now (an edit or archive while
+  // the run was starting must not turn the poll into a refusal). Only a new launch is checked.
+  const known = residentRunIdentityByRequest(parsed.data.requestId);
+  const replay = known !== null;
+  // An archived profile has left the live registry, but its stored row still names the launch's answer.
+  const profile = deps.registry.getResidentProfile(profileId) ?? (replay ? getStoredResidentProfile(profileId) ?? undefined : undefined);
+  if (!replay) {
+    if (!profile || profile.archivedAt !== null) return c.json({ error: "no such resident profile" }, 404);
+    if (parsed.data.controlSessions && residentGrantScope(profile.settings.authority) !== "control") {
+      return c.json({ error: SESSION_CONTROL_NOT_ALLOWED }, 409);
+    }
+  }
+  if (!profile) return c.json({ error: "no such resident profile" }, 404);
+  const { defaultRepoRoot, additionalRepoRoots } = profile.settings.workspace;
+  // A replay that omitted the repository reads the spelling the reservation recorded, never the
+  // profile's default as it reads now; only an explicit, different repository is a different launch.
+  const omitted = parsed.data.repoRoot === undefined;
+  const repoRoot = omitted ? (known ? known.repoSpelling || null : defaultRepoRoot) : parsed.data.repoRoot ?? null;
+  const extras = omitted && repoRoot !== null ? (known ? known.extraRepoSpellings : additionalRepoRoots) : [];
+  const outcome = await residents.launch(
+    profile.id,
+    {
+      repoRoot,
+      additionalRepoRoots: extras,
+      ...(parsed.data.instructions !== undefined ? { instructions: parsed.data.instructions } : {}),
+      requestId: parsed.data.requestId,
+      answerWhen: "settled",
+    },
+    { cliControlGrant: parsed.data.controlSessions },
+  );
+  const answer = (state: CliResidentLaunchAnswer["state"], run: ResidentRun, error: string | null): CliResidentLaunchAnswer => {
+    // Control is on only once the Registry applied the grant (its identity is recorded); a launch that
+    // is authorized but not yet applied reports `controlPending` and `controlSessions: false`.
+    const authorized = run.control.authorizedAt !== null;
+    const granted = authorized && residentRunControlRecorded(run.control);
+    return {
+      state,
+      profileId: profile.id,
+      profileName: profile.name,
+      revision: run.profileRevision,
+      runId: run.id,
+      taskId: run.taskId,
+      callSign: deps.registry.getTask(run.taskId)?.callSign ?? null,
+      mode: residentLoops(run.settings.loop) ? "loop" : "on-call",
+      repository: run.workspaceDir !== null ? null : deps.registry.getTask(run.taskId)?.repoRoot ?? repoRoot,
+      controlSessions: granted,
+      controlPending: authorized && !granted,
+      controlSurface: authorized ? run.controlSurface ?? "desktop" : null,
+      error,
+    };
+  };
+  // Every answer that names a run is a 200 the CLI reads by `state`; a refusal before a run exists
+  // keeps the dashboard's status and reason.
+  if ("result" in outcome) {
+    const { result } = outcome;
+    return c.json(answer(result.state, result.run, result.state === "failed" ? result.error : null));
+  }
+  return c.json({ error: outcome.error }, outcome.status);
 };

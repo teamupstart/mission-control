@@ -11,7 +11,7 @@ The implementation index for [the repository setup plan](plan.md). Each phase is
 
 ## 1. Source and decisions
 
-- Source: `docs/plans/repo-setup-detection-and-nudge/plan.md`, managed plan `a6d193a9-cfda-4c6e-a929-de6a63e46143`. Revision 2 was approved as filed. Revision 3 recorded the decisions below, added the phase files, and was approved in review `68cf487e-b816-4cfb-8b50-cfa9c9542506`. Revisions 4 to 28 answer the Plan Validation workflow's repair rounds, and revision 29 records D8; the last row of section 2 lists each round's changes.
+- Source: `docs/plans/repo-setup-detection-and-nudge/plan.md`, managed plan `a6d193a9-cfda-4c6e-a929-de6a63e46143`. Revision 2 was approved as filed. Revision 3 recorded the decisions below, added the phase files, and was approved in review `68cf487e-b816-4cfb-8b50-cfa9c9542506`. Revisions 4 to 28 answer the Plan Validation workflow's repair rounds, revision 29 records D8, and revision 30 answers round 24; the last row of section 2 lists each round's changes.
 - Decisions D1 to D7, submitted on 2026-12-12 in review `c88741fd-72c6-4685-9d94-ad31dfd91a3b`, are in `plan.md` section 10, with D8 (GitHub only in v1, decided on 2026-12-14 in review `6598bdda-1000-4849-bf92-de06fdae6d7a`), and the requirements in `plan.md` section 3. This index applies them unchanged: Ife builds phase 4 (D3), the cut order is 3a, 2, 3b, 4 (D4), and all four phases target about 2026-12-23 (D5).
 
 ## 2. What the repository showed during phasing
@@ -28,7 +28,7 @@ Read on `main` at `97de065a5`. Each finding is the reason for a choice in a phas
 | Home dispatch's `fileTask` is private, and `createTaskFromDispatch` repeats it | Phase 2 extracts one shared helper |
 | Shared code cannot render a skill invocation | Phase 2's `repoSetupTaskIntent` takes the rendered invocation from the server |
 | Receipt wording is needed by both surfaces and both routes | Phase 1 owns `repoSetupReceipt`; no later phase writes its own wording |
-| Plan Validation repair rounds 1 to 23 (revisions 4 to 28); each phase file's audit record names the steps they changed | Rounds 1 to 3: the gatherer check, previous-run signals, no-commit checkouts, full pages. 4 to 12: identity, lookups, refusal shapes, push checks, receipts, the workflow, surface sync, doc owners, choices, the filing lock, the initiating form. 13 to 23: the cross-surface pass, Start order and precedence, Ask again, the `HEAD` fallback, closed pull requests, one copy contract, requeue and launch locking, the CLI row's life and retry, a stale Not now's deadline, the launch answer the worker reads, a dispatch-base failure's answer, and failing closed without a GitHub origin. |
+| Plan Validation repair rounds 1 to 24 (revisions 4 to 28 and 30); each phase file's audit record names the steps they changed | Rounds 1 to 3: the gatherer check, previous-run signals, no-commit checkouts, full pages. 4 to 12: identity, lookups, refusal shapes, push checks, receipts, the workflow, surface sync, doc owners, choices, the filing lock, the initiating form. 13 to 24: the cross-surface pass, Start order and precedence, Ask again, the `HEAD` fallback, closed pull requests, one copy contract, requeue and launch locking, the CLI row's life and retry, a stale Not now's deadline, the launch answer the worker reads, a dispatch-base failure's answer, failing closed without a GitHub origin, and the tree read's nested paths and link target. |
 
 ## 3. Size and phase count
 
@@ -44,10 +44,10 @@ Estimated non-test production lines across shared contracts, migrations, server 
 
 Why four phases and not fewer:
 
-- **Phase 1 is the contract three builders need on the same day.** Merging it alone on 2026-12-16 lets phases 2, 3 and 4 run in parallel, which D5's date requires. Folded into phase 2 it would be 850 to 1,150 lines with two unrelated risk surfaces: git tree reads, and task filing with `gh`.
-- **Phase 2 serves both nudges.** Folding it into phase 3 would make phase 4 wait on dashboard UI review, and would mix workflow-engine changes with a Playwright-tested UI.
-- **Phase 4 has a different builder (D3), codebase (`src/modv2/`) and harness (engine tests).** Combining it with phase 3 would put one pull request across two owners.
-- **No smaller phases.** Tests, docs and the migration stay with the behavior they support.
+- **Phase 1 is the contract three builders need on the same day:** merged alone on 2026-12-16, it lets phases 2 to 4 run in parallel (D5); folded into phase 2 it would mix git tree reads with task filing over 850 to 1,150 lines.
+- **Phase 2 serves both nudges,** so neither waits on the other's UI review, and workflow-engine changes stay apart from a Playwright-tested UI.
+- **Phase 4 has its own builder (D3), code (`src/modv2/`) and harness (engine tests),** so one pull request never spans two owners.
+- **No smaller phases:** tests, docs and the migration stay with the behavior they support.
 
 ## 4. Dependency graph and order
 

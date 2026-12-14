@@ -21,7 +21,7 @@ Not here: filing the setup task and the `start` choice (phase 2), any dashboard 
 
 - `insideWorkTree()` (`src/server/repos.ts`) answers `worktree`, `not-worktree` or `unknown`; `resolveRepoRoot` counts a bare repository, so use `insideWorkTree`. `mainRepoRoot` is in `src/server/util/git.ts`.
 - `sourceRef()` (`src/server/diff.ts`) resolves the default ref locally with no network; plan 4.1 step 2 says what the check reads when it returns null.
-- `gitTreeEntries` and `gitBlobPrefix` in `src/server/standards.ts` are module-private. Move them to `src/server/util/git-tree.ts`, imported by `standards.ts` and the gatherer, rather than copying them.
+- `gitTreeEntries` and `gitBlobPrefix` (`src/server/standards.ts`) are module-private; move them to `src/server/util/git-tree.ts` rather than copy them.
 - The gatherer module (`src/server/shaping/builtin/repository-files.ts`) owns `parseFacts`, `REPOSITORY_FACTS_MAX_BYTES` and the skip vocabulary. The setup check is added to this module so it uses them directly (FR-03 section 8 places the check in this gatherer). Its existing tests are in `test/shaping-builtin-repository-files.test.ts`.
 - `registerSessionHandler` (`src/server/home-dispatch/sessions.ts`) builds the answer from additive optional blocks (`trust`, `global`). The v2 launcher waits about 1.5 s for this answer (`MENU_WAIT_MS`), so the check here must never delay it noticeably.
 - A `/dispatch` route needs an entry in `HOME_DISPATCH_ROUTES` (`src/shared/home-dispatch.ts`), a delegating registration in `src/server/home-dispatch/routes.ts`, the repository from `requireHomeSession`, and updates to `test/home-dispatch-routes.test.ts` (route count), `test/fixtures/route-surface.json` (regenerate with `MISSION_UPDATE_ROUTE_SURFACE=1`) and `test/home-dispatch-schema-table.test.ts`. A flag id containing `headless` or `dispatch` fails the route test.
@@ -66,7 +66,8 @@ Not here: filing the setup task and the `start` choice (phase 2), any dashboard 
   - a file only on a feature branch, and an uncommitted file;
   - a plain directory, a bare repository and an unanswered git (injected runner), all `not-applicable`;
   - a repository with no commits (`needed`, every presence reason, null `ref` and `baseOid`), and one whose only branch is `trunk` with no remote, read at `HEAD`: `set-up` when that commit holds all three files, `needed` when it lacks one;
-  - an `AGENTS.md` symlink to `CLAUDE.md`, and a symlinked memory index (refused);
+  - an `AGENTS.md` symlink to a committed `CLAUDE.md` (counts, through the second `ls-tree`), one whose target is missing, absolute, outside or a link (refused), and a symlinked memory index (refused);
+  - setup files at their nested paths, found by one `ls-tree` without `-r`;
   - a linked worktree sharing its main checkout's key.
 - The existing gatherer tests (`test/shaping-builtin-repository-files.test.ts`) and the standards reader's tests pass unchanged.
 - `test/repo-setup-state.test.ts`: `later` expiry on a faked clock, `never` and `reset`, a repeated `later` keeping the first `quiet_until`, a repeated `never` keeping the first `never_at`, `reset` with both set clearing both (plan 4.2), and with a setup task open clearing both while the view still reports `hiddenBecause: "task-open"`, `hiddenBecause` order, an open setup task (also when its recorded pull request was closed unmerged, still `task-open`), a no-commit checkout (`show` true, then false after Not now or Never), a cancelled setup task with a recorded pull request, which does not hide the nudge and is returned as a candidate, `isRepoSetupTask` for an older setup task after a newer one was filed, and `launching`, which leaves out that task's open status and keeps its recorded pull request among the candidates; `unmergedPrUrlsForTask` for a task with an earlier merged binding and a current open pull request, which keeps the open URL.
@@ -89,4 +90,4 @@ All exit criteria in plan section 6.1, plus: the contract commit is separate and
 
 ## 10. Cross-phase audit record
 
-- 2026-12-13, Plan Validation repair rounds 1 to 10 and 14 to 16, each recorded in `phased-plan.md` section 2: they changed section 4 and steps 2 (contract), 3 (check), 4 (migration), 5 (state and readers), 6 (routes), 9 (home route) and 12 (docs), and the tests in section 7. The steps above are the current text.
+- 2026-12-13, Plan Validation repair rounds 1 to 10, 14 to 16 and 24, each recorded in `phased-plan.md` section 2: they changed section 4 and steps 2 (contract), 3 (check), 4 (migration), 5 (state and readers), 6 (routes), 9 (home route) and 12 (docs), and the tests in section 7. The steps above are the current text.

@@ -23,7 +23,7 @@ Not here: any dashboard component (phase 3), any `src/modv2/` file (phase 4), th
 - **Skill gate.** `planDispatchBlock` (`src/server/plans/skills.ts`) with `skillInvocationForAgent` (`src/server/skills/invoke.ts`), which renders the invocation per harness; catalog skills live in `skills/<id>/SKILL.md` (A1: id `setup`).
 - **Running `gh`.** The lookup follows `src/server/pr.ts`'s runner and timeout style, but lists every open pull request once (plan 4.3 step 4).
 - **Branch names and tracked pull requests.** `slugify` (`src/server/dispatcher.ts`) gives the setup branch prefix, and `primaryRepoPrForTask` (`src/server/db.ts`) is why the candidates come from phase 1's `unmergedPrUrlsForTask` (plan 4.2 and 4.3 step 4).
-- **Pull Request stage.** The `pull_request` session action (`src/server/workflows/manager.ts`) reads `readUnchangedRepository`, whose proof counts a clean head in the default branch as unchanged: the seam for R8's check (plan 4.3).
+- **Pull Request stage.** The `pull_request` session action (`src/server/workflows/manager.ts`) reads `readUnchangedRepository`, the seam for R8's check (plan 4.3).
 - **Workflow default.** `taskDefaultWorkflowId` (`src/shared/task.ts`), the `pull_request` stage kind (`src/shared/workflow.ts`) and `NO_MISTAKES_REVIEW_WORKFLOW_ID` (`src/shared/builtin-workflow.ts`), as plan 4.3 step 6 uses them.
 - **Empty diff.** Foreman's empty-diff rule (`src/server/foreman/worker.ts`) is why every setup pull request changes a file the skill writes (plan 4.3 step 4).
 - **Launch refusals.** A throw in `dispatch` (`src/server/dispatcher.ts`), beside the pinned base and planning-skill resolution, lands the task in `failed` with the reason on its card; `TaskManager.dispatch`'s door (`src/server/tasks.ts`) leaves it in the backlog (plan 4.3's refusal table).
@@ -98,7 +98,7 @@ Not here: any dashboard component (phase 3), any `src/modv2/` file (phase 4), th
   - an action that would name the default branch fails the stage before any push is asked for;
   - with origin advertising `trunk` while the local `sourceRef` resolves `main`, actions naming `trunk` and `main` both fail before any push, and one naming the task branch proceeds;
   - when `ls-remote` cannot reach origin, the stage fails with the could-not-confirm reason and no push is asked for;
-  - with `origin` changed after launch to none, or to one not on GitHub, the stage fails with the GitHub-only reason before any push, the branch keeps the changes, and nothing is pushed.
+  - with `origin` changed after launch to none, or to one not on GitHub, the stage fails with "Agent setup opens its draft pull request on GitHub only; the changes are on the task branch" before any push, the branch keeps the changes, and nothing is pushed.
 - Foreman's empty-diff path completes a setup task that changed nothing, with no pull request.
 - After FR-03 phase 1 merges: one by-hand run on a scratch repository with a GitHub `origin` and the real skill, flag on, through the dashboard route. Record the result in the pull request; it is not a merge gate if phase 1 is late.
 - Commands: each new or changed test file with `node --test --import ./test/setup-state.mjs --import tsx <file>`, then `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm run build` and `npm run smoke`. No UI changes, so no Playwright spec. CI runs the full suites.
@@ -115,5 +115,5 @@ All exit criteria in plan section 6.2. Phases 3 and 4 rebase onto this merge bef
 
 ## 10. Cross-phase audit record
 
-- 2026-12-13, Plan Validation repair rounds 1 to 23, each recorded in `phased-plan.md` section 2: they changed sections 1 and 4, steps 1 to 8 (lookup, filer and its lock, stage checks, launch recheck, status events, docs), the tests in section 7 and the handoff in section 9. The steps above are the current text.
+- 2026-12-13, Plan Validation repair rounds 1 to 24, each recorded in `phased-plan.md` section 2: they changed sections 1 and 4, steps 1 to 8 (lookup, filer and its lock, stage checks, launch recheck, status events, docs), the tests in section 7 and the handoff in section 9. The steps above are the current text.
 - 2026-12-14, decision D8 (review `6598bdda-1000-4849-bf92-de06fdae6d7a`): v1 is GitHub only; the refusal in steps 2 and 5 is that decision.

@@ -486,7 +486,9 @@ let checkpointer: WalCheckpointer | undefined;
 //      Inspector observations `observed_default_branch` and `observed_head_repository`.
 //      The draft table starts empty and existing Inspector rows need a fresh GitHub observation.
 // 144: record whether the installation predates the name prompt, even with no UI preferences.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 144;
+// 145: `workflow_recovery_notes`, a new empty table recording that a run's owning session was told
+//      about one stop (run, phase, round), so the hidden recovery note is sent once, across restarts.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 145;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1912,6 +1914,17 @@ function createSchemaObjects(d: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_workflow_expired_receipts_binding
       ON workflow_expired_submission_receipts(binding_id);
+
+    -- One row per stop of a run whose session was sent the recovery note (flag
+    -- workflow-session-recovery). The primary key IS the dedupe: the same run, phase and round
+    -- can be claimed once, however often the run is re-evaluated or the daemon restarts.
+    CREATE TABLE IF NOT EXISTS workflow_recovery_notes (
+      run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+      phase TEXT NOT NULL,
+      round INTEGER NOT NULL,
+      sent_at INTEGER NOT NULL,
+      PRIMARY KEY (run_id, phase, round)
+    );
 
     CREATE TABLE IF NOT EXISTS workflow_repository_workloads (
       id TEXT PRIMARY KEY REFERENCES workflow_llm_calls(id) ON DELETE CASCADE,

@@ -53,6 +53,12 @@ export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
 export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
+/**
+ * The one owner of the workflow session recovery preview's id: the daemon's hidden note, the
+ * `recoveryChoices` on `get_workflow_run` and the withdrawal of a stale question all gate on it.
+ * See `docs/workflows.md#recovery-from-a-session-preview`.
+ */
+export const WORKFLOW_SESSION_RECOVERY_FLAG_ID = "workflow-session-recovery" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 /**
@@ -199,6 +205,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Each decision must be confirmed by the operator in the desktop app.",
     keywords: ["workflow", "intent", "decision", "review"],
+  },
+  {
+    id: WORKFLOW_SESSION_RECOVERY_FLAG_ID,
+    label: "Workflow recovery from sessions",
+    description: "When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows.",
+    stage: "preview",
+    sessionSetting: "The session may only run a move you chose, on its own runs unless Control other sessions is enabled for it.",
+    keywords: ["workflow", "recovery", "blocked", "grant rounds", "adopt clean head", "session", "request input"],
   },
   {
     id: "storage-ledger",

@@ -18,7 +18,9 @@ An orphaned or historical binding that cannot establish current ownership requir
 submissions, deliveries, and current recovery options. Inspect that state before taking an action.
 If the serialized result would fill the MCP stdio buffer, the tool returns
 `workflow_run_detail_too_large` and the connection stays open. Open the run in the Mission Control
-dashboard for its full detail and recovery actions.
+dashboard for its full detail and recovery actions. With the
+[recovery preview](#recovery-from-a-session-preview) on, a stopped run's detail also carries
+`recoveryChoices`, and the fallback keeps them.
 Command attempts in that detail carry bounded artifact descriptors, never full output bodies.
 Read one stream with
 `read_workflow_command_output({runId, attemptId, artifactId, cursor?, limit?})`, using the
@@ -3060,6 +3062,52 @@ GitHub Inspector findings and failing CI reach the session again, while the run 
 its Shipping veto and CodeRabbit follow-up keeps waiting for it. The list is
 `WORKFLOW_FOLLOWUP_RELEASE_PHASES` in `src/shared/workflow.ts`, and it is an allowlist: every
 other blocked phase, including one added later, keeps holding the follow-through.
+
+### Recovery from a session (preview)
+
+With **Workflow recovery from sessions** (`workflow-session-recovery`) on, a run that stops and
+offers at least one recovery move is handled where its session is, not only in the dashboard. The
+flag is a preview and off by default. With it off no note is sent and `get_workflow_run` adds no
+field.
+
+1. **The note.** When a run owned by a live session becomes blocked, including a spent repair
+   budget, the daemon queues one hidden note to that session. It names the run and says where the
+   choices are; it carries no move to run. The same run, phase and round is announced once, and
+   that record is stored (`workflow_recovery_notes`), so re-evaluating the run or restarting the
+   daemon sends nothing more. A note that could not be queued is retried at the next evaluation.
+2. **The choices.** `get_workflow_run` then returns `recoveryChoices`. Each choice carries the
+   dashboard's own `label`, `explanation` and `confirmation`, built by the same functions the Runs
+   page draws from (`src/shared/workflow-recovery-moves.ts`: `runNextMove`,
+   `captureAlternativeMove`, `spentInspectorGateCondition`), so the two surfaces cannot offer
+   different words for the same run. A spent Inspector-only gate whose current head is open,
+   exactly reviewed, live and has no open findings reads **Adopt clean Inspector head**; any
+   dirty, stale, closed, mismatched, non-live or unavailable evidence reads the ordinary grant.
+   A choice with `mode: "session"` carries the exact `request` for `trigger_workflow_action`, with
+   a stable `requestId`, so repeating it after a lost response answers with the move that already
+   ran. A choice with `mode: "dashboard-only"` carries a `reason` and no request. A fresh capture
+   that needs an image evidence packet is the case today: the operator makes it in the dashboard.
+   The result also holds `ask`, ready to pass to `request_input`, with every runnable choice plus
+   **Leave blocked**. The choices stay in the "too large" fallback of `get_workflow_run`.
+3. **The question.** The session asks the operator through `request_input` and runs a move only
+   when the operator picked it. Reading or running a move on another session's run needs **Control
+   other sessions**, as before.
+4. **First answer wins.** The question carries a marker for what was on offer. When the operator
+   acts in the dashboard first, the run changes, and the daemon withdraws the session's
+   message-mode question; a question that waits inside a call cannot be withdrawn and is left to
+   its call. When the session answers first, the dashboard receives the same run update it
+   always does. A stale second action is refused by the existing state checks, and the agent
+   reports "already handled" and stops.
+
+An offer has an identity: the run, phase, round, the moves and, for a spent Inspector gate, the
+head the verdict was read on. A question carries it and is refused at registration (409
+`recovery_offer_stale`, nothing shown to the operator) if the run has overtaken it, and a recovery
+request made under an older verdict, such as "Adopt clean Inspector head" after a push, is refused
+the same way before it can raise the budget. Only a caller who may run the move (the owner, or a
+session with **Control other sessions**) is given `recoveryChoices`; a read-only grant sees the run
+without them.
+
+The session never invents a move: it can only run the request a choice carries. What each move
+does server-side, permissions and the set of moves are unchanged.
 
 ### One run, one lifecycle state
 

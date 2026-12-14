@@ -39,7 +39,6 @@ import {
   sessionActionWaitsOnOperator,
   verdictAuthor,
   workflowResumptionWithheldSentence,
-  workflowRunGaveUp,
   workflowRunIsOpen,
   workflowRunResumesItself,
 } from "@shared/workflow.ts";
@@ -64,6 +63,17 @@ import {
 import type { InheritedPass } from "@shared/workflow-stage-status.ts";
 import type { ElapsedSpan, PipelineStatus } from "./pipeline-bits.tsx";
 import type { WorkflowConfirmDescriptor } from "./run-actions.ts";
+import {
+  sessionActionRedeliveryOffered,
+  spentInspectorGateCondition,
+  type SpentInspectorEvidenceProblem,
+  type SpentInspectorGateCondition,
+} from "@shared/workflow-recovery-moves.ts";
+
+// The verdict now lives in `src/shared/workflow-recovery-moves.ts` so the session path reads the
+// same one. Re-exported so existing dashboard imports keep their path.
+export { sessionActionRedeliveryOffered, spentInspectorGateCondition };
+export type { SpentInspectorEvidenceProblem, SpentInspectorGateCondition };
 import { WorkflowApiError } from "./workflowApi.ts";
 
 /** The stage tone path lives in `src/shared/workflow-stage-status.ts`, so the daemon can read it too. */
@@ -781,116 +791,6 @@ export function gateWaitSentence(reason: WorkflowGateWaitReason | null): string 
   return reason === null
     ? "GitHub Inspector has reviewed the exact head this submission produced."
     : GATE_WAIT_SENTENCES[reason];
-}
-
-/** Why a spent Inspector-only gate cannot treat the current ledger as clean proof. */
-export type SpentInspectorEvidenceProblem =
-  | "missing_inspection"
-  | "pull_request_mismatch"
-  | "pull_request_closed"
-  | "missing_observation"
-  | "head_mismatch"
-  | "review_not_live"
-  | "review_error"
-  | "finding_ledger_inconsistent";
-
-/**
- * The current Inspector condition beside a spent gate's immutable historical observation.
- *
- * This is presentation only. In particular, `clean_exact_head` does not pass the gate: it
- * merely earns the contextual label on the existing grant route. The daemon still re-enters
- * the gate, observes the head again and owns the immutable Inspector-only submission.
- */
-export type SpentInspectorGateCondition =
-  | {
-      kind: "historical_findings_open";
-      currentOpenFindings: number;
-      historicalOpenFindings: number;
-    }
-  | { kind: "current_findings_open"; currentOpenFindings: number }
-  | { kind: "awaiting_current_review"; observedHeadSha: string }
-  | { kind: "clean_exact_head"; headSha: string }
-  | { kind: "evidence_unavailable"; problem: SpentInspectorEvidenceProblem };
-
-/**
- * Reconcile one spent Inspector-only gate with the CURRENT Inspector ledger.
- *
- * Every clean prerequisite is positive: an open observed PR, identical observed and reviewed
- * heads, a live review under a currently live Inspector posture, no review error, zero open
- * findings, tally agreement, and a resolved row for every historical fingerprint. A missing
- * or contradictory fact fails closed instead of promoting historical state into current truth.
- */
-export function spentInspectorGateCondition(
-  detail: WorkflowRunDetail,
-): SpentInspectorGateCondition | null {
-  const gate = detail.inspectorGate;
-  const latest = orderedSubmissions(detail).at(-1);
-  if (
-    !gate
-    || latest?.mode !== "inspector_only"
-    || !workflowRunGaveUp({
-      status: detail.run.status,
-      phase: detail.run.currentPhase,
-      round: detail.summary.round,
-      maxRepairRounds: detail.summary.maxRepairRounds,
-    })
-  ) return null;
-
-  const inspection = gate.inspection;
-  if (!inspection) return { kind: "evidence_unavailable", problem: "missing_inspection" };
-  if (!gate.state.prKey || inspection.key !== gate.state.prKey) {
-    return { kind: "evidence_unavailable", problem: "pull_request_mismatch" };
-  }
-  if (inspection.state !== "open" || inspection.observedState !== "OPEN") {
-    return { kind: "evidence_unavailable", problem: "pull_request_closed" };
-  }
-  if (!inspection.observedHeadSha) {
-    return { kind: "evidence_unavailable", problem: "missing_observation" };
-  }
-
-  const openRows = gate.findings.filter((finding) => finding.status !== "resolved");
-  const resolvedRows = gate.findings.filter((finding) => finding.status === "resolved");
-  const findingsByFingerprint = new Map(
-    gate.findings.map((finding) => [finding.fingerprint, finding]),
-  );
-  const historicalRows = gate.state.findingFingerprints.map((fingerprint) =>
-    findingsByFingerprint.get(fingerprint));
-  if (
-    openRows.length !== inspection.openFindings
-    || resolvedRows.length !== inspection.resolvedFindings
-    || historicalRows.some((finding) => !finding)
-  ) {
-    return { kind: "evidence_unavailable", problem: "finding_ledger_inconsistent" };
-  }
-
-  const historicalOpenFindings = historicalRows.filter((finding) =>
-    finding?.status !== "resolved").length;
-  if (historicalOpenFindings > 0) {
-    return {
-      kind: "historical_findings_open",
-      currentOpenFindings: openRows.length,
-      historicalOpenFindings,
-    };
-  }
-  if (openRows.length > 0) {
-    return { kind: "current_findings_open", currentOpenFindings: openRows.length };
-  }
-  if (inspection.lastError !== null) {
-    return { kind: "evidence_unavailable", problem: "review_error" };
-  }
-  if (inspection.headSha === null) {
-    return {
-      kind: "awaiting_current_review",
-      observedHeadSha: inspection.observedHeadSha,
-    };
-  }
-  if (inspection.headSha !== inspection.observedHeadSha) {
-    return { kind: "evidence_unavailable", problem: "head_mismatch" };
-  }
-  if (inspection.reviewPosture !== "live" || gate.inspector.posture !== "live") {
-    return { kind: "evidence_unavailable", problem: "review_not_live" };
-  }
-  return { kind: "clean_exact_head", headSha: inspection.observedHeadSha };
 }
 
 const SPENT_EVIDENCE_SENTENCES: Record<SpentInspectorEvidenceProblem, string> = {
@@ -2371,12 +2271,6 @@ export function actionBlockSentence(code: SessionActionBlockCode, recheckOffered
     ? "The bound session was away before the turn finished. It is checked again when the session"
       + " is running, without spending a repair round."
     : ACTION_BLOCK_SENTENCES[code];
-}
-
-/** The daemon's `retry` re-sends a refused session action packet rather than re-checking one. */
-export function sessionActionRedeliveryOffered(detail: WorkflowRunDetail): boolean {
-  return detail.run.status === "blocked" && detail.summary.recovery?.redeliversSessionAction === true
-    && detail.summary.recovery.operations.includes("retry");
 }
 
 /**

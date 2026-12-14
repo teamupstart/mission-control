@@ -28,7 +28,7 @@ Read on `main` at `97de065a5`. Each finding is the reason for a choice in a phas
 | Home dispatch's `fileTask` is private, and `createTaskFromDispatch` repeats it | Phase 2 extracts one shared helper |
 | Shared code cannot render a skill invocation | Phase 2's `repoSetupTaskIntent` takes the rendered invocation from the server |
 | Receipt wording is needed by both surfaces and both routes | Phase 1 owns `repoSetupReceipt`; no later phase writes its own wording |
-| Plan Validation repair rounds 1 to 32 (revisions 4 to 28 and 30 to 38) | Each phase file's audit record names the steps they changed; those steps are the current text. |
+| Plan Validation repair rounds 1 to 33 (revisions 4 to 28 and 30 to 39) | Each phase file's audit record names the steps they changed; those steps are the current text. |
 
 ## 3. Size and phase count
 
@@ -93,7 +93,7 @@ Each phase runs its focused tests and the gates its file names. CI runs the full
 
 **Prerequisites.** The `repo-setup` flag on; `mctl setup` done, with the v2 mod installed; the setup skill from FR-03 phase 1 in the catalog and enabled (if phase 1 has not merged yet, step 1 stops at the skill gate's refusal, which is recorded, and step 1 is rerun once it merges); three scratch git checkouts with a commit and no `AGENTS.md`, so each check starts with the nudge showing on both surfaces; and repository A with a GitHub `origin` the tester may open a draft pull request on.
 
-1. **Filing, repository A.** Start a Claude Code session in A and send no prompt, so its row stays drawn; then open a new-task form for A, which shows the note. Press Start in the dashboard first: it files one setup task, and that form keeps its receipt. Then press Start on the row already drawn, which phase 4 keeps until the first prompt or a choice the daemon answers (a transport failure leaves it for another press): its toast shows the `existing` receipt naming the same task, and nothing more is filed. The CLI cannot go first: its Start drops the row, and every open form then hides its note (`task-open`). While the task is open, a new form shows no note and a new session draws no row. The task opens a draft pull request carrying the marker.
+1. **Filing, repository A.** Start a Claude Code session in A and send no prompt, so its row stays drawn; then open a new-task form for A, which shows the note. Press Start in the dashboard first: it files one setup task, and that form keeps its receipt. Then press Start on the row already drawn, which phase 4 keeps until the first prompt or a choice the daemon answers (a transport failure leaves it for another press): its toast shows the `existing` receipt naming the same task, and nothing more is filed. The CLI cannot go first: its Start would hide every open note (`task-open`). While the task is open, a new form shows no note and a new session draws no row. The task opens a draft pull request carrying the marker.
 2. **Dismissal, repository B.** With the note and the row both showing, Not now in the CLI hides the note in the open dashboard form at once (it refetches on `repo_setup_changed`), and a new Claude Code session in B draws no row. The 7-day expiry itself is phase 1's faked-clock test.
 3. **Never, repository C.** With the note and the row both showing, Never in the dashboard hides the note at once, and a new Claude Code session in C draws no row; the session already open keeps its row until its first prompt, as plan 4.5 says. Settings > Dispatch lists C, and Ask again brings the note back at once and the row in the next session.
 

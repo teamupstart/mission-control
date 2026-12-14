@@ -219,17 +219,51 @@ finish manually. Attachments, dependency details and advanced settings stay out 
 request. Speech and draft exchanges live in memory for this form only.
 
 A focused editor still receives ordinary dictation before activation. Voice practice,
-Inbox and focus commands keep their own routing. Closing Dispatch, changing windows,
-disconnecting, muting or disabling either preview ends filling. Review and submit by
-hand. Standalone “send it”, “submit” and the visible action names are reserved locally
-and do not send the draft.
+Inbox and focus commands keep their own routing. Once the draft is ready, say “send it”
+or “submit” on its own to use the current primary button. Say “Add to backlog” on its own
+to use that button when available. A command waits for the last phrase to finish and
+applies its changes before sending. You can also submit with the ordinary buttons or
+keyboard shortcut.
+
+### Stopping or correcting a submission
+
+When Voice is highly confident that you want to send a complete draft, Dispatch displays
+the action and gives you two seconds once **Stop voice submission** is visible. If the
+button goes out of view during the countdown, Dispatch stops the send and keeps the draft open.
+Say “stop”, “cancel”, “wait”, “hold on” or “don't send”, or choose **Stop voice submission**.
+Stop also works while Dispatch is preparing
+the submission, until the daemon begins the task write. If Dispatch cannot confirm Stop,
+it shows a warning while waiting for the task response. A “cancel” spoken during a pending
+send keeps the draft open even if recognition finishes after the send was stopped or refused.
+A fresh idle “cancel” closes the form and preserves the draft. A valid spoken correction
+restarts a running countdown. During preparation, it keeps the corrected draft open for
+a fresh send. Manual changes require a fresh instruction.
+
+An inferred send needs a listener that can confirm it reported all speech starts before
+the deadline. Dispatch waits for any earlier speech to finish, even after the countdown
+reaches zero. Always-on supports this check with a compatible listener. Push-to-talk
+supports explicit commands after verified key-up. If Voice cannot confirm coverage,
+resolve a correction, or use the chosen action, review the draft and send it explicitly.
+Closing Dispatch, changing windows, disconnecting, muting or disabling either preview ends
+voice filling and cancels any pending countdown.
 
 ### Registering a voice form
 
 Declare a unique ID, whole-word keywords, eligible field metadata and action IDs in
-`src/shared/voice-form-targets.ts`. Offer the target from its existing dashboard owner
+`src/shared/voice-form-targets.ts`. The default action ID drives “send it”, “submit” and inferred
+submission. Register action labels that should be recognized before the first snapshot.
+Offer the target from its existing dashboard owner
 only while eligible. Bind `useVoiceFormAdapter` to the mounted instance with live choices,
 updates through its validators, disclosure of affected fields and current button states.
+Targets with actions provide their normal submit handler. It performs preparation before
+requesting a revocable claim. Register target-specific operation and claim binding validators
+with the form. Dispatch requires a digest of the validated task body at claim admission.
+The native task route matches the digest and operation before starting its checks. It
+consumes the claim once, immediately before creating the task. The claim also binds the
+target, action and live draft revision. A confirmed refusal releases the matching claim
+so the operator can retry. The daemon acknowledges the
+visible Stop control with the deadline used to display the countdown. Any additional
+authorizations belong to the target's existing submission path.
 The daemon uses one capture subscriber and one foreground owner. A window receives
 a single-use reference over SSE and exchanges its projection and acknowledged edits via
 `POST /api/voice/forms`. Keep data out of snapshots, the Line and event payloads.

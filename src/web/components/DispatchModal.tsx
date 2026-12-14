@@ -1,5 +1,6 @@
-import { dispatchForm } from "@shared/voice-form-targets.ts";
-import { useVoiceFormAdapter, type VoiceFormClient } from "../lib/voice-forms.ts";
+import { dispatchForm, dispatchOperation, dispatchOperations, dispatchSubmissionDigest, dispatchVoiceAction,
+  type DispatchOperation, type DispatchClaimBinding } from "@shared/voice-form-targets.ts";
+import { useVoiceFormAdapter, type VoiceFormClient, type VoiceFormSubmissionFeedback } from "../lib/voice-forms.ts";
 import { PinnedPlanChange, type PinnedPlanSelection } from "./PinnedPlanChange.tsx";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { managedPlanPreview, type TaskPlanDependencyRequirements } from "@shared/managed-plans.ts";
@@ -34,6 +35,7 @@ import { GEMINI_INTEGRATION_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID } from "@shared/fea
 import { modelLabel, providerModelDefault } from "@shared/model.ts";
 import { ADVISOR_CHOICE_LABELS, resolveLaunchAdvisor, type AdvisorResolution } from "@shared/advisor.ts";
 import {
+  DispatchSchema,
   SEE_WORK_TOUR_DEMO_INTENT,
   type HarnessesConfig,
   type TaskDependencyInput,
@@ -72,6 +74,7 @@ import {
   fetchSkills,
   fetchTaskSources,
   onCachedReposDropped,
+  type DispatchInput,
   type DispatchResult,
 } from "../lib/api.ts";
 import {
@@ -980,6 +983,17 @@ function DispatchDraftOwner({
     [onClose],
   );
 
+  const beginVoiceWrite = useCallback((submitted: DispatchDraft, claim: string) => {
+    const current = draftRef.current;
+    if (current.voiceWrite || !draftsEqual(current, submitted)) return;
+    const pending: DispatchDraft = { ...current, voiceWrite: { claim, status: "pending" } };
+    draftRef.current = pending;
+    setDraft(pending);
+    return (outcomeKnown: boolean) => setDraft(draft => draft.voiceWrite?.claim === claim
+      ? { ...draft, voiceWrite: outcomeKnown ? undefined : { claim, status: "unknown" } }
+      : draft);
+  }, []);
+
   // A successful tour dispatch consumes only the temporary slot. The operator's draft and
   // guided-pass progress underneath it are deliberately left byte-for-byte as they were.
   const onTourSubmitted = useCallback(
@@ -1272,6 +1286,7 @@ function DispatchDraftOwner({
       sessions={sessions}
       draft={draft}
       formClient={eligible ? formClient : undefined}
+      beginVoiceWrite={beginVoiceWrite}
       onDraftChange={setDraft}
       provisionalWorkflowRef={draftProvisionalWorkflow}
       onAttachmentsChange={onAttachmentsChange}
@@ -1319,6 +1334,7 @@ export function DispatchLayer({ repairFollowUpId, ...props }: React.ComponentPro
  */
 function DispatchModal({
   formClient,
+  beginVoiceWrite,
   mode,
   tasks,
   sessions,
@@ -1351,6 +1367,7 @@ function DispatchModal({
    * read, and it derives that from `mode.kind` alone.
    */
   formClient?: VoiceFormClient;
+  beginVoiceWrite?: (draft: DispatchDraft, claim: string) => ((outcomeKnown: boolean) => void) | undefined;
   mode: DispatchMode;
   tasks: Task[];
   sessions: Session[];
@@ -1535,6 +1552,8 @@ function DispatchModal({
   // Which action is in flight, not merely whether one is: every footer button reaches the
   // daemon, and only the one that was pressed should say so.
   const [pending, setPending] = useState<null | "shelve" | "dispatch" | "delete" | "push">(null);
+  const submitting = useRef(false);
+  const voiceStop = useRef<HTMLButtonElement>(null);
   const [pinPreviewPending, setPinPreviewPending] = useState(false);
   const busy = pending !== null || pinPreviewPending;
   /**
@@ -1822,6 +1841,7 @@ function DispatchModal({
     return sessions.find((session) => session.task?.id === dependency.taskId)?.prState !== "merged";
   }).length;
   const selectedDependenciesUnmet = unmetDependencyCount > 0;
+  const primaryOperation = dispatchOperation(true, selectedDependenciesUnmet);
   const publishedWorkflows = useMemo(
     () =>
       workflowSummaries.filter(
@@ -2896,41 +2916,47 @@ function DispatchModal({
   /**
    * The draft's Workflow, with a kind-switch guess still standing from before the rows loaded
    * resolved against the real rows first: saved as-is it would pin a built-in the operator
-   * may have replaced. A create that cannot read them sends no Workflow, so the daemon
-   * resolves the row itself. An edit cannot: no Workflow there keeps the old kind's, so it
-   * comes back unresolved and the save is refused until the rows can be read.
+   * may have replaced. On a manual create the daemon can resolve a missing default.
+   * A voice attempt needs a resolved choice before claiming, and an edit needs it
+   * because omitting the Workflow would keep the previous kind's choice.
    */
   async function settledWorkflowId(
     d: DispatchDraft,
+    requireKnownDefault = false,
   ): Promise<{ resolved: true; workflowId: DispatchDraft["workflowId"] } | { resolved: false }> {
     const guess = provisionalWorkflow.current;
     if (workflowConfig || !guess || guess.kind !== d.kind || guess.workflowId !== d.workflowId) {
       return { resolved: true, workflowId: d.workflowId };
     }
     const config = await workflowRequest<WorkflowConfig>("/api/workflows/config").catch(() => null);
-    if (!config) return editing ? { resolved: false } : { resolved: true, workflowId: undefined };
+    if (!config) return editing || requireKnownDefault ? { resolved: false } : { resolved: true, workflowId: undefined };
     return {
       resolved: true,
       workflowId: kindAfterWork(d.kind, config.kindWorkflowDefaults, d.planStorage ?? planStorage ?? "repository"),
     };
   }
 
-  async function submit(dispatchNow: boolean): Promise<void> {
+  function canSubmit(operation: DispatchOperation, projectVoiceActions = false): boolean {
     // Ensemble has no route through here. Its primary action and Cmd/Ctrl+Enter follow
     // Review-then-Launch through `useEnsembleLaunch`; its shelve button is not rendered.
     // An Ensemble goes out whole, never as a single task built from this draft.
-    if (mode.kind === "ensemble") return;
     // A new task with unmet dependencies is filed into the backlog even from the primary
     // action. It is not launching yet, so an unavailable Foreman must not erase the user's
     // after-work choice or prevent the task from being saved for later.
-    const launchesNow = dispatchNow && !selectedDependenciesUnmet;
+    const { backlog, id } = dispatchOperations[operation];
+    const launchesNow = !backlog;
+    const dispatchNow = id === "primary";
+    // A voice POST disables the buttons, but its own pending state is not an edit.
+    const voiceWritePending = projectVoiceActions && draft.voiceWrite?.status === "pending";
     // An image still uploading has no path yet, so dispatching now would launch the
     // agent on a task missing the screenshot it was written around. The buttons say
     // so; this also guards ⌘Enter, which doesn't.
-    if (
+    return !(
+      mode.kind === "ensemble" ||
+      (!voiceWritePending && (draft.voiceWrite !== undefined || busy)) ||
+      pinPreviewPending ||
       !draft.repoRoot.trim() ||
       !draft.intent.trim() ||
-      busy ||
       pinPreviewRequired ||
       drop.uploading ||
       repoSetBlocked ||
@@ -2940,23 +2966,79 @@ function DispatchModal({
       (!dependenciesAllowed && draft.dependencies.length > 0) ||
       (!backlogCompatible &&
         (!dispatchNow || editing !== null || ensembleMode || draft.dependencies.length > 0))
-    ) return;
-    formClient?.close();
-    setPending(dispatchNow ? "dispatch" : "shelve");
+    );
+  }
+
+  function nativeDispatchInput(submitted: DispatchDraft, workflowId: DispatchDraft["workflowId"], operation: DispatchOperation): DispatchInput {
+    const { backlog } = dispatchOperations[operation];
+    return {
+      repoRoot: submitted.repoRoot.trim(),
+      extraRepoRoots: attachedRepoRoots(submitted),
+      intent: withAttachments(submitted.intent.trim(), readyAttachments(submitted.attachments)),
+      kind: submitted.kind,
+      agent: submitted.agent,
+      priority: submitted.priority || null,
+      labels: parseLabelInput(submitted.labels),
+      title: submitted.title.trim() || undefined,
+      model: submitted.model || undefined,
+      effort: submitted.effort || undefined,
+      personaId: draftPersonaId(submitted) ?? undefined,
+      // A hidden call sign is not part of the draft being sent.
+      callSign: voiceNames ? draftCallSign(submitted) ?? undefined : undefined,
+      workflowId,
+      ...(submitted.kind === "plan" ? { planStorage: submitted.planStorage } : {}),
+      grillFirst: isGrillFirstTaskKind(submitted.kind) ? submitted.grillFirst : undefined,
+      dependencies: submitted.dependencies,
+      backlog,
+      enabled: backlog ? submitted.enabled : true,
+    };
+  }
+
+  async function submit(operation: DispatchOperation, authorize?: (binding: DispatchClaimBinding) => Promise<string | undefined>): Promise<void> {
+    if (submitting.current || !canSubmit(operation)) return;
+    // Voice resolves native preparation while the attempt is still revocable.
+    // Claim it immediately before the shared submission takes the draft.
+    const prepared = authorize ? await settledWorkflowId(draft, true) : undefined;
+    if (prepared?.resolved === false) {
+      if (!submitting.current && latestDraft.current === draft) fail(UNRESOLVED_KIND_DEFAULT);
+      return;
+    }
+    if (submitting.current) return;
+    let voice: { claim: string; input: DispatchInput } | undefined;
+    if (authorize) {
+      if (!prepared?.resolved) return;
+      const input = nativeDispatchInput(draft, prepared.workflowId, operation);
+      const parsed = DispatchSchema.safeParse(input);
+      if (!parsed.success) {
+        if (latestDraft.current === draft) fail(parsed.error.issues[0]?.message ?? "Invalid Dispatch draft");
+        return;
+      }
+      const claim = await authorize({ target: dispatchForm.id, submissionDigest: dispatchSubmissionDigest(parsed.data) });
+      if (!claim || submitting.current) return;
+      voice = { claim, input };
+    }
+    submitting.current = true;
+    if (!authorize) formClient?.close();
+    setPending(dispatchOperations[operation].id === "primary" ? "dispatch" : "shelve");
     setError(null);
+    try {
+      await submitDraft(operation, prepared, voice);
+    } finally {
+      submitting.current = false;
+      setPending(null);
+    }
+  }
+
+  async function submitDraft(operation: DispatchOperation,
+    prepared?: Awaited<ReturnType<typeof settledWorkflowId>>, voice?: { claim: string; input: DispatchInput }) {
+    const { id } = dispatchOperations[operation];
+    const dispatchNow = id === "primary";
     // Submitting is an async network POST, so this promise can resolve after the
     // modal has been closed - even a short round-trip leaves room for a quick
     // Escape, a reopen, and fresh typing. Hand the exact draft we sent back to the
     // owner, which clears it only if nothing newer has been typed since - see
     // onSubmitted in DispatchLayer.
     const submitted = draft;
-    // Paths ride at the end of the intent, which the dispatcher already delivers
-    // as one bracketed paste - so the agent's first prompt cites the screenshot
-    // exactly as a terminal drag would have.
-    const intent = withAttachments(
-      submitted.intent.trim(),
-      readyAttachments(submitted.attachments),
-    );
     // An edit sends a PATCH of what actually changed, a create sends the whole form.
     // The asymmetry is the point: there is no row behind a create to leave alone, while
     // an edit posting all nine fields posts the ones it was merely seeded with too, and
@@ -2973,15 +3055,17 @@ function DispatchModal({
     // field, update sends an explicit null to take an override back off a row that has
     // one. Either way the daemon resolves the default at launch, so a task shelved
     // today runs on the default in force when it is finally picked up.
-    const settled = await settledWorkflowId(submitted);
+    const settled = prepared ?? await settledWorkflowId(submitted);
     if (!settled.resolved) {
-      setPending(null);
       fail(UNRESOLVED_KIND_DEFAULT);
       return;
     }
     const { workflowId } = settled;
-    const draftPatch = editing ? taskUpdatePatch(editing, { ...submitted, workflowId }, intent, voiceNames) : null;
+    const draftPatch = editing ? taskUpdatePatch(editing, { ...submitted, workflowId },
+      withAttachments(submitted.intent.trim(), readyAttachments(submitted.attachments)), voiceNames) : null;
     const patch = pinChange ? { ...draftPatch, planInputChange: pinChange } : draftPatch;
+    const finishVoiceWrite = voice ? beginVoiceWrite?.(submitted, voice.claim) : undefined;
+    if (voice && !finishVoiceWrite) return;
     // One call per mode, chosen by the mode itself rather than by asking which optional inputs
     // happen to be present: an edit PATCHes its row, the tour hands its own fixed dispatcher
     // the repo and nothing else, and a Single dispatch posts the form.
@@ -2995,32 +3079,11 @@ function DispatchModal({
         : { ok: true }
       : mode.kind === "tour"
         ? await mode.demo.dispatch(submitted.repoRoot.trim(), submitted.model)
-        : await api.dispatch({
-          repoRoot: submitted.repoRoot.trim(),
-          extraRepoRoots: attachedRepoRoots(submitted),
-          intent,
-          kind: submitted.kind,
-          agent: submitted.agent,
-          // "" is the empty option: no priority, which is a different answer from "low".
-          priority: submitted.priority || null,
-          labels: parseLabelInput(submitted.labels),
-          title: submitted.title.trim() || undefined,
-          model: submitted.model || undefined,
-          effort: submitted.effort || undefined,
-          personaId: draftPersonaId(submitted) ?? undefined,
-          // Only while the field is drawn: a name typed before voice was switched off is not
-          // sent from a form that no longer shows it.
-          callSign: voiceNames ? draftCallSign(submitted) ?? undefined : undefined,
-          workflowId,
-          ...(submitted.kind === "plan" ? { planStorage: submitted.planStorage } : {}),
-          // Omitted unless chosen here, so the daemon pins the Settings default itself.
-          grillFirst: isGrillFirstTaskKind(submitted.kind) ? submitted.grillFirst : undefined,
-          dependencies: submitted.dependencies,
-          backlog: !launchesNow,
-          // The switch governs a task left in the backlog. An immediate dispatch is
-          // launching now, so it cannot meaningfully arrive parked.
-          enabled: launchesNow ? true : submitted.enabled,
-        });
+        : await api.dispatch(voice?.input ?? nativeDispatchInput(submitted, workflowId, operation),
+          voice ? { claim: voice.claim, operation } : undefined);
+    const outcomeUnknown = voice !== undefined && !(r.ok ? r.id : r.confirmedRefusal === true);
+    finishVoiceWrite?.(!outcomeUnknown);
+    if (outcomeUnknown) return;
     // An edit is a save first and a launch second, so the two are two calls: the save
     // has landed by the time the dispatch is asked for, and a refused dispatch leaves
     // the modal open over a task whose text is already stored - nothing to lose, and
@@ -3032,7 +3095,6 @@ function DispatchModal({
     }
     const launched =
       r.ok && editing && dispatchNow ? await api.dispatchBacklog(editing.id, true) : null;
-    setPending(null);
     // Seed the next dispatch with this repo, once the daemon has accepted it - a repo
     // that was rejected is not one to hand the next task. Shelving counts as much as
     // launching: both are "the repo I'm working in right now", which is the whole
@@ -3070,8 +3132,11 @@ function DispatchModal({
     guidedKeyRef.current(event);
   }, []);
 
+  const voiceDraftIdentity = useRef(draft);
+  if (!draftsEqual(voiceDraftIdentity.current, draft)) voiceDraftIdentity.current = draft;
   const voiceFill = useVoiceFormAdapter(formClient, {
     id: dispatchForm.id,
+    identity: voiceDraftIdentity.current,
     resumed: !isEmptyDispatchDraft(draft, seedRepo),
     ready: !reposLoading && planStorage !== null && !busy,
     fields() {
@@ -3087,10 +3152,19 @@ function DispatchModal({
       ];
     },
     actions() {
-      return [primaryButtonRef, shelveButtonRef].flatMap((ref, index) => {
-        const button = ref.current;
-        return button ? [{ id: index === 0 ? "primary" : "backlog", label: button.textContent!.trim(), enabled: !button.disabled }] : [];
-      });
+      const actions = [];
+      if (primaryButtonRef.current) actions.push(dispatchVoiceAction(primaryOperation, canSubmit(primaryOperation, true)));
+      if (shelveButtonRef.current) actions.push(dispatchVoiceAction("backlog", canSubmit("backlog", true)));
+      return actions;
+    },
+    countdownVisible() {
+      const bounds = voiceStop.current?.getBoundingClientRect();
+      return !!bounds && bounds.width > 0 && bounds.height > 0 && bounds.top >= 0 && bounds.left >= 0 &&
+        bounds.bottom <= window.innerHeight && bounds.right <= window.innerWidth;
+    },
+    close: onClose,
+    async submit(action, authorize) {
+      if (dispatchForm.acceptsAction(action)) await submit(action.operation, authorize);
     },
     apply(changes, speech, preview) {
       const patch: Partial<DispatchDraft> = {};
@@ -3411,11 +3485,20 @@ function DispatchModal({
           <strong>{voiceFill.status === "manual" ? "Voice fill stopped" : voiceFill.status === "processing" ? "Filling draft…" : "Voice fill active"}</strong>
           {voiceFill.resumed && <span>Resumed your draft.</span>}
           {voiceFill.finalOnly && <span>Final speech only.</span>}
-          <span>{voiceFill.status === "manual" ? "Finish manually." : "Submit manually."}</span>
+          {voiceFill.status === "manual" && <span>Finish manually.</span>}
+          {!draft.voiceWrite && !voiceFill.submission && voiceFill.status !== "manual" && <span>Submit manually or say “send it”.</span>}
           {voiceFill.model && <small>{voiceFill.model}</small>}
           {voiceFill.unsure.length > 0 && <span className="dispatch-voice-warning">Check {voiceFill.unsure.map(id =>
             ({ repository: "Repo", labels: "Labels", intent: "Task", kind: "Kind" })[id]).join(", ")}.</span>}
         </div>
+      )}
+      {voiceFill?.submission && (
+        <VoiceDispatchSubmission value={voiceFill.submission} stopRef={voiceStop} stop={() => formClient?.stop()} />
+      )}
+      {draft.voiceWrite?.status === "unknown" && (
+        <p className="dispatch-error" role="alert">
+          Dispatch could not be confirmed. Check Fleet and Backlog before clearing this draft.
+        </p>
       )}
       <div className="modal-bleed dispatch-body">
         {editing?.scheduleId && (
@@ -4281,16 +4364,8 @@ function DispatchModal({
             <button
               ref={shelveButtonRef}
               className="btn btn-ghost"
-              onClick={() => void submit(false)}
-              disabled={
-                busy
-                || pinPreviewRequired
-                || drop.uploading
-                || !draft.repoRoot.trim()
-                || !draft.intent.trim()
-                || repoSetBlocked
-                || kindUnavailable
-              }
+              onClick={() => void submit("backlog")}
+              disabled={!canSubmit("backlog")}
             >
             {editing
               ? pending === "shelve"
@@ -4298,7 +4373,7 @@ function DispatchModal({
                 : "Save"
               : pending === "shelve"
                 ? "Shelving…"
-                  : "Add to backlog"}
+                : dispatchOperations.backlog.label}
             </button>
           </Tooltip>
         )}
@@ -4307,8 +4382,8 @@ function DispatchModal({
             className="btn btn-ghost"
             onClick={mode.kind === "ensemble" ? mode.onEnsembleClear : clearDraft}
             disabled={
-              busy ||
-              (ensembleMode ? false : editing ? !editDirty : isEmptyDispatchDraft(draft, seedRepo))
+              busy || draft.voiceWrite?.status === "pending" ||
+              (ensembleMode ? false : editing ? !editDirty : !draft.voiceWrite && isEmptyDispatchDraft(draft, seedRepo))
             }
           >
             {editing ? "Revert" : "Clear"}
@@ -4338,33 +4413,61 @@ function DispatchModal({
               ref={setPrimaryButton}
               data-dialog-default
               className={`btn btn-primary${selectedDependenciesUnmet && !editing ? " btn-wait" : ""}`}
-              onClick={() => void submit(true)}
-              disabled={
-                busy ||
-                pinPreviewRequired ||
-                drop.uploading ||
-                !draft.repoRoot.trim() ||
-                !draft.intent.trim() ||
-                repoSetBlocked ||
-                kindUnavailable ||
-                (selectedWorkflowBlocked && !selectedDependenciesUnmet) ||
-                Boolean(editing && selectedDependenciesUnmet)
-              }
+              onClick={() => void submit(primaryOperation)}
+              disabled={!canSubmit(primaryOperation)}
             >
             {pending === "dispatch"
               ? "Dispatching…"
               : drop.uploading
                 ? "Uploading…"
-                : selectedDependenciesUnmet
-                  ? editing
-                    ? "Waiting for dependencies"
-                    : "Schedule after dependencies"
-                    : "Dispatch now"}
+                : selectedDependenciesUnmet && editing ? "Waiting for dependencies" : dispatchOperations[primaryOperation].label}
             </button>
           </Tooltip>
         )}
       </footer>
     </Overlay>
+  );
+}
+
+function VoiceDispatchSubmission({ value, stopRef, stop }: {
+  value: VoiceFormSubmissionFeedback; stopRef: React.Ref<HTMLButtonElement>; stop: () => void;
+}) {
+  const [now, setNow] = useState(() => performance.now());
+  const seconds = value.until === undefined ? 0 : Math.max(0, Math.ceil((value.until - now) / 1000));
+  useEffect(() => {
+    if (value.until === undefined) return;
+    setNow(performance.now());
+    const timer = window.setInterval(() => {
+      const current = performance.now();
+      setNow(current);
+      if (current >= value.until!) window.clearInterval(timer);
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [value.until]);
+  const status = value.status;
+  const stoppable = status === "queued" || status === "presenting" || status === "countdown" || status === "executing";
+  const text = {
+    queued: `Waiting for the last phrase before ${value.action}.`,
+    presenting: `Starting the countdown for ${value.action}.`,
+    countdown: seconds ? `${value.action} in ${seconds} ${seconds === 1 ? "second" : "seconds"}.` : `Checking speech before ${value.action}.`,
+    executing: `Preparing ${value.action}.`,
+    stopped: "Voice submission stopped. Your draft is still open.",
+    unavailable: "Voice submission could not be verified. Review your draft before sending.",
+    unconfirmed: "Voice could not confirm speech through the countdown. Review your draft and send it explicitly.",
+    unpresented: "Dispatch could not show the countdown in time. Review your draft and send it explicitly.",
+  }[status];
+  return (
+    <div className="dispatch-voice dispatch-voice-submission">
+      <strong role="status" aria-label="Dispatch voice submission">
+        {text}
+        {value.stopUnconfirmed && <span className="dispatch-voice-warning"> Stop could not be confirmed. This submission may still go through.</span>}
+      </strong>
+      {stoppable && (
+        <Tooltip label="Stop this send and keep editing the draft">
+          <button ref={stopRef} type="button" className="btn btn-ghost" onClick={stop}>Stop voice submission</button>
+        </Tooltip>
+      )}
+    </div>
   );
 }
 

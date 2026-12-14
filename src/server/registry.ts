@@ -2227,9 +2227,9 @@ export class Registry extends EventEmitter {
   }
 
   // Single-use reference only. Neither the Line nor reconnect snapshots consume draft events.
-  emitVoiceFormRequest(windowId: string, reference: string): void {
+  emitVoiceFormRequest(windowId: string, reference: string, channel?: import("@shared/voice-form-targets.ts").FormRequestChannel): void {
     if (featureEnabled(VOICE_FLAG) && featureEnabled(VOICE_FORM_FILL_FLAG)) {
-      this.emitEvent({ type: "voice_form_request", windowId, reference });
+      this.emitEvent({ type: "voice_form_request", windowId, reference, channel });
     }
   }
 

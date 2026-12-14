@@ -2,18 +2,28 @@ import { useLayoutEffect, useMemo, useState } from "react";
 import { flushSync } from "react-dom";
 import type { ServerEvent } from "@shared/types.ts";
 import { validateVoiceFormPatch, type VoiceFormField, type VoiceFormValue } from "@shared/voice-form-fill.ts";
-import type { FormExchange, FormInstruction, FormState, VoiceFormAction } from "@shared/voice-form-targets.ts";
+import {
+  formAction, formReady, sameFormVersion, type FormClaimBinding, type FormCountdownStarted, type FormExchange, type FormInstruction, type FormState,
+  type FormSubmissionNotice, type VoiceFormAction,
+} from "@shared/voice-form-targets.ts";
 import { focusedDictationField } from "./voice-dictation.ts";
 
 type Notice = Extract<ServerEvent, { type: "voice_form_request" }>;
 type Projection<T = VoiceFormField> = T extends VoiceFormField ? Omit<T, "version"> : never;
 type Changes = Record<string, VoiceFormValue>;
+export interface VoiceFormSubmissionFeedback {
+  status: Extract<FormSubmissionNotice, { kind: "submission" }>["status"] | "presenting" | "executing";
+  action?: string;
+  until?: number;
+  stopUnconfirmed?: boolean;
+}
 interface Feedback {
   resumed: boolean;
   finalOnly: boolean;
   model?: string;
   status: "listening" | "processing" | "manual";
   unsure: string[];
+  submission?: VoiceFormSubmissionFeedback;
 }
 interface Adapter {
   id: string;
@@ -24,6 +34,10 @@ interface Adapter {
   apply(changes: Changes, speech: string | null, preview?: string): string[];
   reveal(fields: string[]): void;
   feedback(value: Feedback | null): void;
+  countdownVisible?(): boolean;
+  identity?: object;
+  submit?(action: VoiceFormAction, authorize: (binding?: FormClaimBinding) => Promise<string | undefined>): Promise<void>;
+  close?(): void;
 }
 
 export class FormVersions {
@@ -68,7 +82,7 @@ export function currentFormChanges({ snapshot }: FormState, instruction: Edit) {
   return { changes, unsure };
 }
 
-async function exchange(body: FormExchange) {
+async function exchange<T = FormInstruction | true>(body: FormExchange): Promise<T | null> {
   const response = await fetch("/api/voice/forms", {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
     signal: AbortSignal.timeout(4000), keepalive: body.kind === "close",
@@ -77,8 +91,10 @@ async function exchange(body: FormExchange) {
   // the acknowledgement failure handler, which ignores superseded references.
   if (response.status === 409 && body.kind !== "snapshot") return null;
   if (!response.ok) throw new Error("Voice form unavailable");
-  return await response.json() as FormInstruction | true;
+  return await response.json() as T;
 }
+
+type CountdownPresentation = { reference: string; frame?: number; acknowledged: boolean };
 
 type Binding = {
   id: string;
@@ -86,6 +102,12 @@ type Binding = {
   feedback: Feedback;
   undo: Map<string, { capture: number; version: number; before: VoiceFormValue }>;
   pending?: string;
+  editVersion: number;
+  actions?: string;
+  stopKey?: string;
+  stopped?: string;
+  countdown?: CountdownPresentation;
+  awaitingWrite?: boolean;
 };
 
 /** Window-local registration. A binding survives the target's autofocus, never
@@ -96,6 +118,8 @@ export class VoiceFormClient {
   private binding?: Binding;
   private versions = new FormVersions();
   private latest?: string;
+  private latestSubmission?: string;
+  private applying = false;
   private timer?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly windowId: string) {}
@@ -114,19 +138,29 @@ export class VoiceFormClient {
 
   connect() {
     const receive = (event: Event) => {
-      const { windowId, reference } = (event as CustomEvent<Notice>).detail;
+      const { windowId, reference, channel } = (event as CustomEvent<Notice>).detail;
       if (windowId !== this.windowId) return;
+      if (channel === "submission") {
+        this.latestSubmission = reference;
+        void this.receiveSubmission(reference).catch(() => {
+          if (this.latestSubmission === reference) this.close(true);
+        });
+        return;
+      }
       this.latest = reference;
       void this.receive(reference).catch(() => this.fail(reference));
     };
     const close = () => this.close();
+    const visibility = () => { if (document.hidden) close(); };
     window.addEventListener("voice-form-request", receive);
     window.addEventListener("blur", close);
     window.addEventListener("pagehide", close);
+    document.addEventListener("visibilitychange", visibility);
     return () => {
       window.removeEventListener("voice-form-request", receive);
       window.removeEventListener("blur", close);
       window.removeEventListener("pagehide", close);
+      document.removeEventListener("visibilitychange", visibility);
       close();
     };
   }
@@ -134,11 +168,13 @@ export class VoiceFormClient {
   close(manual = false) {
     const b = this.binding;
     this.latest = undefined;
+    this.latestSubmission = undefined;
     this.binding = undefined;
     this.versions = new FormVersions();
     clearTimeout(this.timer);
     if (!b) return;
-    this.adapter?.feedback(manual ? { ...b.feedback, status: "manual" } : null);
+    this.clearCountdown(b);
+    this.adapter?.feedback(manual ? { ...b.feedback, status: "manual", submission: undefined } : null);
     void exchange({ kind: "close", windowId: this.windowId, instance: b.instance }).catch(() => {});
   }
 
@@ -152,9 +188,19 @@ export class VoiceFormClient {
   }
 
   attach(adapter: Adapter) {
+    const previous = this.adapter;
     this.adapter = adapter;
     const b = this.binding;
     if (!b || b.id !== adapter.id) return;
+    const actions = JSON.stringify(adapter.actions());
+    const edited = previous?.identity !== adapter.identity || b.actions !== undefined && b.actions !== actions;
+    b.actions = actions;
+    if (edited && !this.applying && !b.pending) {
+      b.editVersion++;
+      if (b.stopKey) this.stop();
+      void exchange({ kind: "edit", windowId: this.windowId, instance: b.instance, ...this.read(adapter),
+        editVersion: b.editVersion }).catch(() => { if (this.binding === b) this.close(true); });
+    }
     const state = this.read(adapter);
     if (b.pending && adapter.ready) {
       const reference = b.pending;
@@ -164,7 +210,8 @@ export class VoiceFormClient {
   }
 
   private read(adapter: Adapter) {
-    return this.versions.read(adapter.id, adapter.fields(), adapter.actions());
+    return { ...this.versions.read(adapter.id, adapter.fields(), adapter.actions()),
+      editVersion: this.binding?.editVersion, unsure: this.binding?.feedback.unsure };
   }
 
   private ack(b: Binding, reference: string, state: FormState) {
@@ -192,7 +239,7 @@ export class VoiceFormClient {
         return;
       }
       const feedback: Feedback = { resumed: adapter.resumed, finalOnly, status: "listening", unsure: [] };
-      this.binding = { id, instance, feedback, undo: new Map(), pending: reference };
+      this.binding = { id, instance, feedback, undo: new Map(), pending: reference, editVersion: 0 };
       this.timer = setTimeout(() => this.fail(reference), 4500);
       adapter.feedback(feedback);
       this.attach(adapter);
@@ -201,7 +248,12 @@ export class VoiceFormClient {
     const b = this.binding;
     const adapter = this.adapter;
     if (!b || b.instance !== instance || !adapter || adapter.id !== id) return;
-    if (kind === "manual" || kind === "close") return this.close(kind === "manual");
+    if (kind === "close") {
+      this.close();
+      adapter.close?.();
+      return;
+    }
+    if (kind === "manual") return this.close(true);
     const before = this.read(adapter);
     if (kind === "restore" || kind === "rewind") {
       const rollback: Changes = {};
@@ -211,10 +263,10 @@ export class VoiceFormClient {
         if (undo.version === field.version) rollback[field.id] = undo.before;
         b.undo.delete(field.id);
       }
-      flushSync(() => { adapter.apply(rollback, null); });
+      this.apply(() => { adapter.apply(rollback, null); });
       if (kind === "restore") return this.close();
       if (this.binding !== b || !this.adapter) return;
-      b.feedback = { resumed: b.feedback.resumed, finalOnly, status: "listening", unsure: [] };
+      b.feedback = { ...b.feedback, finalOnly, status: "listening", unsure: [] };
       this.adapter.feedback(b.feedback);
       this.ack(b, reference, this.read(this.adapter));
       return;
@@ -234,7 +286,7 @@ export class VoiceFormClient {
     }
     if (kind !== "apply") return;
     const { changes, unsure } = currentFormChanges(before, message);
-    flushSync(() => {
+    this.apply(() => {
       const preview = message.speculative === null ? undefined : `${instance}:${message.speculative}`;
       unsure.push(...adapter.apply(changes, message.speech, preview));
       adapter.reveal([...Object.keys(changes), ...unsure]);
@@ -254,12 +306,150 @@ export class VoiceFormClient {
     for (const id of unsure) warnings.add(id);
     b.feedback = { ...b.feedback, finalOnly, status: "listening", model: message.model, unsure: [...warnings] };
     this.adapter.feedback(b.feedback);
-    this.ack(b, reference, after);
+    this.ack(b, reference, { ...after, unsure: b.feedback.unsure });
+  }
+
+  private apply(fn: () => void) {
+    this.applying = true;
+    try { flushSync(fn); }
+    finally { this.applying = false; }
+  }
+
+  private countdownVisible() {
+    return document.hasFocus() && !document.hidden && this.adapter?.countdownVisible?.() === true;
+  }
+
+  private watchCountdown(b: Binding, reference: string): CountdownPresentation {
+    const countdown: CountdownPresentation = { reference, acknowledged: false };
+    b.countdown = countdown;
+    // Only the daemon knows when its monotonic window and coverage are complete.
+    // The acknowledged wall-clock timestamp drives the display alone.
+    const check = () => {
+      countdown.frame = undefined;
+      if (!this.countdownVisible()) this.stop();
+      else countdown.frame = requestAnimationFrame(check);
+    };
+    countdown.frame = requestAnimationFrame(check);
+    return countdown;
+  }
+
+  private clearCountdown(b: Binding) {
+    if (b.countdown?.frame !== undefined) cancelAnimationFrame(b.countdown.frame);
+    b.countdown = undefined;
+  }
+
+  stop() {
+    const b = this.binding;
+    if (!b?.stopKey) return;
+    this.clearCountdown(b);
+    const reference = b.stopKey;
+    // While the native request is out, only the daemon knows whether the write
+    // has started. Its Stop notice confirms that the request was still revocable.
+    if (!b.awaitingWrite) {
+      b.stopped = reference;
+      b.stopKey = undefined;
+      b.feedback = { ...b.feedback, submission: { status: "stopped" } };
+      this.adapter?.feedback(b.feedback);
+    }
+    void exchange<true>({ kind: "stop", windowId: this.windowId, instance: b.instance, reference }).catch(() => {
+      if (this.binding === b && b.stopped === reference) this.close(true);
+      return null;
+    }).then(confirmed => {
+      if (confirmed === true || this.binding !== b || b.stopKey !== reference || !b.awaitingWrite) return;
+      const submission = b.feedback.submission;
+      if (submission?.status !== "executing") return;
+      b.feedback = { ...b.feedback, submission: { ...submission, stopUnconfirmed: true } };
+      this.adapter?.feedback(b.feedback);
+    });
+  }
+
+  private async receiveSubmission(reference: string) {
+    const message = await exchange({ kind: "take", windowId: this.windowId, reference });
+    const b = this.binding;
+    const adapter = this.adapter;
+    if (!message || message === true || this.latestSubmission !== reference || !b || !adapter ||
+        b.instance !== message.instance || adapter.id !== b.id || !document.hasFocus() || document.hidden) return;
+    if (message.kind === "submission") {
+      if (message.stopKey && message.stopKey === b.stopped) return;
+      this.clearCountdown(b);
+      b.stopKey = message.stopKey;
+      b.feedback = { ...b.feedback, submission: { status: message.status === "countdown" ? "presenting" : message.status,
+        action: message.action } };
+      if (message.status === "countdown") {
+        this.apply(() => adapter.feedback(b.feedback));
+        // Commit the Stop control and allow a paint before starting the daemon's window.
+        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        const current = () => this.binding === b && this.latestSubmission === reference && b.stopKey === message.stopKey;
+        if (!current() || !this.countdownVisible()) return;
+        const countdown = this.watchCountdown(b, reference);
+        try {
+          const started = await exchange<FormCountdownStarted>({ kind: "countdown-presented", windowId: this.windowId,
+            instance: b.instance, reference });
+          if (!current()) return;
+          if (started?.kind !== "countdown-started" || !Number.isFinite(started.endsAt)) {
+            this.close(true);
+            return;
+          }
+          if (!this.countdownVisible()) {
+            this.stop();
+            return;
+          }
+          const until = performance.now() + Math.max(0, started.endsAt - Date.now());
+          countdown.acknowledged = true;
+          b.feedback = { ...b.feedback, submission: { status: "countdown", action: message.action, until } };
+          this.adapter?.feedback(b.feedback);
+        } finally {
+          if (b.countdown === countdown && !countdown.acknowledged) this.clearCountdown(b);
+        }
+      } else adapter.feedback(b.feedback);
+      return;
+    }
+    if (message.kind !== "execute" || b.stopped === message.stopKey || !adapter.submit) return;
+    const { attempt, stopKey, action, version, editVersion, countdownReference } = message;
+    b.stopKey = stopKey;
+    // Coverage can arrive before the presentation response. Only the matching
+    // countdown can authorize an inferred execution in this dashboard.
+    if (countdownReference && (b.countdown?.reference !== countdownReference || !b.countdown.acknowledged ||
+        !this.countdownVisible())) {
+      this.stop();
+      return;
+    }
+    this.clearCountdown(b);
+    b.feedback = { ...b.feedback, submission: { status: "executing", action: action.label } };
+    adapter.feedback(b.feedback);
+    const live = () => {
+      if (this.binding !== b || b.stopKey !== stopKey || this.latestSubmission !== reference ||
+          !this.adapter?.ready || !document.hasFocus() || document.hidden) return;
+      const state = this.read(this.adapter);
+      if (sameFormVersion(state, version, editVersion) && formReady(state) && formAction(state, action)) return state;
+    };
+    let claimed = false;
+    try {
+      if (live()) await adapter.submit(action, async binding => {
+        if (claimed) return;
+        const state = live();
+        if (!state) return;
+        claimed = await exchange({ kind: "claim", windowId: this.windowId, instance: b.instance, reference: attempt,
+          ...state, binding }) === true;
+        if (!claimed || !live()) return;
+        b.awaitingWrite = true;
+        return attempt;
+      });
+    } finally {
+      b.awaitingWrite = false;
+      void exchange({ kind: "settle", windowId: this.windowId, instance: b.instance, reference: attempt }).catch(() => {});
+      if (this.binding === b && b.stopKey === stopKey && this.latestSubmission === reference) {
+        b.stopKey = undefined;
+        b.feedback = { ...b.feedback, submission: claimed ? undefined : { status: "unavailable" } };
+        this.adapter?.feedback(b.feedback);
+      }
+    }
   }
 
   edited(id: string) {
     const b = this.binding;
     if (!b) return;
+    this.stop();
     this.versions.edited(id);
     if (!b.feedback.unsure.includes(id)) return;
     b.feedback = { ...b.feedback, unsure: b.feedback.unsure.filter(key => key !== id) };

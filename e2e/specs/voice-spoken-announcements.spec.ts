@@ -2119,17 +2119,16 @@ test("speaker overlay shortens or skips a delayed fade and caps late barge-in ca
       if (process.env.MC_E2E_EVIDENCE) {
         console.log("Speaker fade", { outcome, heldMs: ms, cssDelayMs: delay, removedAfterStopMs: Math.round(removed) });
       }
-      // The pill is anchored to the stop the frame reports, which the page sees `lag` ms later, so
-      // the CSS delay and the removal both run early by that lag. Anchored, never restarted: the
-      // delay is at most the hold left after `ms` (exact, since the frame lands no sooner), and the
-      // pill leaves no sooner than the fade it scheduled ends, held plus the CSS delay plus the fade
-      // (the removal timer rounds up). Only the lag itself, on a loaded host, needs LAG_MS.
+      // The pill is anchored to the stop the frame reports, so the CSS delay is the hold left after
+      // `ms`, moved by the frame's lag and by the page's estimate of the daemon clock, either way;
+      // LAG_MS bounds both on a loaded host. The removal follows from the delay the pill was given:
+      // it leaves no sooner than that fade ends, held plus the CSS delay plus the fade, because the
+      // frame lands `ms` after `start` at the earliest and the removal timer rounds up.
       const LAG_MS = 150;
       const SHOWN_MS = SPEAKER_HOLD_MS + SPEAKER_FADE_MS;
       if (ms < SHOWN_MS) {
         expect(delay).not.toBeNull();
-        expect(delay!).toBeLessThanOrEqual(SPEAKER_HOLD_MS - ms);
-        expect(delay!).toBeGreaterThan(SPEAKER_HOLD_MS - ms - LAG_MS);
+        expect(Math.abs(delay! - (SPEAKER_HOLD_MS - ms))).toBeLessThan(LAG_MS);
         expect(removed).toBeGreaterThanOrEqual(ms + delay! + SPEAKER_FADE_MS);
       } else {
         expect(delay).not.toBeNull();

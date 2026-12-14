@@ -59,6 +59,7 @@ import {
   sessionActionStatus,
   submissionIsVerifiedShipping,
   verdictOf,
+  judgeRepairSkipped,
 } from "@shared/workflow-stage-status.ts";
 import type { InheritedPass } from "@shared/workflow-stage-status.ts";
 import type { ElapsedSpan, PipelineStatus } from "./pipeline-bits.tsx";
@@ -2693,7 +2694,10 @@ function horizonRound(folded: FoldedRun, asOfRound: number | null): number | nul
  * leniency a durable row has already been through on its way in.
  */
 function parsedVerdict(attempt: WorkflowNodeAttempt): PersonaVerdict | null {
-  const parsed = PersonaVerdictSchema.safeParse(attempt.verdict);
+  const { output } = attempt;
+  const original = judgeRepairSkipped(attempt) && output && typeof output === "object" && !Array.isArray(output)
+    ? output.originalVerdict : undefined;
+  const parsed = PersonaVerdictSchema.safeParse(original ?? attempt.verdict);
   return parsed.success ? parsed.data : null;
 }
 
@@ -2707,7 +2711,8 @@ function parsedVerdict(attempt: WorkflowNodeAttempt): PersonaVerdict | null {
  * `repeat-offender.ts` excludes checks by the same test.
  */
 function failedPersonaAttempt(folded: FoldedAttempt | undefined): boolean {
-  return folded?.attempt.persona != null && folded.verdict?.verdict === "fail";
+  return folded?.attempt.persona != null && folded.verdict?.verdict === "fail"
+    && !judgeRepairSkipped(folded.attempt);
 }
 
 /**
@@ -2792,18 +2797,17 @@ function changeState(
   inWindow: readonly number[],
   row: { nodeId: string; lastRound: number },
 ): Pick<ChangeWorklistRow, "state" | "resolvedRound"> {
-  const later = inWindow
-    .filter((round) => round > row.lastRound)
-    .map((round) => ({ round, verdict: folded.rounds.get(round)?.get(row.nodeId)?.verdict }))
-    .filter((spoke): spoke is { round: number; verdict: PersonaVerdict } =>
-      spoke.verdict != null);
-  if (later.length === 0) return { state: "open", resolvedRound: null };
-  // The EARLIEST later pass, because that is the round the reviewer confirmed in. A pass says
-  // it has nothing left to ask, which settles every earlier ask along with this one.
-  const passed = later.find((spoke) => spoke.verdict.verdict === "pass");
-  return passed
-    ? { state: "resolved", resolvedRound: passed.round }
-    : { state: "unconfirmed", resolvedRound: null };
+  const later = inWindow.flatMap((round) => {
+    const entry = folded.rounds.get(round)?.get(row.nodeId);
+    return entry && round >= row.lastRound ? [{ round, ...entry }] : [];
+  });
+  // Only an earned pass settles an ask. A skipped judge leaves its findings unconfirmed.
+  const passed = later.find(({ round, verdict, attempt }) =>
+    round > row.lastRound && verdict?.verdict === "pass" && !judgeRepairSkipped(attempt));
+  if (passed) return { state: "resolved", resolvedRound: passed.round };
+  const unconfirmed = later.some(({ round, verdict, attempt }) =>
+    judgeRepairSkipped(attempt) || (round > row.lastRound && verdict !== null));
+  return { state: unconfirmed ? "unconfirmed" : "open", resolvedRound: null };
 }
 
 /**

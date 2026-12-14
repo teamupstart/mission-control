@@ -17,11 +17,14 @@ import type {
   PublishedWorkflowGraph,
   WorkflowCheckEvidence,
   WorkflowCheckSlot,
+  WorkflowBindingDefaults,
   WorkflowCommandOverride,
   WorkflowCommandView,
   WorkflowContextSnapshot,
+  WorkflowInspectorGateState,
 } from "../src/shared/workflow.ts";
-import { DEFAULT_WORKFLOW_POLICY, emptyWorkflowCommandView, WORKFLOW_EXECUTION_LIMITS } from "../src/shared/workflow.ts";
+import { DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY, DEFAULT_WORKFLOW_POLICY, emptyWorkflowCommandView, WORKFLOW_EXECUTION_LIMITS } from "../src/shared/workflow.ts";
+import { withInspectorGate, workflowInspectorGate } from "../src/shared/workflow-lifecycle.ts";
 import { PNG_IMAGE, STATIC_GIF_IMAGE, writeImageDescriptor } from "./helpers/llm-image-fixtures.ts";
 import { PERSONA_WORKLOAD_PROMPT_CHARS } from "../src/shared/repository-access.ts";
 import { REVIEW_LIMITS } from "../src/shared/review.ts";
@@ -145,9 +148,13 @@ function seedVersion(): void {
   ).run(JSON.stringify(graph), defaults);
 }
 
-function seedNamedVersion(id: string, executionGraph: PublishedWorkflowGraph): void {
+function seedNamedVersion(
+  id: string,
+  executionGraph: PublishedWorkflowGraph,
+  bindingDefaults: WorkflowBindingDefaults = { triggerMode: "manual", deliveryMode: "preview", maxRepairRounds: 5 },
+): void {
   const db = openDb();
-  const defaults = JSON.stringify({ triggerMode: "manual", deliveryMode: "preview", maxRepairRounds: 5 });
+  const defaults = JSON.stringify(bindingDefaults);
   db.prepare(
     `INSERT INTO workflow_definitions (
        id, name, normalized_name, description, draft_graph_json, completion_policy_json,
@@ -3099,6 +3106,342 @@ for (const [skipPassedJudges, recheckAfterRepair] of [[true, false], [false, fal
     }
   });
 }
+
+test("a legacy binding still requests repair at the shipped judge limit after enabling the preview", async () => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const preview = (enabled: boolean) => applyFeatureFlagIntent({
+    kind: "flag", id: WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID, enabled,
+  });
+  const id = "legacy-judge-repair-binding";
+  const runId = `run-${id}`;
+  const bindingDefaults = { triggerMode: "manual", deliveryMode: "preview", maxRepairRounds: 15 } as const;
+  const judgePolicy = DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY;
+  const thresholdRound = judgePolicy.maxRounds + 1;
+
+  assert.ok(preview(false).ok);
+  seedNamedVersion(id, disableGraph(), { ...bindingDefaults, judgeRepairPolicy: judgePolicy });
+  const store = new WorkflowStore();
+  const binding = store.insertBinding({
+    id: `binding-${id}`, workflowVersionId: `version-${id}`, noteKey: `note-${id}`,
+    sessionId: `session-${id}`, sessionAgent: "claude", sessionName: "Review",
+    sessionCwd: "/repo", sessionRepoRoot: "/repo", ...bindingDefaults, now: 1,
+  });
+  assert.equal(binding.judgeRepairPolicy, undefined);
+
+  const reviewed: string[] = [];
+  const engine = new WorkflowEngine(store, () => {}, {
+    concurrency: 2, runnerFor: verdictRunner(reviewed), resolveExecution: passingExecution,
+  });
+  try {
+    assert.ok(preview(true).ok);
+    assert.equal(store.getBinding(binding.id)?.judgeRepairPolicy, undefined);
+    engine.start();
+    for (let round = 1; round <= thresholdRound; round++) {
+      const submissionId = `${id}-round-${round}`;
+      const trigger = { triggerSource: "manual", triggerKey: `manual:${submissionId}`, now: Date.now() } as const;
+      const submission = { ...trigger, id: submissionId, context: {}, evidence: {} };
+      if (round === 1) {
+        store.createInitialSubmission({ ...trigger, id: runId, binding, intent: FIXTURE_RUN_INTENT }, submission);
+      } else {
+        store.createRepairSubmission({ ...submission, runId, round });
+      }
+      store.updateSubmissionCapture(submissionId, {
+        context: workflowJson(context), evidence: workflowJson(context.evidence),
+        fingerprint: submissionId, status: "running",
+      }, Date.now());
+      engine.activateSubmission(submissionId);
+      await waitFor(() => ["waiting_for_session", "completed", "blocked"].includes(store.getRun(runId)!.status));
+
+      const failed = store.latestAttemptForNode(submissionId, "p2")!;
+      assert.equal(failed.runner, "codex");
+      assert.partialDeepStrictEqual(failed.verdict, { verdict: "fail" });
+      assert.ok(failed.output && typeof failed.output === "object");
+      assert.ok(!Object.hasOwn(failed.output, "judgeRepairSkip"));
+      assert.ok(!Object.hasOwn(failed.output, "judgeRepairPause"));
+      const receipts = store.listReceipts(submissionId);
+      assert.deepEqual(receipts.filter(({ sourceAttemptId }) => sourceAttemptId === failed.id)
+        .map(({ edgeId }) => edgeId), ["p2-fail"]);
+      assert.ok(receipts.some(({ edgeId }) => edgeId === "join-fail"));
+      assert.partialDeepStrictEqual(store.getRun(runId), { status: "waiting_for_session", currentPhase: "persona_feedback" });
+    }
+    assert.equal(reviewed.filter((judge) => judge === "blocking").length, thresholdRound);
+  } finally {
+    await engine.stop();
+    preview(false);
+  }
+});
+
+test("a judge repair pause and operator skip preserve the Inspector gate on the resumed submission", async () => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const preview = (enabled: boolean) => applyFeatureFlagIntent({
+    kind: "flag", id: WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID, enabled,
+  });
+  const id = "judge-pause-with-inspector";
+  const runId = `run-${id}`;
+  seedNamedVersion(id, {
+    nodes: graph.nodes.filter(({ id }) => id !== "join"),
+    edges: [
+      { id: "start", source: "session", sourcePort: "submitted", target: "p2", targetPort: "activate" },
+      { id: "p2-pass", source: "p2", sourcePort: "pass", target: "p1", targetPort: "activate" },
+      { id: "p2-fail", source: "p2", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+      { id: "p1-pass", source: "p1", sourcePort: "pass", target: "end", targetPort: "terminal" },
+    ],
+  });
+  const store = new WorkflowStore();
+  const version = store.getWorkflowVersionById(`version-${id}`)!;
+  const binding = store.insertBinding({
+    id: `binding-${id}`, workflowVersionId: version.id, noteKey: `note-${id}`,
+    sessionId: `session-${id}`, sessionAgent: "claude", sessionName: "Review",
+    sessionCwd: "/repo", sessionRepoRoot: "/repo", triggerMode: "manual", deliveryMode: "preview",
+    maxRepairRounds: 5, judgeRepairPolicy: { maxRounds: 1, exhaustion: "pause" }, now: 1,
+  });
+  const gate: WorkflowInspectorGateState = {
+    prKey: "owner/repo#7", prUrl: "https://github.com/owner/repo/pull/7",
+    targetHeadSha: "a".repeat(40), failedHeadSha: "b".repeat(40), enteredAt: 2,
+    observedHeadSha: "a".repeat(40), lastObservedAt: 3, reviewPosture: null,
+    waitReason: "awaiting_fresh_observation", findingFingerprints: ["prior-finding"],
+  };
+  const finishDownstream = deferred();
+  let downstreamStarted = false;
+  const runnerFor = verdictRunner([]);
+  const manager = new WorkflowManager(new Registry(), store, {
+    engine: {
+      resolveExecution: passingExecution,
+      runnerFor: (runnerId) => {
+        const runner = runnerFor(runnerId);
+        return {
+          ...runner,
+          async run(prompt, options) {
+            if (runnerId === "claude") {
+              downstreamStarted = true;
+              await finishDownstream.promise;
+            }
+            return runner.run(prompt, options);
+          },
+        };
+      },
+    },
+  });
+  const capture = (submissionId: string) => store.updateSubmissionCapture(submissionId, {
+    context: workflowJson(context), evidence: workflowJson(context.evidence), fingerprint: submissionId, status: "running",
+  });
+  const persistedGate = () => {
+    const run = store.getRun(runId)!;
+    return workflowInspectorGate({ status: run.status, phase: run.currentPhase, gateState: run.gateState });
+  };
+
+  try {
+    assert.ok(preview(true).ok);
+    manager.engine.start();
+    const initial = { id: `${id}-initial`, triggerSource: "manual", triggerKey: `manual:${id}:initial`, now: 4 } as const;
+    store.createInitialSubmission({ ...initial, id: runId, binding, intent: FIXTURE_RUN_INTENT }, {
+      ...initial, context: {}, evidence: {},
+    });
+    capture(initial.id);
+    manager.engine.activateSubmission(initial.id);
+    await waitFor(() => store.getRun(runId)?.status === "waiting_for_session");
+
+    const repair = store.createRepairSubmission({
+      id: `${id}-repair`, runId, round: 2, triggerSource: "manual", triggerKey: `manual:${id}:repair`,
+      context: {}, evidence: {}, now: Date.now(),
+    }).submission;
+    capture(repair.id);
+    const reviewing = store.setRunState(runId, "running", "persona_review", withInspectorGate({}, gate));
+    assert.deepEqual(persistedGate(), gate);
+    manager.engine.continueSubmission(reviewing, version);
+    await waitFor(() => store.getRun(runId)?.currentPhase === "judge_repair_limit");
+    assert.equal(store.getRun(runId)?.status, "blocked");
+    assert.deepEqual(persistedGate(), gate);
+    const paused = manager.run(runId);
+    assert.equal(paused.kind, "found");
+    const recovery = paused.detail.summary.recovery;
+    assert.ok(recovery?.phaseKnown);
+    assert.deepEqual(recovery.operations, ["cancel"]);
+    assert.equal(recovery.primary, null);
+    assert.equal(recovery.resubmit, null);
+    assert.equal(store.latestAttemptForNode(repair.id, "p1"), null);
+
+    assert.ok(manager.setNodesDisabled(runId, { requestId: "skip-paused-judge", nodeIds: ["p2"], disabled: true }).ok);
+    await waitFor(() => downstreamStarted);
+    assert.partialDeepStrictEqual(store.getRun(runId), { status: "running", currentPhase: "persona_review" });
+    assert.deepEqual(persistedGate(), gate);
+    assert.equal(store.latestAttemptForNode(repair.id, "p1")?.state, "running");
+    assert.partialDeepStrictEqual(store.latestAttemptForNode(repair.id, "p2")?.output, { judgeRepairSkip: 1 });
+    finishDownstream.resolve();
+    await waitFor(() => store.getRun(runId)?.status === "completed");
+  } finally {
+    finishDownstream.resolve();
+    await manager.stop();
+    preview(false);
+  }
+});
+
+for (const interruption of ["provider error", "second correction call"] as const)
+test(`restart preserves the judge pause before recovering a parallel judge's ${interruption}`, async () => {
+  const id = `parallel-judge-pause-${interruption.replaceAll(" ", "-")}`;
+  const runId = `run-${id}`;
+  const submissionId = `submission-${id}`;
+  const store = seedSubmission(id, disableGraph());
+  const inactive = new WorkflowEngine(store);
+  inactive.activateSubmission(submissionId);
+  const paused = store.latestAttemptForNode(submissionId, "p2")!;
+  const interrupted = store.latestAttemptForNode(submissionId, "p1")!;
+  store.claimAttempt(paused.id, "codex", "fake", 4);
+  store.claimAttempt(interrupted.id, "claude", "fake", 4);
+  store.finishAttemptWithReceipts(paused.id, {
+    verdict: { verdict: "fail", summary: "Needs repair", confidence: 1,
+      requestedChanges: [{ basis: "substantive", title: "Fix it", rationale: "Intent is not met",
+        evidence: [{ kind: "goal", quote: "ONE IMMUTABLE SNAPSHOT" }] }] },
+    output: { judgeRepairPause: 1 },
+    receipts: [],
+  }, 5);
+  store.insertLlmCall({
+    id: id, runId, submissionId, nodeAttemptId: interrupted.id,
+    purpose: "persona_review", runner: "claude", model: "fake", attempt: 1, state: "running",
+    startedAt: 4, finishedAt: null, durationMs: null, inputBytes: 30, outputBytes: 0, costUsd: null, errorCode: null,
+  });
+  const inSecondCorrection = interruption === "second correction call";
+  if (inSecondCorrection) {
+    store.finishLlmCall(id, "succeeded", 30, null, 5);
+    store.retainRejectedPersonaVerdict(interrupted.id, 1, "parse", "The first reply did not contain a verdict.");
+    store.insertLlmCall({
+      id: `${id}-correction`, runId, submissionId, nodeAttemptId: interrupted.id,
+      purpose: "persona_review", runner: "claude", model: "fake", attempt: 2, state: "running",
+      startedAt: 6, finishedAt: null, durationMs: null, inputBytes: 30, outputBytes: 0, costUsd: null, errorCode: null,
+    });
+    assert.ok(interrupted.reviewInput);
+    assert.equal(store.personaOperationCorrectionCalls(interrupted.reviewInput.operationId), 2);
+    store.blockForJudgeRepairLimit(store.getRun(runId)!, "p2", paused.persona!.name, 1, 7);
+  } else {
+    store.finishLlmCall(id, "failed", 0, "persona_token_exhausted", 5, "Model context limit reached");
+  }
+
+  const manager = new WorkflowManager(new Registry(), store);
+  manager.engine.start();
+  try {
+    assert.partialDeepStrictEqual(store.getRun(runId), {
+      status: "blocked", currentPhase: "judge_repair_limit", gateState: { nodeId: "p2", maxRounds: 1 },
+    });
+    assert.equal(store.getSubmission(submissionId)?.status, "running");
+    assert.equal(store.getAttempt(interrupted.id)?.state, "running");
+    const held = manager.run(runId);
+    assert.equal(held.kind, "found");
+    assert.deepEqual(held.detail.summary.recovery?.operations, ["cancel"]);
+    assert.ok(!store.listReceipts(submissionId).some(({ sourceAttemptId }) => sourceAttemptId === paused.id));
+
+    assert.ok(manager.setNodesDisabled(runId, { requestId: "skip-paused-judge", nodeIds: ["p2"], disabled: true }).ok);
+    assert.partialDeepStrictEqual(store.getAttempt(paused.id)?.output, { judgeRepairSkip: 1 });
+    assert.ok(store.listReceipts(submissionId).some(({ edgeId }) => edgeId === "p2-pass"));
+    assert.partialDeepStrictEqual(store.getRun(runId), {
+      status: "blocked",
+      currentPhase: inSecondCorrection ? "infrastructure_error" : "provider_token_exhausted",
+      gateState: { nodeId: "p1" },
+    });
+  } finally {
+    await manager.stop();
+  }
+});
+
+test("a fresh run does not inherit another run's judge failures or saved skip", async () => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const preview = (enabled: boolean) => applyFeatureFlagIntent({
+    kind: "flag", id: WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID, enabled,
+  });
+  const version = "judge-repair-run-scope";
+  seedNamedVersion(version, graph);
+  const store = new WorkflowStore();
+  const binding = store.insertBinding({
+    id: `binding-${version}`, workflowVersionId: `version-${version}`, noteKey: `note-${version}`,
+    sessionId: `session-${version}`, sessionAgent: "claude", sessionName: "Review",
+    sessionCwd: "/repo", sessionRepoRoot: "/repo", triggerMode: "manual", deliveryMode: "preview",
+    maxRepairRounds: 5, judgeRepairPolicy: { maxRounds: 1, exhaustion: "skip" }, now: 1,
+  });
+  const priorRun = "judge-scope-prior-run";
+  const freshRun = "judge-scope-fresh-run";
+  const calls: LlmRunnerId[] = [];
+  let failingRunner: LlmRunnerId = "claude";
+  const engine = new WorkflowEngine(store, () => {}, {
+    concurrency: 2,
+    workflowPolicy: () => ({ ...checkPolicy(), skipPassedJudges: false }),
+    resolveExecution: passingExecution,
+    runnerFor: (id) => {
+      const runner = passingRunner(id);
+      return {
+        ...runner,
+        async run(prompt, options) {
+          calls.push(id);
+          if (id !== failingRunner) return runner.run(prompt, options);
+          return JSON.stringify({
+            verdict: "fail", summary: "Needs repair", confidence: 0.9,
+            requestedChanges: [{
+              basis: "substantive", title: "Fix it", rationale: "Intent is not met",
+              evidence: [{ kind: "goal", quote: "ONE IMMUTABLE SNAPSHOT" }],
+            }],
+          });
+        },
+      };
+    },
+  });
+
+  async function review(runId: string, round: 1 | 2) {
+    const id = `${runId}-round-${round}`;
+    const submission = { id, triggerSource: "manual", triggerKey: `manual:${id}`, context: {}, evidence: {}, now: Date.now() } as const;
+    if (round === 1) {
+      store.createInitialSubmission({
+        id: runId, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual",
+        triggerKey: submission.triggerKey, now: submission.now,
+      }, submission);
+    } else {
+      store.createRepairSubmission({ ...submission, runId, round });
+    }
+    store.updateSubmissionCapture(id, {
+      context: workflowJson(context), evidence: workflowJson(context.evidence), fingerprint: id, status: "running",
+    }, Date.now());
+    engine.activateSubmission(id);
+    await waitFor(() => ["waiting_for_session", "completed"].includes(store.getRun(runId)!.status));
+    return id;
+  }
+
+  try {
+    assert.ok(preview(true).ok);
+    engine.start();
+    const priorInitial = await review(priorRun, 1);
+    assert.partialDeepStrictEqual(store.latestAttemptForNode(priorInitial, "p1")?.verdict, { verdict: "fail" });
+    const priorRepair = await review(priorRun, 2);
+    assert.equal(store.getRun(priorRun)?.status, "completed");
+    assert.partialDeepStrictEqual(store.latestAttemptForNode(priorRepair, "p1")?.output, { judgeRepairSkip: 1 });
+
+    calls.length = 0;
+    // Let p2 request the first repair so p1's own first failure occurs in round 2.
+    // A history lookup missing the run filter would count p1's round 1 failure from the prior run.
+    failingRunner = "codex";
+    const freshInitial = await review(freshRun, 1);
+    assert.partialDeepStrictEqual(store.latestAttemptForNode(freshInitial, "p1")?.verdict, { verdict: "pass" });
+    assert.equal(calls.filter((id) => id === "claude").length, 1);
+    assert.equal(store.getRun(freshRun)?.currentPhase, "persona_feedback");
+
+    failingRunner = "claude";
+    const freshRepair = await review(freshRun, 2);
+    const failed = store.latestAttemptForNode(freshRepair, "p1")!;
+    assert.equal(calls.filter((id) => id === "claude").length, 2);
+    assert.equal(failed.runner, "claude");
+    assert.partialDeepStrictEqual(failed.verdict, { verdict: "fail" });
+    assert.ok(failed.output && typeof failed.output === "object");
+    assert.ok(!Object.hasOwn(failed.output, "judgeRepairSkip"));
+    assert.ok(!Object.hasOwn(failed.output, "judgeRepairPause"));
+    const receipts = store.listReceipts(freshRepair);
+    assert.deepEqual(receipts.filter((receipt) => receipt.sourceAttemptId === failed.id)
+      .map((receipt) => receipt.edgeId), ["p1-fail"]);
+    assert.ok(receipts.some((receipt) => receipt.edgeId === "join-fail"));
+    assert.equal(store.getRun(freshRun)?.currentPhase, "persona_feedback");
+  } finally {
+    await engine.stop();
+    preview(false);
+  }
+});
 
 test("an intent applied to the run makes every judge run again, and reuse resumes after it", async () => {
   // Editable intent, phase 3: a pass earned at or before the adoption's round never stands.

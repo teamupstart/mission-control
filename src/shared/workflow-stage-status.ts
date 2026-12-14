@@ -67,7 +67,7 @@ export interface PipelineStatus {
   /** Why this status was skipped or otherwise needs more context. */
   tooltip?: string;
   /** Machine-readable reason for a deliberate skip; labels remain presentation only. */
-  skipKind?: "carried_pass" | "unconfigured_check" | "unavailable_check" | "budget_check";
+  skipKind?: "carried_pass" | "unconfigured_check" | "unavailable_check" | "budget_check" | "judge_repair_limit";
   /**
    * This advanced the pipeline without being earned - a check that was skipped or could not
    * run, rather than one that ran and succeeded.
@@ -138,6 +138,14 @@ export function latestAttemptsFor(
   return newest;
 }
 
+const JUDGE_REPAIR_SKIPPED = "judge_repair_skipped";
+
+export function judgeRepairSkipped(attempt: WorkflowNodeAttempt): boolean {
+  const { output } = attempt;
+  return attempt.state === "completed" && output !== null && typeof output === "object"
+    && !Array.isArray(output) && typeof output.judgeRepairSkip === "number";
+}
+
 /** Whether a prior attempt is a pass this round is entitled to carry forward. */
 export function priorAttemptPassed(
   kind: "persona" | "check" | "session_action",
@@ -146,7 +154,7 @@ export function priorAttemptPassed(
   if (!attempt) return false;
   if (kind === "check") return checkOutcomeOf(attempt)?.status === "passed";
   if (kind === "session_action") return sessionActionProgress(attempt)?.complete === true;
-  return verdictOf(attempt)?.verdict === "pass";
+  return !judgeRepairSkipped(attempt) && verdictOf(attempt)?.verdict === "pass";
 }
 
 /**
@@ -348,7 +356,10 @@ export function nodeStatusesForSubmission(
 ): Record<string, string> {
   const statuses: Record<string, string> = {};
   for (const [nodeId, attempt] of latestAttemptsFor(detail, submissionId)) {
-    statuses[nodeId] = verdictOf(attempt)?.verdict ?? attempt.state;
+    statuses[nodeId] = judgeRepairSkipped(attempt) ? JUDGE_REPAIR_SKIPPED : verdictOf(attempt)?.verdict ?? attempt.state;
+  }
+  for (const [nodeId, { attempt }] of inheritedAttempts(detail, detail.submissions.find(({ id }) => id === submissionId) ?? null)) {
+    if (!(nodeId in statuses) && judgeRepairSkipped(attempt)) statuses[nodeId] = JUDGE_REPAIR_SKIPPED;
   }
   // The action that authorized this segment, carried across from the parent - see
   // `continuationSourceAttempt` for why a strictly scoped map is not enough here.
@@ -447,9 +458,13 @@ export function submissionRoundLabel(
 }
 
 const REVIEWER_STATUSES: Record<
-  WorkflowNodeAttemptState | PersonaVerdict["verdict"],
+  WorkflowNodeAttemptState | PersonaVerdict["verdict"] | typeof JUDGE_REPAIR_SKIPPED,
   PipelineStatus
 > = {
+  [JUDGE_REPAIR_SKIPPED]: {
+    tone: "stopped", label: "Skipped", tooltip: "This judge reached its repair limit.",
+    skipKind: "judge_repair_limit", degraded: true,
+  },
   pass: { tone: "passed", label: "Passed" },
   fail: { tone: "failed", label: "Changes requested" },
   queued: { tone: "waiting", label: "Queued" },
@@ -596,9 +611,11 @@ export function stageStatus(
     const skipped = members.filter((status) =>
       status.skipKind === "unconfigured_check").length;
     const allSkipped = skipped === members.length;
+    const judgeSkipped = members.some((status) => status.skipKind === "judge_repair_limit");
     const tooltip = allSkipped
       ? "Skipped because this machine configures nothing for the Commands in this stage."
-      : "One or more Commands in this stage did not run. Hover each one for its reason.";
+      : judgeSkipped ? "A judge reached its repair limit. Hover each member for its result."
+        : "One or more Commands in this stage did not run. Hover each one for its reason.";
     return notRun === members.length
       ? {
           tone: "waiting",

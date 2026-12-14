@@ -90,6 +90,25 @@ test("A continuation recovers the outcome of a check the earlier segment skipped
   assert.equal(typecheck?.status.skipKind, "unconfigured_check");
 });
 
+test("A child evidence segment shows a judge skipped at its repair limit in the parent", () => {
+  const detail = continuation(STAGE_THREE, (nodeId) => nodeId === LADDER_NODE.intent
+    ? { output: { outcome: "pass", judgeRepairSkip: 7 } }
+    : {});
+  const walk = walkWorkflowStages(detail);
+  assert.equal(walk?.submission.id, "continuation");
+  const judge = walk?.stages?.flatMap((stage) => stage.members)
+    .find((member) => member.member.nodeId === LADDER_NODE.intent);
+  assert.ok(judge);
+  assert.equal(judge.attempt, undefined);
+  assert.deepEqual(judge.status, {
+    tone: "stopped",
+    label: "Skipped",
+    tooltip: "This judge reached its repair limit.",
+    skipKind: "judge_repair_limit",
+    degraded: true,
+  });
+});
+
 test("A stage mixing a carried pass with a fresh pass is finished, not the stage the run is on", () => {
   const detail = continuation(new Set([LADDER_NODE.evidence, LADDER_NODE.docs]));
   const progress = workflowStageProgress(detail);

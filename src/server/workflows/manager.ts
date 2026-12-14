@@ -67,6 +67,7 @@ import type {
   SessionActionSnapshot,
   SessionActionWaitReason,
   WorkflowBinding,
+  WorkflowJudgeRepairPolicy,
   WorkflowNodeAttempt,
   WorkflowOperatorAnswer,
   WorkflowPersonaDirective,
@@ -1494,9 +1495,13 @@ export class WorkflowManager {
     return this.finish(result);
   }
 
-  /** A built-in's maximum repair rounds, the one setting it lets an operator change in place. */
-  setBuiltinRoundLimit(id: string, maxRepairRounds: number | null, now = Date.now()): WorkflowMutation {
-    return this.finish(this.store.setBuiltinRoundLimit(id, maxRepairRounds, now));
+  setBuiltinRoundLimit(
+    id: string,
+    maxRepairRounds: number | null,
+    now = Date.now(),
+    judgeRepairPolicy?: WorkflowJudgeRepairPolicy | null,
+  ): WorkflowMutation {
+    return this.finish(this.store.setBuiltinRoundLimit(id, maxRepairRounds, now, judgeRepairPolicy));
   }
 
   archive(id: string, expectedDraftRevision: number, now = Date.now()): WorkflowMutation {
@@ -2129,6 +2134,7 @@ export class WorkflowManager {
         triggerMode: anchor.triggerMode,
         deliveryMode: anchor.deliveryMode,
         maxRepairRounds: anchor.maxRepairRounds,
+        judgeRepairPolicy: anchor.judgeRepairPolicy ?? null,
         now: Date.now(),
       });
       this.publishBinding(created.id);
@@ -3040,6 +3046,9 @@ export class WorkflowManager {
   ): Promise<WorkflowRuntimeMutation<WorkflowSubmitResult>> {
     const run = this.store.getRun(runId);
     if (!run) return { ok: false, reason: "not_found", message: "No such workflow run" };
+    if (run.currentPhase === "judge_repair_limit") {
+      return { ok: false, reason: "run_not_waiting", message: "Skip the judge that reached its repair limit or cancel this run." };
+    }
     const binding = this.store.getBinding(run.bindingId);
     if (!binding) return { ok: false, reason: "not_found", message: "The run binding is missing" };
     if (this.pendingLiveHandoff(binding)) {
@@ -3723,7 +3732,11 @@ export class WorkflowManager {
     this.publishRun(run.id);
     // A disabled node whose attempt is already queued auto-passes at claim time; wake the
     // engine so that claim happens now rather than on the next scheduled pump.
-    this.engine.wake();
+    if (run.currentPhase === "judge_repair_limit" && updated.status === "running") {
+      this.engine.continueSubmission(updated, version);
+    } else {
+      this.engine.wake();
+    }
     return { ok: true, value: updated };
   }
 

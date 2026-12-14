@@ -1,3 +1,4 @@
+import type { WorkflowJudgeRepairPolicy } from "@shared/workflow.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   WorkflowDefinition,
@@ -156,8 +157,8 @@ export interface WorkflowDraftState {
   publishRetryRevision: number | null;
   discardUnreadablePublish: (() => Promise<void>) | null;
   duplicate: (name: string) => Promise<WorkflowSummary | null>;
-  /** A built-in's maximum repair rounds, its one in-place setting. `null` restores the shipped value. */
-  saveRoundLimit: (maxRepairRounds: number | null) => Promise<boolean>;
+  /** Save built-in repair settings. Null restores the shipped value. */
+  saveRoundLimit: (maxRepairRounds: number | null, judgeRepairPolicy?: WorkflowJudgeRepairPolicy | null) => Promise<boolean>;
   /** A round-limit save or reset is in flight. Held here, not in the field, so a view switch keeps it. */
   savingRoundLimit: boolean;
   /** A saved round limit landed but the version list it changed could not be refetched. */
@@ -460,7 +461,8 @@ export function useWorkflowDraft(
     }
   }, []);
 
-  const saveRoundLimit = useCallback(async (maxRepairRounds: number | null): Promise<boolean> => {
+  const saveRoundLimit = useCallback(async (maxRepairRounds: number | null,
+    judgeRepairPolicy?: WorkflowJudgeRepairPolicy | null): Promise<boolean> => {
     const current = workflowRef.current;
     // Not the draft autosave: a built-in has no draft to save, and this writes nothing else.
     if (!current?.builtin) return false;
@@ -474,7 +476,7 @@ export function useWorkflowDraft(
     try {
       const response = await workflowRequest<WorkflowWriteResponse>(`/api/workflows/${current.id}/round-limit`, {
         method: "PUT",
-        body: JSON.stringify({ maxRepairRounds }),
+        body: JSON.stringify({ maxRepairRounds, judgeRepairPolicy }),
       });
       if (workflowIdRef.current !== current.id) return true;
       workflowRef.current = response.workflow;
@@ -500,7 +502,7 @@ export function useWorkflowDraft(
       }
       return true;
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not save the repair rounds");
+      setError(caught instanceof Error ? caught.message : "Could not save repair settings");
       return false;
     } finally {
       roundLimitInFlight.current = false;

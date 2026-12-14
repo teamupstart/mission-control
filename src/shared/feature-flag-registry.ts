@@ -140,7 +140,17 @@ export const COPILOT_FLAG_ID = "copilot" as const;
  */
 export const TRUSTED_FOLDERS_FLAG_ID = "trusted-folders" as const;
 
+export const WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID = "workflow-judge-repair-limits" as const;
+
 export const FEATURE_FLAGS = [
+  {
+    id: WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID,
+    label: "Workflow judge repair limits",
+    description: "Set a repair-round limit per judge and choose whether to skip that judge or pause the workflow when it reaches the limit.",
+    stage: "default-on",
+    sessionSetting: "Only the operator can change whether per-judge repair limits are enabled.",
+    keywords: ["workflow", "persona", "judge", "repair", "rounds"],
+  },
   {
     id: SESSION_SCOPED_SKILLS_FLAG_ID,
     label: "Session-scoped skills",

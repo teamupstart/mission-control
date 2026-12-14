@@ -178,6 +178,7 @@ import {
   WORKFLOW_EVIDENCE_PROOF_ROLES,
   WORKFLOW_EVIDENCE_READINESS_GAP_CODES,
   WORKFLOW_EVIDENCE_READINESS_POLICIES,
+  WORKFLOW_JUDGE_EXHAUSTION_ACTIONS,
   WORKFLOW_EVIDENCE_READINESS_STATUSES,
   WORKFLOW_EVIDENCE_READINESS_WARNING_CODES,
   WORKFLOW_MISSING_PR_ACTIONS,
@@ -7244,14 +7245,20 @@ export const WorkflowEvidenceReadinessPolicySchema = z.enum(
   WORKFLOW_EVIDENCE_READINESS_POLICIES,
 );
 
+const WorkflowRepairRoundCountSchema = z.number().int()
+  .min(WORKFLOW_LIMITS.repairRoundsMin)
+  .max(WORKFLOW_LIMITS.repairRoundsMax);
+
+export const WorkflowJudgeRepairPolicySchema = z.object({
+  maxRounds: WorkflowRepairRoundCountSchema,
+  exhaustion: z.enum(WORKFLOW_JUDGE_EXHAUSTION_ACTIONS),
+}).strict();
+
 export const WorkflowBindingDefaultsSchema = z.object({
   triggerMode: z.enum(WORKFLOW_TRIGGER_MODES),
   deliveryMode: z.enum(WORKFLOW_DELIVERY_MODES),
-  maxRepairRounds: z
-    .number()
-    .int()
-    .min(WORKFLOW_LIMITS.repairRoundsMin)
-    .max(WORKFLOW_LIMITS.repairRoundsMax),
+  maxRepairRounds: WorkflowRepairRoundCountSchema,
+  judgeRepairPolicy: WorkflowJudgeRepairPolicySchema.optional(),
 });
 
 /** Recursive, JSON-only durable payload validation for later-phase audit columns. */
@@ -8183,12 +8190,8 @@ export const UpdateWorkflowDraftSchema = UpdateWorkflowSchema;
  * rather than having the rest silently dropped. `null` returns to the shipped value.
  */
 export const UpdateBuiltinWorkflowRoundLimitSchema = z.object({
-  maxRepairRounds: z
-    .number()
-    .int()
-    .min(WORKFLOW_LIMITS.repairRoundsMin)
-    .max(WORKFLOW_LIMITS.repairRoundsMax)
-    .nullable(),
+  maxRepairRounds: WorkflowRepairRoundCountSchema.nullable(),
+  judgeRepairPolicy: WorkflowJudgeRepairPolicySchema.nullable().optional(),
 }).strict();
 export type UpdateBuiltinWorkflowRoundLimit = z.infer<typeof UpdateBuiltinWorkflowRoundLimitSchema>;
 

@@ -399,6 +399,12 @@ function builtinWorkflow(source: BuiltinWorkflowSource): BuiltinWorkflow {
     publishedAt: 0,
   }));
   const current = versions[versions.length - 1]!;
+  // Installation defaults are applied to new bindings. Published version bytes stay frozen.
+  const bindingDefaults: WorkflowBindingDefaults = {
+    ...current.bindingDefaults,
+    maxRepairRounds: DEFAULT_WORKFLOW_BINDING_DEFAULTS.maxRepairRounds,
+    judgeRepairPolicy: DEFAULT_WORKFLOW_BINDING_DEFAULTS.judgeRepairPolicy,
+  };
   const duplicateSeed = {
     name: source.name,
     description: source.description,
@@ -406,7 +412,7 @@ function builtinWorkflow(source: BuiltinWorkflowSource): BuiltinWorkflow {
     completionPolicy: current.completionPolicy,
     resumptionPolicy: current.resumptionPolicy,
     evidenceReadinessPolicy: "off" as const,
-    bindingDefaults: current.bindingDefaults,
+    bindingDefaults,
   };
   const duplicable = CreateWorkflowSchema.safeParse(duplicateSeed);
   if (!duplicable.success) {
@@ -424,7 +430,7 @@ function builtinWorkflow(source: BuiltinWorkflowSource): BuiltinWorkflow {
       completionPolicy: current.completionPolicy,
       resumptionPolicy: current.resumptionPolicy,
       evidenceReadinessPolicy: current.evidenceReadinessPolicy,
-      bindingDefaults: current.bindingDefaults,
+      bindingDefaults,
       draftRevision: current.sourceDraftRevision,
       currentVersionId: current.id,
       archivedAt: null,
@@ -1132,9 +1138,8 @@ verify the behavior it describes.
 /**
  * The binding posture shipped before Foreman Complete became the application default.
  *
- * Built-in versions are immutable app data: deriving versions 1-5 from today's default would
- * silently change existing bindings when that default changes. Keep their historical values
- * explicit, and use the shared default only for the newly appended current version.
+ * Published versions keep their original defaults. The catalog definition supplies the
+ * current repair limits for new bindings.
  */
 const LEGACY_WORKFLOW_BINDING_DEFAULTS: WorkflowBindingDefaults = {
   triggerMode: "manual",
@@ -1148,8 +1153,9 @@ const NO_MISTAKES_REVIEW_LEGACY_LIVE_DEFAULTS: WorkflowBindingDefaults = {
 };
 
 const NO_MISTAKES_REVIEW_LIVE_DEFAULTS: WorkflowBindingDefaults = {
-  ...DEFAULT_WORKFLOW_BINDING_DEFAULTS,
+  triggerMode: "foreman_complete",
   deliveryMode: "live",
+  maxRepairRounds: 5,
 };
 
 /**

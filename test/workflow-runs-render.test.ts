@@ -3912,7 +3912,7 @@ test("worklist keys are built from the id space, never from the row's kind", () 
   assert.match(source, /const changeKey = \(row: ChangeWorklistRow\): string =>/);
   // Every item is keyed through one of the two, and nothing builds a key inline.
   const built = source.match(/key: (attemptKey\(attempt\)|changeKey\(row\))/g) ?? [];
-  assert.equal(built.length, 8, "every worklist item is keyed through a shared builder");
+  assert.equal(built.length, 9, "every worklist item is keyed through a shared builder");
   assert.doesNotMatch(
     source,
     /key: `(verdict|check|attempt|change):\$\{/,

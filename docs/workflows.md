@@ -312,8 +312,9 @@ General suits ordinary changes. Bug Fix trades general quality review for causal
 proof. High Rigor adds design and documentation review plus remote Inspector follow-through for
 complex work. The three implementation workflows begin with configured typecheck, test, and lint
 Commands in parallel.
-Unconfigured slots skip and pass. All presets use Foreman complete, live repair delivery, automatic
-resumption, and up to five repair rounds, subject to the existing trust and execution settings.
+Unconfigured slots skip and pass. All presets use Foreman complete, live repair delivery, and
+automatic resumption, subject to the existing trust and execution settings. See
+[Built-in repair settings](#built-in-repair-settings) for the default limits and overrides.
 The current versions pin no provider or model: each judge uses its Persona's routing, then
 the app-wide provider and model defaults. Earlier published versions retain their pinned Codex
 routing for existing bindings.
@@ -477,28 +478,44 @@ complete and Live. Live still requires the subsystem switch and repository allow
 every binding can override the version default. Version 1 retains its original Manual and
 Preview defaults for existing pinned bindings.
 
-Like the built-in Personas it is **app data, not your data**, and the workflow list marks it
-`Built-in`. Opening it shows it read-only: it draws in the Pipeline view with every editing
-affordance off, Archive and Publish are disabled, the settings rail does not take an edit, and
-there is a line saying why. **Duplicate** is the way to a version you own - the copy is an
+The workflow list marks it `Built-in`. Its graph is read-only, and Archive and Publish are
+disabled. See [Built-in repair settings](#built-in-repair-settings) for the fields you can
+edit in the settings rail. **Duplicate** is the way to a version you own - the copy is an
 ordinary workflow with its own name, editable, publishable, archivable, and never touched by
 an upgrade. Duplicating changes nothing about the built-in, which stays listed and stays
 bindable. To have new tasks use your copy, publish it and choose it in each task kind's
 **After work** row under **Settings → Tasks** (see
 [Dispatch an agent](dispatch-and-backlog.md), under **After work**).
 
-The one exception is **Maximum repair rounds**. On any built-in, that field stays live in the
-settings rail of both the Pipeline and Graph views, with its own **Save rounds** button. Saving
-it changes the round budget for that built-in on this installation and leaves its graph,
-policies, trigger and delivery as they were. The new value is shown on the workflow and on
-every one of its versions. Every new binding starts from it, including the bindings Foreman
-creates for dispatched tasks. A binding or run that already exists keeps the budget it copied
-when it was created; use the binding dialog or **Grant rounds** on a blocked run to change
-those. **Reset to** returns to the value this build ships, and a later build's new default is
-then followed again. The value is stored in the daemon's database through
-`PUT /api/workflows/:id/round-limit`, which accepts only `{ "maxRepairRounds": 1-40 | null }`
-and refuses a workflow you own (edit and publish its draft instead). Settings backups do not
-carry it yet.
+#### Built-in repair settings
+
+Repair settings are editable on every built-in in both Pipeline and Graph. All built-ins
+ship with **15 maximum repair rounds** for new bindings. Saving repair settings applies to
+new bindings of any published version, including bindings Foreman creates. Existing bindings
+keep the settings they copied. Reset follows the defaults shipped by the installed build.
+For workflows you own, edit these fields in the draft and publish the version.
+
+#### Per-judge repair limits preview
+
+Set **Maximum repair rounds per judge** and choose what happens when a judge reaches its limit
+in Workflow settings. All built-ins ship with **7** per judge and **Skip this judge and continue**
+selected. See [Workflow judge repair limits](feature-flags.md#workflow-judge-repair-limits) for the flag controls.
+Each Persona node gets its own allowance after its first review. Repeated attempts and
+evidence captures within one round count once. Commands and GitHub Inspector use their
+own budgets. Once the workflow uses its full repair allowance, a request for another
+repair is refused and the run moves to a blocked state.
+
+- **Skip this judge and continue** keeps the last verdict in the run record and skips that
+  judge for the rest of the run. Other judges and workflow gates can keep working.
+- **Pause and let me decide** pauses the run at the judge. In **Runs**, choose
+  **Skip judge and continue** or **Cancel run**.
+
+See [judge policy capture and inheritance](workflow-system.md#judge-policy-inheritance) for
+how bindings get their policy. Turning off the feature prevents new judge-limit decisions.
+A run that has already skipped a judge or paused for a decision keeps that state.
+Built-in repair overrides are installation settings
+in the daemon database. They are saved through `PUT /api/workflows/:id/round-limit` and are
+outside the settings backup.
 
 Because it always exists, its name is reserved: creating or renaming a workflow to
 `No-Mistakes Review (High Rigor)` is refused the way any duplicate name is. The one exception is
@@ -552,15 +569,20 @@ a seeding step that could half-run. It is compiled into the build beside the Per
 ### Workflow drafts and published versions
 
 A workflow is a chain of **stages**, and the **Pipeline** view is where you author one. It
-draws Session, the stages between it, and the End outcome; you add, remove and reorder stages,
-and everything structural is generated for you. Every fail returns to Session for repair, and
-the last stage's pass reaches End. Nothing is hand-drawn, so none of it can be got wrong.
+draws Session, the stages between it, and the End outcome. You add, remove and reorder stages,
+and Pipeline generates the connections. On the ordinary repair path, a failure returns the submission
+to Session. [Per-judge repair limits](#per-judge-repair-limits-preview) govern what happens when a
+judge reaches its allowance. The last stage's pass reaches End.
 
 There are two kinds of stage, and the difference is what they do to the run:
 
+<a id="evaluation-stage-advancement"></a>
+
 - An **evaluation** stage holds one or more Persona reviewers and deterministic Checks. They
-  all read the same submission, a stage of two or more gets its all-pass Join, and the stage
-  moves on only when every member passes.
+  all read the same submission. A stage with two or more members uses an all-pass Join that
+  waits for a passing result from each member. A judge skipped under
+  [per-judge repair limits](#per-judge-repair-limits-preview) supplies its own passing result.
+  The Join still waits for passing results from the other members.
 - A **[session action](#session-actions)** stage holds exactly one action and no members. It
   does not judge the work - it *sends* an instruction to the bound session, waits for that
   turn to finish, and captures fresh evidence. Its outgoing seam says `complete`, never
@@ -569,8 +591,8 @@ There are two kinds of stage, and the difference is what they do to the run:
 
 A brand-new workflow opens on Session, one empty stage affordance, and End - opening it never
 edits it. Picking a Persona from the stage's inline list makes it stage 1; picking a second
-makes the two run **in parallel on the same submission**, both of which must pass before
-anything moves on. That is the whole gesture: two picks, no validation error. A version
+makes the two run **in parallel on the same submission**. See
+[how an evaluation stage advances](#evaluation-stage-advancement). A version
 published with that shape runs correctly on any build, but an older build refuses to
 re-publish it.
 
@@ -590,7 +612,7 @@ connect the directional handles: Session emits `submitted`; a Persona, Check or 
 `pass` and `fail`; a session action emits only `complete`; failures may return to Session for
 changes. Session needs at least one `submitted` route and may fan out to several. A Join needs
 both outcomes from at least two distinct predecessors, waits for one result from each, and
-passes only when all passed; a predecessor may be a Persona, a Check or another Join, and
+passes only when every result is `pass`. A predecessor may be a Persona, a Check or another Join, and
 never a session action - an action produces no verdict for a join to aggregate. Cycles are
 legal only when they include Session. Persona-only cycles are rejected because they could
 spend repeatedly against unchanged work. There is no checkpoint node and GitHub Inspector is not a

@@ -1,4 +1,13 @@
+import { WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
 
 // One entry per approved announcement, in display order. Never change or reuse an id.
-export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [];
+export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
+  {
+    id: "workflow-judge-repair-limits-preview",
+    introducedIn: "2.6.0",
+    featureFlag: WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID,
+    title: "Repair limits for individual judges",
+    body: "Built-in workflows allow 15 repair rounds overall and skip each judge after 7 unsuccessful repair rounds. In Workflow settings, you can change either limit or pause the run for your decision when a judge reaches its limit.",
+  },
+];

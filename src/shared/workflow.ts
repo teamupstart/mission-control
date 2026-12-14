@@ -2493,10 +2493,23 @@ export function externalWorkflowModeIssue(
   return "Choose a published workflow with Preview and Manual, or Live with Manual or Foreman Complete.";
 }
 
+export const WORKFLOW_JUDGE_EXHAUSTION_ACTIONS = ["skip", "pause"] as const;
+
+export interface WorkflowJudgeRepairPolicy {
+  maxRounds: number;
+  exhaustion: (typeof WORKFLOW_JUDGE_EXHAUSTION_ACTIONS)[number];
+}
+
+export const DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY: WorkflowJudgeRepairPolicy = {
+  maxRounds: 7,
+  exhaustion: "skip",
+};
+
 export interface WorkflowBindingDefaults {
   triggerMode: WorkflowTriggerMode;
   deliveryMode: WorkflowDeliveryMode;
   maxRepairRounds: number;
+  judgeRepairPolicy?: WorkflowJudgeRepairPolicy;
 }
 
 /**
@@ -2507,7 +2520,8 @@ export interface WorkflowBindingDefaults {
 export const DEFAULT_WORKFLOW_BINDING_DEFAULTS: WorkflowBindingDefaults = {
   triggerMode: "foreman_complete",
   deliveryMode: "live",
-  maxRepairRounds: 5,
+  maxRepairRounds: 15,
+  judgeRepairPolicy: DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY,
 };
 
 export const WORKFLOW_BINDING_STATES = ["active", "paused", "orphaned", "archived"] as const;
@@ -4205,6 +4219,8 @@ export interface WorkflowDefinition {
    * built-in) already carries the operator's value; this is what Reset returns to.
    */
   shippedMaxRepairRounds?: number;
+  /** Shipped judge policy, present while an installation override is in effect. */
+  shippedJudgeRepairPolicy?: WorkflowJudgeRepairPolicy;
 }
 
 export interface WorkflowVersion {
@@ -4376,6 +4392,8 @@ export interface WorkflowBinding {
   deliveryMode: WorkflowDeliveryMode;
   state: WorkflowBindingState;
   maxRepairRounds: number;
+  /** Captured at binding creation. Older bindings do not have a per-judge limit. */
+  judgeRepairPolicy?: WorkflowJudgeRepairPolicy;
   createdAt: number;
   updatedAt: number;
 }

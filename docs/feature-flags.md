@@ -52,6 +52,13 @@ agent in Setup. Organizations can deploy their own [JSON catalog](enterprise-pac
 See [when cards appear](ui.md#whats-new-cards) and
 [how card acknowledgments work](event-stream.md#card-acknowledgments).
 
+## Workflow judge repair limits
+
+[Workflow judge repair limits](workflows.md#per-judge-repair-limits-preview)
+(`workflow-judge-repair-limits`) adds a per-judge allowance and a skip-or-pause choice to
+Workflow settings and is on by default. Its switch is under **Advanced**. Only the operator
+can change it because it can let a workflow continue after a judge ran out of repairs.
+
 ## Guided tours in Setup
 
 Turn on **Guided tours in Setup** (`setup-tours`) to replace the sidebar links with an

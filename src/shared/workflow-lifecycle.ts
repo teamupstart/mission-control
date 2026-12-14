@@ -1,5 +1,5 @@
 import { WorkflowInspectorGateStateSchema } from "./protocol.ts";
-import type { WorkflowCompletionPolicy, WorkflowInspectorGateState } from "./workflow.ts";
+import type { WorkflowCompletionPolicy, WorkflowInspectorGateState, WorkflowRun } from "./workflow.ts";
 import {
   WORKFLOW_RUN_SPENT_PHASES,
   WORKFLOW_RUN_TERMINAL_STATUSES,
@@ -197,6 +197,7 @@ export const WORKFLOW_RUN_PHASES = [
   "evidence_reconciliation_error",
   "provider_token_exhausted",
   WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
+  "judge_repair_limit",
 ] as const;
 
 /**
@@ -288,6 +289,7 @@ export const WORKFLOW_RUN_PHASE_STATUSES: Record<
   reattached_resubmit_required: ["waiting_for_session"],
   resumption_failed: ["blocked"],
   round_limit: ["blocked"],
+  judge_repair_limit: ["blocked"],
   session_action: ["waiting_for_action"],
   session_action_blocked: ["blocked"],
   session_action_capture: ["capturing"],
@@ -344,6 +346,7 @@ export const WORKFLOW_RUN_PHASE_STATUSES: Record<
 const BLOCKED_PHASE_CLAUSES: Record<string, string> = {
   session_disappeared: "session gone",
   round_limit: "out of rounds",
+  judge_repair_limit: "judge needs a repair decision",
   // Written by the gate as an EVENT kind today rather than as a phase (the phase it sets is
   // `round_limit`), so this entry is insurance rather than a live case. It costs one line and
   // it means a later code change cannot silently produce "inspector round limit" prose.
@@ -588,6 +591,7 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   // in a row for any reasons. `attempts` is the count of the rule that fired.
   resumption_failed: ["submissionId", "round", "attempts", "code", "error"],
   round_limit: ["maxRepairRounds", "parkedPhase", "captureFailure"],
+  judge_repair_limit: ["nodeId", "persona", "maxRounds"],
   session_action: ["nodeId", "attemptId", "action", ...DELIVERY_CARRIED_KEYS],
   session_action_blocked: ["nodeId", "attemptId", "code", "detail"],
   session_action_capture: ["nodeId", "attemptId", "submissionId"],
@@ -771,6 +775,7 @@ function readPreparationRecovery(gate: WorkflowJson | null, expectedKind: Workfl
 export type WorkflowGateDetail =
   | { kind: "none" }
   | { kind: "round_limit"; budget: WorkflowRoundLimitBudget }
+  | { kind: "judge_repair_limit"; nodeId: string; persona: string; maxRounds: number }
   | { kind: "check_cleanup"; block: WorkflowCheckCleanupBlock }
   | { kind: "command_action_required"; block: WorkflowCheckCleanupBlock }
   | { kind: "capture_failure"; failure: WorkflowCaptureFailure }
@@ -959,6 +964,13 @@ function decodeDetail(
   }
   // Nothing beyond the gate: the record carries no phase detail of its own.
   if (Object.keys(own).length === 0) return { kind: "none" };
+  if (record.phase === "judge_repair_limit" && record.status === "blocked") {
+    const { nodeId, persona, maxRounds } = own;
+    return typeof nodeId === "string" && typeof persona === "string"
+      && typeof maxRounds === "number" && Number.isInteger(maxRounds) && maxRounds > 0
+      ? { kind: "judge_repair_limit", nodeId, persona, maxRounds }
+      : { kind: "opaque", detail: own };
+  }
   if (isSpentPhase(record.phase)) {
     const budget = roundLimitBudget(own);
     return budget ? { kind: "round_limit", budget } : { kind: "opaque", detail: own };
@@ -1111,6 +1123,13 @@ export function withInspectorGate(
   // empty detail today; this keeps the promise for the first one that does.
   if (Object.keys(detail).length === 0) return gate as unknown as WorkflowJson;
   return { ...detail, [WORKFLOW_GATE_DETAIL_KEY]: gate as unknown as WorkflowJson } as WorkflowJson;
+}
+
+export function workflowJudgeRepairBlock(run: Pick<WorkflowRun, "status" | "currentPhase" | "gateState">) {
+  const { detail } = decodeWorkflowRunLifecycle({
+    status: run.status, phase: run.currentPhase, gateState: run.gateState,
+  });
+  return detail.kind === "judge_repair_limit" ? detail : null;
 }
 
 /**

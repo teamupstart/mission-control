@@ -498,7 +498,7 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   on("command.run", { command: LAUNCHER_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : ""));
-  on("command.run", { command: ADDED_COMMAND.name }, async ($, e) => (launcherToolReady() ? showDetails($, typeof e.args === "string" ? e.args : "", (workerSessionId) => workerLaunchSections($, workerSessionId)) : { text: "Mission Control's Headless mode is off, so there is nothing to show." }));
+  on("command.run", { command: ADDED_COMMAND.name }, async ($, e) => (launcherToolReady() ? showDetails($, typeof e.args === "string" ? e.args : "", (workerSessionId) => workerLaunchSections($, workerSessionId)) : { text: "Mission Control's Headless mode is off, so there is nothing to show.", isTextDisplayOnly: true as const }));
   on("command.run", { command: CONTROL_DISPATCH_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : "", false));
 
   on("turn.complete", async ($, e, next) => {

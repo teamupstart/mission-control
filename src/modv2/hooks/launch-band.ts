@@ -123,6 +123,12 @@ export const UNAVAILABLE = "What Mission Control added to that task could not be
 export const usageLine = (first: number, last: number): string => `Usage: /mission-control-added [task number${first === last ? ` ${last}` : ` from ${first} to ${last}`}]. With no number it acts on the newest task.`;
 export const expiredLine = (n: number, first: number): string => `Task ${n} is no longer kept: only the most recent started tasks are, and the oldest now is task ${first}.`;
 
+/** What the command answers: text for the person alone. */
+export interface DetailsOutput {
+  text: string;
+  isTextDisplayOnly: true;
+}
+
 /**
  * `/mission-control-added [n]`: prints what Mission Control added to the nth started task (the number its
  * band's line names), or the newest when none is given. The keyboard path for a terminal that takes no
@@ -130,31 +136,38 @@ export const expiredLine = (n: number, first: number): string => `Task ${n} is n
  * history cannot be redrawn. A task whose read has not started (its row was drawn expanded, so the band
  * never asked) is read now. A task still being read, or with nothing to show, is said so.
  */
-export async function showDetails($: EngineInterface, args: string, readSections: SectionReader): Promise<{ text: string }> {
+export async function showDetails($: EngineInterface, args: string, readSections: SectionReader): Promise<DetailsOutput> {
+  // The details are the worker's own instructions and context, which the home model never received.
+  // `isTextDisplayOnly` keeps the printed row out of every request, so a later turn cannot send it to the home session's provider.
+  const text = await detailsFor($, args, readSections);
+  return { text, isTextDisplayOnly: true };
+}
+
+async function detailsFor($: EngineInterface, args: string, readSections: SectionReader): Promise<string> {
   try {
     const stored = await read($, bandAtom);
     const tasks = Object.entries(stored.numbers).sort((x, y) => x[1] - y[1]);
-    if (tasks.length === 0) return { text: NOTHING_ADDED };
+    if (tasks.length === 0) return NOTHING_ADDED;
     const first = tasks[0]![1];
     const last = tasks.at(-1)![1];
     const word = args.trim();
-    if (word !== "" && !/^[1-9]\d*$/.test(word)) return { text: usageLine(first, last) };
+    if (word !== "" && !/^[1-9]\d*$/.test(word)) return usageLine(first, last);
     const wanted = word === "" ? last : Number(word);
     const picked = tasks.find(([, n]) => n === wanted)?.[0];
-    if (picked === undefined) return { text: wanted < first ? expiredLine(wanted, first) : usageLine(first, last) };
+    if (picked === undefined) return wanted < first ? expiredLine(wanted, first) : usageLine(first, last);
     const worker = stored.workers[picked]!;
-    if (worker === "") return { text: UNAVAILABLE };
+    if (worker === "") return UNAVAILABLE;
     let sections = stored.contexts[worker];
     if (sections === undefined) {
       // No read in flight is the common case here: start it and wait for it. One already running is left to finish.
       await readOnce($, worker, readSections);
       sections = (await read($, bandAtom)).contexts[worker];
     }
-    if (sections === undefined) return { text: STILL_READING };
-    if (sections === null || !hasSomethingToShow(sections)) return { text: UNAVAILABLE };
-    return { text: detailsText(sections) };
+    if (sections === undefined) return STILL_READING;
+    if (sections === null || !hasSomethingToShow(sections)) return UNAVAILABLE;
+    return detailsText(sections);
   } catch {
-    return { text: NOTHING_ADDED };
+    return NOTHING_ADDED;
   }
 }
 

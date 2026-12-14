@@ -1140,6 +1140,8 @@ test("/mission-control-added prints a task whose row was only ever drawn expande
   const printed = JSON.stringify(await $.command.run({ command: "mission-control-added", args: "" }));
   expect(printed).toMatch(/Always run the tests\./);
   expect(printed).not.toMatch(/still reading/);
+  // The details are for the person alone: the home model's later turns never carry them.
+  expect(printed).toContain("isTextDisplayOnly");
   expect(workerRead.paths.length).toBe(1);
 });
 

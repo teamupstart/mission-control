@@ -276,6 +276,30 @@ export type HomeDispatchSubagentCounts = z.infer<typeof HomeDispatchSubagentCoun
 export const HOME_DISPATCH_STAGE_TONES = ["passed", "running", "waiting", "stopped", "failed", "skipped"] as const satisfies readonly PipelineStatusTone[];
 export type HomeDispatchStageTonesComplete = AssertNever<Exclude<PipelineStatusTone, (typeof HOME_DISPATCH_STAGE_TONES)[number]>>;
 
+export const HOME_DISPATCH_PR_STATES = ["open", "merged", "closed"] as const;
+
+/** One pull request a task opened, in one of its repositories. */
+export const HomeDispatchPullRequestSchema = z.object({
+  number: Count,
+  url: z.string(),
+  /** The repository's short name (the last path segment of its root). */
+  repoName: z.string(),
+  state: z.enum(HOME_DISPATCH_PR_STATES).nullable(),
+  checks: z.enum(["pending", "passing", "failing"]).nullable(),
+});
+export type HomeDispatchPullRequest = z.infer<typeof HomeDispatchPullRequestSchema>;
+
+/** One member of a stage (a reviewer, a check, a session action), as the dashboard's ladder names it. */
+export const HomeDispatchStageStepSchema = z.object({
+  name: z.string(),
+  tone: z.enum(HOME_DISPATCH_STAGE_TONES),
+  /** The status in words: "Passed", "Running", "Carried from round 1". */
+  label: z.string(),
+  /** Why it was skipped or needs more context, or null when the label says it all. */
+  reason: z.string().nullable(),
+});
+export type HomeDispatchStageStep = z.infer<typeof HomeDispatchStageStepSchema>;
+
 /** One reviewer, check or session action of a stage. */
 export const HomeDispatchStageMemberSchema = z.object({
   name: z.string(),
@@ -292,6 +316,8 @@ export const HomeDispatchStageSchema = z.object({
   name: z.string(),
   tone: z.enum(HOME_DISPATCH_STAGE_TONES),
   members: z.array(HomeDispatchStageMemberSchema).optional(),
+  /** The stage's members in order, with their status in words. Optional and additive: an older daemon sends none. */
+  steps: z.array(HomeDispatchStageStepSchema).optional(),
 });
 export type HomeDispatchStage = z.infer<typeof HomeDispatchStageSchema>;
 
@@ -427,6 +453,12 @@ export const HomeDispatchInboxItemSchema = z.object({
     url: z.string(),
     checks: z.enum(["pending", "passing", "failing"]).nullable(),
   }).optional(),
+  /**
+   * Every pull request the task has opened, one per repository it touched, the primary first.
+   * `pr` stays the primary's for older readers. `state` is null while unknown; `checks` is the
+   * CI rollup while the pull request is open, else null. Optional and additive.
+   */
+  prs: z.array(HomeDispatchPullRequestSchema).optional(),
   run: z.object({
     workflowId: Text,
     slug: z.string(),

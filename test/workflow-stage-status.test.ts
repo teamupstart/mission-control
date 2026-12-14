@@ -65,6 +65,24 @@ test("The daemon's stage tones are the dashboard's, wherever the dashboard draws
   assert.ok(compared >= 2, "the comparison ran on real stage lists");
 });
 
+test("Each stage's steps are its members, named and toned the way the dashboard's ladder shows them", () => {
+  let compared = 0;
+  for (const state of ["reviewing", "changes", "gate", "spent-clean", "uncertain"] as const) {
+    const detail = ladderDetail(state);
+    const dashboard = workflowLadderStages(detail.summary, detail);
+    if (!dashboard) continue;
+    compared += 1;
+    const daemon = workflowStageProgress(detail);
+    assert.deepEqual(
+      daemon?.stages.map((stage) => stage.steps.map((step) => [step.name, step.tone, step.label, step.reason])),
+      dashboard.map((stage) => stage.members.map((member) => [member.name, member.status.tone, member.status.label, member.status.tooltip ?? null])),
+      state,
+    );
+  }
+  assert.ok(compared >= 2, "the comparison ran on real stage lists");
+  assert.ok(workflowStageProgress(ladderDetail("reviewing"))!.stages.some((stage) => stage.steps.length > 0), "the fixture has steps to compare");
+});
+
 /** A finished round split into a first segment and a continuation that re-ran only `rerun`. */
 function continuation(rerun: ReadonlySet<string>, patchFirst: (nodeId: string) => object = () => ({})) {
   const detail = ladderDetail("gate");

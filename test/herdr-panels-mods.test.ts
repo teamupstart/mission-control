@@ -36,6 +36,18 @@ test("every main.js is plain JavaScript that parses as a module, with no backtic
   assert.equal(SHARED_JS.includes("`"), false);
 });
 
+test("every main.js parses as the ES module the app loads, so a helper declared twice is caught here", () => {
+  // `new Function` is sloppy script, where a second `function toneColor` silently wins; the app
+  // loads a mod as a module, where it is a syntax error and the panel does not load at all.
+  const dir = tempDir("herdr-mod-parse-");
+  for (const mod of panelMods()) {
+    const file = join(dir, `${mod.name}.mjs`);
+    writeFileSync(file, mod.main);
+    const checked = spawnSync(process.execPath, ["--check", file], { encoding: "utf8" });
+    assert.equal(checked.status, 0, `${mod.name} parses as a module: ${checked.stderr}`);
+  }
+});
+
 test("the mods carry the names the installer and the tab bar use", () => {
   const status = panelMods().find((m) => m.name === PANEL_MODS.status)!;
   for (const mod of panelMods()) {

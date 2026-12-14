@@ -1,6 +1,5 @@
 import type { WorkflowRunDetail, WorkflowRunSummary } from "@shared/workflow.ts";
 import {
-  nodeLabel,
   stageMembers,
   stageSummary,
 } from "@shared/workflow-stages.ts";
@@ -103,20 +102,14 @@ function projectWorkflowLadderStages(
 ): WorkflowLadderStageProjection | null {
   const walk = walkWorkflowStages(detail);
   if (!walk) return null;
-  const { submission, pipeline, attempts, inherited, personaNames, actionNames } = walk;
+  const { submission, pipeline, attempts, inherited } = walk;
   if (!walk.stages) return { submission, pipeline, attempts, inherited, stages: null };
-  const graph = detail.version!.graph;
 
   const stages = walk.stages.map((walked): StagePeek => {
     let sentence: string | null = null;
     let degradedSentence: string | null = null;
-    const members = walked.members.map(({ member, node, attempt, outcome, actionState, status }, memberIndex) => {
+    const members = walked.members.map(({ member, name, attempt, outcome, actionState, status }, memberIndex) => {
       const nodeId = member.nodeId;
-      const name = node
-        ? nodeLabel(graph, node, personaNames, actionNames)
-        : member.kind === "check"
-          ? `Command · ${member.slot}`
-          : member.kind === "session_action" ? "Missing session action" : "Missing persona";
       const verdict = attempt ? verdictOf(attempt) : null;
       if (sentence === null && verdict?.verdict === "fail") {
         sentence = `${name}: ${verdict.summary}`;

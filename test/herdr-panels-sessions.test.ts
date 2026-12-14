@@ -12,7 +12,7 @@ const session = (id: string, over: Record<string, unknown> = {}) =>
 const task = (id: string, label: string, state: string, over: Record<string, unknown> = {}) =>
   ({
     id, title: `Task ${id}`, line: "Ship · Claude Code · Sonnet", afterWork: "No after-work", stages: [], label, status: "working", state,
-    agent: "claude", costUsd: null, startedAt: null, branch: null, sessions: [], ...over,
+    agent: "claude", costUsd: null, startedAt: null, branch: null, sessions: [], workflow: null, rounds: null, prs: [], ...over,
   });
 const group = (name: string, root: string | null, tasks: unknown[]) => ({ kind: "repo", id: name, name, root, tasks });
 const resident = (id: string, over: Record<string, unknown> = {}) =>
@@ -138,7 +138,7 @@ test("a row leads with its harness icon, then the title and facts, and marks a t
   const texts = p.texts();
   assert.deepEqual(texts.slice(texts.indexOf("Task a1"), texts.indexOf("Task a1") + 3), ["Task a1", "needs you", "repo-a · feat/x · 2m"]);
   assert.deepEqual(p.trace.filter(([name]) => name === "image").map(([, path]) => path), ["icons/codex.svg", "icons/claude.svg"]);
-  assert.deepEqual(p.drawn.filter((id) => id.startsWith("stage-")), ["stage-a1-0", "stage-a1-1"]);
+  assert.deepEqual(p.drawn.filter((id) => /^stage-a1-\d+$/.test(id)), ["stage-a1-0", "stage-a1-1"], "a run that needs you shows its pipeline unfolded");
   assert.deepEqual(p.drawn.filter((id) => id.startsWith("needs-")), ["needs-a1"], "only the task that waits carries the mark");
   assert.ok(p.drawn.includes("tab-needs"), "Running carries a dot while something waits on the person");
 });
@@ -290,4 +290,147 @@ test("New resident lists the residents free to run, launches one on a click, and
   p.handlers.get("picker-back")!({}, p.cx);
   p.render();
   assert.ok(p.drawn.includes("task-a1"));
+});
+
+// ---- Pull requests and the after-work pipeline
+
+const pr = (number: number, state: string | null, over: Record<string, unknown> = {}) =>
+  ({ number, url: `https://github.com/o/mc/pull/${number}`, repo: "mc", state, checks: null, ...over });
+const step = (name: string, tone: string, label: string, reason: string | null = null) => ({ name, tone, label, reason });
+const STAGES = [
+  { name: "Lint", tone: "passed", current: false, steps: [step("npm run lint", "passed", "Passed")] },
+  {
+    name: "Review", tone: "running", current: true,
+    steps: [step("Security reviewer", "running", "Running"), step("Design reviewer", "stopped", "Carried from round 1", "Passed in round 1, so it was not run again.")],
+  },
+  { name: "Ship", tone: "waiting", current: false, steps: [] },
+];
+const runTask = (id: string, label = "Running", state = "running", over: Record<string, unknown> = {}) =>
+  task(id, label, state, { workflow: "no-mistakes", rounds: { current: 2, total: 3 }, stages: STAGES, ...over });
+const ICON_DIR = `mods/${PANEL_MODS.sessions}/`;
+
+/** Whether the popover drawn under `id` was described open on the last render. */
+function popoverOpen(p: Awaited<ReturnType<typeof open>>, id: string): boolean {
+  const at = p.trace.findIndex(([name, arg]) => name === "id" && arg === id);
+  const set = p.trace.slice(at).find(([name]) => name === "open");
+  return set?.[1] === true;
+}
+
+test("a row lists each pull request with its state's mark, CI while open, and what became of the others", async () => {
+  const p = await open([group("mc", "/w/mc", [task("a1", "Running", "running", {
+    prs: [pr(12, "open", { checks: "passing" }), pr(3, "merged", { repo: "herdr" }), pr(4, "closed"), pr(5, null, { repo: "" })],
+  })])]);
+  const icons = p.trace.filter(([name]) => name === "svg").map(([, path]) => path);
+  assert.deepEqual(icons, ["pr-open.svg", "pr-merged.svg", "pr-closed.svg", "pr-open.svg"].map((file) => ICON_DIR + file),
+    "a state the daemon could not tell draws the open mark");
+  const texts = p.texts();
+  for (const text of ["mc #12", "checks passing", "herdr #3", "merged", "mc #4", "closed", "#5"]) assert.ok(texts.includes(text), text);
+  assert.deepEqual(p.drawn.filter((id) => id.startsWith("pr-")), ["pr-a1-0", "pr-a1-1", "pr-a1-2", "pr-a1-3"]);
+});
+
+test("every icon the Sessions mod draws ships beside its code", async () => {
+  const p = await open([group("mc", "/w/mc", [runTask("a1", "Failed", "failed", { prs: [pr(1, "open"), pr(2, "merged"), pr(3, "closed")] })])]);
+  const drawn = new Set(p.trace.filter(([name]) => name === "svg").map(([, path]) => String(path)));
+  assert.ok(drawn.has(ICON_DIR + "arrow-down.svg"), "the unfolded pipeline draws its arrows");
+  for (const path of drawn) {
+    assert.ok(path.startsWith(ICON_DIR), path);
+    assert.ok(sessions.files?.[path.slice(ICON_DIR.length)]?.startsWith("<svg"), `${path} is shipped`);
+  }
+});
+
+test("a click on a pull request opens it in the browser and not the session; only a web link is opened", async () => {
+  const p = await open([group("mc", "/w/mc", [task("a1", "Running", "running", {
+    sessions: [session("s1", { terminal: "t7" })],
+    prs: [pr(12, "open"), pr(13, "open", { url: "file:///etc/hosts" })],
+  })])]);
+  p.handlers.get("pr-a1-0")!({}, p.cx);
+  p.handlers.get("pr-a1-1")!({}, p.cx);
+  assert.deepEqual(p.execs.filter((argv) => argv[0] === "open"), [["open", "https://github.com/o/mc/pull/12"]]);
+  assert.deepEqual(p.ran, [], "the session's terminal is not focused");
+});
+
+test("a healthy run is one folded line; a click unfolds the round meter and the stages, and the fold is remembered", async () => {
+  const shared = new Map<string, unknown>();
+  const p = await open([group("mc", "/w/mc", [runTask("a1")])], { shared });
+  assert.ok(p.texts().includes("no-mistakes · Round 2 of 3 · Review (2/3)"));
+  assert.equal(p.drawn.includes("pipeline-a1"), false);
+
+  p.handlers.get("fold-a1")!({}, p.cx);
+  p.render();
+  assert.ok(p.drawn.includes("pipeline-a1"));
+  assert.ok(p.texts().includes("Round 2 of 3"));
+  assert.deepEqual(p.drawn.filter((id) => id.startsWith("pip-a1-")), ["pip-a1-0", "pip-a1-1", "pip-a1-2"]);
+  assert.deepEqual(p.drawn.filter((id) => id.startsWith("arrow-a1-")), ["arrow-a1-1", "arrow-a1-2"], "an arrow joins each stage to the next");
+  const texts = p.texts();
+  assert.ok(["✓", "2", "3"].every((glyph) => texts.includes(glyph)), "a passed stage is ticked, the others numbered");
+
+  shared.delete(SHARED.tree);
+  const again = await open([group("mc", "/w/mc", [runTask("a1")])], { shared });
+  assert.ok(again.drawn.includes("pipeline-a1"), "the panel remembers the fold");
+});
+
+test("a run that fails or needs you unfolds by itself, even where it was folded while healthy", () => {
+  const { helpers } = loadPanel(sessions);
+  const failing = runTask("a1", "Failed", "failed", { stages: [{ ...STAGES[0], tone: "failed" }] });
+  const healthy = runTask("a1");
+  assert.equal(helpers.isUnfolded({}, healthy), false);
+  assert.equal(helpers.isUnfolded({}, failing), true);
+  assert.equal(helpers.isUnfolded({ "a1:calm": false }, failing), true, "a fold made while healthy does not hide a failure");
+  assert.equal(helpers.isUnfolded({ "a1:look": false }, failing), false, "the person can fold it again");
+  assert.equal(helpers.isUnfolded({ "a1:calm": true }, healthy), true);
+  assert.deepEqual(helpers.foldsFromStorage("not json"), {});
+});
+
+test("the round meter and the folded line count rounds as the dashboard does", () => {
+  const { helpers } = loadPanel(sessions);
+  assert.deepEqual(helpers.roundPips({ current: 2, total: 3 }), ["spent", "current", "left"]);
+  assert.deepEqual(helpers.roundPips({ current: 1, total: 1 }), ["current"]);
+  assert.equal(helpers.roundsLabel({ current: 0, total: 3 }), "", "nothing before the first submission");
+  assert.equal(helpers.roundsLabel(null), "");
+  const settled = [{ name: "A", tone: "passed", current: false }, { name: "B", tone: "stopped", current: false }];
+  assert.equal(helpers.stageSummary(settled), "1/2 passed");
+  assert.equal(helpers.pipelineSummary(task("x", "Running", "running", { stages: settled })), "1/2 passed");
+  assert.deepEqual(STAGES.map((stage, i) => helpers.stageGlyph(stage, i)), ["✓", "2", "3"]);
+  assert.equal(helpers.stageGlyph({ tone: "failed" }, 0), "✕");
+  assert.equal(helpers.stageGlyph({ tone: "stopped" }, 0), "↺");
+});
+
+test("resting on a stage peeks at its steps, a press pins them, and a press outside lets go", async () => {
+  const p = await open([group("mc", "/w/mc", [runTask("a1", "Failed", "failed")])]);
+  const pop = "stage-pop-a1-1";
+  assert.equal(popoverOpen(p, pop), false);
+  const texts = p.texts();
+  for (const text of ["Stage 2 of 3", "Security reviewer", "Running", "Carried from round 1", "Passed in round 1, so it was not run again."]) {
+    assert.ok(texts.includes(text), text);
+  }
+  assert.ok(texts.includes("No steps reported for this stage."), "a stage with no steps says so");
+
+  p.hovers.get("stage-a1-1")!(true, p.cx);
+  p.render();
+  assert.equal(popoverOpen(p, pop), true, "a hover peeks");
+  p.hovers.get("stage-a1-1")!(false, p.cx);
+  p.render();
+  assert.equal(popoverOpen(p, pop), false, "leaving ends the peek");
+
+  p.hovers.get("stage-a1-1")!(true, p.cx);
+  p.openChanges.get(pop)!(false, p.cx); // the press on a peeking stage, which the popover reports as a close
+  p.hovers.get("stage-a1-1")!(false, p.cx);
+  p.render();
+  assert.equal(popoverOpen(p, pop), true, "a press pins it past the pointer leaving");
+  p.openChanges.get(pop)!(false, p.cx);
+  p.render();
+  assert.equal(popoverOpen(p, pop), false, "a press outside lets go");
+
+  p.openChanges.get(pop)!(true, p.cx);
+  p.render();
+  assert.equal(popoverOpen(p, pop), true, "a press on a closed stage pins it");
+});
+
+test("a stage overlay's state follows enter, leave, open and close", () => {
+  const { helpers } = loadPanel(sessions);
+  assert.deepEqual(helpers.overlayAfter({ peek: null, pinned: null }, "a", "enter"), { peek: "a", pinned: null });
+  assert.deepEqual(helpers.overlayAfter({ peek: "a", pinned: null }, "a", "close"), { peek: "a", pinned: "a" });
+  assert.deepEqual(helpers.overlayAfter({ peek: "a", pinned: "a" }, "a", "close"), { peek: null, pinned: null }, "a press on a pinned stage closes it");
+  assert.deepEqual(helpers.overlayAfter({ peek: "b", pinned: "a" }, "a", "close"), { peek: "b", pinned: null }, "letting go of one leaves another's peek");
+  assert.deepEqual(helpers.overlayAfter({ peek: "b", pinned: null }, "a", "leave"), { peek: "b", pinned: null });
 });

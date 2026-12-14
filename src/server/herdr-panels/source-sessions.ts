@@ -1,14 +1,29 @@
 /**
  * The Sessions mod: the selected daemon's work in three tabs (Running, Backlog, Residents), read
  * from the tree the Status mod keeps in Herdr's shared state. A row leads with its harness icon and
- * a state dot, then the title and a state pill, then one muted line of facts. A click jumps to the
- * task's terminal, or opens the dashboard when the task has none; nothing pops up on hover. The
- * Residents tab lists the running residents (with their next run) above the ones available to run,
- * each with a green Run that calls `mctl resident start`.
+ * a state dot, then the title and a state pill, then one muted line of facts. A click there jumps to
+ * the task's terminal, or opens the dashboard when the task has none. Under it, one line per pull
+ * request the task opened (a click opens it in the browser), then its after-work run: a folded
+ * summary that unfolds into the round meter and a vertical pipeline of stages, each of which peeks
+ * at its steps on hover and pins them on a press. The Residents tab lists the running residents
+ * (with their next run) above the ones available to run, each with a green Run that calls
+ * `mctl resident start`.
  * Plain JavaScript in a raw string; no backticks and no template placeholders.
  */
 
-export const SESSIONS_IMPORTS = 'import { View, div, image } from "gpui-kit";\nimport { v_flex, h_flex } from "gpui-base";';
+export const SESSIONS_IMPORTS = 'import { View, div, image, svg } from "gpui-kit";\nimport { v_flex, h_flex, Popover } from "gpui-base";';
+
+/**
+ * The icons the mod draws with `svg`, written beside its code: tinted by the text colour, so one
+ * file serves every theme. The pull-request marks follow GitHub's shapes; the arrow joins stages.
+ */
+const ICON = `xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"`;
+export const SESSIONS_FILES: Readonly<Record<string, string>> = {
+  "pr-open.svg": `<svg ${ICON}><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M6 7.5v9"/><path d="M18 16.5V9a3 3 0 0 0-3-3h-4"/><path d="M13 3l-3 3 3 3"/></svg>\n`,
+  "pr-merged.svg": `<svg ${ICON}><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M6 7.5v9"/><path d="M6 7.5c0 3 2.5 4.5 5.5 4.5h4"/></svg>\n`,
+  "pr-closed.svg": `<svg ${ICON}><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M6 7.5v9"/><path d="M18 11v5.5"/><path d="M15.5 3.5l5 5M20.5 3.5l-5 5"/></svg>\n`,
+  "arrow-down.svg": `<svg ${ICON}><path d="M12 4v15"/><path d="M7 14l5 5 5-5"/></svg>\n`,
+};
 
 export const SESSIONS_JS = String.raw`
 // ---- Pure decisions
@@ -117,6 +132,118 @@ function tabFromStorage(raw) {
   return TABS.some((tab) => tab.id === raw) ? raw : DEFAULT_TAB;
 }
 
+// ---- Pull requests
+
+// The icons beside this mod's code (SESSIONS_FILES), one per state. A state the daemon could not
+// tell (an older daemon's) draws the open mark in a dim colour.
+const ICON_DIR = "mods/mission-control-sessions/";
+const PR_ICONS = { open: "pr-open.svg", merged: "pr-merged.svg", closed: "pr-closed.svg" };
+const prIconOf = (pr) => ICON_DIR + (PR_ICONS[pr.state] || PR_ICONS.open);
+
+// GitHub's colours for the states: green open, purple merged, red closed.
+function prColor(t, state) {
+  if (state === "open") return t.ansi2 || t.done;
+  if (state === "merged") return t.ansi5 || t.accent;
+  if (state === "closed") return t.blocked;
+  return t.dim;
+}
+
+const prLabel = (pr) => (pr.repo ? pr.repo + " " : "") + "#" + pr.number;
+
+// In the stage tones, so one colour rule draws both.
+const PR_CHECKS = {
+  passing: { text: "checks passing", tone: "passed" },
+  failing: { text: "checks failing", tone: "failed" },
+  pending: { text: "checks running", tone: "running" },
+};
+
+// The word at a pull request's end: its CI while it can still merge, else what became of it.
+function prTrailing(pr) {
+  if (pr.state === "merged" || pr.state === "closed") return { text: pr.state, tone: "waiting" };
+  return PR_CHECKS[pr.checks] || null;
+}
+
+// Only a web link is handed to the system opener.
+const isWebLink = (url) => /^https?:[/][/]/.test(url || "");
+
+// ---- The after-work pipeline
+
+// A run needs a look when a stage failed or the task waits on the person: its pipeline unfolds.
+const runNeedsLook = (task) => needsYouMark(task) || task.stages.some((stage) => stage.tone === "failed");
+
+// "Round 2 of 3", or nothing before the first submission.
+function roundsLabel(rounds) {
+  if (!rounds || rounds.current < 1) return "";
+  return "Round " + rounds.current + " of " + rounds.total;
+}
+
+// Where the run is: the stage it is on and its place, else how many stages passed.
+function stageSummary(stages) {
+  const at = stages.findIndex((stage) => stage.current);
+  if (at >= 0) return stages[at].name + " (" + (at + 1) + "/" + stages.length + ")";
+  return stages.filter((stage) => stage.tone === "passed").length + "/" + stages.length + " passed";
+}
+
+// The folded line: the Workflow, its round and where it is.
+function pipelineSummary(task) {
+  return [task.workflow, roundsLabel(task.rounds), stageSummary(task.stages)].filter(Boolean).join(" · ");
+}
+
+// One pip per round the run may take: those spent, the one it is on, those left.
+function roundPips(rounds) {
+  const pips = [];
+  for (let round = 1; round <= rounds.total; round += 1) {
+    pips.push(round < rounds.current ? "spent" : round === rounds.current ? "current" : "left");
+  }
+  return pips;
+}
+
+// What a stage's circle carries: a tick once passed, a cross where it failed, a loop where it was
+// carried from an earlier round, else its number.
+function stageGlyph(stage, index) {
+  if (stage.tone === "passed") return "✓";
+  if (stage.tone === "failed") return "✕";
+  if (stage.tone === "stopped") return "↺";
+  return String(index + 1);
+}
+
+// A stage or step tone in the theme's colours; waiting and carried are quiet.
+function stageColor(t, tone) {
+  return { passed: t.done, running: t.working, failed: t.blocked }[tone] || t.dim;
+}
+
+// A fold is remembered per task and per whether its run needs a look, so a run that starts failing
+// unfolds by itself even where the person folded it while it was healthy.
+const foldKey = (task) => task.id + (runNeedsLook(task) ? ":look" : ":calm");
+
+function isUnfolded(folds, task) {
+  const saved = folds[foldKey(task)];
+  return typeof saved === "boolean" ? saved : runNeedsLook(task);
+}
+
+function foldsFromStorage(raw) {
+  try {
+    const value = JSON.parse(raw || "{}");
+    return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  } catch (_e) {
+    return {};
+  }
+}
+
+// The stage overlay: resting the pointer on a stage peeks at it and leaving ends the peek; a press
+// pins it until a press outside or Escape. The popover reports its own changes as "open" and
+// "close", and a press on a stage that is only peeking reads as a close, so that one pins it.
+function overlayAfter(state, key, event) {
+  if (event === "enter") return { peek: key, pinned: state.pinned };
+  if (event === "leave") return { peek: state.peek === key ? null : state.peek, pinned: state.pinned };
+  if (event === "open") return { peek: state.peek, pinned: key };
+  if (state.pinned === key) return { peek: state.peek === key ? null : state.peek, pinned: null };
+  if (state.peek === key) return { peek: state.peek, pinned: key };
+  return state;
+}
+
+const overlayShows = (state, key) => state.pinned === key || state.peek === key;
+
 // ---- The view
 
 export default class MissionControlSessions extends View {
@@ -125,6 +252,8 @@ export default class MissionControlSessions extends View {
     this.tab = tabFromStorage(localStorage.getItem("tab"));
     // The "launch a resident" list that New resident opens in place of the tab's rows.
     this.picking = false;
+    this.folds = foldsFromStorage(localStorage.getItem("folds"));
+    this.overlay = { peek: null, pinned: null };
     if (checking()) return;
     cx.spawn(async (cx) => {
       this.profiles = await loadProfiles();
@@ -173,29 +302,130 @@ export default class MissionControlSessions extends View {
     });
   }
 
-  // An after-work run's stages as a chain of dots: filled once passed, ringed where the run is,
-  // hollow ahead of it, a cross where it failed; a stage carried from an earlier round is dim.
-  // A stage keeps its dot and name together, so the chain wraps between stages, never inside one.
-  pipeline(t, task) {
-    const colours = { passed: t.done, running: t.working, failed: t.blocked };
-    const glyphs = { passed: "●", running: "◉", failed: "✕", stopped: "●", waiting: "○" };
-    const items = [];
-    task.stages.forEach((stage, i) => {
-      if (i > 0) items.push(div().flex_none().text_color(t.border).child("─"));
-      const colour = colours[stage.tone] || t.dim;
-      items.push(h_flex().id("stage-" + task.id + "-" + i).flex_none().gap(3).items_center()
-        .child(div().text_color(colour).child(stage.current ? "◉" : glyphs[stage.tone] || "○"))
-        .child(div().text_color(stage.current ? t.foreground : t.dim).child(stage.name)));
-    });
-    return h_flex().flex_wrap().gap(4).items_center().pt(2).text_size(11).children(items);
+  toggleFold(cx, task) {
+    const next = !isUnfolded(this.folds, task);
+    this.folds = Object.assign({}, this.folds, { [foldKey(task)]: next });
+    localStorage.setItem("folds", JSON.stringify(this.folds));
+    cx.notify();
   }
 
-  // The harness icon with its state dot at the corner. A harness with no shipped icon gets a dot.
+  overlayEvent(cx, key, event) {
+    this.overlay = overlayAfter(this.overlay, key, event);
+    cx.notify();
+  }
+
+  openPr(pr) {
+    if (!isWebLink(pr.url)) return;
+    exec("open", [pr.url]).catch(() => notify({ title: "Couldn't open the pull request", body: pr.url, level: "warning" }));
+  }
+
+  // One pull request: its state's mark, its repository and number, and its CI or what became of it.
+  prRow(t, task, pr, i) {
+    const trailing = prTrailing(pr);
+    return h_flex().id("pr-" + task.id + "-" + i).h(22).px(4).gap(6).flex_none().items_center().rounded(6).cursor_pointer()
+      .accessibility_label("Open pull request " + prLabel(pr) + " in the browser")
+      .hover((s) => s.bg(t.hover))
+      .on_click(() => this.openPr(pr))
+      .child(svg(prIconOf(pr)).size(13).flex_none().text_color(prColor(t, pr.state)))
+      .child(div().min_w(0).truncate().text_size(11.5).text_color(t.foreground).child(prLabel(pr)))
+      .when(Boolean(trailing), (el) => el.child(div().flex_none().text_size(11).text_color(stageColor(t, trailing.tone)).child(trailing.text)));
+  }
+
+  // The folded line, which a click unfolds into the round meter and the pipeline.
+  pipelineHead(t, task, open) {
+    return h_flex().id("fold-" + task.id).h(22).px(4).gap(6).flex_none().items_center().rounded(6).cursor_pointer()
+      .accessibility_label((open ? "Fold" : "Unfold") + " the after-work pipeline")
+      .hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => this.toggleFold(cx, task))
+      .child(div().w(10).flex_none().text_size(10).text_color(t.dim).child(open ? "▾" : "▸"))
+      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(runNeedsLook(task) ? t.blocked : t.dim).child(pipelineSummary(task)));
+  }
+
+  // The repair budget: "Round 2 of 3" and a pip per round, spent filled, current ringed, left hollow.
+  roundMeter(t, task) {
+    const ring = runNeedsLook(task) ? t.blocked : t.working;
+    return h_flex().id("rounds-" + task.id).h(20).px(4).gap(8).flex_none().items_center().text_size(11).text_color(t.dim)
+      .child(div().child(roundsLabel(task.rounds)))
+      .child(h_flex().gap(4).items_center().children(roundPips(task.rounds).map((pip, i) =>
+        div().id("pip-" + task.id + "-" + i).size(8).flex_none().rounded(4)
+          .when(pip === "spent", (el) => el.bg(t.dim))
+          .when(pip === "current", (el) => el.border_2().border_color(ring))
+          .when(pip === "left", (el) => el.border_1().border_color(t.border)))));
+  }
+
+  // A stage's circle: filled once it passed or failed, ringed in colour while it runs, hollow ahead.
+  stageCircle(t, stage, index) {
+    const color = stage.tone === "waiting" ? t.border : stageColor(t, stage.tone);
+    const filled = stage.tone === "passed" || stage.tone === "failed";
+    return div().size(22).flex_none().flex().items_center().justify_center().rounded(11).border_2().border_color(color)
+      .bg(filled ? color : t.surface)
+      .text_size(11).font_semibold().text_color(filled ? t.background : stage.tone === "waiting" ? t.dim : color)
+      .child(stageGlyph(stage, index));
+  }
+
+  // The arrow from one stage down to the next, green once the stage above it passed.
+  stageArrow(t, task, above, i) {
+    return h_flex().id("arrow-" + task.id + "-" + i).h(16).flex_none()
+      .child(div().w(22).flex_none().flex().justify_center()
+        .child(svg(ICON_DIR + "arrow-down.svg").size(14).text_color(above.tone === "passed" ? t.done : t.dim)));
+  }
+
+  // What a stage's overlay lists: each step's dot, name and status, and why when it was skipped.
+  stageCard(t, task, stage, i) {
+    const steps = (Array.isArray(stage.steps) ? stage.steps : []).map((step, n) =>
+      h_flex().id("step-" + task.id + "-" + i + "-" + n).gap(8).items_start()
+        .child(div().size(8).mt(5).flex_none().rounded(4).bg(stageColor(t, step.tone)))
+        .child(v_flex().flex_1().min_w(0)
+          .child(h_flex().gap(8).items_start()
+            .child(div().flex_1().min_w(0).whitespace_normal().text_size(12).text_color(t.foreground).child(step.name))
+            .child(div().flex_none().text_size(11).text_color(stageColor(t, step.tone)).child(step.label)))
+          .when(Boolean(step.reason), (el) => el.child(div().whitespace_normal().text_size(11).text_color(t.dim).child(step.reason)))));
+    return v_flex().id("stage-card-" + task.id + "-" + i).w(280).p(12).gap(8).rounded(8).border_1().border_color(t.border)
+      .bg(t.popover || t.raised || t.surface)
+      .child(v_flex().gap(2)
+        .child(div().text_size(11).text_color(t.dim).child("Stage " + (i + 1) + " of " + task.stages.length))
+        .child(div().whitespace_normal().text_size(13).font_medium().text_color(t.foreground).child(stage.name)))
+      .children(steps.length > 0 ? steps : [div().text_size(11.5).text_color(t.dim).child("No steps reported for this stage.")]);
+  }
+
+  // One stage: its circle and name, a trigger for the overlay of its steps.
+  stageRow(t, task, stage, i) {
+    const key = task.id + ":" + i;
+    const trigger = h_flex().id("stage-" + task.id + "-" + i).h(26).pr(6).gap(8).flex_none().items_center().rounded(6).cursor_pointer()
+      .accessibility_label("Stage " + (i + 1) + ", " + stage.name + ": show its steps")
+      .hover((s) => s.bg(t.hover))
+      .on_hover((hovered, cx) => this.overlayEvent(cx, key, hovered ? "enter" : "leave"))
+      .child(this.stageCircle(t, stage, i))
+      .child(div().flex_1().min_w(0).truncate().text_size(12)
+        .when(stage.current, (el) => el.font_medium())
+        .text_color(stage.current ? t.foreground : t.dim).child(stage.name))
+      .when(stage.tone === "stopped", (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("carried")));
+    return Popover.new("stage-pop-" + task.id + "-" + i)
+      .open(overlayShows(this.overlay, key))
+      .on_open_change((open, cx) => this.overlayEvent(cx, key, open ? "open" : "close"))
+      .anchor("top_left")
+      .trigger(trigger)
+      .content(this.stageCard(t, task, stage, i));
+  }
+
+  // The unfolded run: the round meter, then each stage joined to the next by an arrow.
+  pipeline(t, task) {
+    const items = [];
+    if (task.rounds && task.rounds.current > 0) items.push(this.roundMeter(t, task));
+    task.stages.forEach((stage, i) => {
+      if (i > 0) items.push(this.stageArrow(t, task, task.stages[i - 1], i));
+      items.push(this.stageRow(t, task, stage, i));
+    });
+    return v_flex().id("pipeline-" + task.id).pl(4).pt(2).children(items);
+  }
+
+  // The harness icon with its state dot at the lower corner, ringed in the panel's colour so it
+  // sits beside the icon rather than over it. A harness with no shipped icon gets a dot.
   badge(t, key, agent, color) {
     const path = iconOf(agent);
-    return div().id("icon-" + key).relative().size(20).flex_none().mt(1)
-      .child(path ? image(path).size(18) : div().size(18).flex_none().items_center().text_color(t.dim).child("●"))
-      .child(div().absolute().bottom(0).right(0).size(8).rounded(4).border_1().border_color(t.surface).bg(color));
+    return div().id("icon-" + key).relative().size(24).flex_none()
+      .child(path ? image(path).size(18) : div().size(18).flex_none().text_color(t.dim).child("●"))
+      .child(div().absolute().bottom(0).right(0).size(10).rounded(5).border_2().border_color(t.surface).bg(color));
   }
 
   // A small outlined word at a row's right end.
@@ -204,31 +434,33 @@ export default class MissionControlSessions extends View {
   }
 
   // A row: an accent edge when it waits on the person, the harness icon with its state dot, the
-  // title, one muted line of facts and, for a run with stages, the stage chain.
+  // title and one muted line of facts, which a click opens. Below them, its pull requests and, for a
+  // run with stages, the folded pipeline. The edge runs the row's whole height.
   row(t, entry, tree) {
     const task = entry.task;
     const needs = needsYouMark(task);
     const pill = pillOf(task);
-    return h_flex()
-      .id("task-" + task.id)
-      .pr(8)
-      .py(6)
-      .gap(8)
-      .flex_none()
-      .rounded(8)
-      .items_start()
-      .cursor_pointer()
+    const prs = Array.isArray(task.prs) ? task.prs : [];
+    const hasPipeline = task.stages.length > 0;
+    const unfolded = hasPipeline && isUnfolded(this.folds, task);
+    const head = h_flex().id("task-" + task.id).py(4).pr(4).gap(8).items_start().rounded(8).cursor_pointer()
       .hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => this.open(cx, task, tree))
-      .child(div().id("edge-" + task.id).w(3).h(30).flex_none().rounded(2).bg(needs ? t.blocked : t.surface))
       .child(this.badge(t, task.id, task.agent, statusColor(t, task.status)))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(h_flex().gap(8).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(13).font_medium().text_color(t.foreground).child(task.title))
           .when(Boolean(pill), (el) => el.child(this.pill(t, (pill.attention ? "needs-" : "state-") + task.id, pill.text,
             pill.attention ? t.blocked : statusColor(t, task.status)))))
-        .child(div().truncate().text_size(11.5).text_color(t.dim).child(placeOf(entry, Date.now())))
-        .when(task.stages.length > 0, (el) => el.child(this.pipeline(t, task))));
+        .child(div().truncate().text_size(11.5).text_color(t.dim).child(placeOf(entry, Date.now()))));
+    return h_flex().id("row-" + task.id).pr(8).py(2).gap(5).flex_none().items_stretch()
+      .child(div().id("edge-" + task.id).w(3).flex_none().rounded(2).bg(needs ? t.blocked : t.surface))
+      .child(v_flex().flex_1().min_w(0)
+        .child(head)
+        .when(prs.length > 0 || hasPipeline, (el) => el.child(v_flex().id("details-" + task.id).pl(28).pb(4).gap(1)
+          .children(prs.map((pr, i) => this.prRow(t, task, pr, i)))
+          .when(hasPipeline, (inner) => inner.child(this.pipelineHead(t, task, unfolded)))
+          .when(unfolded, (inner) => inner.child(this.pipeline(t, task))))));
   }
 
   // A running resident: its harness icon, its name with a state pill, and its model with the next run.

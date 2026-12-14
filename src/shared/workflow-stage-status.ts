@@ -28,7 +28,7 @@ import type {
   StagePipeline,
   StageSessionActionNames,
 } from "./workflow-stages.ts";
-import { checkLabel, projectStages, stageMembers, stageName } from "./workflow-stages.ts";
+import { checkLabel, nodeLabel, projectStages, stageMembers, stageName } from "./workflow-stages.ts";
 
 /**
  * What each stage of a workflow run's current round is doing, as one status per member and one
@@ -828,6 +828,8 @@ export function checkOutcomeOf(
 /** One member of one stage in the round being read, with every fact its status was decided from. */
 export interface StageWalkMember {
   member: StageMember | SessionActionStageMember;
+  /** What a person calls the member: its persona, command or action, or what is missing. */
+  name: string;
   /** The member's graph node, or undefined when the version no longer holds it. */
   node: StageNode | undefined;
   /** The newest attempt on the member in the round being read. */
@@ -880,6 +882,22 @@ export function stageMemberStatus(
 }
 
 /**
+ * A member's name: its node's label, else what the version no longer holds. The dashboard's
+ * ladder and the Herdr app's stage overlay both read it from the walk.
+ */
+function memberName(
+  graph: NonNullable<WorkflowRunDetail["version"]>["graph"],
+  member: StageMember | SessionActionStageMember,
+  node: StageNode | undefined,
+  personaNames: StagePersonaNames,
+  actionNames: StageSessionActionNames,
+): string {
+  if (node) return nodeLabel(graph, node, personaNames, actionNames);
+  if (member.kind === "check") return checkLabel(member.slot);
+  return member.kind === "session_action" ? "Missing session action" : "Missing persona";
+}
+
+/**
  * The latest round's stages, each member's status and each stage's fold.
  *
  * Null when there is nothing to walk: no published version, a graph that does not project into
@@ -919,9 +937,11 @@ export function walkWorkflowStages(detail: WorkflowRunDetail): StageWalk | null 
       const actionState = member.kind === "session_action" && attempt
         ? sessionActionProgress(attempt)
         : null;
+      const node = nodeId ? nodes.get(nodeId) : undefined;
       return {
         member,
-        node: nodeId ? nodes.get(nodeId) : undefined,
+        name: memberName(graph, member, node, personaNames, actionNames),
+        node,
         attempt,
         carried,
         outcome,
@@ -955,9 +975,19 @@ export interface WorkflowStageProgressMember {
   tone: PipelineStatusTone;
 }
 
-/** A run's stages as one tone each, and which of them the run is on. */
+/** One member of a stage, as a surface with room for a line per member lists it. */
+export interface WorkflowStageStep {
+  name: string;
+  tone: PipelineStatusTone;
+  /** The status in words: "Passed", "Running", "Carried from round 1". */
+  label: string;
+  /** Why it was skipped or needs more context, or null when the label says it all. */
+  reason: string | null;
+}
+
+/** A run's stages as one tone each, with their members, and which of them the run is on. */
 export interface WorkflowStageProgress {
-  stages: Array<{ name: string; tone: PipelineStatusTone; members: WorkflowStageProgressMember[] }>;
+  stages: Array<{ name: string; tone: PipelineStatusTone; members: WorkflowStageProgressMember[]; steps: WorkflowStageStep[] }>;
   /**
    * The stage the run is on: the first that failed or is running, else the first still waiting
    * to run, else null once every stage has resolved. A stage carried from an earlier round, or
@@ -990,14 +1020,6 @@ const MEMBER_KINDS: Record<StageWalkMember["member"]["kind"], WorkflowStageMembe
   session_action: "action",
 };
 
-function memberName(walk: StageWalk, { member }: StageWalkMember): string {
-  if (member.kind === "check") return checkLabel(member.slot);
-  if (member.kind === "session_action") {
-    return walk.actionNames.find((action) => action.id === member.sessionActionId)?.name
-      ?? "Missing session action";
-  }
-  return walk.personaNames.find((persona) => persona.id === member.personaId)?.name ?? "Missing persona";
-}
 
 /** The latest round's stages for a surface with room for one segment per stage. */
 export function workflowStageProgress(detail: WorkflowRunDetail): WorkflowStageProgress | null {
@@ -1016,10 +1038,16 @@ export function workflowStageProgress(detail: WorkflowRunDetail): WorkflowStageP
       name: stage.name,
       tone: progressTone(stage.status),
       members: stage.members.map((member) => ({
-        name: memberName(walk, member),
+        name: member.name,
         kind: MEMBER_KINDS[member.member.kind],
         // A cancelled attempt can no longer run, so it is `stopped`, not a `waiting` one that will.
         tone: member.raw === "cancelled" ? "stopped" : progressTone(member.status),
+      })),
+      steps: stage.members.map(({ name, status }) => ({
+        name,
+        tone: status.tone,
+        label: status.label,
+        reason: status.tooltip ?? null,
       })),
     })),
     current: (active ?? next)?.index ?? null,

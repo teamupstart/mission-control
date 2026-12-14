@@ -2,7 +2,7 @@ import { PANEL_MODS } from "./names.ts";
 import { HERDR_IMPORT, SHARED_JS } from "./source-shared.ts";
 import { INBOX_IMPORTS, INBOX_JS } from "./source-inbox.ts";
 import { NEW_TASK_IMPORTS, NEW_TASK_JS } from "./source-new-task.ts";
-import { SESSIONS_IMPORTS, SESSIONS_JS } from "./source-sessions.ts";
+import { SESSIONS_FILES, SESSIONS_IMPORTS, SESSIONS_JS } from "./source-sessions.ts";
 import { STATUS_IMPORTS, STATUS_JS } from "./source-status.ts";
 
 /**
@@ -19,6 +19,8 @@ export interface PanelMod {
   name: string;
   modJson: string;
   main: string;
+  /** Other files written beside `main.js` (icons the mod draws), by file name. */
+  files?: Readonly<Record<string, string>>;
 }
 
 const compose = (title: string, imports: string, body: string): string =>
@@ -39,6 +41,7 @@ export function panelMods(): PanelMod[] {
       name: PANEL_MODS.sessions,
       modJson: modJson("Mission Control Sessions"),
       main: compose("Mission Control's Sessions panel: tasks by section; a click jumps to the terminal.", SESSIONS_IMPORTS, SESSIONS_JS),
+      files: SESSIONS_FILES,
     },
     {
       name: PANEL_MODS.status,

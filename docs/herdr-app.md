@@ -72,10 +72,29 @@ Running shows an accent dot while something waits on you, and the panel opens on
 A row leads with its harness's icon (Herdr's own `icons/claude.svg`, `codex.svg`, `gemini.svg` and
 `pi.svg`) with a state dot, then the title with one pill at the right, then one muted line:
 repository, branch, time running and cost. The pill is `working` or `idle` while a task runs, and
-`needs you`, `blocked` or `failed` in its place when the person owes it attention. A click focuses
-the task's Herdr terminal, or opens it through `mctl herdr open`. A task with no session to show,
-such as every task on a daemon older than the Herdr routes, opens the dashboard. Nothing appears on
-hover.
+`needs you`, `blocked` or `failed` in its place when the person owes it attention. A click on the
+title or that line focuses the task's Herdr terminal, or opens it through `mctl herdr open`. A task
+with no session to show, such as every task on a daemon older than the Herdr routes, opens the
+dashboard.
+
+Under that, the row lists every pull request the task opened, the primary repository's first, then
+each attached repository's. A line has the state's mark (open, merged or closed, GitHub's shapes and
+colours), `repo #number` and, while the pull request is open, its CI ("checks passing", "checks
+failing", "checks running"). A merged or closed pull request says so instead. A click opens it in the
+browser and leaves the terminal alone. The tree's `prs` come from the inbox item's `prs`, which the
+daemon reads from the task's per-repository records and the session's live state. An older daemon
+sends only `pr`, which is listed without a state.
+
+A task with an after-work run then shows one folded line: the Workflow, "Round 2 of 3" and the
+stage it is on ("Review (2/4)"). A click unfolds it into the round meter (a pip per round the run may
+take: spent filled, current ringed, the rest hollow, counted as the dashboard's meter counts them)
+and a vertical pipeline: one circle per stage, joined by arrows, ticked once it passed, crossed where
+it failed, ringed while it runs, numbered ahead and marked `↺ carried` when an earlier round's pass
+stands. The fold is kept per task, and a run that fails or waits on you unfolds by itself even where
+it was folded while healthy. Resting the pointer on a stage peeks at its steps and a press pins
+them until a press outside or Escape. The overlay lists each reviewer, check or session action with
+its status, and the reason when it was skipped. Steps are the dashboard ladder's own members
+(`walkWorkflowStages`), so the two name and colour them alike.
 
 The Residents tab lists the residents with a live run first (a `working`, `idle` or `paused` pill,
 the model and "next run in 12m"), then the ones available to run, each with a green **Run**. Run,

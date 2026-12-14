@@ -43,7 +43,7 @@ export interface LoadOptions {
 export const APP_HOME = "/home/herdr-app";
 
 const PARAMS = [
-  "View", "div", "image", "v_flex", "h_flex", "InputState", "Input", "TextareaState", "Textarea", "TextView",
+  "View", "div", "image", "svg", "Popover", "v_flex", "h_flex", "InputState", "Input", "TextareaState", "Textarea", "TextView",
   "exec", "props", "theme", "notify", "playSound", "setBadge", "run", "focused", "shared", "setShared",
   "appHome", "readTextFile", "window", "openOverlay", "closeOverlay", "checking", "nextCommand", "home", "localStorage",
 ];
@@ -64,12 +64,17 @@ export function loadPanel(mod: PanelMod, options: LoadOptions = {}) {
   const drawn: string[] = [];
   const trace: Array<[string, unknown]> = [];
   const handlers = new Map<string, (event: unknown, cx: Cx) => void>();
+  /** `on_hover` and a popover's `on_open_change`, by the id they were drawn under. */
+  const hovers = new Map<string, (hovered: boolean, cx: Cx) => void>();
+  const openChanges = new Map<string, (open: boolean, cx: Cx) => void>();
   const keyHandlers: Array<(event: unknown, cx: Cx) => void> = [];
   let currentId = "";
   const chain: unknown = new Proxy(function () {}, {
     get: (_target, name) => {
       if (name === "id") return (id: string) => ((currentId = id), drawn.push(id), trace.push(["id", id]), chain);
       if (name === "on_click") return (fn: (event: unknown, cx: Cx) => void) => (handlers.set(currentId, fn), chain);
+      if (name === "on_hover") return (fn: (hovered: boolean, cx: Cx) => void) => (hovers.set(currentId, fn), chain);
+      if (name === "on_open_change") return (fn: (open: boolean, cx: Cx) => void) => (openChanges.set(currentId, fn), chain);
       if (name === "on_key_down") return (fn: (event: unknown, cx: Cx) => void) => (keyHandlers.push(fn), chain);
       if (name === "when") return (on: unknown, fn: (el: unknown) => unknown) => (on ? fn(chain) : chain);
       if (name === "children") return (items: unknown[]) => (trace.push(["children", items.length]), chain);
@@ -130,7 +135,10 @@ export function loadPanel(mod: PanelMod, options: LoadOptions = {}) {
 
   const stubs: Record<string, unknown> = {
     View: class {},
-    div: chain, image: (path: string) => (trace.push(["image", path]), chain), v_flex: chain, h_flex: chain, Input: { new: () => chain }, Textarea: { new: () => chain },
+    div: chain, image: (path: string) => (trace.push(["image", path]), chain),
+    svg: (path: string) => (trace.push(["svg", path]), chain),
+    Popover: { new: (id: string) => ((currentId = id), drawn.push(id), trace.push(["id", id]), chain) },
+    v_flex: chain, h_flex: chain, Input: { new: () => chain }, Textarea: { new: () => chain },
     InputState: { new: (o?: { placeholder?: string }) => makeField(o?.placeholder) },
     TextareaState: { new: (o?: { placeholder?: string }) => makeField(o?.placeholder) },
     TextView: { markdown: (id: string, text: string) => (trace.push(["markdown", text]), drawn.push(id), chain) },
@@ -170,7 +178,7 @@ export function loadPanel(mod: PanelMod, options: LoadOptions = {}) {
   return {
     mod: instance,
     helpers: loaded.helpers,
-    cx, store, drawn, trace, handlers, keyHandlers, ran, execs, notified, sounds, badges, overlays, closed, afters, intervals, fields,
+    cx, store, drawn, trace, handlers, hovers, openChanges, keyHandlers, ran, execs, notified, sounds, badges, overlays, closed, afters, intervals, fields,
     get notifies() { return notifies; },
     setVisible: (value: boolean) => void (visible = value),
     setCwd: (value: string | null) => void (cwd = value),
@@ -183,6 +191,8 @@ export function loadPanel(mod: PanelMod, options: LoadOptions = {}) {
       drawn.length = 0;
       trace.length = 0;
       handlers.clear();
+      hovers.clear();
+      openChanges.clear();
       keyHandlers.length = 0;
       instance.render(cx);
     },

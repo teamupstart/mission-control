@@ -6,8 +6,10 @@ import type {
   HerdrTree,
   HerdrTreeGroup,
   HerdrTreeNeed,
+  HerdrTreePullRequest,
   HerdrTreeResident,
   HerdrTreeRequest,
+  HerdrTreeRounds,
   HerdrTreeSession,
   HerdrTreeStage,
   HerdrTreeStatus,
@@ -126,7 +128,34 @@ export function afterWorkLine(item: HomeDispatchInboxItem): string {
 export function taskStages(item: HomeDispatchInboxItem): HerdrTreeStage[] {
   const run = item.run;
   if (!run?.stages) return [];
-  return run.stages.map((stage, index) => ({ name: stage.name, tone: stage.tone, current: index === run.stageIndex }));
+  return run.stages.map((stage, index) => ({
+    name: stage.name,
+    tone: stage.tone,
+    current: index === run.stageIndex,
+    steps: stage.steps ?? [],
+  }));
+}
+
+/**
+ * The after-work run's place in its repair budget, as the dashboard's round meter counts it: round
+ * 1 is the first submission and the run allows its repair rounds plus that one.
+ */
+export function taskRounds(item: HomeDispatchInboxItem): HerdrTreeRounds | null {
+  const run = item.run;
+  if (!run) return null;
+  return { current: run.step ?? 0, total: (run.of ?? 0) + 1 };
+}
+
+/**
+ * The pull requests a row lists. An older daemon sends only the primary's, without its state, so
+ * that one is listed as unknown rather than not at all.
+ */
+export function taskPullRequests(item: HomeDispatchInboxItem): HerdrTreePullRequest[] {
+  if (item.prs) {
+    return item.prs.map((pr) => ({ number: pr.number, url: pr.url, repo: pr.repoName, state: pr.state, checks: pr.checks }));
+  }
+  if (!item.pr) return [];
+  return [{ number: item.pr.number, url: item.pr.url, repo: item.repoName ?? "", state: null, checks: item.pr.checks }];
 }
 
 /** What a session is to its task, as its row names it. */
@@ -259,6 +288,9 @@ export function buildHerdrTree(
       line: taskLine(item),
       afterWork: afterWorkLine(item),
       stages: taskStages(item),
+      workflow: item.run?.slug || null,
+      rounds: taskRounds(item),
+      prs: taskPullRequests(item),
       label,
       status: taskStatus(item, label, live),
       state: item.state,

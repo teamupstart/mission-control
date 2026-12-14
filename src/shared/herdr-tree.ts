@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { HOME_DISPATCH_STAGE_TONES, InboxStateSchema } from "./home-dispatch.ts";
+import { HOME_DISPATCH_PR_STATES, HOME_DISPATCH_STAGE_TONES, InboxStateSchema } from "./home-dispatch.ts";
 import { RESIDENT_ROSTER_STATUSES } from "./home-dispatch-resident-profiles.ts";
 import { AGENT_TYPES, TASK_KINDS } from "./types.ts";
 
@@ -53,6 +53,40 @@ export const HERDR_TASK_LABELS = ["Running", "Ready", "Backlog", "Needs you", "B
 export const HerdrTaskLabelSchema = z.enum(HERDR_TASK_LABELS);
 export type HerdrTaskLabel = z.infer<typeof HerdrTaskLabelSchema>;
 
+/** One member of a stage (a reviewer, a check, a session action), as the stage overlay lists it. */
+export const HerdrTreeStepSchema = z.object({
+  name: z.string(),
+  tone: z.enum(HOME_DISPATCH_STAGE_TONES),
+  /** The status in words: "Passed", "Running", "Carried from round 1". */
+  label: z.string(),
+  /** Why it was skipped or needs more context, or null when the label says it all. */
+  reason: z.string().nullable(),
+});
+export type HerdrTreeStep = z.infer<typeof HerdrTreeStepSchema>;
+
+/** One pull request a task opened, as a Sessions row lists it. */
+export const HerdrTreePullRequestSchema = z.object({
+  number: z.number().int().nonnegative(),
+  url: z.string(),
+  /** The repository's short name; empty when the task has no repository. */
+  repo: z.string(),
+  /** Null while unknown (a daemon too old to say, or a URL the task only finished with). */
+  state: z.enum(HOME_DISPATCH_PR_STATES).nullable(),
+  /** The CI rollup while the pull request is open, else null. */
+  checks: z.enum(["pending", "passing", "failing"]).nullable(),
+});
+export type HerdrTreePullRequest = z.infer<typeof HerdrTreePullRequestSchema>;
+
+/**
+ * Where an after-work run is in its repair budget: round 1 is the first submission, and a run has
+ * at most `total` rounds (its repair rounds plus the first). `current` is 0 before the first.
+ */
+export const HerdrTreeRoundsSchema = z.object({
+  current: z.number().int().nonnegative(),
+  total: z.number().int().positive(),
+});
+export type HerdrTreeRounds = z.infer<typeof HerdrTreeRoundsSchema>;
+
 /** One stage of a task's after-work run, as the row's pipeline draws it. */
 export const HerdrTreeStageSchema = z.object({
   name: z.string(),
@@ -60,6 +94,8 @@ export const HerdrTreeStageSchema = z.object({
   tone: z.enum(HOME_DISPATCH_STAGE_TONES),
   /** Whether the run is on this stage now. */
   current: z.boolean(),
+  /** The stage's members in order; empty when the daemon is too old to send them. */
+  steps: z.array(HerdrTreeStepSchema),
 });
 export type HerdrTreeStage = z.infer<typeof HerdrTreeStageSchema>;
 
@@ -72,6 +108,12 @@ export const HerdrTreeTaskSchema = z.object({
   afterWork: z.string(),
   /** The after-work run's stages in order; empty until a run with a stage list starts. */
   stages: z.array(HerdrTreeStageSchema),
+  /** The after-work Workflow's name, or null when the task has no run. */
+  workflow: z.string().nullable(),
+  /** The run's repair rounds, or null when the task has no run. */
+  rounds: HerdrTreeRoundsSchema.nullable(),
+  /** Every pull request the task opened, the primary repository's first. */
+  prs: z.array(HerdrTreePullRequestSchema),
   label: HerdrTaskLabelSchema,
   /** The label's colour, in the Herdr app's status words. */
   status: HerdrTreeStatusSchema,

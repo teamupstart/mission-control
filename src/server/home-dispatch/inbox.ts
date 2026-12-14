@@ -7,6 +7,7 @@ import {
   type HomeDispatchGlobal,
   type HomeDispatchInbox,
   type HomeDispatchInboxItem,
+  type HomeDispatchPullRequest,
   type InboxState,
 } from "@shared/home-dispatch.ts";
 import { inboxStateFor, needsYouOrder, runBlockedReason, workflowSlug } from "@shared/home-dispatch-inbox.ts";
@@ -18,6 +19,7 @@ import { sessionModelLabel } from "@shared/model.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { taskHasRepository } from "@shared/task.ts";
+import { taskRepoPrSummaries } from "@shared/task-repos.ts";
 import type { ResidentProfile, ResidentRunSummary } from "@shared/residents.ts";
 import { TASK_KINDS, type ReviewItem, type Session, type Task, type TaskKind } from "@shared/types.ts";
 import { workflowRoundFigures, workflowRunIsOpen, workflowRunWaitsOnOperator, type WorkflowBindingSummary, type WorkflowRunSummary } from "@shared/workflow.ts";
@@ -333,13 +335,70 @@ function retroBlock(session: Session | undefined, run: WorkflowRunSummary | unde
   return reasons ? { retro: { reasons, because: retroReasonWords(reasons) } } : {};
 }
 
+const PR_NUMBER = /\/pull\/(\d+)(?:[/?#].*)?$/;
+
+function prNumberOf(url: string): number | null {
+  const match = PR_NUMBER.exec(url);
+  return match ? Number(match[1]) : null;
+}
+
+/** A recorded pull-request state in the inbox's words; anything else is unknown. */
+function prStateOf(raw: string | null | undefined): HomeDispatchPullRequest["state"] {
+  return raw === "open" || raw === "merged" || raw === "closed" ? raw : null;
+}
+
+/**
+ * The primary repository's pull request: the live session's, else the URL the task finished with.
+ * Its state and checks are known only from the session that watches it.
+ */
+function primaryPr(task: Task, session: Session | undefined) {
+  if (session?.prUrl) {
+    return { url: session.prUrl, state: prStateOf(session.prState), checks: session.prChecks ?? null };
+  }
+  const url = task.outcomeUrl && prNumberOf(task.outcomeUrl) !== null ? task.outcomeUrl : null;
+  return { url, state: null, checks: null };
+}
+
+/**
+ * Every pull request the task opened, the primary first, then each attached repository's. A
+ * repository with no pull request yet is left out. CI checks are reported only while one is open,
+ * read from the session card's live per-repository feedback.
+ */
+export function prList(task: Task, session: Session | undefined): HomeDispatchPullRequest[] {
+  const primary = primaryPr(task, session);
+  const repos = taskRepoPrSummaries(
+    task,
+    { prUrl: primary.url, prState: primary.state, mergedAt: null },
+    (repoRoot) => session?.task?.repoPrs.find((repo) => repo.repoRoot === repoRoot)?.feedback ?? null,
+  );
+  const rows = repos.length > 0
+    ? repos.map((repo) => ({
+      url: repo.prUrl,
+      repoRoot: repo.repoRoot,
+      state: repo.primary ? primary.state : prStateOf(repo.prState),
+      checks: repo.primary ? primary.checks : repo.feedback?.prChecks ?? null,
+    }))
+    : [{ ...primary, repoRoot: task.repoRoot }];
+  return rows.flatMap((row) => {
+    const number = row.url ? prNumberOf(row.url) : null;
+    if (!row.url || number === null) return [];
+    return [{
+      number,
+      url: row.url,
+      repoName: row.repoRoot ? basename(row.repoRoot) : "",
+      state: row.state,
+      checks: row.state === "open" || row.state === null ? row.checks : null,
+    }];
+  });
+}
+
 function prBlock(task: Task, session: Session | undefined): HomeDispatchInboxItem["pr"] {
   if (session?.prUrl && session.prNumber !== null) {
     return { number: session.prNumber, url: session.prUrl, checks: session.prChecks ?? null };
   }
   const url = task.outcomeUrl;
-  const match = url ? /\/pull\/(\d+)(?:[/?#].*)?$/.exec(url) : null;
-  return url && match ? { number: Number(match[1]), url, checks: null } : undefined;
+  const number = url ? prNumberOf(url) : null;
+  return url && number !== null ? { number, url, checks: null } : undefined;
 }
 
 /** Backlog positions: the enabled backlog in the operator's order, ranked tasks first. */
@@ -538,6 +597,7 @@ export function buildInbox(
     const subagents = subagentCountsFor(session);
     const model = session ? sessionModelLabel(session) : null;
     const pr = prBlock(task, session);
+    const prs = inBacklog ? [] : prList(task, session);
     const shaping = shapingOf(task);
     // Voice's name for the worker, only while voice is on (the dashboard's `spokenNames` rule).
     const callSign = featureEnabled(VOICE_FLAG) ? sessionCallSign({ task: { kind: task.kind, callSign: answeringCallSign(task) ?? undefined } }) : null;
@@ -565,6 +625,7 @@ export function buildInbox(
       runtime: session?.runtime ?? null,
       ...(model ? { model } : {}),
       ...(pr ? { pr } : {}),
+      ...(prs.length > 0 ? { prs } : {}),
       ...(run ? { run: runBlock(deps, run) } : {}),
       ...(waiting ? { workflow: { workflowId: waiting.workflowId, slug: workflowSlug(waiting.workflowName), version: waiting.workflowVersion, state: "waiting" as const } } : {}),
       ...(history ? { history } : {}),

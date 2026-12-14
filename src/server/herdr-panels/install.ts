@@ -204,6 +204,7 @@ export function installHerdrPanels(deps: HerdrPanelsDeps): HerdrPanelsInstall {
     for (const mod of deps.panelMods()) {
       writeIfChanged(join(home, "mods", mod.name, "mod.json"), mod.modJson);
       writeIfChanged(join(home, "mods", mod.name, "main.js"), mod.main);
+      for (const [name, text] of Object.entries(mod.files ?? {})) writeIfChanged(join(home, "mods", mod.name, name), text);
       installed.push(`mods/${mod.name}`);
     }
   } catch (error) {

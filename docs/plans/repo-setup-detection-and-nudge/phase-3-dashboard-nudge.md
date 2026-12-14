@@ -34,7 +34,7 @@ Not here: any server or shared contract change (phases 1 and 2 own them), the re
 - Settings > Dispatch is `src/web/components/DispatchSettingsPanel.tsx` (category `dispatch` in `src/shared/settings-registry.ts`). The never list is operational state read from `GET /api/repos/setup/never`, not a `mission_settings` setting, so the setting-onboarding contract does not apply. Confirm the settings inventory tests agree.
 - Copy is phase 1's `repoSetupCopy` and `repoSetupReceipt`. The words in plan 4.7 must not be used.
 - `useFeatureFlag(REPO_SETUP_FLAG_ID)` gates every piece. With the flag off, nothing renders and nothing is fetched.
-- E2E rules: no `data-testid`, select by role and label, fake agents only (`e2e/README.md`). Most cases use a fixture with no GitHub remote, so phase 2's lookup is skipped. The refusal cases use a second fixture whose `origin` is a github.com URL, with a fake `gh` on the daemon's `PATH` (added beside the fake agents if the harness lacks one) that answers from a file the spec writes, so the spec controls what the lookup sees at filing and at launch.
+- E2E rules: no `data-testid`, select by role and label, fake agents only (`e2e/README.md`). Refusal cases use a fixture with a github.com `origin` and a fake `gh` on the daemon's `PATH` (added beside the fake agents if needed) that answers from a file the spec writes, for filing and launch; the rest use a fixture with no GitHub remote, so the lookup is skipped.
 
 ## 5. Implementation steps
 
@@ -43,7 +43,7 @@ Not here: any server or shared contract change (phases 1 and 2 own them), the re
    - Follows every attached repository with the 250 ms debounce and aborted stale reads.
    - Renders one row per repository whose `prompt.show` is true, in a `dispatch-wait-note` styled block: the copy line, then the three buttons with Start as the primary.
    - "Not now" has the tooltip "Hide for 7 days".
-   - It rereads a repository's view on each `repo_setup_changed` for it: phase 1 emits it for choices, and phase 2 for every status change of a setup task, by its `repo_setup_tasks` row and never by label. Each read carries a generation; an event bumps it, and a read that returns with an older generation is dropped. So a launch refusal that arrives before or after the read that first names the task still leaves the note showing on every other open form.
+   - It rereads a repository's view on each `repo_setup_changed` for it: phase 1 emits it for choices, and phase 2 for every status change of a setup task, by its `repo_setup_tasks` row and never by label. Each read carries a generation; an event bumps it, and a read that returns with an older generation is dropped. So a launch refusal that arrives before or after the read that first names the task still leaves every other open form showing what the refreshed view says: the note returns when the failed task was the only reason it was hidden, and stays hidden (`task-open`) while another setup task is open.
    - Every visit shows it again until a choice is made (D2), so it keeps no per-window "already shown" state.
 3. **Choices.**
    - Start posts `start` and replaces the row with the answer's shared `receipt`, plus an Open link whenever the answer carries `task`. That covers a started task, a task filed but held in the backlog (the receipt names the hold), an existing setup task, and a task refused after filing.
@@ -76,7 +76,7 @@ Browser only. It consumes phase 1's routes and event and phase 2's `start`, and 
   - with none at filing and one at launch, Start shows the launch refusal (409 `open-pr` with `url` and `task`) with the task's Open link and the pull request link;
   - with the fake `gh` failing at launch, the 503 `unavailable` receipt shows the task's Open link and no pull request link; failing at filing, the 503 receipt has no link;
   - receipts with any link stay on click, and the linkless 503 hides on click;
-  - with two forms open on one repository, after the first form's setup task fails to launch, the first keeps its refusal receipt and no controls, and the second shows the note again without a reload; the same holds when the second form's read is held back (a delayed `GET /api/repos/setup` through `page.route`) until after the failure event, and when the task's `agent-setup` label was removed before it failed;
+  - with two forms open on one repository, after the first form's setup task fails to launch, the first keeps its refusal receipt and no controls, and the second shows the note again without a reload; when another setup task is open (the launch refused with `existing`), the first keeps its receipt and the second keeps the note hidden; the same holds when the second form's read is held back (a delayed `GET /api/repos/setup` through `page.route`) until after the failure event, and when the task's `agent-setup` label was removed before it failed;
   - this spec verifies the shared receipt rendering and dismissal rule; phase 2's route tests own each individual refusal response, `not-applicable` and `no-commits` included, which render through the linkless path checked above;
   - a set-up fixture, a plain directory and flag off show nothing.
 - `test/repo-setup-note.test.ts`, with `renderToStaticMarkup`: the row's markup for one, two and three reasons, and the receipt.
@@ -85,7 +85,7 @@ Browser only. It consumes phase 1's routes and event and phase 2's `start`, and 
 
 ## 8. Merge and exit criteria
 
-All exit criteria in plan section 6.3. Rebased onto phase 2 before merge.
+All exit criteria in plan section 6.3. Rebased onto phase 2 before merge. If this phase merges after phase 4, the cross-surface pass in `phased-plan.md` section 6 runs on this branch first and is recorded in this pull request.
 
 ## 9. Downstream handoff
 
@@ -95,4 +95,4 @@ Phase 4 renders the same copy and receipts from the same shared functions. Nothi
 
 - 2026-12-12, phasing: this phase starts on phase 1 and merges after phase 2, so D5's date holds while phase 2 is in review. The 503 "unavailable" receipt covers the interval.
 - 2026-12-12, phasing: the never list reads phase 1's `GET /api/repos/setup/never`, so this phase adds no route.
-- 2026-12-13, Plan Validation repair rounds 5 to 7 and 10 to 12, each recorded in `phased-plan.md` section 2: they changed section 4, steps 3 (receipts and their dismissal) and 7 (docs), and the spec cases in section 7. The steps above are the current text.
+- 2026-12-13, Plan Validation repair rounds 5 to 7 and 10 to 13, each recorded in `phased-plan.md` section 2: they changed section 4, steps 3 (receipts and their dismissal) and 7 (docs), and the spec cases in section 7. The steps above are the current text.

@@ -6,6 +6,7 @@ import { VoiceSpeechManager, type AnnouncementJob, type VoiceSynthesizer } from 
 import { CallHoldQueue, databaseCallHoldStore, memoryCallHoldStore, type CallHoldStore, type HeldLinePlayer } from "./call-holds.ts";
 import { speakerStore } from "./speakers.ts";
 import { TranscriptPreview } from "./transcript.ts";
+import { FormCaptures, type FormCaptureSubscriber, type FormDeadlineResult } from "./form-capture.ts";
 import { CaptureGrants } from "./capture-grants.ts";
 import { voiceProcessBirth } from "./process-birth.ts";
 import { watchCaptureProcess } from "./capture-process.ts";
@@ -50,6 +51,8 @@ import {
   type VoiceModelState,
   type VoiceShellReport,
   type VoiceState,
+  type VoiceFormActivity,
+  type VoiceFormCoverage,
 } from "@shared/voice.ts";
 import type { SpokenName } from "@shared/voice-names.ts";
 import { VOICE_CUSTOM_WORDS_FLAG, type VoiceListenerVocabulary } from "@shared/voice-custom-words.ts";
@@ -168,7 +171,7 @@ export class VoiceStateStore {
   private modeRevision = 0;
   private lastOverlayCaptions?: boolean;
   private overlaySettingsRevision = 0;
-  private hello: { at: number; ownerId: string | null; speechInstance?: string; captureProof?: { pid: number; offset: number }; hello: VoiceListenerHello } | null = null;
+  private hello: { at: number; ownerId: string | null; speechInstance?: string; captureProof?: { pid: number; offset: number }; hello: VoiceListenerHello; formActivity: boolean } | null = null;
   /** The latest hello refused for its protocol version, which the `listener` capability names. */
   private refused: { at: number; reason: string } | null = null;
   private report: { at: number; keyChangedHostUs: number | null; report: VoiceShellReport } | null = null;
@@ -181,7 +184,7 @@ export class VoiceStateStore {
    */
   private microphone: Partial<Record<VoiceMicrophoneReading["source"], { at: number; reading: VoiceMicrophoneReading }>> = {};
   private readonly listeners = new Set<(state: VoiceState) => void>();
-  private lastDirective?: { pushToTalkSession?: string; issuedAt?: number; holderRevision: string; speechKey: string; directive: VoiceListenerDirective; recipients: string; mode: VoiceState["mode"]; granted: boolean; press: number | null };
+  private lastDirective?: { pushToTalkSession?: string; issuedAt?: number; issuedHostUs?: number; holderRevision: string; speechKey: string; directive: VoiceListenerDirective; recipients: string; mode: VoiceState["mode"]; granted: boolean; press: number | null };
   private cancelWindowOpen = false;
   private timingRevision = 0;
   private releases = new Map<string, { issuedAt?: number; pressedAtUs: number; releasedAtUs: number; at: number; retryUtteranceId?: string }>();
@@ -463,6 +466,88 @@ export class VoiceStateStore {
 
   private preview?: TranscriptPreview;
 
+  private readonly formCaptures = new FormCaptures(() => this.hostNowUs(), (fn, ms) => this.schedule(fn, ms),
+    timer => (this.deps.clearTimer ?? clearTimeout)(timer as NodeJS.Timeout), () => this.publish());
+
+  subscribeFormCapture(receive: FormCaptureSubscriber) {
+    return this.formCaptures.subscribe(receive);
+  }
+
+  formCaptureCapability(): "activity" | "final-only" | "unavailable" {
+    const listener = this.captureListener();
+    return listener?.ownerId && listener.hello.microphone === "granted"
+      ? listener.formActivity ? "activity" : "final-only" : "unavailable";
+  }
+
+  private formCheckRevision() {
+    if (!this.formCaptures.active || this.formCaptureCapability() !== "activity") return;
+    const directive = this.directive();
+    // A desktop key snapshot is not a guarantee about earlier physical edges still in transit.
+    if (directive.capture && directive.captureRevision && this.lastDirective?.issuedHostUs !== undefined) return directive.captureRevision;
+  }
+
+  beginFormDeadlineCheck(deadlineUs: number): Promise<FormDeadlineResult> {
+    const revision = this.formCheckRevision();
+    const owner = this.captureListener()?.ownerId;
+    return owner && revision ? this.formCaptures.openCheck(owner, revision, deadlineUs) : Promise.resolve({ kind: "unavailable" });
+  }
+
+  formCaptureDirective(owner: string | undefined, offer = false) {
+    const stream = this.formCaptures.stream;
+    if (!stream || !this.ownsCapture(owner) || this.formCaptureCapability() !== "activity") return;
+    const check = this.formCaptures.pending(owner, this.formCheckRevision(), offer);
+    return { stream, ...(check && { check }) };
+  }
+
+  acknowledgeFormCoverage(owner: string | undefined, report: VoiceFormCoverage) {
+    return !!owner && this.ownsCapture(owner) && this.formCaptures.acknowledge(owner, this.formCheckRevision(), report);
+  }
+
+  private formRevision(submitted: string | undefined, directive = this.directive()) {
+    return directive.captureRevision && this.resolveCaptureRevision(submitted, directive) === directive.revision
+      ? directive.captureRevision : submitted;
+  }
+
+  reportFormActivity(owner: string | undefined, submitted: string | undefined, sample: VoiceFormActivity) {
+    if (!owner || !submitted || !this.ownsCapture(owner) || this.formCaptureCapability() !== "activity" ||
+        this.formCaptures.stream !== sample.stream || sample.atUs > this.hostNowUs()) return false;
+    const kind = this.speechCapture(submitted, sample.onsetUs, true);
+    if (!kind) return false;
+    const release = this.releasedCapture(submitted);
+    // A pause or preview dated outside the press cannot be delivered after the release.
+    if (release && !withinReleasedHold(sample.atUs, release)) return false;
+    const issued = this.lastDirective?.issuedHostUs;
+    const press = this.lastDirective?.press;
+    if (!release && kind !== "direct" && (issued === undefined || sample.onsetUs < Math.max(issued, press ?? 0))) return false;
+    const revision = this.formRevision(submitted)!;
+    return this.formCaptures.report(owner, revision, JSON.stringify([owner, revision, sample.onsetUs]), kind !== "current", sample);
+  }
+
+  invalidateFormCapture(revision: string | undefined, onsetUs?: number) {
+    if (this.formCaptures.active) this.formCaptures.invalidateRevision(this.formRevision(revision), onsetUs);
+  }
+
+  // Called only after the ordinary endpoint verifies the capture and (for a hold) the release.
+  finishFormCapture(owner: string | undefined, submitted: string | undefined, onsetUs: number | undefined,
+    utteranceId: string, text: string, release: ReleasedHold | undefined, formOnset?: string) {
+    if (!this.formCaptures.active || !owner || !this.ownsCapture(owner)) return false;
+    if (formOnset !== undefined && this.formCaptureCapability() === "activity") {
+      const parsed = Number(formOnset);
+      if (String(parsed) === formOnset && Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= this.hostNowUs() &&
+          (!release || withinReleasedHold(parsed, release))) onsetUs = parsed;
+    }
+    const revision = this.formRevision(submitted);
+    const id = JSON.stringify([owner, revision, onsetUs ?? utteranceId]);
+    return this.formCaptures.final(owner, revision, id, onsetUs, text, release !== undefined, this.formCaptureCapability() === "activity");
+  }
+
+  private reconcileFormCaptures() {
+    if (!this.formCaptures.active) return;
+    this.formCaptures.reconcile(this.captureListener()?.ownerId ?? undefined,
+      (revision, onset) => onset !== undefined && this.speechCapture(revision, onset, true) !== undefined,
+      this.formCheckRevision());
+  }
+
   private closedPreviewThroughUs = -1;
 
   private previewAllowed(preview: TranscriptPreview, directive: VoiceListenerDirective) {
@@ -635,8 +720,9 @@ export class VoiceStateStore {
     if (!sameInput || last?.directive.localHold?.grant !== localHold?.grant || !keyTransition || last?.speechKey !== speechKey || last?.granted !== granted ||
         last.recipients !== recipients) this.releases.clear();
     this.latestRelease = undefined;
+    const retainIssue = automatic && sameCapture || localHold && previousLocal;
     this.lastDirective = { pushToTalkSession: state.pushToTalkSession, holderRevision: randomUUID(), speechKey, directive, recipients, mode: state.mode, granted, press,
-      issuedAt: (automatic && sameCapture || localHold && previousLocal) ? last?.issuedAt : undefined };
+      issuedAt: retainIssue ? last?.issuedAt : undefined, issuedHostUs: retainIssue ? last?.issuedHostUs : undefined };
     return directive;
   }
 
@@ -787,6 +873,7 @@ export class VoiceStateStore {
       if (listener?.hello.reconcilesDirectOnsets) this.servedOnsetGrants++;
     }
     last.issuedAt = (this.deps.wallNow ?? Date.now)();
+    if (this.formCaptures.active || listener?.formActivity) last.issuedHostUs = this.hostNowUs();
     this.manager?.captureGranted(last.issuedAt);
   }
 
@@ -1093,7 +1180,7 @@ export class VoiceStateStore {
    * A granted listener can replace a helper still waiting for access. Once granted, only
    * that process can renew its lease until it reports denial or its heartbeat lapses.
    */
-  acceptHello(id: string | undefined, hello: VoiceListenerHello, speechInstance?: string, capturePid?: number): VoiceHelloResult {
+  acceptHello(id: string | undefined, hello: VoiceListenerHello, speechInstance?: string, capturePid?: number, formActivity = false): VoiceHelloResult {
     const at = this.deps.now();
     const live = this.captureListener();
     const ownerId = live?.ownerId;
@@ -1138,7 +1225,7 @@ export class VoiceStateStore {
     const captureProof = capturePid === undefined ? undefined :
       live?.ownerId === id && live.captureProof?.pid === capturePid ? live.captureProof :
       { pid: capturePid, offset: randomInt(1, 2 ** 48 - 1) };
-    this.hello = { at, ownerId: nextOwnerId, speechInstance, captureProof, hello };
+    this.hello = { at, ownerId: nextOwnerId, speechInstance, captureProof, hello, formActivity };
     this.refused = null;
     this.microphone.listener = { at, reading: { permission: hello.microphone, source: "listener" } };
     this.publish();
@@ -1289,6 +1376,7 @@ export class VoiceStateStore {
       }
     }
     const blocked = this.trackHoldBlock(state, computed);
+    this.reconcileFormCaptures();
     if (blocked) state.pushToTalkBlocked = blocked;
     else delete state.pushToTalkBlocked;
     for (const listener of Array.from(this.listeners)) {
@@ -1416,6 +1504,7 @@ export class VoiceStateStore {
 
   /** Drop every reading and timer. For a test's teardown and the daemon's shutdown. */
   reset(): void {
+    this.formCaptures.reset();
     for (const check of this.onsetChecks.values()) check.finish(false);
     this.preview = undefined;
     this.recorder = undefined;

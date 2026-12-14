@@ -2,9 +2,9 @@ import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
-import { OfflineRecognizer, Vad } from "sherpa-onnx-node";
+import { OfflineRecognizer } from "sherpa-onnx-node";
 import { playRecording } from "./playback.ts";
-import { recordingSegments, WINDOW } from "./segments.ts";
+import { sherpaRecordingSegments } from "./sherpa-recording.ts";
 import { readRecording } from "./recording.ts";
 import { loadVoiceHostClock } from "../server/voice/native-clock.ts";
 import { VOICE_MODELS, VOICE_TEST_MODEL, VoiceModelManifestSchema } from "../shared/voice-models.ts";
@@ -41,12 +41,6 @@ const recognizer = new OfflineRecognizer({
   decodingMethod: "modified_beam_search",
 });
 const detectorModel = modelFile("onnx/model.onnx");
-const createVad = (endOfSpeechMs: number) => new Vad({
-  // recordingSegments enforces the 30-second cap before Silero can shorten the selected pause.
-  sileroVad: { model: detectorModel, windowSize: WINDOW, minSilenceDuration: endOfSpeechMs / 1000,
-    minSpeechDuration: 0.15, maxSpeechDuration: 60 },
-  numThreads: 1, sampleRate: 16000,
-}, 60);
 
 const hostNowUs = loadVoiceHostClock(fileURLToPath(new URL("../native/state-lock.node", import.meta.url)));
 function decode(samples: Float32Array, roster: string[], words: VoiceListenerVocabulary = []) {
@@ -54,4 +48,5 @@ function decode(samples: Float32Array, roster: string[], words: VoiceListenerVoc
   stream.acceptWaveform({ samples, sampleRate: 16000 });
   return recognizer.decodeAsync(stream);
 }
-await playRecording(client, signal => recordingSegments(mono, createVad, signal, hostNowUs), decode, (samples, words) => decode(samples, [], words));
+await playRecording(client, signal => sherpaRecordingSegments(mono, detectorModel, signal, hostNowUs),
+  decode, (samples, words) => decode(samples, [], words));

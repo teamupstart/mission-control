@@ -2828,6 +2828,70 @@ Token routes live under `/voice/` and check `x-harness-token`, as the hook inges
   does not know are dropped rather than refused. When a shortcut trial fails, the desktop
   echoes its `pendingHotkeyId` in `hotkeyError.trialId`. Only a matching refusal ends that trial.
 
+### Form capture protocol
+
+The daemon has a private subscription for capture activity. It starts inactive and requires a
+subscriber before it asks a listener for activity. Capable listeners send
+`x-voice-form-capture: 1` on hello. The hello body stays compatible with older daemons.
+A capable listener starts reporting only when its directive includes a `formCapture.stream`
+ID. On the next directive poll, `formStream` echoes that ID, or an empty value if no stream
+was offered. A changed stream wakes the poll independently of capture authorization.
+The daemon can still expose authorized finals once to a subscriber for a legacy listener.
+It identifies those captures as final-only.
+
+`POST /voice/listener/form-activity?revision=…` accepts starts, pauses, cumulative words and
+invalidations from the current capture owner. Updates use the capture grant or revision and
+its first onset for identity. A start after a pause inside the same capture keeps that identity.
+The listener measures the 750 ms pause in classified PCM. The overlay preference, decoder
+latency and end-of-speech setting have their own clocks and rules. If ordinary capture ends
+sooner, the listener can still report a classified pause while final recognition is pending.
+The final settles any remaining speech. The daemon applies custom words to previews
+before it offers them to a subscriber. Swift dates each preview at the end of its PCM
+snapshot in monotonic host microseconds. Finals come through the existing utterance route and
+replace earlier text when recognition changes. A held pause carries no release authorization.
+The final must pass the same release and cutoff checks as ordinary dictation.
+Swift enrolls a held capture for private activity only before its first onset. A stream
+attached after that point receives the authorized final as final-only. A tap gap invalidates
+the existing private capture for the rest of the hold. Ordinary capture still decides
+which phrases can be joined and delivered at key-up.
+Both listeners let later captures publish their own previews while an earlier preview finishes.
+If Sherpa final recognition or upload fails, the started capture is invalidated.
+Sherpa limits how long an ordinary final waits for queued form reports. A start still
+waiting to be sent when a capture settles is dropped. If the ordinary final is delivered,
+the daemon marks it final-only. If an invalidation overtakes a start, the daemon remembers
+that identity through the capture timeout and refuses the late start.
+
+The private stream holds up to 64 capture identities with up to 16,384 characters of cumulative
+text per unresolved capture. It forgets final text after delivery. Drops, revocation,
+unsubscribe and timeout invalidate unresolved captures. Overflow invalidates the stream when
+it cannot make room by removing a terminal record. Form activity is ephemeral and travels
+only between the listener, daemon and subscriber.
+
+An Always-on deadline check binds a unique ID to the listener, live capture revision and host
+deadline in microseconds. Swift advances coverage on contiguous, classified microphone frames.
+Sherpa's development WAV path dates PCM when it enters the detector and waits for the 512 ms
+onset lookback to clear the deadline. A confirmed start uses the first window in Silero's
+confirmation interval, so earlier background audio above an amplitude threshold cannot date
+the start. Sherpa cannot prove live-microphone coverage or extrapolate
+past the recording. Both send an authenticated `form-coverage` acknowledgement only after
+earlier boundary reports have completed. Confirmation returns any reserved capture IDs whose
+speech started strictly before the deadline, even if recognition is still pending. A consumer
+waits for each reserved capture's authorized final or terminal invalidation before using its
+words. A confirmed empty set establishes quiet. An input gap, revoked capture, failed report or missing
+acknowledgement makes the affected coverage unavailable. Swift and Sherpa can resume activity
+and confirm a fresh deadline window after a refused report. If either listener's report queue fills,
+it sends an invalidation for the affected capture after draining the queue if its start may have
+reached the daemon. Sherpa withholds coverage while a discard is awaiting cleanup. Both listeners
+retry failed cleanup before a later check can confirm. A later
+onset can resume reporting on the same subscription. An acknowledgement must arrive before five
+seconds have elapsed past the deadline, even when the daemon's expiry callback has yet to run.
+When Sherpa receives overlapping checks, each retains its own deadline and acknowledgement.
+
+Direct and daemon-directed push-to-talk both support held activity and verified finals.
+Deadline checks for those modes return unavailable. The desktop hotkey callback and its reports
+can carry a delayed press or release, and currently provide no guarantee that all physical edges
+through a given timestamp have arrived. Ordinary message cancellation keeps its existing check.
+
 ### Desktop hotkey and microphone contention
 
 Choose the hotkey row in **Settings > Voice**, then press a chord. Escape cancels recording.

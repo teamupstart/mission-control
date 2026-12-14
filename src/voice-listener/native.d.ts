@@ -51,3 +51,7 @@ declare module "sherpa-onnx-node" {
     reset(): void;
   }
 }
+
+declare module "sherpa-onnx-node/vad.js" {
+  export { Vad } from "sherpa-onnx-node";
+}

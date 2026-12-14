@@ -38,6 +38,9 @@ import {
   VOICE_DICTATION_SEQ_HEADER,
   VOICE_DRAINING_REVISIONS_HEADER,
   VOICE_FOCUS_UNCONFIRMED_HEADER,
+  VOICE_FORM_CAPTURE_HEADER,
+  VOICE_FORM_CAPTURE_VERSION,
+  VOICE_FORM_ONSET_HEADER,
   VOICE_HOLD_BLOCK_TEXT,
   VOICE_HELD_REVISION_HEADER,
   VOICE_LISTENER_ID_HEADER,
@@ -48,6 +51,8 @@ import {
   VoiceUiConfigPatchSchema,
   TranscriptSampleSchema,
   VoiceConfigPatchSchema,
+  VoiceFormActivitySchema,
+  VoiceFormCoverageSchema,
   VoiceIndicatorSelectionSchema,
   VoiceListenerHelloSchema,
   VoiceMuteRequestSchema,
@@ -137,6 +142,7 @@ async function waitForPlaybackChange(store: VoiceStateStore, revision: number, s
 }
 
 function waitForDirective(store: VoiceStateStore, revision: string, signal: AbortSignal, instance?: string, owner?: string): Promise<void> {
+  const formStream = store.formCaptureDirective(owner)?.stream;
   return new Promise((resolve) => {
     const finish = () => {
       unsubscribe();
@@ -146,7 +152,9 @@ function waitForDirective(store: VoiceStateStore, revision: string, signal: Abor
     };
     const unsubscribe = store.onChange((state) => {
       const next = store.directiveFor(instance, state);
-      if (next.revision !== revision || (owner && store.pendingOnsetCheck(owner, next.localHold?.grant))) finish();
+      const form = store.formCaptureDirective(owner);
+      if (next.revision !== revision || form?.stream !== formStream || form?.check ||
+          (owner && store.pendingOnsetCheck(owner, next.localHold?.grant))) finish();
     });
     const timeout = setTimeout(finish, 25_000);
     signal.addEventListener("abort", finish, { once: true });
@@ -518,7 +526,10 @@ export function registerVoiceRoutes(
     const current = store.directiveFor(instance);
     const signal = c.req.raw.signal;
     const owner = c.req.header(VOICE_LISTENER_ID_HEADER);
-    if (c.req.query("revision") === current.revision && !store.pendingOnsetCheck(owner, current.localHold?.grant)) {
+    const form = store.formCaptureDirective(owner);
+    const knownFormStream = c.req.query("formStream");
+    if (c.req.query("revision") === current.revision && !store.pendingOnsetCheck(owner, current.localHold?.grant) &&
+        !form?.check && (knownFormStream === undefined || knownFormStream === (form?.stream ?? ""))) {
       await waitForDirective(store, current.revision, signal, instance, owner);
     }
     await next();
@@ -555,7 +566,8 @@ export function registerVoiceRoutes(
         c.header("x-voice-onset-deadline-us", String(check.deadlineUs));
       }
     }
-    return c.json(next);
+    const formCapture = c.req.raw.signal.aborted ? undefined : store.formCaptureDirective(c.req.header(VOICE_LISTENER_ID_HEADER), true);
+    return c.json(formCapture ? { ...next, formCapture } : next);
   });
   // The capture owner's dictation opened or settled, between directive polls. See `noteDictation`.
   app.post("/voice/listener/dictation", gate, limitBody, async c => {
@@ -572,6 +584,22 @@ export function registerVoiceRoutes(
     const parsed = await parseBody(c, z.object({ id: z.uuid(), reported: z.boolean() }).strict(), { strict: true });
     if (!parsed.ok) return parsed.res;
     return c.json({ accepted: store.acknowledgeOnsetCheck(c.req.header(VOICE_LISTENER_ID_HEADER), parsed.data.id, parsed.data.reported) });
+  });
+  app.post("/voice/listener/form-activity", gate, limitBody, async c => {
+    if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, VoiceFormActivitySchema);
+    if (!parsed.ok) return parsed.res;
+    const owner = c.req.header(VOICE_LISTENER_ID_HEADER);
+    const sample = parsed.data;
+    if (!featureEnabled(VOICE_FLAG) || !store.ownsCapture(owner)) return c.json({ accepted: false });
+    return c.json({ accepted: store.reportFormActivity(owner, c.req.query("revision"), sample.phase === "words"
+      ? { ...sample, text: correctHeardText(sample.text, store) } : sample) });
+  });
+  app.post("/voice/listener/form-coverage", gate, limitBody, async c => {
+    if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, VoiceFormCoverageSchema);
+    if (!parsed.ok) return parsed.res;
+    return c.json({ accepted: featureEnabled(VOICE_FLAG) && store.acknowledgeFormCoverage(c.req.header(VOICE_LISTENER_ID_HEADER), parsed.data) });
   });
   // Classify a native correction with the same roster rules as final routing, without accepting a capture.
   app.post("/voice/listener/inbox-rewrite", gate, limitBody, async c => {
@@ -601,7 +629,8 @@ export function registerVoiceRoutes(
     if (!parsed.ok) return parsed.res;
     const pid = z.coerce.number().int().positive().max(0x7fffffff).optional().safeParse(c.req.header(VOICE_CAPTURE_PID_HEADER));
     if (!pid.success) return c.json({ error: "invalid_capture_process" }, 400);
-    const result = store.acceptHello(c.req.header(VOICE_LISTENER_ID_HEADER), parsed.data, c.req.header(VOICE_INSTANCE_HEADER), pid.data);
+    const result = store.acceptHello(c.req.header(VOICE_LISTENER_ID_HEADER), parsed.data, c.req.header(VOICE_INSTANCE_HEADER), pid.data,
+      c.req.header(VOICE_FORM_CAPTURE_HEADER) === VOICE_FORM_CAPTURE_VERSION);
     if (!result.ok) {
       return c.json({ error: result.error, reason: result.reason, protocol: result.protocol }, result.error === "invalid_listener_id" ? 400 : result.error === "launch_unavailable" ? 503 : 409);
     }
@@ -791,6 +820,7 @@ export function registerVoiceUtteranceRoutes(
     if (phase === "capture-limit") {
       const accepted = authorized();
       if (accepted) router.captureLimit(key);
+      voiceStateStore.invalidateFormCapture(revision, speechStartUs);
       router.speechFinished(key);
       return c.json({ accepted });
     }
@@ -800,8 +830,10 @@ export function registerVoiceUtteranceRoutes(
       if (claimed) c.header("x-voice-dictation", "1");
       return c.json({ accepted: claimed });
     }
-    if (phase === "finish") router.speechFinished(key);
-    else {
+    if (phase === "finish") {
+      voiceStateStore.invalidateFormCapture(revision, speechStartUs);
+      router.speechFinished(key);
+    } else {
       const kind = capture();
       if (!kind) return c.json({ accepted: false });
       // Reserve a possible spoken cancel at receipt, before the focus round trip. A held capture
@@ -873,6 +905,7 @@ export function registerVoiceUtteranceRoutes(
     const { reason, released, holdMs, phrases } = parsed.data;
     const revision = c.req.query("revision");
     voiceStateStore.noteListenerOutcome(revision);
+    voiceStateStore.invalidateFormCapture(revision);
     console.warn(`[voice] listener dropped dictation reason=${reason} released=${released} holdMs=${holdMs} ` +
       `phrases=${phrases} revision=${logToken(revision)}`);
     if (!featureEnabled(VOICE_FLAG)) return c.json({ accepted: false });
@@ -969,6 +1002,11 @@ export function registerVoiceUtteranceRoutes(
       // Final correction and command classification use the same roster, after the focus wait.
       const state = voiceStateStore.routingState();
       const utterance = corrected(state);
+      const formOnset = c.req.header(VOICE_FORM_ONSET_HEADER);
+      if (state.backend === utterance.backend &&
+          voiceStateStore.finishFormCapture(owner, submitted, onsetUs, utterance.id, utterance.text, release, formOnset)) {
+        return c.json({ accepted: true });
+      }
       if (!heldBeforeRelease && onsetUs !== undefined) {
         voiceStateStore.reportTranscript(owner, submitted, { phase: "words", onset: onsetUs, text: utterance.text, final: true });
       }

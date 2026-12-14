@@ -13,13 +13,17 @@ import { voiceStateStore } from "../src/server/voice/state.ts";
 import { voiceModelManager } from "../src/server/voice/models.ts";
 import { setVoiceConfig } from "../src/server/voice/config.ts";
 import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "../src/server/voice/routes.ts";
-import { VOICE_CAPTURE_START_HEADER, VoiceShellReportSchema } from "../src/shared/voice.ts";
+import { VOICE_CAPTURE_START_HEADER, VoiceFormCoverageSchema, VoiceShellReportSchema } from "../src/shared/voice.ts";
 import { VOICE_TEST_MODEL } from "../src/shared/voice-models.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "../src/shared/voice-custom-words.ts";
 import { VoiceUtteranceSchema, type VoiceUtterance } from "../src/shared/voice-routing.ts";
 import { stateDir, tokenPath } from "../src/shared/harness-runtime.mjs";
 import { voiceTestModel } from "./helpers/voice-test-model.ts";
 import { voiceHostTimeUs } from "../src/server/voice/host-clock.ts";
+import type { FormCaptureUpdate } from "../src/server/voice/form-capture.ts";
+import { ListenerClient } from "../src/voice-listener/client.ts";
+import { playRecording } from "../src/voice-listener/playback.ts";
+import { WINDOW } from "../src/voice-listener/segments.ts";
 import { tempDirAsync } from "./temp-root.mjs";
 
 const run = promisify(execFile);
@@ -432,5 +436,85 @@ test("the published sherpa addon transcribes a recording through the listener an
     const boosted = messages[0]!;
     assert.equal(normalize(boosted.text), "steve check the build");
     t.diagnostic(JSON.stringify({ boosted: boosted.text }));
+  });
+  await t.test("published Sherpa reports form pauses with the transcript hidden and settles one final", async t => {
+    voiceStateStore.reset();
+    setVoiceConfig({ showTranscript: false, endOfSpeechMs: 5000 });
+    const updates: FormCaptureUpdate[] = [];
+    t.after(voiceStateStore.subscribeFormCapture(update => { updates.push(update); return update.phase === "final"; }));
+    const before = deliveries.length;
+    const messages = await playPhrases("form-capture.wav", phrase, silence(750), phrase, silence(750), phrase);
+    assert.equal(messages.length, 1);
+    assert.equal(deliveries.length, before);
+    assert.equal(voiceStateStore.state().transcript, undefined);
+    const boundaries = updates.filter(update => update.phase !== "words");
+    assert.deepEqual(boundaries.slice(0, 5).map(update => update.phase), ["start", "pause", "start", "pause", "start"]);
+    assert.equal(boundaries.at(-1)?.phase, "final");
+    assert.equal(new Set(boundaries.map(update => update.id)).size, 1);
+    assert.equal(normalize(boundaries.at(-1)!.text!).match(/check the build/g)?.length, 3);
+  });
+  await t.test("the production Sherpa detector reserves only speech beginning before the deadline over steady background", async t => {
+    const { Vad } = await import("sherpa-onnx-node/vad.js");
+    const { sherpaRecordingSegments } = await import("../src/voice-listener/sherpa-recording.ts");
+    const entry = VOICE_TEST_MODEL.files.find(file => file.path.endsWith("/onnx/model.onnx"));
+    assert.ok(entry);
+    const detectorModel = join(model, entry.path);
+    const quietSamples = 96 * WINDOW;
+    const pcm = new Float32Array(quietSamples + phrase.length / 2 + 32 * WINDOW);
+    for (let i = 0; i < pcm.length; i++) pcm[i] = 0.008 * Math.sin(2 * Math.PI * 440 * i / 16_000);
+    for (let i = 0; i < phrase.length / 2; i++) pcm[quietSamples + i]! += phrase.readInt16LE(i * 2) / 32768;
+
+    // Independently locate the pinned model's first positive speech window.
+    // A 1 ms minimum needs the initial positive window, one confirming window,
+    // and the v5 overlap from one more input window.
+    const reference = new Vad({ sileroVad: { model: detectorModel, windowSize: WINDOW, minSilenceDuration: 0.75,
+      minSpeechDuration: 0.001, maxSpeechDuration: 60 }, numThreads: 1, sampleRate: 16_000 }, 60);
+    let onsetWindow = -1;
+    for (let i = 0; i * WINDOW < pcm.length; i++) {
+      reference.acceptWaveform(pcm.subarray(i * WINDOW, (i + 1) * WINDOW));
+      if (reference.isDetected()) { onsetWindow = i - 2; break; }
+    }
+    assert.ok(onsetWindow >= quietSamples / WINDOW, "Silero classifies the background before the recorded phrase as quiet");
+    const frameUs = 32_000;
+    const originUs = 10_000_000;
+    const onsetUs = originUs + (onsetWindow + 1) * frameUs;
+    for (const before of [true, false]) {
+      await t.test(before ? "onset one half-window before the deadline is reserved" : "onset one half-window after the deadline is excluded", async t => {
+        voiceStateStore.reset();
+        setVoiceConfig({ listeningMode: "always-on", showTranscript: false, endOfSpeechMs: 5000 });
+        let nowUs = originUs;
+        t.mock.method(voiceStateStore, "hostNowUs", () => nowUs);
+        const events: FormCaptureUpdate[] = [];
+        t.after(voiceStateStore.subscribeFormCapture(event => { events.push(event); }));
+        const deadlineUs = onsetUs + (before ? frameUs / 2 : -frameUs / 2);
+        let result: ReturnType<typeof voiceStateStore.beginFormDeadlineCheck> | undefined;
+        let polls = 0;
+        let acknowledged = 0;
+        const client = new ListenerClient("http://localhost", tokenPath(), async (url, init) => {
+          const route = new URL(url).pathname;
+          if (route === "/voice/listener/directive" && ++polls === 2) result = voiceStateStore.beginFormDeadlineCheck(deadlineUs);
+          const response = await app.request(url, init);
+          if (route === "/voice/listener/form-coverage") {
+            const report = VoiceFormCoverageSchema.parse(JSON.parse(String(init.body)));
+            assert.equal(report.deadlineUs, deadlineUs);
+            assert.ok(report.coverage && report.coverage.throughUs >= deadlineUs);
+            assert.deepEqual(await response.clone().json(), { accepted: true });
+            acknowledged++;
+          }
+          return response;
+        });
+        await playRecording(client, signal => sherpaRecordingSegments(pcm, detectorModel, signal, () => {
+          nowUs += frameUs;
+          return nowUs;
+        }), async () => ({ text: "Steve check the build", tokens: [], timestamps: [], durations: [] }));
+        assert.equal(acknowledged, 1);
+        const starts = events.filter(event => event.phase === "start");
+        assert.equal(starts.length, 1);
+        assert.equal(starts[0]?.onsetUs, onsetUs);
+        assert.ok(result);
+        assert.deepEqual(await result, { kind: "confirmed", captureIds: before ? [starts[0]?.id] : [] });
+        assert.equal(voiceStateStore.state().transcript, undefined);
+      });
+    }
   });
 });

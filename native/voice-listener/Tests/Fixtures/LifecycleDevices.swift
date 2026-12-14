@@ -51,28 +51,107 @@ struct Device: Encodable {
 final class Segment {
     let label: String
     let endedAt: Int64
-    let startedAtHostUs: Int64 = 125
+    let endedAtHostUs: Int64
+    let startedAtHostUs: Int64
     let speechStartHostUs: Int64
     /// The lifecycle fixture's phrases count as fully voiced: the first-preview hold never holds them.
     let voicedSamples = Int.max
     private let words: [(text: String, endMs: Int64)]
-    init(_ label: String, endedAt: Int64 = 1, onset: Int64 = 625, words: [(text: String, endMs: Int64)] = []) {
+    init(_ label: String, endedAt: Int64 = 1, endedAtHostUs: Int64? = nil, startedAtHostUs: Int64 = 125, onset: Int64 = 625,
+         words: [(text: String, endMs: Int64)] = []) {
         self.label = label
         self.endedAt = endedAt
+        self.endedAtHostUs = endedAtHostUs ?? endedAt * 1000
+        self.startedAtHostUs = startedAtHostUs
         self.words = words
         speechStartHostUs = onset
     }
     func through(_ release: Int64) -> Segment? {
         guard endedAt > release else { return self }
-        if words.isEmpty { return Segment(label + "-clipped", endedAt: release, onset: speechStartHostUs) }
+        if words.isEmpty {
+            return Segment(label + "-clipped", endedAt: release, startedAtHostUs: startedAtHostUs, onset: speechStartHostUs)
+        }
         let kept = words.filter { $0.endMs <= release }
         guard !kept.isEmpty else { return nil }
-        return Segment(kept.map(\.text).joined(separator: " "), endedAt: release, onset: speechStartHostUs, words: kept)
+        return Segment(kept.map(\.text).joined(separator: " "), endedAt: release, startedAtHostUs: startedAtHostUs,
+                       onset: speechStartHostUs, words: kept)
     }
     deinit { observe("released " + label) }
 }
 
 @MainActor final class Microphone {
+    private let selection: String
+    private let held: Bool
+    private let onSpeechStart: (Int64) -> Void
+    private var formFrames: Task<Void, Never>?
+
+    func installFormFeed(_ feed: FormAudioFeed?) {
+        if selection == "form-drain-hold" {
+            guard let feed, heldPhrases.isEmpty else { return }
+            let phrase = Segment("completed hold")
+            heldPhrases = [phrase]
+            onSpeechStart(phrase.speechStartHostUs)
+            let onset = phrase.speechStartHostUs
+            feed.frame(from: onset, through: onset + 20_000, voiceUs: onset, newOnsetUs: onset)
+            return
+        }
+        guard selection == "form-review" else { return }
+        formFrames?.cancel()
+        guard let feed, let directory = ProcessInfo.processInfo.environment["MISSION_VOICE_MODEL_DIR"] else { return }
+        let controls = URL(fileURLWithPath: directory)
+        formFrames = Task { [weak self] in
+            // Every frame ends between millisecond boundaries, as real microphone frames can.
+            var start = hostTimeUs() / 1000 * 1000 + 137
+            var onset = start + 1000
+            var firstFrame = true
+            var firstFinished = false
+            var second = false
+            while !Task.isCancelled, let self {
+                let end = start + 20_000
+                try? await Task.sleep(for: .microseconds(max(0, end - hostTimeUs())))
+                guard !Task.isCancelled else { return }
+                if firstFinished && !second {
+                    if !FileManager.default.fileExists(atPath: controls.appending(path: "resume-form-review").path) {
+                        feed.frame(from: start, through: end, voiceUs: nil, newOnsetUs: nil)
+                        start = end
+                        continue
+                    }
+                    second = true
+                    firstFrame = true
+                    onset = start + 1000
+                }
+                let endedAt = (end + 999) / 1000
+                let suffix = second ? "-second" : ""
+                if FileManager.default.fileExists(atPath: controls.appending(path: "finish-form-review" + suffix).path) {
+                    self.preview = nil
+                    feed.endPhrase()
+                    feed.frame(from: start, through: end, voiceUs: nil, newOnsetUs: nil)
+                    let fails = !second && FileManager.default.fileExists(atPath: controls.appending(path: "fail-form-review-final").path)
+                    self.source.yield(Segment(fails ? "undecodable" : "Steve ordinary final", endedAt: endedAt,
+                                              endedAtHostUs: end, onset: onset))
+                    if second { return }
+                    firstFinished = true
+                } else if (second || self.held) && FileManager.default.fileExists(atPath: controls.appending(path: "pause-form-review").path) {
+                    self.preview = nil
+                    feed.frame(from: start, through: end, voiceUs: nil, newOnsetUs: nil)
+                } else {
+                    if firstFrame { self.onSpeechStart(onset) }
+                    feed.frame(from: start, through: end, voiceUs: firstFrame ? onset : start, newOnsetUs: firstFrame ? onset : nil)
+                    firstFrame = false
+                    let corrected = FileManager.default.fileExists(atPath: controls.appending(path: "correct-form-review").path)
+                    let stalled = !second && FileManager.default.fileExists(atPath: controls.appending(path: "stall-form-review").path)
+                    let text = corrected ? "Steve corrected draft" : "Steve first draft"
+                    self.preview = Segment(stalled ? "Steve stalled draft" : text, endedAt: endedAt, endedAtHostUs: end,
+                                           startedAtHostUs: onset, onset: onset)
+                    if self.held {
+                        self.finalPhrase = Segment("Steve ordinary final", endedAt: endedAt, endedAtHostUs: end,
+                                                   startedAtHostUs: onset, onset: onset)
+                    }
+                }
+                start = end
+            }
+        }
+    }
     static var openings = 0
     private static weak var exclusiveOwner: Microphone?
     private let exclusive: Bool
@@ -92,6 +171,9 @@ final class Segment {
 
     init(selection: String, held: Bool, endOfSpeechMs: Int, limit: CaptureLimit, onSpeechStart: @escaping (Int64) -> Void,
          onSegmentDropped: @escaping SegmentDropped, onStopped: @escaping @MainActor (Microphone) -> Void) throws {
+        self.selection = selection
+        self.held = held
+        self.onSpeechStart = onSpeechStart
         exclusive = selection == "exclusive" || selection == "direct-exclusive"
         if exclusive, Self.exclusiveOwner?.isRunning == true {
             observe("overlapping microphones")
@@ -120,7 +202,9 @@ final class Segment {
             disruption = source
             source.resume()
         }
-        if held {
+        if selection == "form-review" {
+            // The form directive starts classified frames for this tap.
+        } else if held {
             if selection == "key-up-cutoff" {
                 let words: [(text: String, endMs: Int64)] = [("keep", 900), ("this", 1000), ("tail", 1001)]
                 finalPhrase = Segment(words.map(\.text).joined(separator: " "), endedAt: 1001, words: words)
@@ -143,6 +227,8 @@ final class Segment {
                 onSpeechStart(625)
             } else if selection == "no-speech-hold" {
                 nothingHeard = true
+            } else if selection == "form-drain-hold" {
+                // Speech starts when the private feed is installed.
             } else if selection == "partial-hold" {
                 let complete = Segment("completed hold")
                 heldPhrases = [complete]
@@ -212,11 +298,14 @@ final class Segment {
         observe("waiting for final input")
     }
 
-    // The lifecycle fixture has no PCM to preview; a hold decodes only at release.
-    var heldPreview: HeldPreview? { nil }
+    var heldPreview: HeldPreview? {
+        guard held, selection == "form-review", let preview else { return nil }
+        return HeldPreview(onset: preview.speechStartHostUs, completed: [], open: preview)
+    }
 
     @discardableResult func stop(releasedAt: Int64? = nil, handoff: Bool = false) -> [Segment] {
         disruption?.cancel()
+        formFrames?.cancel()
         let stoppedAtUs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000
         isRunning = false
         observe("microphone interval us \(openedAtUs) \(stoppedAtUs)")
@@ -292,6 +381,16 @@ struct FixtureUtterance: HoldTranscript {
 
     func transcribe(_ segment: Segment, boosting: Boosting?) async throws -> FixtureUtterance? {
         observe("decode " + segment.label)
+        if segment.label == "Steve stalled draft" {
+            try Data().write(to: directory.appending(path: "stalled-preview-started"))
+            // Simulate native inference returning even when its caller was cancelled.
+            try await Task {
+                while !FileManager.default.fileExists(atPath: directory.appending(path: "release-stalled-preview").path) {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+            }.value
+            try Data().write(to: directory.appending(path: "stalled-preview-finished"))
+        }
         if segment.label == "queued hold" {
             let gate = directory.appending(path: "decode-" + String(getpid()))
             // In-flight model inference can return a transcript after the capture task is cancelled.

@@ -54,10 +54,10 @@ test("a landed kill tells App, and a refused one does not", () => {
 test("a landed complete closes its detail too, and a refused one does not", () => {
   const modal = src("components/CompleteModal.tsx");
   assert.match(modal, /if \(!completed\.ok\)[\s\S]*?return;/, modal);
-  assert.match(modal,
-    /const killed = completed\.sessionClosureRequested\s*\? \{ ok: true \}\s*: await api\.kill\(session\.id\)/,
-    "daemon-owned completion skips the duplicate kill; other completions still close the session");
-  assert.match(modal, /if \(!killed\.ok\)[\s\S]*?return;/, modal);
+  // One daemon call owns the sequence: it completes the task, then closes the session unless the
+  // completion already requested the stop, so the modal makes no second kill request.
+  assert.match(modal, /await api\.completeAndClose\(session\.id, \{/, "the modal calls the one daemon action");
+  assert.doesNotMatch(modal, /api\.kill\(/, "the modal never issues its own kill after completing");
   assert.match(modal, /onCompleted\?\.\(\)/, modal);
 });
 

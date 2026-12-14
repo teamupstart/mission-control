@@ -9,6 +9,7 @@ import { admitWorkStart } from "./voice/direct-answer-playback.ts";
 import { deliveredAnswerLevel, operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
 import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { completeAndCloseHandler } from "./complete-and-close.ts";
 import { episodeEnded, episodeForTask, episodeHistory } from "./managed-episodes.ts";
 import { recoveryViews, recoveryViewsFor, type RecoveryDiffWorker } from "./recovery/worker.ts";
 import type { ManagedReturnCoordinator } from "./recovery/return.ts";
@@ -7718,6 +7719,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       {registry, tasks, terminalLauncher, workflows, ensembles, sdkSessions});
     return c.json(result, result.ok ? 200 : "missing" in result ? 404 : 409);
   });
+
+  app.post("/api/sessions/:id/complete-and-close", completeAndCloseHandler(app, (id) => registry.getSession(id)));
 
   app.post("/api/sessions/:id/kill", async (c) => {
     const session = registry.getSession(c.req.param("id"));

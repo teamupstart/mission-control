@@ -16,6 +16,8 @@ import {
   type SessionStreamEvent,
 } from "@shared/home-dispatch-sessions.ts";
 import { sessionModelLabel } from "@shared/model.ts";
+import { sessionEndEligibility } from "@shared/session-end-actions.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import type { Session } from "@shared/types.ts";
 import { isCliRequest, resolveCaller } from "./caller.ts";
@@ -44,11 +46,23 @@ export interface SessionRowInputs {
   residentName: (taskId: string) => string | null;
   /** Ids of sessions holding an open attention-inbox item. */
   needsYou: ReadonlySet<string>;
+  /** Whether the `managed-session-completion` preview is on, which the end commands' eligibility reads. */
+  managedCompletion?: boolean;
 }
 
 function kindOf(session: Session, residentName: string | null): SessionRowKind {
   if (residentName !== null || session.task?.kind === "resident") return "resident";
   return session.task ? "task" : "ad-hoc";
+}
+
+function endFields(session: Session, preview: boolean): Pick<SessionRow, "canComplete" | "canKill" | "completeRefusal" | "killRefusal"> {
+  const e = sessionEndEligibility(session, preview);
+  return {
+    canComplete: e.canComplete,
+    canKill: e.canKill,
+    ...(e.completeRefusal ? { completeRefusal: e.completeRefusal } : {}),
+    ...(e.killRefusal ? { killRefusal: e.killRefusal } : {}),
+  };
 }
 
 /** One session as a row. Pure, so a test shapes rows from fixtures without a daemon. */
@@ -89,6 +103,7 @@ export function sessionRow(session: Session, inputs: SessionRowInputs): SessionR
     ...(startedAt ? { startedAt } : {}),
     ...(lastActivityAt ? { lastActivityAt } : {}),
     needsYou: inputs.needsYou.has(session.id),
+    ...endFields(session, inputs.managedCompletion === true),
   };
 }
 
@@ -197,7 +212,8 @@ function allRows(registry: HomeDispatchDeps["registry"]): SessionRow[] {
     return registry.getResidentProfile(run.profileId)?.name ?? run.personaName ?? run.profileId;
   };
   const needsYou = registry.sessionsNeedingYou();
-  return registry.sessionList().map((session) => sessionRow(session, { residentName, needsYou }));
+  const managedCompletion = featureEnabled("managed-session-completion");
+  return registry.sessionList().map((session) => sessionRow(session, { residentName, needsYou, managedCompletion }));
 }
 
 /** `GET /dispatch/sessions?all=&here=&repo=&state=&provider=`. */

@@ -248,6 +248,21 @@ struct FixtureUtterance: HoldTranscript {
 }
 
 @MainActor struct Recognizer: SegmentTranscriber {
+    func playbackWords(_ wav: Data, recovery: Bool, alignment: inout PlaybackAlignment) async throws -> [PlaybackWord] {
+        observe("alignment \(recovery ? "recovery" : "first") \(wav.count)")
+        if recovery {
+            if ProcessInfo.processInfo.environment["VOICE_FIXTURE_ALIGNMENT"] == "lost" && alignment.reference != ["steve", "check"] {
+                throw CaptureError.format
+            }
+            return [PlaybackWord(text: "Steve", startMs: 220), PlaybackWord(text: "check", startMs: 1050)]
+        }
+        switch ProcessInfo.processInfo.environment["VOICE_FIXTURE_ALIGNMENT"] {
+        case "empty": return []
+        case "error": throw CaptureError.format
+        default: return [PlaybackWord(text: "Steve.", startMs: 200)]
+        }
+    }
+
     struct Boosting {
         var withoutAddress: Self? { nil }
     }

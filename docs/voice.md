@@ -1440,6 +1440,8 @@ the utterance and the word is ordinary speech.
 | Announce inbox questions (preview) | Spoken replies | `spokenReplies.inboxQuestions` | on |
 | Announce reports (preview) | Spoken replies | `spokenReplies.reports` | on |
 | Private inbox announcements (preview) | Spoken replies | `spokenReplies.privateAnnouncements` | off |
+| Speaker overlay (preview) | Spoken replies | `spokenReplies.speakerOverlay` | on |
+| Live captions (preview) | Spoken replies | `spokenReplies.liveCaptions` | off |
 | Always say the agent's call sign (preview) | Spoken replies | `spokenReplies.sayCallSign` | off |
 | Hold spoken replies during calls (preview) | Spoken replies | `spokenReplies.holdDuringCalls` | on |
 | Plan forms by voice | Spoken replies | `planFormsByVoice` | on |
@@ -1899,6 +1901,69 @@ request or reply text. `SettleBlocker` and `WrittenFinalEvidence` in
 | `prose-mismatch` | Final outcome | The final's prose differs from the exact prose the agent proposed. |
 | `shared-turn` | Final outcome | The final could not be attributed to this request alone. A final that carries more than one receipt line settles none of their requests. |
 | `cancelled` | Final outcome | The turn was interrupted or replaced before the final. |
+
+### Speaker overlay (preview)
+
+Enable **Speaker overlay** (`voice-speaker-overlay`) in Settings > Feature flags alongside **Voice
+addressing** and **Spoken inbox announcements**. In **Settings > Voice > Spoken replies**,
+**Speaker overlay** shows the current session or resident in a small pill below the top right
+of the title bar. On Fleet, the pill sits below the Line so its counts stay visible.
+It uses the call sign even when **Always say the agent's call sign** is off.
+Without one, it uses the speaker's display name. Voice samples and Mission Control's own prompts
+have no session speaker and do not show the pill.
+
+**Live captions** starts off. Turn it on to follow the spoken words below the name. Only the
+current audio part supplies captions. If you turn captions on during playback, the macOS listener
+uses the WAV already playing. It checks whole words in sequence against a second local speech
+model before using the sound level to locate each later onset. Standalone punctuation stays
+in the caption without taking a word's place. If recognition fails or matches only part of
+the line, the listener tries once more on the same audio without replaying it. If the two
+models disagree on spelling, the listener checks the synthesis text against a competing
+whole word at the same position and time. When the models group words differently,
+the listener matches the full sequence against the caption segments and uses timed
+tokens inside each segment. For Japanese, it can also match local phonetic readings
+when both passes agree. A transient upload failure gets one separate retry.
+
+When recognition is unavailable or matches only part of a line, the daemon uses
+speech activity in the playing WAV to pace the remaining words. It detects when
+speech resumes after silence and uses sustained rises in volume for connected
+speech. These cues approximate word boundaries. Listener timings take precedence
+as they arrive. If there are too few cues, the remaining words wait for more
+timings or normal completion. On interruption, the caption keeps visible words
+reached by either the listener or the audio cues. Late timing reports update
+that cutoff against the original stop time.
+Captions always use the original spoken text. Timings that
+arrive during the fade can recover the spoken prefix without extending the one-second deadline.
+The dashboard checks progress shortly after each part starts and when captions
+are enabled during playback. With captions off, the check carries no caption text.
+The dashboard uses the connection's initial clock reading to estimate the response delay.
+If that reading is uncertain, it checks the daemon clock up to twice while the overlay is enabled.
+If the first progress read fails or takes 200 ms or longer and the part is still playing,
+the dashboard checks once more to catch up without repeating earlier words. The browser also
+finds word boundaries in text without spaces, such as Japanese.
+Timing resets at each new part and works even when the dashboard
+and daemon clocks disagree. Written-only text stays out of captions. When playback finishes, the caption
+shows the final words even if the dashboard fell behind. In either listening mode, the dashboard
+keeps a request open for the current part even when only the call sign is visible.
+It can start the fade on a normal finish
+or freeze the visible words on interruption before the event stream catches up.
+Switching listening modes keeps that request valid for the same daemon and audio part.
+If the stop update arrives late, the dashboard removes words
+scheduled to appear after the interruption. A progress check that confirms the same part has
+stopped applies the cutoff immediately, even if the event stream is delayed.
+If the progress check or open request finds a newer part playing, the overlay switches to its speaker and caption
+immediately. Older events arriving afterward cannot bring back the previous speaker.
+If the next speaker has already finished, the previous speaker disappears immediately,
+even when only the call sign is visible.
+Turning on captions during playback shows the current spoken words. Turning off captions clears
+the words, and turning off the overlay hides the whole pill. The newest setting takes effect
+as soon as the event stream, progress check or open request reports it. Older responses cannot
+reverse that choice.
+The name and caption stay for 800 ms and fade over 200 ms
+from the end or interruption of playback. A late stop update shortens or skips the fade.
+Turning off captions during the fade clears the words until speech starts again.
+A new speaker takes over immediately. Turning off the overlay hides both and keeps your caption
+preference for next time.
 
 ### Spoken inbox announcements (preview)
 
@@ -2694,6 +2759,14 @@ Dashboard routes live under `/api/voice/` behind the loopback gate:
   retry. If the change times out, it reads the current configuration and provider from the daemon.
   The daemon binds that deadline to the signed ticket and rejects a write that arrives after expiry.
   Fields replace, `cancelWindow` and `speech` merge per key, and an unknown field or out-of-range value is a 400.
+- `GET /api/voice/mute` returns an uncached `{ state }` snapshot. Live captions use the elapsed
+  playback time only when the speech job and part still match the caption on screen.
+  With `?whileSpeaking=<playbackRevision>`, a request follows the playing part across listening-mode
+  changes. The response includes `waitReason` (`playback`, `settings`, `cancelled` or `timeout`).
+  A disabled overlay returns `settings` whether it was turned off before or during the wait.
+  The dashboard renews a settings wait only if its newest confirmed settings still show the
+  playing part. If the request fails, the dashboard retries once while that part is still active.
+  A timeout reported by the daemon ends the wait without a retry.
 - `POST /api/voice/mute { muted }` sets `muted` and returns `{ state }`. A hotkey tap sends `{ toggle: true }` so even successive taps before a state update toggle the current value. While voice is enabled,
   the reply and the event stream carry the same daemon-scoped `modeVersion`. The dashboard
   displays the newest confirmed mode whichever arrives first.
@@ -2711,6 +2784,18 @@ Token routes live under `/voice/` and check `x-harness-token`, as the hook inges
 
 - `POST /voice/listener/supervised` records a supervisor’s start or confirmed exit.
 - `GET /voice/speech/jobs/:id/audio` and `POST /voice/speech/jobs/:id/events` serve the holder’s WAV and accept its playback reports. These routes, listener hellos and directive polls use the private `x-mission-voice-instance` header. The hello body lists playback capabilities. Only its header identifies a speech target. The capture lease still uses `x-voice-listener-id`.
+- A listener with a loaded recognizer can add `timings=1` to the audio request. When the audio
+  response or a later directive for the playing part includes `X-Mission-Caption-Timing: 1`,
+  it reports a `timings` event with the one-based `part`
+  and `words` containing `text` and `startMs` relative to the WAV. The daemon keeps only the start
+  times of the matching prefix of the synthesis input and discards the recognition text. The
+  response includes `matchedWords` and `complete` so the holder can retry an incomplete match.
+  With captions enabled, the holder can set `includeReference` to receive the normalized words
+  of that part as `reference` on a partial match. Repeating the last identical report returns
+  its acknowledgement during playback or the original interruption fade. A longer report
+  must preserve all accepted start times. While an interrupted part fades, the daemon
+  still accepts extensions from that part's holder and
+  publishes only the count of matched words that started by the original stop time.
 - Multi-part jobs ([Spoken answer length](#spoken-answer-length-preview)): a listener that sends
   `speech.audioParts: true` in its hello can receive an `audio` directive with `part` (1-based) and
   `last`. It fetches each part with `GET /voice/speech/jobs/:id/audio?part=N`, which serves only the

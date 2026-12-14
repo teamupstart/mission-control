@@ -6,7 +6,7 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createTlsServer } from "node:https";
 import { setTimeout as delay } from "node:timers/promises";
-import { VOICE_INSTANCE_HEADER } from "../../src/shared/voice-speech.ts";
+import { captionWordOffsets, VOICE_INSTANCE_HEADER } from "../../src/shared/voice-speech.ts";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fixtureSplitAnswer } from "./voice-split-answer.ts";
@@ -515,6 +515,7 @@ export async function enableVoice(daemon: VoiceDaemon): Promise<void> {
 
 /** A supervised player that follows the same long poll as a real listener. */
 export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boolean; holdPlayback?: boolean; ignoreStop?: boolean; audio?: boolean;
+  holdRecordingTimings?: boolean; noRecognizer?: boolean;
   systemVoices?: NonNullable<VoiceListenerHello["speech"]>["systemVoices"];
   /** Advertise `audioParts` and play multi-part jobs as the macOS listener does: in order, one held job, `part-ended` between parts. */
   audioParts?: boolean } = {}) {
@@ -559,6 +560,8 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
   let lastAudio: Uint8Array | null = null;
   let audioCount = 0;
   let acceptedStarts = 0;
+  let recordingTimings: ((limit?: number) => Promise<void>) | undefined;
+  let deferredTimings: { id: string; part: number; report: () => Promise<void> } | undefined;
   /** Every part of a multi-part job this player fetched, in order: the job, its part and its WAV. */
   const parts: Array<{ id: string; part: number; audio: Uint8Array }> = [];
   /** The multi-part job playing now, and the last of its parts that ended: a repeated directive never replays it. */
@@ -613,22 +616,85 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
       current = speak.id;
       if ("stop" in speak) {
         if (!options.ignoreStop) await end("stopped");
+      } else if (playing && speak.kind === "audio" && response.headers.get("X-Mission-Caption-Timing") === "1" &&
+          deferredTimings?.id === speak.id && deferredTimings.part === (speak.part ?? 1)) {
+        const { report } = deferredTimings;
+        deferredTimings = undefined;
+        await report();
       } else if (!playing && !options.delayStart) {
         const part = speak.kind === "audio" ? speak.part : undefined;
+        let reportRecording: typeof recordingTimings;
         // The directive for a part that already ended is repeated until the next part is ready.
         if (part !== undefined && partOf?.id === speak.id && part <= partOf.part) continue;
         if (speak.kind === "audio") {
-          const audio = await fetch(daemon.baseURL + "/voice/speech/jobs/" + speak.id + "/audio" + (part === undefined ? "" : "?part=" + part),
-            { headers, signal: controller.signal });
+          const url = new URL("/voice/speech/jobs/" + speak.id + "/audio", daemon.baseURL);
+          if (!options.noRecognizer) url.searchParams.set("timings", "1");
+          if (part !== undefined) url.searchParams.set("part", String(part));
+          const audio = await fetch(url, { headers, signal: controller.signal });
           if (!audio.ok) continue; // Stop may have raced the audio fetch.
           lastAudio = new Uint8Array(await audio.arrayBuffer());
+          const requested = audio.headers.get("X-Mission-Caption-Timing") === "1";
+          deferredTimings = undefined;
+          if (!options.noRecognizer && (requested || options.holdPlayback)) {
+            const tag = "\nMC-SYNTH:";
+            const bytes = Buffer.from(lastAudio);
+            const at = bytes.lastIndexOf(tag);
+            const text: string = at < 0 ? "" : JSON.parse(bytes.subarray(at + tag.length).toString()).text;
+            // The recorded probe uses the native playbackWords test's measured
+            // onsets. Other synthetic lines model a uniformly paced speaker.
+            const report = async (words: { text: string; startMs: number }[]) => {
+              if (!await accepted(post("/voice/speech/jobs/" + speak.id + "/events", { type: "timings", part: part ?? 1, words }))) {
+                throw new Error("Fixture word timings refused");
+              }
+            };
+            if (text === "Steve, check the build.") {
+              reportRecording = limit => report([
+                { text: "Steve.", startMs: 200 }, { text: "Check", startMs: 1043.5625 },
+                { text: "the", startMs: 1330.4375 }, { text: "build", startMs: 1565.25 },
+              ].slice(0, limit));
+            } else if (text === "テストは成功しました") {
+              // Replay both native uploads. On hosts without the models use
+              // the measured reports from testPlaybackWordsUnspacedRecording.
+              const path = process.env.MC_E2E_JAPANESE_WAV;
+              const { initial, recovered } = path ? JSON.parse(readFileSync(path + ".json", "utf8")) : {
+                initial: [{ text: "Testova,", startMs: 86.3125 }],
+                recovered: [{ text: "テスト", startMs: 86.3125 }, { text: "は", startMs: 480 },
+                  { text: "成功", startMs: 765.25 }, { text: "しま", startMs: 1280 }, { text: "した", startMs: 1600 }],
+              };
+              const first = await post("/voice/speech/jobs/" + speak.id + "/events",
+                { type: "timings", part: part ?? 1, includeReference: true, words: initial });
+              const ack = await first.json();
+              if (!first.ok || ack.matchedWords !== 0 || ack.reference?.join("") !== text) {
+                throw new Error("Expected the synthesis reference after the first Japanese decode");
+              }
+              if (process.env.MC_E2E_EVIDENCE) console.log("Japanese timing recovery", { native: !!path, initial, ack, recovered });
+              await report(recovered);
+            } else if (text === "Build passed - deploy next.") {
+              // The recognizer supplies only spoken words, without a slot for punctuation.
+              await report(["Build", "passed", "deploy", "next"].map((text, i) => ({ text, startMs: i * 600 })));
+            } else {
+              const offsets = captionWordOffsets(text);
+              const send = () => report(offsets.map((offset, i) => ({ text: text.slice(offset, offsets[i + 1]).trim(),
+                startMs: i * speak.durationMs / offsets.length })));
+              if (requested) await send();
+              else deferredTimings = { id: speak.id, part: part ?? 1, report: send };
+            }
+            if (!requested && reportRecording) {
+              deferredTimings = { id: speak.id, part: part ?? 1, report: reportRecording };
+              reportRecording = undefined;
+            }
+          }
           audioCount++;
           if (part !== undefined) {
             parts.push({ id: speak.id, part, audio: lastAudio });
             partOf = { id: speak.id, part, last: speak.last === true };
           }
         }
-        if (await start() && !options.holdPlayback) await end();
+        if (await start()) {
+          if (options.holdRecordingTimings) recordingTimings = reportRecording;
+          else await reportRecording?.();
+          if (!options.holdPlayback) await end();
+        }
       }
     }
   }
@@ -636,6 +702,10 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
   const following = follow().catch(error => { if (!controller.signal.aborted) failure = error; });
   return {
     poll, start, end, get playing() { return playing; }, get capturing() { return capturing; },
+    async sendRecordingTimings(limit?: number) {
+      if (!recordingTimings) throw new Error("No held recording timings");
+      await recordingTimings(limit);
+    },
     get lastAudio() { return lastAudio; }, get audioCount() { return audioCount; }, get acceptedStarts() { return acceptedStarts; },
     get parts() { return parts; },
     async say(text: string) {

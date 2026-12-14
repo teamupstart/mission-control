@@ -17,7 +17,8 @@ import { VoiceCardHost } from "./components/VoiceCardHost.tsx";
 import { launchResident } from "./residents/launch.ts";
 import { VoiceIndicator, VoiceWindowProvider } from "./components/VoiceIndicators.tsx";
 import { VOICE_FLAG, voiceCapable, voiceCardsShowCallSigns, voiceCardsShowSpokenNames } from "@shared/voice.ts";
-import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { SpeakerOverlay } from "./components/SpeakerOverlay.tsx";
+import { SPEAKER_OVERLAY_FLAGS, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG, type VoiceReplyItem } from "@shared/voice-replies.ts";
 import { replyDraftKey, type InboxReplyControls } from "./components/ReplyCard.tsx";
 import { mutedAuthorKeys, replyTarget, reportToRead, type ReportItem as AgentReport } from "@shared/reports.ts";
@@ -456,7 +457,7 @@ export function App(): React.JSX.Element {
     subscribeShaping,
     shapingSignIns,
     voice,
-    voiceCards, voiceAnswers, openVoiceQuestion, consumeVoiceQuestion, voiceWindowId,
+    voiceCards, voiceAnswers, openVoiceQuestion, consumeVoiceQuestion, voiceWindowId, daemonClockSample,
     fadingVoiceCards,
     setVoiceCardRetention,
     dismissVoiceCard,
@@ -506,8 +507,9 @@ export function App(): React.JSX.Element {
     useWorkflowRoute(workflowDirty);
   const spokenNames = resolveFeatureFlag(VOICE_FLAG, featureFlags);
   // Voice replies in the inbox: effective only with Voice addressing and spoken announcements on.
-  const repliesOn = spokenNames && resolveFeatureFlag(VOICE_SPOKEN_REPLIES_FLAG, featureFlags)
-    && resolveFeatureFlag(VOICE_INBOX_REPLIES_FLAG, featureFlags);
+  const announcementsOn = spokenNames && resolveFeatureFlag(VOICE_SPOKEN_REPLIES_FLAG, featureFlags);
+  const repliesOn = announcementsOn && resolveFeatureFlag(VOICE_INBOX_REPLIES_FLAG, featureFlags);
+  const speakerOverlayOn = spokenNames && SPEAKER_OVERLAY_FLAGS.every(id => resolveFeatureFlag(id, featureFlags));
   // The initial flag defaults precede the snapshot, including on an enabled shell deep link.
   // Voice practice rides the same flag: it exists only while voice does.
   const disabledVoiceRoute = (requestedRoute.page === "voice-card" || requestedRoute.page === "voice-practice")
@@ -6707,6 +6709,8 @@ export function App(): React.JSX.Element {
         )}
         <VoiceIndicator id="floating" />
         <VoiceIndicator id="status-line" />
+        {connected && speakerOverlayOn && voice && <SpeakerOverlay key={voice.modeVersion?.source} voice={voice}
+          daemonClockSample={daemonClockSample} />}
         </>}
         <DispatchLayer
           opening={dispatchOpening}

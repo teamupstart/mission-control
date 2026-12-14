@@ -142,6 +142,8 @@ const spokenReplyFields = {
   privateAnnouncements: z.boolean(),
   /** Start every line a session or resident speaks with its call sign (`withCallSign`). */
   sayCallSign: z.boolean(),
+  speakerOverlay: z.boolean(),
+  liveCaptions: z.boolean(),
   /**
    * While a call is detected, keep every line a session or resident would speak in the held list
    * (`src/server/voice/call-holds.ts`) to play after the call, instead of dropping it. Nothing is
@@ -164,6 +166,8 @@ const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
   reports: spokenReplyFields.reports.default(true),
   privateAnnouncements: spokenReplyFields.privateAnnouncements.default(false),
   sayCallSign: spokenReplyFields.sayCallSign.default(false),
+  speakerOverlay: spokenReplyFields.speakerOverlay.default(true),
+  liveCaptions: spokenReplyFields.liveCaptions.default(false),
   holdDuringCalls: spokenReplyFields.holdDuringCalls.default(true),
   replyFiling: spokenReplyFields.replyFiling.default("unspoken"),
   replyScope: spokenReplyFields.replyScope.default("voice-and-cued"),
@@ -587,6 +591,12 @@ export interface VoiceHotkeyError {
   trialId?: string;
 }
 
+/** Only a settings change can release a wait that should resume for the same part. */
+export interface VoicePlaybackWaitResponse {
+  state: VoiceState;
+  waitReason: "settings" | "playback" | "timeout" | "cancelled";
+}
+
 /**
  * The one published voice state. The daemon computes it; the dashboard, the shell and a listener
  * follow it.
@@ -744,11 +754,16 @@ export function canonicalVoiceState(state: VoiceState): string {
     const entry = state.capabilities[id];
     if (entry) capabilities[id] = { available: entry.available, reason: entry.reason, code: entry.code };
   }
-  const { voice, reason, catalog, model, job, lastAudition } = state.speech;
+  const { voice, reason, catalog, model, job, lastAudition, overlay } = state.speech;
+  // Progress is sampled for new subscribers. Ticking alone must not rebroadcast voice state.
+  const caption = overlay?.current?.caption;
   const entries = (voices: typeof catalog.system) => voices.map(v => [v.id, v.name, v.detail]);
   return JSON.stringify([
     state.mode,
     state.transcript,
+    state.speech.overlaySettingsRevision,
+    overlay && [overlay.playbackRevision, overlay.captions, overlay.current?.name, overlay.stoppedAt, overlay.stoppedPart,
+      caption && { ...caption, elapsedMs: undefined }],
     state.modeVersion?.source,
     state.modeVersion?.revision,
     state.muted ?? false,

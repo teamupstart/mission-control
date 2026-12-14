@@ -3,6 +3,7 @@ import type { VoiceQuestions } from "./questions.ts";
 import { desktopVoiceVerifier } from "./desktop-verifier.ts";
 import { verifySupervisorReport, VOICE_SUPERVISOR_PROOF_HEADER } from "./supervisor-auth.ts";
 import { askAloudPossible, askSentence, focusLinePossible, SpeechInstanceSchema, VOICE_INSTANCE_HEADER } from "@shared/voice-speech.ts";
+import { SPEAKER_OVERLAY_FLAGS } from "@shared/voice-announcements.ts";
 import { spokenNameLabel } from "@shared/voice-names.ts";
 import { VOICE_FOCUS_RESULTS } from "@shared/voice-commands.ts";
 import { focusBackgroundLine, focusConfirmationLine } from "@shared/voice-focus-lines.ts";
@@ -23,7 +24,7 @@ import {
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
-import { endedOnShutdown } from "../http-shutdown.ts";
+import { endedOnShutdown, openEndedRequests } from "../http-shutdown.ts";
 import { trustedLoopbackJsonRequest } from "../loopback.ts";
 import { createMiddleware } from "hono/factory";
 import {
@@ -54,6 +55,7 @@ import {
   VoiceRevisionSchema,
   VoiceShellReportSchema,
   type VoiceRevision,
+  type VoicePlaybackWaitResponse,
 } from "@shared/voice.ts";
 import { getTask } from "../db.ts";
 import { checkToken } from "../auth.ts";
@@ -99,6 +101,40 @@ const limitBody = bodyLimit({
   maxSize: VOICE_BODY_MAX_BYTES,
   onError: (c) => c.json({ error: "request_too_large", reason: "The request body is too large." }, 413),
 });
+
+/** Observe a part or display change independently of caption text and listening mode. */
+async function waitForPlaybackChange(store: VoiceStateStore, revision: number, signal: AbortSignal): Promise<VoicePlaybackWaitResponse> {
+  const state = store.state();
+  const overlay = state.speech.overlay;
+  // An opt-out can precede this request or release it after subscription.
+  // An absent overlay carries no information about whether playback ended.
+  if (!overlay) return { state, waitReason: "settings" };
+  if (!overlay.current || overlay.playbackRevision !== revision) return { state, waitReason: "playback" };
+  let resolve!: (value: VoicePlaybackWaitResponse) => void;
+  const done = new Promise<VoicePlaybackWaitResponse>(finish => { resolve = finish; });
+  const cancel = () => resolve({ state: store.state(), waitReason: "cancelled" });
+  const unsubscribe = store.onChange(next => {
+    const current = next.speech.overlay;
+    if (next.speech.overlaySettingsRevision !== state.speech.overlaySettingsRevision) {
+      resolve({ state: next, waitReason: "settings" });
+    } else if (!current?.current || current.playbackRevision !== revision) {
+      resolve({ state: next, waitReason: "playback" });
+    }
+  });
+  const timeout = setTimeout(() => resolve({ state: store.state(), waitReason: "timeout" }),
+    store.speech.playbackRemainingMs(overlay.current.jobId));
+  const release = openEndedRequests.add(cancel);
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    if (signal.aborted) cancel();
+    return await done;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    release();
+    clearTimeout(timeout);
+    unsubscribe();
+  }
+}
 
 function waitForDirective(store: VoiceStateStore, revision: string, signal: AbortSignal, instance?: string, owner?: string): Promise<void> {
   return new Promise((resolve) => {
@@ -245,6 +281,13 @@ export function registerVoiceRoutes(
     const parsed = await parseBody(c, VoiceConfigPatchSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
     if (!featureEnabled(VOICE_FLAG)) return c.json({ error: "This feature is disabled.", feature: VOICE_FLAG }, 404);
+    const replies = parsed.data.spokenReplies;
+    if (replies?.speakerOverlay !== undefined || replies?.liveCaptions !== undefined) {
+      for (const id of SPEAKER_OVERLAY_FLAGS) {
+        const disabled = disabledFeatureResponse(c, id);
+        if (disabled) return disabled;
+      }
+    }
     if (writeExpired(c.req.header("x-voice-config-expires-at"))) {
       return c.json({ error: "The settings change expired.", config: getVoiceConfig() }, 409);
     }
@@ -282,9 +325,12 @@ export function registerVoiceRoutes(
   });
   // A lost reply to a toggle is ambiguous. The desktop reads the authoritative
   // state through the same pinned endpoint without issuing a second toggle.
-  app.get("/api/voice/mute", gate, c => {
+  app.get("/api/voice/mute", gate, async c => {
     c.header("Cache-Control", "no-store");
-    return c.json({ state: store.state() });
+    const wait = z.coerce.number().int().positive().optional().safeParse(c.req.query("whileSpeaking"));
+    if (!wait.success) return c.json({ error: "invalid_playback_revision" }, 400);
+    if (wait.data === undefined) return c.json({ state: store.state() });
+    return c.json(await waitForPlaybackChange(store, wait.data, c.req.raw.signal));
   });
   app.post("/api/voice/mute", gate, limitBody, async (c) => {
     const parsed = await parseBody(c, VoiceMuteRequestSchema, { strict: true });
@@ -420,12 +466,17 @@ export function registerVoiceRoutes(
     if (part !== undefined && !/^[1-9]\d{0,3}$/u.test(part)) return c.notFound();
     const wav = store.speech.audio(c.req.param("id"), c.req.header(VOICE_INSTANCE_HEADER), part === undefined ? undefined : Number(part));
     if (!wav) return c.notFound();
+    if (c.req.query("timings") === "1" && store.state().speech.overlay?.captions && store.speech.requestTimings(c.req.param("id"))) {
+      c.header("X-Mission-Caption-Timing", "1");
+    }
     return c.body(wav, 200, { "Content-Type": "audio/wav", "Cache-Control": "no-store" });
   });
   app.post("/voice/speech/jobs/:id/events", drainGate, limitBody, async c => {
     if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, z.discriminatedUnion("type", [
       z.object({ type: z.literal("started"), part: z.int().min(1).optional() }),
+      z.object({ type: z.literal("timings"), part: z.int().positive(), includeReference: z.boolean().optional(),
+        words: z.array(z.object({ text: z.string().max(512), startMs: z.number().nonnegative() })).max(2048) }),
       z.object({ type: z.literal("ended"), outcome: z.enum(["finished", "stopped", "failed"]), part: z.int().min(1).optional() }),
       // A multi-part job's part other than the last ended; the hold stays until `ended`.
       z.object({ type: z.literal("part-ended"), part: z.int().min(1) }),
@@ -434,6 +485,14 @@ export function registerVoiceRoutes(
     const disabled = disabledFeatureResponse(c, VOICE_FLAG);
     if (disabled && (parsed.data.type !== "ended" || !store.disabledSpeech()?.held)) return disabled;
     const event = parsed.data;
+    if (event.type === "timings") {
+      const match = store.speech.playbackTimings(c.req.param("id"), c.req.header(VOICE_INSTANCE_HEADER), event.part, event.words);
+      if (!match) return c.json({ ok: false }, 409);
+      const { reference, ...ack } = match;
+      c.header("Cache-Control", "no-store");
+      return c.json({ ok: true, ...ack,
+        ...(event.includeReference && reference && store.state().speech.overlay?.captions && { reference }) });
+    }
     const result = store.speech.event(c.req.param("id"), c.req.header(VOICE_INSTANCE_HEADER), event.type,
       event.type === "ended" ? event.outcome : undefined, store.capturePausePending, event.part);
     if (result === "hold_unavailable") return c.json({ error: "speech_hold_unavailable" }, 503);
@@ -468,6 +527,11 @@ export function registerVoiceRoutes(
     const refusal = directiveRefusal(c);
     if (refusal) return refusal;
     const next = store.directiveFor(c.req.header(VOICE_INSTANCE_HEADER), state);
+    const caption = state.speech.overlay?.current?.caption;
+    if (caption && next.speak && !("stop" in next.speak) && next.speak.kind === "audio" &&
+        caption.jobId === next.speak.id && caption.part === (next.speak.part ?? 1) && store.speech.requestTimings(caption.jobId)) {
+      c.header("X-Mission-Caption-Timing", "1");
+    }
     if (next.capture && state.mode === "push-to-talk") c.header(VOICE_HELD_REVISION_HEADER, next.revision);
     const draining = store.drainingRevisions();
     if (draining.length) c.header(VOICE_DRAINING_REVISIONS_HEADER, draining.join(","));

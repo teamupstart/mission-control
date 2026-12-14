@@ -2275,6 +2275,31 @@ Each test gets its own daemon (`fixtures/test.ts`). That costs about a second an
 buys independence: a spec asserting "exactly one session on the fleet" must not silently
 depend on running before the spec that dispatches a second.
 
+## Japanese playback captions
+
+The unspaced Japanese case in `voice-answer-length.spec.ts` replays measured native
+timing reports through the daemon. To refresh them on an Apple silicon Mac with
+Kyoko installed, set `MISSION_VOICE_MODEL_DIR` to the installed FluidAudio revision
+and run the following after building. The Node step removes the WAV padding chunk
+so the recording has the speech helper's 44-byte header. The Swift test writes
+both reports beside the WAV. With the variable set, Chromium checks that the
+listener received that recording and that all five segments appear during playback.
+
+```sh
+mkdir -p e2e/.artifacts/voice-answer-length
+export MC_E2E_JAPANESE_WAV="$PWD/e2e/.artifacts/voice-answer-length/kyoko.wav"
+say -v Kyoko --file-format=WAVE --data-format=LEI16@16000 -o "$MC_E2E_JAPANESE_WAV" 'テストは成功しました'
+node -e 'const fs = require("node:fs"), path = process.env.MC_E2E_JAPANESE_WAV
+const source = fs.readFileSync(path), data = source.indexOf("data", 36)
+if (data < 36) throw Error("Missing PCM data")
+const wav = Buffer.concat([source.subarray(0, 36), source.subarray(data)])
+wav.writeUInt32LE(wav.length - 8, 4)
+fs.writeFileSync(path, wav)'
+swift test --package-path native/voice-listener --filter ListenerTests.testPlaybackWordsUnspacedRecording
+npm run test:e2e -- voice-answer-length.spec.ts -g 'unspaced Japanese'
+unset MC_E2E_JAPANESE_WAV
+```
+
 ## What this layer still cannot see
 
 Playwright drives web contents. Native Electron shell behaviour such as drag regions,

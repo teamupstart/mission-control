@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
-import type { Locator, Page } from "@playwright/test";
+import type { APIResponse, Locator, Page } from "@playwright/test";
 import { fixtureSupervisorEnv } from "../../test/helpers/voice-supervisor.ts";
 import type { ResidentLaunchResult, ResidentProfile } from "../../src/shared/residents.ts";
 import type { Session } from "../../src/shared/types.ts";
@@ -14,7 +14,7 @@ import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { startDevDashboard } from "../fixtures/dev-dashboard.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expect, test as base } from "../fixtures/test.ts";
-import { runningAgent } from "../fixtures/voice-cards.ts";
+import { pausePlaybackClock, runningAgent } from "../fixtures/voice-cards.ts";
 import { beSpeaker, beVoiceShortcut, enableVoice, startModelServer, voiceToken, type ModelServer } from "../fixtures/voice.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
 
@@ -856,5 +856,1506 @@ test("resident work uses its pinned voice for start and final, and live mute sil
         expect(speaker.audioCount).toBe(before + 2);
       }
     }
+  } finally { await speaker.exit(); }
+});
+
+test("speaker overlay catches up after delayed delivery without replaying words on stale progress", async ({ dashboard, daemon }) => {
+  await checkDelayedDelivery(dashboard, daemon, "fast");
+});
+
+test("speaker overlay retries a failed first progress read and catches up during playback", async ({ dashboard, daemon }) => {
+  await checkDelayedDelivery(dashboard, daemon, "failed");
+});
+
+test("speaker overlay tracks live playback when the initial snapshot and both progress responses arrive 700 ms late", async ({ dashboard, daemon }) => {
+  await checkDelayedDelivery(dashboard, daemon, "slow");
+});
+
+async function checkDelayedDelivery(page: Page, daemon: DaemonHandle, refresh: "fast" | "failed" | "slow") {
+  const slowRefresh = refresh === "slow";
+  await enableVoice(daemon);
+  for (const id of ["voice-spoken-replies", "voice-speaker-overlay"]) {
+    await api(daemon, "/api/feature-flags", { kind: "flag", id, enabled: true }, "PUT");
+  }
+  const speaker = await beSpeaker(daemon, { holdPlayback: true });
+  try {
+    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    const replies = page.getByRole("region", { name: "Spoken replies" });
+    await replies.getByRole("button", { name: /^Download/ }).click();
+    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
+    await replies.getByRole("checkbox", { name: "Live captions" }).check();
+    const wren = await runningAgent(page, daemon, "Wren");
+
+    // Hold the real start frame unchanged. No later active frame can help the
+    // dashboard catch up, and the listener's stop still comes through normally.
+    type HeldPlayback = Window & { deliverStart(): void; snapshotDelayMs?: number };
+    await page.addInitScript(delaySnapshot => {
+      window.EventSource = class extends EventSource {
+        constructor(url: string | URL, options?: EventSourceInit) {
+          super(url, options);
+          if (String(url) !== "/events") return;
+          let queued: MessageEvent[] | undefined;
+          this.addEventListener("message", event => {
+            if (!event.isTrusted) return;
+            const frame = JSON.parse(event.data);
+            // Keep the real connection timestamp and preserve stream order as
+            // the initial snapshot and any frames behind it wait for delivery.
+            if (delaySnapshot && frame.type === "snapshot") {
+              const received = performance.now();
+              queued = [];
+              window.setTimeout(() => {
+                (window as HeldPlayback).snapshotDelayMs = performance.now() - received;
+                for (const pending of queued!) this.onmessage?.(pending);
+                queued = undefined;
+              }, 701);
+            }
+            if (queued) {
+              event.stopImmediatePropagation();
+              queued.push(event);
+              return;
+            }
+            if (frame.type !== "voice_state") return;
+            const caption = frame.state.speech.overlay?.current?.caption;
+            if (!caption) return;
+            event.stopImmediatePropagation();
+            (window as HeldPlayback).deliverStart ??= () => this.onmessage?.(event);
+          });
+        }
+      };
+    }, slowRefresh);
+    await page.goto(daemon.baseURL + "/#/fleet");
+    await page.reload();
+    if (slowRefresh) {
+      await expect.poll(() => page.evaluate(() => (window as HeldPlayback).snapshotDelayMs)).toBeGreaterThanOrEqual(700);
+    }
+    await expect(page.getByRole("navigation", { name: "The Line" })).toBeVisible();
+    if (!slowRefresh) await pausePlaybackClock(page);
+    await postReport(daemon, wren, "Delayed update");
+    await expect.poll(() => page.evaluate(() => !!(window as HeldPlayback).deliverStart)).toBe(true);
+    const deliver = () => page.evaluate(() => (window as HeldPlayback).deliverStart());
+    const overlay = page.getByRole("complementary", { name: "Current speaker" });
+    const line = overlay.locator("p");
+    const playback = async () => {
+      const { state } = await api<{ state: VoiceState }>(daemon, "/api/voice/mute");
+      return state.speech.overlay!.current!.caption!;
+    };
+    const waitForPlayback = (ms: number) => expect.poll(async () => (await playback()).elapsedMs,
+      { intervals: [20] }).toBeGreaterThanOrEqual(ms);
+    // Leave both monotonic clocks running in the sustained latency case.
+    await waitForPlayback(1000);
+    const samples: VoiceState[] = [];
+    let requests = 0;
+    let delivered = 0;
+    await page.route("**/api/voice/mute", async route => {
+      if (route.request().method() !== "GET") return route.continue();
+      requests++;
+      if (refresh === "failed" && requests === 1) return route.fulfill({ status: 503 });
+      const response = await route.fetch();
+      const { state } = await response.json() as { state: VoiceState };
+      samples.push(state);
+      if (slowRefresh) {
+        if (samples.length === 2) {
+          // The first correction should already include words spoken in transit.
+          await expect(line).toContainText("I published “Delayed update” in", { timeout: 250 });
+          await capture(overlay, "retry-in-flight");
+        }
+        // Queue each response only after the real daemon has sampled the part.
+        await waitForPlayback(state.speech.overlay!.current!.caption!.elapsedMs + 700);
+        if (samples.length === 1) await capture(overlay, "progress-in-flight");
+      }
+      await route.fulfill({ response });
+      delivered++;
+    });
+    await expect(overlay).toHaveCount(0);
+    await deliver();
+    await expect(line).toHaveText("I");
+    if (!slowRefresh) {
+      if (refresh === "fast") await capture(overlay, "delayed-start");
+      await page.clock.runFor(200);
+    }
+    const expectedReads = slowRefresh ? 2 : 1;
+    await expect.poll(() => delivered, { intervals: [20], timeout: 3000 }).toBe(expectedReads);
+    const first = samples[0]!.speech.overlay!.current!.caption!;
+    const part = samples.at(-1)!.speech.overlay!.current!.caption!;
+    expect(first.elapsedMs).toBeGreaterThanOrEqual(1000);
+    if (slowRefresh) {
+      expect(part).toMatchObject({ jobId: first.jobId, part: first.part });
+      expect(part.elapsedMs).toBeGreaterThanOrEqual(first.elapsedMs + 700);
+    }
+    const live = slowRefresh ? await playback() : part;
+    if (slowRefresh) {
+      expect(live).toMatchObject({ jobId: part.jobId, part: part.part });
+      expect(live.elapsedMs).toBeGreaterThanOrEqual(part.elapsedMs + 700);
+    }
+    const words = live.text.split(" ");
+    const count = Math.min(words.length, 1 + Math.floor(live.elapsedMs * words.length / live.durationMs));
+    expect(count).toBeGreaterThan(1);
+    if (slowRefresh) expect(count).toBeGreaterThan(1 + Math.floor(part.elapsedMs * words.length / part.durationMs));
+    const caughtUp = words.slice(0, count).join(" ");
+    // Keep the assertion shorter than the missing progress so a lagging timer cannot catch up.
+    await expect(line).toHaveText(caughtUp, { timeout: 150 });
+    expect(speaker.playing).toBe(true);
+    await capture(overlay, refresh === "failed" ? "recovered-read" : slowRefresh ? "sustained-latency" : "resynced");
+    // Redelivering the stale start cannot rewind the line or start a polling loop.
+    await deliver();
+    if (slowRefresh) {
+      await expect(line).toHaveText(caughtUp);
+    } else {
+      await page.clock.runFor(450);
+      await expect(line).not.toHaveText(caughtUp);
+      // Let the real listener reach the words revealed by the virtual clock.
+      await waitForPlayback(part.elapsedMs + 450);
+    }
+    const advanced = await line.innerText();
+    expect(advanced.startsWith(caughtUp)).toBe(true);
+    expect(samples).toHaveLength(expectedReads);
+    expect(requests).toBe(refresh === "fast" ? 1 : 2);
+    if (process.env.MC_E2E_EVIDENCE && refresh === "failed") {
+      console.log("Recovered after HTTP 503", { requests, successfulReads: samples.length, caughtUp, advanced });
+    }
+    expect(speaker.playing).toBe(true);
+    await speaker.end("stopped");
+    await expect(overlay).toHaveCSS("animation-name", "speaker-fade");
+    if (!slowRefresh) await page.clock.runFor(500);
+    await expect(line).toHaveText(advanced);
+  } finally { await speaker.exit(); }
+}
+
+type HeldPlaybackEvents = Window & {
+  replayActive?(): void;
+  holdOptIn?: boolean;
+  releaseOptIn?(): void;
+  releaseMode?(): void;
+  releasePreference?(): void;
+  releaseDisabled?(): void;
+  releaseStop?(): void;
+  releaseOptOut?(): number;
+  releaseStart?(): void;
+  releaseNextStop?(): void;
+};
+
+// Let the first speaker through, then hold settings and handoff events so
+// the progress read can arrive first.
+async function withHeldPlaybackEvents(page: Page, daemon: DaemonHandle,
+  run: (wren: Session, speaker: Awaited<ReturnType<typeof beSpeaker>>) => Promise<void>, liveCaptions = true) {
+  await enableVoice(daemon);
+  for (const id of ["voice-spoken-replies", "voice-speaker-overlay"]) {
+    await api(daemon, "/api/feature-flags", { kind: "flag", id, enabled: true }, "PUT");
+  }
+  const speaker = await beSpeaker(daemon, { holdPlayback: true });
+  try {
+    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    const replies = page.getByRole("region", { name: "Spoken replies" });
+    await replies.getByRole("button", { name: /^Download/ }).click();
+    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
+    const wren = await runningAgent(page, daemon, "Wren");
+    await api(daemon, "/api/voice/config", { listeningMode: "push-to-talk", spokenReplies: { liveCaptions } }, "PUT");
+    await page.addInitScript(() => {
+      const win = window as HeldPlaybackEvents;
+      window.EventSource = class extends EventSource {
+        constructor(url: string | URL, options?: EventSourceInit) {
+          super(url, options);
+          if (String(url) !== "/events") return;
+          let heldStop: VoiceState["speech"]["overlay"];
+          this.addEventListener("message", event => {
+            const frame = JSON.parse(event.data);
+            if (frame.type !== "voice_state") return;
+            const overlay = frame.state.speech.overlay;
+            if (win.holdOptIn && overlay?.current?.caption) {
+              win.releaseOptIn ??= () => this.onmessage?.(event);
+            } else if (heldStop && win.releaseStart && overlay?.current) {
+              // Deliver the new display preference with the earlier playback
+              // revision. Finch's start and caption data remain withheld.
+              win.releasePreference ??= () => {
+                frame.state.speech.overlay = { ...heldStop, captions: overlay.captions };
+                this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(frame) }));
+              };
+            } else if (win.replayActive && overlay?.current?.caption && !frame.state.pushToTalkSession) {
+              win.releaseMode ??= () => this.onmessage?.(event);
+            } else if (win.releaseOptOut && overlay?.current && !overlay.captions) {
+              win.releaseStart ??= () => this.onmessage?.(event);
+            } else if (win.replayActive && (!overlay || (overlay.current && !overlay.captions))) {
+              win.releaseDisabled ??= () => this.onmessage?.(event);
+            } else if (overlay?.stoppedAt !== undefined && win.releaseStart) {
+              win.releaseNextStop ??= () => this.onmessage?.(event);
+            } else if (overlay?.stoppedAt !== undefined && !overlay.captions) {
+              heldStop ??= overlay;
+              win.releaseOptOut ??= () => {
+                this.onmessage?.(event);
+                return overlay.playbackRevision;
+              };
+            } else if (overlay?.stoppedAt !== undefined) {
+              win.releaseStop ??= () => this.onmessage?.(event);
+            } else if (win.releaseStop && overlay?.current) {
+              win.releaseStart ??= () => {
+                delete win.releaseStop;
+                this.onmessage?.(event);
+              };
+            } else {
+              if (overlay?.current?.caption) win.replayActive = () => this.onmessage?.(event);
+              return;
+            }
+            event.stopImmediatePropagation();
+          });
+        }
+      };
+    });
+    await page.goto(daemon.baseURL + "/#/fleet");
+    await page.reload();
+    await expect(page.getByRole("navigation", { name: "The Line" })).toBeVisible();
+    await run(wren, speaker);
+  } finally { await speaker.exit(); }
+}
+
+const playbackWait = "**/api/voice/mute?whileSpeaking=*";
+
+async function waitForCaptionTimings(daemon: DaemonHandle) {
+  await expect.poll(async () => {
+    const { state } = await api<{ state: VoiceState }>(daemon, "/api/voice/mute");
+    return state.speech.overlay?.current?.caption?.wordStartsMs?.length ?? 0;
+  }, { timeout: 2500, intervals: [10, 25] }).toBeGreaterThan(1);
+}
+
+async function readInitialProgress(page: Page) {
+  const response = page.waitForResponse("**/api/voice/mute");
+  await page.clock.runFor(200);
+  const { state } = await (await response).json() as { state: VoiceState };
+  expect(state.speech.overlay?.current?.caption).toBeDefined();
+  return state;
+}
+
+for (const source of ["progress read", "playback wait"]) {
+  test(`speaker overlay applies the ${source} caption opt-in before the settings stream arrives`, async ({ dashboard: page, daemon }) => {
+    await withHeldPlaybackEvents(page, daemon, async (wren, speaker) => {
+      const waiting = source === "playback wait";
+      if (!waiting) await page.route(playbackWait, route => route.abort());
+      const overlay = page.getByRole("complementary", { name: "Current speaker" });
+      const line = overlay.locator("p");
+      await pausePlaybackClock(page);
+      await page.evaluate(() => { (window as HeldPlaybackEvents).holdOptIn = true; });
+      const request = page.waitForRequest(playbackWait);
+      await postReport(daemon, wren, "Preview status");
+      await expect(overlay).toHaveText("Wren");
+      await request;
+      if (waiting) {
+        // Exhaust the ordinary progress read before the wait confirms the change.
+        const first = page.waitForResponse("**/api/voice/mute");
+        await page.clock.runFor(200);
+        const { state } = await (await first).json() as { state: VoiceState };
+        expect(state.speech.overlay?.current?.caption).toBeUndefined();
+      }
+      const before = (await api<{ state: VoiceState }>(daemon, "/api/voice/mute")).state.speech;
+      expect(before.overlay?.captions).toBe(false);
+      const response = page.waitForResponse(waiting ? playbackWait : "**/api/voice/mute", { timeout: 4000 });
+      await api(daemon, "/api/voice/config", { spokenReplies: { liveCaptions: true } }, "PUT");
+      await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releaseOptIn)).toBe(true);
+      await waitForCaptionTimings(daemon);
+      if (!waiting) await page.clock.runFor(200);
+      const { state } = await (await response).json() as { state: VoiceState };
+      expect(state.speech.overlaySettingsRevision).toBeGreaterThan(before.overlaySettingsRevision!);
+      expect(state.speech.overlay?.playbackRevision).toBe(before.overlay?.playbackRevision);
+      expect(state.speech.overlay?.current?.caption?.jobId).toBe(before.overlay!.current!.jobId);
+      // The settings wake can precede alignment. The progress read can
+      // then deliver the same playing part's timings with SSE still held.
+      const caption = state.speech.overlay!.current!.caption!;
+      if (!caption.wordStartsMs?.length) expect(caption.pcmStartsMs?.[0]).toBe(200);
+      expect(caption.text).toContain("I published “Preview");
+      await page.clock.runFor(200);
+      await expect(line).toHaveText(/^I\b/, { timeout: 1500 });
+      await page.clock.runFor(250);
+      await expect(line).toContainText("I published");
+      await expect(line).not.toContainText("Every check passed");
+      expect(speaker.playing).toBe(true);
+      await capture(overlay, waiting ? "wait-opt-in" : "progress-opt-in");
+      const visible = await line.innerText();
+      await page.evaluate(() => (window as HeldPlaybackEvents).releaseOptIn!());
+      await expect(line).toHaveText(visible);
+      await speaker.end("finished");
+      await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releaseStop)).toBe(true);
+      await page.evaluate(() => (window as HeldPlaybackEvents).releaseStop!());
+      await expect(line).toHaveText(caption.text, { timeout: 2000 });
+    }, false);
+  });
+}
+
+test("speaker overlay keeps tracking playback when a stale off frame follows HTTP re-enable", async ({ dashboard: page, daemon }) => {
+  await withHeldPlaybackEvents(page, daemon, async (wren, speaker) => {
+    const overlay = page.getByRole("complementary", { name: "Current speaker" });
+    const line = overlay.locator("p");
+    const set = (speakerOverlay: boolean) => api(daemon, "/api/voice/config", { spokenReplies: { speakerOverlay } }, "PUT");
+    await pausePlaybackClock(page);
+    const release = await delayPlaybackWait(page);
+    try {
+      const waiting = page.waitForRequest(playbackWait);
+      await postReport(daemon, wren, "Preview status");
+      await expect(line).toHaveText("I");
+      const revision = new URL((await waiting).url()).searchParams.get("whileSpeaking");
+      await page.evaluate(() => { (window as HeldPlaybackEvents).holdOptIn = true; });
+      await set(false);
+      await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releaseDisabled)).toBe(true);
+      const off = (await api<{ state: VoiceState }>(daemon, "/api/voice/mute")).state.speech;
+      expect(off.overlay).toBeUndefined();
+      await set(true);
+      await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releaseOptIn)).toBe(true);
+      const restored = (await readInitialProgress(page)).speech;
+      expect(restored.overlaySettingsRevision).toBeGreaterThan(off.overlaySettingsRevision!);
+      expect(String(restored.overlay!.playbackRevision)).toBe(revision);
+      const caption = restored.overlay!.current!.caption!;
+
+      // Only the older off event reaches the dashboard. The HTTP read owns
+      // the newer setting and the wait for this part must still be live.
+      await page.evaluate(() => (window as HeldPlaybackEvents).releaseDisabled!());
+      await page.clock.runFor(450);
+      await expect(overlay.locator("strong")).toHaveText("Wren", { timeout: 1500 });
+      await expect(line).toContainText("I published");
+      await expect(overlay).toHaveCSS("animation-name", "none");
+      await capture(overlay, "overlay-restored-before-stream");
+      await speaker.end("finished");
+      await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releaseStop)).toBe(true);
+      const response = page.waitForResponse(playbackWait, { timeout: 4000 });
+      release();
+      const { state } = await (await response).json() as { state: VoiceState };
+      expect(state.speech.overlay?.stoppedPart).toEqual({ jobId: caption.jobId, part: caption.part, completed: true });
+      await expect(overlay).toHaveCSS("animation-name", "speaker-fade");
+      await expect(line).toHaveText(caption.text);
+      await page.evaluate(() => (window as HeldPlaybackEvents).releaseOptIn!());
+      await page.clock.runFor(1000);
+      await expect(overlay).toHaveCount(0);
+      await page.evaluate(() => (window as HeldPlaybackEvents).releaseStop!());
+      await expect(overlay).toHaveCount(0);
+    } finally { release(); }
+  });
+});
+
+test("speaker overlay ignores a late HTTP caption opt-in after a newer opt-out", async ({ dashboard: page, daemon }) => {
+  await withHeldPlaybackEvents(page, daemon, async (wren, speaker) => {
+    const overlay = page.getByRole("complementary", { name: "Current speaker" });
+    const set = (liveCaptions: boolean) => api(daemon, "/api/voice/config", { spokenReplies: { liveCaptions } }, "PUT");
+    await pausePlaybackClock(page);
+    const sampled = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    await page.route(playbackWait, async route => {
+      const response = await route.fetch();
+      sampled.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await postReport(daemon, wren, "Preview status");
+    await expect(overlay).toHaveText("Wren");
+    const progress = page.waitForResponse("**/api/voice/mute");
+    await page.clock.runFor(200);
+    await progress;
+    try {
+      await set(true);
+      await sampled.promise;
+      await page.clock.runFor(200);
+      await expect(overlay.locator("p")).toHaveText(/^I\b/);
+      await set(false);
+      await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releaseDisabled)).toBe(true);
+      await page.evaluate(() => (window as HeldPlaybackEvents).releaseDisabled!());
+      await expect(overlay).toHaveText("Wren");
+      const latest = (await api<{ state: VoiceState }>(daemon, "/api/voice/mute")).state.speech;
+      const delayed = page.waitForResponse(playbackWait);
+      release.resolve();
+      const { state } = await (await delayed).json() as { state: VoiceState };
+      expect(state.speech.overlay?.captions).toBe(true);
+      expect(state.speech.overlaySettingsRevision).toBeLessThan(latest.overlaySettingsRevision!);
+      expect(state.speech.overlay?.playbackRevision).toBe(latest.overlay?.playbackRevision);
+      await page.clock.runFor(100);
+      await expect(overlay).toHaveText("Wren");
+      await page.clock.runFor(750);
+      await expect(overlay).toHaveText("Wren");
+      await expect(overlay.locator("p")).toHaveCount(0);
+      expect(speaker.playing).toBe(true);
+      await capture(overlay, "ignored-stale-opt-in");
+    } finally { release.resolve(); }
+  }, false);
+});
+
+for (const setting of ["liveCaptions", "speakerOverlay"] as const) {
+  for (const source of ["progress read", "playback wait"] as const) testDisplayOptOut(setting, source);
+}
+
+function testDisplayOptOut(setting: "liveCaptions" | "speakerOverlay", source: "progress read" | "playback wait") {
+  test(`speaker overlay applies the ${source} opt-out for ${setting} before the settings stream arrives`, async ({ dashboard: page, daemon }) => {
+    await withHeldPlaybackEvents(page, daemon, async (wren, speaker) => {
+      const waiting = source === "playback wait";
+      if (!waiting) await page.route(playbackWait, route => route.abort());
+      const overlay = page.getByRole("complementary", { name: "Current speaker" });
+      const line = overlay.locator("p");
+      const hidden = setting === "liveCaptions" ? line : overlay;
+      const set = (enabled: boolean) => api(daemon, "/api/voice/config", { spokenReplies: { [setting]: enabled } }, "PUT");
+      await pausePlaybackClock(page);
+      await postReport(daemon, wren, "Preview status");
+      await expect(line).toHaveText("I");
+      const initial = waiting ? await readInitialProgress(page) : (await api<{ state: VoiceState }>(daemon, "/api/voice/mute")).state;
+      const before = initial.speech;
+      const response = page.waitForResponse(waiting ? playbackWait : "**/api/voice/mute");
+      await set(false);
+      await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releaseDisabled)).toBe(true);
+      if (!waiting) {
+        await expect(line).toHaveText("I");
+        await page.clock.runFor(200);
+      }
+      const { state } = await (await response).json() as { state: VoiceState };
+      expect(state.speech.job?.id).toBe(before.job?.id);
+      expect(state.speech.overlaySettingsRevision).toBeGreaterThan(before.overlaySettingsRevision!);
+      if (setting === "liveCaptions") {
+        expect(state.speech.overlay?.playbackRevision).toBe(before.overlay?.playbackRevision);
+        expect(state.speech.overlay?.captions).toBe(false);
+      } else expect(state.speech.overlay).toBeUndefined();
+      await expect(hidden).toHaveCount(0, { timeout: 1500 });
+
+      // A stale enabled frame must not undo the opt-out or restart the reveal.
+      await page.evaluate(() => (window as HeldPlaybackEvents).replayActive!());
+      await page.clock.runFor(850);
+      await expect(hidden).toHaveCount(0);
+      if (setting === "liveCaptions") await expect(overlay).toHaveText("Wren");
+      expect(speaker.playing).toBe(true);
+      if (process.env.MC_E2E_EVIDENCE) {
+        const dir = artifactsDir("voice-spoken-announcements");
+        mkdirSync(dir, { recursive: true });
+        await page.screenshot({ path: dir + (waiting ? "wait-off-" : "http-off-") + setting + ".png",
+          clip: { x: page.viewportSize()!.width - 640, y: 0, width: 640, height: 300 } });
+      }
+      await page.evaluate(() => (window as HeldPlaybackEvents).releaseDisabled!());
+      await expect(hidden).toHaveCount(0);
+      await set(true);
+      await expect(overlay.locator("strong")).toHaveText("Wren");
+      await expect(line).toHaveText("I published “Preview");
+    });
+  });
+}
+
+test("speaker overlay renews a delayed settings wait after the stream and progress read catch up", async ({ dashboard: page, daemon }) => {
+  await withHeldPlaybackEvents(page, daemon, async (wren, speaker) => {
+    const overlay = page.getByRole("complementary", { name: "Current speaker" });
+    const release = Promise.withResolvers<void>();
+    await pausePlaybackClock(page);
+    await page.route(playbackWait, async route => {
+      const response = await route.fetch();
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    try {
+      const waiting = page.waitForRequest(playbackWait);
+      await postReport(daemon, wren, "Preview status");
+      await expect(overlay).toHaveText("Wren");
+      const request = await waiting;
+      const first = page.waitForResponse("**/api/voice/mute");
+      await page.clock.runFor(200);
+      await (await first).finished();
+      await api(daemon, "/api/voice/config", { spokenReplies: { liveCaptions: true } }, "PUT");
+      const progress = await readInitialProgress(page);
+      await expect(overlay.locator("p")).toHaveText("I");
+      const part = progress.speech.overlay!.current!.caption!;
+      // Time in transit for the renewed response must count toward the fade.
+      await page.route(playbackWait, async route => {
+        const response = await route.fetch();
+        await page.clock.runFor(350);
+        await route.fulfill({ response });
+      }, { times: 1 });
+      const renewed = page.waitForRequest(playbackWait, { timeout: 3000 });
+      release.resolve();
+      expect((await renewed).url()).toBe(request.url());
+      const settings = await (await request.response())!.json();
+      expect(settings.state.speech.overlaySettingsRevision).toBe(progress.speech.overlaySettingsRevision);
+      expect(settings.waitReason).toBe("settings");
+
+      const finish = page.waitForResponse(playbackWait);
+      await speaker.end("finished");
+      await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releaseStop)).toBe(true);
+      const stop = await (await finish).json();
+      expect(stop.waitReason).toBe("playback");
+      expect(stop.state.speech.overlay.stoppedPart).toEqual({ jobId: part.jobId, part: part.part, completed: true });
+      await expect(overlay).toHaveCSS("animation-name", "speaker-fade");
+      await expect(overlay.locator("p")).toHaveText(part.text);
+      await capture(overlay, "renewed-wait-finish");
+      const delay = await overlay.evaluate(el => parseFloat(getComputedStyle(el).animationDelay) * 1000);
+      expect(delay).toBeLessThan(800);
+      if (process.env.MC_E2E_EVIDENCE) console.log("Renewed wait with stream stop held", {
+        settingsRevision: progress.speech.overlaySettingsRevision, reason: settings.waitReason,
+        renewedReason: stop.waitReason, remainingHoldMs: delay, removalMs: Math.ceil(delay + 200),
+      });
+      await page.clock.runFor(Math.ceil(delay + 200) - 1);
+      await expect(overlay.locator("strong")).toHaveText("Wren");
+      await page.clock.runFor(1);
+      await expect(overlay).toHaveCount(0);
+      await page.evaluate(() => (window as HeldPlaybackEvents).releaseStop!());
+      await expect(overlay).toHaveCount(0);
+    } finally { release.resolve(); }
+  }, false);
+});
+
+for (const arrival of ["before", "during"] as const) {
+  test(`speaker overlay renews a stale off response when the wait arrives ${arrival} opt-out`, async ({ dashboard: page, daemon }) => {
+    await checkStaleOffResponse(page, daemon, arrival);
+  });
+}
+
+async function checkStaleOffResponse(page: Page, daemon: DaemonHandle, arrival: "before" | "during") {
+  await withHeldPlaybackEvents(page, daemon, async (wren, speaker) => {
+    const overlay = page.getByRole("complementary", { name: "Current speaker" });
+    const set = (speakerOverlay: boolean) => api(daemon, "/api/voice/config", { spokenReplies: { speakerOverlay } }, "PUT");
+    const release = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<APIResponse>();
+    const send = Promise.withResolvers<void>();
+    await pausePlaybackClock(page);
+    await page.route(playbackWait, async route => {
+      if (arrival === "during") await send.promise;
+      const response = await route.fetch();
+      held.resolve(response);
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    try {
+      const waiting = page.waitForRequest(playbackWait);
+      await postReport(daemon, wren, "Preview status");
+      await expect(overlay.locator("p")).toHaveText("I");
+      const request = await waiting;
+      await page.evaluate(() => { (window as HeldPlaybackEvents).holdOptIn = true; });
+      await set(false);
+      await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releaseDisabled)).toBe(true);
+      send.resolve();
+      const off = await (await held.promise).json();
+      expect(off.state.speech.overlay).toBeUndefined();
+      await set(true);
+      await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releaseOptIn)).toBe(true);
+      const restored = (await readInitialProgress(page)).speech;
+      expect(restored.overlaySettingsRevision).toBeGreaterThan(off.state.speech.overlaySettingsRevision);
+      expect(String(restored.overlay!.playbackRevision)).toBe(new URL(request.url()).searchParams.get("whileSpeaking"));
+      const part = restored.overlay!.current!.caption!;
+
+      // Both settings events are still held. Only the progress read knows
+      // the overlay is back on when the old, empty response arrives.
+      const renewed = page.waitForRequest(playbackWait, { timeout: 3000 });
+      release.resolve();
+      expect((await renewed).url()).toBe(request.url());
+      expect(off.waitReason).toBe("settings");
+      await page.clock.runFor(450);
+      await expect(overlay.locator("strong")).toHaveText("Wren");
+      await expect(overlay.locator("p")).toContainText("I published");
+      const finish = page.waitForResponse(playbackWait);
+      await speaker.end("finished");
+      await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releaseStop)).toBe(true);
+      const stop = await (await finish).json();
+      expect(stop.waitReason).toBe("playback");
+      expect(stop.state.speech.overlay.stoppedPart).toEqual({ jobId: part.jobId, part: part.part, completed: true });
+      await expect(overlay).toHaveCSS("animation-name", "speaker-fade");
+      await expect(overlay.locator("p")).toHaveText(part.text);
+      await capture(overlay, "renewed-after-stale-off-" + arrival);
+      const delay = await overlay.evaluate(el => parseFloat(getComputedStyle(el).animationDelay) * 1000);
+      expect(delay).toBeLessThan(800);
+      if (process.env.MC_E2E_EVIDENCE) console.log("Settings and stop events held", {
+        waitArrival: arrival, offReason: off.waitReason,
+        disabledRevision: off.state.speech.overlaySettingsRevision, restoredRevision: restored.overlaySettingsRevision,
+        playbackRevision: restored.overlay!.playbackRevision, renewedReason: stop.waitReason, removalMs: Math.ceil(delay + 200),
+      });
+      await page.clock.runFor(Math.ceil(delay + 200) - 1);
+      await expect(overlay.locator("strong")).toHaveText("Wren");
+      await page.clock.runFor(1);
+      await expect(overlay).toHaveCount(0);
+      await page.evaluate(() => {
+        const win = window as HeldPlaybackEvents;
+        win.releaseDisabled!();
+        win.releaseOptIn!();
+        win.releaseStop!();
+      });
+      await expect(overlay).toHaveCount(0);
+    } finally {
+      send.resolve();
+      release.resolve();
+    }
+  });
+}
+
+test("speaker overlay does not poll after a playback wait timeout with newer settings", async ({ dashboard: page, daemon }) => {
+  await withHeldPlaybackEvents(page, daemon, async wren => {
+    await pausePlaybackClock(page);
+    const timeout = Promise.withResolvers<VoiceState>();
+    let waits = 0;
+    await page.route(playbackWait, async route => {
+      if (++waits > 1) return route.abort();
+      // Simulate a request accepted after the toggle, with no subsequent change.
+      await route.fulfill({ json: { state: await timeout.promise, waitReason: "timeout" } });
+    });
+    const overlay = page.getByRole("complementary", { name: "Current speaker" });
+    await postReport(daemon, wren, "Preview status");
+    await expect(overlay).toHaveText("Wren");
+    await expect.poll(() => waits).toBe(1);
+    await api(daemon, "/api/voice/config", { spokenReplies: { liveCaptions: true } }, "PUT");
+    const progress = await readInitialProgress(page);
+    await expect(overlay.locator("p")).toHaveText("I");
+    const response = page.waitForResponse(playbackWait);
+    timeout.resolve(progress);
+    await (await response).finished();
+    await page.clock.runFor(850);
+    await expect(overlay.locator("p")).toContainText("I published “Preview");
+    expect(waits).toBe(1);
+  }, false);
+});
+
+test("speaker overlay completes the caption and fades on the playback wait before the finish stream arrives", async ({ dashboard: page, daemon }) => {
+  await checkPlaybackWaitFinish(page, daemon, false);
+});
+
+test("speaker overlay retries a failed playback wait after progress succeeds and keeps the original fade deadline", async ({ dashboard: page, daemon }) => {
+  await checkPlaybackWaitFinish(page, daemon, true);
+});
+
+async function checkPlaybackWaitFinish(page: Page, daemon: DaemonHandle, failFirst: boolean) {
+  await withHeldPlaybackEvents(page, daemon, async (wren, speaker) => {
+    const overlay = page.getByRole("complementary", { name: "Current speaker" });
+    const line = overlay.locator("p");
+    await pausePlaybackClock(page);
+    const fail = Promise.withResolvers<void>();
+    let waits = 0;
+    await page.route(playbackWait, async route => {
+      if (++waits === 1 && failFirst) {
+        await fail.promise;
+        return route.fulfill({ status: 503 });
+      }
+      // Transit time for the successful response must come out of the hold.
+      const response = await route.fetch();
+      await page.clock.runFor(400);
+      await route.fulfill({ response });
+    });
+    const waiting = page.waitForRequest(playbackWait);
+    await postReport(daemon, wren, "Preview status");
+    await expect(line).toHaveText("I");
+    const initial = await waiting;
+    const active = (await readInitialProgress(page)).speech.overlay!;
+    const part = active.current!.caption!;
+    if (failFirst) {
+      const retry = page.waitForRequest(playbackWait, { timeout: 3000 });
+      fail.resolve();
+      expect((await initial.response())!.status()).toBe(503);
+      expect((await retry).url()).toBe(initial.url());
+      expect(new URL(initial.url()).searchParams.get("whileSpeaking")).toBe(String(active.playbackRevision));
+      expect(speaker.playing).toBe(true);
+    }
+    const response = page.waitForResponse(playbackWait);
+    await speaker.end("finished");
+    const { state } = await (await response).json() as { state: VoiceState };
+    const stop = state.speech.overlay!;
+    expect(stop.stoppedPart).toEqual({ jobId: part.jobId, part: part.part, completed: true });
+    expect(stop.stoppedAt).toBeGreaterThanOrEqual(part.startedAt);
+    await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releaseStop)).toBe(true);
+    await expect(line).toHaveText(part.text, { timeout: 1500 });
+    await expect(overlay).toHaveCSS("animation-name", "speaker-fade");
+    const delay = await overlay.evaluate(el => parseFloat(getComputedStyle(el).animationDelay) * 1000);
+    expect(delay).toBeLessThan(500);
+    await capture(overlay, failFirst ? "wait-retry-finished" : "wait-finished");
+    await page.clock.runFor(Math.ceil(delay + 200) - 1);
+    await expect(line).toHaveText(part.text);
+    await page.clock.runFor(1);
+    await expect(overlay).toHaveCount(0);
+    expect(waits).toBe(failFirst ? 2 : 1);
+    if (failFirst && process.env.MC_E2E_EVIDENCE) console.log("Wait recovery with stop stream held", {
+      playbackRevision: active.playbackRevision, waits, remainingHoldMs: delay, removalMs: Math.ceil(delay + 200),
+    });
+    await page.clock.runFor(1001);
+    await page.evaluate(() => (window as HeldPlaybackEvents).releaseStop!());
+    await expect(overlay).toHaveCount(0);
+  });
+}
+
+async function delayPlaybackWait(page: Page) {
+  const release = Promise.withResolvers<void>();
+  await page.route(playbackWait, async route => {
+    await release.promise;
+    await route.continue();
+  }, { times: 1 });
+  return release.resolve;
+}
+
+for (const modeEvent of ["held", "delivered", "open wait"]) {
+  const timing = modeEvent === "open wait" ? "an open wait" : "the mode event " + modeEvent;
+  test(`speaker overlay accepts a stopped part after leaving push-to-talk with ${timing}`, async ({ dashboard: page, daemon }) => {
+    await withHeldPlaybackEvents(page, daemon, async (wren, speaker) => {
+      const overlay = page.getByRole("complementary", { name: "Current speaker" });
+      const line = overlay.locator("p");
+      await pausePlaybackClock(page);
+      const release = modeEvent === "open wait" ? undefined : await delayPlaybackWait(page);
+      const request = page.waitForRequest(playbackWait);
+      await postReport(daemon, wren, "Preview status");
+      await expect(line).toHaveText("I");
+      const revision = new URL((await request).url()).searchParams.get("whileSpeaking");
+      const initial = await readInitialProgress(page);
+      const active = initial.speech.overlay!;
+      const part = active.current!.caption!;
+      expect(initial.pushToTalkSession).toBeTruthy();
+      expect(initial.modeVersion?.source).toBeTruthy();
+      expect(revision).toBe(String(active.playbackRevision));
+
+      const response = page.waitForResponse(playbackWait, { timeout: 5000 });
+      await api(daemon, "/api/voice/config", { listeningMode: "always-on" }, "PUT");
+      await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releaseMode)).toBe(true);
+      if (modeEvent !== "held") await page.evaluate(() => (window as HeldPlaybackEvents).releaseMode!());
+      await speaker.end("finished");
+      await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releaseStop)).toBe(true);
+      if (release) {
+        await expect(line).toHaveText("I");
+        release();
+      }
+      const { state } = await (await response).json() as { state: VoiceState };
+      expect(state.pushToTalkSession).toBeUndefined();
+      expect(state.modeVersion?.source).toBe(initial.modeVersion!.source);
+      const stop = state.speech.overlay!;
+      expect(stop.playbackRevision).toBeGreaterThan(active.playbackRevision);
+      expect(stop.stoppedPart).toEqual({ jobId: part.jobId, part: part.part, completed: true });
+      await expect(overlay).toHaveCSS("animation-name", "speaker-fade", { timeout: 1500 });
+      await expect(line).toHaveText(part.text);
+      const delay = await overlay.evaluate(el => parseFloat(getComputedStyle(el).animationDelay) * 1000);
+      await capture(overlay, "wait-mode-" + modeEvent);
+      await page.clock.runFor(Math.ceil(delay + 200) - 1);
+      await expect(line).toHaveText(part.text);
+      await page.clock.runFor(1);
+      await expect(overlay).toHaveCount(0);
+      if (process.env.MC_E2E_EVIDENCE) {
+        console.log("Playback wait after switching to always-on", { modeEvent, stopEvent: "held",
+          from: active.playbackRevision, to: stop.playbackRevision, removedAfterWaitMs: Math.ceil(delay + 200) });
+      }
+      if (modeEvent === "held") await page.evaluate(() => (window as HeldPlaybackEvents).releaseMode!());
+      await page.evaluate(() => (window as HeldPlaybackEvents).releaseStop!());
+      await expect(overlay).toHaveCount(0);
+    });
+  });
+}
+
+test("speaker overlay ignores a newer playback wait revision from another daemon", async ({ dashboard: page, daemon }) => {
+  await withHeldPlaybackEvents(page, daemon, async (wren, speaker) => {
+    const overlay = page.getByRole("complementary", { name: "Current speaker" });
+    await pausePlaybackClock(page);
+    // Change only the daemon identity on a matching, higher-revision stop.
+    await page.route(playbackWait, async route => {
+      const response = await route.fetch();
+      const { state } = await response.json() as { state: VoiceState };
+      state.modeVersion!.source = "other-daemon";
+      await route.fulfill({ response, json: { state } });
+    });
+    await postReport(daemon, wren, "Preview status");
+    await expect(overlay.locator("p")).toHaveText("I");
+    const initial = await readInitialProgress(page);
+    const response = page.waitForResponse(playbackWait);
+    await speaker.end("finished");
+    const { state } = await (await response).json() as { state: VoiceState };
+    expect(state.modeVersion?.source).not.toBe(initial.modeVersion?.source);
+    expect(state.speech.overlay!.playbackRevision).toBeGreaterThan(initial.speech.overlay!.playbackRevision);
+    await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releaseStop)).toBe(true);
+    await page.clock.runFor(1001);
+    await expect(overlay.locator("strong")).toHaveText("Wren");
+    await expect(overlay).toHaveCSS("animation-name", "none");
+    await page.evaluate(() => (window as HeldPlaybackEvents).releaseStop!());
+    await page.clock.runFor(1001);
+    await expect(overlay).toHaveCount(0);
+  });
+});
+
+async function heldHandoff(page: Page, daemon: DaemonHandle, wren: Session, speaker: Awaited<ReturnType<typeof beSpeaker>>,
+  scenario: "playing" | "finished" | "opt-out" | "captions-off-held" | "captions-off-delivered" | "restore", source: "progress" | "wait" = "progress") {
+  // Let only one HTTP path see the handoff. Hold Wren's wait before it
+  // reaches the daemon so it samples Finch's playback on arrival.
+  const release = source === "wait" ? await delayPlaybackWait(page) : undefined;
+  if (!release) await page.route(playbackWait, route => route.abort());
+  const finch = await runningAgent(page, daemon, "Finch");
+  const overlay = page.getByRole("complementary", { name: "Current speaker" });
+  const line = overlay.locator("p");
+  await pausePlaybackClock(page);
+  const request = source === "wait" ? page.waitForRequest(playbackWait) : undefined;
+  await postReport(daemon, wren, "Original report");
+  await expect(overlay.locator("strong")).toHaveText("Wren");
+  await expect(line).toHaveText("I");
+  const revision = request && new URL((await request).url()).searchParams.get("whileSpeaking");
+  if (request) {
+    const initial = (await readInitialProgress(page)).speech.overlay!;
+    expect(initial.current?.name).toBe("Wren");
+    expect(revision).toBe(String(initial.playbackRevision));
+  }
+  const captionsOff = scenario === "captions-off-held" || scenario === "captions-off-delivered";
+  if (captionsOff || scenario === "restore") {
+    await api(daemon, "/api/voice/config", { spokenReplies: { liveCaptions: false } }, "PUT");
+    await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releaseDisabled)).toBe(true);
+  }
+  await speaker.end();
+  if (scenario === "opt-out") {
+    // Hold the real preference change between speakers. The next HTTP sample
+    // has captions again, before the browser receives either setting change.
+    await api(daemon, "/api/voice/config", { spokenReplies: { liveCaptions: false } }, "PUT");
+    await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releaseOptOut)).toBe(true);
+    await api(daemon, "/api/voice/config", { spokenReplies: { liveCaptions: true } }, "PUT");
+  }
+  await postReport(daemon, finch, "Fresh report");
+  await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releaseStart), { intervals: [10] }).toBe(true);
+  let finchJob: string | undefined;
+  if (scenario === "finished" || captionsOff) {
+    const { state } = await api<{ state: VoiceState }>(daemon, "/api/voice/mute");
+    expect(state.speech.overlay?.current?.name).toBe("Finch");
+    finchJob = state.speech.overlay!.current!.jobId;
+    await speaker.end();
+    await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releaseNextStop)).toBe(true);
+  }
+  await expect(overlay.locator("strong")).toHaveText("Wren");
+  if (scenario === "captions-off-delivered") {
+    // Deliver just the opt-out before the outstanding wait reaches the daemon.
+    // The displayed name must still be tied to Wren's part after its text clears.
+    await page.evaluate(() => (window as HeldPlaybackEvents).releaseDisabled!());
+    await expect(overlay).toHaveText("Wren");
+    await capture(overlay, "wait-hidden-wren");
+  }
+  const response = page.waitForResponse(request ? playbackWait : "**/api/voice/mute", { timeout: 5000 });
+  // Keep Finch's wait from supplying the missing words in the opt-in case.
+  if (scenario === "restore") await page.route(playbackWait, route => route.abort());
+  if (release) release();
+  else await page.clock.runFor(200);
+  const { state } = await (await response).json() as { state: VoiceState };
+  if (request) expect(state.speech.overlay?.playbackRevision).toBeGreaterThan(Number(revision));
+  return { overlay, line, progress: state.speech.overlay!, finchJob };
+}
+
+test("speaker overlay tracks a call-sign-only handoff and stop with captions off from the start", async ({ dashboard: page, daemon }) => {
+  await withHeldPlaybackEvents(page, daemon, async (wren, speaker) => {
+    const finch = await runningAgent(page, daemon, "Finch");
+    const overlay = page.getByRole("complementary", { name: "Current speaker" });
+    await pausePlaybackClock(page);
+    const release = await delayPlaybackWait(page);
+    await postReport(daemon, wren, "Original report");
+    await expect(overlay).toHaveText("Wren");
+    const read = page.waitForResponse("**/api/voice/mute", { timeout: 2500 });
+    await page.clock.runFor(200);
+    const { state } = await (await read).json() as { state: VoiceState };
+    expect(state.speech.overlay?.current?.name).toBe("Wren");
+    expect(JSON.stringify(state.speech)).not.toContain("Original report");
+    await speaker.end();
+    await postReport(daemon, finch, "Fresh report");
+    await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releaseStart)).toBe(true);
+    const handoff = page.waitForResponse(playbackWait, { timeout: 2500 });
+    release();
+    const next = (await (await handoff).json() as { state: VoiceState }).state.speech;
+    expect(next.overlay?.current?.name).toBe("Finch");
+    expect(next.overlay?.current?.caption).toBeUndefined();
+    expect(JSON.stringify(next)).not.toContain("Fresh report");
+    await expect(overlay).toHaveText("Finch");
+    await capture(overlay, "call-sign-only-finch");
+    const progress = page.waitForResponse("**/api/voice/mute");
+    await page.clock.runFor(200);
+    await progress;
+    const stop = page.waitForResponse(playbackWait, { timeout: 2500 });
+    await speaker.end("stopped");
+    const ended = (await (await stop).json() as { state: VoiceState }).state.speech.overlay!;
+    expect(ended.stoppedPart?.jobId).toBe(next.overlay!.current!.jobId);
+    expect(ended.current).toBeNull();
+    await expect(overlay).toHaveCSS("animation-name", "speaker-fade");
+    await page.clock.runFor(1000);
+    await expect(overlay).toHaveCount(0);
+    await page.clock.runFor(100);
+    await page.evaluate(() => (window as HeldPlaybackEvents).releaseNextStop!());
+    await expect(overlay).toHaveCount(0);
+  }, false);
+});
+
+test("speaker overlay restores captions from a newer opt-in before the handoff stream arrives", async ({ dashboard: page, daemon }) => {
+  await withHeldPlaybackEvents(page, daemon, async (wren, speaker) => {
+    const { overlay, line, progress } = await heldHandoff(page, daemon, wren, speaker, "restore", "wait");
+    expect(progress.current?.caption).toBeUndefined();
+    await expect(overlay).toHaveText("Finch");
+    // Let Finch's ordinary progress check finish with captions still off.
+    const first = page.waitForResponse("**/api/voice/mute", { timeout: 2500 });
+    await page.clock.runFor(250);
+    const before = (await (await first).json() as { state: VoiceState }).state.speech.overlay!;
+    expect(before.current?.name).toBe("Finch");
+    expect(before.current?.caption).toBeUndefined();
+    await expect(line).toHaveCount(0);
+    await capture(overlay, "before-caption-opt-in");
+    await api(daemon, "/api/voice/config", { spokenReplies: { liveCaptions: true } }, "PUT");
+    await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releasePreference)).toBe(true);
+    await waitForCaptionTimings(daemon);
+    const read = page.waitForResponse("**/api/voice/mute", { timeout: 2500 });
+    await page.evaluate(() => (window as HeldPlaybackEvents).releasePreference!());
+    await page.clock.runFor(250);
+    const fresh = (await (await read).json() as { state: VoiceState }).state.speech.overlay!;
+    expect(fresh.playbackRevision).toBe(progress.playbackRevision);
+    expect(fresh.current?.caption?.jobId).toBe(progress.current!.jobId);
+    expect(fresh.current?.caption?.text).toContain("“Fresh");
+    expect(fresh.current?.caption?.wordStartsMs?.length).toBeGreaterThan(1);
+    await page.clock.runFor(200);
+    await expect(overlay.locator("strong")).toHaveText("Finch");
+    await expect(line).toHaveText(/^I\b/);
+    await expect(line).not.toContainText("Original");
+    await capture(overlay, "restored-finch-caption");
+    await page.evaluate(() => (window as HeldPlaybackEvents).releaseStart!());
+    await expect(line).toHaveText(/^I\b/);
+    await speaker.end("finished");
+    await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releaseNextStop)).toBe(true);
+    await page.evaluate(() => (window as HeldPlaybackEvents).releaseNextStop!());
+    await expect(line).toHaveText(fresh.current!.caption!.text, { timeout: 2000 });
+  });
+});
+
+for (const setting of ["held", "delivered"] as const) {
+  test(`speaker overlay retires Wren after Finch finishes with the captions-off event ${setting}`, async ({ dashboard: page, daemon }) => {
+    await withHeldPlaybackEvents(page, daemon, async (wren, speaker) => {
+      const { overlay, progress, finchJob } = await heldHandoff(page, daemon, wren, speaker, `captions-off-${setting}`, "wait");
+      expect(progress.captions).toBe(false);
+      expect(progress.stoppedPart).toEqual({ jobId: finchJob, part: 1, completed: true });
+      await expect(overlay).toHaveCount(0, { timeout: 1500 });
+      if (process.env.MC_E2E_EVIDENCE && setting === "delivered") {
+        const dir = artifactsDir("voice-spoken-announcements");
+        mkdirSync(dir, { recursive: true });
+        await page.screenshot({ path: dir + "wait-hidden-retired.png",
+          clip: { x: page.viewportSize()!.width - 640, y: 0, width: 640, height: 300 } });
+      }
+      if (setting === "held") await page.evaluate(() => (window as HeldPlaybackEvents).releaseDisabled!());
+      await page.evaluate(() => (window as HeldPlaybackEvents).releaseOptOut!());
+      await page.clock.runFor(450);
+      await expect(overlay).toHaveCount(0);
+      await page.evaluate(() => (window as HeldPlaybackEvents).releaseStart!());
+      await page.clock.runFor(450);
+      await expect(overlay).toHaveCount(0);
+      await page.evaluate(() => (window as HeldPlaybackEvents).releaseNextStop!());
+      await expect(overlay).toHaveCount(0);
+    });
+  });
+}
+
+for (const scenario of ["playing", "finished"] as const) {
+  test(`speaker overlay reconciles a delayed playback wait when Finch is ${scenario}`, async ({ dashboard: page, daemon }) => {
+    await withHeldPlaybackEvents(page, daemon, async (wren, speaker) => {
+      const { overlay, line, progress, finchJob } = await heldHandoff(page, daemon, wren, speaker, scenario, "wait");
+      if (scenario === "playing") {
+        expect(progress.current?.name).toBe("Finch");
+        await expect(overlay.locator("strong")).toHaveText("Finch", { timeout: 1500 });
+        await expect(line).toHaveText("I");
+        await page.clock.runFor(850);
+        await expect(line).toHaveText("I published “Fresh");
+        await capture(overlay, "wait-handoff-playing");
+      } else {
+        expect(progress.current).toBeNull();
+        expect(progress.stoppedPart).toEqual({ jobId: finchJob, part: 1, completed: true });
+        await expect(overlay).toHaveCount(0, { timeout: 1500 });
+        await page.clock.runFor(850);
+        await expect(overlay).toHaveCount(0);
+        if (process.env.MC_E2E_EVIDENCE) {
+          const dir = artifactsDir("voice-spoken-announcements");
+          mkdirSync(dir, { recursive: true });
+          await page.screenshot({ path: dir + "wait-handoff-finished.png",
+            clip: { x: page.viewportSize()!.width - 640, y: 0, width: 640, height: 300 } });
+        }
+      }
+      if (process.env.MC_E2E_EVIDENCE) {
+        console.log("Wait returned after Wren's progress read, with handoff events held", {
+          scenario, playbackRevision: progress.playbackRevision, displayed: await overlay.allTextContents(),
+        });
+      }
+      await page.evaluate(() => (window as HeldPlaybackEvents).releaseStop!());
+      await page.clock.runFor(1001);
+      if (scenario === "playing") await expect(overlay.locator("strong")).toHaveText("Finch");
+      else await expect(overlay).toHaveCount(0);
+    });
+  });
+}
+
+test("speaker overlay retires Wren when HTTP already reports Finch finished", async ({ dashboard: page, daemon }) => {
+  await withHeldPlaybackEvents(page, daemon, async (wren, speaker) => {
+    const { overlay, progress, finchJob } = await heldHandoff(page, daemon, wren, speaker, "finished");
+    expect(progress.current).toBeNull();
+    expect(progress.stoppedPart).toEqual({ jobId: finchJob, part: 1, completed: true });
+    await expect(overlay).toHaveCount(0, { timeout: 1500 });
+    await page.evaluate(() => (window as HeldPlaybackEvents).releaseStop!());
+    await page.clock.runFor(450);
+    await expect(overlay).toHaveCount(0);
+    await page.evaluate(() => (window as HeldPlaybackEvents).releaseStart!());
+    await page.clock.runFor(450);
+    await expect(overlay).toHaveCount(0);
+    if (process.env.MC_E2E_EVIDENCE) {
+      const dir = artifactsDir("voice-spoken-announcements");
+      mkdirSync(dir, { recursive: true });
+      await page.screenshot({ path: dir + "progress-finished.png",
+        clip: { x: page.viewportSize()!.width - 640, y: 0, width: 640, height: 300 } });
+    }
+    await page.evaluate(() => (window as HeldPlaybackEvents).releaseNextStop!());
+    await expect(overlay).toHaveCount(0);
+  });
+});
+
+test("speaker overlay orders stream caption opt-outs by settings revision while HTTP playback is ahead", async ({ dashboard: page, daemon }) => {
+  await withHeldPlaybackEvents(page, daemon, async (wren, speaker) => {
+    const { overlay, line, progress } = await heldHandoff(page, daemon, wren, speaker, "opt-out");
+    expect(progress.captions).toBe(true);
+    await expect(overlay.locator("strong")).toHaveText("Finch");
+    await expect(line).toHaveText("I");
+    await page.evaluate(() => (window as HeldPlaybackEvents).releaseStop!());
+    const revision = await page.evaluate(() => (window as HeldPlaybackEvents).releaseOptOut!());
+    expect(revision).toBeLessThan(progress.playbackRevision);
+    // The first opt-out preceded the opt-in already confirmed by HTTP.
+    await page.clock.runFor(450);
+    await expect(line).toHaveText("I published");
+    // A genuinely newer opt-out must hide Finch's words even if delivered
+    // with Wren's old playback revision before the handoff event.
+    await api(daemon, "/api/voice/config", { spokenReplies: { liveCaptions: false } }, "PUT");
+    await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releasePreference)).toBe(true);
+    await page.evaluate(() => (window as HeldPlaybackEvents).releasePreference!());
+    await expect(line).toHaveCount(0, { timeout: 1500 });
+    await page.clock.runFor(850);
+    await expect(overlay).toHaveText("Finch");
+    await expect(line).toHaveCount(0);
+    await expect(overlay).toHaveCSS("animation-name", "none");
+    expect(speaker.playing).toBe(true);
+    await capture(overlay, "progress-opt-out");
+    await page.evaluate(() => (window as HeldPlaybackEvents).releaseStart!());
+    await expect(overlay).toHaveText("Finch");
+    await expect(line).toHaveCount(0);
+  });
+});
+
+test("speaker overlay hands off to the newer HTTP playback while both stream events are held", async ({ dashboard: page, daemon }) => {
+  await withHeldPlaybackEvents(page, daemon, async (wren, speaker) => {
+    const { overlay, line, progress } = await heldHandoff(page, daemon, wren, speaker, "playing");
+    expect(progress.current?.name).toBe("Finch");
+    expect(progress.stoppedPart).toBeUndefined();
+    await expect(overlay.locator("strong")).toHaveText("Finch", { timeout: 1500 });
+    await expect(line).toHaveText("I");
+    await page.clock.runFor(850);
+    await expect(line).toHaveText("I published “Fresh");
+    await capture(overlay, "progress-handoff-before-stream");
+
+    // Deliver Wren's old stop on its own. Finch keeps speaking even after
+    // Wren's entire removal deadline, then rejoins the stream without rewinding.
+    await page.evaluate(() => (window as HeldPlaybackEvents).releaseStop!());
+    await page.clock.runFor(1001);
+    await expect(overlay.locator("strong")).toHaveText("Finch");
+    await expect(overlay).toHaveCSS("animation-name", "none");
+    await expect(line).toContainText("Fresh report” in");
+    const visible = await line.innerText();
+    await page.evaluate(() => (window as HeldPlaybackEvents).releaseStart!());
+    await expect(line).toHaveText(visible);
+    await capture(overlay, "progress-handoff-rejoined");
+  });
+});
+
+test("speaker overlay stops at the HTTP progress snapshot before a delayed barge-in event", async ({ dashboard: page, daemon }) => {
+  await withHeldPlaybackEvents(page, daemon, async wren => {
+    // Exercise the scheduled progress read as a fallback if the independent wait fails.
+    let waits = 0;
+    await page.route(playbackWait, route => {
+      waits++;
+      return route.abort();
+    });
+    const state = async () => (await api<{ state: VoiceState }>(daemon, "/api/voice/mute")).state;
+    const shortcut = await beVoiceShortcut(daemon, await state());
+    try {
+      await pausePlaybackClock(page);
+      await postReport(daemon, wren, "Preview status");
+      const overlay = page.getByRole("complementary", { name: "Current speaker" });
+      const line = overlay.locator("p");
+      await expect(line).toHaveText("I");
+      const part = (await state()).speech.overlay!.current!.caption!;
+      const boundary = part.durationMs / part.text.split(" ").length;
+      await expect.poll(() => waits).toBe(2);
+      await shortcut.set(true);
+      await expect.poll(() => page.evaluate(() => !!(window as HeldPlaybackEvents).releaseStop)).toBe(true);
+      // The browser's scheduled read now reaches the real daemon after barge-in.
+      const response = page.waitForResponse("**/api/voice/mute");
+      await page.clock.runFor(200);
+      const { state: snapshot } = await (await response).json() as { state: VoiceState };
+      const stop = snapshot.speech.overlay!;
+      expect(stop.current).toBeNull();
+      expect(stop.stoppedPart).toEqual({ jobId: part.jobId, part: part.part, completed: false,
+        spokenWords: 1, matchedWords: part.wordStartsMs!.length });
+      expect(stop.stoppedAt! - part.startedAt).toBeLessThan(boundary);
+      await expect(overlay).toHaveCSS("animation-name", "speaker-fade", { timeout: 1500 });
+      const delay = await overlay.evaluate(el => parseFloat(getComputedStyle(el).animationDelay) * 1000);
+      const pastBoundary = Math.ceil(boundary) + 50 - 200;
+      await page.clock.runFor(pastBoundary);
+      await expect(line).toHaveText("I");
+      expect(waits).toBe(2);
+      await capture(overlay, "progress-stop-before-stream");
+      if (process.env.MC_E2E_EVIDENCE) {
+        console.log("HTTP stop before stream delivery", { stoppedMs: stop.stoppedAt! - part.startedAt,
+          nextWordMs: boundary, checkedAtMs: 200 + pastBoundary, caption: await line.innerText(), fadeDelayMs: delay });
+      }
+      // The duplicate stream event must not restart the hold or fade.
+      await page.evaluate(() => (window as HeldPlaybackEvents).releaseStop!());
+      await page.clock.runFor(Math.ceil(delay + 200) - pastBoundary - 1);
+      await expect(line).toHaveText("I");
+      await page.clock.runFor(1);
+      await expect(overlay).toHaveCount(0);
+      await shortcut.set(false);
+    } finally { shortcut.stop(); }
+  });
+});
+
+test("speaker overlay shortens or skips a delayed fade and caps late barge-in captions at the stop", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  for (const id of ["voice-spoken-replies", "voice-speaker-overlay"]) {
+    await api(daemon, "/api/feature-flags", { kind: "flag", id, enabled: true }, "PUT");
+  }
+  const speaker = await beSpeaker(daemon, { holdPlayback: true });
+  try {
+    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    const replies = page.getByRole("region", { name: "Spoken replies" });
+    await replies.getByRole("button", { name: /^Download/ }).click();
+    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
+    const wren = await runningAgent(page, daemon, "Wren");
+    type DelayedStop = Window & { delayMs: number; stopped?: Promise<{ delay: number | null; removed: number }> };
+    await page.addInitScript(() => {
+      const win = window as DelayedStop;
+      window.EventSource = class extends EventSource {
+        constructor(url: string | URL, options?: EventSourceInit) {
+          super(url, options);
+          if (String(url) !== "/events") return;
+          let playing = false;
+          this.addEventListener("message", event => {
+            const frame = JSON.parse(event.data);
+            if (frame.type !== "voice_state") return;
+            if (frame.state.speech.overlay?.current) {
+              playing = true;
+              return;
+            }
+            if (!playing) return;
+            event.stopImmediatePropagation();
+            if (win.stopped) return;
+            const start = performance.now();
+            const pill = document.querySelector('[aria-label="Current speaker"]')!;
+            win.stopped = new Promise(resolve => {
+              let delay: number | null = null;
+              let removed: number | undefined;
+              let delivered = false;
+              const observe = () => {
+                if (!pill.isConnected) {
+                  removed ??= performance.now() - start;
+                  if (delivered) return resolve({ delay, removed });
+                }
+                const animation = pill.getAnimations().find(a => a instanceof CSSAnimation && a.animationName === "speaker-fade");
+                if (animation) delay = animation.effect!.getTiming().delay!;
+                requestAnimationFrame(observe);
+              };
+              requestAnimationFrame(observe);
+              window.setTimeout(() => {
+                playing = false;
+                delivered = true;
+                this.onmessage?.(event);
+              }, win.delayMs);
+            });
+          });
+        }
+      };
+    });
+    await page.goto(daemon.baseURL + "/#/fleet");
+    await page.reload();
+    await expect(page.getByRole("navigation", { name: "The Line" })).toBeVisible();
+    const overlay = page.getByRole("complementary", { name: "Current speaker" });
+    const delayStop = (ms: number) => page.evaluate(delay => {
+      const win = window as DelayedStop;
+      delete win.stopped;
+      win.delayMs = delay;
+    }, ms);
+    // Keep the stream-only fallback cases and then exercise a real wait in
+    // always-on mode with the default call-sign-only display.
+    await page.route("**/api/voice/mute*", route => route.abort());
+    for (const [ms, outcome] of [[700, "finished"], [900, "stopped"], [1100, "stopped"]] as const) {
+      if (ms === 1100) await page.unroute("**/api/voice/mute*");
+      await delayStop(ms);
+      await postReport(daemon, wren, "Playback " + ms);
+      await expect(overlay).toHaveText("Wren");
+      if (ms === 1100) await page.waitForResponse("**/api/voice/mute", { timeout: 2500 });
+      await speaker.end(outcome);
+      await expect.poll(() => page.evaluate(() => !!(window as DelayedStop).stopped)).toBe(true);
+      const { delay, removed } = await page.evaluate(() => (window as DelayedStop).stopped!);
+      if (process.env.MC_E2E_EVIDENCE) {
+        console.log("Speaker fade", { outcome, heldMs: ms, cssDelayMs: delay, removedAfterStopMs: Math.round(removed) });
+      }
+      if (ms < 1000) {
+        expect(delay).not.toBeNull();
+        expect(Math.abs(delay! - (800 - ms))).toBeLessThan(90);
+        expect(removed).toBeGreaterThanOrEqual(950);
+      } else {
+        expect(delay).not.toBeNull();
+        expect(removed).toBeGreaterThanOrEqual(950);
+        expect(removed).toBeLessThan(ms);
+      }
+      expect(removed).toBeLessThan(Math.max(1000, ms) + 150);
+      await expect(overlay).toHaveCount(0);
+    }
+
+    // The progress read already finished. Stop during word three and hold the
+    // stream past word four. Even a temporary fourth word would be unspoken.
+    await api(daemon, "/api/voice/config", { listeningMode: "push-to-talk", spokenReplies: { liveCaptions: true } }, "PUT");
+    const state = async () => (await api<{ state: VoiceState }>(daemon, "/api/voice/mute")).state;
+    const shortcut = await beVoiceShortcut(daemon, await state());
+    try {
+      await pausePlaybackClock(page);
+      await delayStop(500);
+      await postReport(daemon, wren, "Preview status");
+      const line = overlay.locator("p");
+      await expect(line).toHaveText("I");
+      const part = (await state()).speech.overlay!.current!.caption!;
+      const step = part.durationMs / part.text.split(" ").length;
+      const interruptAt = Math.floor(2.5 * step);
+      const progress = page.waitForResponse("**/api/voice/mute");
+      await page.clock.runFor(200);
+      const { state: sample } = await (await progress).json() as { state: VoiceState };
+      expect(sample.speech.overlay?.current?.caption?.jobId).toBe(part.jobId);
+      await page.clock.runFor(interruptAt - 200);
+      await expect(line).toHaveText("I published “Preview");
+      const visible = await line.innerText();
+      const changes = await line.evaluateHandle(element => {
+        const seen = new Set([element.textContent]);
+        const observer = new MutationObserver(records => {
+          for (const record of records) {
+            if (record.oldValue !== null) seen.add(record.oldValue);
+          }
+          seen.add(element.textContent);
+        });
+        observer.observe(element, { childList: true, characterData: true, characterDataOldValue: true, subtree: true });
+        return () => { observer.disconnect(); return [...seen]; };
+      });
+      await expect.poll(async () => (await state()).speech.overlay?.current?.caption?.elapsedMs,
+        { intervals: [20] }).toBeGreaterThanOrEqual(interruptAt);
+      const confirmation = page.waitForResponse(playbackWait);
+      await shortcut.set(true);
+      const { state: confirmed } = await (await confirmation).json() as { state: VoiceState };
+      expect(confirmed.mode).toBe("push-to-talk");
+      expect(confirmed.speech.overlay?.stoppedPart).toEqual({ jobId: part.jobId, part: part.part, completed: false,
+        spokenWords: 3, matchedWords: part.wordStartsMs!.length });
+      await expect.poll(() => speaker.playing).toBe(false);
+      await expect.poll(() => page.evaluate(() => !!(window as DelayedStop).stopped)).toBe(true);
+      const stopped = (await state()).speech.overlay!.stoppedAt! - part.startedAt;
+      expect(confirmed.speech.overlay!.stoppedAt! - part.startedAt).toBe(stopped);
+      expect(stopped).toBeGreaterThanOrEqual(2 * step);
+      expect(stopped).toBeLessThan(3 * step);
+      await page.clock.runFor(350);
+      expect(interruptAt + 350).toBeGreaterThan(3 * step);
+      await expect(line).toHaveText(visible, { timeout: 1000 });
+      await capture(overlay, "frozen-before-stop-stream");
+      await page.clock.runFor(150);
+      await expect(overlay).toHaveCSS("animation-name", "speaker-fade");
+      await expect(line).toHaveText(visible);
+      await capture(overlay, "frozen-after-stop-stream");
+      await page.clock.runFor(250);
+      await expect(line).toHaveText(visible);
+      const seen = await changes.evaluate(finish => finish());
+      expect(seen).toEqual([visible]);
+      if (process.env.MC_E2E_EVIDENCE) {
+        console.log("Talk key confirmed before delayed stop delivery", { stoppedMs: stopped, nextWordMs: 3 * step,
+          streamHeldMs: 500, observedCaptions: seen });
+      }
+      await changes.dispose();
+      await shortcut.set(false);
+    } finally { shortcut.stop(); }
+  } finally { await speaker.exit(); }
+});
+
+test("speaker overlay shows the current call sign, captions only spoken words and fades on end or barge-in", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(120_000);
+  await enableVoice(daemon);
+  const flag = (id: string, enabled: boolean) => api(daemon, "/api/feature-flags", { kind: "flag", id, enabled }, "PUT");
+  await flag("voice-spoken-replies", true);
+  const speaker = await beSpeaker(daemon, { holdPlayback: true });
+  const state = async () => (await api<{ state: VoiceState }>(daemon, "/api/voice/mute")).state;
+  const overlay = page.getByRole("complementary", { name: "Current speaker" });
+  const settings = page.getByRole("group", { name: "Speaker display" });
+  const toggle = settings.getByRole("checkbox", { name: "Speaker overlay" });
+  const captions = settings.getByRole("checkbox", { name: "Live captions" });
+  const snapshot = async (name: string) => {
+    if (!process.env.MC_E2E_EVIDENCE) return;
+    const dir = artifactsDir("speaker-overlay");
+    mkdirSync(dir, { recursive: true });
+    const width = page.viewportSize()!.width;
+    await page.screenshot({ path: dir + name + ".png", clip: { x: width - 640, y: 0, width: 640, height: 300 } });
+  };
+  try {
+    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    const replies = page.getByRole("region", { name: "Spoken replies" });
+    await expect(replies.getByRole("checkbox", { name: "Direct answers" })).toBeVisible();
+    await expect(toggle).toHaveCount(0);
+    const disabled = await page.request.put(daemon.baseURL + "/api/voice/config", { data: { spokenReplies: { liveCaptions: true } } });
+    expect(disabled.status()).toBe(404);
+    await flag("voice-speaker-overlay", true);
+    await expect(toggle).toBeChecked();
+    await expect(captions).not.toBeChecked();
+    await flag("voice-spoken-replies", false);
+    await expect(settings).toHaveCount(0);
+    await flag("voice-spoken-replies", true);
+    await expect(toggle).toBeChecked();
+    await toggle.uncheck();
+    await expect(captions).toBeDisabled();
+    await toggle.check();
+    await expect(captions).toBeEnabled();
+    await replies.getByRole("button", { name: /^Download/ }).click();
+    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
+    const wren = await runningAgent(page, daemon, "Wren");
+    const finch = await runningAgent(page, daemon, "Finch");
+    await page.goto(daemon.baseURL + "/#/fleet");
+    await expect(overlay).toHaveCount(0);
+    await postReport(daemon, wren, "Build status");
+    await expect(overlay).toHaveText("Wren");
+    await expect(overlay).toHaveCSS("pointer-events", "none");
+    const expectClearOfShipped = async () => {
+      const strip = page.getByRole("navigation", { name: "The Line" });
+      const shipped = strip.getByRole("button", { name: /^Shipped,/ });
+      await expect(shipped).toBeVisible();
+      const box = (await overlay.boundingBox())!;
+      const status = (await shipped.boundingBox())!;
+      const band = (await strip.boundingBox())!;
+      expect(box.x + box.width).toBeCloseTo(page.viewportSize()!.width - 20, 0);
+      expect(box.y).toBeGreaterThanOrEqual(status.y + status.height);
+      expect(box.y).toBeLessThanOrEqual(band.y + band.height + 12);
+    };
+    await expectClearOfShipped();
+    expect((await overlay.boundingBox())!.height).toBeLessThanOrEqual(36);
+    await snapshot("call-sign");
+    // Playwright controls the unmount timer. Chromium runs CSS animations on a
+    // separate timeline, so seek the actual fade to the same elapsed times.
+    await pausePlaybackClock(page);
+    await speaker.end();
+    await expect(overlay).toHaveCSS("animation-name", "speaker-fade");
+    await expect(overlay).toHaveCSS("animation-delay", "0.8s");
+    await expect(overlay).toHaveCSS("animation-duration", "0.2s");
+    let elapsed = 0;
+    const opacityAt = async (ms: number) => {
+      await page.clock.runFor(ms - elapsed);
+      elapsed = ms;
+      return overlay.evaluate((node, time) => {
+        const fade = node.getAnimations().find(animation => animation instanceof CSSAnimation && animation.animationName === "speaker-fade")!;
+        fade.pause();
+        fade.currentTime = time;
+        return Number(getComputedStyle(node).opacity);
+      }, ms);
+    };
+    expect(await opacityAt(799)).toBe(1);
+    const halfway = await opacityAt(900);
+    expect(halfway).toBeGreaterThan(0);
+    expect(halfway).toBeLessThan(1);
+    await snapshot("fade-900ms");
+    expect(await opacityAt(999)).toBeLessThan(halfway);
+    await page.clock.runFor(1);
+    await expect(overlay).toHaveCount(0);
+    await page.clock.setSystemTime(new Date());
+    await page.clock.resume();
+
+    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    await captions.check();
+    await expect.poll(async () => (await state()).speech.overlay?.captions).toBe(true);
+    await page.reload();
+    await openVoiceTab(page, "Spoken replies");
+    await expect(captions).toBeChecked();
+    await capture(settings, "speaker-settings");
+    await api(daemon, "/api/voice/config", { listeningMode: "push-to-talk" }, "PUT");
+    const shortcut = await beVoiceShortcut(daemon, await state());
+    try {
+      await page.goto(daemon.baseURL + "/#/fleet");
+      await postReport(daemon, wren, "Build status");
+      await expect(overlay).toContainText("I published");
+      await expect(overlay).not.toContainText("your inbox.");
+      await expect(overlay).toContainText("I published “Build status” in your inbox.");
+      await expect(overlay).not.toContainText("Every check passed");
+      await expectClearOfShipped();
+      await snapshot("live-captions");
+      const starts = speaker.acceptedStarts;
+      await api(daemon, "/api/voice/config", { spokenReplies: { liveCaptions: false } }, "PUT");
+      await expect(overlay).toHaveText("Wren");
+      await expect(overlay.locator("strong")).toBeVisible();
+      expect(speaker.playing).toBe(true);
+      expect(speaker.acceptedStarts).toBe(starts);
+      await snapshot("captions-off-mid-playback");
+      await api(daemon, "/api/voice/config", { spokenReplies: { liveCaptions: true } }, "PUT");
+      await expect(overlay).toContainText("I published “Build status” in your inbox.");
+
+      // Let Wren's removal timer arm before Finch starts, then cross its deadline
+      // while the listener is still holding Finch's audio.
+      await page.clock.pauseAt(await page.evaluate(() => new Date(Date.now() + 500).toISOString()));
+      await speaker.end();
+      await expect(overlay).toHaveCSS("animation-name", "speaker-fade");
+      // A dashboard an hour ahead must not reveal the whole part on arrival.
+      await page.clock.setSystemTime(new Date(Date.now() + 3_600_000));
+      await postReport(daemon, finch, "Preview status");
+      await expect(overlay.locator("strong")).toHaveText("Finch");
+      await expect(overlay).not.toContainText("Build status");
+      const line = overlay.locator("p");
+      await expect(line).toHaveText("I");
+      await snapshot("clock-ahead-start");
+      const finchCaption = (await state()).speech.overlay!.current!.caption!;
+      const interruptAt = 1001;
+      await page.clock.runFor(500);
+      await expect(line).toHaveText("I published");
+      await page.clock.runFor(interruptAt - 500);
+      await expect(overlay.locator("strong")).toHaveText("Finch");
+      await expect(overlay).toBeVisible();
+      await expect(overlay).toHaveCSS("opacity", "1");
+      await expect(line).toBeVisible();
+      expect(speaker.playing).toBe(true);
+      await snapshot("finch-after-handoff");
+      const interrupted = await line.innerText();
+      expect(interrupted).toBe("I published “Preview");
+      // The pause jumped 500 ms ahead before Finch began. Let the listener
+      // reach the virtual clock before stamping the interruption.
+      await expect.poll(async () => (await state()).speech.overlay?.current?.caption?.elapsedMs,
+        { intervals: [100] }).toBeGreaterThanOrEqual(interruptAt + 500);
+      await shortcut.set(true);
+      await expect.poll(() => speaker.playing).toBe(false);
+      await expect(overlay).toHaveCSS("animation-name", "speaker-fade");
+      await expect(line).toHaveText(interrupted);
+
+      // Cross the next word's deadline, then check the same words mid-fade.
+      const step = finchCaption.durationMs / finchCaption.text.split(" ").length;
+      // If playback got ahead of the dashboard, interruption must not add words.
+      expect((await state()).speech.overlay!.stoppedAt! - finchCaption.startedAt).toBeGreaterThanOrEqual(3 * step);
+      const nextWord = Math.ceil(step * interrupted.split(" ").length) - interruptAt;
+      expect(nextWord).toBeGreaterThan(0);
+      elapsed = 0;
+      expect(await opacityAt(nextWord + 1)).toBe(1);
+      await expect(line).toHaveText(interrupted);
+      expect(await opacityAt(900)).toBeCloseTo(halfway);
+      await expect(line).toBeVisible();
+      await expect(line).toHaveText(interrupted);
+      await snapshot("barge-in-900ms");
+      // A caption opt-out during the fade discards the words for good, without
+      // restarting the call sign's original removal timer.
+      await api(daemon, "/api/voice/config", { spokenReplies: { liveCaptions: false } }, "PUT");
+      await expect(line).toHaveCount(0);
+      await expect(overlay).toHaveText("Finch");
+      await api(daemon, "/api/voice/config", { spokenReplies: { liveCaptions: true } }, "PUT");
+      await expect.poll(async () => (await state()).speech.overlay?.captions).toBe(true);
+      await expect(overlay).toHaveText("Finch");
+      await snapshot("barge-in-captions-restored");
+      expect(await opacityAt(999)).toBeGreaterThan(0);
+      await expect(line).toHaveCount(0);
+      await page.clock.runFor(1);
+      await expect(overlay).toHaveCount(0);
+      await shortcut.set(false);
+
+      // An hour behind, the same monotonic clock still advances the 13-word WAV.
+      await page.clock.setSystemTime(new Date(Date.now() - 3_600_000));
+      await postReport(daemon, wren, "All tests pass after recent web app fixes");
+      await expect(overlay).toContainText("Wren");
+      await expect(line).toHaveText("I");
+      const { durationMs } = (await state()).speech.overlay!.current!.caption!;
+      const lastTwelve = "published “All tests pass after recent web app fixes” in your inbox.";
+      expect(heard(speaker.lastAudio)?.text).toBe("I " + lastTwelve);
+      let played = 0;
+      for (const [count, expected] of [
+        [11, "I published “All tests pass after recent web app fixes” in"],
+        [12, "I published “All tests pass after recent web app fixes” in your"],
+        [13, lastTwelve],
+      ] as const) {
+        // The first word appears at playback start.
+        const reveal = Math.ceil((count - 1) * durationMs / 13);
+        await page.clock.runFor(reveal - played);
+        played = reveal;
+        await expect(line).toHaveText(expected);
+        await snapshot(`rolling-${count}`);
+      }
+      await api(daemon, "/api/voice/config", { spokenReplies: { speakerOverlay: false } }, "PUT");
+      await expect(overlay).toHaveCount(0);
+      await api(daemon, "/api/voice/config", { spokenReplies: { speakerOverlay: true } }, "PUT");
+      await expect(line).toHaveText(lastTwelve);
+      await page.clock.setSystemTime(new Date());
+      await page.clock.resume();
+      await flag("voice-speaker-overlay", false);
+      await expect(overlay).toHaveCount(0);
+      expect(speaker.playing).toBe(true);
+      await speaker.end();
+    } finally { shortcut.stop(); }
   } finally { await speaker.exit(); }
 });

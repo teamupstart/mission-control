@@ -29,6 +29,7 @@ import {
   repositoryIndexEnvironmentOverride,
 } from "../repo-index-config.ts";
 import { setRepoIndexConfig } from "../repo-index.ts";
+import { repoFirstSeen, unseenArrivalAt } from "../repo-first-seen.ts";
 import { getWorkflowPolicy, patchWorkflowPolicy } from "../workflows/config.ts";
 import {
   broadAllowlistEntryRefusal,
@@ -83,6 +84,10 @@ export function displayPathFor(path: string): string {
  * repository. `repos` is the current index list; an entry in it is a repository already, so it is
  * not probed at all. A missing entry is left to the matrix's ordinary rows: whether it was a
  * folder or a repository can no longer be told.
+ *
+ * Each covered repository carries `firstSeenAt` while it is an arrival the operator has not marked
+ * seen (`repo-first-seen.ts`), and null otherwise: it was already there when its directories were
+ * first walked, or it has been marked seen. Trust tags the ones that carry a time.
  */
 export function listTrustedFolders(repos: readonly string[]): TrustedFoldersView {
   const lists = Object.fromEntries(TRUSTED_FOLDER_GRANTS.map((grant) => [grant, STORES[grant].read()])) as
@@ -90,6 +95,7 @@ export function listTrustedFolders(repos: readonly string[]): TrustedFoldersView
   const known = new Set(repos.map(stripTrailingSlash));
   const entries = new Set(TRUSTED_FOLDER_GRANTS.flatMap((grant) => lists[grant].map(stripTrailingSlash)));
   const roots = indexedDirectories();
+  const firstSeen = repoFirstSeen();
   const folders: TrustedFolderView[] = [];
   for (const path of [...entries].sort()) {
     if (known.has(path) || !isFolderDirectory(path)) continue;
@@ -106,7 +112,7 @@ export function listTrustedFolders(repos: readonly string[]): TrustedFoldersView
       coveredRepos: repos
         .filter((repo) => cwdAllowlisted(repo, [path]))
         .sort()
-        .map((repo) => ({ path: repo, firstSeenAt: null })),
+        .map((repo) => ({ path: repo, firstSeenAt: unseenArrivalAt(firstSeen, repo) })),
       unsafe: broadAllowlistEntryRefusal(path) !== null,
     });
   }
@@ -260,6 +266,20 @@ export function changeGrants(changes: readonly { grant: TrustedFolderGrant; add:
     for (const { grant, next } of changed) STORES[grant].write(next);
     return changed.map(({ grant }) => grant);
   });
+}
+
+/**
+ * Whether a trusted folder covers each repository asked about, by the three allowlists as they
+ * stand when this is called: an entry above the repository in any of them, never the
+ * repository's own entry. Read once, for every repository one walk finds arriving
+ * (`setArrivalTrustSource`).
+ */
+export function trustedFolderCoverage(): (repo: string) => boolean {
+  const entries = [...new Set(TRUSTED_FOLDER_GRANTS.flatMap((grant) => STORES[grant].read().map(stripTrailingSlash)))];
+  return (repo) => {
+    const own = stripTrailingSlash(repo);
+    return cwdAllowlisted(own, entries.filter((entry) => entry !== own));
+  };
 }
 
 /** The three folder-bearing allowlists as the daemon holds them now. */

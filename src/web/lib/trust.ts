@@ -10,6 +10,7 @@
 import { cwdAllowlisted, stripTrailingSlash } from "@shared/allowlist.ts";
 import { RESOLVE_REPO_NOT_A_REPOSITORY } from "@shared/protocol.ts";
 import {
+  TRUSTED_FOLDER_ARRIVALS_SEEN_MAX,
   TRUSTED_FOLDER_GRANTS,
   indexedRootFor,
   type TrustedFolderGrant,
@@ -238,8 +239,8 @@ export interface TrustMatrixRow extends TrustRow {
   /** The trusted folder this row is nested under (`coverage`), or null for a top-level row. */
   folder: string | null;
   /**
-   * A repository first seen since the operator last looked. Every row carries it; it is false
-   * until the new-arrival phase fills it from `coveredRepos[].firstSeenAt` and draws its tag.
+   * A repository a trusted folder covers whose arrival is not yet marked seen: the folder view
+   * gives it a `coveredRepos[].firstSeenAt` (`arrivalTimes`). Trust tags it **new**.
    */
   isNew: boolean;
 }
@@ -264,6 +265,9 @@ export interface TrustMatrix {
  * repositories with grants of their own, is nested under the deepest folder covering it, with
  * each cell marked `own`, `folder` or `off`. Everything else is a top-level row, exactly as
  * `trustRows` draws it, so with no trusted folders the matrix is today's.
+ *
+ * A nested row is `isNew` when its repository is an arrival not yet marked seen: only those carry
+ * a `firstSeenAt`, so with nothing recorded no row is new.
  */
 export function trustMatrix(lists: TrustLists, folders: readonly TrustedFolderView[]): TrustMatrix {
   const folderEntries = new Set(folders.map((f) => stripTrailingSlash(f.path)));
@@ -289,6 +293,8 @@ export function trustMatrix(lists: TrustLists, folders: readonly TrustedFolderVi
       : row);
   }
 
+  const firstSeen = arrivalTimes(folders);
+
   const toRow = (key: string): TrustMatrixRow => {
     const held = ownByRepo.get(key) ?? { repo: key, foreman: false, workflows: false, inspector: false, merge: false };
     const repo = held.repo;
@@ -301,6 +307,7 @@ export function trustMatrix(lists: TrustLists, folders: readonly TrustedFolderVi
       inspector: sourceOf("inspector"),
       merge: sourceOf("merge"),
     };
+    const folder = coverage(repo, folders)?.path ?? null;
     return {
       repo,
       foreman: source.foreman !== "off",
@@ -308,9 +315,8 @@ export function trustMatrix(lists: TrustLists, folders: readonly TrustedFolderVi
       inspector: source.inspector !== "off",
       merge: source.merge !== "off",
       source,
-      folder: coverage(repo, folders)?.path ?? null,
-      // No first-seen data yet: every `firstSeenAt` is null until the new-arrival phase.
-      isNew: false,
+      folder,
+      isNew: folder !== null && firstSeen.has(stripTrailingSlash(repo)),
     };
   };
 
@@ -325,6 +331,78 @@ export function trustMatrix(lists: TrustLists, folders: readonly TrustedFolderVi
       .map((folder) => ({ folder, rows: all.filter((r) => r.folder === folder.path) })),
     rows: all.filter((r) => r.folder === null),
   };
+}
+
+/**
+ * The rows the matrix filter keeps: each kept folder's nested rows, whether the folder is open or
+ * collapsed, then the kept top-level rows. What Mark seen acknowledges and the chips count, so an
+ * arrival the filter hides is never marked seen unshown.
+ */
+export function visibleMatrixRows(
+  folders: readonly { nested: readonly TrustMatrixRow[] }[],
+  rows: readonly TrustMatrixRow[],
+): TrustMatrixRow[] {
+  return [...folders.flatMap((f) => f.nested), ...rows];
+}
+
+/**
+ * When each arrival the folder view carries was first found, by repository path without a
+ * trailing slash: only arrivals not yet marked seen carry a time. Nested folders list the same
+ * repository with the same time, so each appears once.
+ */
+export function arrivalTimes(folders: readonly TrustedFolderView[]): Map<string, number> {
+  const times = new Map<string, number>();
+  for (const f of folders) {
+    for (const c of f.coveredRepos) {
+      if (c.firstSeenAt !== null) times.set(stripTrailingSlash(c.path), c.firstSeenAt);
+    }
+  }
+  return times;
+}
+
+/**
+ * What **Mark seen** sends for `rows` (`visibleMatrixRows`): every one tagged new, each with the
+ * `firstSeenAt` the folder view drew it with. Exactly the arrivals the matrix shows, under every
+ * folder, so every tag the chips count clears, and an arrival not among them - hidden by the
+ * filter, out of the index right now, or found after this view was read - stays new until it is
+ * shown and marked seen itself.
+ */
+export function shownArrivals(
+  rows: readonly TrustMatrixRow[],
+  folders: readonly TrustedFolderView[],
+): { path: string; firstSeenAt: number }[] {
+  const times = arrivalTimes(folders);
+  return rows.flatMap((row) => {
+    const firstSeenAt = row.isNew ? times.get(stripTrailingSlash(row.repo)) : undefined;
+    return firstSeenAt === undefined ? [] : [{ path: row.repo, firstSeenAt }];
+  });
+}
+
+/**
+ * `shownArrivals` split into the batches one `POST /api/trust/folders/arrivals/seen` accepts
+ * (`TRUSTED_FOLDER_ARRIVALS_SEEN_MAX`), in order, so a pane showing more than that still marks
+ * every one of them seen.
+ */
+export function arrivalBatches<T>(arrivals: readonly T[], size = TRUSTED_FOLDER_ARRIVALS_SEEN_MAX): T[][] {
+  const batches: T[][] = [];
+  for (let i = 0; i < arrivals.length; i += size) batches.push(arrivals.slice(i, i + size));
+  return batches;
+}
+
+/**
+ * Mark seen's requests: each batch of `arrivals` (`arrivalBatches`) sent in order, one after the
+ * other, by `send`. The first refusal stops it, so no later batch is sent and every arrival not
+ * yet marked stays tagged; its sentence is the answer.
+ */
+export async function markArrivalsSeenInBatches<T>(
+  arrivals: readonly T[],
+  send: (batch: T[]) => Promise<{ ok: true } | { ok: false; error: string }>,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  for (const batch of arrivalBatches(arrivals)) {
+    const result = await send(batch);
+    if (!result.ok) return { ok: false, error: result.error };
+  }
+  return { ok: true };
 }
 
 /** Whether two stored paths name one repository: equal but for a trailing slash. */

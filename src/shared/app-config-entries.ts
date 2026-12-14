@@ -543,6 +543,28 @@ export const APP_CONFIG_ENTRIES = {
   repoIndex: fieldsEntry(
     "repoIndex", RepoIndexConfigSchema, "repo-index", repoIndexFields,
   ),
+  /**
+   * The trusted-folders **new** tag's record (`src/server/repo-first-seen.ts`): the repositories a
+   * walk found arriving in an indexed directory, when and whether the operator has marked each
+   * seen, and the baseline they are found against - every repository walks have listed and how
+   * far each directory has been walked. With no baseline the first walk records nothing, so an
+   * upgrade or a newly indexed directory tags nothing. `operational` with no backup domain: it
+   * describes what is on THIS machine's disk, and restored onto another installation it would tag
+   * repositories that never arrived there, or clear tags on ones that did.
+   */
+  repoIndexFirstSeen: wholeEntry(
+    "repoIndex.firstSeen",
+    z.strictObject({
+      arrivals: z.record(z.string(), z.strictObject({ at: z.number(), seen: z.boolean() })),
+      known: z.array(z.string()),
+      reached: z.array(z.strictObject({ root: z.string(), maxDepth: z.number().int().nonnegative().nullable() })),
+      unsearched: z.array(z.string()).optional(),
+      trustedWhenUnsearched: z.array(z.string()).optional(),
+      lastAt: z.number().optional(),
+    }),
+    "operational",
+    null,
+  ),
   terminals: fieldsEntry("terminals", TerminalsConfigSchema, "terminals", terminalsFields),
   /**
    * Full-database backup counts and cadence. `openDb` reads this row straight through its own

@@ -14,6 +14,7 @@ import type { WorkflowSettingsState } from "../useWorkflowSettings.ts";
 import { useUiConfig, updateUiConfig } from "../lib/uiConfig.ts";
 import {
   changeTrustGrants,
+  markTrustedFolderArrivalsSeen,
   resolveRepo,
   trustFolder,
   untrustFolder,
@@ -33,7 +34,11 @@ import {
   folderCheckExecutionGrants,
   folderRevokeImpact,
   grantFailureMessage,
+  arrivalTimes,
   grantPatch,
+  markArrivalsSeenInBatches,
+  visibleMatrixRows,
+  shownArrivals,
   typedPathIsFolder,
   mergeBlindSpots,
   mergeGrantTitle,
@@ -190,6 +195,17 @@ function FolderGlyph(): React.JSX.Element {
 }
 
 const noun = (n: number): string => `${n} ${n === 1 ? "repository" : "repositories"}`;
+
+/**
+ * The **new** tag. On a repository a trusted folder covers that arrived since the operator last
+ * marked arrivals seen, it says when a walk first found it. `recent` (the batch just added) draws
+ * the same tag without a time, since it marks this page's own add rather than an arrival.
+ */
+function NewTag({ firstSeenAt }: { firstSeenAt: number | null }): React.JSX.Element {
+  const tag = <span className="trust-new-tag">new</span>;
+  if (firstSeenAt === null) return tag;
+  return <Tooltip label={`First seen ${new Date(firstSeenAt).toLocaleString()}`}>{tag}</Tooltip>;
+}
 
 /** Where a revoke confirmation was opened from, so it is drawn beside the control that opened it. */
 type RevokeOrigin = "matrix" | "group";
@@ -356,6 +372,7 @@ export function FolderMatrixRow({
   renderNested,
   listedDeeper = 0,
   coverageUnknown = false,
+  onMarkSeen,
 }: {
   row: TrustFolderRow;
   /** The nested rows to draw when open: all of them, or the ones the matrix filter keeps. */
@@ -375,8 +392,16 @@ export function FolderMatrixRow({
   listedDeeper?: number;
   /** The repository scan could not run: the count is unknown, never drawn as zero. */
   coverageUnknown?: boolean;
+  /**
+   * Mark every arrival the matrix is showing as seen. The row draws its "+N new" chip, and this as
+   * **Mark seen**, only while a repository nested under it, among those the filter keeps, is new.
+   */
+  onMarkSeen?: () => void;
 }): React.JSX.Element {
   const { folder } = row;
+  // Counted over what the filter keeps (`nested`, open or not), so the chip counts exactly what
+  // Mark seen would mark.
+  const arrivals = nested.filter((r) => r.isNew).length;
   const shown = folder.displayPath;
   // Every repository the folder reaches, including ones the matrix lists under a trusted folder
   // inside it, so the collapsed row says what the folder covers at a glance.
@@ -433,6 +458,20 @@ export function FolderMatrixRow({
             <span className="trust-folder-count">{countText}</span>
           </button>
         </Tooltip>
+        {arrivals > 0 && (
+          <span className="trust-folder-arrivals">
+            <Tooltip label={`${noun(arrivals)} arrived in ${shown} and ${arrivals === 1 ? "is" : "are"} not marked seen yet. The folder already trusts ${arrivals === 1 ? "it" : "them"}.`}>
+              <span className="trust-new-tag trust-new-count">+{arrivals} new</span>
+            </Tooltip>
+            {onMarkSeen && (
+              <Tooltip label="Mark every repository tagged new in Trust as seen">
+                <button type="button" className="settings-link trust-mark-seen" onClick={onMarkSeen}>
+                  Mark seen
+                </button>
+              </Tooltip>
+            )}
+          </span>
+        )}
       </div>
       {COLUMNS.map(folderCell)}
       <div className={`trust-c trust-remove-c trust-folder-c${folder.unsafe ? " is-trap" : ""}`}>
@@ -570,6 +609,8 @@ export function TrustPanel({
   const [pathDraft, setPathDraft] = useState("");
   /** The matrix pane's filter over repositories already in it. */
   const [trustedQuery, setTrustedQuery] = useState("");
+  /** Why the last Mark seen did not save, or null. */
+  const [seenError, setSeenError] = useState<string | null>(null);
   /** The last batch added, tagged "new" in the matrix so the rows can be found again. */
   const [recent, setRecent] = useState<ReadonlySet<string>>(() => new Set());
   const [adding, setAdding] = useState(false);
@@ -613,6 +654,34 @@ export function TrustPanel({
   }, folders);
   const rows = matrix.rows;
   const everyRow = allMatrixRows(matrix);
+  /** When each arrival tagged new was first found, for its tag's tooltip. */
+  const firstSeenAt = arrivalTimes(folders);
+  /** Repositories tagged new, by path, so the add pane tags and orders them as the matrix does. */
+  const arrivals = new Map(everyRow.filter((r) => r.isNew).map((r) => [stripTrailingSlash(r.repo), r]));
+  const arrivalOf = (repo: string): TrustMatrixRow | undefined => arrivals.get(stripTrailingSlash(repo));
+  /** New arrivals first, each part otherwise in its own order. */
+  const arrivalsFirst = (list: readonly string[]): string[] =>
+    [...list.filter((r) => arrivalOf(r)), ...list.filter((r) => !arrivalOf(r))];
+
+  /**
+   * Mark seen: mark every arrival the matrix is showing as seen - every row the filter keeps,
+   * inside a collapsed folder or not - which clears every tag the chips count. Each arrival is
+   * acknowledged by itself, so one the filter hides, or the pane is not showing at all, stays new.
+   * The tags clear when the daemon's answer is drawn, through the same queue as the folder writes;
+   * a refusal leaves them and says so, so an arrival is never cleared without being stored.
+   */
+  async function markArrivalsSeen(): Promise<void> {
+    const arrivals = shownArrivals(visibleMatrixRows(shownFolders, shownRows), folders);
+    if (arrivals.length === 0) return;
+    setSeenError(null);
+    // In batches the daemon accepts, in order through the folder-write queue; the first refusal
+    // stops the rest, and whatever is still new stays tagged.
+    const result = await markArrivalsSeenInBatches(arrivals, (batch) => trusted.write(() => markTrustedFolderArrivalsSeen(batch)));
+    if (!result.ok) {
+      const reason = /[.!?]$/.test(result.error.trim()) ? result.error.trim() : `${result.error.trim()}.`;
+      setSeenError(`Couldn't mark the new repositories seen, so they are still tagged. ${reason} Try Mark seen again.`);
+    }
+  }
   // Read from the EFFECTIVE grants: YOLO on a repository whose folder grants GitHub Inspector
   // is not a blind spot.
   const blindSpots = mergeBlindSpots(everyRow, yolo);
@@ -1066,6 +1135,12 @@ export function TrustPanel({
     });
   }
 
+  /** The add pane's **new** tag for a repository the matrix tags new, or nothing. */
+  function arrivalTag(repo: string): React.JSX.Element | null {
+    const row = arrivalOf(repo);
+    return row ? <NewTag firstSeenAt={firstSeenAt.get(stripTrailingSlash(repo)) ?? null} /> : null;
+  }
+
   /** One pickable repository in the add pane. */
   function pickItem(repo: string): React.JSX.Element {
     const on = picked.has(repo);
@@ -1081,6 +1156,7 @@ export function TrustPanel({
               onChange={() => togglePick(repo)}
             />
             <span className="trust-pick-name">{label?.name ?? repo}</span>
+            {arrivalTag(repo)}
             {label?.hint && <span className="trust-pick-hint">{label.hint}</span>}
           </label>
         </Tooltip>
@@ -1096,6 +1172,7 @@ export function TrustPanel({
         <Tooltip label={`${repo} - trusted by ${by?.displayPath ?? "a trusted folder"}`}>
           <div className="trust-pick is-covered">
             <span className="trust-pick-name">{labels.get(repo)?.name ?? repo}</span>
+            {arrivalTag(repo)}
             <span className="trust-pick-hint">trusted by folder</span>
           </div>
         </Tooltip>
@@ -1114,6 +1191,7 @@ export function TrustPanel({
         <Tooltip label={`${repo} - already in the matrix; grant what it lacks from its row`}>
           <div className="trust-pick is-covered is-in-matrix">
             <span className="trust-pick-name">{labels.get(repo)?.name ?? repo}</span>
+            {arrivalTag(repo)}
             <span className="trust-pick-hint">in the matrix</span>
           </div>
         </Tooltip>
@@ -1143,9 +1221,10 @@ export function TrustPanel({
 
   /** One indexed directory's group: its switch, then its repositories. */
   function groupItem(group: AddGroup): React.JSX.Element | null {
-    const groupCandidates = group.candidates.filter((r) => shownSet.has(r));
-    const groupCovered = group.covered.filter((r) => shownCovered.has(r));
-    const groupInMatrix = group.inMatrix.filter((r) => shownCovered.has(r));
+    // New arrivals lead each part of the group, so a clone is the first thing read under its folder.
+    const groupCandidates = arrivalsFirst(group.candidates.filter((r) => shownSet.has(r)));
+    const groupCovered = arrivalsFirst(group.covered.filter((r) => shownCovered.has(r)));
+    const groupInMatrix = arrivalsFirst(group.inMatrix.filter((r) => shownCovered.has(r)));
     if (pickQuery.trim() && groupCandidates.length + groupCovered.length + groupInMatrix.length === 0) return null;
     const { on } = group;
     // The directory's own entry is what switching off removes: only when it alone is the full
@@ -1209,7 +1288,9 @@ export function TrustPanel({
       <Fragment key={row.repo}>
         <div className={`trust-c trust-repo${nested ? " is-nested" : ""}`}>
           <RepositoryName path={row.repo} className="trust-repo-path" />
-          {recent.has(row.repo) && <span className="trust-new-tag">new</span>}
+          {row.isNew
+            ? <NewTag firstSeenAt={firstSeenAt.get(stripTrailingSlash(row.repo)) ?? null} />
+            : recent.has(row.repo) && <NewTag firstSeenAt={null} />}
         </div>
         {COLUMNS.map((c) => cell(row, c))}
         <div className="trust-c trust-remove-c">
@@ -1461,12 +1542,14 @@ export function TrustPanel({
                 renderNested={(r) => repoRow(r, true)}
                 listedDeeper={everyRow.filter((r) => r.folder !== row.folder.path && cwdAllowlisted(r.repo, [row.folder.path])).length}
                 coverageUnknown={trusted.coverageUnknown}
+                onMarkSeen={() => void markArrivalsSeen()}
               />
             ))}
             {shownRows.map((row) => repoRow(row, false))}
           </div>
           {revokeConfirm("matrix")}
           {grantError && <p className="settings-error trust-folder-error">{grantError}</p>}
+          {seenError && <p className="settings-error trust-folder-error" role="alert">{seenError}</p>}
           {folderError?.origin === "matrix" && (
             <p className="settings-error trust-folder-error">{folderError.message}</p>
           )}

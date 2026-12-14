@@ -1,0 +1,348 @@
+// When each indexed repository was first seen, for the trusted-folders **new** tag in Settings >
+// Trust. A repository that lands in an indexed directory - cloned in a terminal, by a script or by
+// an agent - is found by the next completed walk that reaches it, and that walk's start time is
+// recorded as its arrival. Trust reads the record (`listTrustedFolders`) and tags each arrival a
+// trusted folder covers until the operator marks THAT arrival seen (`markArrivalsSeen`). The
+// acknowledgement is kept on the arrival itself, never as a time every arrival is compared with:
+// an arrival out of the index while later ones were marked seen was never shown, so it is still
+// unseen when it comes back.
+//
+// Arrivals are found against a baseline that outlives any one walk: every repository a walk has
+// listed (`known`), and how far each directory has been walked (`reached`, a root and the deepest
+// limit it was walked to). A repository a walk lists is an arrival when an earlier walk reached
+// where it is and it is not in the baseline. So:
+//
+// - A directory walked for the first time, or a depth limit raised, tags nothing: no earlier walk
+//   reached there, so what is found was already there as far as anything can tell.
+// - A clone into a directory walked before is an arrival, whatever happened in between: other
+//   directories added or removed, the directory itself out of the index while the clone landed,
+//   a restart. The baseline is stored, so it never depends on the walk just before.
+// - With no record yet, the scan the first walk replaces is the baseline (`recordWalk`'s seed).
+//   After the upgrade that brings this in, that is the scan the previous daemon persisted, so a
+//   repository cloned after it - before or after the upgrade - is an arrival, and one that was
+//   already there is not. Only with no earlier scan at all, on a fresh install, is the first walk
+//   the baseline and nothing recorded: nothing can have arrived before anything looked.
+//
+// Only an arrival into a trusted folder is recorded: the walk asks, as it finds each one, whether a
+// trusted folder covers it then (`setArrivalTrustSource`). A repository cloned into an indexed
+// folder nobody trusts joins the baseline untagged, so trusting that folder later does not
+// present it as a new arrival into a trusted folder.
+//
+// A repository leaves the baseline, and its arrival the record, only when a walk that reaches
+// where it was, and searched there, no longer finds it: it is gone from disk, and if it comes back
+// it arrives again. A walk does not search below a repository, an unreadable directory, or one
+// whose Git metadata it cannot read, so a known repository beneath one of those - a parent that
+// has since become a repository, say - is out of sight, not gone, and keeps its record.
+// One out of reach - its directory out of the index, or below a lowered depth limit - stays, so an
+// arrival is never forgotten before it is seen, and a repository that was already there is not
+// mistaken for one when its directory is indexed again.
+//
+// This is the only arrival signal: later work that wants another one reads this record rather
+// than tracking arrivals of its own.
+import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
+import { getAppConfig, hasAppConfigRow, setAppConfig } from "./db.ts";
+
+const ENTRY = APP_CONFIG_ENTRIES.repoIndexFirstSeen;
+
+/** One recorded arrival: when a walk first found it, and whether the operator has marked it seen. */
+export interface RepoArrival {
+  at: number;
+  seen: boolean;
+}
+
+/** Recorded arrivals by repository path. Empty when nothing has arrived. */
+export type RepoFirstSeen = Record<string, RepoArrival>;
+
+/** One directory a walk covered: its resolved root, and how deep it went (null for no limit). */
+export interface WalkedRoot {
+  root: string;
+  maxDepth: number | null;
+}
+
+/** Everything the arrival tag is worked out from, stored whole as `repoIndex.firstSeen`. */
+export interface ArrivalState {
+  arrivals: RepoFirstSeen;
+  /** Every repository a walk has listed and that no walk has since found gone from disk. Sorted. */
+  known: string[];
+  /** Every directory a walk has covered, at the deepest limit it was walked to. Sorted by root. */
+  reached: WalkedRoot[];
+  /**
+   * Directories inside `reached` that no walk has yet been able to search: unreadable, or with Git
+   * metadata it could not read, every time a walk came to them. What a first successful search of
+   * one finds is the baseline there, as for a place no walk reached. Absent when empty. Sorted.
+   */
+  unsearched?: string[];
+  /**
+   * Directories a walk searched before but could not search when trust in a folder above them was
+   * removed (`markTrustedWhenUnsearched`). A repository found in one once it can be searched again
+   * may have landed while that folder was trusted, so it is classified as trusted then. Cleared
+   * when a walk searches it. Absent when empty. Sorted.
+   */
+  trustedWhenUnsearched?: string[];
+  /**
+   * The latest time any arrival was recorded at. Every new arrival is stamped strictly after it,
+   * so no two arrivals - least of all one at a path and its re-arrival there - ever share a time,
+   * and a Mark seen for one can never match another (`withArrivalsSeen`). Absent until the first.
+   */
+  lastAt?: number;
+}
+
+/** The stored state, or an empty one - no baseline - when it is missing or unreadable. */
+export function arrivalState(): ArrivalState {
+  const parsed = ENTRY.schema.safeParse(getAppConfig(ENTRY));
+  return parsed.success ? compact(parsed.data) : { arrivals: {}, known: [], reached: [] };
+}
+
+/** The recorded arrivals. */
+export function repoFirstSeen(): RepoFirstSeen {
+  return arrivalState().arrivals;
+}
+
+/**
+ * Whether a walk of `roots` would find a repository at `repo`, had it existed then: under one of
+ * them and no deeper than its limit. The walk's other rules - hidden and dependency folders
+ * skipped, descendant symlinks not followed, nothing below a repository - are the same for every
+ * walk, so a repository any walk lists has passed them already.
+ */
+export function covers(roots: readonly WalkedRoot[], repo: string): boolean {
+  // A bare `.git` is recorded as itself, inside the directory the walk visited.
+  const dir = repo.endsWith("/.git") ? repo.slice(0, -"/.git".length) : repo;
+  return roots.some(({ root, maxDepth }) => {
+    if (dir === root) return true;
+    if (!dir.startsWith(`${root}/`)) return false;
+    return maxDepth === null || dir.slice(root.length + 1).split("/").length <= maxDepth;
+  });
+}
+
+/** `state` without its optional lists when they are empty, so equal states compare equal. */
+function compact(state: ArrivalState): ArrivalState {
+  const { unsearched, trustedWhenUnsearched, ...rest } = state;
+  return {
+    ...rest,
+    ...(unsearched && unsearched.length > 0 ? { unsearched: [...unsearched].sort() } : {}),
+    ...(trustedWhenUnsearched && trustedWhenUnsearched.length > 0 ? { trustedWhenUnsearched: [...trustedWhenUnsearched].sort() } : {}),
+  };
+}
+
+/** Whether `path`, or a directory above it, is one of `dirs`. */
+function atOrBelow(dirs: ReadonlySet<string>, path: string): boolean {
+  if (dirs.size === 0) return false;
+  for (let dir: string | null = repoDir(path); dir !== null; dir = parentOf(dir)) {
+    if (dirs.has(dir)) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether walks have searched where `path` is: inside the reach, and not in a directory no walk
+ * could yet search. What a walk finds where none has searched is the baseline, never an arrival.
+ */
+export function searchedBefore(state: Readonly<ArrivalState>, path: string): boolean {
+  return covers(state.reached, path) && !atOrBelow(new Set(state.unsearched ?? []), path);
+}
+
+/** The directory a walk visited for a recorded repository: a bare `.git` is recorded as itself. */
+function repoDir(repo: string): string {
+  return repo.endsWith("/.git") ? repo.slice(0, -"/.git".length) : repo;
+}
+
+/** The parent of an absolute path, or null at the root. */
+function parentOf(path: string): string | null {
+  const i = path.lastIndexOf("/");
+  return i <= 0 ? null : path.slice(0, i);
+}
+
+/**
+ * How many levels below `dir` the deepest of `roots` covering it walks: Infinity for no limit, and
+ * -Infinity when none covers it.
+ */
+export function depthBelow(roots: readonly WalkedRoot[], dir: string): number {
+  let best = -Infinity;
+  for (const { root, maxDepth } of roots) {
+    if (!covers([{ root, maxDepth }], dir)) continue;
+    if (maxDepth === null) return Infinity;
+    const level = dir === root ? 0 : dir.slice(root.length + 1).split("/").length;
+    best = Math.max(best, maxDepth - level);
+  }
+  return best;
+}
+
+/** `reached` widened by `walked`: each root at the deepest limit either gives it. Sorted by root. */
+function widen(reached: readonly WalkedRoot[], walked: readonly WalkedRoot[]): WalkedRoot[] {
+  const byRoot = new Map<string, number | null>();
+  for (const { root, maxDepth } of [...reached, ...walked]) {
+    const held = byRoot.get(root);
+    if (held === undefined || (held !== null && (maxDepth === null || maxDepth > held))) byRoot.set(root, maxDepth);
+  }
+  return [...byRoot].map(([root, maxDepth]) => ({ root, maxDepth })).sort((a, b) => a.root.localeCompare(b.root));
+}
+
+/**
+ * The state after one completed walk that listed `repos` over `walked`, starting at `at`, or null
+ * when it is unchanged.
+ *
+ * Every listed repository the baseline does not know, under a directory an earlier walk reached
+ * (`stored.reached`) and inside a trusted folder now (`trusted`), arrives unseen at `at` - unless
+ * it is already recorded, which keeps its time and whether it was seen. One no trusted folder
+ * covers joins the baseline without an arrival. Every known repository this walk would have found
+ * but did not list is gone from disk: it leaves the baseline and, if recorded, the arrivals. Then
+ * this walk's repositories join the baseline and its directories the reach.
+ */
+export function nextArrivalState(
+  stored: Readonly<ArrivalState>,
+  repos: readonly string[],
+  walked: readonly WalkedRoot[],
+  at: number,
+  trusted: (repo: string) => boolean = () => true,
+  blocked: readonly string[] = [],
+): ArrivalState | null {
+  const listed = new Set(repos);
+  // Where the walk stopped searching: every repository it listed (it never descends into one) and
+  // every directory it could not search below.
+  const stops = new Set([...repos.map(repoDir), ...blocked]);
+  // From the repository's own directory up: one the walk could not read, or whose metadata it
+  // could not read, is as unsearched as one below a stop.
+  const hidden = (repo: string): boolean => atOrBelow(stops, repo);
+  const gone = (repo: string) => !listed.has(repo) && covers(walked, repo) && !hidden(repo);
+  // This walk searched `dir`: its limits reach it and nothing it stopped at holds it.
+  const searchedNow = (dir: string): boolean => covers(walked, dir) && !hidden(dir);
+  const known = new Set(stored.known);
+  const trustedThen = new Set(stored.trustedWhenUnsearched ?? []);
+
+  const arrivals: RepoFirstSeen = {};
+  for (const [repo, arrival] of Object.entries(stored.arrivals)) {
+    if (!gone(repo)) arrivals[repo] = arrival;
+  }
+  // Never a time an earlier arrival had: the walk's start, nudged past the last one recorded.
+  let lastAt = stored.lastAt;
+  for (const repo of repos) {
+    if (known.has(repo) || Object.hasOwn(arrivals, repo) || !searchedBefore(stored, repo)) continue;
+    if (!trusted(repo) && !atOrBelow(trustedThen, repo)) continue;
+    const stamp = lastAt === undefined || at > lastAt ? at : lastAt + 1;
+    arrivals[repo] = { at: stamp, seen: false };
+    lastAt = stamp;
+  }
+  // A blocked directory joins the unsearched only when no walk searched it before; one searched
+  // before keeps its baseline, and its repositories are hidden, not gone, while it is blocked.
+  const unsearched = [
+    ...(stored.unsearched ?? []).filter((dir) => !searchedNow(dir)),
+    ...blocked.filter((dir) => !searchedBefore(stored, dir)),
+  ];
+  const next = compact({
+    arrivals,
+    known: [...new Set([...stored.known.filter((repo) => !gone(repo)), ...repos])].sort(),
+    reached: widen(stored.reached, walked),
+    unsearched: [...new Set(unsearched)],
+    // A marked directory this walk searched hands its mark down to whatever inside it the walk
+    // still did not search below - an unreadable directory, or a repository it never looks inside -
+    // so the mark is cleared only where a search has actually happened.
+    // A walk that stops short of how deep walks have gone below the marked directory - a depth
+    // limit lowered since - has not searched all of it, so the mark stays whole.
+    trustedWhenUnsearched: [...new Set((stored.trustedWhenUnsearched ?? []).flatMap((dir) =>
+      searchedNow(dir) && depthBelow(walked, dir) >= depthBelow(stored.reached, dir)
+        ? [...stops].filter((stop) => stop.startsWith(`${dir}/`))
+        : [dir]))],
+    ...(lastAt === undefined ? {} : { lastAt }),
+  });
+  const was = compact({ ...stored, known: [...stored.known].sort(), reached: widen(stored.reached, []) });
+  return JSON.stringify(next) === JSON.stringify(was) ? null : next;
+}
+
+/**
+ * Where a walk asks whether a trusted folder covers a repository it finds arriving: a source the
+ * daemon registers (`registerTrustedFolderRoutes`), called once per walk for a check that reads
+ * the Foreman, Workflows and GitHub Inspector allowlists as they stand then. Injected rather than
+ * imported because those owners reach back to `repos.ts`, which calls this module. Until one is
+ * registered every arrival counts, so a missed registration can only over-tag, never hide one.
+ */
+let arrivalTrustSource: () => (repo: string) => boolean = () => () => true;
+
+/** Register how a walk tells whether a trusted folder covers a repository. */
+export function setArrivalTrustSource(source: () => (repo: string) => boolean): void {
+  arrivalTrustSource = source;
+}
+
+/** An earlier scan to start the baseline from when none is stored. */
+export interface BaselineSeed {
+  repos: readonly string[];
+  walked: readonly WalkedRoot[];
+}
+
+/** The baseline a scan gives on its own: what it listed and where it reached, with no arrivals. */
+export function seededState(seed: BaselineSeed): ArrivalState {
+  return { arrivals: {}, known: [...new Set(seed.repos)].sort(), reached: widen([], seed.walked) };
+}
+
+/**
+ * Fold one completed walk into the stored state. With no record stored yet, `seed` - the scan
+ * this walk replaces - is the baseline it is compared with. The write is synchronous, outside the
+ * walk, and happens only when something changed (always, the first time).
+ */
+export function recordWalk(
+  repos: readonly string[],
+  walked: readonly WalkedRoot[],
+  at: number,
+  seed: BaselineSeed | null = null,
+  blocked: readonly string[] = [],
+): void {
+  const stored = hasAppConfigRow(ENTRY);
+  const base = stored ? arrivalState() : seed ? seededState(seed) : { arrivals: {}, known: [], reached: [] };
+  const next = nextArrivalState(base, repos, walked, at, arrivalTrustSource(), blocked);
+  if (next) setAppConfig(ENTRY, next);
+  else if (!stored) setAppConfig(ENTRY, base);
+}
+
+/**
+ * Record that trust in a folder is about to be removed while `dirs` - searched before, inside it -
+ * cannot be searched: a repository found in one later may have landed while it was trusted.
+ * Synchronous; a failed write throws, and the caller refuses the change.
+ */
+export function markTrustedWhenUnsearched(dirs: readonly string[]): void {
+  if (dirs.length === 0) return;
+  const state = arrivalState();
+  const next = compact({ ...state, trustedWhenUnsearched: [...new Set([...(state.trustedWhenUnsearched ?? []), ...dirs])] });
+  if (JSON.stringify(next) !== JSON.stringify(state)) setAppConfig(ENTRY, next);
+}
+
+/** An arrival as the pane showed it: the repository, and the time it was drawn with. */
+export interface ShownArrival {
+  path: string;
+  firstSeenAt: number;
+}
+
+/**
+ * The arrivals with each of `shown` marked seen, or null when that changes nothing. Only an
+ * arrival still recorded at the time it was shown with is marked: one that has since gone and
+ * arrived again was not the one the operator saw. Every other arrival, shown or not, is left as
+ * it was.
+ */
+export function withArrivalsSeen(stored: Readonly<RepoFirstSeen>, shown: readonly ShownArrival[]): RepoFirstSeen | null {
+  const record: RepoFirstSeen = { ...stored };
+  let changed = false;
+  for (const { path, firstSeenAt } of shown) {
+    const arrival = record[path];
+    if (!arrival || arrival.seen || arrival.at !== firstSeenAt) continue;
+    record[path] = { at: arrival.at, seen: true };
+    changed = true;
+  }
+  return changed ? record : null;
+}
+
+/**
+ * Mark the arrivals the operator was shown as seen, and answer how many were. Synchronous: the
+ * daemon is the only writer, so read and write have nothing between them. A write that fails
+ * throws, and nothing is marked.
+ */
+export function markArrivalsSeen(shown: readonly ShownArrival[]): number {
+  const state = arrivalState();
+  const arrivals = withArrivalsSeen(state.arrivals, shown);
+  if (!arrivals) return 0;
+  setAppConfig(ENTRY, { ...state, arrivals });
+  return Object.keys(arrivals).filter((path) => arrivals[path]!.seen && !state.arrivals[path]!.seen).length;
+}
+
+/** When an arrival not yet marked seen was first found, or null: none recorded, or already seen. */
+export function unseenArrivalAt(record: Readonly<RepoFirstSeen>, repo: string): number | null {
+  const arrival = record[repo];
+  return arrival && !arrival.seen ? arrival.at : null;
+}

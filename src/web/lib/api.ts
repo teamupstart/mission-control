@@ -1283,6 +1283,13 @@ export const fetchTrustedFolders = () => trustedFoldersRequest<TrustedFoldersVie
  */
 export const trustFolder = (path: string) => trustedFoldersRequest<TrustedFolderWriteResult>("POST", { path });
 
+/**
+ * Mark the arrivals the pane showed tagged **new** as seen, each with the `firstSeenAt` it was
+ * drawn with. Answers the folder view after the write; arrivals the pane did not show stay new.
+ */
+export const markTrustedFolderArrivalsSeen = (arrivals: readonly { path: string; firstSeenAt: number }[]) =>
+  trustedFoldersRequest<TrustedFolderWriteResult>("POST", { arrivals }, "/api/trust/folders/arrivals/seen");
+
 /** Stop trusting a folder; `keepRepositories` first gives each covered repository its own grants. */
 export const untrustFolder = (path: string, options: { keepRepositories?: boolean } = {}) =>
   trustedFoldersRequest<TrustedFolderWriteResult>("DELETE", { path, ...options });

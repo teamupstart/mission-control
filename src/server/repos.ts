@@ -6,6 +6,15 @@ import { STATE_DIR, envVar } from "./config.ts";
 import { run, type RunResult } from "./util/exec.ts";
 import { bareRepositoryStatus, isBareRepository, mainRepoRoot } from "./util/git.ts";
 import { indexedDirectories } from "./repo-index-config.ts";
+import {
+  arrivalState,
+  depthBelow,
+  markTrustedWhenUnsearched,
+  recordWalk,
+  searchedBefore,
+  type BaselineSeed,
+  type WalkedRoot,
+} from "./repo-first-seen.ts";
 
 /**
  * Index the git repositories a dispatch can target. The dispatch form needs the
@@ -70,6 +79,13 @@ const SKIP = new Set(["node_modules", "dist", "build", "target", "vendor", ".nex
  * neither of which should drift by the nudges that keep `at` unique.
  */
 interface Snapshot {
+  /**
+   * Directories this walk could not search below although its limits reach them: unreadable
+   * ones and ones whose Git metadata could not be read (`scanReposDetailed`). In memory only, for
+   * the arrival record; a persisted snapshot carries none, so a seed from it treats nothing as
+   * hidden.
+   */
+  stopped?: string[];
   at: number;
   startedAt: number;
   key: string;
@@ -78,6 +94,13 @@ interface Snapshot {
 }
 
 let cache: Snapshot | null = null;
+/**
+ * The baseline the arrival record's first save was compared with, while that save has not yet
+ * succeeded (`noteWalk`). Persisted with the scan snapshot and read back with it, so a restart
+ * between a failed first save and its retry compares with the same scan, not with the persisted
+ * scan that already lists the arrivals the failed save was meant to record.
+ */
+let pendingSeed: BaselineSeed | null = null;
 let generation = 0;
 let snapshotLoaded = false;
 /** The last stamp handed out. Never repeats and never goes backwards within a process. */
@@ -197,6 +220,7 @@ function loadPersistedSnapshot(): void {
       };
       // Every scan this process starts is stamped after the one it inherited.
       lastStamp = Math.max(lastStamp, parsed.at);
+      pendingSeed = persistedSeed(parsed.baseline);
     }
   } catch {
     // Missing or unreadable: the first read scans, as it did before there was a snapshot.
@@ -246,6 +270,8 @@ async function writeSnapshot(snapshot: Snapshot): Promise<void> {
     startedAt: snapshot.startedAt,
     key: snapshot.key,
     repos: snapshot.repos,
+    // Optional, so a build that predates it reads the file as before (`pendingSeed`).
+    ...(pendingSeed ? { baseline: pendingSeed } : {}),
   };
   try {
     await writeFile(temporary, `${JSON.stringify(body)}\n`, { mode: 0o600 });
@@ -263,6 +289,219 @@ async function writeSnapshot(snapshot: Snapshot): Promise<void> {
     );
     await rm(temporary, { force: true }).catch(() => {});
   }
+}
+
+/** A persisted `pendingSeed`, or null when the file has none or it cannot be read as one. */
+function persistedSeed(value: unknown): BaselineSeed | null {
+  if (!value || typeof value !== "object") return null;
+  const { repos, walked } = value as { repos?: unknown; walked?: unknown };
+  if (!Array.isArray(repos) || !repos.every((repo) => typeof repo === "string")) return null;
+  if (!Array.isArray(walked)) return null;
+  const roots: WalkedRoot[] = [];
+  for (const entry of walked as unknown[]) {
+    const { root, maxDepth } = (entry ?? {}) as { root?: unknown; maxDepth?: unknown };
+    if (typeof root !== "string" || !(maxDepth === null || (typeof maxDepth === "number" && Number.isInteger(maxDepth) && maxDepth >= 0))) return null;
+    roots.push({ root, maxDepth });
+  }
+  return { repos: repos as string[], walked: roots };
+}
+
+/**
+ * Fold one completed walk into the arrival record for Trust's **new** tag (`repo-first-seen.ts`).
+ * A failed write is logged once and never fails the scan: the list is the answer every reader
+ * waits on. Nothing is lost by it: the baseline was not updated either, so the next walk that can
+ * save still finds the arrival.
+ */
+function noteWalk(previous: Snapshot | null, snapshot: Snapshot): void {
+  // With no record yet, the scan this walk replaces is the baseline: after an upgrade that is the
+  // scan the previous daemon persisted, so a clone made since then is still an arrival. Until a
+  // save succeeds it stays the baseline: a walk whose save failed lists the clone already, and
+  // seeding the retry from it would hide the arrival it was meant to record.
+  const seed = pendingSeed ?? (previous ? { repos: previous.repos, walked: walkedRoots(previous.key) } : null);
+  try {
+    recordWalk(snapshot.repos, walkedRoots(snapshot.key), snapshot.startedAt, seed, snapshot.stopped ?? []);
+    pendingSeed = null;
+    arrivalSaveFailure = null;
+    clearWarning("first-seen");
+  } catch (error) {
+    pendingSeed = seed;
+    arrivalSaveFailure = error;
+    warnOnce("first-seen", `could not record newly found repositories, so Trust will not tag them new: ${reasonOf(error)}`, error);
+  }
+}
+
+/** Why the last walk's arrival record could not be saved, or null when it was. */
+let arrivalSaveFailure: unknown = null;
+
+/** A trust change refused because what landed before it could not be recorded first. */
+export class ArrivalRecordUnavailableError extends Error {
+  /** The same refusal for a request whose removals went ahead without its additions. */
+  readonly partial: string;
+  constructor(cause: unknown) {
+    super(`The repositories found before this trust change could not be recorded (${reasonOf(cause)}), so nothing was changed. Try again.`);
+    this.partial = `The folder entries this request removed were removed, but nothing it added was: the repositories found before trusting could not be recorded (${reasonOf(cause)}). Add them again.`;
+    this.name = "ArrivalRecordUnavailableError";
+  }
+}
+
+/** A trust change refused because part of the folder could not be searched just before it. */
+export class TrustChangeBlockedError extends Error {
+  /** The same refusal for a request whose removals went ahead without its additions. */
+  readonly partial: string;
+  constructor(readonly folder: string, readonly unreadable: readonly string[]) {
+    const why = `${unreadable.join(", ")} could not be read just now, so a repository that landed there `
+      + "before this change could not be told apart from one already there. Make "
+      + `${unreadable.length === 1 ? "it" : "them"} readable and trust the folder again.`;
+    super(`${folder} was not trusted: ${why} Nothing was changed.`);
+    this.partial = `The folder entries this request removed were removed, but nothing it added was: ${folder} was not trusted, because ${why}`;
+    this.name = "TrustChangeBlockedError";
+  }
+}
+
+/** One folder whose trust a write is about to change, and which way. */
+export interface TrustChange {
+  folder: string;
+  /** True when the write starts trusting it, false when it stops. */
+  adding: boolean;
+}
+
+/**
+ * Walk ahead of a change to which folders are trusted, so every repository that landed since the
+ * last walk is classified by the trust it landed under (`repo-first-seen.ts`) before the change
+ * moves it.
+ *
+ * First the indexed directories, as any rescan walks them. Then each changing folder an earlier
+ * walk reached, wherever the indexed walk does not go as deep below it as earlier walks did - a
+ * trusted folder out of the index, or one the current depth limit reaches but not inside: that
+ * folder is walked on its own, as deep as walks have ever gone there, so a clone made in it
+ * meanwhile is not judged by the trust after the change. A folder no walk ever reached has no
+ * baseline to classify against and is not walked.
+ *
+ * A directory inside a changing folder that walks searched before but this walk could not
+ * (unreadable, or unreadable Git metadata) cannot be classified now. Trusting the folder is
+ * refused with `TrustChangeBlockedError`, naming those directories, since what is found there
+ * later could have landed before or after. Stopping trust is never refused for it - a folder must
+ * always be possible to stop trusting - and marks them instead (`markTrustedWhenUnsearched`), so
+ * what is found there later is classified as having landed while the folder was trusted.
+ *
+ * A changing folder under a directory walks searched before but this walk could not - an
+ * unreadable indexed root above it, say - went unsearched as a whole, and is treated the same way:
+ * an add is refused, and a removal marks the folder itself.
+ *
+ * Throws `ArrivalRecordUnavailableError` when the arrival record cannot be saved and the change
+ * starts trusting a folder, so the caller refuses it rather than let it reclassify what was not
+ * recorded. A change that only stops trusting folders is never held up by the record: removing
+ * trust is the control that matters, and the arrival tag is advisory, so the failure is logged and
+ * the change goes ahead, at the cost of arrivals in those folders since the last saved walk. A walk
+ * that cannot run (a stalled mount, a timeout) does not hold any change up: refusing would leave a
+ * stalled folder impossible to stop trusting.
+ */
+export async function walkBeforeTrustChange(changes: readonly TrustChange[]): Promise<void> {
+  const adding = changes.some((change) => change.adding);
+  /** A record that cannot be saved refuses a change that trusts a folder, and is only logged otherwise. */
+  const unsaved = (error: unknown): void => {
+    if (adding) throw new ArrivalRecordUnavailableError(error);
+    warnOnce("first-seen-revoke", `could not record newly found repositories before trust was removed, so arrivals there since the last walk will not be tagged: ${reasonOf(error)}`, error);
+  };
+  try {
+    await listReposScan({ rescan: true });
+  } catch (error) {
+    if (!isScanUnavailable(error)) throw error;
+  }
+  if (arrivalSaveFailure !== null) unsaved(arrivalSaveFailure);
+
+  const key = scanKeyFor(workspaceRoots());
+  const indexed = walkedRoots(key);
+  const indexedStopped = cache?.key === key ? cache.stopped ?? [] : [];
+  for (const { folder: asked, adding: trusting } of changes) {
+    const folder = resolvedOrSpelled(asked);
+    const want = depthBelow(arrivalState().reached, folder);
+    if (want === -Infinity) continue;
+    let stopped = indexedStopped;
+    if (depthBelow(indexed, folder) < want) {
+      const startedAt = Date.now();
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      let found: { repos: string[]; stopped: string[] } | null;
+      try {
+        found = await Promise.race([
+          scanReposDetailed([folder], want),
+          new Promise<never>((_, reject) => {
+            deadline = setTimeout(() => reject(new ReposScanTimeoutError([folder], SCAN_TIMEOUT_MS)), SCAN_TIMEOUT_MS);
+            deadline.unref?.();
+          }),
+        ]);
+      } catch (error) {
+        if (!(error instanceof ReposScanTimeoutError)) throw error;
+        // Stalled: nothing to classify by, and nothing to refuse for.
+        found = null;
+      } finally {
+        clearTimeout(deadline);
+      }
+      if (found) {
+        try {
+          recordWalk(found.repos, [{ root: folder, maxDepth: Number.isFinite(want) ? want : null }], startedAt, null, found.stopped);
+        } catch (error) {
+          unsaved(error);
+        }
+      }
+      stopped = found?.stopped ?? [];
+    }
+    if (!trusting) {
+      // Stopping trust marks the whole folder, whatever this walk saw. A repository that lands
+      // after the walk passed its directory, before the write lands, is found by a later walk with
+      // the folder untrusted; the mark classifies it as having landed while trusted - as it does
+      // one in a part this walk could not read, or below a folder above it that it could not.
+      try {
+        markTrustedWhenUnsearched([folder]);
+      } catch (error) {
+        unsaved(error);
+      }
+      continue;
+    }
+    const state = arrivalState();
+    const searched = stopped.filter((dir) => searchedBefore(state, dir));
+    // Inside the folder, each unreadable directory; above it, one unreadable directory leaves the
+    // whole folder unsearched.
+    const inside = searched.filter((dir) => dir === folder || dir.startsWith(`${folder}/`));
+    const above = searched.filter((dir) => folder.startsWith(`${dir}/`));
+    if (inside.length > 0 || above.length > 0) throw new TrustChangeBlockedError(asked, [...above, ...inside]);
+  }
+}
+
+/** A path resolved through symlinks, as a walk resolves its roots, or as given when it cannot be. */
+function resolvedOrSpelled(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+
+/**
+ * The directories the walk recorded under `key` covered: each root resolved, as `scanRepos`
+ * resolves it, with the walk's depth limit (null for none). A key that cannot be read covered
+ * nothing, so the walk neither records arrivals nor finds anything gone.
+ */
+function walkedRoots(key: string): WalkedRoot[] {
+  let parsed: { roots?: unknown; maxDepth?: unknown };
+  try {
+    parsed = JSON.parse(key) as typeof parsed;
+  } catch {
+    return [];
+  }
+  const { roots, maxDepth } = parsed;
+  const depth = typeof maxDepth === "string" ? Number(maxDepth) : Number.NaN;
+  if (!Array.isArray(roots) || !roots.every((r) => typeof r === "string") || Number.isNaN(depth)) return [];
+  return (roots as string[]).map((root) => {
+    let real = root;
+    try {
+      real = realpathSync(root);
+    } catch {
+      // A root that no longer resolves is walked as spelled, as `scanRepos` walks it.
+    }
+    return { root: real, maxDepth: Number.isFinite(depth) ? depth : null };
+  });
 }
 
 /**
@@ -299,19 +538,23 @@ function refresh(roots: string[], after?: number): Promise<Snapshot> {
     const at = nextScanStamp();
     walking.set(key, { slot, at, scan });
     let deadline: ReturnType<typeof setTimeout> | undefined;
-    const walk = scanRepos(roots);
+    const walk = scanReposDetailed(roots);
     try {
-      const repos = await Promise.race([
+      const { repos, stopped } = await Promise.race([
         walk,
         new Promise<never>((_, reject) => {
           deadline = setTimeout(() => reject(new ReposScanTimeoutError(roots, SCAN_TIMEOUT_MS)), SCAN_TIMEOUT_MS);
           deadline.unref?.();
         }),
       ]);
-      const snapshot: Snapshot = { at, startedAt, key, generation: startedGeneration, repos };
+      const snapshot: Snapshot = { at, startedAt, key, generation: startedGeneration, repos, stopped };
       // A scan that started earlier never overwrites a later one, whichever finishes first.
       if (!cache || cache.at < at) {
+        const previous = cache;
         cache = snapshot;
+        // Only a walk that is now the answer: an earlier-started one finishing late knows less.
+        // Before the snapshot write, which carries a baseline a failed first save leaves pending.
+        noteWalk(previous, snapshot);
         persistSnapshot(snapshot);
       }
       return snapshot;
@@ -407,7 +650,7 @@ export function repositoryAtPath(dir: string): ReturnType<typeof repositoryAt> {
  * a repo: record it and stop - we never descend into a repo, so nested worktrees
  * and vendored checkouts don't pollute the list.
  */
-async function scan(root: string, out: Set<string>, maxDepth: number): Promise<void> {
+async function scan(root: string, out: Set<string>, maxDepth: number, stopped: Set<string> = new Set()): Promise<void> {
   const pending = [{ dir: root, depth: 0 }];
   // An iterative walk keeps both open directory reads and the call stack bounded even
   // when an indexed directory contains thousands of deeply nested folders.
@@ -417,6 +660,8 @@ async function scan(root: string, out: Set<string>, maxDepth: number): Promise<v
     try {
       entries = await readdir(dir, { withFileTypes: true });
     } catch {
+      // Unsearched, not empty: a repository known below it is out of sight, not gone.
+      stopped.add(dir);
       continue;
     }
     // Decide from the listing already in hand (`repositoryAt`). The walk used to stat `HEAD`
@@ -424,6 +669,7 @@ async function scan(root: string, out: Set<string>, maxDepth: number): Promise<v
     // is neither recorded nor descended into.
     const found = repositoryAt(dir, new Set(entries.map((e) => e.name)));
     if (found.kind === "repository") out.add(found.path);
+    if (found.kind === "unknown") stopped.add(dir);
     if (found.kind !== "none") continue;
     if (depth >= maxDepth) continue;
     for (const entry of entries) {
@@ -440,16 +686,25 @@ async function scan(root: string, out: Set<string>, maxDepth: number): Promise<v
 
 /** Scan the given roots for git repos, deduped and sorted. Uncached (see listRepos). */
 export async function scanRepos(roots: string[]): Promise<string[]> {
+  return (await scanReposDetailed(roots)).repos;
+}
+
+/**
+ * `scanRepos`, together with the directories the walk could not search below although its limits
+ * reach them: unreadable ones, and ones whose Git metadata could not be read. A repository is a
+ * stop too, since the walk never descends into one; those are `repos` themselves.
+ */
+async function scanReposDetailed(roots: string[], maxDepth = maximumDepth()): Promise<{ repos: string[]; stopped: string[] }> {
   const out = new Set<string>();
-  const maxDepth = maximumDepth();
+  const stopped = new Set<string>();
   await Promise.all(
     roots.map(async (root) => {
       // Resolve symlinked roots so recorded paths match a repo's real top-level.
       const real = await realpath(root).catch(() => root);
-      await scan(real, out, maxDepth);
+      await scan(real, out, maxDepth, stopped);
     }),
   );
-  return [...out].sort();
+  return { repos: [...out].sort(), stopped: [...stopped].sort() };
 }
 
 /**

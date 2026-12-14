@@ -426,6 +426,7 @@
   "POST /api/tours/voice-practice/start": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /api/tours/voice-practice/stop": "200 {\"closed\":0,\"ok\":true}",
   "POST /api/trust/folders": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"trusted-folders\"}",
+  "POST /api/trust/folders/arrivals/seen": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"trusted-folders\"}",
   "POST /api/trust/grants": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"trusted-folders\"}",
   "POST /api/trust/repositories": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"trusted-folders\"}",
   "POST /api/uploads": "400 {\"error\":\"expected a `file` part\"}",

@@ -4,6 +4,7 @@ import type { ForemanConfig } from "@shared/protocol.ts";
 import type { SettingsRefreshDomain } from "@shared/session-settings-metadata.ts";
 import {
   TrustedFolderAddSchema,
+  TrustedFolderArrivalsSeenSchema,
   TrustedFolderRemoveSchema,
   TrustedRepositoryAddSchema,
   TrustGrantChangesSchema,
@@ -15,13 +16,25 @@ import { requireFeature } from "../feature-flags/index.ts";
 import { getForemanConfig } from "../foreman/config.ts";
 import { parseBody } from "../http-body.ts";
 import { trustedLoopbackJsonRequest } from "../loopback.ts";
-import { expandHome } from "../repo-index-config.ts";
-import { isScanUnavailable, listRepos, resolveTaskRepoRoot } from "../repos.ts";
+import { stripTrailingSlash } from "@shared/allowlist.ts";
+import { canonicalize, expandHome } from "../repo-index-config.ts";
+import { isFolderDirectory } from "./folder-validation.ts";
+import { markArrivalsSeen, setArrivalTrustSource } from "../repo-first-seen.ts";
+import {
+  ArrivalRecordUnavailableError,
+  TrustChangeBlockedError,
+  isScanUnavailable,
+  listRepos,
+  resolveTaskRepoRoot,
+  walkBeforeTrustChange,
+  type TrustChange,
+} from "../repos.ts";
 import {
   changeGrants,
   grantLists,
   listTrustedFolders,
   repositoryTrustOffer,
+  trustedFolderCoverage,
   trustFolder,
   trustRepository,
   untrustFolder,
@@ -42,7 +55,8 @@ export interface TrustedFolderRouteDeps {
 
 /**
  * `GET`, `POST` and `DELETE /api/trust/folders`, `GET` and `POST /api/trust/repositories` for
- * the Dispatch trust card, and `POST /api/trust/grants` for the Trust pane, behind the
+ * the Dispatch trust card, and `POST /api/trust/grants` and `POST /api/trust/folders/arrivals/seen`
+ * for the Trust pane, behind the
  * `trusted-folders` preview: 404
  * `{ error: "This feature is disabled.", feature: "trusted-folders" }` while it is off. Writes are
  * the dashboard's, like every other config write; sessions cannot reach them, and
@@ -51,6 +65,9 @@ export interface TrustedFolderRouteDeps {
  */
 export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteDeps): void {
   const gate = requireFeature(TRUSTED_FOLDERS_FLAG_ID);
+  // Repository walks record an arrival only into a trusted folder, so trusting a folder later
+  // never presents a repository cloned into it earlier as new (`repo-first-seen.ts`).
+  setArrivalTrustSource(trustedFolderCoverage);
 
   app.get("/api/trust/folders", gate, async (c) => {
     const repos = await indexedRepos(c);
@@ -64,6 +81,8 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
     if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
     const parsed = await parseBody(c, TrustedFolderAddSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
+    const refused = await walkUnderCurrentTrust(c, [{ folder: canonicalize(expandHome(parsed.data.path.trim())), adding: true }]);
+    if (refused) return refused;
     const before = getForemanConfig();
     return answer(c, trustFolder(parsed.data.path), before);
   });
@@ -72,12 +91,30 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
     if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
     const parsed = await parseBody(c, TrustedFolderRemoveSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
+    const refused = await walkUnderCurrentTrust(c, [{ folder: stripTrailingSlash(expandHome(parsed.data.path.trim())), adding: false }]);
+    if (refused) return refused;
     // Read before writing: keeping each repository needs the list of what the folder covers, and
     // a scan that cannot answer must refuse the removal rather than drop their trust unconverted.
     const repos = parsed.data.keepRepositories ? await indexedRepos(c, { fresh: true }) : [];
     if (repos instanceof Response) return repos;
     const before = getForemanConfig();
     return answer(c, untrustFolder(parsed.data.path, { keepRepositories: parsed.data.keepRepositories, repos }), before);
+  });
+
+  // Mark seen: the arrivals the pane showed tagged new stop being new, each one only while it is
+  // still recorded at the time it was shown with. Answers the folder view, as a folder write does,
+  // so the pane redraws from it. No allowlist changes.
+  app.post("/api/trust/folders/arrivals/seen", gate, async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
+    const parsed = await parseBody(c, TrustedFolderArrivalsSeenSchema, { strict: true });
+    if (!parsed.ok) return parsed.res;
+    try {
+      markArrivalsSeen(parsed.data.arrivals);
+    } catch (error) {
+      // Nothing was marked: the arrivals stay new, and the pane says the save failed.
+      return c.json({ error: `The database could not save which repositories were seen: ${error instanceof Error ? error.message : String(error)}` }, 500);
+    }
+    return c.json(await folderView());
   });
 
   // The Dispatch trust card's read: which lists already cover one repository, and the trusted
@@ -118,12 +155,63 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
     if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
     const parsed = await parseBody(c, TrustGrantChangesSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
+    // Only a change to a folder entry moves which folders are trusted; a repository's own entry
+    // never counts as a trusted folder for arrivals (`trustedFolderCoverage`).
+    const folderChanges: TrustChange[] = parsed.data.changes.flatMap(({ add, remove }) => [
+      ...add.map((entry) => ({ folder: stripTrailingSlash(entry), adding: true })),
+      ...remove.map((entry) => ({ folder: stripTrailingSlash(entry), adding: false })),
+    ]).filter(({ folder }) => isFolderDirectory(folder));
+    const removals = folderChanges.filter(({ adding }) => !adding);
+    if (folderChanges.length > 0) {
+      const refused = await refusalBeforeTrustChange(folderChanges);
+      if (refused) {
+        if (removals.length === 0) return c.json({ error: refused.message }, refused.status);
+        // Revoking trust is never held up because trusting was refused: walk for the removals alone
+        // (never refused), apply only what the request removes, and say what was not applied.
+        await refusalBeforeTrustChange(removals);
+        const before = getForemanConfig();
+        const write = changeGrants(parsed.data.changes
+          .map(({ grant, remove }) => ({ grant, add: [], remove }))
+          .filter(({ remove }) => remove.length > 0));
+        if (!write.ok) return c.json({ error: write.error }, write.status);
+        committed(write, before);
+        return c.json({ error: refused.partial, lists: grantLists() }, refused.status);
+      }
+    }
     const before = getForemanConfig();
     const write = changeGrants(parsed.data.changes);
     if (!write.ok) return c.json({ error: write.error }, write.status);
     committed(write, before);
     return c.json({ lists: grantLists() } satisfies TrustGrantChangesResult);
   });
+
+  /**
+   * A walk under the folders trusted now, just before a write changes trust in `folders`.
+   * Arrivals are classified by the trust in force when a walk finds them (`repo-first-seen.ts`),
+   * so a repository cloned since the last walk must be found before the change, not after: one
+   * cloned into a folder before it is trusted then joins the baseline untagged, and one cloned
+   * while a folder is trusted is recorded before trust in it stops - out of the index or not
+   * (`walkBeforeTrustChange`). Answers the refusal when what was found could not be recorded, and
+   * null to go ahead; a walk that cannot run does not hold up the write.
+   */
+  async function walkUnderCurrentTrust(c: Context, changes: readonly TrustChange[]): Promise<Response | null> {
+    const refused = await refusalBeforeTrustChange(changes);
+    return refused ? c.json({ error: refused.message }, refused.status) : null;
+  }
+
+  /** `walkBeforeTrustChange`'s refusal, with its status and partial-application wording, or null. */
+  async function refusalBeforeTrustChange(
+    changes: readonly TrustChange[],
+  ): Promise<{ status: 409 | 503; message: string; partial: string } | null> {
+    try {
+      await walkBeforeTrustChange(changes);
+      return null;
+    } catch (error) {
+      if (error instanceof ArrivalRecordUnavailableError) return { status: 503, message: error.message, partial: error.partial };
+      if (error instanceof TrustChangeBlockedError) return { status: 409, message: error.message, partial: error.partial };
+      throw error;
+    }
+  }
 
   /** The post-save effects and invalidations of a committed write. */
   function committed(write: Extract<TrustedFolderWrite, { ok: true }>, foremanBefore: ForemanConfig): void {
@@ -138,8 +226,15 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
     if (!write.ok) return c.json({ error: write.error }, write.status);
     // The write is committed from here on, so nothing below may answer as if it failed.
     committed(write, foremanBefore);
-    // A scan that cannot answer must not fail a committed write, nor pass for one that found no
-    // repositories: the view is drawn without them and `repositoryScanError` says they are unknown.
+    return c.json({ ...(await folderView()), indexWarning: write.indexWarning });
+  }
+
+  /**
+   * The folder view after a committed write. A scan that cannot answer must not fail the write,
+   * nor pass for one that found no repositories: the view is drawn without them and
+   * `repositoryScanError` says they are unknown.
+   */
+  async function folderView(): Promise<TrustedFolderWriteResult> {
     let repos: readonly string[] = [];
     let repositoryScanError: string | null = null;
     try {
@@ -148,11 +243,7 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
       if (!isScanUnavailable(error)) throw error;
       repositoryScanError = `workspace scan unavailable: ${error.message}`;
     }
-    return c.json({
-      ...listTrustedFolders(repos),
-      indexWarning: write.indexWarning,
-      repositoryScanError,
-    } satisfies TrustedFolderWriteResult);
+    return { ...listTrustedFolders(repos), indexWarning: null, repositoryScanError };
   }
 }
 

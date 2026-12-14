@@ -134,6 +134,9 @@ test("the initial app_config key and value-class partition is pinned", () => {
       "pause.state",
       "pipelines",
       "repoIndex",
+      // Repositories found arriving in an indexed directory, and which were marked seen, for
+      // Trust's "new" tag. `operational`, never restored: it dates what arrived on this disk.
+      "repoIndex.firstSeen",
       // Settings > Reports' guidance for when an agent posts a report (`inbox` flag).
       "reports",
       "residents.mcpServers",

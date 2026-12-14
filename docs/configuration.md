@@ -636,6 +636,85 @@ since become a Git repository can still be removed; Shipping's list is never cha
 are still honoured. Sessions cannot change trusted folders: `mission_settings` refuses the
 `trust.folders` key for reads and writes.
 
+### New arrivals
+
+A repository that lands in a trusted folder, whether cloned in a terminal, by a script or by an
+agent, is trusted the moment it exists on disk. Trust tags it **new** so you can see it arrived.
+This tag is the only arrival signal: no inbox notice is raised, and no repository inside a
+trusted folder can be excluded. Only an arrival into a folder that is trusted when the repository
+landed is tagged: a repository cloned into an indexed folder before you trust it is not tagged
+when you do, and one cloned while a folder is trusted stays tagged if you stop trusting the
+folder and trust it again. Trust takes a walk just before it trusts or stops trusting a folder,
+so a clone made since the last walk is judged by the trust it landed under. That walk also covers
+the folder itself, as deep as walks have gone there before, when the index does not reach that far
+inside it: out of the index, or below a depth limit lowered since. If part of the folder that was
+searched before cannot be read just then, or a folder above it cannot, trusting it is refused,
+naming what could not be read. Stopping trust is never refused for that. It marks the folder:
+the next walk that searches all of it - every part readable, as deep as walks have gone there
+before - treats anything new it finds there as having landed while the folder was trusted. That
+covers a part that could not be read, and a clone made after the walk passed its directory but
+before the change landed. It errs toward tagging: a clone made just after trust is removed, before
+that next walk, is tagged too if you trust the folder again. If what the walk finds cannot be saved, trusting a folder is refused with that reason and
+nothing changes, while stopping trust still goes ahead, since removing trust matters more than the
+tag; arrivals there since the last saved walk are then not tagged. If the walk cannot run at all,
+as on a stalled mount, either change goes ahead. A `POST /api/trust/grants` that both adds and
+removes folder entries applies its removals even when its additions are refused, and answers the
+refusal with the lists as they now stand. To keep one out, move it out of the folder or stop trusting the
+folder.
+
+The tag appears in three places until you mark that arrival seen:
+
+- The folder's row in the **Trusted** matrix shows **+N new** beside its count, even while
+  collapsed, and a **Mark seen** button.
+- Each arrival's own row under the folder carries **new**. Hover it to see when it was first seen.
+- In **Add repositories**, the folder's group lists its arrivals first, each tagged **new**.
+
+**Mark seen** marks every arrival the **Trusted** matrix is showing as seen, under every folder
+and inside collapsed ones, and a reload keeps them cleared. With the matrix filter in use it
+marks only the arrivals the filter keeps, and each folder's **+N new** counts the same ones. Each arrival is marked by itself, so one Trust is not showing is never
+cleared with them: an arrival whose directory is out of the index at that moment, for example,
+is still tagged when the directory is indexed again. If the daemon cannot save it, the tags stay
+and Trust says so under the matrix; press **Mark seen** again.
+
+An arrival is found by the next repository walk of the indexed directories. Trust asks for a
+walk when it opens and whenever the window regains focus, so a clone made in another terminal is
+tagged when you come back to the window. Mission Control keeps a baseline across walks: every
+repository a walk has listed, and how far each directory has been walked (up to the deepest
+`MISSION_REPOS_MAX_DEPTH` limit it was walked to). A repository a walk lists is recorded as
+arriving when the walk started if an earlier walk reached where it is and it is not in the
+baseline. So a clone into a trusted folder is tagged whatever happens before the next walk:
+another indexed directory added or removed, a restart, or the folder itself out of the index
+while the clone landed, in which case it is tagged when the folder is indexed again. What a
+directory walked for the first time or a raised depth limit reveals was already there, and is
+not tagged. The same goes for a folder no walk has been able to read yet: what the first walk
+that can read it finds there is not tagged. That is the one limit: a walk of a place no walk has
+searched before cannot tell a fresh clone from a repository that was always there, so a repository cloned into a folder
+before its first walk, or below the depth limit before the limit is raised, is not tagged. The
+first walk of a newly trusted folder runs as soon as Trust or the dispatch form next reads the
+repositories. An arrival stays tagged until you mark it seen, even if its directory leaves the
+index or a lower depth limit hides it for a while: it is tagged again when the walk reaches it.
+It is dropped from the record only when a walk that reaches where it was, and searches there, no
+longer finds it, because it is gone from disk. A walk does not look inside a repository or a
+folder it cannot read, so an arrival whose own folder cannot be read, or one below such a folder - a parent folder that has since become a
+repository, say - keeps its tag until it can be seen again. One that is gone from disk and
+comes back arrives again, tagged. After the upgrade that brings this in, the baseline starts from the last walk the previous version saved, so a
+repository cloned since then is tagged and one that was already there is not. Only a fresh
+install, with no earlier walk at all, starts from its first walk and records nothing then. The baseline is stored, so a repository cloned while Mission
+Control was not running is still tagged. If the record cannot be saved, the walk still answers
+and the daemon logs the failure once; the arrival is recorded by the next walk that can save,
+including when the first save after the upgrade is the one that fails, and across a restart
+before it succeeds.
+
+The record of arrivals, which of them you have marked seen, and the baseline
+(`repoIndex.firstSeen`) is kept on this machine only. Settings backups do not include it, and a restore never adds or clears
+tags. `GET /api/trust/folders` reports each covered repository's `firstSeenAt` while it is an
+arrival not yet marked seen, and null otherwise. No two arrivals are ever recorded at the same
+time: one found in the same millisecond as another is stamped a millisecond later. **Mark seen**
+sends `POST /api/trust/folders/arrivals/seen` with each shown arrival and the time it was shown
+with, so an arrival that has since left and arrived again is never marked by it. One request takes at most 10,000
+arrivals, so Trust sends more in batches. A write that fails answers 500 and marks nothing. With
+the preview off it answers 404.
+
 ### Fixing trust from Dispatch
 
 With the preview on, the dispatch form fixes missing trust where you meet it instead of sending

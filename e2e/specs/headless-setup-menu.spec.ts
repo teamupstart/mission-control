@@ -218,6 +218,8 @@ test("Run full setup turns every row green, and Check again refreshes a row chan
   await expect(pill(page, "Foreman background service")).toHaveText("Not installed");
   await expect(pill(page, "Foreman background service")).toHaveClass(/setup-status-missing/);
   // Installing the service is its own consented action in Settings > Setup, not a step of this menu.
+  // New installs from Settings are the opt-in Background service preview, switched on the way an operator would.
+  expect((await page.request.put(daemon.baseURL + "/api/feature-flags", { data: { kind: "flag", id: "background-service", enabled: true } })).ok()).toBe(true);
   const installed = await page.request.post(daemon.baseURL + "/api/service/install", { data: { consent: true } });
   expect(installed.ok()).toBe(true);
   await menu(page).getByRole("button", { name: "Check again" }).click();
